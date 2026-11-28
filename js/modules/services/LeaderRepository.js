@@ -10,9 +10,10 @@
 
 import {
     auth, db,
-    doc, setDoc, deleteDoc, collection, getDocs, onSnapshot, getDoc
+    doc, setDoc, deleteDoc, collection, getDocs, onSnapshot, getDoc, runTransaction
 } from '../data/firebase.js';
 import { SyncStatus } from './SyncStatus.js';
+import { observeCloudEntities, assertObservedEntityCanWrite, isObservedEntityBlock } from './ObservedEntityRegistry.js';
 
 const COLLECTION = 'leaders';
 
@@ -36,6 +37,7 @@ export const LeaderRepository = {
     async loadAll() {
         const ref = userLeadersRef();
         if (!ref) return [];
+        const observedUid = auth.currentUser?.uid;
         try {
             const snap = await getDocs(ref);
             const result = [];
@@ -43,6 +45,8 @@ export const LeaderRepository = {
                 const data = typeof d.data === 'function' ? d.data() : d;
                 if (data) result.push(data);
             });
+            if (auth.currentUser?.uid !== observedUid) return null;
+            observeCloudEntities('leader', result, observedUid);
             return result;
         } catch (e) {
             console.error('❌ LeaderRepository.loadAll error:', e);
@@ -67,6 +71,21 @@ export const LeaderRepository = {
         let payload = { ...leader };
         if (typeof payload.updatedAt !== 'number') {
             payload.updatedAt = Date.now();
+        }
+
+        if (opts.protectObserved) {
+            const writeUid = auth.currentUser?.uid;
+            await runTransaction(db, async transaction => {
+                const snap = await transaction.get(ref);
+                if (auth.currentUser?.uid !== writeUid) throw Object.assign(new Error('Cuenta cambiada'), {code:'failed-precondition'});
+                assertObservedEntityCanWrite('leader', id, snap.exists(), writeUid);
+                const remote = snap.exists() ? snap.data() : null;
+                const next = remote && (remote.updatedAt || 0) >= (payload.updatedAt || 0)
+                    ? { ...payload, ...remote } : payload;
+                transaction.set(ref, next, { merge: true });
+            });
+            SyncStatus.markSynced();
+            return;
         }
 
         if (opts.mergeRemote) {
@@ -113,7 +132,9 @@ export const LeaderRepository = {
         // crédito de "subido" de los demás ni forzar la re-subida de todos.
         const results = await Promise.allSettled(valid.map(l => this.saveOne(l, opts)));
         const saved = valid.filter((_, i) => results[i].status === 'fulfilled');
-        return { written: saved.length, saved };
+        const blocked = valid.filter((_, i) => results[i].status === 'rejected' && isObservedEntityBlock(results[i].reason));
+        const failed = opts.protectObserved ? results.filter(result => result.status === 'rejected' && !isObservedEntityBlock(result.reason)) : [];
+        return { written: saved.length, saved, ...(blocked.length ? {blocked} : {}), ...(failed.length ? {failedCount: failed.length} : {}) };
     },
 
     /**
@@ -137,6 +158,7 @@ export const LeaderRepository = {
     subscribe(onChange) {
         const ref = userLeadersRef();
         if (!ref) return () => {};
+        const observedUid = auth.currentUser?.uid;
         try {
             return onSnapshot(ref, (snap) => {
                 const list = [];
@@ -146,6 +168,8 @@ export const LeaderRepository = {
                         if (data) list.push(data);
                     });
                 }
+                if (auth.currentUser?.uid !== observedUid) return;
+                observeCloudEntities('leader', list, observedUid);
                 try { onChange(list); } catch (e) { console.error('subscribe callback error:', e); }
             });
         } catch (e) {

@@ -18,6 +18,7 @@ import {
 } from '../data/firebase.js';
 import { mergeEmployees } from './EmployeeMerge.js';
 import { SyncStatus } from './SyncStatus.js';
+import { observeCloudEntities, assertObservedEntityCanWrite, isObservedEntityBlock } from './ObservedEntityRegistry.js';
 import { normalizeEmployeePhotoField } from '../features/employees/Employee.js';
 
 const COLLECTION = 'employees';
@@ -83,6 +84,7 @@ export const EmployeeRepository = {
     async loadAll(opts = {}) {
         const ref = userEmployeesRef();
         if (!ref) return [];
+        const observedUid = auth.currentUser?.uid;
         // 🪦 Por defecto se filtran los tombstoneados (deletedAt): así la carga
         // inicial y el wizard de duplicados ven state.employees limpio, sin que
         // cada consumidor tenga que recordar filtrar. includeDeleted:true los
@@ -91,13 +93,18 @@ export const EmployeeRepository = {
         const includeDeleted = opts.includeDeleted === true;
         try {
             const snap = await getDocs(ref);
-            const result = [];
+            const result = [], observed = [];
             snap.forEach(d => {
                 const data = typeof d.data === 'function' ? d.data() : d;
                 if (!data) return;
+                // Even a hidden deletion marker is evidence that this ID
+                // has already existed as a granular cloud record.
+                observed.push(data);
                 if (!includeDeleted && Number.isFinite(data.deletedAt)) return;
                 result.push(normalizeEmployeePhotoField(data));
             });
+            if (auth.currentUser?.uid !== observedUid) return null;
+            observeCloudEntities('employee', observed, observedUid);
             return result;
         } catch (e) {
             console.error('❌ EmployeeRepository.loadAll error:', e);
@@ -134,9 +141,14 @@ export const EmployeeRepository = {
         }
 
         try {
-            if (opts.mergeRemote) {
+            if (opts.mergeRemote || opts.protectObserved) {
+                const writeUid = auth.currentUser?.uid;
                 await runTransaction(db, async transaction => {
                     const snap = await transaction.get(ref);
+                    if (opts.protectObserved) {
+                        if (auth.currentUser?.uid !== writeUid) throw Object.assign(new Error('Cuenta cambiada'), {code:'failed-precondition'});
+                        assertObservedEntityCanWrite('employee', id, snap.exists(), writeUid);
+                    }
                     const remote = snap.exists() ? snap.data() : null;
                     const merged = normalizeEmployeePhotoField(remote ? mergeEmployees(remote, payload) : payload);
                     // Explicitly clear an old deletion marker when the merge
@@ -187,7 +199,9 @@ export const EmployeeRepository = {
         const valid = employees.filter(e => e && typeof e === 'object' && String(e.id || '').trim());
         const results = await Promise.allSettled(valid.map(e => this.saveOne(e, opts)));
         const saved = valid.filter((_, i) => results[i].status === 'fulfilled');
-        return { written: saved.length, saved };
+        const blocked = valid.filter((_, i) => results[i].status === 'rejected' && isObservedEntityBlock(results[i].reason));
+        const failed = opts.protectObserved ? results.filter(result => result.status === 'rejected' && !isObservedEntityBlock(result.reason)) : [];
+        return { written: saved.length, saved, ...(blocked.length ? {blocked} : {}), ...(failed.length ? {failedCount: failed.length} : {}) };
     },
 
     /**
@@ -254,6 +268,7 @@ export const EmployeeRepository = {
     subscribe(onChange) {
         const ref = userEmployeesRef();
         if (!ref) return () => {};
+        const observedUid = auth.currentUser?.uid;
         try {
             return onSnapshot(ref, (snap) => {
                 const list = [];
@@ -263,6 +278,8 @@ export const EmployeeRepository = {
                         if (data) list.push(normalizeEmployeePhotoField(data));
                     });
                 }
+                if (auth.currentUser?.uid !== observedUid) return;
+                observeCloudEntities('employee', list, observedUid);
                 try { onChange(list); } catch (e) { console.error('subscribe callback error:', e); }
             });
         } catch (e) {

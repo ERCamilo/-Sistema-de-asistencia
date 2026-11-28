@@ -419,6 +419,7 @@ self.SW_PRECACHE_MANIFEST = [
     "./js/modules/services/MirrorCadence.js",
     "./js/modules/services/MirrorSizeGuard.js",
     "./js/modules/services/NestedTombstones.js",
+    "./js/modules/services/ObservedEntityRegistry.js",
     "./js/modules/services/OfflineManager.js",
     "./js/modules/services/PersistenceService.js",
     "./js/modules/services/PettyCashIdRegen.js",
