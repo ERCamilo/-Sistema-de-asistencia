@@ -1,6 +1,14 @@
 {
-  "version": "1.7.157",
+  "version": "1.7.158",
   "changelog": [
+    {
+      "version": "1.7.158",
+      "date": "2026-11-28",
+      "title": "Preparación de conexión P2P opcional",
+      "items": [
+        "Prepara el cliente de conexión alternativa para Mini, desactivado en esta versión. Las conexiones actuales no cambian."
+      ]
+    },
     {
       "version": "1.7.157",
       "date": "2026-11-28",

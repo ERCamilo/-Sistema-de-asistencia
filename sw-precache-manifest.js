@@ -167,6 +167,7 @@ self.SW_PRECACHE_MANIFEST = [
     "./js/modules/features/p2p/P2PPresenceManager.js",
     "./js/modules/features/p2p/P2PRosterUI.js",
     "./js/modules/features/p2p/P2PSuccessFeedback.js",
+    "./js/modules/features/p2p/SaProductionTurn.js",
     "./js/modules/features/payroll/ActivePayrollSettings.js",
     "./js/modules/features/payroll/PayRateChangeNotice.js",
     "./js/modules/features/payroll/PayrollAdjustmentCancellation.js",
