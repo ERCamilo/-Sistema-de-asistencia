@@ -21,6 +21,7 @@ import { Notification } from '../components/Notification.js';
 import { SyncStatus } from './SyncStatus.js';
 import { checkMirrorDocSize } from './MirrorSizeGuard.js';
 import { createEntityUploadTracker } from './EntityUploadTracker.js';
+import { observeCloudEntities } from './ObservedEntityRegistry.js';
 import {
     supportsGzipCodec, gzipToBase64, gunzipFromBase64,
     splitIntoChunks, joinChunks, chunkDocId
@@ -278,11 +279,15 @@ class FirebaseService {
         const isMigratedEmployees = typeof schemaVersion === 'number' && schemaVersion >= 2;
         const isMigratedGranular = typeof schemaVersion === 'number' && schemaVersion >= 3;
 
+        let blockedCount = 0, failedCount = 0;
         if (isMigratedEmployees) {
             if (!_isCapturedAuthCurrent(_captured)) return;
             const emps = _employeeUploadTracker.filterChanged(Array.isArray(employees) ? employees : []);
             if (emps.length > 0) {
-                const res = await EmployeeRepository.saveMany(emps, { mergeRemote: true });
+                const res = await EmployeeRepository.saveMany(emps, { mergeRemote: true, protectObserved: true });
+                blockedCount += res.blocked?.length || 0;
+                failedCount += res.failedCount || 0;
+                observeCloudEntities('employee', res.saved, _captured.expectedUid);
                 _employeeUploadTracker.markUploaded(res.saved);
                 if (!_isCapturedAuthCurrent(_captured)) return;
             }
@@ -292,18 +297,26 @@ class FirebaseService {
             if (!_isCapturedAuthCurrent(_captured)) return;
             const pos = _positionUploadTracker.filterChanged(Array.isArray(positions) ? positions : []);
             if (pos.length > 0) {
-                const res = await PositionRepository.saveMany(pos, { mergeRemote: true });
+                const res = await PositionRepository.saveMany(pos, { mergeRemote: true, protectObserved: true });
+                blockedCount += res.blocked?.length || 0;
+                failedCount += res.failedCount || 0;
+                observeCloudEntities('position', res.saved, _captured.expectedUid);
                 _positionUploadTracker.markUploaded(res.saved);
                 if (!_isCapturedAuthCurrent(_captured)) return;
             }
             if (!_isCapturedAuthCurrent(_captured)) return;
             const leads = _leaderUploadTracker.filterChanged(Array.isArray(leaders) ? leaders : []);
             if (leads.length > 0) {
-                const res = await LeaderRepository.saveMany(leads, { mergeRemote: true });
+                const res = await LeaderRepository.saveMany(leads, { mergeRemote: true, protectObserved: true });
+                blockedCount += res.blocked?.length || 0;
+                failedCount += res.failedCount || 0;
+                observeCloudEntities('leader', res.saved, _captured.expectedUid);
                 _leaderUploadTracker.markUploaded(res.saved);
                 if (!_isCapturedAuthCurrent(_captured)) return;
             }
         }
+        if (blockedCount) throw Object.assign(new Error('Hay registros conservados que requieren revisar su origen antes de subirlos.'), {code:'failed-precondition', blockedCount});
+        if (failedCount) throw Object.assign(new Error('No se pudieron verificar o sincronizar todas las entidades.'), {code:'unavailable', failedCount});
     }
 
     /**

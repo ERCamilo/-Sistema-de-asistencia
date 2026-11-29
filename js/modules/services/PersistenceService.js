@@ -516,7 +516,7 @@ function _mainSyncGuards() {
                 (employees || []).map(employee => String(employee?.id || '')).filter(Boolean)
             )];
             if (expectedIds.length === 0) return;
-            const result = await EmployeeRepository.saveMany(employees, { mergeRemote: true });
+            const result = await EmployeeRepository.saveMany(employees, { mergeRemote: true, protectObserved: true });
             const savedIds = new Set((result?.saved || []).map(employee => String(employee?.id || '')));
             if (expectedIds.some(id => !savedIds.has(id))) {
                 throw new Error('No se pudo sincronizar el estado de pagos de la nómina');
