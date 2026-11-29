@@ -1,6 +1,15 @@
 {
-  "version": "1.7.157",
+  "version": "1.7.158",
   "changelog": [
+    {
+      "version": "1.7.158",
+      "date": "2026-11-29",
+      "title": "Bitácora diaria por obra",
+      "items": [
+        "Desde Notas, consulta la asistencia y los gastos de Caja chica por obra y día.",
+        "Registra eventos de obra sin seleccionar un empleado y recupera eventos enviados a papelera."
+      ]
+    },
     {
       "version": "1.7.157",
       "date": "2026-11-28",

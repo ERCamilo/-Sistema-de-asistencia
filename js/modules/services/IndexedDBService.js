@@ -41,7 +41,7 @@ function isSaveStateOwnedStore(storeName) {
 }
 
 export class IndexedDBService {
-    constructor(dbName = 'attendance-app-db', version = 22) {
+    constructor(dbName = 'attendance-app-db', version = 23) {
         this.dbName = dbName;
         this.version = version;
         this.db = null;
@@ -340,6 +340,12 @@ export class IndexedDBService {
                     inboxStore.createIndex('receivedAt', 'receivedAt', { unique: false });
                 }
 
+
+                if (!db.objectStoreNames.contains('dailyLogEvents')) {
+                    const events = db.createObjectStore('dailyLogEvents', { keyPath: ['uid', 'projectId', 'eventId'] });
+                    events.createIndex('workDay', ['uid', 'projectId', 'day']);
+                    events.createIndex('uid', 'uid');
+                }
 
                 // Store: progreso y versiones revisadas de consolidación Mini↔Mini (v22).
                 // Vive separado del inbox raw: descartar/recrear un consolidado jamás

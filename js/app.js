@@ -211,6 +211,7 @@ import { VoicePettyCashUI } from './modules/features/voice/VoicePettyCashUI.js';
 import { initBottomNav, watchMicPermission } from './modules/ui/navigation/BottomNav.js';
 import { chooseBottomNav } from './modules/ui/navigation/LegacyBottomNav.js';
 import * as SyncUI from './modules/ui/SyncUI.js';
+import { registerDailyLogActions } from './modules/features/dailylog/DailyLogUI.js';
 import { upsertNote, clearNote, openVoiceNoteDraft, NotesCenter, NoteEditorModal, registerLegacyGlobals as registerNotesGlobals } from './modules/features/notes/index.js';
 import { ExportMenu, ImportFullModal, registerLegacyGlobals as registerExportGlobals } from './modules/features/export/index.js';
 import {
@@ -4055,6 +4056,7 @@ window.setEmployeeLeaderFilter = (leaderId) => {
 // They are still exposed on window.* via registerNotesGlobals() below for
 // compatibility with the legacy data-app-fn event delegation.
 registerNotesGlobals();
+registerDailyLogActions(getHeaderActiveProjectName);
 registerExportGlobals();
 registerProjectSetupGlobals();
 registerProjectReconciliationGlobals();

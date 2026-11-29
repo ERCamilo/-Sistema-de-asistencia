@@ -120,3 +120,34 @@
 .notes-center__feedback { border-top: 1px solid var(--note-line); background: #1e304b; }
 .notes-center__feedback span { flex: 1; }
 @media(prefers-reduced-motion:reduce) { .notes-center__card { transition: none; } }
+
+
+.daily-log__title { flex:1; min-width:0; }
+.daily-log__title span,.daily-log__hint,.daily-log__event small { color:var(--note-muted); font-size:.875rem; }
+.daily-log__date,.daily-log__section,.daily-log__buttons { display:flex; align-items:center; gap:8px; }
+.daily-log__date { padding:10px 16px; }
+.daily-log__date button { min-width:44px; }
+.daily-log__date input,.daily-log__sheet input,.daily-log__sheet select,.daily-log__sheet textarea {
+    width:100%; min-width:0; min-height:44px; border:1px solid var(--note-line); border-radius:10px;
+    padding:9px; background:#0b1320; color:var(--note-text); color-scheme:dark; font:inherit;
+}
+.daily-log h2 { margin:0; font-size:1.15rem; }
+.daily-log__card { padding:14px; margin-bottom:10px; background:var(--note-card); border:1px solid var(--note-line); border-radius:14px; }
+.daily-log__total { display:block; color:#72e3ff; font-size:1.5rem; margin-top:5px; }
+.daily-log__card ul { margin:8px 0 0; padding:0; list-style:none; }
+.daily-log__card li { display:flex; justify-content:space-between; gap:10px; padding:3px 0; overflow-wrap:anywhere; }
+.daily-log__section { justify-content:space-between; margin:10px 0; }
+.daily-log__buttons { flex-wrap:wrap; }
+.daily-log__event p { white-space:pre-wrap; overflow-wrap:anywhere; margin:.4rem 0 .65rem; }
+.daily-log__event small { display:block; margin-bottom:8px; }
+.daily-log__scrim { position:absolute; inset:0; background:#0009; display:flex; align-items:flex-end; justify-content:center; }
+.daily-log__sheet { width:min(100%,540px); max-height:calc(100dvh - 16px); overflow:auto; padding:16px; padding-bottom:max(16px,env(safe-area-inset-bottom)); border-radius:20px 20px 0 0; border:1px solid var(--note-line); background:var(--note-card); }
+.daily-log__sheet form,.daily-log__sheet label { display:grid; gap:6px; }
+.daily-log__sheet form { gap:12px; }
+.daily-log__sheet textarea { resize:vertical; }
+.daily-log__sheet .daily-log__buttons { justify-content:flex-end; }
+@media(min-width:768px) { .daily-log__scrim { align-items:center; } .daily-log__sheet { border-radius:20px; } }
+
+.daily-log .daily-log__category summary { margin-top:6px; }
+.daily-log__category summary b { float:right; margin-left:10px; }
+.daily-log__category ul { padding:0 10px 5px; }

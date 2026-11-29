@@ -1,3 +1,4 @@
+import { DailyLogView } from '../dailylog/DailyLogUI.js';
 import { state } from '../../core/AppState.js';
 import { formatDateShort } from '../../utils/DateUtils.js';
 import { escapeHTML, escapeAttr } from '../../utils/Sanitize.js';
@@ -37,6 +38,8 @@ function noteCard(card) {
 
 export function NotesCenter() {
     if (!state.showNotesCenter) return '';
+    const daily = DailyLogView();
+    if (daily) return daily;
     const view = notesCenterView();
     const cards = readNotesCards(state);
     const selected = cards.find(card => card.key === view.selected);
@@ -66,6 +69,7 @@ export function NotesCenter() {
                 ${inList ? '' : button('‹', 'notesBackToInbox', '', 'aria-label="Volver a la lista"')}
                 <h1 id="notes-center-title">${title}</h1>
                 ${selected ? menu(selected) : ''}
+                ${inList ? button('Bitácora', 'openDailyLog') : ''}
                 ${inList ? button('⌕', 'notesToggleSearch', '', 'aria-label="Buscar notas"') : ''}
                 ${button('×', 'closeNotesCenter', '', 'aria-label="Cerrar notas"')}
             </header>
