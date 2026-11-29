@@ -37,13 +37,13 @@ function openV21(dbName) {
     });
 }
 
-describe('IndexedDBService upgrade v21 → v22', () => {
+describe('IndexedDBService upgrade from v21 to the current version', () => {
     test('preserves v21 data and creates isolated Mini consolidation store', async () => {
         const dbName = `test-upg-v21-v22-${Date.now()}-${Math.random()}`;
         await openV21(dbName);
         const svc = new IndexedDBService(dbName);
         await svc.init();
-        expect(svc.db.version).toBe(22);
+        expect(svc.db.version).toBe(23);
         expect(svc.db.objectStoreNames.contains('miniAttendanceConsolidations')).toBe(true);
         await expect(svc.get('employees', 'EMP-21')).resolves.toEqual({ id: 'EMP-21', name: 'Ana' });
         await expect(svc.get('attendanceSubmissionInbox', 'PRJ-1|SUB-1')).resolves.toMatchObject({ submissionId: 'SUB-1', status: 'pending' });

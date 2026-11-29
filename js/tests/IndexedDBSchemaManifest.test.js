@@ -45,9 +45,9 @@ const EXPECTED_STORES = {
 
 const AUTO_INCREMENT_STORES = ['sync_queue', 'pettyCashOutbox', 'mainSyncOutbox'];
 
-describe('IndexedDB schema v22 manifest (source contract)', () => {
-    test('opens database version 22', () => {
-        expect(IDB_SRC).toMatch(/version\s*=\s*22/);
+describe('IndexedDB schema v23 manifest (source contract)', () => {
+    test('opens database version 23', () => {
+        expect(IDB_SRC).toMatch(/version\s*=\s*23/);
     });
 
     test('creates exactly every known store with its current keyPath', () => {
@@ -62,6 +62,11 @@ describe('IndexedDB schema v22 manifest (source contract)', () => {
         for (const [store, keyPath] of Object.entries(EXPECTED_STORES)) {
             expect(found[store]).toBe(keyPath);
         }
+    });
+
+    test('daily events use a compound ownership key and day index', () => {
+        expect(IDB_SRC).toContain("createObjectStore('dailyLogEvents', { keyPath: ['uid', 'projectId', 'eventId'] })");
+        expect(IDB_SRC).toContain("events.createIndex('workDay', ['uid', 'projectId', 'day'])");
     });
 
     test.each(AUTO_INCREMENT_STORES)('outbox/queue store %s keeps autoIncrement', store => {

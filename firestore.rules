@@ -214,6 +214,31 @@ service cloud.firestore {
     match /users/{userId}/attendance/{documentId} {
       allow read, write: if isAccountOwner(userId);
     }
+    match /users/{userId}/dailyLogEvents/{eventId} {
+      function validEvent() {
+        let event = request.resource.data;
+        return event.keys().hasOnly(['uid', 'eventId', 'projectId', 'day', 'kind',
+          'description', 'time', 'timeZone', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy', 'revision', 'deletedAt'])
+          && event.uid == userId && event.eventId == eventId
+          && isCanonicalProjectId(event.projectId)
+          && event.day is string && event.day.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+          && event.timeZone == 'America/Santo_Domingo'
+          && event.kind in ['pour', 'delivery', 'visit', 'interruption', 'other']
+          && nonEmptyString(event.description) && event.description.size() <= 2000
+          && (event.time == null || (event.time is string && event.time.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$')))
+          && event.createdAt is int && event.createdBy == userId
+          && event.updatedAt is int && event.updatedBy == userId
+          && nonEmptyString(event.revision)
+          && (event.deletedAt == null || event.deletedAt is int);
+      }
+      allow read: if isAccountOwner(userId);
+      allow create: if isAccountOwner(userId) && validEvent();
+      allow update: if isAccountOwner(userId) && validEvent()
+        && request.resource.data.projectId == resource.data.projectId
+        && request.resource.data.day == resource.data.day
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.createdBy == resource.data.createdBy;
+    }
     match /users/{userId}/snapshots/{documentId} {
       allow read, write: if isAccountOwner(userId);
     }

@@ -7,6 +7,9 @@ const names=fs.readFileSync(path.join(ROOT,'js/modules/data/firebase.js'),'utf8'
 const firebaseStub=names.map(n=>n==='auth'?'export const auth={currentUser:null};':`export const ${n}=()=>{};`).join('\n');
 const fixture=`<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Notas y abonos por voz</title>${styles}<style>body{margin:0;padding:12px}main{max-width:900px;margin:auto}</style></head><body><main id="root"></main><script type="module">
 import {state,stateManager} from '/js/modules/core/AppState.js';
+import {auth} from '/js/modules/data/firebase.js';
+import {replaceEntityScope} from '/js/modules/features/projects/EntityProjectScope.js';
+import {registerDailyLogActions} from '/js/modules/features/dailylog/DailyLogUI.js';
 import {setRootComponent,render} from '/js/modules/core/RenderManager.js';
 import {VoiceMvpUI} from '/js/modules/features/voice/VoiceUI.js';
 import {VoiceStore} from '/js/modules/features/voice/VoiceStore.js';
@@ -24,7 +27,9 @@ stateManager.batchSetState(()=>{
 createLoan(state.employees[0],{principal:1000,interestRate:20,interestIncluded:false,installmentMode:'lump',startDate:'2026-10-01',dueDate:'2026-12-01'});
 window.state=state;window.saveCount=0;
 window.showNotification=(message)=>{window.lastNotice=message;};window.showAlert=window.showNotification;
-registerLegacyGlobals();registerLoanAccountGlobals();
+registerLegacyGlobals();registerLoanAccountGlobals();registerDailyLogActions(()=> 'Torre Norte');
+window.enableDailyLog=()=>{auth.currentUser={uid:'fixture'};replaceEntityScope({enabled:true,projectId:'tower',defaultProjectId:'tower'});};
+window.showConfirm=({onConfirm})=>onConfirm();
 setRootComponent(()=>'<main><h1>Prueba de voz</h1><button id="notes-center-entry" data-app-fn="openNotesCenter">Notas</button><button id="note" onclick="startAction(&quot;crear_nota&quot;)">Nota por voz</button> <button id="payment" onclick="startAction(&quot;registrar_abono&quot;)">Abono por voz</button>'+ (state.showNoteModal?NoteEditorModal():LoanAccountDetail(state.employees[0]))+NotesCenter()+'</main>');
 document.addEventListener('click',event=>{const button=event.target.closest('[data-app-fn]');if(button&&!button.disabled)window[button.dataset.appFn]?.(button.dataset.arg,button.dataset.arg2);});
 const store=new VoiceStore({name:'voice-note-payment-fixture'});
@@ -52,7 +57,8 @@ const server=http.createServer((req,res)=>{
   const {default:puppeteer}=await import('puppeteer-core');browser=await puppeteer.launch({headless:true,executablePath:process.env.CHROMIUM_PATH||'/usr/bin/google-chrome',args:['--no-sandbox','--disable-dev-shm-usage']});
   const origin='http://127.0.0.1:'+server.address().port;
   for(const width of [320,390,1440]){
-   const page=await browser.newPage(),errors=[],businessRequests=[];await page.setViewport({width,height:844,hasTouch:true});await page.emulateTimezone('America/Santo_Domingo');
+   const browserContext=await browser.createBrowserContext();
+   const page=await browserContext.newPage(),errors=[],businessRequests=[];await page.setViewport({width,height:844,hasTouch:true});await page.emulateTimezone('America/Santo_Domingo');
    page.on('pageerror',e=>errors.push(e.message));await page.setRequestInterception(true);page.on('request',req=>{if(req.url().startsWith(origin)||req.url().startsWith('blob:')||req.url().startsWith('data:'))req.continue();else{if(/n8n|firestore|identitytoolkit/i.test(req.url()))businessRequests.push(req.url());req.abort();}});
    await page.goto(origin+'/fixture');await page.waitForFunction(()=>window.ready).catch(e=>{throw Error(e.message+' — '+JSON.stringify(errors));});
    await page.click('#note');await page.waitForSelector('#note-modal-text');assert.equal(await page.$eval('#note-modal-text',el=>el.value),'no vino');assert.equal(await page.evaluate(()=>saveCount),0);
@@ -106,7 +112,32 @@ const server=http.createServer((req,res)=>{
    await page.waitForSelector('.notes-center__card-open');
    const centerBounds=await page.$eval('.notes-center__shell',el=>({width:el.scrollWidth,viewport:innerWidth}));
    assert.ok(centerBounds.width<=centerBounds.viewport);
-   assert.deepEqual(errors,[]);assert.deepEqual(businessRequests,[]);console.log('Voz notas/abonos '+width+'px: original forms, review, change employee, one save, no cloud calls');await page.close();
+   await page.evaluate(()=>enableDailyLog());
+   await page.locator('[data-app-fn="openDailyLog"]').click();
+   await page.waitForSelector('.daily-log');
+   await page.locator('[data-app-fn="editDailyLogEvent"]').click();
+   await page.waitForSelector('#daily-log-description');
+   await page.type('#daily-log-description','Vaciado de la losa <b>literal</b>');
+   await page.locator('.daily-log__sheet button[type=submit]').click();
+   await page.waitForSelector('.daily-log__event');
+   assert.match(await page.$eval('.daily-log__event',el=>el.textContent),/Vaciado de la losa <b>literal<\/b>/);
+   await shot('bitacora');
+   await page.locator('[data-app-fn="changeDailyLogEvent"][data-arg2="trash"]').click();
+   await page.waitForFunction(()=>!document.querySelector('.daily-log__event'));
+   await page.locator('[data-app-fn="toggleDailyLogTrash"]').click();
+   await page.locator('[data-app-fn="changeDailyLogEvent"][data-arg2="restore"]').click();
+   await page.waitForFunction(()=>!document.querySelector('.daily-log__event'));
+   await page.locator('[data-app-fn="toggleDailyLogTrash"]').click();
+   await page.waitForSelector('.daily-log__event');
+   assert.equal(await page.evaluate(()=>document.querySelector('.daily-log .notes-center__shell').scrollWidth <= innerWidth),true);
+   await page.reload();
+   await page.waitForFunction(()=>window.ready);
+   await page.evaluate(()=>enableDailyLog());
+   await page.locator('#notes-center-entry').click();
+   await page.locator('[data-app-fn="openDailyLog"]').click();
+   await page.waitForSelector('.daily-log__event');
+   assert.match(await page.$eval('.daily-log__event',el=>el.textContent),/Vaciado de la losa/);
+   assert.deepEqual(errors,[]);assert.deepEqual(businessRequests,[]);console.log('Voz notas/abonos '+width+'px: original forms, notes center and local daily log, no cloud calls');await browserContext.close();
   }
  }finally{if(browser)await browser.close();server.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});
