@@ -1,6 +1,14 @@
 {
-  "version": "1.7.160",
+  "version": "1.7.161",
   "changelog": [
+    {
+      "version": "1.7.161",
+      "date": "2026-11-30",
+      "title": "Buscador de Caja chica",
+      "items": [
+        "Restablece el buscador de movimientos en pantallas pequeñas. Desde Caja chica, Buscar enfoca los movimientos del periodo sin cambiar a Personal."
+      ]
+    },
     {
       "version": "1.7.160",
       "date": "2026-11-30",

@@ -251,7 +251,7 @@ function centerLabel(mode, listening) {
     if (listening) return 'Escuchando. Suelta o toca para terminar';
     return mode === 'mic'
         ? 'Captura rápida: toca para ver opciones, mantén pulsado para dictar'
-        : 'Captura rápida: foto de factura o buscar empleado';
+        : 'Captura rápida: foto de factura o buscar';
 }
 
 function menuHTML(section, activeItem) {
@@ -285,7 +285,7 @@ function subbarHTML(section, activeItem) {
     return `<div class="bnav-sub" data-bnav-sub="${section.id}" role="group" aria-label="Pantallas de ${esc(section.label)}">${chips}</div>`;
 }
 
-function captureMenuHTML({ voiceAvailable }) {
+function captureMenuHTML({ voiceAvailable, activeItem }) {
     const open = ui.openMenu === 'center';
     const option = (id, icon, label, desc, i) => `<button type="button" class="bnav-item" role="menuitem" data-bnav-capture="${id}" style="--i:${i}">
                 <span class="bnav-item-icon bnav-item-icon--${id}">${svg(ICONS[icon])}</span>
@@ -295,7 +295,7 @@ function captureMenuHTML({ voiceAvailable }) {
             <div class="bnav-menu" id="bnav-menu-center" role="menu" aria-label="Captura rápida">
                 <div class="bnav-menu-head"><span>Capturar</span></div>
                 ${option('photo', 'photo', 'Foto de factura', 'Caja chica, aun sin conexión', 0)}
-                ${option('search', 'search', 'Buscar empleado', 'Por nombre o número', 1)}
+                ${activeItem === 'pettycash' ? option('search', 'search', 'Buscar movimientos', 'En el periodo de caja chica', 1) : option('search', 'search', 'Buscar empleado', 'Por nombre o número', 1)}
                 ${voiceAvailable ? option('dictate', 'mic', 'Dictar', 'O mantén pulsado el botón', 2) : ''}
             </div>
             <span class="bnav-caret" aria-hidden="true"></span>
@@ -347,7 +347,7 @@ export function renderBottomNav(state = {}, { voiceAvailable = false, online = t
             ${tab(mas)}
             ${subSection ? subbarHTML(subSection, activeItem) : ''}
             ${sections.filter(usesMenu).map(section => menuHTML(section, activeItem)).join('')}
-            ${captureMenuHTML({ voiceAvailable })}
+            ${captureMenuHTML({ voiceAvailable, activeItem })}
         </nav>`;
 }
 
@@ -464,11 +464,21 @@ export function initBottomNav({ doc = document, win = window, getState, voice = 
         photoInput.click();
     };
 
-    const searchEmployee = () => {
+    const searchCurrentScreen = () => {
+        if (state().activeTab === 'pettycash') {
+            const input = doc.querySelector('.petty-cash-search-input');
+            if (!input) {
+                notify('Elige un periodo de caja chica para buscar movimientos.', 'info');
+                return;
+            }
+            input.scrollIntoView?.({ block: 'center' });
+            input.focus();
+            return;
+        }
         navigateToItem('employees', { win, state: state() });
         let tries = 0;
         const focus = () => {
-            const input = doc.querySelector('.employee-search-input');
+            const input = doc.querySelector('.employee-search-input:not(.petty-cash-search-input)');
             if (input) { input.focus(); return; }
             if (++tries < 40) (win.requestAnimationFrame || win.setTimeout)(focus, 16);
         };
@@ -496,7 +506,7 @@ export function initBottomNav({ doc = document, win = window, getState, voice = 
     const onCapture = (id) => {
         close();
         if (id === 'photo') capturePhoto();
-        else if (id === 'search') searchEmployee();
+        else if (id === 'search') searchCurrentScreen();
         else if (id === 'dictate' && startVoice({ toggle: true })) {
             toggleRecording = true;
             notify('Grabando. Toca el botón central para terminar.', 'info');

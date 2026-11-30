@@ -1702,9 +1702,9 @@ function _movementSearchControl(query) {
             aria-label="Buscar movimientos del periodo"
             placeholder="Buscar por número, proveedor, NCF, fecha o monto..."
             oninput="window.pcSetMovementSearch(this.value)"
-            style="width:100%;min-height:40px;background:#172033;color:#f8fafc;border:1px solid #334155;border-radius:9px;padding:8px ${query ? '42px' : '12px'} 8px 38px;font-size:.82rem;outline:none;">
+            style="width:100%;min-height:44px;background:#172033;color:#f8fafc;border:1px solid #334155;border-radius:9px;padding:8px ${query ? '52px' : '12px'} 8px 38px;font-size:.82rem;outline:none;">
         ${query ? `<button type="button" data-app-fn="pcClearMovementSearch" aria-label="Limpiar búsqueda"
-            style="position:absolute;right:6px;top:50%;transform:translateY(-50%);width:30px;height:30px;background:#334155;color:#fff;border:none;border-radius:7px;display:grid;place-items:center;cursor:pointer;">✕</button>` : ''}
+            style="position:absolute;right:0;top:50%;transform:translateY(-50%);width:44px;height:44px;background:#334155;color:#fff;border:none;border-radius:7px;display:grid;place-items:center;cursor:pointer;">✕</button>` : ''}
     </div>`;
 }
 

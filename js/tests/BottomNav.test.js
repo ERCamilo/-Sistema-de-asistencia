@@ -473,6 +473,24 @@ describe('BottomNav — interacción', () => {
         expect(document.activeElement).toBe(input);
     });
 
+    test('Buscar movimientos enfoca Caja chica sin navegar a Personal', () => {
+        mount({ activeTab: 'pettycash' });
+        const input = document.createElement('input');
+        input.className = 'employee-search-input petty-cash-search-input';
+        document.body.appendChild(input);
+        expect($('[data-bnav-capture="search"]').textContent).toContain('Buscar movimientos');
+        $('[data-bnav-capture="search"]').click();
+        expect(env.calls).toEqual([]);
+        expect(document.activeElement).toBe(input);
+    });
+
+    test('Buscar en Caja chica sin periodo explica el requisito sin navegar', () => {
+        const { notify } = mount({ activeTab: 'pettycash' });
+        $('[data-bnav-capture="search"]').click();
+        expect(notify).toHaveBeenCalledWith(expect.stringContaining('periodo'), 'info');
+        expect(env.calls).toEqual([]);
+    });
+
     test('al cambiar la conexión vuelve a dibujar la barra', () => {
         mount();
         const handlers = Object.fromEntries(env.win.addEventListener.mock.calls.map(([type, fn]) => [type, fn]));
