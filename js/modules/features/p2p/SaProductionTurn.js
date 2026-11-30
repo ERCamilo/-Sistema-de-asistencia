@@ -1,4 +1,6 @@
-const ORIGIN = 'https://asistencia.erlin.do';
+const CUSTOM_ORIGIN = 'https://asistencia.erlin.do';
+const PAGES_ORIGIN = 'https://ercamilo.github.io';
+const PAGES_ENTRY = '/-Sistema-de-asistencia/';
 const ENDPOINT = 'https://turn-api.erlin.do/turn-creds';
 const TIMEOUT_MS = 2000;
 const installed = new WeakSet();
@@ -86,10 +88,10 @@ async function fetchRelays(root, user, stillCurrent, signal) {
     return stillCurrent() ? parseLease(body, response.headers.get('Date'), performance.now() - started) : null;
 }
 
-async function withRelays(root, user, accountUnchanged, options, defaults) {
+async function withRelays(root, user, sessionStillEligible, options, defaults) {
     const controller = new AbortController();
     const deadlineAt = performance.now() + TIMEOUT_MS;
-    const stillCurrent = () => !controller.signal.aborted && performance.now() < deadlineAt && accountUnchanged();
+    const stillCurrent = () => !controller.signal.aborted && performance.now() < deadlineAt && sessionStillEligible();
     let timeout;
     try {
         const deadline = new Promise(resolve => {
@@ -109,13 +111,22 @@ async function withRelays(root, user, accountUnchanged, options, defaults) {
     }
 }
 
+function isProductionEntry(root, full) {
+    if (root.top !== root || root.SaPublicTurnPreview !== undefined ||
+        root.SaPublicTurnPreviewStatus?.state === 'active') return false;
+    const { origin, pathname } = root.location ?? {};
+    if (origin === CUSTOM_ORIGIN) return pathname === '/' || pathname === '/index.html';
+    // GitHub Pages shares this origin with other projects.
+    return full && origin === PAGES_ORIGIN &&
+        (pathname === PAGES_ENTRY || pathname === PAGES_ENTRY + 'index.html');
+}
+
 export function installSaProductionTurn(root, auth) {
-    if (root.location?.origin !== ORIGIN || root.SaPublicTurnPreview !== undefined ||
-        root.SaPublicTurnPreviewStatus?.state === 'active') return;
     const marker = root.document?.querySelector('meta[name="sa-production-turn"]');
-    if (marker?.content !== 'pilot') return;
-    const pilotUid = marker.getAttribute('data-pilot-uid');
-    if (!validText(pilotUid, 128) || /[^a-zA-Z0-9_-]/.test(pilotUid)) return;
+    const full = marker?.content === 'full';
+    if ((!full && marker?.content !== 'pilot') || !isProductionEntry(root, full)) return;
+    const pilotUid = full ? null : marker.getAttribute('data-pilot-uid');
+    if (!full && (!validText(pilotUid, 128) || /[^a-zA-Z0-9_-]/.test(pilotUid))) return;
 
     const core = root.SaMiniP2P;
     if (!core || typeof core.createRtcSession !== 'function' || !Array.isArray(core.ICE_SERVERS) ||
@@ -124,12 +135,16 @@ export function installSaProductionTurn(root, auth) {
     const create = core.createRtcSession;
     core.createRtcSession = function (options) {
         const user = auth?.currentUser;
+        const uid = user?.uid;
         if (!options || 'iceServers' in options || 'iceTransportPolicy' in options ||
-            user?.uid !== pilotUid || user.isAnonymous !== false) return create.call(this, options);
-        const accountUnchanged = () => auth.currentUser === user && user.uid === pilotUid && user.isAnonymous === false;
-        return withRelays(root, user, accountUnchanged, options, core.ICE_SERVERS).then(config => {
+            typeof uid !== 'string' || !uid || (!full && uid !== pilotUid) ||
+            user.isAnonymous !== false || typeof user.getIdToken !== 'function' ||
+            !isProductionEntry(root, full)) return create.call(this, options);
+        const sessionStillEligible = () => auth.currentUser === user && user.uid === uid &&
+            user.isAnonymous === false && isProductionEntry(root, full);
+        return withRelays(root, user, sessionStillEligible, options, core.ICE_SERVERS).then(config => {
             // Re-check before handing an optional lease across the core boundary.
-            return create.call(this, accountUnchanged() ? config : options);
+            return create.call(this, sessionStillEligible() ? config : options);
         });
     };
     installed.add(core);

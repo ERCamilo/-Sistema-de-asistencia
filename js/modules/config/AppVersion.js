@@ -1,6 +1,7 @@
 // Release logic: pure data and injected IO, without browser globals.
-const APP_VERSION = '1.7.158';
+const APP_VERSION = '1.7.159';
 const CHANGELOG = [
+    { version: '1.7.159', date: '2026-11-28', title: 'Conexión alternativa con Mini', items: ['Las cuentas con sesión iniciada pueden usar una conexión alternativa al enlazar Mini desde las dos direcciones oficiales de la app. Si no está disponible, se conserva la conexión habitual.'] },
     { version: '1.7.158', date: '2026-11-28', title: 'Preparación de conexión P2P opcional', items: ['Prepara el cliente de conexión alternativa para Mini, desactivado en esta versión. Las conexiones actuales no cambian.'] },
     { version: '1.7.157', date: '2026-11-28', title: 'Verificación remota de configuraciones Multiobra', items: ['Antes de recuperar una configuración huérfana, comprueba en Firebase si su obra original existe, tiene un alias o fue eliminada explícitamente.', 'La recuperación se bloquea si el origen no pudo verificarse o la obra todavía existe.', 'El diagnóstico .log incluye códigos de verificación anónimos sin divulgar identificadores personales.'] },
     { version: '1.7.156', date: '2026-11-27', title: 'Nuevos plazos para conservar audios de préstamos', items: ['Elige conservar los audios de préstamos por 1 día, 5 días, 1 semana, 15 días o 31 días (o no guardar), con 1 día como valor predeterminado.', 'Al actualizar, un aviso te permite cambiar al nuevo plazo predeterminado o elegir otro límite directamente.'] },
