@@ -1859,12 +1859,12 @@ function _movementsList(
             const duplicate = duplicatesByMovement.get(m.id);
             const duplicateLabel = duplicate?.confidence === 'exact' ? 'Coincide con' : 'Se parece a';
             const duplicateColor = duplicate?.confidence === 'exact' ? '#dc2626' : '#ea580c';
-            return `<div data-app-fn="pcOpenMovement" data-arg="${m.id}" role="button" tabindex="0" title="Ver / editar detalle"
+            return `<div class="pc-legacy-movement" data-app-fn="pcOpenMovement" data-arg="${m.id}" role="button" tabindex="0" title="Ver / editar detalle"
                 style="display:flex;align-items:center;gap:10px;background:#0f172a;border:1px solid #1e293b;border-radius:9px;padding:10px 12px;cursor:pointer;">
-                <div style="flex:1;min-width:0;">
+                <div class="pc-legacy-movement-main" style="flex:1;min-width:0;">
                     <div style="font-weight:600;font-size:.9rem;display:flex;align-items:center;flex-wrap:wrap;gap:4px 6px;">
                         <span style="font-size:.68rem;color:#38bdf8;font-variant-numeric:tabular-nums;">${formatPettyCashRecordNumber(m.recordNumber)}</span>
-                        ${isGasto ? '🏪' : '💰'} ${esc(titulo)}
+                        <span class="pc-legacy-movement-title">${isGasto ? '🏪' : '💰'} ${esc(titulo)}</span>
                         ${m.reviewPending ? '<span title="Creado automáticamente — toca para revisar y confirmar" style="font-size:.62rem;background:rgba(245,158,11,.18);color:#fbbf24;border:1px solid rgba(245,158,11,.5);padding:1px 7px;border-radius:999px;font-weight:700;">⚠️ Revisar</span>' : ''}
                         ${isGasto && m.hasReceipt ? '<span title="Tiene comprobante">🧾</span>' : ''}
                         ${missingReceiptBadge(m)}
@@ -1878,7 +1878,7 @@ function _movementsList(
                         ⚠ ${duplicateLabel} ${formatPettyCashRecordNumber(duplicate.referenceNumber)} · ${esc(duplicate.referencePeriodLabel)}
                     </button>` : ''}
                 </div>
-                <div style="font-weight:800;color:${color};white-space:nowrap;">${sign} ${rd(m.amount)}</div>
+                <div class="pc-legacy-movement-amount" style="font-weight:800;color:${color};white-space:nowrap;">${sign} ${rd(m.amount)}</div>
                 ${cerrada ? '' : `<button type="button" data-app-fn="pcDeleteMovement" data-arg="${m.id}" data-app-stop="1" aria-label="Eliminar" style="background:transparent;border:none;color:#64748b;cursor:pointer;font-size:1rem;padding:4px 6px;">✕</button>`}
             </div>`;
         }).join('')}

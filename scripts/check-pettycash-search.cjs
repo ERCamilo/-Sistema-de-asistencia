@@ -27,9 +27,9 @@ const file=path.resolve(ROOT,'.'+name);if(!file.startsWith(ROOT+path.sep)){res.w
 fs.readFile(file,(err,b)=>{if(err){res.writeHead(404);return res.end();}res.setHeader('Content-Type',{'.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml'}[path.extname(file)]||'application/octet-stream');res.end(b);});});
 (async()=>{await new Promise(r=>server.listen(0,'127.0.0.1',r));const p=require('puppeteer-core');let b;
 try{b=await p.launch({executablePath:process.env.CHROMIUM_PATH||'/usr/bin/chromium',headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
-for(const width of [320,390,1280])for(const modern of [false,true]){
+for(const width of [320,360,390,1280])for(const modern of [false,true]){
 const ctx=await b.createBrowserContext(),page=await ctx.newPage(),errors=[];
-page.on('pageerror',e=>errors.push(e.message));await page.setViewport({width,height:844});await page.setRequestInterception(true);
+page.on('pageerror',e=>errors.push(e.message));await page.setViewport({width,height:844,isMobile:width<=640,hasTouch:width<=640,deviceScaleFactor:1});await page.setRequestInterception(true);
 const origin='http://127.0.0.1:'+server.address().port;
 page.on('request',r=>r.url().startsWith(origin)||r.url().startsWith('data:')?r.continue():r.abort());
 await page.goto(origin+'/fixture'+(modern?'?new':''));await page.waitForFunction(()=>window.ready);
@@ -47,6 +47,16 @@ assert.equal(await page.$eval(missing,e=>e.getBoundingClientRect().height>=44),t
 await page.click(missing);
 await page.waitForFunction(()=>document.querySelector('[data-app-fn="pcFilterState"][data-arg="respaldo"]')?.getAttribute('aria-pressed')==='true'&&document.querySelector('.pc-wrap').innerText.includes('Ferretería Peña')&&!document.querySelector('.pc-wrap').innerText.includes('Proveedor 59'));
 assert.match(await page.$eval('[data-app-fn="pcOpenMovement"][data-arg="m0"]',e=>e.textContent),/Sin comprobante/);
+if(width<=480){
+ assert.equal(await page.$eval('[data-app-fn="pcOpenMovement"][data-arg="m0"]',card=>{
+  const title=card.querySelector('.pc-legacy-movement-title,.pcn-card-title'),badge=card.querySelector('.pc-missing-receipt-badge,.pcn-state'),amount=card.querySelector('.pc-legacy-movement-amount,.pcn-card-amount');
+  if(!title||!badge||!amount)return false;
+  const box=card.getBoundingClientRect(), fits=e=>{const r=e.getBoundingClientRect();return r.left>=box.left-1&&r.right<=box.right+1&&e.scrollWidth<=e.clientWidth+1;};
+  const a=badge.getBoundingClientRect(),b=amount.getBoundingClientRect(),overlap=a.left<b.right&&a.right>b.left&&a.top<b.bottom&&a.bottom>b.top;
+  return fits(title)&&fits(badge)&&fits(amount)&&!overlap&&document.documentElement.scrollWidth<=innerWidth;
+ }),true,'mobile card text, badge and amount must fit without overlap');
+}
+
 await page.click(missing);
 await page.waitForFunction(()=>document.querySelector('[data-app-fn="pcFilterState"][data-arg="respaldo"]')?.getAttribute('aria-pressed')==='false'&&document.querySelector('.pc-wrap').innerText.includes('Proveedor 59'));
 assert.equal(await page.evaluate(()=>snapshot()===initial),true);
