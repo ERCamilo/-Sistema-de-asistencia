@@ -58,6 +58,7 @@ import { createAuthStartupGuard, runAuthStartupAfterDrain } from './modules/serv
 import { projectContext, peekEntityScope } from './modules/features/projects/ProjectContext.js';
 import { projectStore } from './modules/features/projects/ProjectStore.js';
 import { auth, onAuthStateChanged as subscribeVoiceSession } from './modules/data/firebase.js';
+import { installSaProductionTurn } from './modules/features/p2p/SaProductionTurn.js';
 import { VoiceNameEnrollmentUI } from './modules/features/voice/VoiceNameEnrollmentUI.js';
 import { NfcIntegration } from './modules/features/nfc/NfcIntegration.js';
 import { VoiceMvpUI } from './modules/features/voice/VoiceUI.js';
@@ -245,6 +246,8 @@ import { VirtualScrollComponent } from './modules/components/VirtualScroll.js';
 import { ExportService } from './modules/services/ExportService.js';
 import { MaintenanceUI } from './modules/ui/MaintenanceUI.js';
 import { SystemAlertsManager } from './modules/components/SystemAlertsManager.js';
+
+installSaProductionTurn(window, auth);
 
 // Inicializar SystemAlertsManager globalmente
 window._systemAlerts = new SystemAlertsManager();
