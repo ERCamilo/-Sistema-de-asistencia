@@ -1,6 +1,14 @@
 {
-  "version": "1.7.159",
+  "version": "1.7.160",
   "changelog": [
+    {
+      "version": "1.7.160",
+      "date": "2026-11-30",
+      "title": "Corrección de arranque de la aplicación instalada",
+      "items": [
+        "Corrige el error ERR_FAILED al abrir la aplicación instalada y sus accesos directos. Conserva la identidad de instalación y los datos locales."
+      ]
+    },
     {
       "version": "1.7.159",
       "date": "2026-11-28",

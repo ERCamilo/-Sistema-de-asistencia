@@ -1,6 +1,7 @@
 // Release logic: pure data and injected IO, without browser globals.
-const APP_VERSION = '1.7.159';
+const APP_VERSION = '1.7.160';
 const CHANGELOG = [
+    { version: '1.7.160', date: '2026-11-30', title: 'Corrección de arranque de la aplicación instalada', items: ['Corrige el error ERR_FAILED al abrir la aplicación instalada y sus accesos directos. Conserva la identidad de instalación y los datos locales.'] },
     { version: '1.7.159', date: '2026-11-28', title: 'Conexión alternativa con Mini', items: ['Las cuentas con sesión iniciada pueden usar una conexión alternativa al enlazar Mini desde las dos direcciones oficiales de la app. Si no está disponible, se conserva la conexión habitual.'] },
     { version: '1.7.158', date: '2026-11-28', title: 'Preparación de conexión P2P opcional', items: ['Prepara el cliente de conexión alternativa para Mini, desactivado en esta versión. Las conexiones actuales no cambian.'] },
     { version: '1.7.157', date: '2026-11-28', title: 'Verificación remota de configuraciones Multiobra', items: ['Antes de recuperar una configuración huérfana, comprueba en Firebase si su obra original existe, tiene un alias o fue eliminada explícitamente.', 'La recuperación se bloquea si el origen no pudo verificarse o la obra todavía existe.', 'El diagnóstico .log incluye códigos de verificación anónimos sin divulgar identificadores personales.'] },

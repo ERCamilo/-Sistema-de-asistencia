@@ -18,10 +18,17 @@ describe('recursos offline del rediseño de Personal', () => {
         );
 
         expect(manifest.id).toBe('./index.html');
-        expect(manifest.start_url).toBe('./index.html');
+        expect(manifest.start_url).toBe('./');
         expect(manifest.scope).toBe('./');
+        // Relative scope: both root deployments and subdirectories must stay same-origin.
+        const manifestUrl = 'https://app.test/subdir/manifest.json';
+        const scope = new URL(manifest.scope, manifestUrl);
+        expect(new URL(manifest.start_url, manifestUrl).href).toBe(scope.href);
+        expect(new URL(manifest.file_handlers[0].action, manifestUrl).href).toBe(scope.href);
         manifest.shortcuts.forEach(shortcut => {
-            expect(shortcut.url).toMatch(/^\.\/index\.html\?/);
+            expect(new URL(shortcut.url, manifestUrl).origin).toBe(scope.origin);
+            expect(new URL(shortcut.url, manifestUrl).pathname).toBe(scope.pathname);
+            expect(shortcut.url).toMatch(/^\.\/\?/);
         });
     });
 });
