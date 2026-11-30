@@ -164,6 +164,8 @@ function renderFrame() {
     // Preservar foco
     const activeEl = document.activeElement;
     const isSearchActive = activeEl && activeEl.classList?.contains('employee-search-input');
+    const searchTab = state.activeTab;
+    const isPettyCashSearch = isSearchActive && activeEl.classList.contains('petty-cash-search-input');
     const searchCursorPos = isSearchActive ? activeEl.selectionStart : null;
     const searchValue = isSearchActive ? activeEl.value : null;
 
@@ -203,10 +205,17 @@ function renderFrame() {
     // Restaurar foco del buscador
     if (isSearchActive) {
         requestAnimationFrame(() => {
-            const input = document.querySelector('.employee-search-input');
+            if (state.activeTab !== searchTab) return;
+            const input = document.querySelector(isPettyCashSearch
+                ? '.petty-cash-search-input' : '.employee-search-input:not(.petty-cash-search-input)');
             if (input) {
+                // Do not reset the cursor after a newer keystroke or steal
+                // focus from another control in the same frame.
+                if (isPettyCashSearch && (document.activeElement === input
+                    || input.value !== searchValue
+                    || (document.activeElement !== document.body && document.activeElement !== activeEl))) return;
                 input.focus();
-                if (searchValue !== null && input.value !== searchValue) {
+                if (!isPettyCashSearch && searchValue !== null && input.value !== searchValue) {
                     input.value = searchValue;
                 }
                 const pos = searchCursorPos !== null ? searchCursorPos : input.value.length;

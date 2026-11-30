@@ -293,3 +293,46 @@ textarea.pcn-input { padding: 10px 12px; resize: vertical; }
 .pcc-btn--primary { background: #06b6d4; border-color: #06b6d4; color: #081a24; font-weight: 600; }
 .pcc-btn[disabled] { opacity: .5; cursor: not-allowed; }
 .pcc[aria-busy="true"] .pcc-btn--primary { cursor: progress; }
+
+/* Missing receipt is distinct from a local attachment waiting for upload. */
+.pc-search-bar { margin-bottom: 10px; }
+.pc-missing-receipt-filter {
+    display: inline-flex; align-items: center; gap: 7px; min-height: 44px;
+    padding: 8px 12px; border: 1px solid #b45309; border-radius: 9px;
+    color: #fcd34d; background: #29211a; font: inherit; font-size: .8rem;
+    cursor: pointer;
+}
+.pc-missing-receipt-filter[aria-pressed="true"] { background: #fbbf24; color: #29211a; }
+.pc-missing-receipt-filter:focus-visible { outline: 2px solid #38bdf8; outline-offset: 2px; }
+.pc-missing-receipt-badge {
+    display: inline-block; color: #fcd34d; background: #29211a;
+    border: 1px solid #b45309; border-radius: 6px;
+    padding: 2px 6px; font-size: .68rem; font-weight: 700;
+}
+.pcn-state[data-pcn-state="respaldo"] { color: #fcd34d; }
+.pcn-filter[data-arg="respaldo"] { min-height: 44px; }
+
+/* Keep the supplier, receipt badge and amount on separate, readable rows
+   on narrow screens, rather than squeezing the metadata into one column. */
+@media (max-width: 480px) {
+    .pc-wrap .pc-legacy-movement {
+        display: grid !important;
+        grid-template-columns: minmax(0, 1fr) 44px;
+        gap: 6px 8px !important;
+    }
+    .pc-wrap .pc-legacy-movement-main { grid-column: 1 / -1; overflow-wrap: anywhere; }
+    .pc-wrap .pc-legacy-movement-title { min-width: 0; overflow-wrap: anywhere; }
+    .pc-wrap .pc-legacy-movement-amount { grid-column: 1; }
+    .pc-wrap .pc-legacy-movement > [data-app-fn="pcDeleteMovement"] {
+        grid-column: 2; min-width: 44px; min-height: 44px;
+    }
+    .pcn-card {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 5px;
+        padding: 10px 52px 10px 12px;
+    }
+    .pcn-card-title { white-space: normal; overflow-wrap: anywhere; }
+    .pcn-card-side { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; text-align: left; }
+    .pcn-state { margin-top: 0; }
+    .pcn-del { width: 44px; height: 44px; top: 2px; right: 2px; }
+}

@@ -31,6 +31,7 @@
     "test:payroll-controls": "node scripts/check-payroll-controls.cjs",
     "test:payroll-filter": "node scripts/check-payroll-in-payroll.cjs",
     "test:employee-position-leaders": "node scripts/check-employee-position-leaders.cjs",
+    "test:pettycash-search": "node scripts/check-pettycash-search.cjs",
     "test:pwa-launch": "node scripts/check-pwa-launch.cjs",
     "test:app-updates": "node scripts/check-app-updates.cjs",
     "test:release": "node scripts/release-manifest.cjs --check --release",

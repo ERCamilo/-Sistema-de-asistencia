@@ -96,6 +96,11 @@ jobs:
           CHROMIUM_PATH: /usr/bin/google-chrome
         run: npm run test:photo-viewer
 
+      - name: Petty cash search in Chromium
+        env:
+          CHROMIUM_PATH: /usr/bin/google-chrome
+        run: npm run test:pettycash-search
+
       - name: Installed PWA launch in Chromium (308 redirects, online and offline)
         env:
           CHROMIUM_PATH: /usr/bin/google-chrome

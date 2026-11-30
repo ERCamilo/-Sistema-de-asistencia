@@ -19,7 +19,7 @@ export const RECEIPT_STATES = Object.freeze({
     revisar:  Object.freeze({ label: 'Por revisar',  hint: 'Hay datos que confirmar',         color: '#f59e0b' }),
     consumo:  Object.freeze({ label: 'Consumo',      hint: 'Sin crédito fiscal',              color: '#6d7d99' }),
     otra:     Object.freeze({ label: 'Otra empresa', hint: 'No está a nombre de la empresa',  color: '#ef4444' }),
-    respaldo: Object.freeze({ label: 'Sin respaldo', hint: 'Falta foto de la factura',        color: '#f59e0b' })
+    respaldo: Object.freeze({ label: 'Sin comprobante', hint: 'Falta foto o PDF de la factura',        color: '#f59e0b' })
 });
 
 const ATTENTION = new Set(['revisar', 'respaldo', 'otra']);
@@ -37,9 +37,13 @@ const hasNcf = (movement) => String(movement?.ncf ?? '').replace(/[\s-]/g, '') !
  * @param {{period?:object, movements?:object[], today?:string, companyRnc?:string|null}} [context]
  * @returns {{key:string, issues:object[], notes:object[]}}
  */
+export function isMissingReceipt(movement) {
+    return movement?.type === 'gasto' && !movement.hasReceipt && !movement.receiptStatus;
+}
+
 export function movementReviewState(movement, context = {}) {
     if (!movement || movement.type !== 'gasto') return { key: 'reposicion', issues: [], notes: [] };
-    if (!movement.hasReceipt && !movement.receiptStatus) return { key: 'respaldo', issues: [], notes: [] };
+    if (isMissingReceipt(movement)) return { key: 'respaldo', issues: [], notes: [] };
 
     const issues = checkReceipt(movement, context);
     const notes = receiptNotes(movement);
