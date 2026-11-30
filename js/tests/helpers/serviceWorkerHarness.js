@@ -73,6 +73,7 @@ export function loadServiceWorker({ network, manifest = [], timeScale = 50 } = {
     }
 
     const self = {
+        registration: { scope: BASE },
         location: { origin: ORIGIN, href: `${ORIGIN}/sw.js` },
         addEventListener: (type, fn) => { listeners[type] = fn; },
         skipWaiting: async () => {},

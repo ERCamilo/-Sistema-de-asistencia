@@ -3,7 +3,7 @@
     "short_name": "Asistencia",
     "id": "./index.html",
     "description": "Sistema completo de control de asistencia para construcción con funcionalidad offline",
-    "start_url": "./index.html",
+    "start_url": "./",
     "display": "standalone",
     "background_color": "#0f172a",
     "theme_color": "#06b6d4",
@@ -47,7 +47,7 @@
             "name": "Registrar Asistencia",
             "short_name": "Asistencia",
             "description": "Marcar asistencia del día",
-            "url": "./index.html?tab=attendance",
+            "url": "./?tab=attendance",
             "icons": [
                 {
                     "src": "icon-192.png",
@@ -59,7 +59,7 @@
             "name": "Ver Dashboard",
             "short_name": "Dashboard",
             "description": "Ver estadísticas",
-            "url": "./index.html?tab=dashboard",
+            "url": "./?tab=dashboard",
             "icons": [
                 {
                     "src": "icon-192.png",
@@ -72,7 +72,7 @@
     "prefer_related_applications": false,
     "file_handlers": [
         {
-            "action": "./index.html",
+            "action": "./",
             "accept": {
                 "application/json": [".json"]
             },

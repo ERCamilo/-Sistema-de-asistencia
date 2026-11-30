@@ -96,6 +96,11 @@ jobs:
           CHROMIUM_PATH: /usr/bin/google-chrome
         run: npm run test:photo-viewer
 
+      - name: Installed PWA launch in Chromium (308 redirects, online and offline)
+        env:
+          CHROMIUM_PATH: /usr/bin/google-chrome
+        run: npm run test:pwa-launch
+
       - name: App update and release notes in Chromium
         env:
           CHROMIUM_PATH: /usr/bin/google-chrome

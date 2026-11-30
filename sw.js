@@ -6,7 +6,7 @@
  * Formato: YYYY.MMDD.HHmm — NO editar manualmente.
  */
 
-const CACHE_VERSION = '2026.1130.030306'
+const CACHE_VERSION = '2026.1130.114401'
 const CACHE_NAME = `asistencia-v${CACHE_VERSION}`;
 
 // Grafo completo de módulos de arranque, generado por scripts/sw-precache.cjs
@@ -620,13 +620,38 @@ async function networkFirstWithDeadline(request, event, init) {
  * Network First: Intenta red primero. Si falla o tarda demasiado, sirve desde cache.
  * Ideal para navegación HTML (siempre obtener la más reciente).
  */
+// A navigation request uses redirect:manual. Chromium rejects a followed
+// redirect returned by respondWith(), even when its final status is 200.
+// Cloudflare Pages canonicalizes index.html to the directory URL. Preserve
+// the installed legacy entry (and its query) while serving the same shell.
+function safeShellNavigationResponse(request, response) {
+    if (!response?.redirected) return response;
+    const root = new URL('./', self.registration.scope);
+    const index = new URL('index.html', root);
+    const source = new URL(request.url);
+    const target = new URL(response.url);
+    const isEntry = url => url.origin === root.origin
+        && (url.pathname === root.pathname || url.pathname === index.pathname);
+    if (!isEntry(source) || !isEntry(target) || !response.ok
+        || !/text\/html/i.test(response.headers.get('Content-Type') || '')) return response;
+    // Only reconstruct a verified same-scope HTML response. Its body and
+    // headers are retained; the synthetic response has no redirect history.
+    return new Response(response.body, {
+        status: response.status, statusText: response.statusText, headers: response.headers
+    });
+}
+
 async function networkFirst(request, event) {
     try {
-        return await networkFirstWithDeadline(request, event);
+        return safeShellNavigationResponse(request, await networkFirstWithDeadline(request, event));
     } catch (error) {
-        // Fallback: devolver index.html cacheado (SPA)
-        const fallback = await caches.match('./index.html');
-        if (fallback) return fallback;
+        // Prefer the selected version even for uncached query-string launches.
+        const root = new URL('./', self.registration.scope).href;
+        const entry = new Request(root);
+        const fallback = await getSelectedShellResponse(entry, null)
+            || await (await caches.open(CACHE_NAME)).match(root)
+            || await caches.match('./index.html');
+        if (fallback) return safeShellNavigationResponse(request, fallback);
 
         return new Response('App no disponible offline', {
             status: 503,
