@@ -13,7 +13,7 @@ const fixture='<!doctype html><meta charset="utf-8"><meta name="viewport" conten
 "import {renderBottomNav,initBottomNav} from '/js/modules/ui/navigation/BottomNav.js';",
 "import {setProjectsEnabled} from '/js/modules/config/FeatureFlags.js';",
 "setProjectsEnabled(false);await loadPettyCashLocal();registerPettyCashGlobals();",
-"const movs=Array.from({length:60},(_,i)=>({id:'m'+i,recordNumber:i+1,projectId:'p',periodId:'per',type:'gasto',amount:100+i,date:'2026-11-10',paidTo:i===0?'Ferretería Peña':'Proveedor '+i,description:i===0?'Cemento especial':'Compra',category:'Materiales',updatedAt:100+i}));",
+"const movs=Array.from({length:60},(_,i)=>({id:'m'+i,recordNumber:i+1,projectId:'p',periodId:'per',type:'gasto',amount:100+i,date:'2026-11-10',paidTo:i===0?'Ferretería Peña':'Proveedor '+i,description:i===0?'Cemento especial':'Compra',category:'Materiales',updatedAt:100+i,hasReceipt:i>0,receiptStatus:i>0?'uploaded':undefined}));",
 "stateManager.setState({activeTab:'pettycash',settings:{...state.settings,newPettyCashScreen:new URLSearchParams(location.search).has('new')},pettyCash:{projects:[{id:'p',name:'Obra'}],periods:[{id:'per',projectId:'p',label:'Noviembre',status:'abierta',openingDate:'2026-11-01'}],movements:movs,selectedProjectId:'p',selectedPeriodId:'per',movementSortBy:'recordNumber',movementSortDirection:'desc',movementSearchQuery:'',movementVisibleCount:50,receiptQueueHiddenIds:[],screenFilter:'todos'}},{silent:true});",
 "window.render=render;window.changeTab=t=>{stateManager.setState({activeTab:t});};window.openEmpleadosPersonal=()=>window.changeTab('employees');",
 "setRootComponent(()=>PettyCashTab()+renderBottomNav(state,{win:window}));initBottomNav({getState:()=>state,notify:()=>{},refresh:render});",
@@ -41,7 +41,15 @@ await page.type(sel,'ferreteria pena',{delay:30});await page.waitForFunction(()=
 await page.waitForFunction(()=>document.querySelector('.pc-wrap').innerText.includes('Ferretería Peña')&&!document.querySelector('.pc-wrap').innerText.includes('Proveedor 59'));
 assert.equal(await page.evaluate(()=>document.activeElement?.matches('.petty-cash-search-input')),true);
 await page.click('[data-app-fn="pcClearMovementSearch"]');await page.waitForFunction(()=>query()===''&&document.querySelector('.pc-wrap').innerText.includes('Proveedor 59'));
+const missing='[data-app-fn="pcFilterState"][data-arg="respaldo"]';
+assert.match(await page.$eval(missing,e=>e.textContent),/Sin comprobante\s*1/);
+assert.equal(await page.$eval(missing,e=>e.getBoundingClientRect().height>=44),true);
+await page.click(missing);
+await page.waitForFunction(()=>document.querySelector('[data-app-fn="pcFilterState"][data-arg="respaldo"]')?.getAttribute('aria-pressed')==='true'&&document.querySelector('.pc-wrap').innerText.includes('Ferretería Peña')&&!document.querySelector('.pc-wrap').innerText.includes('Proveedor 59'));
+assert.match(await page.$eval('[data-app-fn="pcOpenMovement"][data-arg="m0"]',e=>e.textContent),/Sin comprobante/);
+await page.click(missing);
+await page.waitForFunction(()=>document.querySelector('[data-app-fn="pcFilterState"][data-arg="respaldo"]')?.getAttribute('aria-pressed')==='false'&&document.querySelector('.pc-wrap').innerText.includes('Proveedor 59'));
 assert.equal(await page.evaluate(()=>snapshot()===initial),true);
-assert.deepEqual(errors,[]);await ctx.close();console.log('PASS '+width+'px '+(modern?'new':'legacy')+': visible, context search, typing/filtering beyond first 50, clear, no writes');
+assert.deepEqual(errors,[]);await ctx.close();console.log('PASS '+width+'px '+(modern?'new':'legacy')+': visible, context search, typing/filtering beyond first 50, clear, missing receipt filter, records unchanged');
 }
 }finally{await b?.close();server.close();}})().catch(e=>{console.error(e);process.exitCode=1;server.close();});

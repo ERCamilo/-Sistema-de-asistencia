@@ -46,7 +46,7 @@ import { createReceiptQueueProcessor } from './PettyCashReceiptProcessor.js';
 import { createReceiptCamera } from './PettyCashCamera.js';
 import { createCameraDiagnostics } from './PettyCashCameraDiagnostics.js';
 import { receiptReviewState, checkReceipt, fixesFor } from './PettyCashReceiptChecks.js';
-import { movementReviewState, reviewFilterCounts, needsAttention } from './PettyCashReceiptReview.js';
+import { isMissingReceipt, movementReviewState, reviewFilterCounts, needsAttention } from './PettyCashReceiptReview.js';
 import { screenHTML } from './PettyCashScreen.js';
 import { receiptFileName, downloadReceipt, shareReceipt } from './PettyCashReceiptShare.js';
 import { isValidBox } from './PettyCashBoxMath.js';
@@ -994,6 +994,7 @@ export function PettyCashTab() {
             d.selectedProjectId = next;
             d.selectedPeriodId = null;
             d.movementSearchQuery = '';
+            if (d.screenFilter === 'respaldo') d.screenFilter = 'todos';
             persist();
         }
     }
@@ -1269,10 +1270,12 @@ function _periodPanel(period, top = '') {
     const visibleMovs = movs.filter((movement) =>
         !hiddenReceiptIds.has(movement.id) || !isEmptyReceiptPlaceholder(movement)
     );
-    const reviewMovs = visibleMovs.filter((movement) => movement.reviewPending === true);
-    const historyMovs = visibleMovs.filter((movement) => movement.reviewPending !== true);
+    const missingOnly = d.screenFilter === 'respaldo';
     const movementSearchQuery = String(d.movementSearchQuery || '').slice(0, 120);
-    const searchedMovs = filterPettyCashMovements(historyMovs, movementSearchQuery);
+    const missingMatches = filterPettyCashMovements(visibleMovs, movementSearchQuery).filter(isMissingReceipt);
+    const reviewMovs = (missingOnly ? missingMatches : visibleMovs).filter((movement) => movement.reviewPending === true);
+    const historyMovs = visibleMovs.filter((movement) => movement.reviewPending !== true);
+    const searchedMovs = filterPettyCashMovements(missingOnly ? historyMovs.filter(isMissingReceipt) : historyMovs, movementSearchQuery);
     const sortedMovs = sortPettyCashMovements(searchedMovs, {
         field: d.movementSortBy,
         direction: d.movementSortDirection
@@ -1337,7 +1340,7 @@ function _periodPanel(period, top = '') {
         ${_reviewPendingMovementsTable(reviewMovs, cerrada, duplicatesByMovement)}
         <section data-petty-cash-history style="margin-top:${reviewMovs.length ? '16px' : '0'};">
         <div style="font-size:.72rem;font-weight:850;letter-spacing:.06em;color:#94a3b8;margin:0 0 8px;text-transform:uppercase;">Historial del período</div>
-        ${_movementSearchControl(movementSearchQuery)}
+        ${_movementSearchControl(movementSearchQuery, { count: missingMatches.length, active: missingOnly })}
         ${_duplicateSummary(searchedMovs, duplicatesByMovement)}
         ${_movementSortControls(d, searchedMovs.length, historyMovs.length)}
         ${_movementsList(page.items, cerrada, {
@@ -1692,8 +1695,8 @@ function _movementEditForm(mov, cerrada) {
     </div>`;
 }
 
-function _movementSearchControl(query) {
-    return `<div style="position:relative;margin:0 0 10px;">
+function _movementSearchControl(query, missing = null) {
+    return `<div class="pc-search-bar"><div style="position:relative;margin:0 0 10px;">
         <span aria-hidden="true" style="position:absolute;left:11px;top:50%;transform:translateY(-50%);color:#64748b;display:flex;pointer-events:none;">
             ${icons.get('search', { size: 17 })}
         </span>
@@ -1705,6 +1708,8 @@ function _movementSearchControl(query) {
             style="width:100%;min-height:44px;background:#172033;color:#f8fafc;border:1px solid #334155;border-radius:9px;padding:8px ${query ? '52px' : '12px'} 8px 38px;font-size:.82rem;outline:none;">
         ${query ? `<button type="button" data-app-fn="pcClearMovementSearch" aria-label="Limpiar búsqueda"
             style="position:absolute;right:0;top:50%;transform:translateY(-50%);width:44px;height:44px;background:#334155;color:#fff;border:none;border-radius:7px;display:grid;place-items:center;cursor:pointer;">✕</button>` : ''}
+    </div>
+    ${missing ? `<button type="button" class="pc-missing-receipt-filter" data-app-fn="pcFilterState" data-arg="respaldo" aria-pressed="${missing.active}" title="Mostrar solo gastos sin comprobante">${icons.get('alert-circle', { size: 16 })} Sin comprobante <b>${missing.count}</b></button>` : ''}
     </div>`;
 }
 
@@ -1751,6 +1756,10 @@ function _duplicateSummary(movements, duplicatesByMovement) {
         <strong>${count} registro${count === 1 ? '' : 's'} requiere${count === 1 ? '' : 'n'} revisión por posible duplicado.</strong>
         La app no elimina datos automáticamente.
     </div>`;
+}
+
+function missingReceiptBadge(movement) {
+    return isMissingReceipt(movement) ? '<span class="pc-missing-receipt-badge" data-pc-missing-receipt>Sin comprobante</span>' : '';
 }
 
 function _reviewPendingMovementsTable(
@@ -1800,6 +1809,7 @@ function _reviewPendingMovementsTable(
                                 <div style="font-weight:750;color:#f8fafc;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(title)}</div>
                                 <div style="font-size:.66rem;color:#94a3b8;margin-top:2px;">${movement.ncf ? `NCF: ${esc(movement.ncf)}` : esc(movement.category || 'Datos pendientes de confirmar')}</div>
                                 ${duplicate ? '<div style="font-size:.64rem;color:#fdba74;margin-top:3px;">⚠ Posible duplicado</div>' : ''}
+                                ${missingReceiptBadge(movement)}
                                 ${isExpense && receiptBackupState(movement) ? `<div style="margin-top:4px;">${receiptBackupBadge(movement)}</div>` : ''}
                             </td>
                             <td class="pc-review-date" style="padding:10px;color:#cbd5e1;white-space:nowrap;">${esc(formatPettyCashDate(receiptDate(movement)))}</td>
@@ -1857,6 +1867,7 @@ function _movementsList(
                         ${isGasto ? '🏪' : '💰'} ${esc(titulo)}
                         ${m.reviewPending ? '<span title="Creado automáticamente — toca para revisar y confirmar" style="font-size:.62rem;background:rgba(245,158,11,.18);color:#fbbf24;border:1px solid rgba(245,158,11,.5);padding:1px 7px;border-radius:999px;font-weight:700;">⚠️ Revisar</span>' : ''}
                         ${isGasto && m.hasReceipt ? '<span title="Tiene comprobante">🧾</span>' : ''}
+                        ${missingReceiptBadge(m)}
                         ${isGasto ? receiptBackupBadge(m) : ''}
                         ${isGasto && m.category ? `<span style="font-size:.68rem;background:#1e293b;border:1px solid #334155;padding:1px 7px;border-radius:999px;color:#94a3b8;">${esc(m.category)}</span>` : ''}
                     </div>
@@ -2085,6 +2096,7 @@ export function registerPettyCashGlobals() {
         d.selectedProjectId = p.id;
         d.selectedPeriodId = null;
         d.movementSearchQuery = '';
+        if (d.screenFilter === 'respaldo') d.screenFilter = 'todos';
         persist(); saveProject(p, 'Proyecto creado'); window.render?.();
     };
 
@@ -2099,6 +2111,7 @@ export function registerPettyCashGlobals() {
         d.selectedProjectId = id || null;
         d.selectedPeriodId = null;
         d.movementSearchQuery = '';
+        if (d.screenFilter === 'respaldo') d.screenFilter = 'todos';
         d.form = null; d.periodForm = null; d.editMov = null;
         persist(); window.render?.();
     };
@@ -2173,6 +2186,7 @@ export function registerPettyCashGlobals() {
         d.periods.push(per);
         d.selectedPeriodId = per.id;
         d.movementSearchQuery = '';
+        if (d.screenFilter === 'respaldo') d.screenFilter = 'todos';
         d.movementVisibleCount = DEFAULT_PETTY_CASH_PAGE_SIZE;
         d.form = null; d.periodForm = null; d.editMov = null;
         persist(); savePeriod(per, 'Periodo creado'); refreshLiveMovementScope(); window.render?.();
@@ -2182,6 +2196,7 @@ export function registerPettyCashGlobals() {
         const d = pc();
         d.selectedPeriodId = id;
         d.movementSearchQuery = '';
+        if (d.screenFilter === 'respaldo') d.screenFilter = 'todos';
         d.movementVisibleCount = DEFAULT_PETTY_CASH_PAGE_SIZE;
         d.form = null; d.periodForm = null; d.editMov = null;
         persist(); window.render?.();
@@ -2472,7 +2487,9 @@ export function registerPettyCashGlobals() {
     window.pcFilterState = (key) => {
         const valid = ['todos', 'revisar', 'respaldo', 'consumo', 'otra', 'leida'];
         if (!valid.includes(key)) return;
-        pc().screenFilter = key;
+        const d = pc();
+        d.screenFilter = key === 'respaldo' && d.screenFilter === key ? 'todos' : key;
+        d.movementVisibleCount = DEFAULT_PETTY_CASH_PAGE_SIZE;
         window.render?.();
     };
     window.pcToggleReviewFirst = () => {

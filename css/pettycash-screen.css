@@ -293,3 +293,21 @@ textarea.pcn-input { padding: 10px 12px; resize: vertical; }
 .pcc-btn--primary { background: #06b6d4; border-color: #06b6d4; color: #081a24; font-weight: 600; }
 .pcc-btn[disabled] { opacity: .5; cursor: not-allowed; }
 .pcc[aria-busy="true"] .pcc-btn--primary { cursor: progress; }
+
+/* Missing receipt is distinct from a local attachment waiting for upload. */
+.pc-search-bar { margin-bottom: 10px; }
+.pc-missing-receipt-filter {
+    display: inline-flex; align-items: center; gap: 7px; min-height: 44px;
+    padding: 8px 12px; border: 1px solid #b45309; border-radius: 9px;
+    color: #fcd34d; background: #29211a; font: inherit; font-size: .8rem;
+    cursor: pointer;
+}
+.pc-missing-receipt-filter[aria-pressed="true"] { background: #fbbf24; color: #29211a; }
+.pc-missing-receipt-filter:focus-visible { outline: 2px solid #38bdf8; outline-offset: 2px; }
+.pc-missing-receipt-badge {
+    display: inline-block; color: #fcd34d; background: #29211a;
+    border: 1px solid #b45309; border-radius: 6px;
+    padding: 2px 6px; font-size: .68rem; font-weight: 700;
+}
+.pcn-state[data-pcn-state="respaldo"] { color: #fcd34d; }
+.pcn-filter[data-arg="respaldo"] { min-height: 44px; }

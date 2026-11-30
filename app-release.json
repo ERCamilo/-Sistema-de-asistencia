@@ -6,7 +6,8 @@
       "date": "2026-11-30",
       "title": "Buscador de Caja chica",
       "items": [
-        "Restablece el buscador de movimientos en pantallas pequeñas. Desde Caja chica, Buscar enfoca los movimientos del periodo sin cambiar a Personal."
+        "Restablece el buscador de movimientos en pantallas pequeñas. Desde Caja chica, Buscar enfoca los movimientos del periodo sin cambiar a Personal.",
+        "Identifica y filtra gastos sin comprobante, diferenciándolos de comprobantes pendientes de subir."
       ]
     },
     {

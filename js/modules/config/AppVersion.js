@@ -1,7 +1,7 @@
 // Release logic: pure data and injected IO, without browser globals.
 const APP_VERSION = '1.7.161';
 const CHANGELOG = [
-    { version: '1.7.161', date: '2026-11-30', title: 'Buscador de Caja chica', items: ['Restablece el buscador de movimientos en pantallas pequeñas. Desde Caja chica, Buscar enfoca los movimientos del periodo sin cambiar a Personal.'] },
+    { version: '1.7.161', date: '2026-11-30', title: 'Buscador de Caja chica', items: ['Restablece el buscador de movimientos en pantallas pequeñas. Desde Caja chica, Buscar enfoca los movimientos del periodo sin cambiar a Personal.', 'Identifica y filtra gastos sin comprobante, diferenciándolos de comprobantes pendientes de subir.'] },
     { version: '1.7.160', date: '2026-11-30', title: 'Corrección de arranque de la aplicación instalada', items: ['Corrige el error ERR_FAILED al abrir la aplicación instalada y sus accesos directos. Conserva la identidad de instalación y los datos locales.'] },
     { version: '1.7.159', date: '2026-11-28', title: 'Conexión alternativa con Mini', items: ['Las cuentas con sesión iniciada pueden usar una conexión alternativa al enlazar Mini desde las dos direcciones oficiales de la app. Si no está disponible, se conserva la conexión habitual.'] },
     { version: '1.7.158', date: '2026-11-28', title: 'Preparación de conexión P2P opcional', items: ['Prepara el cliente de conexión alternativa para Mini, desactivado en esta versión. Las conexiones actuales no cambian.'] },

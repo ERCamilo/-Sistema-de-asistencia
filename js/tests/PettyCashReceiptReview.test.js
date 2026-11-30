@@ -28,7 +28,7 @@ describe('RECEIPT_STATES', () => {
             expect(RECEIPT_STATES[key].color).toMatch(/^#[0-9a-f]{6}$/i);
         }
         expect(RECEIPT_STATES.otra.label).toBe('Otra empresa');
-        expect(RECEIPT_STATES.respaldo.label).toBe('Sin respaldo');
+        expect(RECEIPT_STATES.respaldo.label).toBe('Sin comprobante');
     });
     test('revisar, respaldo y otra piden atención; el resto no', () => {
         expect(['revisar', 'respaldo', 'otra'].every(needsAttention)).toBe(true);
