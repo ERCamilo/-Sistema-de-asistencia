@@ -1,4 +1,4 @@
-jest.mock('../modules/features/notes/NotesCenterRollout.js', () => ({ NOTES_CENTER_CARDS_ENABLED: true }));
+jest.mock('../modules/features/notes/NotesCenterRollout.js', () => ({ ...jest.requireActual('../modules/features/notes/NotesCenterRollout.js'), NOTES_CENTER_CARDS_ENABLED: true }));
 import fs from 'fs';
 import { state, stateManager } from '../modules/core/AppState.js';
 import { getDateKey } from '../modules/utils/DateUtils.js';

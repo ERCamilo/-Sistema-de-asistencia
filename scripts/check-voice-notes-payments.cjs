@@ -43,7 +43,7 @@ let testCardsEnabled=false;
 const server=http.createServer((req,res)=>{
  const pathname=new URL(req.url,'http://fixture').pathname;
  if(pathname==='/fixture'){res.setHeader('Content-Type','text/html');res.end(fixture);return;}
- if(pathname==='/js/modules/features/notes/NotesCenterRollout.js' && testCardsEnabled){res.setHeader('Content-Type','text/javascript');res.end('export const NOTES_CENTER_CARDS_ENABLED = true;');return;}
+ if(pathname==='/js/modules/features/notes/NotesCenterRollout.js' && testCardsEnabled){res.setHeader('Content-Type','text/javascript');res.end('export const NOTES_CENTER_CARDS_ENABLED = true; export const NOTES_CARD_BACKGROUND_ENABLED = false; export const ATTENDANCE_TOMBSTONE_COMPACTION_ENABLED = false;');return;}
  if(pathname==='/js/modules/data/firebase.js'){res.setHeader('Content-Type','text/javascript');res.end(firebaseStub);return;}
  if(pathname==='/js/modules/services/PersistenceService.js' && !req.url.includes('?original')){res.setHeader('Content-Type','text/javascript');res.end('export * from \'./PersistenceService.js?original\'; export function saveApplicationData(){window.saveCount++;return {localOk:true};}');return;}
  const file=path.resolve(ROOT,'.'+pathname);if(!file.startsWith(ROOT+path.sep)){res.writeHead(403).end();return;}

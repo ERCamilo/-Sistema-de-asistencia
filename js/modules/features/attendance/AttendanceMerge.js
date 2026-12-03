@@ -28,6 +28,7 @@
 import { effectiveProjectId, peekEntityScope } from '../projects/EntityProjectScope.js';
 
 import { readNoteCard } from '../notes/NoteCardState.js';
+import { NOTES_CARD_BACKGROUND_ENABLED } from '../notes/NotesCenterRollout.js';
 
 export function mergeAttendanceRecords(local, incoming) {
     const merged = { ...(local || {}) };
@@ -62,8 +63,11 @@ export function mergeAttendanceRecords(local, incoming) {
                 merged[key] = combined;
             }
         }
-        // Filing changes are independent even from the note text revision.
-        if (sameProject) {
+        // #409: while paused, ordinary attendance bypasses the new card
+        // merge entirely. Existing persisted metadata still needs the same
+        // conflict-safe merge; dropping it could resurrect trashed notes.
+        if (sameProject && (NOTES_CARD_BACKGROUND_ENABLED ||
+            localRecord.noteCard != null || incomingRecord.noteCard != null)) {
             const localCard = readNoteCard(localRecord);
             const incomingCard = readNoteCard(incomingRecord);
             const card = incomingCard.updatedAt > localCard.updatedAt ? incomingCard : localCard;
