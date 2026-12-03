@@ -23,7 +23,8 @@ import {
 import { PettyCashRepository } from '../../services/PettyCashRepository.js';
 import { cameraItemData } from './PettyCashCameraData.js';
 import { cameraProfile, receiptCameraEnabled } from './PettyCashCameraProfile.js';
-import { PettyCashLiveSyncCoordinator } from '../../services/PettyCashLiveSyncCoordinator.js';
+import { PettyCashLiveSyncCoordinator, createPettyCashLiveSyncCoordinator } from '../../services/PettyCashLiveSyncCoordinator.js';
+import { createPettyCashLiveSync } from '../../services/PettyCashLiveSync.js';
 import { indexedDBService } from '../../services/IndexedDBService.js';
 import { PettyCashStore } from './PettyCashStore.js';
 import {
@@ -71,6 +72,7 @@ import {
     cancelReceiptRemoteDelete,
     drainReceiptRemoteDeletes,
     enqueueReceiptRemoteDelete,
+    listReceiptRemoteDeletes,
     receiptDeleteTransport
 } from './PettyCashReceiptRemoteDelete.js';
 import { isDetachedRestoreSyncBlocked } from '../../services/DetachedRestoreGuard.js';
@@ -508,9 +510,61 @@ export function canCapturePettyCashReceipt() {
     return !!period && period.status !== 'cerrada';
 }
 
+export function getPettyCashCatalogState() {
+    const d = pc();
+    const hasOpenPeriod = (d.periods || []).some((p) => p && p.status !== 'cerrada');
+    const hasProjects = (d.projects || []).length > 0;
+    const remoteSynced = Boolean(_remoteCatalogSynced.projects && _remoteCatalogSynced.periods);
+    let status = 'empty';
+    if (hasOpenPeriod) {
+        status = 'ready';
+    } else if (auth?.currentUser && !_remoteCatalogSynced.periods) {
+        status = (typeof navigator !== 'undefined' && navigator.onLine === false) ? 'offline' : 'loading';
+    }
+    return { status, hasOpenPeriod, hasProjects, remoteSynced };
+}
+
+export function getPettyCashBackupCoverage() {
+    const d = pc();
+    const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+    const liveActive = PettyCashLiveSyncCoordinator.role() !== 'inactive';
+    const catalogSynced = liveActive && !offline && Boolean(_remoteCatalogSynced.projects && _remoteCatalogSynced.periods);
+    const allPeriodIds = [...new Set(
+        (d.periods || []).filter((p) => p?.id).map((p) => String(p.id))
+    )];
+    const coveredPeriodIds = allPeriodIds.filter((id) => _remoteVerifiedMovementPeriods.has(id));
+    const missingPeriodIds = allPeriodIds.filter((id) => !_remoteVerifiedMovementPeriods.has(id));
+    const allMovementsSynced = catalogSynced && missingPeriodIds.length === 0;
+    const mode = allMovementsSynced
+        ? 'verified-complete'
+        : (catalogSynced ? 'partial-remote' : 'local-only');
+    const isLocalEmpty = (d.projects || []).length === 0 &&
+        (d.periods || []).length === 0 &&
+        (d.movements || []).length === 0;
+    return {
+        mode,
+        remoteSynced: allMovementsSynced,
+        catalogSynced,
+        liveActive,
+        coveredPeriodIds,
+        missingPeriodIds,
+        missingPeriodCount: missingPeriodIds.length,
+        offline,
+        loadedClosedPeriods: [..._remoteLoadedMovementPeriods],
+        isLocalEmpty,
+        uid: auth?.currentUser?.uid || null
+    };
+}
+
 export function pettyCashVoiceContext() {
     const d = pc();
-    return { projects: d.projects, periods: d.periods.filter(p => p.status !== 'cerrada'), selectedPeriodId: d.selectedPeriodId, categories: CATEGORIAS };
+    return {
+        projects: d.projects,
+        periods: d.periods.filter(p => p.status !== 'cerrada'),
+        selectedPeriodId: d.selectedPeriodId,
+        categories: CATEGORIAS,
+        catalogStatus: getPettyCashCatalogState().status
+    };
 }
 export async function scanPettyCashDraftReceipt(form) {
     const capture = form.photoCapture;
@@ -523,7 +577,7 @@ export function openPettyCashVoiceMovement(movement) {
     const d = pc();
     d.selectedProjectId = movement.projectId; d.selectedPeriodId = movement.periodId; d.editMov = movement.id;
     clearStagedEdit(d);          // lo que estaba en espera era de otro gasto
-    persist(); window.changeTab?.('pettycash');
+    persist(); refreshLiveMovementScope(); window.changeTab?.('pettycash');
 }
 export async function discardPettyCashVoiceDraft(form) {
     if (!form?.photoDataUrl || pc().movements.some(movement => movement.id === form.id)) return;
@@ -686,67 +740,226 @@ export function openReceiptCamera() {
 // ══ carga local (IndexedDB) — corre al arrancar, con o sin sesión ═════════
 let _pcLocalLoadPromise = null;
 let _liveMovementPeriodIds = [];
+let _liveSyncRequested = false;
+let _idleStopTimer = null;
+const IDLE_STOP_GRACE_MS = 90_000;
 const _remoteLoadedMovementPeriods = new Set();
+const _remoteVerifiedMovementPeriods = new Set();
+const _inFlightHistoricalLoads = new Map();
+const _remoteCatalogSynced = { projects: false, periods: false };
+let _syncEpoch = 0;
+const _movementCoordinator = createPettyCashLiveSyncCoordinator({
+    liveSync: createPettyCashLiveSync()
+});
 
-function openMovementPeriodIds(periods = pc().periods) {
-    return [...new Set((periods || [])
-        .filter((period) => period?.id && period.status !== 'cerrada')
-        .map((period) => String(period.id))
-    )].sort();
+function isSyncSessionCurrent(expectedUid, epoch) {
+    return Boolean(expectedUid)
+        && _syncEpoch === epoch
+        && auth?.currentUser?.uid === expectedUid
+        && !isDetachedRestoreSyncBlocked();
+}
+
+function isConfirmedServerMeta(meta) {
+    if (!meta || typeof meta !== 'object') return false;
+    if (meta.authoritative === false) return false;
+    if (typeof meta.fromCache !== 'boolean') return false;
+    return !meta.fromCache && !meta.hasPendingWrites;
+}
+
+function invalidateLiveVerification() {
+    _remoteCatalogSynced.projects = false;
+    _remoteCatalogSynced.periods = false;
+    _remoteVerifiedMovementPeriods.clear();
+}
+
+function resolveActivePeriod(periods = pc().periods) {
+    const d = pc();
+    const list = Array.isArray(periods) ? periods : [];
+    if (d.selectedPeriodId) {
+        const selected = list.find((period) => String(period?.id) === String(d.selectedPeriodId));
+        if (selected) return selected;
+    }
+    const obra = _obraScope();
+    const projectId = d.selectedProjectId || (d.projects.length ? pickCajaForObra(d.projects, null, obra) : null);
+    if (!projectId) return null;
+    const pers = periodsOfProject(list, projectId);
+    return pers[0] || null;
+}
+
+function activeMovementPeriodIds(periods = pc().periods) {
+    const period = resolveActivePeriod(periods);
+    if (!period?.id || period.status === 'cerrada') return [];
+    return [String(period.id)];
 }
 
 function sameIds(left, right) {
     return left.length === right.length && left.every((id, index) => id === right[index]);
 }
 
-function movementSyncConfig(periodIds) {
+function movementSyncConfig(periodIds, expectedUid = auth?.currentUser?.uid || null, epoch = _syncEpoch) {
     const scopeIds = [...periodIds];
+    const isCurrent = () => isSyncSessionCurrent(expectedUid, epoch);
+    let lastAppliedConfirmed = false;
+    let applySeq = 0;
     return {
         scopeKey: scopeIds.join('|'),
         subscribe: (cb) => PettyCashRepository.movements.subscribeForPeriods(scopeIds, cb),
-        onApply: async (list) => {
+        onApply: async (list, meta) => {
+            if (!isCurrent()) return;
+            const confirmed = isConfirmedServerMeta(meta);
+            if (meta?.metadataOnly) {
+                if (!confirmed || lastAppliedConfirmed) return;
+            }
+            const seq = ++applySeq;
+            const isStillCurrent = () => isCurrent() && seq === applySeq;
             const merged = await PettyCashStore.applyRemote(
                 'movements',
                 dedupById(list),
-                { periodIds: scopeIds }
+                {
+                    periodIds: scopeIds,
+                    fromCache: Boolean(meta?.fromCache),
+                    hasPendingWrites: Boolean(meta?.hasPendingWrites),
+                    retainLocal: !confirmed,
+                    expectedUid,
+                    isCurrent: isStillCurrent
+                }
             );
+            if (merged === null || !isStillCurrent()) return;
+            lastAppliedConfirmed = confirmed;
+            if (confirmed) scopeIds.forEach((id) => _remoteVerifiedMovementPeriods.add(id));
             pc().movements = dedupById(merged);
-            scopeIds.forEach((id) => _remoteLoadedMovementPeriods.add(id));
             await normalizeMovementIdentity(pc());
             window.render?.();
         }
     };
 }
 
+function syncActivePeriodClosure() {
+    const active = resolveActivePeriod(pc().periods);
+    if (active?.id && active.status === 'cerrada') {
+        loadHistoricalPeriodMovements(active.id)
+            .catch((error) => console.warn('petty cash history load', error));
+    }
+}
+
 function refreshLiveMovementScope() {
-    const nextIds = openMovementPeriodIds();
-    if (sameIds(nextIds, _liveMovementPeriodIds)) return false;
+    const expectedUid = auth?.currentUser?.uid || null;
+    if (
+        !expectedUid ||
+        isDetachedRestoreSyncBlocked() ||
+        PettyCashLiveSyncCoordinator.role() === 'inactive' ||
+        PettyCashLiveSyncCoordinator.uid?.() !== expectedUid
+    ) {
+        return false;
+    }
+    const nextIds = activeMovementPeriodIds();
+    const movementActive = _movementCoordinator.role() !== 'inactive';
+    const expectedMoveKey = nextIds.length ? `${expectedUid}:period:${nextIds[0]}` : null;
+    if (
+        sameIds(nextIds, _liveMovementPeriodIds) &&
+        ((nextIds.length === 0 && !movementActive) || (nextIds.length > 0 && _movementCoordinator.uid?.() === expectedMoveKey))
+    ) {
+        return false;
+    }
     _liveMovementPeriodIds = nextIds;
-    return PettyCashLiveSyncCoordinator.replaceCollection(
-        'movements',
-        movementSyncConfig(nextIds)
-    );
+    if (nextIds.length === 0) {
+        _movementCoordinator.stop().catch(() => undefined);
+        return true;
+    }
+    _movementCoordinator.start({
+        uid: expectedMoveKey,
+        config: {
+            movements: movementSyncConfig(nextIds, expectedUid, _syncEpoch)
+        }
+    }).catch((error) => console.warn('petty cash movement scope sync', error));
+    return true;
 }
 
 async function loadHistoricalPeriodMovements(periodId, { force = false } = {}) {
     const cleanId = String(periodId || '').trim();
+    const expectedUid = auth?.currentUser?.uid || null;
+    const epoch = _syncEpoch;
+    const isCurrent = () => isSyncSessionCurrent(expectedUid, epoch);
     if (
         !cleanId ||
-        (!force && _remoteLoadedMovementPeriods.has(cleanId)) ||
-        !auth?.currentUser
+        !isCurrent() ||
+        (!force && _remoteLoadedMovementPeriods.has(cleanId))
     ) return;
     const period = pc().periods.find((item) => String(item.id) === cleanId);
     if (!period || period.status !== 'cerrada') return;
-    const list = await PettyCashRepository.movements.loadForPeriod(cleanId);
-    const merged = await PettyCashStore.applyRemote(
-        'movements',
-        dedupById(list),
-        { periodIds: [cleanId] }
-    );
-    pc().movements = dedupById(merged);
-    _remoteLoadedMovementPeriods.add(cleanId);
-    await normalizeMovementIdentity(pc());
-    window.render?.();
+    if (!force && _inFlightHistoricalLoads.has(cleanId)) {
+        return _inFlightHistoricalLoads.get(cleanId);
+    }
+    const task = (async () => {
+        let list;
+        try {
+            list = await PettyCashRepository.movements.loadForPeriod(cleanId);
+        } catch (error) {
+            console.warn('petty cash history load failed (preserving local cache):', error);
+            return;
+        }
+        if (!Array.isArray(list) || !isCurrent()) return;
+        const meta = list._snapshotMeta || null;
+        const confirmed = isConfirmedServerMeta(meta);
+        const merged = await PettyCashStore.applyRemote(
+            'movements',
+            dedupById(list),
+            {
+                periodIds: [cleanId],
+                fromCache: Boolean(meta?.fromCache),
+                hasPendingWrites: Boolean(meta?.hasPendingWrites),
+                retainLocal: !confirmed,
+                expectedUid,
+                isCurrent
+            }
+        );
+        if (merged === null || !isCurrent()) return;
+        pc().movements = dedupById(merged);
+        if (confirmed) {
+            _remoteLoadedMovementPeriods.add(cleanId);
+            _remoteVerifiedMovementPeriods.add(cleanId);
+        }
+        await normalizeMovementIdentity(pc());
+        window.render?.();
+    })();
+    _inFlightHistoricalLoads.set(cleanId, task);
+    try {
+        await task;
+    } finally {
+        if (_inFlightHistoricalLoads.get(cleanId) === task) {
+            _inFlightHistoricalLoads.delete(cleanId);
+        }
+    }
+}
+
+export function cancelPettyCashIdleStop() {
+    if (_idleStopTimer !== null) {
+        clearTimeout(_idleStopTimer);
+        _idleStopTimer = null;
+    }
+}
+
+export function schedulePettyCashIdleStop(delayMs = IDLE_STOP_GRACE_MS) {
+    cancelPettyCashIdleStop();
+    _liveSyncRequested = false;
+    if (PettyCashLiveSyncCoordinator.role() === 'inactive' && _movementCoordinator.role() === 'inactive') return;
+    _idleStopTimer = setTimeout(() => {
+        _idleStopTimer = null;
+        const hidden = typeof document !== 'undefined' && document.hidden === true;
+        if (!hidden && state.activeTab === 'pettycash') return;
+        _syncEpoch += 1;
+        _liveSyncRequested = false;
+        _liveMovementPeriodIds = [];
+        invalidateLiveVerification();
+        PettyCashLiveSyncCoordinator.stop().catch(() => undefined);
+        _movementCoordinator.stop().catch(() => undefined);
+    }, Math.max(0, Number(delayMs) || 0));
+}
+
+export async function activatePettyCashSync() {
+    _liveSyncRequested = true;
+    cancelPettyCashIdleStop();
+    return startPettyCashSync();
 }
 
 export async function loadPettyCashLocal() {
@@ -770,48 +983,118 @@ export async function loadPettyCashLocal() {
     return _pcLocalLoadPromise;
 }
 
-// ══ carga inicial + live sync (llamado desde app.js tras login) ════════
+// ══ carga inicial + live sync diferido (llamado desde app.js tras login) ═
 export async function startPettyCashSync() {
     await loadPettyCashLocal();          // primero lo local (offline-safe)
-    PettyCashStore.flush();              // empujar cambios pendientes (offline → nube)
-    PettyCashStore.flushMirror();        // espejo secundario; nunca bloquea Firebase
+    const expectedUid = auth?.currentUser?.uid || null;
+    if (!expectedUid) return;
+
+    // Drenar trabajo pendiente local aunque el módulo no se abra (0 lecturas
+    // remotas ni getIdToken si no hay pendientes en IndexedDB).
+    if (await PettyCashStore.hasPendingOutbox(expectedUid)) {
+        PettyCashStore.flush();          // empujar cambios pendientes (offline → nube)
+    }
+    if (await PettyCashStore.hasPendingMirror(expectedUid)) {
+        PettyCashStore.flushMirror();    // espejo secundario; nunca bloquea Firebase
+    }
+
+    // Reanudar OCR local, subidas y borrados pendientes de comprobantes.
+    processPendingReceiptJobs().catch((e) => console.warn('receipt queue startup', e));
+    uploadPendingReceipts();
+    drainPendingReceiptDeletes();
+
+    // Fase A (#415): evitar suscripciones y lecturas automáticas de Caja Chica
+    // cuando el usuario no ha entrado al módulo ni lo ha solicitado.
+    if (isDetachedRestoreSyncBlocked()) return;
+    const forceLive = _liveSyncRequested;
+    const hidden = typeof document !== 'undefined' && document.hidden === true;
+    if (hidden || (!forceLive && state.activeTab !== 'pettycash')) return;
+    if (auth?.currentUser?.uid !== expectedUid) return;
+    cancelPettyCashIdleStop();
+
+    // Si ya estamos activos para este UID (p. ej. retorno dentro de la ventana
+    // de gracia o navegación desde voz), solo refrescar el período activo.
+    if (
+        PettyCashLiveSyncCoordinator.role() !== 'inactive' &&
+        PettyCashLiveSyncCoordinator.uid?.() === expectedUid
+    ) {
+        refreshLiveMovementScope();
+        syncActivePeriodClosure();
+        return;
+    }
+
+    const epoch = ++_syncEpoch;
+    const isCurrent = () => isSyncSessionCurrent(expectedUid, epoch);
+    let projectsLastConfirmed = false;
+    let projectsApplySeq = 0;
+    let periodsLastConfirmed = false;
+    let periodsApplySeq = 0;
 
     // onSnapshot entrega el estado inicial de cada colección. Usarlo como
     // carga remota evita pagar primero getDocs() y volver a leer exactamente
     // los mismos documentos al abrir los listeners.
-    _liveMovementPeriodIds = openMovementPeriodIds();
+    // projects + periods comparten lease por UID; movements usa coordinador por
+    // período activo (SUS2 Opción B1) para no bloquear pestañas en períodos distintos.
     await PettyCashLiveSyncCoordinator.start({
-        uid: auth?.currentUser?.uid,
+        uid: expectedUid,
         config: {
             projects: {
                 subscribe: (cb) => PettyCashRepository.projects.subscribe(cb),
-                onApply: async (list) => {
-                    const merged = await PettyCashStore.applyRemote('projects', dedupById(list));
+                onApply: async (list, meta) => {
+                    if (!isCurrent()) return;
+                    const confirmed = isConfirmedServerMeta(meta);
+                    if (meta?.metadataOnly) {
+                        if (!confirmed || projectsLastConfirmed) return;
+                    }
+                    const seq = ++projectsApplySeq;
+                    const isStillCurrent = () => isCurrent() && seq === projectsApplySeq;
+                    const merged = await PettyCashStore.applyRemote('projects', dedupById(list), {
+                        fromCache: Boolean(meta?.fromCache),
+                        hasPendingWrites: Boolean(meta?.hasPendingWrites),
+                        retainLocal: !confirmed,
+                        expectedUid,
+                        isCurrent: isStillCurrent
+                    });
+                    if (merged === null || !isStillCurrent()) return;
+                    projectsLastConfirmed = confirmed;
+                    if (confirmed) _remoteCatalogSynced.projects = true;
                     pc().projects = dedupById(merged);
+                    refreshLiveMovementScope();
+                    syncActivePeriodClosure();
                     window.render?.();
                 }
             },
             periods: {
                 subscribe: (cb) => PettyCashRepository.periods.subscribe(cb),
-                onApply: async (list) => {
-                    const merged = await PettyCashStore.applyRemote('periods', dedupById(list));
+                onApply: async (list, meta) => {
+                    if (!isCurrent()) return;
+                    const confirmed = isConfirmedServerMeta(meta);
+                    if (meta?.metadataOnly) {
+                        if (!confirmed || periodsLastConfirmed) return;
+                    }
+                    const seq = ++periodsApplySeq;
+                    const isStillCurrent = () => isCurrent() && seq === periodsApplySeq;
+                    const merged = await PettyCashStore.applyRemote('periods', dedupById(list), {
+                        fromCache: Boolean(meta?.fromCache),
+                        hasPendingWrites: Boolean(meta?.hasPendingWrites),
+                        retainLocal: !confirmed,
+                        expectedUid,
+                        isCurrent: isStillCurrent
+                    });
+                    if (merged === null || !isStillCurrent()) return;
+                    periodsLastConfirmed = confirmed;
+                    if (confirmed) _remoteCatalogSynced.periods = true;
                     pc().periods = dedupById(merged);
                     refreshLiveMovementScope();
+                    syncActivePeriodClosure();
                     window.render?.();
                 }
-            },
-            movements: movementSyncConfig(_liveMovementPeriodIds)
+            }
         }
     });
-    loadHistoricalPeriodMovements(pc().selectedPeriodId, { force: true })
-        .catch((error) => console.warn('petty cash history load', error));
-
-    // Reanudar OCR local después de tener movimientos y sesión disponibles.
-    processPendingReceiptJobs().catch((e) => console.warn('receipt queue startup', e));
-
-    // Respaldar comprobantes confirmados que todavía están solo en local.
-    uploadPendingReceipts();
-    drainPendingReceiptDeletes();
+    if (!isCurrent()) return;
+    refreshLiveMovementScope();
+    syncActivePeriodClosure();
 }
 
 function receiptOcrMetadata(movement) {
@@ -837,19 +1120,24 @@ export async function uploadPendingReceipts() {
     const url = APP_CONFIG && APP_CONFIG.RECEIPT_UPLOAD_URL;
     const user = auth && auth.currentUser;
     if (!url || !user) return;
+    if (isDetachedRestoreSyncBlocked()) return;
     let pend = [];
     try {
         const confirmed = await indexedDBService.listReceiptJobs(['confirmed']);
         pend = confirmed.filter(isReceiptReadyForBackup);
     } catch { return; }
     if (!pend || !pend.length) return;
+    const expectedUid = user.uid;
     _uploadingReceipts = true;
     try {
         const idToken = await user.getIdToken();
+        if (auth?.currentUser?.uid !== expectedUid) return;
         for (const rec of pend) {
+            if (auth?.currentUser?.uid !== expectedUid) return;
             try {
                 const movement = pc().movements.find(m => m.id === rec.txId);
                 const fileDataUrl = await blobToDataUrl(rec.originalBlob);
+                if (auth?.currentUser?.uid !== expectedUid) return;
                 await indexedDBService.updateReceiptJob(rec.txId, {
                     uploadStatus: 'uploading',
                     uploadLastError: null
@@ -874,6 +1162,7 @@ export async function uploadPendingReceipts() {
                     idToken,
                     txId: rec.txId
                 });
+                if (auth?.currentUser?.uid !== expectedUid) return;
                 if (!isReceiptBackupVerified(remote, rec.txId)) {
                     throw new Error('El respaldo remoto no pudo verificarse.');
                 }
@@ -954,6 +1243,14 @@ export async function drainPendingReceiptDeletes() {
     if (isDetachedRestoreSyncBlocked()) return null;
     _drainingReceiptDeletes = true;
     try {
+        const queued = await listReceiptRemoteDeletes(indexedDBService).catch(() => []);
+        const now = Date.now();
+        const hasPending = queued.some((entry) =>
+            entry?.status === 'pending' &&
+            entry?.ownerUid === user.uid &&
+            Number(entry?.nextRetryAt || 0) <= now
+        );
+        if (!hasPending) return null;
         const idToken = await user.getIdToken();
         return await drainReceiptRemoteDeletes({
             db: indexedDBService,
@@ -984,6 +1281,8 @@ function _obraScope() {
 
 export function PettyCashTab() {
     const d = pc();
+    const prevProjectId = d.selectedProjectId;
+    const prevPeriodId = d.selectedPeriodId;
     const obra = _obraScope();
     // Al cambiar de obra (o al abrir), la caja seleccionada pasa a una de la
     // obra activa si la que estaba es de otra obra.
@@ -1006,6 +1305,13 @@ export function PettyCashTab() {
     if (d.selectedProjectId && !d.selectedPeriodId) {
         const pers = periodsOfProject(d.periods, d.selectedProjectId);
         if (pers.length) d.selectedPeriodId = pers[0].id;
+    }
+    if (
+        (d.selectedProjectId !== prevProjectId || d.selectedPeriodId !== prevPeriodId) &&
+        PettyCashLiveSyncCoordinator.role() !== 'inactive'
+    ) {
+        refreshLiveMovementScope();
+        syncActivePeriodClosure();
     }
     const proj = currentProject();
     if (newPettyCashScreen()) {
@@ -2009,10 +2315,27 @@ export async function savePettyCashMovementDraft(form, fields, { periodId = null
 
 export function registerPettyCashGlobals() {
     window.startPettyCashSync = startPettyCashSync;
-    window.stopPettyCashSync = () => {
+    window.activatePettyCashSync = activatePettyCashSync;
+    window.schedulePettyCashIdleStop = schedulePettyCashIdleStop;
+    window.cancelPettyCashIdleStop = cancelPettyCashIdleStop;
+    window.getPettyCashCatalogState = getPettyCashCatalogState;
+    window.getPettyCashBackupCoverage = getPettyCashBackupCoverage;
+    window.stopPettyCashSync = async () => {
+        _syncEpoch += 1;
+        cancelPettyCashIdleStop();
+        PettyCashStore.cancelScheduledFlush();
+        _liveSyncRequested = false;
+        _pcLocalLoadPromise = null;
         _liveMovementPeriodIds = [];
+        _remoteCatalogSynced.projects = false;
+        _remoteCatalogSynced.periods = false;
         _remoteLoadedMovementPeriods.clear();
-        return PettyCashLiveSyncCoordinator.stop();
+        _remoteVerifiedMovementPeriods.clear();
+        _inFlightHistoricalLoads.clear();
+        await Promise.all([
+            PettyCashLiveSyncCoordinator.stop().catch(() => undefined),
+            _movementCoordinator.stop().catch(() => undefined)
+        ]);
     };
     window.getPettyCashSyncRole = () => PettyCashLiveSyncCoordinator.role();
 
@@ -2027,7 +2350,44 @@ export function registerPettyCashGlobals() {
             processPendingReceiptJobs().catch((e) => console.warn('receipt queue online', e));
             uploadPendingReceipts();
             drainPendingReceiptDeletes();
+            if (state.activeTab === 'pettycash' && auth?.currentUser) {
+                syncActivePeriodClosure();
+            }
         });
+        window.addEventListener('offline', () => {
+            invalidateLiveVerification();
+        });
+        window.addEventListener('pagehide', () => {
+            PettyCashStore.flush();
+            PettyCashStore.flushMirror();
+            cancelPettyCashIdleStop();
+            _syncEpoch += 1;
+            _liveSyncRequested = false;
+            _liveMovementPeriodIds = [];
+            invalidateLiveVerification();
+            if (PettyCashLiveSyncCoordinator.role() !== 'inactive') {
+                PettyCashLiveSyncCoordinator.stop().catch(() => undefined);
+            }
+            if (_movementCoordinator.role() !== 'inactive') {
+                _movementCoordinator.stop().catch(() => undefined);
+            }
+        });
+        window.addEventListener('pageshow', (event) => {
+            if (event?.persisted && state.activeTab === 'pettycash' && auth?.currentUser) {
+                activatePettyCashSync().catch(() => undefined);
+            }
+        });
+        if (typeof document !== 'undefined') {
+            document.addEventListener('visibilitychange', () => {
+                if (document.hidden) {
+                    PettyCashStore.flush();
+                    PettyCashStore.flushMirror();
+                    schedulePettyCashIdleStop();
+                } else if (state.activeTab === 'pettycash' && auth?.currentUser) {
+                    activatePettyCashSync().catch(() => undefined);
+                }
+            });
+        }
     }
 
     window.pcContinueReceiptQueue = () => processPendingReceiptJobs({ force: true });
@@ -2097,7 +2457,7 @@ export function registerPettyCashGlobals() {
         d.selectedPeriodId = null;
         d.movementSearchQuery = '';
         if (d.screenFilter === 'respaldo') d.screenFilter = 'todos';
-        persist(); saveProject(p, 'Proyecto creado'); window.render?.();
+        persist(); saveProject(p, 'Proyecto creado'); refreshLiveMovementScope(); window.render?.();
     };
 
     window.pcToggleAllObras = () => {
@@ -2113,7 +2473,12 @@ export function registerPettyCashGlobals() {
         d.movementSearchQuery = '';
         if (d.screenFilter === 'respaldo') d.screenFilter = 'todos';
         d.form = null; d.periodForm = null; d.editMov = null;
-        persist(); window.render?.();
+        persist(); refreshLiveMovementScope(); window.render?.();
+        const active = resolveActivePeriod(d.periods);
+        if (active?.id && active.status === 'cerrada') {
+            loadHistoricalPeriodMovements(active.id)
+                .catch((error) => console.warn('petty cash history load', error));
+        }
     };
 
     // RNC de la empresa y aviso de facturas de consumo (PettyCashProjectFiscal.js).
@@ -2199,8 +2564,8 @@ export function registerPettyCashGlobals() {
         if (d.screenFilter === 'respaldo') d.screenFilter = 'todos';
         d.movementVisibleCount = DEFAULT_PETTY_CASH_PAGE_SIZE;
         d.form = null; d.periodForm = null; d.editMov = null;
-        persist(); window.render?.();
-        loadHistoricalPeriodMovements(id, { force: true })
+        persist(); refreshLiveMovementScope(); window.render?.();
+        return loadHistoricalPeriodMovements(id)
             .catch((error) => console.warn('petty cash history load', error));
     };
 
@@ -2302,6 +2667,9 @@ export function registerPettyCashGlobals() {
         d._rescanStatus = null;
         openEditorState(movement.id);
         persist();
+        refreshLiveMovementScope();
+        loadHistoricalPeriodMovements(movement.periodId)
+            .catch((error) => console.warn('petty cash history load', error));
         window.render?.();
     };
     window.pcCancelMovementEdit = () => {

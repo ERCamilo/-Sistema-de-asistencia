@@ -1,6 +1,15 @@
 {
-  "version": "1.7.165",
+  "version": "1.7.166",
   "changelog": [
+    {
+      "version": "1.7.166",
+      "date": "2026-12-03",
+      "title": "Sincronización bajo demanda en Caja chica",
+      "items": [
+        "Caja chica ya no abre lecturas ni suscripciones automáticas al iniciar sesión si no entras al módulo; los envíos pendientes en local siguen drenándose al conectar.",
+        "Al abrir Caja chica, se sincroniza únicamente el periodo activo seleccionado, con cierre automático tras inactividad y consolidación de ediciones consecutivas para reducir escrituras repetidas."
+      ]
+    },
     {
       "version": "1.7.165",
       "date": "2026-12-03",

@@ -20,6 +20,7 @@ import { PettyCashPersistenceMetrics } from './PettyCashPersistenceMetrics.js';
 import { createCrossTabLock } from '../../services/CrossTabLock.js';
 import { normalizeOfficialProjectId } from './PettyCashOfficialLink.js';
 import { isDetachedRestoreSyncBlocked } from '../../services/DetachedRestoreGuard.js';
+import { getLocalOwnerUid } from '../../services/LocalDataOwner.js';
 
 const STORE = { projects: 'pettyCashProjects', periods: 'pettyCashPeriods', movements: 'pettyCashMovements' };
 const REPO = { projects: PettyCashRepository.projects, periods: PettyCashRepository.periods, movements: PettyCashRepository.movements };
@@ -79,6 +80,29 @@ async function deleteOutboxKeys(keys, except = null) {
     for (const key of keys) {
         if (key === except) continue;
         try { await indexedDBService.delete(OUTBOX, key); } catch { /* noop */ }
+    }
+}
+
+let _flushDebounceMs = (typeof process !== 'undefined' && process?.env?.NODE_ENV === 'test') ? 0 : 1200;
+let _flushTimer = null;
+let _flushMirrorTimer = null;
+let _flushMirrorRequested = false;
+
+function resolveOwnerUid() {
+    return auth?.currentUser?.uid || getLocalOwnerUid?.() || null;
+}
+
+function clearScheduledFlush() {
+    if (_flushTimer !== null) {
+        clearTimeout(_flushTimer);
+        _flushTimer = null;
+    }
+}
+
+function clearScheduledFlushMirror() {
+    if (_flushMirrorTimer !== null) {
+        clearTimeout(_flushMirrorTimer);
+        _flushMirrorTimer = null;
     }
 }
 
@@ -166,6 +190,7 @@ export const PettyCashStore = {
         try {
             await indexedDBService.update(OUTBOX, {
                 op: 'save', col, id: item.id, data: item, source,
+                ownerUid: resolveOwnerUid(),
                 ts: Date.now(), status: 'pending'
             });
             PettyCashPersistenceMetrics.record({
@@ -189,8 +214,8 @@ export const PettyCashStore = {
                 label: opts.announce
             });
         }
-        this.flush();
-        this.flushMirror();
+        this.scheduleFlush(opts);
+        if (col === 'movements') this.scheduleFlushMirror(opts);
         return { localOk };
     },
 
@@ -224,7 +249,9 @@ export const PettyCashStore = {
         }
         try {
             await indexedDBService.update(OUTBOX, {
-                op: 'delete', col, id, source, ts: Date.now(), status: 'pending'
+                op: 'delete', col, id, source,
+                ownerUid: resolveOwnerUid(),
+                ts: Date.now(), status: 'pending'
             });
             PettyCashPersistenceMetrics.record({
                 operation: 'queue', collection: 'outbox', stage: 'queue-success', source
@@ -247,8 +274,8 @@ export const PettyCashStore = {
                 label: opts.announce
             });
         }
-        this.flush();
-        this.flushMirror();
+        this.scheduleFlush(opts);
+        if (col === 'movements') this.scheduleFlushMirror(opts);
     },
 
     /** Compacta por id la última operación que falta reflejar en Supabase. */
@@ -261,7 +288,7 @@ export const PettyCashStore = {
                 id: movement.id,
                 op: op === 'delete' ? 'delete' : 'save',
                 data: { ...movement },
-                ownerUid: auth?.currentUser?.uid || null,
+                ownerUid: resolveOwnerUid(),
                 source,
                 ts: now,
                 status: 'pending',
@@ -286,84 +313,125 @@ export const PettyCashStore = {
         }
     },
 
+    /** Programa un flush consolidado para el espejo de Supabase. */
+    scheduleFlushMirror(opts = {}) {
+        const delayMs = opts.immediate ? 0 : (
+            Number.isFinite(Number(opts.debounceMs)) ? Math.max(0, Number(opts.debounceMs)) : _flushDebounceMs
+        );
+        if (delayMs <= 0) {
+            clearScheduledFlushMirror();
+            return this.flushMirror();
+        }
+        clearScheduledFlushMirror();
+        _flushMirrorTimer = setTimeout(() => {
+            _flushMirrorTimer = null;
+            this.flushMirror();
+        }, delayMs);
+        return null;
+    },
+
     /**
      * Drena el espejo de Supabase sin bloquear ni alterar la cola principal de
      * Firebase. Una edición posterior con el mismo id reemplaza la anterior.
      */
     async flushMirror() {
-        if (_flushingMirror) return;
+        clearScheduledFlushMirror();
+        if (_flushingMirror) {
+            _flushMirrorRequested = true;
+            return;
+        }
         const user = auth?.currentUser;
         const url = APP_CONFIG?.PETTY_CASH_MIRROR_URL;
         if (!user || typeof user.getIdToken !== 'function' || !url) return;
         if (isDetachedRestoreSyncBlocked()) return; // M2: igual que flush()
+        const expectedUid = user.uid;
         _flushingMirror = true;
         try {
             await _crossTabLock.run(MIRROR_LOCK, async () => {
-                if (auth?.currentUser?.uid !== user.uid) return;
-                const idToken = await user.getIdToken();
-                let pending = [];
-                try { pending = (await indexedDBService.getAll(MIRROR_OUTBOX)) || []; } catch { pending = []; }
-                // Las peticiones de borrado de comprobantes (M3) comparten el store
-                // pero las drena PettyCashReceiptRemoteDelete contra otra función.
-                pending = pending
-                    .filter((entry) => entry?.status === 'pending' && !entry?.kind)
-                    .sort((left, right) => (Number(left.ts) || 0) - (Number(right.ts) || 0));
+                do {
+                    _flushMirrorRequested = false;
+                    if (auth?.currentUser?.uid !== expectedUid) return;
+                    let pending = [];
+                    try { pending = (await indexedDBService.getAll(MIRROR_OUTBOX)) || []; } catch { pending = []; }
+                    // Las peticiones de borrado de comprobantes (M3) comparten el store
+                    // pero las drena PettyCashReceiptRemoteDelete contra otra función.
+                    pending = pending
+                        .filter((entry) => entry?.status === 'pending' && !entry?.kind && (!entry.ownerUid || entry.ownerUid === expectedUid))
+                        .sort((left, right) => (Number(left.ts) || 0) - (Number(right.ts) || 0));
+                    if (pending.length === 0) return;
 
-                for (const entry of pending) {
-                    if (entry.ownerUid && entry.ownerUid !== user.uid) continue;
-                    const source = entry.source || 'unspecified';
-                    const startedAt = Date.now();
-                    try {
-                        PettyCashPersistenceMetrics.record({
-                            operation: 'mirror',
-                            collection: 'mirror',
-                            stage: 'cloud-attempt',
-                            source
-                        });
-                        await sendMovementMirror({ url, entry, idToken });
-                        PettyCashPersistenceMetrics.record({
-                            operation: 'mirror',
-                            collection: 'mirror',
-                            stage: 'cloud-success',
-                            source,
-                            durationMs: Date.now() - startedAt
-                        });
-                        // No borrar una edición más nueva que haya reemplazado esta
-                        // entrada mientras la petición estaba en vuelo.
-                        const current = await indexedDBService.get(MIRROR_OUTBOX, entry.id).catch(() => null);
-                        if (current && current.ts === entry.ts && current.op === entry.op) {
-                            await indexedDBService.delete(MIRROR_OUTBOX, entry.id);
+                    const idToken = await user.getIdToken();
+                    if (auth?.currentUser?.uid !== expectedUid) return;
+                    let transientFailure = false;
+
+                    for (const entry of pending) {
+                        if (auth?.currentUser?.uid !== expectedUid) return;
+                        const source = entry.source || 'unspecified';
+                        const startedAt = Date.now();
+                        try {
+                            PettyCashPersistenceMetrics.record({
+                                operation: 'mirror',
+                                collection: 'mirror',
+                                stage: 'cloud-attempt',
+                                source
+                            });
+                            await sendMovementMirror({ url, entry, idToken });
+                            PettyCashPersistenceMetrics.record({
+                                operation: 'mirror',
+                                collection: 'mirror',
+                                stage: 'cloud-success',
+                                source,
+                                durationMs: Date.now() - startedAt
+                            });
+                            if (auth?.currentUser?.uid !== expectedUid) return;
+                            // No borrar una edición más nueva que haya reemplazado esta
+                            // entrada mientras la petición estaba en vuelo.
+                            const current = await indexedDBService.get(MIRROR_OUTBOX, entry.id).catch(() => null);
+                            if (current && current.ts === entry.ts && current.op === entry.op) {
+                                await indexedDBService.delete(MIRROR_OUTBOX, entry.id);
+                            }
+                        } catch (error) {
+                            PettyCashPersistenceMetrics.record({
+                                operation: 'mirror',
+                                collection: 'mirror',
+                                stage: 'cloud-failure',
+                                source,
+                                status: 'error',
+                                durationMs: Date.now() - startedAt
+                            });
+                            if (auth?.currentUser?.uid !== expectedUid) return;
+                            const current = await indexedDBService.get(MIRROR_OUTBOX, entry.id).catch(() => null);
+                            if (!current || current.ts !== entry.ts || current.op !== entry.op) {
+                                continue;
+                            }
+                            const attempts = (Number(entry.attempts) || 0) + 1;
+                            const updated = {
+                                ...entry,
+                                attempts,
+                                lastError: String(error?.message || error),
+                                status: attempts >= MAX_FLUSH_ATTEMPTS ? 'dead' : 'pending'
+                            };
+                            await indexedDBService.update(MIRROR_OUTBOX, updated).catch(() => null);
+                            if (updated.status === 'dead') {
+                                console.error(`☠️ Espejo de Caja Chica: ${entry.id} agotó sus reintentos.`, error);
+                                continue;
+                            }
+                            console.warn(`⚠️ Espejo de Caja Chica: ${entry.id} se reintentará.`, error);
+                            transientFailure = true;
+                            break;
                         }
-                    } catch (error) {
-                        PettyCashPersistenceMetrics.record({
-                            operation: 'mirror',
-                            collection: 'mirror',
-                            stage: 'cloud-failure',
-                            source,
-                            status: 'error',
-                            durationMs: Date.now() - startedAt
-                        });
-                        const attempts = (Number(entry.attempts) || 0) + 1;
-                        const updated = {
-                            ...entry,
-                            attempts,
-                            lastError: String(error?.message || error),
-                            status: attempts >= MAX_FLUSH_ATTEMPTS ? 'dead' : 'pending'
-                        };
-                        await indexedDBService.update(MIRROR_OUTBOX, updated).catch(() => null);
-                        if (updated.status === 'dead') {
-                            console.error(`☠️ Espejo de Caja Chica: ${entry.id} agotó sus reintentos.`, error);
-                            continue;
-                        }
-                        console.warn(`⚠️ Espejo de Caja Chica: ${entry.id} se reintentará.`, error);
-                        break;
                     }
-                }
+                    if (transientFailure) break;
+                } while (_flushMirrorRequested);
             });
         } catch (error) {
             console.warn('⚠️ No se pudo iniciar el espejo de Caja Chica:', error);
         } finally {
             _flushingMirror = false;
+            if (_flushMirrorRequested) {
+                _flushMirrorRequested = false;
+                queueMicrotask(() => this.flushMirror());
+            }
         }
     },
 
@@ -377,81 +445,100 @@ export const PettyCashStore = {
     async applyRemote(col, list, scope = {}) {
         if (!STORE[col]) return [];
         const remote = Array.isArray(list) ? list.filter((item) => item?.id) : [];
-        return indexedDBService.reconcilePettyCashSnapshot(STORE[col], (local, queued) => {
-            const localById = new Map((local || []).filter((item) => item?.id).map(
-                (item) => [String(item.id), item]
-            ));
-            const scopedPeriodIds = col === 'movements' && Array.isArray(scope.periodIds)
-                ? new Set(scope.periodIds.map((id) => String(id || '').trim()).filter(Boolean))
-                : null;
-            const retainedLocal = scopedPeriodIds
-                ? (local || []).filter((item) => !scopedPeriodIds.has(String(item?.periodId || '')))
-                : [];
-            const merged = new Map([
-                ...retainedLocal.map((item) => [String(item.id), item]),
-                ...remote.map((item) => [String(item.id), item])
-            ]);
+        const expectedUid = scope.expectedUid || null;
+        try {
+            const mergeFn = (local, queued) => {
+                const localById = new Map((local || []).filter((item) => item?.id).map(
+                    (item) => [String(item.id), item]
+                ));
+                const scopedPeriodIds = col === 'movements' && Array.isArray(scope.periodIds)
+                    ? new Set(scope.periodIds.map((id) => String(id || '').trim()).filter(Boolean))
+                    : null;
+                // P0 (#415): un snapshot marcado fromCache, hasPendingWrites, sin
+                // autoridad explícita o respaldo parcial (retainLocal) nunca debe
+                // interpretarse como borrado remoto de registros locales ausentes.
+                const retainAllLocal = scope.retainLocal === true
+                    || scope.fromCache === true
+                    || scope.hasPendingWrites === true;
+                const retainedLocal = retainAllLocal
+                    ? (local || []).filter((item) => item?.id)
+                    : (scopedPeriodIds
+                        ? (local || []).filter((item) => !scopedPeriodIds.has(String(item?.periodId || '')))
+                        : []);
+                const merged = new Map([
+                    ...retainedLocal.map((item) => [String(item.id), item]),
+                    ...remote.map((item) => [String(item.id), item])
+                ]);
 
-            // A remote snapshot may arrive late, after a newer local edit was acknowledged.
-            // Only comparable explicit numeric versions can establish that it is older.
-            localById.forEach((item, id) => {
-                const remoteItem = merged.get(id);
-                const localVersion = Number(item.updatedAt);
-                const remoteVersion = Number(remoteItem?.updatedAt);
-                if (remoteItem && Number.isFinite(localVersion) && Number.isFinite(remoteVersion)
-                    && localVersion > 0 && remoteVersion > 0 && localVersion > remoteVersion) merged.set(id, item);
-            });
-
-            if (col === 'projects') {
-                localById.forEach((localProject, id) => {
-                    const remoteProject = merged.get(id);
-                    if (!remoteProject) return;
-                    let next = remoteProject;
-                    const localCounter = Number(localProject.nextRecordNumber) || 0;
-                    const remoteCounter = Number(remoteProject.nextRecordNumber) || 0;
-                    if (localCounter > remoteCounter) {
-                        next = { ...next, nextRecordNumber: localCounter };
-                    }
-                    // F1.7 (DEP-SA-001, narrow additive rule): un remoto legacy sin
-                    // vínculo válido propio jamás borra el vínculo local. Sólo un
-                    // remoto con officialProjectId válido y no-null ejerce la
-                    // autoridad de merge existente. Sin tocar queries, outbox,
-                    // flush, contadores (arriba) ni otros campos.
-                    const localLink = normalizeOfficialProjectId(localProject?.officialProjectId);
-                    const remoteLink = normalizeOfficialProjectId(remoteProject?.officialProjectId);
-                    if (localLink && !remoteLink) {
-                        next = { ...next, officialProjectId: localLink };
-                    }
-                    if (next !== remoteProject) merged.set(id, next);
-                });
-            }
-
-            if (col === 'movements') {
+                // A remote snapshot may arrive late, after a newer local edit was acknowledged.
+                // Only comparable explicit numeric versions can establish that it is older.
                 localById.forEach((item, id) => {
-                    if (item.localDraft === true) merged.set(id, item);
+                    const remoteItem = merged.get(id);
+                    const localVersion = Number(item.updatedAt);
+                    const remoteVersion = Number(remoteItem?.updatedAt);
+                    if (remoteItem && Number.isFinite(localVersion) && Number.isFinite(remoteVersion)
+                        && localVersion > 0 && remoteVersion > 0 && localVersion > remoteVersion) merged.set(id, item);
                 });
-            }
 
-            const latestQueued = new Map();
-            (queued || [])
-                .filter((entry) => entry?.col === col && ['pending', 'dead'].includes(entry.status))
-                .sort((left, right) => (left.key || 0) - (right.key || 0))
-                .forEach((entry) => latestQueued.set(String(entry.id), entry));
-            const remoteById = new Map(remote.map((item) => [String(item.id), item]));
-            latestQueued.forEach((entry, id) => {
-                if (entry.op === 'delete') {
-                    merged.delete(id);
-                    return;
+                if (col === 'projects') {
+                    localById.forEach((localProject, id) => {
+                        const remoteProject = merged.get(id);
+                        if (!remoteProject) return;
+                        let next = remoteProject;
+                        const localCounter = Number(localProject.nextRecordNumber) || 0;
+                        const remoteCounter = Number(remoteProject.nextRecordNumber) || 0;
+                        if (localCounter > remoteCounter) {
+                            next = { ...next, nextRecordNumber: localCounter };
+                        }
+                        // F1.7 (DEP-SA-001, narrow additive rule): un remoto legacy sin
+                        // vínculo válido propio jamás borra el vínculo local. Sólo un
+                        // remoto con officialProjectId válido y no-null ejerce la
+                        // autoridad de merge existente. Sin tocar queries, outbox,
+                        // flush, contadores (arriba) ni otros campos.
+                        const localLink = normalizeOfficialProjectId(localProject?.officialProjectId);
+                        const remoteLink = normalizeOfficialProjectId(remoteProject?.officialProjectId);
+                        if (localLink && !remoteLink) {
+                            next = { ...next, officialProjectId: localLink };
+                        }
+                        if (next !== remoteProject) merged.set(id, next);
+                    });
                 }
-                // Una restauración en modo fusión no pisa una versión igual o más
-                // reciente que ya está en la nube; el flush descartará esa entrada.
-                if (isRestoreMergeEntry(entry) && isNewerRemote(remoteById.get(id), entry.data)) return;
-                const localItem = entry.data || localById.get(id);
-                if (localItem) merged.set(id, localItem);
-            });
 
-            return [...merged.values()];
-        });
+                if (col === 'movements') {
+                    localById.forEach((item, id) => {
+                        if (item.localDraft === true) merged.set(id, item);
+                    });
+                }
+
+                const latestQueued = new Map();
+                (queued || [])
+                    .filter((entry) => entry?.col === col
+                        && ['pending', 'dead'].includes(entry.status)
+                        && (!expectedUid || !entry.ownerUid || entry.ownerUid === expectedUid))
+                    .sort((left, right) => (left.key || 0) - (right.key || 0))
+                    .forEach((entry) => latestQueued.set(String(entry.id), entry));
+                const remoteById = new Map(remote.map((item) => [String(item.id), item]));
+                latestQueued.forEach((entry, id) => {
+                    if (entry.op === 'delete') {
+                        merged.delete(id);
+                        return;
+                    }
+                    // Una restauración en modo fusión no pisa una versión igual o más
+                    // reciente que ya está en la nube; el flush descartará esa entrada.
+                    if (isRestoreMergeEntry(entry) && isNewerRemote(remoteById.get(id), entry.data)) return;
+                    const localItem = entry.data || localById.get(id);
+                    if (localItem) merged.set(id, localItem);
+                });
+
+                return [...merged.values()];
+            };
+            return typeof scope.isCurrent === 'function'
+                ? await indexedDBService.reconcilePettyCashSnapshot(STORE[col], mergeFn, { isCurrent: scope.isCurrent })
+                : await indexedDBService.reconcilePettyCashSnapshot(STORE[col], mergeFn);
+        } catch (error) {
+            if (error?.code === 'stale-session') return null;
+            throw error;
+        }
     },
 
     /**
@@ -463,7 +550,45 @@ export const PettyCashStore = {
      * bloqueaba la cola completa para siempre). Un fallo "joven" (transitorio,
      * p. ej. sin red) sigue cortando el ciclo para no martillar.
      */
+    /** Configura el debounce de consolidación de la outbox (ms; 0 = inmediato). */
+    setFlushDebounceMs(ms) {
+        const parsed = Number(ms);
+        _flushDebounceMs = Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+        if (_flushDebounceMs === 0) {
+            const hadFlush = _flushTimer !== null;
+            const hadMirror = _flushMirrorTimer !== null;
+            clearScheduledFlush();
+            clearScheduledFlushMirror();
+            if (hadFlush) this.flush();
+            if (hadMirror) this.flushMirror();
+        }
+    },
+
+    /** Cancela flushes diferidos pendientes (logout / cambio de cuenta). */
+    cancelScheduledFlush() {
+        clearScheduledFlush();
+        clearScheduledFlushMirror();
+    },
+
+    /** Programa un flush consolidado para agrupar ediciones seguidas del mismo doc. */
+    scheduleFlush(opts = {}) {
+        const delayMs = opts.immediate ? 0 : (
+            Number.isFinite(Number(opts.debounceMs)) ? Math.max(0, Number(opts.debounceMs)) : _flushDebounceMs
+        );
+        if (delayMs <= 0) {
+            clearScheduledFlush();
+            return this.flush();
+        }
+        clearScheduledFlush();
+        _flushTimer = setTimeout(() => {
+            _flushTimer = null;
+            this.flush();
+        }, delayMs);
+        return null;
+    },
+
     async flush() {
+        clearScheduledFlush();
         if (_flushing) {
             _flushRequested = true;
             return;
@@ -478,15 +603,17 @@ export const PettyCashStore = {
                 if (!auth?.currentUser || auth.currentUser.uid !== expectedUid) return;
                 do {
                     _flushRequested = false;
+                    if (!auth?.currentUser || auth.currentUser.uid !== expectedUid) return;
                     let pending = [];
                     try { pending = (await indexedDBService.getAll(OUTBOX)) || []; } catch { pending = []; }
                     pending = pending
-                        .filter(e => e && e.status === 'pending')
+                        .filter(e => e && e.status === 'pending' && (!e.ownerUid || e.ownerUid === expectedUid))
                         .sort((a, b) => (a.key || 0) - (b.key || 0));
                     const compacted = compactPendingEntries(pending);
                     let transientFailure = false;
 
                     for (const group of compacted) {
+                        if (!auth?.currentUser || auth.currentUser.uid !== expectedUid) return;
                         const entry = group.entry;
                         const superseded = group.keys.length - 1;
                         if (superseded > 0) {
@@ -509,6 +636,7 @@ export const PettyCashStore = {
                             } else if (entry.data) {
                                 await repo.saveOne(entry.data, { source: entry.source });
                             }
+                            if (!auth?.currentUser || auth.currentUser.uid !== expectedUid) return;
                             await deleteOutboxKeys(group.keys);
                             // El espejo de Supabase no compara versiones: un movimiento
                             // restaurado solo se refleja cuando Firestore ya lo aceptó.
@@ -523,6 +651,7 @@ export const PettyCashStore = {
                             // reporte si no hay nada pendiente).
                             saveOutcomeNotifier.recordCloudResult(true);
                         } catch (e) {
+                            if (!auth?.currentUser || auth.currentUser.uid !== expectedUid) return;
                             if (isRestoreMergeEntry(entry) && isVersionConflict(e)) {
                                 // La nube ya tiene una versión más reciente: en modo fusión
                                 // gana la nube y la entrada del respaldo queda resuelta.
@@ -609,6 +738,7 @@ export const PettyCashStore = {
                 if (replace) await indexedDBService.update(STORE[col], item);
                 await indexedDBService.update(OUTBOX, {
                     op: 'save', col, id: item.id, data: item, source,
+                    ownerUid: resolveOwnerUid(),
                     ts: now, status: 'pending'
                 });
                 queuedIds.add(`${col}\u0000${id}`);
@@ -620,6 +750,22 @@ export const PettyCashStore = {
             if (awaitFlush) await flushing;
         }
         return result;
+    },
+
+    /** ¿Hay escrituras pendientes en pettyCashOutbox para el uid dado? (solo IDB, 0 red) */
+    async hasPendingOutbox(uid = auth?.currentUser?.uid || null) {
+        try {
+            const all = (await indexedDBService.getAll(OUTBOX)) || [];
+            return all.some(e => e && e.status === 'pending' && (!uid || !e.ownerUid || e.ownerUid === uid));
+        } catch { return false; }
+    },
+
+    /** ¿Hay reflejos pendientes en pettyCashMirrorOutbox para el uid dado? (solo IDB, 0 red) */
+    async hasPendingMirror(uid = auth?.currentUser?.uid || null) {
+        try {
+            const all = (await indexedDBService.getAll(MIRROR_OUTBOX)) || [];
+            return all.some(e => e && e.status === 'pending' && !e.kind && (!uid || !e.ownerUid || e.ownerUid === uid));
+        } catch { return false; }
     },
 
     /** ¿Cuántas escrituras quedan pendientes? (para UI/diagnóstico) */

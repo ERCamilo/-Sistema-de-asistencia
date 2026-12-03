@@ -30,7 +30,7 @@ const IDB_SRC = fs.readFileSync(
 testRunner.addSuite("Backups locales — caja chica incluida (M3)", {
 
     "window.exportData incluye pettyCash en el payload del backup"() {
-        const block = APP_SRC.match(/window\.exportData\s*=\s*async\s*function[\s\S]{0,2500}?\n\};/);
+        const block = APP_SRC.match(/window\.exportData\s*=\s*async\s*function[\s\S]{0,3500}?\n\};/);
         testRunner.assert(!!block, 'window.exportData (async) debe existir');
         testRunner.assert(
             /pettyCash/.test(block[0]),
@@ -39,7 +39,7 @@ testRunner.addSuite("Backups locales — caja chica incluida (M3)", {
     },
 
     "exportData lee la caja chica de PettyCashStore (verdad durable), no del state de UI"() {
-        const block = APP_SRC.match(/window\.exportData\s*=\s*async\s*function[\s\S]{0,2500}?\n\};/);
+        const block = APP_SRC.match(/window\.exportData\s*=\s*async\s*function[\s\S]{0,3500}?\n\};/);
         testRunner.assert(!!block, 'window.exportData debe existir');
         testRunner.assert(
             /PettyCashStore\.loadLocal/.test(block[0]),

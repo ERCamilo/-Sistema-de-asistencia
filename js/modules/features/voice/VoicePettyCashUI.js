@@ -50,7 +50,7 @@ export class VoicePettyCashUI {
         }
     }
     async open(record, bridge) {
-        this.close(); this.record = record; this.bridge = bridge; this.message = isVoiceIntentUnclear(record.result) ? 'Acción propuesta. Revisa los datos o cambia el tipo.' : ''; this.busy = false;
+        this.close({ silent: true }); this.record = record; this.bridge = bridge; this.message = isVoiceIntentUnclear(record.result) ? 'Acción propuesta. Revisa los datos o cambia el tipo.' : ''; this.busy = false;
         this.guard();
         const context = this.adapter.getContext();
         const source = { ...voiceFacts(record.result), ...record.cashTransfer };
@@ -66,10 +66,12 @@ export class VoicePettyCashUI {
         this.render(); this.dialog.showModal();
         await bridge.save();
     }
-    close() {
+    close({ silent = false } = {}) {
+        const wasOpen = !!(this.record || this.dialog?.open);
         this.generation++; this.record = null; this.draft = null; this.proposal = null; this.busy = false;
         if (this.dialog?.open) this.dialog.close();
         this.dialog?.replaceChildren();
+        if (wasOpen && !silent) this.adapter?.onClose?.();
     }
     async cancel() {
         this.guard(); const bridge = this.bridge, generation = this.generation;

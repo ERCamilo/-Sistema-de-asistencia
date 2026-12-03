@@ -2,6 +2,7 @@
 export function openVoiceAttendanceEmployee(employeeId, { state, stateManager, render, isAllowed, isListed, openDetail, schedule = requestAnimationFrame, document: doc = document, reducedMotion = false, notify = () => {} }) {
     const employee = state.employees.find(item => item.id === employeeId);
     if (!employee || !isAllowed(employee)) return false;
+    const prevTab = state.activeTab;
     stateManager.batchSetState(() => {
         state.activeTab = 'attendance';
         state.viewMode = 'day';
@@ -13,6 +14,7 @@ export function openVoiceAttendanceEmployee(employeeId, { state, stateManager, r
             state.employeeFilter = null;
         }
     });
+    if (prevTab === 'pettycash') globalThis.schedulePettyCashIdleStop?.();
     render();
     openDetail(employeeId);
     schedule(() => {

@@ -1282,7 +1282,7 @@ let voiceRetentionUpgradePrompt = null;
 const voiceMvp = new VoiceMvpUI({
     beginReturn: reserveVoiceReturn,
     onSettings: initial => window.openVoiceSettings(initial),
-    onPettyCash: (record, bridge) => voicePettyCash.open(record, bridge),
+    onPettyCash: (record, bridge) => { window.activatePettyCashSync?.(); return voicePettyCash.open(record, bridge); },
     getUser: () => auth.currentUser,
     isEnabled: () => state.settings?.voiceMvpEnabled === true,
     subscribeEnabled: callback => eventBus.on('render:complete', callback),
@@ -1390,7 +1390,8 @@ voicePettyCash = new VoicePettyCashUI({
         description: [draft.concept, draft.note ? `Nota: ${draft.note}` : ''].filter(Boolean).join('\n'),
         paidTo: draft.paidTo, category: draft.category, hasReceipt: draft.hasReceipt
     }, { periodId: draft.periodId, voiceRequestId: context.requestId, canProceed: context.guard }),
-    onSaved: openPettyCashVoiceMovement
+    onSaved: openPettyCashVoiceMovement,
+    onClose: () => { if (state.activeTab !== 'pettycash') window.schedulePettyCashIdleStop?.(); }
 }).mount();
 
 window.playVoiceLoanAudio = (employeeId, requestId) => voiceMvp.run(() => voiceMvp.playLoanAudio(employeeId, requestId));
@@ -1408,6 +1409,8 @@ initBottomNav({
     voice: voiceMvp,
     pettyCash: {
         canCapture: canCapturePettyCashReceipt,
+        activateSync: () => window.activatePettyCashSync?.(),
+        catalogStatus: () => window.getPettyCashCatalogState?.()?.status || 'empty',
         useInAppCamera: () => state.settings?.newReceiptCamera === true,
         openCamera: openReceiptCamera
     },
@@ -2075,12 +2078,19 @@ function _doChangeTab(tab) {
     window.showLoader?.(true);
 
     setTimeout(() => {
+        const prevTab = state.activeTab;
         state.activeTab = tab;
         render();
 
         // Liberar bloqueo tras el renderizado inicial de pestaña
         window._isNavigating = false;
         window.hideLoader?.();
+
+        if (tab === 'pettycash') {
+            window.activatePettyCashSync?.();
+        } else if (prevTab === 'pettycash') {
+            window.schedulePettyCashIdleStop?.();
+        }
 
         // Si se abre settings y está usando IndexedDB, actualizar estadísticas
         if (tab === 'settings' && state.useIndexedDB) {
@@ -6312,6 +6322,19 @@ async function maybeAttachProjectBackup(exportData) {
     exportData.data.projectBackup = manifest;
 }
 
+function attachPettyCashBackupCoverage(exportData, pettyCashBackup) {
+    const coverage = typeof window.getPettyCashBackupCoverage === 'function'
+        ? window.getPettyCashBackupCoverage()
+        : null;
+    if (!pettyCashBackup || !coverage) return;
+    exportData.data.pettyCashCoverage = coverage;
+    if (auth?.currentUser && coverage.mode === 'partial-remote') {
+        showNotification(`⚠️ Respaldo parcial de Caja Chica: faltan movimientos de ${coverage.missingPeriodCount} periodo(s) no abiertos.`, 'warning');
+    } else if (auth?.currentUser && coverage.mode !== 'verified-complete') {
+        showNotification('⚠️ Respaldo con copia local de Caja Chica (abre Caja Chica para verificar la nube).', 'warning');
+    }
+}
+
 window.exportData = async function () {
     try {
         const payrollClosures = await readPayrollClosuresForBackup(indexedDBService);
@@ -6343,6 +6366,7 @@ window.exportData = async function () {
                 ...(pettyCashBackup ? { pettyCash: pettyCashBackup } : {})
             }
         };
+        attachPettyCashBackupCoverage(exportData, pettyCashBackup);
 
         // F1.9 S1: superficie project-aware aditiva, solo ON.
         // OFF queda byte-idéntica (helper retorna sin claves ni lecturas).
@@ -6459,16 +6483,24 @@ async function applyBackupData(importedData, { pettyCashCloud = 'none', onProjec
         if (data.pettyCash && typeof data.pettyCash === 'object') {
             try {
                 const preparedPettyCash = preparePettyCashBackupForRestore(data.pettyCash);
-                await PettyCashStore.applyRemote('projects', preparedPettyCash.pettyCash.projects);
-                await PettyCashStore.applyRemote('periods', preparedPettyCash.pettyCash.periods);
-                await PettyCashStore.applyRemote('movements', preparedPettyCash.pettyCash.movements);
+                const coverageMode = data.pettyCashCoverage?.mode || null;
+                const partialCoverage = Boolean(coverageMode && coverageMode !== 'verified-complete');
+                const localRestoreScope = partialCoverage ? { retainLocal: true } : {};
+                await PettyCashStore.applyRemote('projects', preparedPettyCash.pettyCash.projects, localRestoreScope);
+                await PettyCashStore.applyRemote('periods', preparedPettyCash.pettyCash.periods, localRestoreScope);
+                await PettyCashStore.applyRemote('movements', preparedPettyCash.pettyCash.movements, localRestoreScope);
                 // Sin cola, el primer snapshot de la nube borraba lo restaurado que
                 // la nube no tenía. 'merge' conserva lo más reciente de la nube;
                 // 'replace' hace ganar al respaldo. 'none' = solo este dispositivo.
-                if (pettyCashCloud === 'merge' || pettyCashCloud === 'replace') {
-                    await PettyCashStore.enqueueRestored(preparedPettyCash.pettyCash, { mode: pettyCashCloud });
+                const effectivePettyCashCloud = (pettyCashCloud === 'replace' && partialCoverage)
+                    ? 'merge'
+                    : pettyCashCloud;
+                if (effectivePettyCashCloud === 'merge' || effectivePettyCashCloud === 'replace') {
+                    await PettyCashStore.enqueueRestored(preparedPettyCash.pettyCash, { mode: effectivePettyCashCloud });
                 }
-                if (preparedPettyCash.unrecoverableReceiptCount > 0) {
+                if (pettyCashCloud === 'replace' && partialCoverage) {
+                    pettyCashRestoreWarning = 'Respaldo parcial de Caja Chica: se aplicó en modo fusión para proteger periodos no incluidos.';
+                } else if (preparedPettyCash.unrecoverableReceiptCount > 0) {
                     pettyCashRestoreWarning = `${preparedPettyCash.unrecoverableReceiptCount} comprobante(s) solo local(es) no se pueden recuperar desde este backup.`;
                 }
                 console.log('💵 Caja chica restaurada desde el backup');
@@ -8190,7 +8222,7 @@ function _initOutgoingConflictGuard() {
                 });
             }
             // A0.5 G2–G5: aislamiento por uid — limpiar scope/colas/listeners al cambiar de cuenta o cerrar sesión
-            { const _prevUid=_lastAuthUid; const _nextUid=user?String(user.uid):null; const _isSwitch=!!(_prevUid&&_nextUid&&_prevUid!==_nextUid); const _isLogout=!!(_prevUid&&!_nextUid); if(_isSwitch||_isLogout){ try{PayrollClosureLiveSync.stop()}catch(_){} try{resetEntityScope()}catch(_){} try{await MainSyncStore.clearAll()}catch(_){} if(!_isCurrentAuthCallback())return; try{if(typeof _mirrorUnsub==='function')_mirrorUnsub()}catch(_){} try{if(typeof _settingsUnsub==='function')_settingsUnsub()}catch(_){} try{if(typeof window._attendanceUnsubscribe==='function')window._attendanceUnsubscribe()}catch(_){} try{if(typeof EmployeesLiveSync.stop==='function')EmployeesLiveSync.stop()}catch(_){} try{if(typeof PositionsLiveSync.stop==='function')PositionsLiveSync.stop()}catch(_){} try{if(typeof LeadersLiveSync.stop==='function')LeadersLiveSync.stop()}catch(_){} try{stopProjectCatalogLiveSync()}catch(_){} _mirrorUnsub=null;_settingsUnsub=null; if(typeof window._attendanceUnsubscribe!=='undefined')window._attendanceUnsubscribe=null; if(typeof window._currentSubRange!=='undefined')window._currentSubRange=null; if(_isSwitch){ try{localStorage.removeItem('asistencia_default_project_id')}catch(_){} try{localStorage.removeItem('asistencia_active_project_id')}catch(_){} try{localStorage.removeItem('migration.projectAdoption.v1')}catch(_){} } } _lastAuthUid=_nextUid; if(!user) try{PayrollClosureLiveSync.stop()}catch(_){} }
+            { const _prevUid=_lastAuthUid; const _nextUid=user?String(user.uid):null; const _isSwitch=!!(_prevUid&&_nextUid&&_prevUid!==_nextUid); const _isLogout=!!(_prevUid&&!_nextUid); if(_isSwitch||_isLogout){ try{PayrollClosureLiveSync.stop()}catch(_){} try{resetEntityScope()}catch(_){} try{await MainSyncStore.clearAll()}catch(_){} if(!_isCurrentAuthCallback())return; try{if(typeof _mirrorUnsub==='function')_mirrorUnsub()}catch(_){} try{if(typeof _settingsUnsub==='function')_settingsUnsub()}catch(_){} try{if(typeof window._attendanceUnsubscribe==='function')window._attendanceUnsubscribe()}catch(_){} try{if(typeof EmployeesLiveSync.stop==='function')EmployeesLiveSync.stop()}catch(_){} try{if(typeof PositionsLiveSync.stop==='function')PositionsLiveSync.stop()}catch(_){} try{if(typeof LeadersLiveSync.stop==='function')LeadersLiveSync.stop()}catch(_){} try{stopProjectCatalogLiveSync()}catch(_){} try{await window.stopPettyCashSync?.()}catch(_){} if(!_isCurrentAuthCallback())return; _mirrorUnsub=null;_settingsUnsub=null; if(typeof window._attendanceUnsubscribe!=='undefined')window._attendanceUnsubscribe=null; if(typeof window._currentSubRange!=='undefined')window._currentSubRange=null; if(_isSwitch){ try{localStorage.removeItem('asistencia_default_project_id')}catch(_){} try{localStorage.removeItem('asistencia_active_project_id')}catch(_){} try{localStorage.removeItem('migration.projectAdoption.v1')}catch(_){} } } _lastAuthUid=_nextUid; if(!user) try{PayrollClosureLiveSync.stop()}catch(_){} }
             state.syncStatus = user ? 'synced' : 'idle';
             render(); // Actualización inmediata de UI (Perfil/SyncStatus)
 

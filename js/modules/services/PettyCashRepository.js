@@ -48,8 +48,11 @@ function makeRepo(COLLECTION, metricCollection) {
         return list;
     }
 
-    async function loadRef(ref, source) {
-        if (!ref) return [];
+    async function loadRef(ref, source, { throwOnError = false } = {}) {
+        if (!ref) {
+            if (throwOnError) throw new Error(`PettyCashRepository[${COLLECTION}] no active ref`);
+            return [];
+        }
         const startedAt = Date.now();
         PettyCashPersistenceMetrics.record({
             operation: 'read', collection: metricCollection, stage: 'cloud-attempt', source
@@ -57,6 +60,19 @@ function makeRepo(COLLECTION, metricCollection) {
         try {
             const snap = await getDocs(ref);
             const result = snapshotToList(snap);
+            const hasMeta = Boolean(snap?.metadata && typeof snap.metadata.fromCache === 'boolean');
+            const meta = hasMeta
+                ? {
+                    fromCache: snap.metadata.fromCache,
+                    hasPendingWrites: Boolean(snap.metadata.hasPendingWrites),
+                    authoritative: !snap.metadata.fromCache && !snap.metadata.hasPendingWrites
+                }
+                : {
+                    fromCache: false,
+                    hasPendingWrites: false,
+                    authoritative: false
+                };
+            Object.defineProperty(result, '_snapshotMeta', { value: meta, enumerable: false });
             PettyCashPersistenceMetrics.record({
                 operation: 'read', collection: metricCollection, stage: 'cloud-success',
                 source, count: Math.max(1, result.length), durationMs: Date.now() - startedAt
@@ -68,23 +84,48 @@ function makeRepo(COLLECTION, metricCollection) {
                 source, status: 'error', durationMs: Date.now() - startedAt
             });
             console.error(`❌ PettyCashRepository[${COLLECTION}] read error:`, e);
+            if (throwOnError) throw e;
             return [];
         }
     }
 
-    function subscribeRef(ref, onChange, source = 'live-sync') {
+    function subscribeRef(ref, onChange, source = 'live-sync', onError = null) {
         if (!ref) return () => {};
         PettyCashPersistenceMetrics.record({
             operation: 'subscribe', collection: metricCollection, stage: 'requested', source
         });
+        let first = true;
         try {
-            return onSnapshot(ref, (snap) => {
+            return onSnapshot(ref, { includeMetadataChanges: true }, (snap) => {
                 const list = snapshotToList(snap);
+                const metadataOnly = !first && typeof snap?.docChanges === 'function' && snap.docChanges().length === 0;
+                first = false;
+                const hasExplicitMeta = Boolean(snap?.metadata && typeof snap.metadata.fromCache === 'boolean');
+                const meta = snap?.metadata
+                    ? {
+                        fromCache: Boolean(snap.metadata.fromCache),
+                        hasPendingWrites: Boolean(snap.metadata.hasPendingWrites),
+                        metadataOnly,
+                        authoritative: hasExplicitMeta && !snap.metadata.fromCache && !snap.metadata.hasPendingWrites
+                    }
+                    : undefined;
+                if (!metadataOnly) {
+                    PettyCashPersistenceMetrics.record({
+                        operation: 'read', collection: metricCollection, stage: 'snapshot',
+                        source, count: Math.max(1, list.length)
+                    });
+                }
+                try {
+                    if (meta !== undefined) onChange(list, meta);
+                    else onChange(list);
+                } catch (e) { console.error('subscribe callback error:', e); }
+            }, (error) => {
                 PettyCashPersistenceMetrics.record({
-                    operation: 'read', collection: metricCollection, stage: 'snapshot',
-                    source, count: Math.max(1, list.length)
+                    operation: 'subscribe', collection: metricCollection, stage: 'cloud-failure',
+                    source, status: 'error'
                 });
-                try { onChange(list); } catch (e) { console.error('subscribe callback error:', e); }
+                console.error(`❌ PettyCashRepository[${COLLECTION}].onSnapshot error:`, error);
+                try { onError?.(error); } catch { /* noop */ }
             });
         } catch (e) {
             console.error(`❌ PettyCashRepository[${COLLECTION}].subscribe error:`, e);
@@ -194,10 +235,13 @@ function makeRepo(COLLECTION, metricCollection) {
             return subscribeRef(ref, onChange);
         },
 
-        async loadWhere(field, value, source = 'history') {
+        async loadWhere(field, value, source = 'history', { throwOnError = false } = {}) {
             const ref = colRef();
-            if (!ref) return [];
-            return loadRef(query(ref, where(field, '==', value)), source);
+            if (!ref) {
+                if (throwOnError) throw new Error(`PettyCashRepository[${COLLECTION}] no active ref`);
+                return [];
+            }
+            return loadRef(query(ref, where(field, '==', value)), source, { throwOnError });
         },
 
         subscribeWhere(field, values, onChange) {
@@ -214,13 +258,15 @@ function makeRepo(COLLECTION, metricCollection) {
                 chunks.push(uniqueValues.slice(index, index + 30));
             }
             const results = new Map();
+            const chunkMetas = new Map();
             const initialized = new Set();
             const unsubscribers = chunks.map((chunk, index) => {
                 const constraint = chunk.length === 1
                     ? where(field, '==', chunk[0])
                     : where(field, 'in', chunk);
-                return subscribeRef(query(ref, constraint), (items) => {
+                return subscribeRef(query(ref, constraint), (items, meta) => {
                     results.set(index, items);
+                    if (meta !== undefined) chunkMetas.set(index, meta);
                     initialized.add(index);
                     if (initialized.size !== chunks.length) return;
                     const combined = new Map();
@@ -229,7 +275,22 @@ function makeRepo(COLLECTION, metricCollection) {
                             if (item?.id) combined.set(String(item.id), item);
                         });
                     });
-                    onChange([...combined.values()]);
+                    if (chunkMetas.size === 0) {
+                        onChange([...combined.values()]);
+                        return;
+                    }
+                    let fromCache = false;
+                    let hasPendingWrites = false;
+                    let metadataOnly = true;
+                    let authoritative = chunkMetas.size === chunks.length;
+                    chunkMetas.forEach((m) => {
+                        if (m?.fromCache) fromCache = true;
+                        if (m?.hasPendingWrites) hasPendingWrites = true;
+                        if (!m?.metadataOnly) metadataOnly = false;
+                        if (m?.authoritative === false || typeof m?.fromCache !== 'boolean') authoritative = false;
+                    });
+                    if (fromCache || hasPendingWrites) authoritative = false;
+                    onChange([...combined.values()], { fromCache, hasPendingWrites, metadataOnly, authoritative });
                 });
             });
             return () => unsubscribers.forEach((unsubscribe) => {
@@ -241,7 +302,7 @@ function makeRepo(COLLECTION, metricCollection) {
 
 const movements = makeRepo('pettyCash', 'movements');
 movements.loadForPeriod = (periodId) =>
-    movements.loadWhere('periodId', String(periodId || '').trim(), 'history');
+    movements.loadWhere('periodId', String(periodId || '').trim(), 'history', { throwOnError: true });
 movements.subscribeForPeriods = (periodIds, onChange) =>
     movements.subscribeWhere('periodId', periodIds, onChange);
 
