@@ -48,8 +48,11 @@ function makeRepo(COLLECTION, metricCollection) {
         return list;
     }
 
-    async function loadRef(ref, source) {
-        if (!ref) return [];
+    async function loadRef(ref, source, { throwOnError = false } = {}) {
+        if (!ref) {
+            if (throwOnError) throw new Error(`PettyCashRepository[${COLLECTION}] no active ref`);
+            return [];
+        }
         const startedAt = Date.now();
         PettyCashPersistenceMetrics.record({
             operation: 'read', collection: metricCollection, stage: 'cloud-attempt', source
@@ -68,11 +71,12 @@ function makeRepo(COLLECTION, metricCollection) {
                 source, status: 'error', durationMs: Date.now() - startedAt
             });
             console.error(`❌ PettyCashRepository[${COLLECTION}] read error:`, e);
+            if (throwOnError) throw e;
             return [];
         }
     }
 
-    function subscribeRef(ref, onChange, source = 'live-sync') {
+    function subscribeRef(ref, onChange, source = 'live-sync', onError = null) {
         if (!ref) return () => {};
         PettyCashPersistenceMetrics.record({
             operation: 'subscribe', collection: metricCollection, stage: 'requested', source
@@ -85,6 +89,13 @@ function makeRepo(COLLECTION, metricCollection) {
                     source, count: Math.max(1, list.length)
                 });
                 try { onChange(list); } catch (e) { console.error('subscribe callback error:', e); }
+            }, (error) => {
+                PettyCashPersistenceMetrics.record({
+                    operation: 'subscribe', collection: metricCollection, stage: 'cloud-failure',
+                    source, status: 'error'
+                });
+                console.error(`❌ PettyCashRepository[${COLLECTION}].onSnapshot error:`, error);
+                try { onError?.(error); } catch { /* noop */ }
             });
         } catch (e) {
             console.error(`❌ PettyCashRepository[${COLLECTION}].subscribe error:`, e);
@@ -194,10 +205,13 @@ function makeRepo(COLLECTION, metricCollection) {
             return subscribeRef(ref, onChange);
         },
 
-        async loadWhere(field, value, source = 'history') {
+        async loadWhere(field, value, source = 'history', { throwOnError = false } = {}) {
             const ref = colRef();
-            if (!ref) return [];
-            return loadRef(query(ref, where(field, '==', value)), source);
+            if (!ref) {
+                if (throwOnError) throw new Error(`PettyCashRepository[${COLLECTION}] no active ref`);
+                return [];
+            }
+            return loadRef(query(ref, where(field, '==', value)), source, { throwOnError });
         },
 
         subscribeWhere(field, values, onChange) {
@@ -241,7 +255,7 @@ function makeRepo(COLLECTION, metricCollection) {
 
 const movements = makeRepo('pettyCash', 'movements');
 movements.loadForPeriod = (periodId) =>
-    movements.loadWhere('periodId', String(periodId || '').trim(), 'history');
+    movements.loadWhere('periodId', String(periodId || '').trim(), 'history', { throwOnError: true });
 movements.subscribeForPeriods = (periodIds, onChange) =>
     movements.subscribeWhere('periodId', periodIds, onChange);
 

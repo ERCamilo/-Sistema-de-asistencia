@@ -45,9 +45,11 @@ export function createPettyCashLiveSyncCoordinator({
     let timer = null;
     let leader = false;
     let legacy = false;
+    let sessionGen = 0;
     const pendingSnapshots = new Map();
 
-    const leaseName = () => `attendance-app-petty-cash-listeners:${activeUid}`;
+    const LEASE_PREFIX = 'attendance-app-petty-cash-listeners';
+    const leaseName = () => `${LEASE_PREFIX}:${activeUid}`;
     const channelName = () => `attendance-app-petty-cash:${activeUid}`;
 
     function validConfig(config) {
@@ -66,17 +68,20 @@ export function createPettyCashLiveSyncCoordinator({
     function wrappedCollection(collectionName) {
         const item = activeConfig?.[collectionName];
         if (!item) return item;
+        const expectedGen = sessionGen;
+        const expectedUid = activeUid;
         return {
             subscribe: item.subscribe,
             onApply: async (items) => {
+                if (sessionGen !== expectedGen || activeUid !== expectedUid || activeConfig?.[collectionName] !== item) return;
                 await item.onApply(items);
-                if (leader) {
-                        channel?.postMessage({
-                            type: 'snapshot',
-                            collection: collectionName,
-                            scopeKey: item.scopeKey,
-                            items
-                        });
+                if (leader && sessionGen === expectedGen && activeUid === expectedUid && activeConfig?.[collectionName] === item) {
+                    channel?.postMessage({
+                        type: 'snapshot',
+                        collection: collectionName,
+                        scopeKey: item.scopeKey,
+                        items
+                    });
                 }
             }
         };
@@ -96,11 +101,20 @@ export function createPettyCashLiveSyncCoordinator({
 
     async function tryAcquireLeadership() {
         if (!activeUid || legacy) return false;
+        const expectedGen = sessionGen;
+        const expectedUid = activeUid;
+        const targetLease = leaseName();
         let acquired = false;
         try {
-            acquired = await leaseStore.acquireLease(leaseName(), ownerId, leaseMs);
+            acquired = await leaseStore.acquireLease(targetLease, ownerId, leaseMs);
         } catch {
             acquired = false;
+        }
+        if (sessionGen !== expectedGen || activeUid !== expectedUid || legacy) {
+            if (acquired) {
+                try { await leaseStore.releaseLease(targetLease, ownerId); } catch { /* expires */ }
+            }
+            return false;
         }
         if (acquired) await becomeLeader();
         return acquired;
@@ -108,6 +122,8 @@ export function createPettyCashLiveSyncCoordinator({
 
     async function heartbeat() {
         if (!activeUid || legacy) return;
+        const expectedGen = sessionGen;
+        const expectedUid = activeUid;
         if (!leader) {
             await tryAcquireLeadership();
             return;
@@ -118,9 +134,35 @@ export function createPettyCashLiveSyncCoordinator({
         } catch {
             renewed = false;
         }
+        if (sessionGen !== expectedGen || activeUid !== expectedUid || legacy) return;
         if (!renewed) {
             await relinquishLeadership();
             await tryAcquireLeadership();
+        }
+    }
+
+    function applyFollowerSnapshot(onApply, items) {
+        if (typeof liveSync.applyGuarded === 'function') {
+            return liveSync.applyGuarded(onApply, items);
+        }
+        return onApply(items);
+    }
+
+    async function teardown() {
+        const prevUid = activeUid;
+        const wasLeader = leader;
+        if (timer !== null) clearIntervalFn(timer);
+        timer = null;
+        if (leader || legacy) liveSync.stop();
+        try { channel?.close(); } catch { /* noop */ }
+        channel = null;
+        leader = false;
+        legacy = false;
+        activeConfig = null;
+        activeUid = null;
+        pendingSnapshots.clear();
+        if (wasLeader && prevUid) {
+            try { await leaseStore.releaseLease(`${LEASE_PREFIX}:${prevUid}`, ownerId); } catch { /* expires */ }
         }
     }
 
@@ -131,7 +173,9 @@ export function createPettyCashLiveSyncCoordinator({
             if (activeUid === cleanUid && activeConfig) {
                 return legacy ? 'legacy' : (leader ? 'leader' : 'follower');
             }
-            if (activeUid) await this.stop();
+            const expectedGen = ++sessionGen;
+            if (activeUid) await teardown();
+            if (sessionGen !== expectedGen) return 'inactive';
 
             activeUid = cleanUid;
             activeConfig = config;
@@ -143,6 +187,7 @@ export function createPettyCashLiveSyncCoordinator({
             }
 
             channel.onmessage = async (event) => {
+                if (sessionGen !== expectedGen || activeUid !== cleanUid) return;
                 const message = event?.data;
                 if (leader || message?.type !== 'snapshot') return;
                 const item = activeConfig?.[message.collection];
@@ -151,28 +196,18 @@ export function createPettyCashLiveSyncCoordinator({
                     pendingSnapshots.set(message.collection, message);
                     return;
                 }
-                await item.onApply(message.items);
+                await applyFollowerSnapshot(item.onApply, message.items);
             };
 
             await tryAcquireLeadership();
+            if (sessionGen !== expectedGen || activeUid !== cleanUid) return 'inactive';
             timer = setIntervalFn(() => heartbeat().catch(() => undefined), heartbeatMs);
             return leader ? 'leader' : 'follower';
         },
 
         async stop() {
-            if (timer !== null) clearIntervalFn(timer);
-            timer = null;
-            if (leader || legacy) liveSync.stop();
-            if (leader && activeUid) {
-                try { await leaseStore.releaseLease(leaseName(), ownerId); } catch { /* expires */ }
-            }
-            try { channel?.close(); } catch { /* noop */ }
-            channel = null;
-            leader = false;
-            legacy = false;
-            activeConfig = null;
-            activeUid = null;
-            pendingSnapshots.clear();
+            sessionGen += 1;
+            await teardown();
         },
 
         replaceCollection(collectionName, item) {
@@ -185,7 +220,7 @@ export function createPettyCashLiveSyncCoordinator({
                 const pending = pendingSnapshots.get(collectionName);
                 if (pending && (pending.scopeKey || '') === (item.scopeKey || '')) {
                     pendingSnapshots.delete(collectionName);
-                    Promise.resolve(item.onApply(pending.items)).catch(() => undefined);
+                    Promise.resolve(applyFollowerSnapshot(item.onApply, pending.items)).catch(() => undefined);
                 }
                 return true;
             }
@@ -198,6 +233,10 @@ export function createPettyCashLiveSyncCoordinator({
 
         isLeader() {
             return leader;
+        },
+
+        uid() {
+            return activeUid;
         },
 
         role() {
