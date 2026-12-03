@@ -1,3 +1,4 @@
+import { downloadFirestoreTracking, firestoreTracker } from './modules/services/diagnostics/FirestoreTracking.js';
 import { startAppUpdates } from './modules/ui/AppUpdates.js';
 import { readPayrollClosuresForBackup, payrollClosureRestoreOptions } from './modules/features/payroll/PayrollClosureBackup.js';
 import { beginFullImportIsolation, endFullImportIsolation, resumeSuspendedSaveOptions, beginLocalDataWipe, isLocalDataWipeInProgress } from './modules/services/PersistenceService.js';
@@ -5392,6 +5393,14 @@ window.syncCenterOpenBackups = () => {
     window.openDatosAjustes?.();
 };
 
+window.syncCenterExportFirebaseTracking = async () => {
+    try { await downloadFirestoreTracking(); }
+    catch (_) { window.showNotification?.('No se pudo exportar el diagnóstico local.', 'error'); }
+};
+window.addEventListener('online', () => firestoreTracker.record({module:'sync',operation:'network',outcome:'ok',reason:'online'}));
+window.addEventListener('offline', () => firestoreTracker.record({module:'sync',operation:'network',outcome:'ok',reason:'offline'}));
+window.addEventListener('pagehide', () => { void firestoreTracker.flush(); });
+
 window.syncCenterOpenNotes = () => {
     stateManager.batchSetState(() => {
         state.showModal = false;
@@ -5579,6 +5588,7 @@ function SyncCenterModal() {
                     ${action('syncCenterSyncNow', '↻', 'Sincronizar ahora', 'Guarda y refresca los datos con la nube.')}
                     ${action('syncCenterOpenBackups', '◷', 'Respaldos y restauración', 'Crear copias y recuperar versiones anteriores.', 'secondary')}
                     ${action('syncCenterOpenNotes', notesIcon, 'Notas', 'Consulta y administra las notas del personal.', 'secondary')}
+                    ${action('syncCenterExportFirebaseTracking', notesIcon, 'Exportar diagnóstico Firebase', 'Informe local de actividad, sin datos personales ni consultas nuevas.', 'secondary')}
                 </div>
 
                 <details class="sync-center-advanced">
@@ -8578,7 +8588,7 @@ function _initOutgoingConflictGuard() {
                         const remoteFixes = await validateDataIntegrity();
                         if (recordSanitizeRound(remoteFixes)) {
                             debug.log(`🛡️ Mirror sync: ${remoteFixes} orphan(s) sanitized after remote apply`);
-                            saveApplicationData({ force: true });
+                            saveApplicationData({ force: true, diagnosticReason: 'post-integrity' });
                         }
                     }, 500);
 
@@ -8744,7 +8754,7 @@ function _initOutgoingConflictGuard() {
                                 // Use a one-tick delay so the flag clears first via BatchedSaver
                                 setTimeout(() => {
                                     if (!window._isApplyingRemoteData) {
-                                        saveApplicationData({ force: true });
+                                        saveApplicationData({ force: true, diagnosticReason: 'post-integrity' });
                                     }
                                 }, 600);
                             }

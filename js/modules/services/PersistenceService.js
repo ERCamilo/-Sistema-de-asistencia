@@ -3,6 +3,7 @@
  * Coordina el guardado de datos entre IndexedDB, LocalStorage y Firebase.
  */
 
+import { recordSaveTracking, recordIntegrityTracking } from './diagnostics/FirestoreTracking.js';
 import { state, stateManager } from '../core/AppState.js';
 import { buildAttendanceIndex, invalidateEmployeeStats, invalidateAllStats } from '../core/AppState.js';
 import FirebaseService from './FirebaseService.js';
@@ -941,6 +942,7 @@ export function saveApplicationData(options = {}) {
     // memoria — re-escribiría a IndexedDB/localStorage justo lo que el
     // usuario acaba de borrar.
     if (_localDataWipeInProgress || isDatasetMutationIsolationInProgress()) return;
+    recordSaveTracking('save-request', options);
 
     // ⚡ Marcar el estado local como "más reciente" DE INMEDIATO, antes del debounce.
     // Esto impide que Firebase (eco o datos de otro dispositivo) sobrescriba cambios
@@ -1143,6 +1145,7 @@ async function _executeSave(options = {}) {
         return { localOk: false, cloudRequested: false };
     }
 
+    recordSaveTracking('save-execute', options);
     const _logDates = Array.isArray(options.dateKeys) ? options.dateKeys.join(', ') : options.dateKey;
     console.log('🔵 PersistenceService: _executeSave() iniciado', _logDates ? `para fecha(s): ${_logDates}` : '');
 
@@ -1831,6 +1834,7 @@ export async function validateDataIntegrity() {
     }
 
     if (fixes > 0) {
+        recordIntegrityTracking(fixes);
         console.log(`🛡️ PersistenceService: ${fixes} referencia(s) huérfana(s) corregida(s)`);
     }
     return fixes;
