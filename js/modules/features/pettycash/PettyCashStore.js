@@ -447,7 +447,7 @@ export const PettyCashStore = {
         const remote = Array.isArray(list) ? list.filter((item) => item?.id) : [];
         const expectedUid = scope.expectedUid || null;
         try {
-            return await indexedDBService.reconcilePettyCashSnapshot(STORE[col], (local, queued) => {
+            const mergeFn = (local, queued) => {
                 const localById = new Map((local || []).filter((item) => item?.id).map(
                     (item) => [String(item.id), item]
                 ));
@@ -528,7 +528,10 @@ export const PettyCashStore = {
                 });
 
                 return [...merged.values()];
-            }, { isCurrent: scope.isCurrent });
+            };
+            return typeof scope.isCurrent === 'function'
+                ? await indexedDBService.reconcilePettyCashSnapshot(STORE[col], mergeFn, { isCurrent: scope.isCurrent })
+                : await indexedDBService.reconcilePettyCashSnapshot(STORE[col], mergeFn);
         } catch (error) {
             if (error?.code === 'stale-session') return null;
             throw error;
