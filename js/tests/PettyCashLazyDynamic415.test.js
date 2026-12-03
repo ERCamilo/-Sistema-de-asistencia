@@ -139,9 +139,9 @@ describe('Issue #415 — Dynamic tests (P0 #1 fromCache, P0 #2 catalog state, P0
     });
 
     describe('P0 #1: metadata.fromCache must never wipe synced local records', () => {
-        test('subscribeRef forwards { fromCache, hasPendingWrites } metadata to onChange', () => {
+        test('subscribeRef forwards { fromCache, hasPendingWrites, metadataOnly } metadata to onChange', () => {
             let capturedNext;
-            mockOnSnapshot.mockImplementationOnce((_ref, onNext) => {
+            mockOnSnapshot.mockImplementationOnce((_ref, _opts, onNext) => {
                 capturedNext = onNext;
                 return () => {};
             });
@@ -152,7 +152,7 @@ describe('Issue #415 — Dynamic tests (P0 #1 fromCache, P0 #2 catalog state, P0
                 metadata: { fromCache: true, hasPendingWrites: false }
             });
             expect(received).toHaveLength(1);
-            expect(received[0].meta).toEqual({ fromCache: true, hasPendingWrites: false });
+            expect(received[0].meta).toEqual({ fromCache: true, hasPendingWrites: false, metadataOnly: false });
         });
 
         test('PettyCashStore.applyRemote preserves local records when fromCache: true (empty or partial cache)', async () => {
@@ -195,7 +195,7 @@ describe('Issue #415 — Dynamic tests (P0 #1 fromCache, P0 #2 catalog state, P0
             let observedListeners = 0;
             let observedDocs = 0;
 
-            mockOnSnapshot.mockImplementation((ref, onNext) => {
+            mockOnSnapshot.mockImplementation((ref, _opts, onNext) => {
                 observedListeners += 1;
                 const refPath = ref?.path || ref?.ref?.path || '';
                 let docs = [];
@@ -251,12 +251,12 @@ describe('Issue #415 — Dynamic tests (P0 #1 fromCache, P0 #2 catalog state, P0
             expect(getPettyCashCatalogState().status).toBe('empty');
         });
 
-        test('getPettyCashBackupCoverage reports local-only before remote sync and verified-remote after server snapshots', async () => {
+        test('getPettyCashBackupCoverage reports local-only before remote sync and verified-complete after server snapshots with all periods covered', async () => {
             expect(typeof getPettyCashBackupCoverage).toBe('function');
             expect(getPettyCashBackupCoverage().mode).toBe('local-only');
             expect(getPettyCashBackupCoverage().remoteSynced).toBe(false);
 
-            mockOnSnapshot.mockImplementation((_ref, onNext) => {
+            mockOnSnapshot.mockImplementation((_ref, _opts, onNext) => {
                 queueMicrotask(() => {
                     onNext({
                         forEach: () => {},
@@ -270,7 +270,7 @@ describe('Issue #415 — Dynamic tests (P0 #1 fromCache, P0 #2 catalog state, P0
             await activatePettyCashSync();
             await new Promise((r) => setTimeout(r, 20));
 
-            expect(getPettyCashBackupCoverage().mode).toBe('verified-remote');
+            expect(getPettyCashBackupCoverage().mode).toBe('verified-complete');
             expect(getPettyCashBackupCoverage().remoteSynced).toBe(true);
         });
 

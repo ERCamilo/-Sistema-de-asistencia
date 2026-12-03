@@ -967,12 +967,16 @@ export class IndexedDBService {
     }
 
     /** Read local cash + pending writes and replace only after a synchronous merge.
-     * A read/merge/write failure aborts the transaction, preserving the old collection. */
-    async reconcilePettyCashSnapshot(storeName, merge) {
+     * A read/merge/write failure or stale-session guard aborts the transaction, preserving the old collection. */
+    async reconcilePettyCashSnapshot(storeName, merge, { isCurrent = null } = {}) {
         if (!['pettyCashProjects', 'pettyCashPeriods', 'pettyCashMovements'].includes(storeName)) {
             throw new TypeError('Unsupported cash collection');
         }
+        const staleError = () => Object.assign(new Error('Cash merge aborted: stale session'), { code: 'stale-session' });
         await this.init();
+        if (typeof isCurrent === 'function' && !isCurrent()) {
+            throw staleError();
+        }
         return new Promise((resolve, reject) => {
             const tx = this.db.transaction([storeName, 'pettyCashOutbox'], 'readwrite');
             const store = tx.objectStore(storeName);
@@ -985,8 +989,16 @@ export class IndexedDBService {
             const ready = () => {
                 if (--pending) return;
                 try {
+                    if (typeof isCurrent === 'function' && !isCurrent()) {
+                        abort(staleError());
+                        return;
+                    }
                     result = merge(local, queued);
                     if (!Array.isArray(result)) throw new TypeError('Cash merge must return an array');
+                    if (typeof isCurrent === 'function' && !isCurrent()) {
+                        abort(staleError());
+                        return;
+                    }
                     store.clear();
                     for (const record of result) store.put(record);
                 } catch (error) { abort(error); }

@@ -60,6 +60,11 @@ function makeRepo(COLLECTION, metricCollection) {
         try {
             const snap = await getDocs(ref);
             const result = snapshotToList(snap);
+            const meta = {
+                fromCache: Boolean(snap?.metadata?.fromCache),
+                hasPendingWrites: Boolean(snap?.metadata?.hasPendingWrites)
+            };
+            Object.defineProperty(result, '_snapshotMeta', { value: meta, enumerable: false });
             PettyCashPersistenceMetrics.record({
                 operation: 'read', collection: metricCollection, stage: 'cloud-success',
                 source, count: Math.max(1, result.length), durationMs: Date.now() - startedAt
@@ -81,19 +86,25 @@ function makeRepo(COLLECTION, metricCollection) {
         PettyCashPersistenceMetrics.record({
             operation: 'subscribe', collection: metricCollection, stage: 'requested', source
         });
+        let first = true;
         try {
-            return onSnapshot(ref, (snap) => {
+            return onSnapshot(ref, { includeMetadataChanges: true }, (snap) => {
                 const list = snapshotToList(snap);
+                const metadataOnly = !first && typeof snap?.docChanges === 'function' && snap.docChanges().length === 0;
+                first = false;
                 const meta = snap?.metadata
                     ? {
                         fromCache: Boolean(snap.metadata.fromCache),
-                        hasPendingWrites: Boolean(snap.metadata.hasPendingWrites)
+                        hasPendingWrites: Boolean(snap.metadata.hasPendingWrites),
+                        metadataOnly
                     }
                     : undefined;
-                PettyCashPersistenceMetrics.record({
-                    operation: 'read', collection: metricCollection, stage: 'snapshot',
-                    source, count: Math.max(1, list.length)
-                });
+                if (!metadataOnly) {
+                    PettyCashPersistenceMetrics.record({
+                        operation: 'read', collection: metricCollection, stage: 'snapshot',
+                        source, count: Math.max(1, list.length)
+                    });
+                }
                 try {
                     if (meta !== undefined) onChange(list, meta);
                     else onChange(list);
@@ -260,11 +271,13 @@ function makeRepo(COLLECTION, metricCollection) {
                     }
                     let fromCache = false;
                     let hasPendingWrites = false;
+                    let metadataOnly = true;
                     chunkMetas.forEach((m) => {
                         if (m?.fromCache) fromCache = true;
                         if (m?.hasPendingWrites) hasPendingWrites = true;
+                        if (!m?.metadataOnly) metadataOnly = false;
                     });
-                    onChange([...combined.values()], { fromCache, hasPendingWrites });
+                    onChange([...combined.values()], { fromCache, hasPendingWrites, metadataOnly });
                 });
             });
             return () => unsubscribers.forEach((unsubscribe) => {

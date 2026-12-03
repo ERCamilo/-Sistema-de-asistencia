@@ -445,86 +445,94 @@ export const PettyCashStore = {
     async applyRemote(col, list, scope = {}) {
         if (!STORE[col]) return [];
         const remote = Array.isArray(list) ? list.filter((item) => item?.id) : [];
-        return indexedDBService.reconcilePettyCashSnapshot(STORE[col], (local, queued) => {
-            const localById = new Map((local || []).filter((item) => item?.id).map(
-                (item) => [String(item.id), item]
-            ));
-            const scopedPeriodIds = col === 'movements' && Array.isArray(scope.periodIds)
-                ? new Set(scope.periodIds.map((id) => String(id || '').trim()).filter(Boolean))
-                : null;
-            // P0 (#415): un snapshot marcado fromCache puede ser caché parcial o vacía
-            // del SDK; nunca debe interpretarse como borrado remoto confirmado.
-            const retainAllLocal = scope.fromCache === true;
-            const retainedLocal = retainAllLocal
-                ? (local || []).filter((item) => item?.id)
-                : (scopedPeriodIds
-                    ? (local || []).filter((item) => !scopedPeriodIds.has(String(item?.periodId || '')))
-                    : []);
-            const merged = new Map([
-                ...retainedLocal.map((item) => [String(item.id), item]),
-                ...remote.map((item) => [String(item.id), item])
-            ]);
+        const expectedUid = scope.expectedUid || null;
+        try {
+            return await indexedDBService.reconcilePettyCashSnapshot(STORE[col], (local, queued) => {
+                const localById = new Map((local || []).filter((item) => item?.id).map(
+                    (item) => [String(item.id), item]
+                ));
+                const scopedPeriodIds = col === 'movements' && Array.isArray(scope.periodIds)
+                    ? new Set(scope.periodIds.map((id) => String(id || '').trim()).filter(Boolean))
+                    : null;
+                // P0 (#415): un snapshot marcado fromCache o hasPendingWrites no es
+                // autoridad de servidor completa; nunca debe interpretarse como borrado remoto.
+                const retainAllLocal = scope.fromCache === true || scope.hasPendingWrites === true;
+                const retainedLocal = retainAllLocal
+                    ? (local || []).filter((item) => item?.id)
+                    : (scopedPeriodIds
+                        ? (local || []).filter((item) => !scopedPeriodIds.has(String(item?.periodId || '')))
+                        : []);
+                const merged = new Map([
+                    ...retainedLocal.map((item) => [String(item.id), item]),
+                    ...remote.map((item) => [String(item.id), item])
+                ]);
 
-            // A remote snapshot may arrive late, after a newer local edit was acknowledged.
-            // Only comparable explicit numeric versions can establish that it is older.
-            localById.forEach((item, id) => {
-                const remoteItem = merged.get(id);
-                const localVersion = Number(item.updatedAt);
-                const remoteVersion = Number(remoteItem?.updatedAt);
-                if (remoteItem && Number.isFinite(localVersion) && Number.isFinite(remoteVersion)
-                    && localVersion > 0 && remoteVersion > 0 && localVersion > remoteVersion) merged.set(id, item);
-            });
-
-            if (col === 'projects') {
-                localById.forEach((localProject, id) => {
-                    const remoteProject = merged.get(id);
-                    if (!remoteProject) return;
-                    let next = remoteProject;
-                    const localCounter = Number(localProject.nextRecordNumber) || 0;
-                    const remoteCounter = Number(remoteProject.nextRecordNumber) || 0;
-                    if (localCounter > remoteCounter) {
-                        next = { ...next, nextRecordNumber: localCounter };
-                    }
-                    // F1.7 (DEP-SA-001, narrow additive rule): un remoto legacy sin
-                    // vínculo válido propio jamás borra el vínculo local. Sólo un
-                    // remoto con officialProjectId válido y no-null ejerce la
-                    // autoridad de merge existente. Sin tocar queries, outbox,
-                    // flush, contadores (arriba) ni otros campos.
-                    const localLink = normalizeOfficialProjectId(localProject?.officialProjectId);
-                    const remoteLink = normalizeOfficialProjectId(remoteProject?.officialProjectId);
-                    if (localLink && !remoteLink) {
-                        next = { ...next, officialProjectId: localLink };
-                    }
-                    if (next !== remoteProject) merged.set(id, next);
-                });
-            }
-
-            if (col === 'movements') {
+                // A remote snapshot may arrive late, after a newer local edit was acknowledged.
+                // Only comparable explicit numeric versions can establish that it is older.
                 localById.forEach((item, id) => {
-                    if (item.localDraft === true) merged.set(id, item);
+                    const remoteItem = merged.get(id);
+                    const localVersion = Number(item.updatedAt);
+                    const remoteVersion = Number(remoteItem?.updatedAt);
+                    if (remoteItem && Number.isFinite(localVersion) && Number.isFinite(remoteVersion)
+                        && localVersion > 0 && remoteVersion > 0 && localVersion > remoteVersion) merged.set(id, item);
                 });
-            }
 
-            const latestQueued = new Map();
-            (queued || [])
-                .filter((entry) => entry?.col === col && ['pending', 'dead'].includes(entry.status))
-                .sort((left, right) => (left.key || 0) - (right.key || 0))
-                .forEach((entry) => latestQueued.set(String(entry.id), entry));
-            const remoteById = new Map(remote.map((item) => [String(item.id), item]));
-            latestQueued.forEach((entry, id) => {
-                if (entry.op === 'delete') {
-                    merged.delete(id);
-                    return;
+                if (col === 'projects') {
+                    localById.forEach((localProject, id) => {
+                        const remoteProject = merged.get(id);
+                        if (!remoteProject) return;
+                        let next = remoteProject;
+                        const localCounter = Number(localProject.nextRecordNumber) || 0;
+                        const remoteCounter = Number(remoteProject.nextRecordNumber) || 0;
+                        if (localCounter > remoteCounter) {
+                            next = { ...next, nextRecordNumber: localCounter };
+                        }
+                        // F1.7 (DEP-SA-001, narrow additive rule): un remoto legacy sin
+                        // vínculo válido propio jamás borra el vínculo local. Sólo un
+                        // remoto con officialProjectId válido y no-null ejerce la
+                        // autoridad de merge existente. Sin tocar queries, outbox,
+                        // flush, contadores (arriba) ni otros campos.
+                        const localLink = normalizeOfficialProjectId(localProject?.officialProjectId);
+                        const remoteLink = normalizeOfficialProjectId(remoteProject?.officialProjectId);
+                        if (localLink && !remoteLink) {
+                            next = { ...next, officialProjectId: localLink };
+                        }
+                        if (next !== remoteProject) merged.set(id, next);
+                    });
                 }
-                // Una restauración en modo fusión no pisa una versión igual o más
-                // reciente que ya está en la nube; el flush descartará esa entrada.
-                if (isRestoreMergeEntry(entry) && isNewerRemote(remoteById.get(id), entry.data)) return;
-                const localItem = entry.data || localById.get(id);
-                if (localItem) merged.set(id, localItem);
-            });
 
-            return [...merged.values()];
-        });
+                if (col === 'movements') {
+                    localById.forEach((item, id) => {
+                        if (item.localDraft === true) merged.set(id, item);
+                    });
+                }
+
+                const latestQueued = new Map();
+                (queued || [])
+                    .filter((entry) => entry?.col === col
+                        && ['pending', 'dead'].includes(entry.status)
+                        && (!expectedUid || !entry.ownerUid || entry.ownerUid === expectedUid))
+                    .sort((left, right) => (left.key || 0) - (right.key || 0))
+                    .forEach((entry) => latestQueued.set(String(entry.id), entry));
+                const remoteById = new Map(remote.map((item) => [String(item.id), item]));
+                latestQueued.forEach((entry, id) => {
+                    if (entry.op === 'delete') {
+                        merged.delete(id);
+                        return;
+                    }
+                    // Una restauración en modo fusión no pisa una versión igual o más
+                    // reciente que ya está en la nube; el flush descartará esa entrada.
+                    if (isRestoreMergeEntry(entry) && isNewerRemote(remoteById.get(id), entry.data)) return;
+                    const localItem = entry.data || localById.get(id);
+                    if (localItem) merged.set(id, localItem);
+                });
+
+                return [...merged.values()];
+            }, { isCurrent: scope.isCurrent });
+        } catch (error) {
+            if (error?.code === 'stale-session') return null;
+            throw error;
+        }
     },
 
     /**

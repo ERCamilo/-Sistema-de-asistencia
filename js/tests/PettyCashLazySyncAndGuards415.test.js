@@ -194,12 +194,13 @@ describe('Issue #415 — Caja Chica lazy startup, active-period scope, and sync/
     });
 
     describe('PettyCashRepository onSnapshot error callback & loadForPeriod throwOnError (SUS3)', () => {
-        test('passes an onError callback to onSnapshot', () => {
+        test('passes includeMetadataChanges and an onError callback to onSnapshot', () => {
             const actualRepo = jest.requireActual('../modules/services/PettyCashRepository.js').PettyCashRepository;
             mockOnSnapshot.mockReturnValue(() => {});
             actualRepo.projects.subscribe(() => {});
             expect(mockOnSnapshot).toHaveBeenCalledTimes(1);
-            expect(typeof mockOnSnapshot.mock.calls[0][2]).toBe('function');
+            expect(mockOnSnapshot.mock.calls[0][1]).toEqual({ includeMetadataChanges: true });
+            expect(typeof mockOnSnapshot.mock.calls[0][3]).toBe('function');
         });
 
         test('movements.loadForPeriod rejects on Firestore error instead of returning [] (SUS3)', async () => {

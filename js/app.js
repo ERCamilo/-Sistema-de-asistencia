@@ -6328,7 +6328,9 @@ function attachPettyCashBackupCoverage(exportData, pettyCashBackup) {
         : null;
     if (!pettyCashBackup || !coverage) return;
     exportData.data.pettyCashCoverage = coverage;
-    if (auth?.currentUser && !coverage.remoteSynced) {
+    if (auth?.currentUser && coverage.mode === 'partial-remote') {
+        showNotification(`⚠️ Respaldo parcial de Caja Chica: faltan movimientos de ${coverage.missingPeriodCount} periodo(s) no abiertos.`, 'warning');
+    } else if (auth?.currentUser && coverage.mode !== 'verified-complete') {
         showNotification('⚠️ Respaldo con copia local de Caja Chica (abre Caja Chica para verificar la nube).', 'warning');
     }
 }
@@ -6487,10 +6489,17 @@ async function applyBackupData(importedData, { pettyCashCloud = 'none', onProjec
                 // Sin cola, el primer snapshot de la nube borraba lo restaurado que
                 // la nube no tenía. 'merge' conserva lo más reciente de la nube;
                 // 'replace' hace ganar al respaldo. 'none' = solo este dispositivo.
-                if (pettyCashCloud === 'merge' || pettyCashCloud === 'replace') {
-                    await PettyCashStore.enqueueRestored(preparedPettyCash.pettyCash, { mode: pettyCashCloud });
+                const coverageMode = data.pettyCashCoverage?.mode || null;
+                const partialCoverage = Boolean(coverageMode && coverageMode !== 'verified-complete');
+                const effectivePettyCashCloud = (pettyCashCloud === 'replace' && partialCoverage)
+                    ? 'merge'
+                    : pettyCashCloud;
+                if (effectivePettyCashCloud === 'merge' || effectivePettyCashCloud === 'replace') {
+                    await PettyCashStore.enqueueRestored(preparedPettyCash.pettyCash, { mode: effectivePettyCashCloud });
                 }
-                if (preparedPettyCash.unrecoverableReceiptCount > 0) {
+                if (pettyCashCloud === 'replace' && partialCoverage) {
+                    pettyCashRestoreWarning = 'Respaldo parcial de Caja Chica: se aplicó en modo fusión para proteger periodos no incluidos.';
+                } else if (preparedPettyCash.unrecoverableReceiptCount > 0) {
                     pettyCashRestoreWarning = `${preparedPettyCash.unrecoverableReceiptCount} comprobante(s) solo local(es) no se pueden recuperar desde este backup.`;
                 }
                 console.log('💵 Caja chica restaurada desde el backup');
