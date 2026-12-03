@@ -30,6 +30,7 @@ import { debug } from '../utils/Debug.js';
 import { stampAttendanceWrite, tombstoneAttendanceWrite } from '../features/attendance/AttendanceRecordWriter.js';
 import { createAttendanceRangeLoader } from './AttendanceRangeLoader.js';
 import { mergeAttendanceRecords } from '../features/attendance/AttendanceMerge.js';
+import { ATTENDANCE_TOMBSTONE_COMPACTION_ENABLED } from '../features/notes/NotesCenterRollout.js';
 import { createAttendanceCachePruner } from './AttendanceCachePruner.js';
 import { attendanceRetentionStart } from './AttendanceRetentionPolicy.js';
 import { peekEntityScope, entityInScope, sameEffectiveProject, effectiveProjectId } from '../features/projects/ProjectContext.js';
@@ -1805,24 +1806,28 @@ export async function validateDataIntegrity() {
     // Judgment Day Fase 1 R1: NO compactar un tombstone cuya subida diaria
     // sigue pendiente/muerta en el outbox — borrarlo ahí destruiría la única
     // evidencia local del borrado antes de que llegara a propagarse a la nube.
-    const now = Date.now();
-    const unconfirmedDateKeys = await MainSyncStore.getUnconfirmedDailyDateKeys();
-    let compactedTombstones = 0;
-    stateManager.batchSetState(() => {
-        Object.entries(state.attendance).forEach(([key, att]) => {
-            if (att.deletedAt != null && (now - att.deletedAt) > TOMBSTONE_RETENTION_MS) {
-                if (Number.isFinite(att.noteUpdatedAt) || Number.isFinite(att.noteCard?.updatedAt)) return; // La nota tiene su propio ciclo de vida.
-                if (unconfirmedDateKeys.has(att.date)) return; // subida sin confirmar — no compactar todavía
-                delete state.attendance[key];
-                compactedTombstones++;
+    // #409: pause the destructive local compaction, not its safety guards.
+    // Keep all tombstones and avoid the outbox scan/compaction save cycle.
+    if (ATTENDANCE_TOMBSTONE_COMPACTION_ENABLED) {
+        const now = Date.now();
+        const unconfirmedDateKeys = await MainSyncStore.getUnconfirmedDailyDateKeys();
+        let compactedTombstones = 0;
+        stateManager.batchSetState(() => {
+            Object.entries(state.attendance).forEach(([key, att]) => {
+                if (att.deletedAt != null && (now - att.deletedAt) > TOMBSTONE_RETENTION_MS) {
+                    if (Number.isFinite(att.noteUpdatedAt) || Number.isFinite(att.noteCard?.updatedAt)) return; // La nota tiene su propio ciclo de vida.
+                    if (unconfirmedDateKeys.has(att.date)) return; // subida sin confirmar — no compactar todavía
+                    delete state.attendance[key];
+                    compactedTombstones++;
+                }
+            });
+            if (compactedTombstones > 0) {
+                buildAttendanceIndex(); // el índice no debe referenciar claves ya compactadas
             }
         });
         if (compactedTombstones > 0) {
-            buildAttendanceIndex(); // el índice no debe referenciar claves ya compactadas
+            fixes += compactedTombstones;
         }
-    });
-    if (compactedTombstones > 0) {
-        fixes += compactedTombstones;
     }
 
     if (fixes > 0) {

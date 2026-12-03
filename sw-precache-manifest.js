@@ -148,6 +148,7 @@ self.SW_PRECACHE_MANIFEST = [
     "./js/modules/features/notes/NoteEditorModal.js",
     "./js/modules/features/notes/NotesCenter.js",
     "./js/modules/features/notes/NotesCenterModel.js",
+    "./js/modules/features/notes/NotesCenterRollout.js",
     "./js/modules/features/notes/NotesController.js",
     "./js/modules/features/notes/NotesService.js",
     "./js/modules/features/notes/VoiceNoteModal.js",

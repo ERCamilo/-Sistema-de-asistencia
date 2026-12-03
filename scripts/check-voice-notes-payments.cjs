@@ -39,9 +39,11 @@ window.startAction=async intent=>{
 };
 render();window.ready=true;
 </script></body></html>`;
+let testCardsEnabled=false;
 const server=http.createServer((req,res)=>{
  const pathname=new URL(req.url,'http://fixture').pathname;
  if(pathname==='/fixture'){res.setHeader('Content-Type','text/html');res.end(fixture);return;}
+ if(pathname==='/js/modules/features/notes/NotesCenterRollout.js' && testCardsEnabled){res.setHeader('Content-Type','text/javascript');res.end('export const NOTES_CENTER_CARDS_ENABLED = true; export const NOTES_CARD_BACKGROUND_ENABLED = false; export const ATTENDANCE_TOMBSTONE_COMPACTION_ENABLED = false;');return;}
  if(pathname==='/js/modules/data/firebase.js'){res.setHeader('Content-Type','text/javascript');res.end(firebaseStub);return;}
  if(pathname==='/js/modules/services/PersistenceService.js' && !req.url.includes('?original')){res.setHeader('Content-Type','text/javascript');res.end('export * from \'./PersistenceService.js?original\'; export function saveApplicationData(){window.saveCount++;return {localOk:true};}');return;}
  const file=path.resolve(ROOT,'.'+pathname);if(!file.startsWith(ROOT+path.sep)){res.writeHead(403).end();return;}
@@ -51,7 +53,8 @@ const server=http.createServer((req,res)=>{
  try{
   const {default:puppeteer}=await import('puppeteer-core');browser=await puppeteer.launch({headless:true,executablePath:process.env.CHROMIUM_PATH||'/usr/bin/google-chrome',args:['--no-sandbox','--disable-dev-shm-usage']});
   const origin='http://127.0.0.1:'+server.address().port;
-  for(const width of [320,390,1440]){
+  for(const enabled of [false,true]) for(const width of [320,390,1440]){
+   testCardsEnabled=enabled;
    const page=await browser.newPage(),errors=[],businessRequests=[];await page.setViewport({width,height:844,hasTouch:true});await page.emulateTimezone('America/Santo_Domingo');
    page.on('pageerror',e=>errors.push(e.message));await page.setRequestInterception(true);page.on('request',req=>{if(req.url().startsWith(origin)||req.url().startsWith('blob:')||req.url().startsWith('data:'))req.continue();else{if(/n8n|firestore|identitytoolkit/i.test(req.url()))businessRequests.push(req.url());req.abort();}});
    await page.goto(origin+'/fixture');await page.waitForFunction(()=>window.ready).catch(e=>{throw Error(e.message+' — '+JSON.stringify(errors));});
@@ -76,6 +79,17 @@ const server=http.createServer((req,res)=>{
    await page.click('[data-voice-action=select][data-id=a]');await page.waitForSelector('#la-channel');assert.equal(await page.$eval('#la-channel',el=>el.value),'cash');
    await page.click('[data-app-fn=laSave]');await page.waitForFunction(()=>saveCount===2);assert.equal(await page.evaluate(()=>state.employees[0].loans[0].payments[0].amount),500);
    await page.locator('#notes-center-entry').click();
+   if(!enabled){
+    await page.waitForSelector('#notes-center-paused-title');
+    assert.match(await page.$eval('.notes-center__body',el=>el.textContent),/Temporalmente en pausa/);
+    assert.equal(await page.$('[data-note-swipe]'),null);
+    assert.equal(await page.$('[data-app-fn="loadNotesHistory"]'),null);
+    assert.equal(await page.evaluate(()=>Object.values(state.attendance)[0].notes),'no vino');
+    assert.equal(await page.evaluate(()=>saveCount),2);
+    assert.deepEqual(errors,[]);assert.deepEqual(businessRequests,[]);
+    console.log('Centro de notas en pausa '+width+'px: notas y abonos legacy conservados, sin escrituras extra');
+    await page.close();continue;
+   }
    await page.waitForSelector('.notes-center__card-open');
    assert.match(await page.$eval('.notes-center__card-open',el=>el.textContent),/no vino/);
    const card=await page.$('.notes-center__card-open'), box=await card.boundingBox();

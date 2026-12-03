@@ -17,6 +17,7 @@ import { ensureAllAttendanceHistory, ensureAttendanceRange, saveApplicationData 
 import { render } from '../../core/RenderManager.js';
 import { entityInScope, peekEntityScope } from '../projects/ProjectContext.js';
 import { assertVoiceFormContext, hasVoiceSource, validVoiceDate } from '../voice/VoiceActionDrafts.js';
+import { NOTES_CENTER_CARDS_ENABLED } from './NotesCenterRollout.js';
 import { readNoteCard, updateNoteCard } from './NoteCardState.js';
 import { notesEmployees, readNotesCards } from './NotesCenterModel.js';
 import { upsertNote, clearNote, noteCanBeEdited } from './NotesService.js';
@@ -43,6 +44,7 @@ function updateNotesView(patch) {
 }
 
 function persistCard(card, change) {
+    if (!NOTES_CENTER_CARDS_ENABLED) return null;
     const { record } = card;
     const key = `${record.employeeId}-${record.date}`;
     // Initialize a legacy note revision on first use so attendance edits
@@ -63,7 +65,7 @@ function persistCard(card, change) {
 }
 
 export function actOnNoteCard(key, action) {
-    if (!state.showNotesCenter) return;
+    if (!NOTES_CENTER_CARDS_ENABLED || !state.showNotesCenter) return;
     const card = findCard(key);
     if (!card) return;
     const view = notesCenterView();
@@ -94,7 +96,7 @@ export function actOnNoteCard(key, action) {
 }
 
 export function undoNoteCard() {
-    if (!state.showNotesCenter) return;
+    if (!NOTES_CENTER_CARDS_ENABLED || !state.showNotesCenter) return;
     const view = notesCenterView();
     const undo = view.undo;
     view.undo = null;
@@ -210,6 +212,7 @@ export function openVoiceNoteDraft(employeeId, context) {
 // ─── Open / close the Notes Center ───────────────────────────────────────────
 
 export async function loadNotesHistory() {
+    if (!NOTES_CENTER_CARDS_ENABLED) return;
     const scopeKey = notesScopeKey();
     try { await ensureAllAttendanceHistory(); }
     catch (_) {
@@ -459,7 +462,7 @@ export function deleteNoteModal() {
  */
 export function registerLegacyGlobals() {
     if (typeof window === 'undefined') return;
-    registerNotesCenterActions();
+    if (NOTES_CENTER_CARDS_ENABLED) registerNotesCenterActions();
     window.changeVoiceNoteEmployee = changeVoiceNoteEmployee;
     window.loadNotesHistory = loadNotesHistory;
     window.openNotesCenter = openNotesCenter;
