@@ -1,6 +1,7 @@
 import { state } from '../../core/AppState.js';
 import { formatDateShort } from '../../utils/DateUtils.js';
 import { escapeHTML, escapeAttr } from '../../utils/Sanitize.js';
+import { NOTES_CENTER_CARDS_ENABLED } from './NotesCenterRollout.js';
 import { notesCenterView } from './NotesController.js';
 import { filterNotesCards, notesEmployees, readNotesCards } from './NotesCenterModel.js';
 
@@ -37,6 +38,17 @@ function noteCard(card) {
 
 export function NotesCenter() {
     if (!state.showNotesCenter) return '';
+    if (!NOTES_CENTER_CARDS_ENABLED) {
+        // The ordinary note editor (including a voice draft) is independent.
+        if (state.showNoteModal) return '';
+        return `<div class="modal-overlay notes-center" role="dialog" aria-modal="true" aria-labelledby="notes-center-paused-title">
+            <section class="notes-center__shell">
+                <header class="notes-center__header"><h1 id="notes-center-paused-title">Centro de notas</h1>
+                    ${button('×', 'closeNotesCenter', '', 'aria-label="Cerrar notas"')}</header>
+                <div class="notes-center__body"><p role="status">Temporalmente en pausa mientras revisamos la sincronización. Tus notas existentes se conservan.</p></div>
+                <footer class="notes-center__footer">${button('Cerrar', 'closeNotesCenter', '', 'class="notes-center__primary"')}</footer>
+            </section></div>`;
+    }
     const view = notesCenterView();
     const cards = readNotesCards(state);
     const selected = cards.find(card => card.key === view.selected);

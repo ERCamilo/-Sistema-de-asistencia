@@ -1,3 +1,4 @@
+jest.mock('../modules/features/notes/NotesCenterRollout.js', () => ({ NOTES_CENTER_CARDS_ENABLED: true }));
 /** Notas y tarjetas de puestos/líderes muestran solo la obra activa. */
 import { state } from '../modules/core/AppState.js';
 import { setProjectsEnabled } from '../modules/config/FeatureFlags.js';

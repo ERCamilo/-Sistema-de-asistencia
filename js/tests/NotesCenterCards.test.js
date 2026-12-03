@@ -1,3 +1,4 @@
+jest.mock('../modules/features/notes/NotesCenterRollout.js', () => ({ NOTES_CENTER_CARDS_ENABLED: true }));
 import { state, stateManager } from '../modules/core/AppState.js';
 import { Attendance } from '../modules/features/attendance/Attendance.js';
 import { mergeAttendanceRecords } from '../modules/features/attendance/AttendanceMerge.js';
