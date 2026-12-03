@@ -1,3 +1,5 @@
+import { APP_VERSION } from './modules/config/AppVersion.js';
+import { openFirebaseDiagnostics } from './modules/features/diagnostics/FirebaseDiagnosticsPanel.js';
 import { downloadFirestoreTracking, firestoreTracker } from './modules/services/diagnostics/FirestoreTracking.js';
 import { startAppUpdates } from './modules/ui/AppUpdates.js';
 import { readPayrollClosuresForBackup, payrollClosureRestoreOptions } from './modules/features/payroll/PayrollClosureBackup.js';
@@ -5393,6 +5395,8 @@ window.syncCenterOpenBackups = () => {
     window.openDatosAjustes?.();
 };
 
+window.syncCenterOpenFirebaseDiagnostics = () => openFirebaseDiagnostics({ readReport: () => firestoreTracker.report(), exportReport: downloadFirestoreTracking, version: APP_VERSION });
+
 window.syncCenterExportFirebaseTracking = async () => {
     try { await downloadFirestoreTracking(); }
     catch (_) { window.showNotification?.('No se pudo exportar el diagnóstico local.', 'error'); }
@@ -5588,7 +5592,7 @@ function SyncCenterModal() {
                     ${action('syncCenterSyncNow', '↻', 'Sincronizar ahora', 'Guarda y refresca los datos con la nube.')}
                     ${action('syncCenterOpenBackups', '◷', 'Respaldos y restauración', 'Crear copias y recuperar versiones anteriores.', 'secondary')}
                     ${action('syncCenterOpenNotes', notesIcon, 'Notas', 'Consulta y administra las notas del personal.', 'secondary')}
-                    ${action('syncCenterExportFirebaseTracking', notesIcon, 'Exportar diagnóstico Firebase', 'Informe local de actividad, sin datos personales ni consultas nuevas.', 'secondary')}
+                    ${action('syncCenterOpenFirebaseDiagnostics', '<svg viewBox="0 0 24 24"><path d="M4 19V5m0 14h16M8 15v-4m5 4V7m5 8v-6"/></svg>', 'Diagnóstico Firebase', 'Gráficas y actividad de este navegador; exportar informe local.', 'secondary')}
                 </div>
 
                 <details class="sync-center-advanced">

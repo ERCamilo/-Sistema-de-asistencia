@@ -1,6 +1,7 @@
 // Release logic: pure data and injected IO, without browser globals.
-const APP_VERSION = '1.7.163';
+const APP_VERSION = '1.7.164';
 const CHANGELOG = [
+    { version: '1.7.164', date: '2026-12-02', title: 'Panel visual de diagnóstico Firebase', items: ['Consulta el seguimiento local desde Sincronización, con distribución por colección, evolución diaria, contadores, origen de documentos y eventos de integridad. Permite filtrar por sesión, día UTC o siete días y exportar un informe. No representa la facturación oficial ni realiza nuevas consultas de Firebase.'] },
     { version: '1.7.163', date: '2026-12-02', title: 'Seguimiento local de Firebase', items: ['Desde el Centro de sincronización puedes exportar un informe local de operaciones, suscripciones, errores y motivos de guardado sin añadir consultas de Firebase. Los contadores son observaciones del dispositivo, no datos de facturación.'] },
     { version: '1.7.162', date: '2026-12-02', title: 'Pausa preventiva del Centro de notas', items: ['El nuevo Centro de notas queda temporalmente en pausa mientras revisamos la sincronización. Se conservan las notas existentes y sus estados; las notas rápidas y los borradores de voz anteriores siguen disponibles. Se pausa la compactación automática de marcas de eliminación antiguas de asistencia y se omite el procesamiento nuevo de tarjetas en registros que no tienen esas tarjetas.'] },
     { version: '1.7.161', date: '2026-11-30', title: 'Buscador de Caja chica', items: ['Restablece el buscador de movimientos en pantallas pequeñas. Desde Caja chica, Buscar enfoca los movimientos del periodo sin cambiar a Personal.', 'Identifica y filtra gastos sin comprobante, diferenciándolos de comprobantes pendientes de subir.'] },
