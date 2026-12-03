@@ -119,3 +119,74 @@ test('retention expires old tab/day snapshots and a full wipe cannot be undone b
     const c=createFirestoreTracker({storage:()=>idb,now:()=>time,schedule:()=>{},session:'after'});
     expect((await c.report()).sessions.map(s=>s.session)).toEqual(['after']);
 });
+
+test('all active collections including cashPeriods retain their category across nested queries',async()=>{
+    const t=spyTracker(),api=instrumentFirestore({query:()=>({}),getDocs:async()=>snap(1)},t);
+    for(const module of ['cashPeriods','employees','attendance','positions','leaders','pettyCash','projects','projectsV1','projectRegistryV1','projectAliasesV1','payrollClosures','payrollClosureClaims','snapshots']) {
+        await api.getDocs(api.query(api.query({path:'users/private/'+module})));
+        expect(events(t,'getDocs','server').at(-1).module).toBe(module);
+    }
+});
+
+test('a new session survives cap even if its identifier sorts before all older sessions',async()=>{
+    const idb=new IDBFactory();let time=Date.UTC(2026,11,2);
+    const make=session=>createFirestoreTracker({storage:()=>idb,now:()=>time,schedule:()=>{},session});
+    for(let i=0;i<40;i++){const t=make('z'+String(i).padStart(2,'0'));t.record({module:'employees',operation:'getDoc',outcome:'server',documents:1});await t.flush();time++;}
+    const a=make('a-new');a.record({module:'attendance',operation:'getDocs',outcome:'server',documents:191});await a.flush();
+    const b=make('zz-reload');const report=await b.report();
+    expect(report.sessions).toHaveLength(40);
+    expect(report.sessions.some(s=>s.session==='a-new')).toBe(true);
+    expect(report.sessions.some(s=>s.session==='z00')).toBe(false);
+});
+
+test('removed-only delivery is a change, and no-error-callback listeners still report terminal failure',()=>{
+    const t=spyTracker(),sdk={onSnapshot:jest.fn(()=>jest.fn())},api=instrumentFirestore(sdk,t);
+    const log=jest.spyOn(console,'error').mockImplementation(()=>{});
+    try {
+        api.onSnapshot(attendance,()=>{});
+        const [,next,fail]=sdk.onSnapshot.mock.calls[0];
+        next(snap(1));next({...snap(0),docChanges:()=>[{type:'removed'}]});
+        expect(events(t,'listen-delivery').at(-1)).toMatchObject({reason:'change',documents:0});
+        fail({code:'permission-denied'});
+        expect(events(t,'listen','error')).toHaveLength(1);
+        expect(events(t,'listen','stop')).toHaveLength(1);
+    } finally{log.mockRestore();}
+});
+
+test('unexpected IDB close recovers on next flush',async()=>{
+    const {forceCloseDatabase}=require('fake-indexeddb');
+    const idb=new IDBFactory();let conn;
+    const factory={open(...args){const req=idb.open(...args);req.addEventListener('success',()=>{conn=req.result;});return req;}};
+    const t=createFirestoreTracker({storage:()=>factory,schedule:()=>{},session:'close'});
+    t.record({module:'attendance',operation:'getDocs',outcome:'server',documents:3});await t.flush();
+    forceCloseDatabase(conn);
+    await new Promise(resolve=>setTimeout(resolve,0));
+    t.record({module:'attendance',operation:'getDocs',outcome:'server',documents:5});await t.flush();
+    const r=await t.report();
+    expect(r.storageStatus).toBe('saved');
+    expect(r.sessions.at(-1).counters['attendance|getDocs|server|direct'].documents).toBe(8);
+});
+
+test('wipe does not create unused storage and reports an unverifiable prior database honestly',async()=>{
+    const idb=new IDBFactory(),t=createFirestoreTracker({storage:()=>idb,schedule:()=>{},session:'unused'});
+    expect(await t.clear()).toBe(true);
+    expect(await idb.databases()).toHaveLength(0);
+    const blocked=createFirestoreTracker({storage:()=>({open(){throw Error('blocked');}}),schedule:()=>{},session:'blocked'});
+    expect(await blocked.clear()).toBe(false);
+});
+
+test('clock rollback retains aggregate, observer preserves receiver and document delivery is not mislabeled',async()=>{
+    let time=Date.UTC(2026,11,2);
+    const t=createFirestoreTracker({now:()=>time,storage:()=>undefined,schedule:()=>{},session:'clock'});
+    t.record({module:'employees',operation:'getDocs',outcome:'server',documents:1});
+    time-=86400000;
+    t.record({module:'employees',operation:'getDocs',outcome:'server',documents:1});
+    expect(t.snapshot().counters['employees|getDocs|server|direct'].documents).toBe(2);
+    const trace=spyTracker(),sdk={onSnapshot:jest.fn(()=>()=>{})},api=instrumentFirestore(sdk,trace);
+    const observer={next:jest.fn(function(){expect(this).toBe(observer);}),error:jest.fn(function(){expect(this).toBe(observer);})};
+    api.onSnapshot(emp,observer);
+    const wrapped=sdk.onSnapshot.mock.calls[0][1],doc={exists:()=>false,metadata:{fromCache:false}};
+    wrapped.next(doc);wrapped.next(doc);wrapped.error({code:'permission-denied'});
+    expect(events(trace,'listen-delivery').at(-1)).toMatchObject({reason:'delivery',documents:0});
+    expect(observer.error).toHaveBeenCalledTimes(1);
+});

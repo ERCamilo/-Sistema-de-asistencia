@@ -7,6 +7,6 @@
  * el formateo a UI.
  */
 
-export const BUILD = '2026.1202.220133'
+export const BUILD = '2026.1202.224832'
 
 export default BUILD;

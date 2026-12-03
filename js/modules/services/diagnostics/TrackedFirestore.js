@@ -1,6 +1,6 @@
 // Preserve Firebase's public argument/return contracts. No extra SDK reads,
 // listeners, writes or transaction attempts are introduced by diagnostics.
-const COLLECTIONS = new Set(['employees','positions','leaders','attendance','pettyCash','projects','projectsV1','projectRegistryV1','projectAliasesV1','payrollClosures','payrollClosureClaims','snapshots']);
+const COLLECTIONS = new Set(['employees','positions','leaders','attendance','pettyCash','cashPeriods','projects','projectsV1','projectRegistryV1','projectAliasesV1','payrollClosures','payrollClosureClaims','snapshots']);
 export function instrumentFirestore(sdk, tracker, now=Date.now) {
     const targets=new WeakMap();
     const emit=event=>{try {tracker.record(event);} catch (_) {}};
@@ -54,19 +54,33 @@ export function instrumentFirestore(sdk, tracker, now=Date.now) {
         const delivery=snap=>{
             try {
                 const info=observed(snap);
-                if(!first && typeof snap?.docChanges==='function') info.documents=snap.docChanges().filter(c=>c.type!=='removed').length;
-                emit({module,operation:'listen-delivery',reason:first?'initial':info.documents?'change':'metadata',...info});
+                let reason=first?'initial':'delivery';
+                if(!first && typeof snap?.docChanges==='function') {
+                    const changes=snap.docChanges();
+                    info.documents=changes.filter(c=>c.type!=='removed').length;
+                    info.removed=changes.filter(c=>c.type==='removed').length;
+                    reason=changes.length?'change':'metadata';
+                }
+                emit({module,operation:'listen-delivery',reason,...info});
                 first=false;
             } catch (_) {}
         };
+        const failWith=fail=>function(err){
+            if(!closed){emit({module,operation:'listen',outcome:'error',error:err?.code||'unknown'});close();}
+            if(typeof fail==='function') return fail.call(this,err);
+            // Preserve the default visibility of unhandled listener failures
+            // without logging sensitive SDK error text.
+            console.error('Firestore listener terminated:',module);
+        };
         if(typeof original==='function'){
             args[i]=function(snap){delivery(snap);return original.call(this,snap);};
-            const fail=args[i+1];
-            if(typeof fail==='function') args[i+1]=function(err){emit({module,operation:'listen',outcome:'error',error:err?.code||'unknown'});close();return fail.call(this,err);};
+            args[i+1]=failWith(args[i+1]);
         } else if(original && typeof original==='object'){
-            args[i]={...original,
-                ...(typeof original.next==='function'?{next:snap=>{delivery(snap);return original.next(snap);}}:{}),
-                ...(typeof original.error==='function'?{error:err=>{emit({module,operation:'listen',outcome:'error',error:err?.code||'unknown'});close();return original.error(err);}}:{})};
+            args[i]={
+                next:typeof original.next==='function'?snap=>{delivery(snap);return original.next(snap);}:undefined,
+                error:failWith(typeof original.error==='function'?original.error.bind(original):undefined),
+                complete:typeof original.complete==='function'?original.complete.bind(original):undefined
+            };
         }
         emit({module,operation:'listen',outcome:'start'});
         try {

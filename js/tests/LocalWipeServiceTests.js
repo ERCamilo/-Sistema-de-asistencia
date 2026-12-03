@@ -26,6 +26,7 @@ function makeDeps(overrides = {}) {
         clearMainStorage: jest.fn().mockReturnValue(true),
         clearIndexedDB: jest.fn().mockResolvedValue(true),
         clearOwnership: jest.fn(),
+        clearFirestoreTracking: jest.fn().mockResolvedValue(true),
         ...overrides
     };
 }
@@ -42,6 +43,7 @@ testRunner.addSuite("LocalWipeService — wipeAllLocalTraces (Fase 0.5, U3)", {
         testRunner.assertEquals(deps.purgePendingCloudWrites.mock.calls.length, 1, 'debe purgar pendientes hacia la nube');
         testRunner.assertEquals(deps.clearMainStorage.mock.calls.length, 1, 'debe limpiar la clave principal de localStorage');
         testRunner.assertEquals(deps.clearIndexedDB.mock.calls.length, 1, 'debe limpiar IndexedDB completo');
+        testRunner.assertEquals(deps.clearFirestoreTracking.mock.calls.length, 1, 'debe limpiar el diagnóstico local');
         testRunner.assertEquals(deps.clearOwnership.mock.calls.length, 1, 'debe soltar la propiedad del dispositivo');
     },
 
