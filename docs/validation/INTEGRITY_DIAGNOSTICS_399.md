@@ -19,3 +19,6 @@ Base main 9f26894a, v1.7.164. No cambia las reglas de reparación, marcas de tie
 61/61 focalizadas (IntegrityDiagnostics399, FirestoreTracking396, FirebaseDiagnostics405, LocalWipeServiceTests, IntegrityFixStampsTests, DataIntegrityTests): dos reproducciones, estabilidad/rotación HMAC, recarga IDB, límite, omisión sin crypto, limpieza, clasificación. Chromium 6/6 (320/390/1440 px, movimiento normal/reducido), con WebCrypto real en loopback, dos rondas y recurrencia visible, cero solicitudes externas. Datos sintéticos. CI general pendiente.
 ## Siguiente fase
 Reparación de convergencia: preservar referencias ambiguas, autoridad de catálogo y ámbito de obra; pruebas rojas de no remapeo cruzado y de reintroducción remota; sellar cambio seguro sin ganar sobre edición nueva; diario por fecha después de persistencia durable; revisar loop breaker zonal y coordinar #361/#362/#397/#400. Comparar builds previos con fixture idéntica. No modificar producción ni relajar salvaguardas.
+
+## Corrección de CI
+El primer CI (8c87017d) dio 7942/7944: dos contratos estáticos buscaban literalmente validateDataIntegrity() sin argumento. Se actualiza exclusivamente la búsqueda de la llamada etiquetada local-load/zonal-initial; se conservan las aserciones de orden, guardado, índices y render. No se altera la lógica para satisfacer los tests.
