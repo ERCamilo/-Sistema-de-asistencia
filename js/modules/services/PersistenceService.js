@@ -1,9 +1,10 @@
+import { createIntegrityRound } from './diagnostics/IntegrityDiagnostics.js';
 /**
  * 💾 PersistenceService.js - Central de Persistencia
  * Coordina el guardado de datos entre IndexedDB, LocalStorage y Firebase.
  */
 
-import { recordSaveTracking, recordIntegrityTracking } from './diagnostics/FirestoreTracking.js';
+import { recordSaveTracking, recordIntegrityTracking, firestoreTracker } from './diagnostics/FirestoreTracking.js';
 import { state, stateManager } from '../core/AppState.js';
 import { buildAttendanceIndex, invalidateEmployeeStats, invalidateAllStats } from '../core/AppState.js';
 import FirebaseService from './FirebaseService.js';
@@ -1077,7 +1078,7 @@ async function _persistLocalState(options = {}) {
             const isGranularSave = !!options.dateKey ||
                 (Array.isArray(options.dateKeys) && options.dateKeys.length > 0);
             if (!isGranularSave && !options.skipValidation) {
-                await validateDataIntegrity();
+                await validateDataIntegrity('local-save');
             }
 
             if (isDatasetMutationIsolationInProgress()) return false;
@@ -1483,7 +1484,7 @@ export async function loadApplicationData() {
             // Se guarda un contador en state para que app.js le pregunte al
             // usuario si desea subir las correcciones a la nube después del
             // primer render (ver _checkSanitizationCloudSyncPrompt en app.js).
-            const fixesOnLoad = await validateDataIntegrity();
+            const fixesOnLoad = await validateDataIntegrity('local-load');
             if (fixesOnLoad > 0) {
                 debug.log(`🛡️ Persistiendo ${fixesOnLoad} corrección(es) de integridad (solo local)...`);
                 // localOnly:true → escribe IndexedDB pero omite el bloque de Firebase.
@@ -1528,7 +1529,7 @@ export async function loadApplicationData() {
                 } catch (_) { /* noop */ }
             }
 
-            await validateDataIntegrity();
+            await validateDataIntegrity('legacy-load');
             return true;
         }
 
@@ -1591,8 +1592,11 @@ export const TOMBSTONE_RETENTION_MS = 60 * 24 * 60 * 60 * 1000; // 60 días
  * 🛡️ VALIDACIÓN DE INTEGRIDAD
  * Limpia referencias huérfanas para evitar crashes en la UI.
  */
-export async function validateDataIntegrity() {
+export async function validateDataIntegrity(source='manual') {
     let fixes = 0;
+    const trace=createIntegrityRound(source);
+    const scopeForTrace=peekEntityScope();
+    const sample=(category,action,owner,ref,entity,date)=>trace.sample(category,action,owner,ref,effectiveProjectId(entity,scopeForTrace),date);
 
     // 0. Backfill missing ids in loans / advances / bonuses / deductions
     //    and their nested payments / installments. Items without ids are
@@ -1602,6 +1606,7 @@ export async function validateDataIntegrity() {
     if (backfilled > 0) {
         console.log(`🔑 PersistenceService: ${backfilled} id(s) asignado(s) a ítems sin id (préstamos/pagos/cuotas).`);
         fixes += backfilled;
+        trace.fix('nested-id',backfilled);
     }
 
     const positionIds = new Set(state.positions.map(p => p.id));
@@ -1633,6 +1638,7 @@ export async function validateDataIntegrity() {
         (_empAffected.length >= 2 && _empAffected.length * 4 >= _empWithPositions.length) ||
         (_empLosingAll.length > 0);
     if (positionsCatalogSuspicious) {
+        trace.guard('guard-employee',_empAffected.length);
         console.error(
             `🛑 validateDataIntegrity: limpieza de puestos OMITIDA — ${_empAffected.length}/${_empWithPositions.length} ` +
             `empleado(s) perderían puestos con un catálogo de ${positionIds.size}. Esto es señal de catálogo ` +
@@ -1649,6 +1655,7 @@ export async function validateDataIntegrity() {
         (leaderIds.size === 0 && _posWithLeader.length > 0) ||
         (_posAffectedLeaders.length >= 2 && _posAffectedLeaders.length * 4 >= _posWithLeader.length);
     if (leadersCatalogSuspicious) {
+        trace.guard('guard-leader',_posAffectedLeaders.length);
         console.error(
             `🛑 validateDataIntegrity: limpieza de líderes OMITIDA — ${_posAffectedLeaders.length}/` +
             `${_posWithLeader.length} posición(es) perderían su líder con un catálogo de ${leaderIds.size}. ` +
@@ -1672,6 +1679,8 @@ export async function validateDataIntegrity() {
         if (emp.positions) {
             const validPositions = emp.positions.filter(pid => positionIds.has(pid));
             if (validPositions.length !== emp.positions.length) {
+                for(const pid of emp.positions)if(!positionIds.has(pid))sample('employee-positions','remove',emp.id,pid,emp);
+                trace.fix('employee-positions');
                 emp.positions = validPositions;
                 fixes++;
                 empFixed = true;
@@ -1682,6 +1691,8 @@ export async function validateDataIntegrity() {
         if (emp.positionSalaries) {
             Object.keys(emp.positionSalaries).forEach(posId => {
                 if (!positionIds.has(posId)) {
+                    sample('employee-salary','remove',emp.id,posId,emp);
+                    trace.fix('employee-salary');
                     delete emp.positionSalaries[posId];
                     fixes++;
                     empFixed = true;
@@ -1736,6 +1747,9 @@ export async function validateDataIntegrity() {
             // reconciliación/diagnóstico explícito en lugar de nullearla en
             // silencio. El líder genuinamente ausente se sigue nulleando (sin
             // referencia pendiente), conservando el comportamiento legacy.
+            const category=crossProject?'cross-project-leader':'position-leader';
+            sample(category,crossProject?'preserve':'unlink',pos.id,pos.leaderId,pos);
+            trace.fix(category);
             if (crossProject) pos.crossProjectLeaderId = pos.leaderId;
             pos.leaderId = null;
             pos.updatedAt = Date.now(); // misma regla — sin estampa no sube ni converge
@@ -1767,25 +1781,28 @@ export async function validateDataIntegrity() {
         || (att.selectedPosition && !legacyPositionTarget(att.selectedPosition) && !(att.selectedPosition.length > 10 && !isNaN(att.selectedPosition))));
     const attendanceCatalogSuspicious = attendanceLosing.length >= 5 && attendanceLosing.length * 4 >= attendanceWithPositions.length;
     if (attendanceCatalogSuspicious) {
+        trace.guard('guard-attendance',attendanceLosing.length);
         console.error(`🛑 validateDataIntegrity: limpieza de puestos en asistencia OMITIDA — ${attendanceLosing.length}/${attendanceWithPositions.length} registro(s) perderían su puesto. Señal de catálogo incompleto.`);
     }
-    if (!positionsCatalogSuspicious && !attendanceCatalogSuspicious) Object.values(state.attendance).forEach(att => {
+    if (!positionsCatalogSuspicious && !attendanceCatalogSuspicious) Object.entries(state.attendance).forEach(([recordKey,att]) => {
         if (att.positionHours) {
             let remapped = false;
             const mapped = att.positionHours.map(ph => {
                 const target = legacyPositionTarget(ph.positionId);
-                if (target && target !== ph.positionId) { remapped = true; return { ...ph, positionId: target }; }
+                if (target && target !== ph.positionId) { sample('attendance-hours','remap',recordKey,ph.positionId,att,att.date); remapped = true; return { ...ph, positionId: target }; }
+                if(!positionIds.has(ph.positionId))sample('attendance-hours','remove',recordKey,ph.positionId,att,att.date);
                 return ph;
             });
             const validPh = mapped.filter(ph => positionIds.has(ph.positionId));
             if (remapped || validPh.length !== att.positionHours.length) {
+                trace.fix('attendance-hours');
                 att.positionHours = validPh;
                 fixes++;
             }
         }
         if (att.selectedPosition && !positionIds.has(att.selectedPosition)) {
             const target = legacyPositionTarget(att.selectedPosition);
-            if (target) { att.selectedPosition = target; fixes++; }
+            if (target) { sample('attendance-selected','remap',recordKey,att.selectedPosition,att,att.date); trace.fix('attendance-selected'); att.selectedPosition = target; fixes++; }
         }
             // ⚡ P3-OPT: Si la posición seleccionada no existe por ID, puede ser un "Legacy ID" (un número largo de Firebase)
             // Intentamos buscar una posición activa con un nombre similar antes de borrarla.
@@ -1796,6 +1813,8 @@ export async function validateDataIntegrity() {
                 if (legacyId.length > 10 && !isNaN(legacyId)) {
                     // Esperar a que la sanitización actúe, no borrar nada
                 } else {
+                    sample('attendance-selected','remove',recordKey,att.selectedPosition,att,att.date);
+                    trace.fix('attendance-selected');
                     att.selectedPosition = null;
                     fixes++;
                 }
@@ -1830,6 +1849,7 @@ export async function validateDataIntegrity() {
         });
         if (compactedTombstones > 0) {
             fixes += compactedTombstones;
+            trace.fix('tombstone',compactedTombstones);
         }
     }
 
@@ -1837,6 +1857,8 @@ export async function validateDataIntegrity() {
         recordIntegrityTracking(fixes);
         console.log(`🛡️ PersistenceService: ${fixes} referencia(s) huérfana(s) corregida(s)`);
     }
+    // Signing is outside the business critical path; no network or extra await.
+    void trace.finish(fixes).then(round=>firestoreTracker.recordIntegrityRound(round)).catch(()=>{});
     return fixes;
 }
 

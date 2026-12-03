@@ -10,6 +10,7 @@ assert.ok(keyStart>=0&&keyEnd>keyStart,'No se pudo extraer el manejador real de 
 const keyHandler=appSource.slice(keyStart,keyEnd);
 const fixture=`<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/css/firebase-diagnostics-lab.css"><title>Diagnóstico</title></head><body><div class="modal-overlay"><button id="open">Abrir diagnóstico</button></div><script type="module">
 import {createFirestoreTracker} from '/js/modules/services/diagnostics/FirestoreTracking.js';
+import {createIntegrityRound} from '/js/modules/services/diagnostics/IntegrityDiagnostics.js';
 import {openFirebaseDiagnostics} from '/js/modules/features/diagnostics/FirebaseDiagnosticsPanel.js';
 import {createStackedBars} from '/js/modules/features/diagnostics/lab/stacked-bars.js';
 import {makeRoller} from '/js/modules/features/diagnostics/lab/spending-ring.js';
@@ -42,6 +43,12 @@ tracker.record({module:'attendance',operation:'getDocs',outcome:'cache',document
 tracker.record({module:'pettyCash',operation:'getDocs',outcome:'pending',documents:87});
 tracker.record({module:'attendance',operation:'setDoc',outcome:'ok',documents:3,count:3});
 tracker.record({module:'sync',operation:'integrity',outcome:'ok',reason:'repair',count:191});
+for(const source of ['local-load','zonal-initial']){
+ const round=createIntegrityRound(source,{now:()=>time});
+ round.fix('attendance-hours');
+ round.sample('attendance-hours','remap','fixture-record','fixture-old-position','fixture-project','2026-12-02');
+ tracker.recordIntegrityRound(await round.finish(1));
+}
 tracker.record({module:'sync',operation:'save-request',outcome:'queued',reason:'general'});
 await tracker.flush();
 window.exported=0;window.reads=0;
@@ -67,6 +74,8 @@ try{
   await page.waitForSelector('.fd-dialog .rng-seg');await page.waitForFunction(()=>document.querySelector('.fd-body')?.getAttribute('aria-busy')==='false');
   assert.deepEqual(await page.$$eval('.fd-kpi .fd-number',els=>els.map(e=>e.getAttribute('aria-label'))),['333','3','0','191']);
   assert.equal(await page.$eval('.fd-legend-row strong',e=>e.textContent),'125');
+  assert.equal(await page.$$eval('.fd-details .fd-line',lines=>lines.find(e=>e.textContent.includes('Referencias repetidas entre rondas'))?.querySelector('strong')?.textContent),'1');
+  assert.ok(await page.$$eval('.fd-details .fd-line',lines=>lines.some(e=>e.textContent.includes('Carga inicial de asistencia'))));
   await page.click('.fd-legend-row');assert.equal(await page.$eval('.fd-legend-row',e=>e.getAttribute('aria-pressed')),'true');
   await page.click('[data-value="week"]');assert.equal(await page.$$eval('.fd-day',e=>e.length),7);
   assert.equal(await page.$eval('.fd-kpi .fd-number',e=>e.getAttribute('aria-label')),'419');

@@ -21,6 +21,7 @@
  * reportado. No recarga la página: eso lo decide el caller (la UI).
  */
 
+import { INTEGRITY_KEY_STORAGE } from './diagnostics/IntegrityDiagnostics.js';
 import { firestoreTracker } from './diagnostics/FirestoreTracking.js';
 import { clearVoiceLocalData } from '../features/voice/VoiceStore.js';
 import { VOICE_ENDPOINT_PREFIX } from '../features/voice/VoiceCore.js';
@@ -37,6 +38,7 @@ import { CANONICAL_CACHE_PREFIX, ALIAS_CACHE_PREFIX } from '../features/projects
  * LocalWipeServiceTests documenta y verifica este inventario.
  */
 export const LOCAL_TRACE_KEYS = [
+    INTEGRITY_KEY_STORAGE, // F04 local pseudonym key, never exported
     'asistencia_pending_cloud_deletes',   // colas de borrado hacia la nube (bug ALTA #2)
     'asistencia-data-backup',             // respaldo pre-migración que escribe IndexedDBService
     'migrated-to-idb',                    // flag de migración localStorage→IndexedDB

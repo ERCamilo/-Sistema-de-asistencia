@@ -8,6 +8,8 @@ const fmt=n=>nf.format(n);
 const ORIGINS=[['server','Servidor','#22b8cf'],['cache','Caché local','#34d399'],['pending','Con cambios pendientes','#f5b544'],['unknown','Sin determinar','#94a3b8']];
 const OUTCOMES={server:'Servidor',cache:'Caché',pending:'Pendiente',unknown:'Desconocido',ok:'Correcto',error:'Error',start:'Inicio',stop:'Cierre',attempt:'Intento',queued:'En cola'};
 const OPERATIONS={getDoc:'Leer documento',getDocFromServer:'Leer del servidor',getDocs:'Consultar documentos',setDoc:'Guardar documento',updateDoc:'Actualizar documento',deleteDoc:'Eliminar documento',listen:'Suscripción','listen-delivery':'Entrega de suscripción',transaction:'Transacción','transaction-read':'Lectura de transacción','transaction-write':'Mutación de transacción',batch:'Lote','batch-write':'Mutación de lote','save-request':'Solicitud de guardado','save-execute':'Ejecución de guardado',integrity:'Correcciones de integridad',network:'Estado de red'};
+const INTEGRITY_SOURCE_LABELS={manual:'Validación manual','local-save':'Guardado local','local-load':'Carga local','legacy-load':'Carga anterior','post-mirror':'Recepción del espejo','zonal-initial':'Carga inicial de asistencia'};
+const INTEGRITY_LABELS={'nested-id':'Identificadores financieros recuperados','employee-positions':'Puestos en empleados','employee-salary':'Referencias salariales','position-leader':'Líder ausente','cross-project-leader':'Líder de otra obra','attendance-hours':'Distribución de horas','attendance-selected':'Puesto seleccionado','tombstone':'Compactación local','guard-employee':'Protección de empleados','guard-leader':'Protección de líderes','guard-attendance':'Protección de asistencia'};
 const REASONS={direct:'Directa',transaction:'Transacción',batch:'Lote',initial:'Inicial',change:'Cambio',metadata:'Metadatos',delivery:'Entrega',offline:'Sin conexión',online:'En línea',forced:'Forzado',date:'Por fecha',local:'Local',general:'General','post-integrity':'Tras validación',repair:'Reparación'};
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=String(text);return n;};
 const add=(p,...c)=>{p.append(...c);return p;};
@@ -148,6 +150,15 @@ export function openFirebaseDiagnostics({readReport,exportReport,version='',now=
         const life=add(el('section','fd-card'),title('Actividad e integridad'));
         for(const [label,n] of [['Suscripciones abiertas (eventos)',t.listenStart],['Suscripciones cerradas (eventos)',t.listenStop],['Conexión del navegador recuperada',t.online],['Conexión del navegador perdida',t.offline],['Documentos retirados de consultas',t.removed],['Solicitudes de guardado',t.saveRequests],['Ejecuciones de guardado',t.saveExecutes],['Correcciones registradas',t.fixes]])life.append(add(el('div','fd-line'),el('span','fd-label',label),el('strong','',fmt(n))));
         life.append(el('small','fd-muted','Estos eventos no miden conexiones físicas, reconexiones del SDK, borrados remotos ni suscripciones activas actuales.'));
+        if(model.integrity.rounds){
+            const detail=el('details','fd-details');detail.append(el('summary','','Detalle de integridad · '+fmt(model.integrity.rounds)+' rondas conservadas'));
+            for(const [label,n] of [['Referencias distintas en la muestra',model.integrity.sampledUnique],['Referencias repetidas entre rondas',model.integrity.recurrent],['Referencias sin huella en la muestra',model.integrity.omitted]])detail.append(add(el('div','fd-line'),el('span','fd-label',label),el('strong','',fmt(n))));
+            for(const [category,n] of Object.entries(model.integrity.categories))detail.append(add(el('div','fd-line'),el('span','fd-label',INTEGRITY_LABELS[category]),el('strong','',fmt(n))));
+            for(const [category,n] of Object.entries(model.integrity.guards))detail.append(add(el('div','fd-line'),el('span','fd-label',INTEGRITY_LABELS[category]+' · afectados, no corregidos'),el('strong','',fmt(n))));
+            for(const [source,n] of Object.entries(model.integrity.sources))detail.append(add(el('div','fd-line'),el('span','fd-label',INTEGRITY_SOURCE_LABELS[source]+' · rondas'),el('strong','',fmt(n))));
+            detail.append(el('small','fd-muted','Muestra local: hasta 12 rondas por sesión y día, 256 referencias por ronda. No prueba convergencia ni identifica personas. Los totales de correcciones pueden incluir más rondas; las protecciones pueden repetirse.'));
+            life.append(detail);
+        }
         const timeline=el('details','fd-details');timeline.append(el('summary','','Últimos eventos conservados ('+model.timeline.length+')'));
         const list=el('ol','fd-events');
         for(const e of model.timeline){
