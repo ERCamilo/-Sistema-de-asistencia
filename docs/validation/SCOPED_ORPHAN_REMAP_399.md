@@ -15,3 +15,5 @@ Coincidencia de nombre dentro de obra es heurística local, no equivalencia demo
 - Se reutiliza el resultado de resolveLegacyPosition en la rama selectedPosition. Se recortan espacios de propietarios solo al comparar; no se modifica projectId almacenado.
 - Cinco pruebas adicionales: emisión directa de protección sin muestra ni reparación, default no nulo que no atribuye dueño histórico, duplicados legacy sin scope, ausencia de candidato legacy (paridad), normalización de espacios. Una roja antes del arreglo; 150/150 focalizadas en 11 suites.
 - Se mantiene pendiente la convergencia remota y validar consumidores de nómina/autoridad de catálogo. No se cambia la sincronización ni se activa el Centro de notas.
+
+- CI de fa042007 bloqueado antes de Jest por sello de caché igual al nuevo #413; se regenera el par SW/BuildInfo y se verifica explícitamente contra la base apilada.
