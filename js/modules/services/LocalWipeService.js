@@ -21,6 +21,7 @@
  * reportado. No recarga la página: eso lo decide el caller (la UI).
  */
 
+import { firestoreTracker } from './diagnostics/FirestoreTracking.js';
 import { clearVoiceLocalData } from '../features/voice/VoiceStore.js';
 import { VOICE_ENDPOINT_PREFIX } from '../features/voice/VoiceCore.js';
 import { indexedDBService } from './IndexedDBService.js';
@@ -92,6 +93,7 @@ export async function wipeAllLocalTraces(deps = {}) {
         clearMainStorage = () => storageService.clear(),
         clearIndexedDB = () => indexedDBService.clearAll(),
         clearVoiceStorage = clearVoiceLocalData,
+        clearFirestoreTracking = () => firestoreTracker.clear(),
         clearOwnership = clearLocalOwnership
     } = deps;
 
@@ -138,6 +140,7 @@ export async function wipeAllLocalTraces(deps = {}) {
     // 3d. IndexedDB completo (todos los stores, incluido el outbox — H2).
     await attempt('clear-indexeddb', () => clearIndexedDB());
     await attempt('clear-voice-storage', () => clearVoiceStorage());
+    await attempt('clear-firestore-tracking', () => clearFirestoreTracking());
 
     // 3e. Propiedad del dispositivo: sin datos ya no hay dueño que proteger.
     await attempt('clear-ownership', () => clearOwnership());

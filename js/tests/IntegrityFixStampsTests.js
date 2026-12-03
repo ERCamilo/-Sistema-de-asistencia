@@ -172,11 +172,11 @@ testRunner.addSuite("IntegrityFixStamps — el guard post-sync de app.js pasa po
         const path = require('path');
         const APP_SRC = fs.readFileSync(path.resolve(__dirname, '../app.js'), 'utf8');
         testRunner.assert(
-            /if\s*\(\s*recordSanitizeRound\s*\(\s*remoteFixes\s*\)\s*\)[\s\S]{0,220}saveApplicationData\s*\(\s*\{\s*force:\s*true\s*\}\s*\)/.test(APP_SRC),
+            /if\s*\(\s*recordSanitizeRound\s*\(\s*remoteFixes\s*\)\s*\)[\s\S]{0,220}saveApplicationData\s*\(\s*\{\s*force:\s*true(?:\s*,\s*diagnosticReason:\s*['"]post-integrity['"])?\s*\}\s*\)/.test(APP_SRC),
             'el saveApplicationData({force:true}) del guard debe correr SOLO si el cortacircuito lo permite'
         );
         testRunner.assert(
-            !/if\s*\(\s*remoteFixes\s*>\s*0\s*\)[\s\S]{0,220}saveApplicationData\s*\(\s*\{\s*force:\s*true\s*\}\s*\)/.test(APP_SRC),
+            !/if\s*\(\s*remoteFixes\s*>\s*0\s*\)[\s\S]{0,220}saveApplicationData\s*\(\s*\{\s*force:\s*true(?:\s*,\s*diagnosticReason:\s*['"]post-integrity['"])?\s*\}\s*\)/.test(APP_SRC),
             'el gate viejo (remoteFixes > 0 directo, sin cortacircuito) no debe seguir existiendo'
         );
     }

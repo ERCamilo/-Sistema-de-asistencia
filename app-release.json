@@ -1,6 +1,14 @@
 {
-  "version": "1.7.162",
+  "version": "1.7.163",
   "changelog": [
+    {
+      "version": "1.7.163",
+      "date": "2026-12-02",
+      "title": "Seguimiento local de Firebase",
+      "items": [
+        "Desde el Centro de sincronización puedes exportar un informe local de operaciones, suscripciones, errores y motivos de guardado sin añadir consultas de Firebase. Los contadores son observaciones del dispositivo, no datos de facturación."
+      ]
+    },
     {
       "version": "1.7.162",
       "date": "2026-12-02",

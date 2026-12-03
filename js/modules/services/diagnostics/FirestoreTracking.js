@@ -1,0 +1,161 @@
+// Local-only, bounded telemetry. Never store a document path, payload,
+// account identifier, query arguments, error message, or stack trace.
+const MODULES = new Set(['employees','positions','leaders','attendance','pettyCash','cashPeriods','projects','projectsV1','projectRegistryV1','projectAliasesV1','payrollClosures','payrollClosureClaims','snapshots','mirror','settings','other','sync']);
+const OPERATIONS = new Set(['getDoc','getDocFromServer','getDocs','setDoc','updateDoc','deleteDoc','listen','listen-delivery','transaction','transaction-read','transaction-write','batch','batch-write','save-request','save-execute','integrity','network']);
+const OUTCOMES = new Set(['start','ok','error','stop','attempt','queued','cache','server','pending','unknown']);
+const REASONS = new Set(['direct','transaction','batch','initial','change','metadata','delivery','offline','online','forced','date','local','general','post-integrity','repair']);
+const ERRORS = new Set(['cancelled','unknown','invalid-argument','deadline-exceeded','not-found','already-exists','permission-denied','resource-exhausted','failed-precondition','aborted','out-of-range','unimplemented','internal','unavailable','data-loss','unauthenticated']);
+const DAY = 86400000;
+const MAX_SESSIONS = 40;
+const MAX_EVENTS = 100;
+const MAX_COUNTERS = 512;
+const DB_NAME = 'sa-firebase360-diagnostics-v1';
+const number = value => Number.isFinite(value) ? Math.max(0, Math.min(1e9, Math.floor(value))) : 0;
+const choice = (set, value, fallback) => set.has(value) ? value : fallback;
+
+export function createFirestoreTracker({ now = Date.now, storage = () => globalThis.indexedDB,
+    schedule = fn => setTimeout(fn, 3000), session = globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2) } = {}) {
+    const startedAt = now();
+    let day = Math.floor(startedAt/DAY), counters = {}, recent = [], timer = false;
+    let counterSize = 0, overflowEvents = 0, paused = false;
+    let database, saving = Promise.resolve(), storageStatus = 'not-yet-saved';
+    const snapshot = () => ({schema:1, session, day, startedAt, at:now(), overflowEvents, counters:JSON.parse(JSON.stringify(counters)), recent:recent.map(e=>({...e}))});
+    const order = (a,b) => (a.day-b.day) || ((a.at||0)-(b.at||0)) || ((a.startedAt||0)-(b.startedAt||0)) || String(a.key).localeCompare(String(b.key));
+    function open() {
+        if (database) return database;
+        database = new Promise((resolve,reject)=>{
+            const idb = storage();
+            if (!idb) { reject(Error('unavailable')); return; }
+            const req = idb.open(DB_NAME, 1);
+            req.onupgradeneeded = () => req.result.createObjectStore('sessions', {keyPath:'key'});
+            let failed=false;
+            req.onsuccess = () => {
+                const db = req.result;
+                if(failed) { db.close(); return; }
+                const reset = () => { if(database===pending) database=null; };
+                db.onclose = reset;
+                db.onversionchange = () => { db.close(); reset(); };
+                resolve(db);
+            };
+            req.onerror = req.onblocked = () => { failed=true; reject(Error('unavailable')); };
+        });
+        const pending=database;
+        pending.catch(()=>{if(database===pending) database=null;});
+        return pending;
+    }
+    function persist(value) {
+        saving = saving.catch(()=>{}).then(async()=>{
+            try {
+                const db = await open();
+                await new Promise((resolve,reject)=>{
+                    const tx = db.transaction('sessions','readwrite'), store = tx.objectStore('sessions');
+                    tx.oncomplete = resolve;
+                    tx.onabort = tx.onerror = () => reject(Error('local-storage'));
+                    const key = String(value.day).padStart(8,'0') + ':' + value.session;
+                    store.put({...value,key});
+                    // One bounded snapshot per tab/day; prune in the same local transaction.
+                    // Fast path reads only keys. Full snapshots are read for
+                    // chronological eviction only when the 40-row cap is exceeded.
+                    const keys=store.getAllKeys();
+                    keys.onsuccess=()=>{
+                        const cutoff=Math.max(day, Math.floor(now()/DAY))-6;
+                        const expired=keys.result.filter(k=>Number(String(k).split(':')[0])<cutoff);
+                        for(const k of expired) store.delete(k);
+                        if(keys.result.length-expired.length<=MAX_SESSIONS) return;
+                        const rows=store.getAll();
+                        rows.onsuccess=()=>{
+                            const keep=rows.result.filter(r=>r.day>=cutoff);
+                            const candidates=keep.filter(r=>r.key!==key).sort(order);
+                            for(const r of candidates.slice(0,Math.max(0,keep.length-MAX_SESSIONS))) store.delete(r.key);
+                        };
+                    };
+                });
+                storageStatus = 'saved';
+            } catch (err) { if(err?.name==='InvalidStateError') database=null; storageStatus = 'memory-only'; }
+        });
+        return saving;
+    }
+    function flush() { return paused ? Promise.resolve() : persist(snapshot()); }
+    // Full local wipe must not be undone by a pending telemetry timer.
+    async function clear() {
+        paused=true; counters={}; recent=[]; counterSize=0; overflowEvents=0;
+        await saving.catch(()=>{});
+        try {
+            const idb=storage();
+            if(!idb) { storageStatus='cleared'; return true; }
+            // Avoid creating an empty diagnostics database solely to wipe it.
+            if(!database && typeof idb.databases==='function') {
+                const list=await idb.databases();
+                if(!list.some(d=>d.name===DB_NAME)) { storageStatus='cleared'; return true; }
+            }
+            const db=await open();
+            await new Promise((resolve,reject)=>{
+                const tx=db.transaction('sessions','readwrite');
+                tx.oncomplete=resolve; tx.onabort=tx.onerror=()=>reject(Error('local-storage'));
+                tx.objectStore('sessions').clear();
+            });
+            storageStatus='cleared';
+            return true;
+        } catch (err) { if(err?.name==='InvalidStateError') database=null; storageStatus='wipe-unverified'; return false; }
+    }
+    function record(input={}) {
+        try {
+            if(paused) return;
+            const nextDay=Math.floor(now()/DAY);
+            if(nextDay>day) { void flush(); day=nextDay; counters={}; recent=[]; counterSize=0; overflowEvents=0; }
+            const event = {
+                at: now(), module:choice(MODULES,input.module,'other'), operation:choice(OPERATIONS,input.operation,'network'),
+                outcome:choice(OUTCOMES,input.outcome,'unknown'), reason:choice(REASONS,input.reason,'direct'),
+                documents:number(input.documents), durationMs:number(input.durationMs), removed:number(input.removed), count: Math.max(1,number(input.count)),
+                ...(input.error ? {error:choice(ERRORS,input.error,'unknown')} : {})
+            };
+            const key = [event.module,event.operation,event.outcome,event.reason,...(event.error?[event.error]:[])].join('|');
+            if(!counters[key] && counterSize < MAX_COUNTERS) { counters[key]={events:0,documents:0,durationMs:0,removed:0}; counterSize++; }
+            const c=counters[key];
+            if(c) { c.events += event.count; c.documents += event.documents; c.durationMs += event.durationMs; c.removed += event.removed; }
+            else overflowEvents+=event.count;
+            recent.push(event); if(recent.length>MAX_EVENTS) recent.shift();
+            if (!timer) {
+                timer=true;
+                try { schedule(()=>{timer=false;void flush();}); }
+                catch (_) {timer=false;}
+            }
+        } catch (_) { /* diagnostic failure must never affect business operations */ }
+    }
+    async function report() {
+        await flush();
+        let history=[];
+        try {
+            const db=await open();
+            history=await new Promise((resolve,reject)=>{
+                const tx=db.transaction('sessions','readonly');
+                const req=tx.objectStore('sessions').getAll();
+                req.onsuccess=()=>resolve(req.result);
+                req.onerror=()=>reject(Error('local-storage'));
+            });
+        } catch (err) { if(err?.name==='InvalidStateError') database=null; storageStatus='memory-only'; }
+        const latest=snapshot();
+        history=history.filter(r=>r.day>=Math.max(day,Math.floor(now()/DAY))-6 && !(r.session===session && r.day===day)).sort(order).slice(-MAX_SESSIONS+1);
+        return {schema:1,source:'SDK client observations; NOT billable Firestore metrics',scope:'browser origin, all local sessions; no user identity', storageStatus,retention:{maxSessions:MAX_SESSIONS,days:7,historyAtCapacity:history.length>=MAX_SESSIONS-1},
+            sessions:[...history.map(({key,...rest})=>rest),latest]};
+    }
+    return {record,flush,report,snapshot,clear};
+}
+
+export const firestoreTracker=createFirestoreTracker();
+export function recordSaveTracking(operation, options={}) {
+    firestoreTracker.record({module:'sync',operation,outcome:'start',reason:
+        options?.diagnosticReason==='post-integrity'?'post-integrity':
+        options?.localOnly?'local':options?.force?'forced':options?.dateKey||options?.dateKeys?.length?'date':'general'});
+}
+export function recordIntegrityTracking(count) {
+    if(count>0) firestoreTracker.record({module:'sync',operation:'integrity',outcome:'ok',reason:'repair',count});
+}
+export async function downloadFirestoreTracking() {
+    const report=await firestoreTracker.report();
+    const url=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'text/plain;charset=utf-8'}));
+    try {
+        const a=document.createElement('a'); a.href=url; a.download='sa-firebase360-'+new Date().toISOString().slice(0,10)+'.log'; a.style.display='none'; document.body.appendChild(a);
+        try { a.click(); } finally { a.remove(); }
+    } finally { setTimeout(()=>URL.revokeObjectURL(url),10000); }
+}
