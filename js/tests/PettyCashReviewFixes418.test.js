@@ -108,37 +108,31 @@ describe('PR #418 Review Fixes — P0-1, P0-2, P0-3, P1-4', () => {
             expect(res._snapshotMeta).toEqual(expect.objectContaining({ fromCache: true, hasPendingWrites: false, authoritative: false }));
 
             // 2. Selecting closed period with cached empty response must preserve local movement and NOT mark verified
-            const applySpy = jest.spyOn(PettyCashStore, 'applyRemote');
-            try {
-                mockGetDocs.mockResolvedValueOnce({
-                    forEach: () => {},
-                    metadata: { fromCache: true, hasPendingWrites: false }
-                });
-                state.activeTab = 'pettycash';
-                state.pettyCash.projects = [{ id: 'proj-1', name: 'Caja 1', nextRecordNumber: 2, updatedAt: 100 }];
-                state.pettyCash.periods = [{ id: 'per-closed', projectId: 'proj-1', label: 'Cerrado', status: 'cerrada', updatedAt: 100 }];
-                state.pettyCash.movements = [{ id: 'mov-local-1', projectId: 'proj-1', periodId: 'per-closed', recordNumber: 1, createdAt: 100, amount: 500, updatedAt: 100 }];
-                window.pcSelectPeriod('per-closed');
-                await until(() => applySpy.mock.calls.length >= 1);
-                await applySpy.mock.results[0].value;
+            mockGetDocs.mockResolvedValueOnce({
+                forEach: () => {},
+                metadata: { fromCache: true, hasPendingWrites: false }
+            });
+            state.activeTab = 'pettycash';
+            state.pettyCash.projects = [{ id: 'proj-1', name: 'Caja 1', nextRecordNumber: 2, updatedAt: 100 }];
+            state.pettyCash.periods = [{ id: 'per-closed', projectId: 'proj-1', label: 'Cerrado', status: 'cerrada', updatedAt: 100 }];
+            state.pettyCash.movements = [{ id: 'mov-local-1', projectId: 'proj-1', periodId: 'per-closed', recordNumber: 1, createdAt: 100, amount: 500, updatedAt: 100 }];
+            // pcSelectPeriod now returns the historical-load promise. Awaiting it
+            // guarantees _inFlightHistoricalLoads has been cleared before retrying.
+            await window.pcSelectPeriod('per-closed');
 
-                const stored = await indexedDBService.getAll('pettyCashMovements');
-                expect(stored.map((m) => m.id)).toEqual(['mov-local-1']);
-                expect(getPettyCashBackupCoverage().coveredPeriodIds).not.toContain('per-closed');
+            const stored = await indexedDBService.getAll('pettyCashMovements');
+            expect(stored.map((m) => m.id)).toEqual(['mov-local-1']);
+            expect(getPettyCashBackupCoverage().coveredPeriodIds).not.toContain('per-closed');
 
-                // 3. Re-selecting when server returns confirmed empty snapshot (fromCache: false) DOES reconcile and mark covered
-                mockGetDocs.mockResolvedValueOnce({
-                    forEach: () => {},
-                    metadata: { fromCache: false, hasPendingWrites: false }
-                });
-                window.pcSelectPeriod('per-closed');
-                await until(() => getPettyCashBackupCoverage().coveredPeriodIds.includes('per-closed'));
-                const afterServerEmpty = await indexedDBService.getAll('pettyCashMovements');
-                expect(afterServerEmpty).toEqual([]);
-                expect(getPettyCashBackupCoverage().coveredPeriodIds).toContain('per-closed');
-            } finally {
-                applySpy.mockRestore();
-            }
+            // 3. Re-selecting when server returns confirmed empty snapshot (fromCache: false) DOES reconcile and mark covered
+            mockGetDocs.mockResolvedValueOnce({
+                forEach: () => {},
+                metadata: { fromCache: false, hasPendingWrites: false }
+            });
+            await window.pcSelectPeriod('per-closed');
+            const afterServerEmpty = await indexedDBService.getAll('pettyCashMovements');
+            expect(afterServerEmpty).toEqual([]);
+            expect(getPettyCashBackupCoverage().coveredPeriodIds).toContain('per-closed');
         });
     });
 

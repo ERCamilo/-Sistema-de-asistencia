@@ -2565,7 +2565,7 @@ export function registerPettyCashGlobals() {
         d.movementVisibleCount = DEFAULT_PETTY_CASH_PAGE_SIZE;
         d.form = null; d.periodForm = null; d.editMov = null;
         persist(); refreshLiveMovementScope(); window.render?.();
-        loadHistoricalPeriodMovements(id)
+        return loadHistoricalPeriodMovements(id)
             .catch((error) => console.warn('petty cash history load', error));
     };
 
