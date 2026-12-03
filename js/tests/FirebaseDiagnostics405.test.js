@@ -52,3 +52,13 @@ test('remaining collections and recent events preserve totals and omit arbitrary
     expect(m.timeline[0].at).toBe(now+109);
     expect(JSON.stringify(m.timeline)).not.toContain('private-');
 });
+
+test('inactive retained session outside seven days has no samples, not measured zero',()=>{
+    const m=buildFirebaseDiagnostics({sessions:[row('s',day-7,{'employees|getDocs|server|direct':count(1,10)})]},'session','reads',now);
+    expect(m.sessionWindowLimited).toBe(true);
+    expect(m.sessions).toBe(0);
+    expect(m.days).toHaveLength(7);
+    expect(m.days.every(d=>!d.hasData)).toBe(true);
+    expect(m.totals.reads).toBe(0);
+    expect(m.timeline).toHaveLength(0);
+});

@@ -4,7 +4,10 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
 const ROOT=path.resolve(__dirname,'..');
 // Exercise the actual application keyboard handler, not a stand-in.
 const appSource=fs.readFileSync(path.join(ROOT,'js/app.js'),'utf8');
-const keyHandler=appSource.slice(appSource.indexOf('function _handleAppKeydown(e) {'),appSource.indexOf("document.addEventListener('click', _handleAppClick);"));
+const keyStart=appSource.indexOf('function _handleAppKeydown(e) {');
+const keyEnd=appSource.indexOf("document.addEventListener('click', _handleAppClick);",keyStart);
+assert.ok(keyStart>=0&&keyEnd>keyStart,'No se pudo extraer el manejador real de teclado de SA');
+const keyHandler=appSource.slice(keyStart,keyEnd);
 const fixture=`<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/css/firebase-diagnostics-lab.css"><title>Diagnóstico</title></head><body><div class="modal-overlay"><button id="open">Abrir diagnóstico</button></div><script type="module">
 import {createFirestoreTracker} from '/js/modules/services/diagnostics/FirestoreTracking.js';
 import {openFirebaseDiagnostics} from '/js/modules/features/diagnostics/FirebaseDiagnosticsPanel.js';
@@ -15,7 +18,8 @@ window.backgroundClosed=0;
 window.closeModal=()=>{window.backgroundClosed++;document.querySelector('.modal-overlay')?.remove();};
 document.addEventListener('keydown',_handleAppKeydown);
 window.failRead=false;
-window.openPanel=()=>openFirebaseDiagnostics({readReport:()=>{window.reads++;if(window.failRead)return Promise.reject(Error('fixture'));return tracker.report();},exportReport:async()=>{window.exported++;},version:'fixture',now:()=>time});
+window.staleSession=false;
+window.openPanel=()=>openFirebaseDiagnostics({readReport:()=>{window.reads++;if(window.failRead)return Promise.reject(Error('fixture'));if(window.staleSession)return Promise.resolve({storageStatus:'saved',sessions:[{session:'inactive',day:Math.floor(time/86400000)-7,counters:{'employees|getDocs|server|direct':{events:1,documents:10}},recent:[]}]});return tracker.report();},exportReport:async()=>{window.exported++;},version:'fixture',now:()=>time});
 window.checkSafeCharts=()=>{
  const host=document.createElement('div');document.body.append(host);
  const marker='<img src=x onerror=alert(1)>';
@@ -38,6 +42,7 @@ tracker.record({module:'attendance',operation:'getDocs',outcome:'cache',document
 tracker.record({module:'pettyCash',operation:'getDocs',outcome:'pending',documents:87});
 tracker.record({module:'attendance',operation:'setDoc',outcome:'ok',documents:3,count:3});
 tracker.record({module:'sync',operation:'integrity',outcome:'ok',reason:'repair',count:191});
+tracker.record({module:'sync',operation:'save-request',outcome:'queued',reason:'general'});
 await tracker.flush();
 window.exported=0;window.reads=0;
 document.querySelector('#open').onclick=window.openPanel;
@@ -80,9 +85,24 @@ try{
   assert.equal(await page.evaluate(()=>window.reads),1);
   await page.click('.fd-actions button:first-child');await page.waitForFunction(()=>window.reads===2&&document.querySelector('.fd-body')?.getAttribute('aria-busy')==='false');
   await page.click('.fd-actions button:last-child');assert.equal(await page.evaluate(()=>window.exported),1);
+  assert.ok(await page.$eval('.fd-events',e=>e.textContent.includes('En cola')));
+  // Select the first observed day (not the last) after refresh, then resize.
+  await page.evaluate(()=>[...document.querySelectorAll('.fd-day')].find((b,i,a)=>!b.classList.contains('fd-missing')&&i<a.length-1).click());
+  const selectedBefore=await page.$eval('.fd-day[aria-pressed="true"]',e=>e.textContent);
+  const detailBefore=await page.$eval('.fd-day-detail',e=>e.textContent);
+  assert.notEqual(selectedBefore,await page.$eval('.fd-day:last-child',e=>e.textContent));
   const oldWidth=await page.$eval('.fd-bars-host .stb',e=>e.style.width);
   await page.setViewport({width:width===320?600:320,height:844,hasTouch:true});
   await page.waitForFunction(old=>document.querySelector('.fd-bars-host .stb')?.style.width!==old,{},oldWidth);
+  assert.equal(await page.$eval('.fd-day[aria-pressed="true"]',e=>e.textContent),selectedBefore);
+  assert.equal(await page.$eval('.fd-day-detail',e=>e.textContent),detailBefore);
+  // Two host widths above the chart cap must keep the same chart DOM.
+  await page.evaluate(()=>{document.querySelector('.fd-bars-host').style.width='600px';});
+  await page.waitForFunction(()=>document.querySelector('.fd-bars-host .stb')?.style.width==='560px');
+  await page.evaluate(()=>{window.chartAtCap=document.querySelector('.fd-bars-host .stb');document.querySelector('.fd-bars-host').style.width='650px';});
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  assert.equal(await page.evaluate(()=>window.chartAtCap===document.querySelector('.fd-bars-host .stb')),true);
+  await page.evaluate(()=>document.querySelector('.fd-bars-host').style.removeProperty('width'));
   await page.evaluate(()=>window.openPanel());
   assert.equal(await page.evaluate(()=>document.activeElement.className),'fd-close');
   await page.evaluate(()=>document.querySelector('.rng-seg').focus());
@@ -97,6 +117,12 @@ try{
   assert.match(await page.$eval('.fd-dialog>p',e=>e.textContent),/No se pudo consultar/);
   await page.evaluate(()=>window.failRead=false);await page.click('.fd-actions button:first-child');
   await page.waitForSelector('.fd-dialog .rng-seg');
+  await page.click('.fd-close');await page.waitForFunction(()=>!document.querySelector('.fd-dialog'));
+  await page.evaluate(()=>window.staleSession=true);
+  await page.click('#open');await page.waitForFunction(()=>document.querySelector('.fd-body')?.getAttribute('aria-busy')==='false');
+  await page.click('[data-value="session"]');
+  assert.match(await page.$eval('.fd-empty',e=>e.textContent),/No hay muestras de esta sesión dentro de los últimos siete días UTC/);
+  assert.match(await page.$eval('.fd-dialog>p',e=>e.textContent),/fuera de la ventana de siete días UTC/);
   await page.click('.fd-close');await page.waitForFunction(()=>!document.querySelector('.fd-dialog'));
   assert.equal(await page.evaluate(()=>window.checkSafeCharts()),true);
   assert.deepEqual(errors,[]);assert.deepEqual(external,[]);

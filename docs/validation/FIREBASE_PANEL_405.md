@@ -26,3 +26,10 @@ Base actual: main 0b3dee6e (v1.7.163, #411 ya integrado); revisión previa #412 
 - R05/R07: selección silenciosa evita doble actualización de detalle; ResizeObserver recompone gráfico preservando día seleccionado y se desconecta al cerrar; fallback resize. No introduce solicitudes a Firebase.
 - Navegador 320/390/1440px × movimiento normal/reducido: seis escenarios aprobados con overlay inferior, handler real, rotación/redimensionamiento, selección, fallo de lectura, reapertura, foco y callbacks de exportación, sin solicitudes externas.
 - Certificación complementaria de #411 (ya fusionado): SDK npm firebase 10.8.0 real en laboratorio aislado /home/ubuntu/sa-sdk108-tracking-lab, Java 21, emulador Firestore v1.22.0 en 127.0.0.1:8897, proyecto demo-sa-tracking108, reglas sintéticas. Wrapper original de main, 31 eventos observados; lectura, consulta, transacción, batch, listener, retirada y denegación PASS; sin rutas sensibles. Ejecución Node del SDK, no la compilación CDN del navegador; quedan pendientes comprobación de integración completa de app y descarga iOS/Android. Sin datos ni llamadas a producción. Resultado /tmp/sa-sdk108-result.log, script sdk-test.cjs del laboratorio.
+
+## Cierre de mejoras opcionales del re-juicio
+- Traducción de queued como En cola en cronología, sin confundirlo con mutación confirmada.
+- Ancho efectivo [210,560] antes de comparar y reconstruir gráfica. Se verifica identidad DOM al variar host 600→650 px, sin reconstrucción.
+- Extracción del manejador real de teclado con índices validados. Se prueba selección de fecha observada distinta de la última tras redimensionar y preservación de detalle.
+- Sesión antigua fuera de ventana: mensaje específico de ausencia de muestras dentro de siete días UTC, no afirmación de ausencia de actividad histórica; no se inventan datos.
+- 33/33 pruebas focalizadas y 6/6 escenarios Chromium (320/390/1440, normal/reducido); incluyen traducción, cap de ancho y sesión antigua. Sin red externa. Se mantiene pendiente validación manual en SDK CDN/navegador y descarga móvil nativa.

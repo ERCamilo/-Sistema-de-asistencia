@@ -6,7 +6,7 @@ import { stillness } from './lab/motion.js';
 const nf=new Intl.NumberFormat('es-DO');
 const fmt=n=>nf.format(n);
 const ORIGINS=[['server','Servidor','#22b8cf'],['cache','Caché local','#34d399'],['pending','Con cambios pendientes','#f5b544'],['unknown','Sin determinar','#94a3b8']];
-const OUTCOMES={server:'Servidor',cache:'Caché',pending:'Pendiente',unknown:'Desconocido',ok:'Correcto',error:'Error',start:'Inicio',stop:'Cierre',attempt:'Intento'};
+const OUTCOMES={server:'Servidor',cache:'Caché',pending:'Pendiente',unknown:'Desconocido',ok:'Correcto',error:'Error',start:'Inicio',stop:'Cierre',attempt:'Intento',queued:'En cola'};
 const OPERATIONS={getDoc:'Leer documento',getDocFromServer:'Leer del servidor',getDocs:'Consultar documentos',setDoc:'Guardar documento',updateDoc:'Actualizar documento',deleteDoc:'Eliminar documento',listen:'Suscripción','listen-delivery':'Entrega de suscripción',transaction:'Transacción','transaction-read':'Lectura de transacción','transaction-write':'Mutación de transacción',batch:'Lote','batch-write':'Mutación de lote','save-request':'Solicitud de guardado','save-execute':'Ejecución de guardado',integrity:'Correcciones de integridad',network:'Estado de red'};
 const REASONS={direct:'Directa',transaction:'Transacción',batch:'Lote',initial:'Inicial',change:'Cambio',metadata:'Metadatos',delivery:'Entrega',offline:'Sin conexión',online:'En línea',forced:'Forzado',date:'Por fecha',local:'Local',general:'General','post-integrity':'Tras validación',repair:'Reparación'};
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=String(text);return n;};
@@ -70,7 +70,7 @@ export function openFirebaseDiagnostics({readReport,exportReport,version='',now=
         if(model.storageStatus!=='saved')cautions.push('Historial local no confirmado: '+(model.storageStatus==='memory-only'?'solo memoria disponible.':'almacenamiento no verificado.'));
         if(model.historyAtCapacity)cautions.push('Límite de retención alcanzado: pueden faltar sesiones antiguas.');
         if(t.overflow)cautions.push('Hay '+fmt(t.overflow)+' eventos fuera del límite de contadores.');
-        if(model.sessionWindowLimited)cautions.push('La sesión supera la ventana de siete días: todos los totales y gráficas muestran solo los últimos siete días retenidos.');
+        if(model.sessionWindowLimited)cautions.push(model.sessions?'La sesión supera la ventana de siete días: todos los totales y gráficas muestran solo los últimos siete días retenidos.':'La actividad registrada de esta sesión queda fuera de la ventana de siete días UTC.');
         if(model.clockWarning)cautions.push('Se detectó una fecha posterior al día UTC actual.');
         status.textContent=cautions.join(' ');
         body.setAttribute('aria-busy','false');
@@ -80,7 +80,7 @@ export function openFirebaseDiagnostics({readReport,exportReport,version='',now=
             kpi('Errores observados',t.errors,'Operaciones principales'),
             kpi('Correcciones',t.fixes,'Integridad · agregado'));
         body.append(stats);
-        if(!model.sessions){body.append(el('p','fd-empty','Todavía no hay observaciones para este período. Utiliza SA normalmente y vuelve a actualizar.'));return;}
+        if(!model.sessions){body.append(el('p','fd-empty',model.sessionWindowLimited?'No hay muestras de esta sesión dentro de los últimos siete días UTC. Esto no significa que no haya tenido actividad anteriormente.':'Todavía no hay observaciones para este período. Utiliza SA normalmente y vuelve a actualizar.'));return;}
         const charts=el('div','fd-chart-grid');body.append(charts);
         const ringCard=add(el('section','fd-card'),title('Actividad por colección'));
         const ringHost=el('div','fd-ring-host');ringCard.append(ringHost);
@@ -121,7 +121,7 @@ export function openFirebaseDiagnostics({readReport,exportReport,version='',now=
             model.days.forEach((d,i)=>{const b=button(d.label,()=>showDay(i),'fd-day');b.setAttribute('aria-label',d.label+': '+(d.hasData?fmt(d.total):'sin muestra'));b.classList.toggle('fd-missing',!d.hasData);dayButtons.append(b);});
             const resizeChart=()=>{
                 if(!alive||!chartHost.isConnected)return;
-                const width=Math.floor(chartHost.clientWidth||240);
+                const width=Math.max(210,Math.min(560,Math.floor(chartHost.clientWidth||240)));
                 if(chart&&chartWidth===width)return;
                 chart?.destroy();chartWidth=width;
                 chart=createStackedBars(chartHost,{data:model.days,categories:model.categories.map(c=>c.label),width,gap:6,onSelect:i=>showDay(i,false)});
