@@ -22,3 +22,10 @@ Reparación de convergencia: preservar referencias ambiguas, autoridad de catál
 
 ## Corrección de CI
 El primer CI (8c87017d) dio 7942/7944: dos contratos estáticos buscaban literalmente validateDataIntegrity() sin argumento. Se actualiza exclusivamente la búsqueda de la llamada etiquetada local-load/zonal-initial; se conservan las aserciones de orden, guardado, índices y render. No se altera la lógica para satisfacer los tests.
+
+## Revisión doble ciega 2026-12-03 (bdd29609 APPROVED): ajustes preventivos
+- El borrado completo pausa y limpia el tracker antes de retirar el secreto local. La captura real consulta isActive antes de generar la clave y tras las esperas de WebCrypto; una ronda tardía no la recrea ni registra muestras después de pausar. Alcance misma pestaña; otras pestañas antiguas requieren coordinación posterior.
+- Recuperación del temporizador al fallar schedule, exclusión de muestras guard-* y de rondas sin correcciones; etiquetas de respaldo y acceso opcional al modelo.
+- Export JSON compacto (mismo esquema, sin pérdida de campos), disminuye bytes respecto a JSON indentado; no elimina el costo de cargar todo el informe en memoria. No se certificó rendimiento máximo en móvil.
+- Para observación #414 compartida, retención independiente de hasta 12 rondas con reparaciones y 12 solo-guard por sesión/día. Guardas sin huellas no expulsan muestras de reparación. Modelo lee ambas particiones, incluidas sesiones antiguas, sin migración de esquema.
+- Cuatro nuevos casos rojos antes de arreglar; seis nuevos casos totales, incluyendo carrera durante wipe real con dependencias sintéticas y agregación panel. 99/99 focalizadas (8 suites), 6/6 Chromium (320/390/1440, normal/reducido, cero solicitudes externas).

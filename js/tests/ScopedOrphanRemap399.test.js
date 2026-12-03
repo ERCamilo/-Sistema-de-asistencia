@@ -1,4 +1,5 @@
 import {validateDataIntegrity} from '../modules/services/PersistenceService.js';
+import {firestoreTracker} from '../modules/services/diagnostics/FirestoreTracking.js';
 import {state} from '../modules/core/AppState.js';
 import {peekEntityScope,replaceEntityScope} from '../modules/features/projects/EntityProjectScope.js';
 
@@ -63,4 +64,39 @@ test('mixed record retains uncertain hours while remapping a unique scoped candi
  expect(state.attendance.row.positionHours).toEqual([{positionId:'b',hours:5},{positionId:'missing',hours:3}]);
  expect(state.attendance.row.hoursWorked).toBe(8);
  expect(await validateDataIntegrity()).toBe(0);
+});
+
+test('uncertain position reports a guard, not a repair or sample',async()=>{
+ const publish=jest.spyOn(firestoreTracker,'recordIntegrityRound').mockImplementation(()=>{});
+ try{
+  state.positions=[pos('a','A')];state.attendance={row:att('B')};
+  expect(await validateDataIntegrity('local-save')).toBe(0);
+  await Promise.resolve();await Promise.resolve();
+  expect(publish).toHaveBeenCalledWith(expect.objectContaining({
+   fixes:0,source:'local-save',guards:{'guard-uncertain-position':1},samples:[]
+  }));
+ }finally{publish.mockRestore();}
+});
+test('nonempty default project cannot supply unknown historical owner',async()=>{
+ replaceEntityScope({enabled:true,projectId:'A',defaultProjectId:'A'});
+ state.positions=[pos('a','A')];state.attendance={row:att(undefined)};
+ const before=JSON.parse(JSON.stringify(state.attendance));
+ expect(await validateDataIntegrity()).toBe(0);expect(state.attendance).toEqual(before);
+});
+test('legacy unscoped duplicate name preserves reference',async()=>{
+ state.positions=[pos('one'),pos('two')];state.attendance={row:att(undefined)};
+ const before=JSON.parse(JSON.stringify(state.attendance));
+ expect(await validateDataIntegrity()).toBe(0);expect(state.attendance).toEqual(before);
+});
+test('legacy unscoped missing candidate preserves established cleanup behavior',async()=>{
+ state.positions=[{id:'p',name:'Pintor'}];state.attendance={row:att(undefined)};
+ expect(await validateDataIntegrity()).toBe(2);
+ expect(state.attendance.row).toEqual({...att(undefined),selectedPosition:null,positionHours:[]});
+});
+test('compare explicit owners with surrounding whitespace normalized without changing stored ownership',async()=>{
+ state.positions=[pos('a','A'),pos('b',' B ')];state.attendance={row:att('B')};
+ expect(await validateDataIntegrity()).toBe(2);
+ expect(state.attendance.row.selectedPosition).toBe('b');
+ expect(state.attendance.row.projectId).toBe('B');
+ expect(state.positions[1].projectId).toBe(' B ');
 });

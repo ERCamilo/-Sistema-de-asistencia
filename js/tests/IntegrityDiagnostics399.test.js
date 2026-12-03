@@ -4,6 +4,8 @@ import {TextEncoder as NodeTextEncoder} from 'util';
 import {createIntegrityRound,sanitizeIntegrityRound,summarizeIntegrityRounds,INTEGRITY_KEY_STORAGE} from '../modules/services/diagnostics/IntegrityDiagnostics.js';
 import {createFirestoreTracker,firestoreTracker} from '../modules/services/diagnostics/FirestoreTracking.js';
 import {validateDataIntegrity} from '../modules/services/PersistenceService.js';
+import {wipeAllLocalTraces} from '../modules/services/LocalWipeService.js';
+import {buildFirebaseDiagnostics} from '../modules/features/diagnostics/FirebaseDiagnosticsModel.js';
 import {state} from '../modules/core/AppState.js';
 import {mergeAttendanceRecords} from '../modules/features/attendance/AttendanceMerge.js';
 const crypto=webcrypto;
@@ -101,4 +103,56 @@ test('pseudonymous rounds survive tracker reload in the same local database',asy
   expect(summarizeIntegrityRounds(report.sessions.flatMap(s=>s.integrityRounds))).toMatchObject({rounds:2,recurrent:1,sampledUnique:1});
   expect(JSON.stringify(report)).not.toMatch(/private-record|private-reference/);
  }finally{globalThis.structuredClone=oldClone;}
+});
+
+test('finishing a previously collected round after wipe never recreates the HMAC key',async()=>{
+ const store=storage(),t=createFirestoreTracker({storage:()=>null,schedule:()=>{},now:()=>1000});
+ const r=createIntegrityRound('local-save',{crypto,storage:()=>store,isActive:()=>t.isActive()});
+ r.fix('attendance-hours');r.sample('attendance-hours','remove','record','ref');
+ await t.clear();store.removeItem(INTEGRITY_KEY_STORAGE);
+ expect((await r.finish(1)).samples).toEqual([]);
+ expect(store.getItem(INTEGRITY_KEY_STORAGE)).toBeUndefined();
+});
+test('scheduler failure does not prevent the next integrity round from scheduling',()=>{
+ const schedule=jest.fn().mockImplementationOnce(()=>{throw Error('timer');});
+ const t=createFirestoreTracker({storage:()=>null,schedule,now:()=>1000});
+ t.recordIntegrityRound({at:1000,fixes:1});t.recordIntegrityRound({at:1000,fixes:1});
+ expect(schedule).toHaveBeenCalledTimes(2);
+});
+test('guards are aggregated only, even when passed as a sample with a valid fingerprint',async()=>{
+ const r=createIntegrityRound('manual',{crypto,storage:()=>storage()});
+ r.guard('guard-attendance',5);r.sample('guard-attendance','preserve','record','ref');
+ expect(await r.finish(0)).toMatchObject({guards:{'guard-attendance':5},samples:[]});
+ expect(sanitizeIntegrityRound({fixes:1,samples:[{category:'guard-attendance',action:'preserve',fingerprint:'a'.repeat(32)}]}).samples).toEqual([]);
+});
+test('guard-only validations cannot evict repair evidence',()=>{
+ const t=createFirestoreTracker({storage:()=>null,schedule:()=>{},now:()=>1000});
+ for(let i=0;i<3;i++)t.recordIntegrityRound({at:i,fixes:1,categories:{'attendance-hours':1},samples:[{category:'attendance-hours',action:'remap',fingerprint:'a'.repeat(32)}]});
+ for(let i=0;i<20;i++)t.recordIntegrityRound({at:10+i,fixes:0,guards:{'guard-attendance':1}});
+ const rounds=t.snapshot().integrityRounds;
+ expect(rounds.filter(r=>r.fixes)).toHaveLength(3);
+ expect(rounds.filter(r=>!r.fixes)).toHaveLength(12);
+ expect(summarizeIntegrityRounds(rounds)).toMatchObject({fixes:3,recurrent:1,rounds:15});
+});
+
+test('wipe pauses tracker before removing secret even if a validation finishes during cleanup',async()=>{
+ const t=createFirestoreTracker({storage:()=>null,schedule:()=>{},now:()=>1000});
+ const r=createIntegrityRound('local-save',{crypto,storage:()=>localStorage,isActive:t.isActive});
+ r.fix('attendance-hours');r.sample('attendance-hours','remove','fixture','ref');
+ localStorage.setItem(INTEGRITY_KEY_STORAGE,'b'.repeat(64));
+ const result=await wipeAllLocalTraces({
+  beginWipe:()=>{},purgePendingCloudWrites:async()=>true,clearFirestoreTracking:t.clear,
+  clearMainStorage:()=>true,clearIndexedDB:async()=>{await r.finish(1);return true;},
+  clearVoiceStorage:async()=>true,clearOwnership:()=>{}
+ });
+ expect(result.ok).toBe(true);
+ expect(localStorage.getItem(INTEGRITY_KEY_STORAGE)).toBeNull();
+ expect(t.isActive()).toBe(false);
+});
+test('panel aggregates both partitions, not just latest 12 rounds',()=>{
+ const t=createFirestoreTracker({storage:()=>null,schedule:()=>{},now:()=>1000});
+ t.recordIntegrityRound({at:1,fixes:1,categories:{'attendance-hours':1},samples:[{category:'attendance-hours',action:'remap',fingerprint:'a'.repeat(32)}]});
+ t.recordIntegrityRound({at:2,fixes:1,categories:{'attendance-hours':1},samples:[{category:'attendance-hours',action:'remap',fingerprint:'a'.repeat(32)}]});
+ for(let i=0;i<20;i++)t.recordIntegrityRound({at:10+i,guards:{'guard-attendance':1}});
+ expect(buildFirebaseDiagnostics({sessions:[t.snapshot()]},'today','reads',1000).integrity).toMatchObject({rounds:14,fixes:2,recurrent:1,guards:{'guard-attendance':12}});
 });

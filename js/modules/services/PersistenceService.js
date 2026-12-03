@@ -1594,7 +1594,7 @@ export const TOMBSTONE_RETENTION_MS = 60 * 24 * 60 * 60 * 1000; // 60 días
  */
 export async function validateDataIntegrity(source='manual') {
     let fixes = 0;
-    const trace=createIntegrityRound(source);
+    const trace=createIntegrityRound(source,{isActive:firestoreTracker.isActive});
     const scopeForTrace=peekEntityScope();
     const sample=(category,action,owner,ref,entity,date)=>trace.sample(category,action,owner,ref,effectiveProjectId(entity,scopeForTrace),date);
 
@@ -1769,7 +1769,7 @@ export async function validateDataIntegrity(source='manual') {
     // Explicit ownership must agree even while the project feature is off:
     // restored datasets can already carry projectId. Never infer the owner
     // of a historical attendance from the currently selected/default work.
-    const explicitOwner = item => typeof item?.projectId === 'string' && item.projectId.trim() ? item.projectId : null;
+    const explicitOwner = item => typeof item?.projectId === 'string' && item.projectId.trim() ? item.projectId.trim() : null;
     const scopedCatalog = scopeForTrace.enabled || state.positions.some(pos => explicitOwner(pos));
     const positionsBySlug = new Map();
     for (const pos of state.positions) {
@@ -1827,27 +1827,25 @@ export async function validateDataIntegrity(source='manual') {
             }
         }
         if (att.selectedPosition && !positionIds.has(att.selectedPosition)) {
-            const {target,preserve} = resolveLegacyPosition(att.selectedPosition, att);
+            const legacyId = att.selectedPosition;
+            const {target,preserve} = resolveLegacyPosition(legacyId, att);
             if (preserve) deferred = true;
-            if (target) { sample('attendance-selected','remap',recordKey,att.selectedPosition,att,att.date); trace.fix('attendance-selected'); att.selectedPosition = target; fixes++; }
-        }
-            // ⚡ P3-OPT: Si la posición seleccionada no existe por ID, puede ser un "Legacy ID" (un número largo de Firebase)
-            // Intentamos buscar una posición activa con un nombre similar antes de borrarla.
-            if (att.selectedPosition && !positionIds.has(att.selectedPosition)) {
-                const legacyId = att.selectedPosition;
-                // Si es un ID numérico largo (indicativo de Firebase), no lo borramos de inmediato
-                // ya que la sanitización en el otro módulo puede estar por ocurrir.
-                if (resolveLegacyPosition(legacyId, att).preserve || (legacyId.length > 10 && !isNaN(legacyId))) {
-                    // Esperar a que la sanitización actúe, no borrar nada
-                } else {
-                    sample('attendance-selected','remove',recordKey,att.selectedPosition,att,att.date);
-                    trace.fix('attendance-selected');
-                    att.selectedPosition = null;
-                    fixes++;
-                }
+            if (target) {
+                sample('attendance-selected','remap',recordKey,legacyId,att,att.date);
+                trace.fix('attendance-selected');
+                att.selectedPosition = target;
+                fixes++;
+            } else if (!preserve && !(legacyId.length > 10 && !isNaN(legacyId))) {
+                // Preserve long numeric legacy IDs for the other sanitization
+                // path, and retain uncertain scoped references for review.
+                sample('attendance-selected','remove',recordKey,legacyId,att,att.date);
+                trace.fix('attendance-selected');
+                att.selectedPosition = null;
+                fixes++;
             }
-            if (deferred) trace.guard('guard-uncertain-position',1);
-        });
+        }
+        if (deferred) trace.guard('guard-uncertain-position',1);
+    });
 
     // 5. Compactar tombstones de asistencia vencidos (Fase 1, U2d). Solo borra
     //    la copia LOCAL — el field en la nube no se toca acá (fuera de
