@@ -84,6 +84,15 @@ describe('PR #418 Review Fixes — P0-1, P0-2, P0-3, P1-4', () => {
         await window.stopPettyCashSync?.();
     });
 
+    async function until(predicate, timeoutMs = 1500) {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+            if (await predicate()) return;
+            await new Promise((r) => setTimeout(r, 10));
+        }
+        throw new Error('Timed out waiting for async condition');
+    }
+
     describe('P0-1: Historical getDocs authority (fromCache / hasPendingWrites)', () => {
         test('loadForPeriod preserves snapshot metadata (_snapshotMeta) and empty cache does not wipe local closed-period movements', async () => {
             await indexedDBService.update('pettyCashProjects', { id: 'proj-1', name: 'Caja 1', nextRecordNumber: 2, updatedAt: 100 });
@@ -96,34 +105,40 @@ describe('PR #418 Review Fixes — P0-1, P0-2, P0-3, P1-4', () => {
                 metadata: { fromCache: true, hasPendingWrites: false }
             });
             const res = await PettyCashRepository.movements.loadForPeriod('per-closed');
-            expect(res._snapshotMeta).toEqual({ fromCache: true, hasPendingWrites: false });
+            expect(res._snapshotMeta).toEqual(expect.objectContaining({ fromCache: true, hasPendingWrites: false, authoritative: false }));
 
             // 2. Selecting closed period with cached empty response must preserve local movement and NOT mark verified
-            mockGetDocs.mockResolvedValueOnce({
-                forEach: () => {},
-                metadata: { fromCache: true, hasPendingWrites: false }
-            });
-            state.activeTab = 'pettycash';
-            state.pettyCash.projects = [{ id: 'proj-1', name: 'Caja 1', nextRecordNumber: 2, updatedAt: 100 }];
-            state.pettyCash.periods = [{ id: 'per-closed', projectId: 'proj-1', label: 'Cerrado', status: 'cerrada', updatedAt: 100 }];
-            state.pettyCash.movements = [{ id: 'mov-local-1', projectId: 'proj-1', periodId: 'per-closed', recordNumber: 1, createdAt: 100, amount: 500, updatedAt: 100 }];
-            window.pcSelectPeriod('per-closed');
-            await new Promise((r) => setTimeout(r, 30));
+            const applySpy = jest.spyOn(PettyCashStore, 'applyRemote');
+            try {
+                mockGetDocs.mockResolvedValueOnce({
+                    forEach: () => {},
+                    metadata: { fromCache: true, hasPendingWrites: false }
+                });
+                state.activeTab = 'pettycash';
+                state.pettyCash.projects = [{ id: 'proj-1', name: 'Caja 1', nextRecordNumber: 2, updatedAt: 100 }];
+                state.pettyCash.periods = [{ id: 'per-closed', projectId: 'proj-1', label: 'Cerrado', status: 'cerrada', updatedAt: 100 }];
+                state.pettyCash.movements = [{ id: 'mov-local-1', projectId: 'proj-1', periodId: 'per-closed', recordNumber: 1, createdAt: 100, amount: 500, updatedAt: 100 }];
+                window.pcSelectPeriod('per-closed');
+                await until(() => applySpy.mock.calls.length >= 1);
+                await applySpy.mock.results[0].value;
 
-            const stored = await indexedDBService.getAll('pettyCashMovements');
-            expect(stored.map((m) => m.id)).toEqual(['mov-local-1']);
-            expect(getPettyCashBackupCoverage().coveredPeriodIds).not.toContain('per-closed');
+                const stored = await indexedDBService.getAll('pettyCashMovements');
+                expect(stored.map((m) => m.id)).toEqual(['mov-local-1']);
+                expect(getPettyCashBackupCoverage().coveredPeriodIds).not.toContain('per-closed');
 
-            // 3. Re-selecting when server returns confirmed empty snapshot (fromCache: false) DOES reconcile and mark covered
-            mockGetDocs.mockResolvedValueOnce({
-                forEach: () => {},
-                metadata: { fromCache: false, hasPendingWrites: false }
-            });
-            window.pcSelectPeriod('per-closed');
-            await new Promise((r) => setTimeout(r, 30));
-            const afterServerEmpty = await indexedDBService.getAll('pettyCashMovements');
-            expect(afterServerEmpty).toEqual([]);
-            expect(getPettyCashBackupCoverage().coveredPeriodIds).toContain('per-closed');
+                // 3. Re-selecting when server returns confirmed empty snapshot (fromCache: false) DOES reconcile and mark covered
+                mockGetDocs.mockResolvedValueOnce({
+                    forEach: () => {},
+                    metadata: { fromCache: false, hasPendingWrites: false }
+                });
+                window.pcSelectPeriod('per-closed');
+                await until(() => getPettyCashBackupCoverage().coveredPeriodIds.includes('per-closed'));
+                const afterServerEmpty = await indexedDBService.getAll('pettyCashMovements');
+                expect(afterServerEmpty).toEqual([]);
+                expect(getPettyCashBackupCoverage().coveredPeriodIds).toContain('per-closed');
+            } finally {
+                applySpy.mockRestore();
+            }
         });
     });
 
@@ -155,7 +170,10 @@ describe('PR #418 Review Fixes — P0-1, P0-2, P0-3, P1-4', () => {
 
             state.activeTab = 'pettycash';
             await activatePettyCashSync();
-            await new Promise((r) => setTimeout(r, 40));
+            await until(() => {
+                const c = getPettyCashBackupCoverage();
+                return c.catalogSynced && c.coveredPeriodIds.includes('per-open-1');
+            });
 
             const cov = getPettyCashBackupCoverage();
             expect(cov.catalogSynced).toBe(true);
@@ -260,7 +278,7 @@ describe('PR #418 Review Fixes — P0-1, P0-2, P0-3, P1-4', () => {
                 docChanges: () => [],
                 metadata: { fromCache: true, hasPendingWrites: false }
             });
-            await new Promise((r) => setTimeout(r, 20));
+            await until(() => state.pettyCash.projects.some((p) => p.id === 'proj-1'));
             expect(getPettyCashBackupCoverage().catalogSynced).toBe(false);
 
             const readsAfterCache = recordSpy.mock.calls.filter(([e]) => e?.operation === 'read' && e?.stage === 'snapshot').length;
@@ -276,7 +294,7 @@ describe('PR #418 Review Fixes — P0-1, P0-2, P0-3, P1-4', () => {
                 docChanges: () => [],
                 metadata: { fromCache: false, hasPendingWrites: false }
             });
-            await new Promise((r) => setTimeout(r, 20));
+            await until(() => getPettyCashBackupCoverage().catalogSynced);
 
             expect(getPettyCashBackupCoverage().catalogSynced).toBe(true);
             expect(getPettyCashBackupCoverage().mode).toBe('verified-complete');

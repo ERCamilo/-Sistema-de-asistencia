@@ -454,9 +454,12 @@ export const PettyCashStore = {
                 const scopedPeriodIds = col === 'movements' && Array.isArray(scope.periodIds)
                     ? new Set(scope.periodIds.map((id) => String(id || '').trim()).filter(Boolean))
                     : null;
-                // P0 (#415): un snapshot marcado fromCache o hasPendingWrites no es
-                // autoridad de servidor completa; nunca debe interpretarse como borrado remoto.
-                const retainAllLocal = scope.fromCache === true || scope.hasPendingWrites === true;
+                // P0 (#415): un snapshot marcado fromCache, hasPendingWrites, sin
+                // autoridad explícita o respaldo parcial (retainLocal) nunca debe
+                // interpretarse como borrado remoto de registros locales ausentes.
+                const retainAllLocal = scope.retainLocal === true
+                    || scope.fromCache === true
+                    || scope.hasPendingWrites === true;
                 const retainedLocal = retainAllLocal
                     ? (local || []).filter((item) => item?.id)
                     : (scopedPeriodIds

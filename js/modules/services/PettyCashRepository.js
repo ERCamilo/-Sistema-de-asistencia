@@ -60,10 +60,18 @@ function makeRepo(COLLECTION, metricCollection) {
         try {
             const snap = await getDocs(ref);
             const result = snapshotToList(snap);
-            const meta = {
-                fromCache: Boolean(snap?.metadata?.fromCache),
-                hasPendingWrites: Boolean(snap?.metadata?.hasPendingWrites)
-            };
+            const hasMeta = Boolean(snap?.metadata && typeof snap.metadata.fromCache === 'boolean');
+            const meta = hasMeta
+                ? {
+                    fromCache: snap.metadata.fromCache,
+                    hasPendingWrites: Boolean(snap.metadata.hasPendingWrites),
+                    authoritative: !snap.metadata.fromCache && !snap.metadata.hasPendingWrites
+                }
+                : {
+                    fromCache: false,
+                    hasPendingWrites: false,
+                    authoritative: false
+                };
             Object.defineProperty(result, '_snapshotMeta', { value: meta, enumerable: false });
             PettyCashPersistenceMetrics.record({
                 operation: 'read', collection: metricCollection, stage: 'cloud-success',
@@ -92,11 +100,13 @@ function makeRepo(COLLECTION, metricCollection) {
                 const list = snapshotToList(snap);
                 const metadataOnly = !first && typeof snap?.docChanges === 'function' && snap.docChanges().length === 0;
                 first = false;
+                const hasExplicitMeta = Boolean(snap?.metadata && typeof snap.metadata.fromCache === 'boolean');
                 const meta = snap?.metadata
                     ? {
                         fromCache: Boolean(snap.metadata.fromCache),
                         hasPendingWrites: Boolean(snap.metadata.hasPendingWrites),
-                        metadataOnly
+                        metadataOnly,
+                        authoritative: hasExplicitMeta && !snap.metadata.fromCache && !snap.metadata.hasPendingWrites
                     }
                     : undefined;
                 if (!metadataOnly) {
@@ -272,12 +282,15 @@ function makeRepo(COLLECTION, metricCollection) {
                     let fromCache = false;
                     let hasPendingWrites = false;
                     let metadataOnly = true;
+                    let authoritative = chunkMetas.size === chunks.length;
                     chunkMetas.forEach((m) => {
                         if (m?.fromCache) fromCache = true;
                         if (m?.hasPendingWrites) hasPendingWrites = true;
                         if (!m?.metadataOnly) metadataOnly = false;
+                        if (m?.authoritative === false || typeof m?.fromCache !== 'boolean') authoritative = false;
                     });
-                    onChange([...combined.values()], { fromCache, hasPendingWrites, metadataOnly });
+                    if (fromCache || hasPendingWrites) authoritative = false;
+                    onChange([...combined.values()], { fromCache, hasPendingWrites, metadataOnly, authoritative });
                 });
             });
             return () => unsubscribers.forEach((unsubscribe) => {

@@ -986,21 +986,31 @@ export class IndexedDBService {
                 failure = error;
                 try { tx.abort(); } catch (_) {}
             };
+            const checkCurrent = () => {
+                if (typeof isCurrent === 'function' && !isCurrent()) {
+                    abort(staleError());
+                    return false;
+                }
+                return true;
+            };
+            const attachWriteGuard = (req) => {
+                if (typeof req?.addEventListener === 'function') {
+                    req.addEventListener('success', () => { checkCurrent(); }, { once: true });
+                    req.addEventListener('error', () => { abort(req.error); }, { once: true });
+                } else if (req) {
+                    req.onsuccess = () => { checkCurrent(); };
+                    req.onerror = () => abort(req.error);
+                }
+            };
             const ready = () => {
                 if (--pending) return;
                 try {
-                    if (typeof isCurrent === 'function' && !isCurrent()) {
-                        abort(staleError());
-                        return;
-                    }
+                    if (!checkCurrent()) return;
                     result = merge(local, queued);
                     if (!Array.isArray(result)) throw new TypeError('Cash merge must return an array');
-                    if (typeof isCurrent === 'function' && !isCurrent()) {
-                        abort(staleError());
-                        return;
-                    }
-                    store.clear();
-                    for (const record of result) store.put(record);
+                    if (!checkCurrent()) return;
+                    attachWriteGuard(store.clear());
+                    for (const record of result) attachWriteGuard(store.put(record));
                 } catch (error) { abort(error); }
             };
             const records = store.getAll();

@@ -6483,14 +6483,15 @@ async function applyBackupData(importedData, { pettyCashCloud = 'none', onProjec
         if (data.pettyCash && typeof data.pettyCash === 'object') {
             try {
                 const preparedPettyCash = preparePettyCashBackupForRestore(data.pettyCash);
-                await PettyCashStore.applyRemote('projects', preparedPettyCash.pettyCash.projects);
-                await PettyCashStore.applyRemote('periods', preparedPettyCash.pettyCash.periods);
-                await PettyCashStore.applyRemote('movements', preparedPettyCash.pettyCash.movements);
+                const coverageMode = data.pettyCashCoverage?.mode || null;
+                const partialCoverage = Boolean(coverageMode && coverageMode !== 'verified-complete');
+                const localRestoreScope = partialCoverage ? { retainLocal: true } : {};
+                await PettyCashStore.applyRemote('projects', preparedPettyCash.pettyCash.projects, localRestoreScope);
+                await PettyCashStore.applyRemote('periods', preparedPettyCash.pettyCash.periods, localRestoreScope);
+                await PettyCashStore.applyRemote('movements', preparedPettyCash.pettyCash.movements, localRestoreScope);
                 // Sin cola, el primer snapshot de la nube borraba lo restaurado que
                 // la nube no tenía. 'merge' conserva lo más reciente de la nube;
                 // 'replace' hace ganar al respaldo. 'none' = solo este dispositivo.
-                const coverageMode = data.pettyCashCoverage?.mode || null;
-                const partialCoverage = Boolean(coverageMode && coverageMode !== 'verified-complete');
                 const effectivePettyCashCloud = (pettyCashCloud === 'replace' && partialCoverage)
                     ? 'merge'
                     : pettyCashCloud;

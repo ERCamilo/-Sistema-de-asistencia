@@ -152,7 +152,12 @@ describe('Issue #415 — Dynamic tests (P0 #1 fromCache, P0 #2 catalog state, P0
                 metadata: { fromCache: true, hasPendingWrites: false }
             });
             expect(received).toHaveLength(1);
-            expect(received[0].meta).toEqual({ fromCache: true, hasPendingWrites: false, metadataOnly: false });
+            expect(received[0].meta).toEqual({
+                fromCache: true,
+                hasPendingWrites: false,
+                metadataOnly: false,
+                authoritative: false
+            });
         });
 
         test('PettyCashStore.applyRemote preserves local records when fromCache: true (empty or partial cache)', async () => {
