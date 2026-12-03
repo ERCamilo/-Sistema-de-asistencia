@@ -1409,6 +1409,8 @@ initBottomNav({
     voice: voiceMvp,
     pettyCash: {
         canCapture: canCapturePettyCashReceipt,
+        activateSync: () => window.activatePettyCashSync?.(),
+        catalogStatus: () => window.getPettyCashCatalogState?.()?.status || 'empty',
         useInAppCamera: () => state.settings?.newReceiptCamera === true,
         openCamera: openReceiptCamera
     },
@@ -6320,6 +6322,17 @@ async function maybeAttachProjectBackup(exportData) {
     exportData.data.projectBackup = manifest;
 }
 
+function attachPettyCashBackupCoverage(exportData, pettyCashBackup) {
+    const coverage = typeof window.getPettyCashBackupCoverage === 'function'
+        ? window.getPettyCashBackupCoverage()
+        : null;
+    if (!pettyCashBackup || !coverage) return;
+    exportData.data.pettyCashCoverage = coverage;
+    if (auth?.currentUser && !coverage.remoteSynced) {
+        showNotification('⚠️ Respaldo con copia local de Caja Chica (abre Caja Chica para verificar la nube).', 'warning');
+    }
+}
+
 window.exportData = async function () {
     try {
         const payrollClosures = await readPayrollClosuresForBackup(indexedDBService);
@@ -6351,6 +6364,7 @@ window.exportData = async function () {
                 ...(pettyCashBackup ? { pettyCash: pettyCashBackup } : {})
             }
         };
+        attachPettyCashBackupCoverage(exportData, pettyCashBackup);
 
         // F1.9 S1: superficie project-aware aditiva, solo ON.
         // OFF queda byte-idéntica (helper retorna sin claves ni lecturas).

@@ -31,12 +31,13 @@ export function createPettyCashLiveSync() {
     let _sessionGen = 0;
     let _collectionGen = new Map();
 
-    async function guardedApply(onApply, items) {
+    async function guardedApply(onApply, items, meta) {
         _sharedApplyGeneration += 1;
         _activeApplies += 1;
         try {
             if (typeof window !== 'undefined') window._isApplyingRemoteData = true;
-            await onApply(items);
+            if (meta !== undefined) await onApply(items, meta);
+            else await onApply(items);
         } catch (e) {
             console.error('❌ PettyCashLiveSync.onApply error:', e);
         } finally {
@@ -75,9 +76,9 @@ export function createPettyCashLiveSync() {
                 const colGen = (_collectionGen.get(k) || 0) + 1;
                 _collectionGen.set(k, colGen);
                 try {
-                    const unsub = subscribe((items) => {
+                    const unsub = subscribe((items, meta) => {
                         if (_sessionGen !== sessionGen || _collectionGen.get(k) !== colGen) return;
-                        return guardedApply(onApply, items);
+                        return guardedApply(onApply, items, meta);
                     });
                     if (typeof unsub === 'function') _subs.set(k, unsub);
                 } catch (e) {
@@ -99,9 +100,9 @@ export function createPettyCashLiveSync() {
             try { previous?.(); } catch (e) { console.warn('Error al desuscribir:', e); }
             _subs.delete(collectionName);
             try {
-                const unsubscribe = item.subscribe((items) => {
+                const unsubscribe = item.subscribe((items, meta) => {
                     if (_sessionGen !== sessionGen || _collectionGen.get(collectionName) !== colGen) return;
-                    return guardedApply(item.onApply, items);
+                    return guardedApply(item.onApply, items, meta);
                 });
                 if (typeof unsubscribe === 'function') _subs.set(collectionName, unsubscribe);
             } catch (e) {
@@ -111,8 +112,8 @@ export function createPettyCashLiveSync() {
         },
 
         /** Aplica un snapshot (p. ej. en pestañas seguidoras) con el mismo echo guard. */
-        applyGuarded(onApply, items) {
-            return guardedApply(onApply, items);
+        applyGuarded(onApply, items, meta) {
+            return guardedApply(onApply, items, meta);
         },
 
         /** Cancela todas las suscripciones activas. */

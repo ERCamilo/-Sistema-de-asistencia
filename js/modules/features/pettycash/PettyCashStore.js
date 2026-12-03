@@ -452,9 +452,14 @@ export const PettyCashStore = {
             const scopedPeriodIds = col === 'movements' && Array.isArray(scope.periodIds)
                 ? new Set(scope.periodIds.map((id) => String(id || '').trim()).filter(Boolean))
                 : null;
-            const retainedLocal = scopedPeriodIds
-                ? (local || []).filter((item) => !scopedPeriodIds.has(String(item?.periodId || '')))
-                : [];
+            // P0 (#415): un snapshot marcado fromCache puede ser caché parcial o vacía
+            // del SDK; nunca debe interpretarse como borrado remoto confirmado.
+            const retainAllLocal = scope.fromCache === true;
+            const retainedLocal = retainAllLocal
+                ? (local || []).filter((item) => item?.id)
+                : (scopedPeriodIds
+                    ? (local || []).filter((item) => !scopedPeriodIds.has(String(item?.periodId || '')))
+                    : []);
             const merged = new Map([
                 ...retainedLocal.map((item) => [String(item.id), item]),
                 ...remote.map((item) => [String(item.id), item])

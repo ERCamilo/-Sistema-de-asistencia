@@ -72,15 +72,17 @@ export function createPettyCashLiveSyncCoordinator({
         const expectedUid = activeUid;
         return {
             subscribe: item.subscribe,
-            onApply: async (items) => {
+            onApply: async (items, meta) => {
                 if (sessionGen !== expectedGen || activeUid !== expectedUid || activeConfig?.[collectionName] !== item) return;
-                await item.onApply(items);
+                if (meta !== undefined) await item.onApply(items, meta);
+                else await item.onApply(items);
                 if (leader && sessionGen === expectedGen && activeUid === expectedUid && activeConfig?.[collectionName] === item) {
                     channel?.postMessage({
                         type: 'snapshot',
                         collection: collectionName,
                         scopeKey: item.scopeKey,
-                        items
+                        items,
+                        ...(meta !== undefined ? { meta } : {})
                     });
                 }
             }
@@ -141,11 +143,13 @@ export function createPettyCashLiveSyncCoordinator({
         }
     }
 
-    function applyFollowerSnapshot(onApply, items) {
+    function applyFollowerSnapshot(onApply, items, meta) {
         if (typeof liveSync.applyGuarded === 'function') {
-            return liveSync.applyGuarded(onApply, items);
+            return meta !== undefined
+                ? liveSync.applyGuarded(onApply, items, meta)
+                : liveSync.applyGuarded(onApply, items);
         }
-        return onApply(items);
+        return meta !== undefined ? onApply(items, meta) : onApply(items);
     }
 
     async function teardown() {
@@ -196,7 +200,7 @@ export function createPettyCashLiveSyncCoordinator({
                     pendingSnapshots.set(message.collection, message);
                     return;
                 }
-                await applyFollowerSnapshot(item.onApply, message.items);
+                await applyFollowerSnapshot(item.onApply, message.items, message.meta);
             };
 
             await tryAcquireLeadership();
@@ -220,7 +224,7 @@ export function createPettyCashLiveSyncCoordinator({
                 const pending = pendingSnapshots.get(collectionName);
                 if (pending && (pending.scopeKey || '') === (item.scopeKey || '')) {
                     pendingSnapshots.delete(collectionName);
-                    Promise.resolve(applyFollowerSnapshot(item.onApply, pending.items)).catch(() => undefined);
+                    Promise.resolve(applyFollowerSnapshot(item.onApply, pending.items, pending.meta)).catch(() => undefined);
                 }
                 return true;
             }

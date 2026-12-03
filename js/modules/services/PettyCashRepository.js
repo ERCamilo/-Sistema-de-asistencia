@@ -84,11 +84,20 @@ function makeRepo(COLLECTION, metricCollection) {
         try {
             return onSnapshot(ref, (snap) => {
                 const list = snapshotToList(snap);
+                const meta = snap?.metadata
+                    ? {
+                        fromCache: Boolean(snap.metadata.fromCache),
+                        hasPendingWrites: Boolean(snap.metadata.hasPendingWrites)
+                    }
+                    : undefined;
                 PettyCashPersistenceMetrics.record({
                     operation: 'read', collection: metricCollection, stage: 'snapshot',
                     source, count: Math.max(1, list.length)
                 });
-                try { onChange(list); } catch (e) { console.error('subscribe callback error:', e); }
+                try {
+                    if (meta !== undefined) onChange(list, meta);
+                    else onChange(list);
+                } catch (e) { console.error('subscribe callback error:', e); }
             }, (error) => {
                 PettyCashPersistenceMetrics.record({
                     operation: 'subscribe', collection: metricCollection, stage: 'cloud-failure',
@@ -228,13 +237,15 @@ function makeRepo(COLLECTION, metricCollection) {
                 chunks.push(uniqueValues.slice(index, index + 30));
             }
             const results = new Map();
+            const chunkMetas = new Map();
             const initialized = new Set();
             const unsubscribers = chunks.map((chunk, index) => {
                 const constraint = chunk.length === 1
                     ? where(field, '==', chunk[0])
                     : where(field, 'in', chunk);
-                return subscribeRef(query(ref, constraint), (items) => {
+                return subscribeRef(query(ref, constraint), (items, meta) => {
                     results.set(index, items);
+                    if (meta !== undefined) chunkMetas.set(index, meta);
                     initialized.add(index);
                     if (initialized.size !== chunks.length) return;
                     const combined = new Map();
@@ -243,7 +254,17 @@ function makeRepo(COLLECTION, metricCollection) {
                             if (item?.id) combined.set(String(item.id), item);
                         });
                     });
-                    onChange([...combined.values()]);
+                    if (chunkMetas.size === 0) {
+                        onChange([...combined.values()]);
+                        return;
+                    }
+                    let fromCache = false;
+                    let hasPendingWrites = false;
+                    chunkMetas.forEach((m) => {
+                        if (m?.fromCache) fromCache = true;
+                        if (m?.hasPendingWrites) hasPendingWrites = true;
+                    });
+                    onChange([...combined.values()], { fromCache, hasPendingWrites });
                 });
             });
             return () => unsubscribers.forEach((unsubscribe) => {
