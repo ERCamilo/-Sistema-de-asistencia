@@ -25,3 +25,30 @@ test('current session and empty periods are honest; untrusted category names are
     const m=buildFirebaseDiagnostics({sessions:[row('x',day,{'private-uid|getDocs|server|direct':count(1,2)})]},'today','reads',now);
     expect(m.breakdown).toEqual([{id:'other',label:'Otros',value:2}]);
 });
+
+test('session graph and all counters share the latest seven retained days',()=>{
+    const rows=[row('s',day-7,{'employees|getDocs|server|direct':count(1,10)}),row('s',day,{'employees|getDocs|server|direct':count(1,25)})];
+    const m=buildFirebaseDiagnostics({sessions:rows},'session','reads',now);
+    expect(m.days.at(-1)).toMatchObject({day,hasData:true,total:25});
+    expect(m.totals.reads).toBe(25);
+    expect(m.days.reduce((a,b)=>a+b.total,0)).toBe(m.totals.reads);
+    expect(m.sessionWindowLimited).toBe(true);
+});
+test('session includes the retained future date after clock rollback',()=>{
+    const m=buildFirebaseDiagnostics({sessions:[row('s',day+1,{'employees|getDocs|server|direct':count(1,30)})]},'session','reads',now);
+    expect(m.clockWarning).toBe(true);
+    expect(m.days.at(-1)).toMatchObject({day:day+1,total:30,hasData:true});
+    expect(m.days.reduce((a,b)=>a+b.total,0)).toBe(m.totals.reads);
+});
+test('remaining collections and recent events preserve totals and omit arbitrary strings',()=>{
+    const modules=['employees','attendance','pettyCash','cashPeriods','positions','leaders','projects'];
+    const counters=Object.fromEntries(modules.map((m,i)=>[m+'|getDocs|server|direct',count(1,i+1)]));
+    const recent=Array.from({length:110},(_,i)=>({at:now+i,module:'private-id',operation:'private-op',outcome:'private-outcome',reason:'private-reason'}));
+    const m=buildFirebaseDiagnostics({sessions:[row('s',day,counters,recent)]},'today','reads',now);
+    expect(m.categories).toHaveLength(6);
+    expect(m.categories.at(-1)).toMatchObject({id:'remaining',value:3});
+    expect(m.days[0].vals.reduce((a,b)=>a+b,0)).toBe(28);
+    expect(m.timeline).toHaveLength(100);
+    expect(m.timeline[0].at).toBe(now+109);
+    expect(JSON.stringify(m.timeline)).not.toContain('private-');
+});

@@ -384,7 +384,7 @@ function _handleAppKeydown(e) {
     if (e.key === 'Escape') {
         // Component Modal owns its Escape/confirmation lifecycle. Removing
         // every overlay here would discard the employee draft underneath.
-        if (e.defaultPrevented || document.querySelector('[data-modal-overlay]')) return;
+        if (e.defaultPrevented || document.querySelector('[data-modal-overlay], dialog[open]')) return;
         if (typeof document !== 'undefined' && document.querySelector('.modal-overlay')) {
             e.preventDefault();
             window.closeModal?.();

@@ -4,6 +4,9 @@ const READS=new Set(['getDoc','getDocFromServer','getDocs','transaction-read','l
 const MUTATIONS=new Set(['setDoc','updateDoc','deleteDoc','transaction-write','batch-write']);
 const TOP_LEVEL=new Set(['getDoc','getDocFromServer','getDocs','setDoc','updateDoc','deleteDoc','listen','transaction','batch']);
 const ORIGINS=['server','cache','pending','unknown'];
+const TIMELINE_OPS=new Set([...READS,...MUTATIONS,...TOP_LEVEL,'save-request','save-execute','integrity','network']);
+const TIMELINE_OUTCOMES=new Set([...ORIGINS,'ok','error','start','stop','attempt','queued']);
+const TIMELINE_REASONS=new Set(['direct','transaction','batch','initial','change','metadata','delivery','offline','online','forced','date','local','general','post-integrity','repair']);
 export const COLLECTION_LABELS=Object.freeze({
     employees:'Empleados',attendance:'Asistencia',pettyCash:'Caja Chica · movimientos',cashPeriods:'Caja Chica · períodos',
     projects:'Caja Chica · proyectos',projectsV1:'Obras',projectRegistryV1:'Registro de obras',projectAliasesV1:'Alias de obras',
@@ -44,7 +47,11 @@ export function buildFirebaseDiagnostics(report,range='today',metric='reads',now
     const today=Math.floor(now/DAY);
     const all=(Array.isArray(report?.sessions)?report.sessions:[]).filter(s=>s&&Number.isInteger(s.day)&&Math.abs(s.day-today)<=7);
     const latest=all.at(-1);
-    const rows=all.filter(s=>hasEvents(s)&&(range==='session'?s.session===latest?.session:range==='week'?s.day>=today-6&&s.day<=today:s.day===today));
+    const matchingRows=all.filter(s=>hasEvents(s)&&(range==='session'?s.session===latest?.session:range==='week'?s.day>=today-6&&s.day<=today:s.day===today));
+    const last=range==='session'?Math.max(today,...matchingRows.map(s=>s.day)):today;
+    const first=range==='week'?today-6:range==='session'?Math.max(last-6,Math.min(last,...matchingRows.map(s=>s.day))):today;
+    const rows=matchingRows.filter(s=>s.day>=first&&s.day<=last);
+    const sessionWindowLimited=range==='session'&&matchingRows.length!==rows.length;
     const totals=aggregate(rows);
     const mode=metric==='writes'?'writes':'reads';
     const breakdown=Object.entries(totals.modules).map(([id,m])=>({id,label:COLLECTION_LABELS[id],value:m[mode]})).filter(m=>m.value>0).sort((a,b)=>b.value-a.value||a.id.localeCompare(b.id));
@@ -53,17 +60,16 @@ export function buildFirebaseDiagnostics(report,range='today',metric='reads',now
     const categories=breakdown.slice(0,5).map((m,i)=>({...m,color:COLORS[i]}));
     const tail=breakdown.slice(5);
     if(tail.length)categories.push({id:'remaining',label:'Otras colecciones',value:tail.reduce((a,m)=>sum(a,m.value),0),color:COLORS[6]});
-    const first=range==='week'?today-6:range==='session'?Math.min(today,...rows.map(s=>s.day)):today;
-    const days=Array.from({length:Math.min(7,Math.max(1,today-first+1))},(_,i)=>{
+    const days=Array.from({length:last-first+1},(_,i)=>{
         const day=first+i,matching=rows.filter(s=>s.day===day),t=aggregate(matching);
         const vals=categories.map(c=>c.id==='remaining'?tail.reduce((a,m)=>sum(a,t.modules[m.id]?.[mode]||0),0):t.modules[c.id]?.[mode]||0);
         return {day,label:dayLabel(day),short:dayLabel(day),hasData:matching.length>0,vals,esc:0,total:t[mode]};
     });
     const timeline=rows.flatMap(s=>(Array.isArray(s.recent)?s.recent:[]).filter(e=>e&&Number.isFinite(e.at))).sort((a,b)=>b.at-a.at).slice(0,100).map(e=>({
         at:e.at,module:Object.hasOwn(COLLECTION_LABELS,e.module)?COLLECTION_LABELS[e.module]:'Otros',
-        operation:typeof e.operation==='string'?e.operation:'',outcome:typeof e.outcome==='string'?e.outcome:'',reason:typeof e.reason==='string'?e.reason:'',
+        operation:TIMELINE_OPS.has(e.operation)?e.operation:'',outcome:TIMELINE_OUTCOMES.has(e.outcome)?e.outcome:'',reason:TIMELINE_REASONS.has(e.reason)?e.reason:'',
         count:safe(e.count),documents:safe(e.documents),removed:safe(e.removed)
     }));
     return {totals,breakdown,categories,days,timeline,sessions:rows.length,storageStatus:report?.storageStatus||'unknown',
-        historyAtCapacity:report?.retention?.historyAtCapacity===true,clockWarning:all.some(s=>s.day>today),range,metric:mode};
+        historyAtCapacity:report?.retention?.historyAtCapacity===true,clockWarning:all.some(s=>s.day>today),sessionWindowLimited,range,metric:mode};
 }

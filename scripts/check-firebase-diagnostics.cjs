@@ -2,9 +2,32 @@
 // Synthetic local tracker and real chart modules. All external requests blocked.
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),http=require('node:http');
 const ROOT=path.resolve(__dirname,'..');
-const fixture=`<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/css/firebase-diagnostics-lab.css"><title>Diagnóstico</title></head><body><button id="open">Abrir diagnóstico</button><script type="module">
+// Exercise the actual application keyboard handler, not a stand-in.
+const appSource=fs.readFileSync(path.join(ROOT,'js/app.js'),'utf8');
+const keyHandler=appSource.slice(appSource.indexOf('function _handleAppKeydown(e) {'),appSource.indexOf("document.addEventListener('click', _handleAppClick);"));
+const fixture=`<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/css/firebase-diagnostics-lab.css"><title>Diagnóstico</title></head><body><div class="modal-overlay"><button id="open">Abrir diagnóstico</button></div><script type="module">
 import {createFirestoreTracker} from '/js/modules/services/diagnostics/FirestoreTracking.js';
 import {openFirebaseDiagnostics} from '/js/modules/features/diagnostics/FirebaseDiagnosticsPanel.js';
+import {createStackedBars} from '/js/modules/features/diagnostics/lab/stacked-bars.js';
+import {makeRoller} from '/js/modules/features/diagnostics/lab/spending-ring.js';
+${keyHandler}
+window.backgroundClosed=0;
+window.closeModal=()=>{window.backgroundClosed++;document.querySelector('.modal-overlay')?.remove();};
+document.addEventListener('keydown',_handleAppKeydown);
+window.failRead=false;
+window.openPanel=()=>openFirebaseDiagnostics({readReport:()=>{window.reads++;if(window.failRead)return Promise.reject(Error('fixture'));return tracker.report();},exportReport:async()=>{window.exported++;},version:'fixture',now:()=>time});
+window.checkSafeCharts=()=>{
+ const host=document.createElement('div');document.body.append(host);
+ const marker='<img src=x onerror=alert(1)>';
+ const chart=createStackedBars(host,{data:[{label:marker,short:'01/12',hasData:true,vals:[2],esc:0}],categories:[marker],isReduced:()=>true});
+ chart.select(0);
+ const chartSafe=host.querySelector('.stb-tip').textContent.includes(marker)&&!host.querySelector('img');
+ chart.destroy();
+ const roller=makeRoller(host,{sep:marker,start:1234,still:true});
+ const rollerSafe=host.textContent.includes(marker)&&!host.querySelector('img');
+ roller.destroy();host.remove();
+ return chartSafe&&rollerSafe;
+};
 let time=Date.UTC(2026,11,1,16);
 const tracker=createFirestoreTracker({now:()=>time,schedule:()=>{},session:'fixture'});
 tracker.record({module:'employees',operation:'getDocs',outcome:'server',documents:86});
@@ -17,7 +40,7 @@ tracker.record({module:'attendance',operation:'setDoc',outcome:'ok',documents:3,
 tracker.record({module:'sync',operation:'integrity',outcome:'ok',reason:'repair',count:191});
 await tracker.flush();
 window.exported=0;window.reads=0;
-document.querySelector('#open').onclick=()=>openFirebaseDiagnostics({readReport:()=>{window.reads++;return tracker.report();},exportReport:async()=>{window.exported++;},version:'fixture',now:()=>time});
+document.querySelector('#open').onclick=window.openPanel;
 window.ready=true;
 </script></body></html>`;
 const server=http.createServer((req,res)=>{
@@ -44,17 +67,40 @@ try{
   assert.equal(await page.$eval('.fd-kpi .fd-number',e=>e.getAttribute('aria-label')),'419');
   await page.click('[data-value="writes"]');assert.equal(await page.$eval('.fd-legend-row strong',e=>e.textContent),'4');
   assert.ok(await page.$eval('.fd-day.fd-missing',e=>e.textContent));
-  await page.click('.fd-day.fd-missing');assert.match(await page.$eval('.fd-day-detail',e=>e.textContent),/Sin muestra/);
+  await page.evaluate(()=>{
+   window.detailUpdates=0;window.detailObserver=new MutationObserver(records=>window.detailUpdates+=records.filter(r=>r.target===document.querySelector('.fd-day-detail')&&r.type==='childList').length);
+   window.detailObserver.observe(document.querySelector('.fd-day-detail'),{childList:true});
+  });
+  await page.click('.fd-day.fd-missing');assert.equal(await page.evaluate(()=>window.detailUpdates),1);
+  await page.evaluate(()=>window.detailObserver.disconnect());
+  assert.match(await page.$eval('.fd-day-detail',e=>e.textContent),/Sin muestra/);
   const layout=await page.$eval('.fd-dialog',e=>{const r=e.getBoundingClientRect();return {left:r.left,right:r.right,scroll:e.scrollWidth,client:e.clientWidth,inner:innerWidth,buttons:[...e.querySelectorAll('button:not([hidden])')].filter(b=>b.getBoundingClientRect().width>0).map(b=>b.getBoundingClientRect().height)};});
   assert.ok(layout.left>=0&&layout.right<=width+1&&layout.scroll<=layout.client+1,JSON.stringify(layout));
   assert.ok(layout.buttons.every(h=>h>=44),JSON.stringify(layout.buttons));
   assert.equal(await page.evaluate(()=>window.reads),1);
   await page.click('.fd-actions button:first-child');await page.waitForFunction(()=>window.reads===2&&document.querySelector('.fd-body')?.getAttribute('aria-busy')==='false');
   await page.click('.fd-actions button:last-child');assert.equal(await page.evaluate(()=>window.exported),1);
+  const oldWidth=await page.$eval('.fd-bars-host .stb',e=>e.style.width);
+  await page.setViewport({width:width===320?600:320,height:844,hasTouch:true});
+  await page.waitForFunction(old=>document.querySelector('.fd-bars-host .stb')?.style.width!==old,{},oldWidth);
+  await page.evaluate(()=>window.openPanel());
+  assert.equal(await page.evaluate(()=>document.activeElement.className),'fd-close');
+  await page.evaluate(()=>document.querySelector('.rng-seg').focus());
+  await page.keyboard.press('Escape');
+  assert.equal(await page.$eval('.fd-dialog',e=>e.open),true);
+  await page.evaluate(()=>document.querySelector('.fd-close').focus());
   await page.keyboard.press('Escape');await page.waitForFunction(()=>!document.querySelector('.fd-dialog'));
+  assert.equal(await page.evaluate(()=>window.backgroundClosed),0);
   assert.equal(await page.evaluate(()=>document.activeElement.id),'open');
+  await page.evaluate(()=>window.failRead=true);
+  await page.click('#open');await page.waitForFunction(()=>document.querySelector('.fd-body')?.getAttribute('aria-busy')==='false');
+  assert.match(await page.$eval('.fd-dialog>p',e=>e.textContent),/No se pudo consultar/);
+  await page.evaluate(()=>window.failRead=false);await page.click('.fd-actions button:first-child');
+  await page.waitForSelector('.fd-dialog .rng-seg');
+  await page.click('.fd-close');await page.waitForFunction(()=>!document.querySelector('.fd-dialog'));
+  assert.equal(await page.evaluate(()=>window.checkSafeCharts()),true);
   assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
-  console.log(width+'px ('+motion+'): datos locales, anillo, filtros, día sin muestra, exportación, foco y 0 red externa PASS');
+  console.log(width+'px ('+motion+'): datos locales, anillo, filtros, día sin muestra, exportación, resize, Escape modal, error/reapertura, texto seguro, 0 red externa PASS');
   await page.close();
  }
 }finally{if(browser)await browser.close();server.close();}

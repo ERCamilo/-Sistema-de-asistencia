@@ -177,11 +177,17 @@ export function makeRoller(box, { bounce = 45, stagger = 45, blur = 50, still = 
     const pair = document.createElement("span");
     pair.className = "rng-pair";
     pair.setAttribute("aria-hidden","true");
-    pair.innerHTML = `<span class="rng-col"><span class="rng-strip">${[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0].map((d) => `<span>${d}</span>`).join("")}</span></span>${p > 0 && p % 3 === 0 ? `<span class="rng-sep">${sep}</span>` : ""}`;
-    box.appendChild(pair);
-    colEls[p] = pair.querySelector(".rng-col");
-    strips[p] = pair.querySelector(".rng-strip");
-    if (p > 0 && p % 3 === 0) seps[p] = pair.querySelector(".rng-sep");
+    const col=document.createElement("span");col.className="rng-col";
+    const strip=document.createElement("span");strip.className="rng-strip";
+    for(const digit of [0,1,2,3,4,5,6,7,8,9,0]){
+      const node=document.createElement("span");node.textContent=String(digit);strip.append(node);
+    }
+    col.append(strip);pair.append(col);
+    if(p>0&&p%3===0){
+      const separator=document.createElement("span");separator.className="rng-sep";separator.textContent=sep;
+      pair.append(separator);seps[p]=separator;
+    }
+    box.appendChild(pair);colEls[p]=col;strips[p]=strip;
   }
   box.appendChild(suf);
 
@@ -525,7 +531,7 @@ export function createSpendingRing(host, {
   segs.forEach((s, i) => {
     s.g.addEventListener("focus", () => { pinned = i; apply(); });
     s.g.addEventListener("blur", () => { if (pinned === i) { pinned = null; apply(); } });
-    s.g.addEventListener("keydown", (e) => { if (e.key === "Escape") s.g.blur(); else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pinned = pinned === i ? null : i; apply(); } });
+    s.g.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); pinned=null; hover=null; s.g.blur(); apply(); } else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pinned = pinned === i ? null : i; apply(); } });
   });
 
   root.append(svg, mid);

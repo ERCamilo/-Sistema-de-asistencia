@@ -16,7 +16,7 @@ const title=(s)=>el('h3','fd-section-title',s);
 let activePanel=null;
 
 export function openFirebaseDiagnostics({readReport,exportReport,version='',now=Date.now}={}){
-    if(activePanel){activePanel.dialog.focus();return activePanel;}
+    if(activePanel?.dialog.open){activePanel.focus();return activePanel;}
     if(typeof readReport!=='function')throw new TypeError('readReport');
     const previousFocus=document.activeElement;
     const dialog=el('dialog','fd-dialog');dialog.setAttribute('aria-labelledby','fd-title');
@@ -46,10 +46,11 @@ export function openFirebaseDiagnostics({readReport,exportReport,version='',now=
     add(tools,period,metrics,add(el('div','fd-actions'),refreshBtn,exportBtn));
     add(dialog,header,tools,status,body);
     document.body.append(dialog);
-    const controller={dialog,close:()=>dialog.close(),refresh};
-    activePanel=controller;
+    const controller={dialog,close:()=>dialog.close(),focus:()=>close.focus(),refresh};
+    dialog.addEventListener('keydown',e=>{if(e.key==='Escape')e.stopPropagation();});
     dialog.addEventListener('close',()=>{alive=false;revision++;dispose();dialog.remove();if(activePanel===controller)activePanel=null;if(previousFocus?.isConnected)previousFocus.focus();},{once:true});
-    dialog.showModal();close.focus();setPressed();
+    try{dialog.showModal();}catch(error){dialog.remove();throw error;}
+    activePanel=controller;close.focus();setPressed();
 
     function kpi(label,value,sub){
         const card=el('div','fd-kpi'),number=el('div','rng-num fd-number');number.setAttribute('aria-label',fmt(value));number.setAttribute('role','img');
@@ -69,6 +70,7 @@ export function openFirebaseDiagnostics({readReport,exportReport,version='',now=
         if(model.storageStatus!=='saved')cautions.push('Historial local no confirmado: '+(model.storageStatus==='memory-only'?'solo memoria disponible.':'almacenamiento no verificado.'));
         if(model.historyAtCapacity)cautions.push('Límite de retención alcanzado: pueden faltar sesiones antiguas.');
         if(t.overflow)cautions.push('Hay '+fmt(t.overflow)+' eventos fuera del límite de contadores.');
+        if(model.sessionWindowLimited)cautions.push('La sesión supera la ventana de siete días: todos los totales y gráficas muestran solo los últimos siete días retenidos.');
         if(model.clockWarning)cautions.push('Se detectó una fecha posterior al día UTC actual.');
         status.textContent=cautions.join(' ');
         body.setAttribute('aria-busy','false');
@@ -108,17 +110,28 @@ export function openFirebaseDiagnostics({readReport,exportReport,version='',now=
         const dayDetail=el('div','fd-day-detail');dayDetail.setAttribute('aria-live','polite');
         const dayButtons=el('div','fd-days');dailyCard.append(dayButtons,dayDetail);
         if(model.categories.length){
-            const chart=createStackedBars(chartHost,{data:model.days,categories:model.categories.map(c=>c.label),width:Math.floor(chartHost.clientWidth||240),gap:6,onSelect:i=>showDay(i,false)});
-            model.categories.forEach((c,i)=>chart.el.style.setProperty('--stb-c'+(i+1),c.color));
-            disposers.push(()=>chart.destroy());
+            let chart=null,selectedDay=model.days.length-1,chartWidth=0;
             const showDay=(i,selectChart=true)=>{
+                selectedDay=i;
                 for(const [j,b] of [...dayButtons.children].entries())b.setAttribute('aria-pressed',String(i===j));
-                if(selectChart)chart.select(i);
+                if(selectChart)chart?.select(i,{silent:true});
                 const day=model.days[i];dayDetail.replaceChildren(el('strong','',day.label+' · '+(day.hasData?fmt(day.total):'Sin muestra')));
                 if(day.hasData)model.categories.forEach((c,j)=>{if(day.vals[j])dayDetail.append(add(el('div','fd-line'),el('span','',c.label),el('span','',fmt(day.vals[j]))));});
             };
             model.days.forEach((d,i)=>{const b=button(d.label,()=>showDay(i),'fd-day');b.setAttribute('aria-label',d.label+': '+(d.hasData?fmt(d.total):'sin muestra'));b.classList.toggle('fd-missing',!d.hasData);dayButtons.append(b);});
-            showDay(model.days.length-1);
+            const resizeChart=()=>{
+                if(!alive||!chartHost.isConnected)return;
+                const width=Math.floor(chartHost.clientWidth||240);
+                if(chart&&chartWidth===width)return;
+                chart?.destroy();chartWidth=width;
+                chart=createStackedBars(chartHost,{data:model.days,categories:model.categories.map(c=>c.label),width,gap:6,onSelect:i=>showDay(i,false)});
+                model.categories.forEach((c,i)=>chart.el.style.setProperty('--stb-c'+(i+1),c.color));
+                chart.select(selectedDay,{silent:true});
+            };
+            resizeChart();showDay(selectedDay,false);
+            const observer=typeof ResizeObserver==='function'?new ResizeObserver(resizeChart):null;
+            if(observer)observer.observe(chartHost);else window.addEventListener('resize',resizeChart);
+            disposers.push(()=>{observer?.disconnect();window.removeEventListener('resize',resizeChart);chart?.destroy();});
         }else chartHost.append(el('p','fd-empty','No hay cantidades para graficar.'));
         dailyCard.append(el('small','fd-muted','Un día sin muestra no equivale a cero actividad. Selecciona una fecha para ver su detalle.'));
 
@@ -147,8 +160,8 @@ export function openFirebaseDiagnostics({readReport,exportReport,version='',now=
     async function refresh(){
         const id=++revision;body.setAttribute('aria-busy','true');refreshBtn.disabled=true;
         status.textContent='Leyendo estadísticas de este navegador…';
-        try{const next=await readReport();if(alive&&id===revision){report=next;render();}}
-        catch(_){if(alive&&id===revision){status.textContent='No se pudo consultar el diagnóstico local.';body.setAttribute('aria-busy','false');}}
+        try{const next=await readReport();if(alive&&id===revision){if(!next)throw new Error('No report');report=next;render();}}
+        catch(_){if(alive&&id===revision){status.textContent=report?'No se pudo actualizar el diagnóstico local. Se conserva la última muestra.':'No se pudo consultar el diagnóstico local.';body.setAttribute('aria-busy','false');}}
         finally{if(alive&&id===revision)refreshBtn.disabled=false;}
     }
     void refresh();return controller;

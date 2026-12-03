@@ -213,12 +213,28 @@ export function createStackedBars(host, {
     root.toggleAttribute("data-scrub", !!cur);
     cols.forEach((c, i) => c.col.toggleAttribute("data-on", at === i));
     tip.setAttribute("aria-hidden", String(!cur));
-    if (!cur) { tip.innerHTML = ""; return; }
+    tip.replaceChildren();
+    if (!cur) return;
+    const make = (tag,cls,value) => {
+      const node=document.createElement(tag);
+      if(cls)node.className=cls;
+      if(value!=null)node.textContent=String(value);
+      return node;
+    };
+    const head=make("div","stb-tip-head");
+    head.append(make("span","",cur.label),make("b","",fmt(totals[at])));
+    tip.append(head);
     const top2 = cur.vals.map((v, k) => ({ v, k })).sort((a, b) => b.v - a.v).filter(x=>x.v>0).slice(0, 2);
-    tip.innerHTML = `
-      <div class="stb-tip-head"><span>${cur.label}</span><b>${fmt(totals[at])}</b></div>
-      ${top2.map(({ v, k }) => `<div class="stb-tip-row"><i style="--c:var(--stb-c${k + 1})"></i><span>${CATS[k]}</span><b>${fmt(v)}</b></div>`).join("")}
-      <div class="stb-tip-row" data-esc=""><i></i><span>${cur.hasData?"Muestra local":"Sin muestra"}</span></div>`;
+    for(const {v,k} of top2){
+      const row=make("div","stb-tip-row"),dot=make("i");
+      dot.style.setProperty("--c",`var(--stb-c${k+1})`);
+      row.append(dot,make("span","",CATS[k]),make("b","",fmt(v)));
+      tip.append(row);
+    }
+    const sample=make("div","stb-tip-row");
+    sample.setAttribute("data-esc","");
+    sample.append(make("i"),make("span","",cur.hasData?"Muestra local":"Sin muestra"));
+    tip.append(sample);
   }
 
   function refresh() {
@@ -237,10 +253,10 @@ export function createStackedBars(host, {
     placeRing();
   }
 
-  function setAt(i) {
+  function setAt(i,{silent=false}={}) {
     if (i === at) return;
     at = i;
-    if(i!==null) onSelect?.(i);
+    if(i!==null&&!silent) onSelect?.(i);
     paintTip();
     placeRing();
   }
@@ -279,7 +295,7 @@ export function createStackedBars(host, {
 
   return {
     el: root,
-    select(index) { setAt(index); },
+    select(index,options) { setAt(index,options); },
     destroy() {
       if (io) io.disconnect();
       [ringX, ringY, ringH, tipX].forEach((m) => m.stop());
