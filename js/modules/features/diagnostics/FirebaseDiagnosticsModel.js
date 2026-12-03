@@ -1,3 +1,4 @@
+import { retainIntegrityRounds, summarizeIntegrityRounds } from '../../services/diagnostics/IntegrityDiagnostics.js';
 // Pure aggregation of bounded local observations, not Firestore billing.
 const DAY=86400000;
 const READS=new Set(['getDoc','getDocFromServer','getDocs','transaction-read','listen-delivery']);
@@ -41,7 +42,7 @@ function merge(t,session){
     return t;
 }
 const aggregate=rows=>rows.reduce(merge,empty());
-const hasEvents=s=>Object.values(s.counters||{}).some(c=>safe(c?.events)>0)||safe(s.overflowEvents)>0;
+const hasEvents=s=>Object.values(s.counters||{}).some(c=>safe(c?.events)>0)||safe(s.overflowEvents)>0||(Array.isArray(s.integrityRounds)&&s.integrityRounds.length>0);
 const dayLabel=d=>new Date(d*DAY).toISOString().slice(5,10).split('-').reverse().join('/');
 export function buildFirebaseDiagnostics(report,range='today',metric='reads',now=Date.now()){
     const today=Math.floor(now/DAY);
@@ -70,6 +71,7 @@ export function buildFirebaseDiagnostics(report,range='today',metric='reads',now
         operation:TIMELINE_OPS.has(e.operation)?e.operation:'',outcome:TIMELINE_OUTCOMES.has(e.outcome)?e.outcome:'',reason:TIMELINE_REASONS.has(e.reason)?e.reason:'',
         count:safe(e.count),documents:safe(e.documents),removed:safe(e.removed)
     }));
-    return {totals,breakdown,categories,days,timeline,sessions:rows.length,storageStatus:report?.storageStatus||'unknown',
+    const integrity=summarizeIntegrityRounds(rows.flatMap(s=>retainIntegrityRounds(s.integrityRounds)));
+    return {totals,breakdown,categories,days,timeline,integrity,sessions:rows.length,storageStatus:report?.storageStatus||'unknown',
         historyAtCapacity:report?.retention?.historyAtCapacity===true,clockWarning:all.some(s=>s.day>today),sessionWindowLimited,range,metric:mode};
 }

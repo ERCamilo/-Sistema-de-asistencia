@@ -1,13 +1,21 @@
 {
-  "version": "1.7.165",
+  "version": "1.7.166",
   "changelog": [
     {
-      "version": "1.7.165",
+      "version": "1.7.166",
       "date": "2026-12-03",
       "title": "Sincronización bajo demanda en Caja chica",
       "items": [
         "Caja chica ya no abre lecturas ni suscripciones automáticas al iniciar sesión si no entras al módulo; los envíos pendientes en local siguen drenándose al conectar.",
         "Al abrir Caja chica, se sincroniza únicamente el periodo activo seleccionado, con cierre automático tras inactividad y consolidación de ediciones consecutivas para reducir escrituras repetidas."
+      ]
+    },
+    {
+      "version": "1.7.165",
+      "date": "2026-12-03",
+      "title": "Diagnóstico de referencias recurrentes",
+      "items": [
+        "En Diagnóstico Firebase puedes consultar las categorías de correcciones, las protecciones de integridad activadas y las referencias repetidas en una muestra local. El informe usa huellas pseudónimas del navegador; no incluye identificadores originales ni realiza consultas adicionales. No modifica las reglas de reparación."
       ]
     },
     {
