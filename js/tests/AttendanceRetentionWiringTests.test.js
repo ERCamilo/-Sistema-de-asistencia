@@ -37,7 +37,7 @@ describe('twelve-month attendance retention wiring', () => {
         const load = PERSISTENCE.slice(start, end);
         const seed = load.indexOf('_seedMainSyncOutboxFromLegacyDeletes()');
         const prune = load.indexOf('await pruneAttendanceCache()');
-        const validate = load.indexOf('await validateDataIntegrity()');
+        const validate = load.indexOf("await validateDataIntegrity('local-load')");
         expect(seed).toBeGreaterThan(-1);
         expect(prune).toBeGreaterThan(seed);
         expect(validate).toBeGreaterThan(prune);

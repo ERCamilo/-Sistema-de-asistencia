@@ -8589,7 +8589,7 @@ function _initOutgoingConflictGuard() {
                         // recordSanitizeRound corta la re-subida si este guard corrige
                         // sin converger demasiadas rondas seguidas (episodio registrado
                         // en el ErrorLog). Una ronda con 0 correcciones lo resetea.
-                        const remoteFixes = await validateDataIntegrity();
+                        const remoteFixes = await validateDataIntegrity('post-mirror');
                         if (recordSanitizeRound(remoteFixes)) {
                             debug.log(`🛡️ Mirror sync: ${remoteFixes} orphan(s) sanitized after remote apply`);
                             saveApplicationData({ force: true, diagnosticReason: 'post-integrity' });
@@ -8748,7 +8748,7 @@ function _initOutgoingConflictGuard() {
                             // a MITAD de la sección crítica, reabriendo la ventana que el
                             // fix R2 cerró. Re-armar acá le da presupuesto completo.
                             armApplyingFlagWatchdog();
-                            const attendanceFixes = await validateDataIntegrity();
+                            const attendanceFixes = await validateDataIntegrity('zonal-initial');
                             if (!_isCurrentAuthCallback()) {
                                 window._isApplyingRemoteData = false;
                                 return;

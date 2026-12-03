@@ -1,3 +1,4 @@
+import { sanitizeIntegrityRound, INTEGRITY_ROUND_LIMIT } from './IntegrityDiagnostics.js';
 // Local-only, bounded telemetry. Never store a document path, payload,
 // account identifier, query arguments, error message, or stack trace.
 const MODULES = new Set(['employees','positions','leaders','attendance','pettyCash','cashPeriods','projects','projectsV1','projectRegistryV1','projectAliasesV1','payrollClosures','payrollClosureClaims','snapshots','mirror','settings','other','sync']);
@@ -16,10 +17,10 @@ const choice = (set, value, fallback) => set.has(value) ? value : fallback;
 export function createFirestoreTracker({ now = Date.now, storage = () => globalThis.indexedDB,
     schedule = fn => setTimeout(fn, 3000), session = globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2) } = {}) {
     const startedAt = now();
-    let day = Math.floor(startedAt/DAY), counters = {}, recent = [], timer = false;
+    let day = Math.floor(startedAt/DAY), counters = {}, recent = [], integrityRounds = [], timer = false;
     let counterSize = 0, overflowEvents = 0, paused = false;
     let database, saving = Promise.resolve(), storageStatus = 'not-yet-saved';
-    const snapshot = () => ({schema:1, session, day, startedAt, at:now(), overflowEvents, counters:JSON.parse(JSON.stringify(counters)), recent:recent.map(e=>({...e}))});
+    const snapshot = () => ({schema:1, session, day, startedAt, at:now(), overflowEvents, counters:JSON.parse(JSON.stringify(counters)), recent:recent.map(e=>({...e})),integrityRounds:integrityRounds.map(sanitizeIntegrityRound)});
     const order = (a,b) => (a.day-b.day) || ((a.at||0)-(b.at||0)) || ((a.startedAt||0)-(b.startedAt||0)) || String(a.key).localeCompare(String(b.key));
     function open() {
         if (database) return database;
@@ -78,7 +79,7 @@ export function createFirestoreTracker({ now = Date.now, storage = () => globalT
     function flush() { return paused ? Promise.resolve() : persist(snapshot()); }
     // Full local wipe must not be undone by a pending telemetry timer.
     async function clear() {
-        paused=true; counters={}; recent=[]; counterSize=0; overflowEvents=0;
+        paused=true; counters={}; recent=[]; integrityRounds=[]; counterSize=0; overflowEvents=0;
         await saving.catch(()=>{});
         try {
             const idb=storage();
@@ -102,7 +103,7 @@ export function createFirestoreTracker({ now = Date.now, storage = () => globalT
         try {
             if(paused) return;
             const nextDay=Math.floor(now()/DAY);
-            if(nextDay>day) { void flush(); day=nextDay; counters={}; recent=[]; counterSize=0; overflowEvents=0; }
+            if(nextDay>day) { void flush(); day=nextDay; counters={}; recent=[]; integrityRounds=[]; counterSize=0; overflowEvents=0; }
             const event = {
                 at: now(), module:choice(MODULES,input.module,'other'), operation:choice(OPERATIONS,input.operation,'network'),
                 outcome:choice(OUTCOMES,input.outcome,'unknown'), reason:choice(REASONS,input.reason,'direct'),
@@ -122,6 +123,29 @@ export function createFirestoreTracker({ now = Date.now, storage = () => globalT
             }
         } catch (_) { /* diagnostic failure must never affect business operations */ }
     }
+    function recordIntegrityRound(value) {
+        try {
+            if(paused)return;
+            const round=sanitizeIntegrityRound(value);
+            // Async signing can finish after UTC rollover. Don't misattribute it
+            // to a different day; the ordinary aggregate remains authoritative.
+            const nextDay=Math.floor(now()/DAY);
+            if(nextDay>day){void flush();day=nextDay;counters={};recent=[];integrityRounds=[];counterSize=0;overflowEvents=0;}
+            if(Math.floor(round.at/DAY)!==day)return;
+            if(!round.fixes&&!Object.keys(round.guards).length)return;
+            integrityRounds.push(round);
+            integrityRounds.sort((a,b)=>a.at-b.at);
+            // Prune only the partition that received a new round; avoid
+            // copying/signing thousands of retained samples on each guard.
+            const matching=integrityRounds.filter(r=>Boolean(r.fixes)===Boolean(round.fixes));
+            if(matching.length>INTEGRITY_ROUND_LIMIT)integrityRounds.splice(integrityRounds.indexOf(matching[0]),1);
+            if(!timer){
+                timer=true;
+                try { schedule(()=>{timer=false;void flush();}); }
+                catch (_) { timer=false; }
+            }
+        }catch(_){}
+    }
     async function report() {
         await flush();
         let history=[];
@@ -139,7 +163,7 @@ export function createFirestoreTracker({ now = Date.now, storage = () => globalT
         return {schema:1,source:'SDK client observations; NOT billable Firestore metrics',scope:'browser origin, all local sessions; no user identity', storageStatus,retention:{maxSessions:MAX_SESSIONS,days:7,historyAtCapacity:history.length>=MAX_SESSIONS-1},
             sessions:[...history.map(({key,...rest})=>rest),latest]};
     }
-    return {record,flush,report,snapshot,clear};
+    return {record,recordIntegrityRound,flush,report,snapshot,clear,isActive:()=>!paused};
 }
 
 export const firestoreTracker=createFirestoreTracker();
@@ -153,7 +177,7 @@ export function recordIntegrityTracking(count) {
 }
 export async function downloadFirestoreTracking() {
     const report=await firestoreTracker.report();
-    const url=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'text/plain;charset=utf-8'}));
+    const url=URL.createObjectURL(new Blob([JSON.stringify(report)],{type:'text/plain;charset=utf-8'}));
     try {
         const a=document.createElement('a'); a.href=url; a.download='sa-firebase360-'+new Date().toISOString().slice(0,10)+'.log'; a.style.display='none'; document.body.appendChild(a);
         try { a.click(); } finally { a.remove(); }

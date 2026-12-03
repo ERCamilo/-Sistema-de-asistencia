@@ -1,6 +1,14 @@
 {
-  "version": "1.7.164",
+  "version": "1.7.165",
   "changelog": [
+    {
+      "version": "1.7.165",
+      "date": "2026-12-03",
+      "title": "Diagnóstico de referencias recurrentes",
+      "items": [
+        "En Diagnóstico Firebase puedes consultar las categorías de correcciones, las protecciones de integridad activadas y las referencias repetidas en una muestra local. El informe usa huellas pseudónimas del navegador; no incluye identificadores originales ni realiza consultas adicionales. No modifica las reglas de reparación."
+      ]
+    },
     {
       "version": "1.7.164",
       "date": "2026-12-02",

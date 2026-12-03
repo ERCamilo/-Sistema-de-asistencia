@@ -349,7 +349,7 @@ testRunner.addSuite("app.js — Coherencia de asistencia (contrato, Fase 4 Paso 
         testRunner.assert(body.includes('invalidateAllStats()'), 'debe limpiar todas las stats (bulk)');
         testRunner.assert(TOTAL_REBUILD.test(body), 'debe reconstruir el índice TOTAL (sin argumento)');
         // Orden: coherencia DESPUÉS de validateDataIntegrity (que muta in-place) y ANTES del render.
-        const vdiIdx = body.indexOf('validateDataIntegrity()');
+        const vdiIdx = body.indexOf("await validateDataIntegrity('zonal-initial')");
         const cohIdx = body.search(/invalidateAllStats\(\)/);
         const renderIdx = body.indexOf('render()');
         testRunner.assert(vdiIdx !== -1 && renderIdx !== -1, 'deben existir validateDataIntegrity y render');
