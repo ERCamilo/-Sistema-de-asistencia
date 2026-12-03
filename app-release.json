@@ -1,6 +1,14 @@
 {
-  "version": "1.7.163",
+  "version": "1.7.164",
   "changelog": [
+    {
+      "version": "1.7.164",
+      "date": "2026-12-02",
+      "title": "Panel visual de diagnóstico Firebase",
+      "items": [
+        "Consulta el seguimiento local desde Sincronización, con distribución por colección, evolución diaria, contadores, origen de documentos y eventos de integridad. Permite filtrar por sesión, día UTC o siete días y exportar un informe. No representa la facturación oficial ni realiza nuevas consultas de Firebase."
+      ]
+    },
     {
       "version": "1.7.163",
       "date": "2026-12-02",
