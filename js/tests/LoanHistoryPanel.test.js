@@ -83,8 +83,13 @@ describe('renderLoanHistoryPanel', () => {
         expect(first).toContain('Nuevo préstamo');
         selectLoanHistoryDate('e1', '2026-09-10');
         expect(renderLoanHistoryPanel({ scope: 'e1', mode: 'employee', employees: emp })).toContain('Descuento de nómina');
-        setLoanHistoryRange('e1', '3M');
-        expect(renderLoanHistoryPanel({ scope: 'e1', mode: 'employee', employees: emp })).toContain('aria-pressed="true">3M');
+        // The fixture movements are in September; the calendar's current
+        // month must not make this assertion expire in December.
+        jest.useFakeTimers({ now: new Date('2026-11-15T12:00:00Z') });
+        try {
+            setLoanHistoryRange('e1', '3M');
+            expect(renderLoanHistoryPanel({ scope: 'e1', mode: 'employee', employees: emp })).toContain('aria-pressed="true">3M');
+        } finally { jest.useRealTimers(); }
     });
 
     test('sin préstamos no se muestra', () => {
