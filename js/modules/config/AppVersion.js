@@ -1,6 +1,7 @@
 // Release logic: pure data and injected IO, without browser globals.
-const APP_VERSION = '1.7.165';
+const APP_VERSION = '1.7.166';
 const CHANGELOG = [
+    { version: '1.7.166', date: '2026-12-03', title: 'Protección de puestos históricos entre obras', items: ['La recuperación de puestos antiguos por nombre comprueba la obra de origen. Si hay varias coincidencias, falta información de propiedad o no existe un candidato de la misma obra, se conservan las referencias y horas originales para revisión.'] },
     { version: '1.7.165', date: '2026-12-03', title: 'Diagnóstico de referencias recurrentes', items: ['En Diagnóstico Firebase puedes consultar las categorías de correcciones, las protecciones de integridad activadas y las referencias repetidas en una muestra local. El informe usa huellas pseudónimas del navegador; no incluye identificadores originales ni realiza consultas adicionales. No modifica las reglas de reparación.'] },
     { version: '1.7.164', date: '2026-12-02', title: 'Panel visual de diagnóstico Firebase', items: ['Consulta el seguimiento local desde Sincronización, con distribución por colección, evolución diaria, contadores, origen de documentos y eventos de integridad. Permite filtrar por sesión, día UTC o siete días y exportar un informe. No representa la facturación oficial ni realiza nuevas consultas de Firebase.'] },
     { version: '1.7.163', date: '2026-12-02', title: 'Seguimiento local de Firebase', items: ['Desde el Centro de sincronización puedes exportar un informe local de operaciones, suscripciones, errores y motivos de guardado sin añadir consultas de Firebase. Los contadores son observaciones del dispositivo, no datos de facturación.'] },

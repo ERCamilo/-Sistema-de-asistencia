@@ -1765,35 +1765,61 @@ export async function validateDataIntegrity(source='manual') {
     //    puesto de cada día (miles de «correcciones»). Si aun así la limpieza
     //    tocaría una gran parte de la asistencia, el catálogo está incompleto y
     //    no se toca nada.
-    const positionIdBySlug = new Map();
+    // A name match is a recovery heuristic, not evidence of deletion.
+    // Explicit ownership must agree even while the project feature is off:
+    // restored datasets can already carry projectId. Never infer the owner
+    // of a historical attendance from the currently selected/default work.
+    const explicitOwner = item => typeof item?.projectId === 'string' && item.projectId.trim() ? item.projectId : null;
+    const scopedCatalog = scopeForTrace.enabled || state.positions.some(pos => explicitOwner(pos));
+    const positionsBySlug = new Map();
     for (const pos of state.positions) {
         const slug = slugify(pos?.name || '');
-        if (slug && !positionIdBySlug.has(slug)) positionIdBySlug.set(slug, pos.id);
+        if (!slug || !pos.id) continue;
+        const candidates = positionsBySlug.get(slug) || [];
+        candidates.push(pos);
+        positionsBySlug.set(slug, candidates);
     }
-    const legacyPositionTarget = pid => {
-        if (!pid || positionIds.has(pid)) return pid;
-        const raw = String(pid);
-        return positionIdBySlug.get(slugify(raw.replace(/-\d{10,}$/, '').replace(/-/g, ' '))) || null;
+    const resolveLegacyPosition = (pid, att) => {
+        if (!pid || positionIds.has(pid)) return { target: pid, preserve: false };
+        const owner = explicitOwner(att);
+        const candidates = positionsBySlug.get(slugify(String(pid).replace(/-\d{10,}$/, '').replace(/-/g, ' '))) || [];
+        if (scopedCatalog || owner) {
+            // No owner, unknown candidate owner, ambiguous match, or absent
+            // catalog entry: leave the original ID and hours intact for review.
+            if (!owner || candidates.some(p => !explicitOwner(p))) return { target: null, preserve: true };
+            const matches = candidates.filter(p => explicitOwner(p) === owner);
+            return matches.length === 1
+                ? { target: matches[0].id, preserve: false }
+                : { target: null, preserve: true };
+        }
+        // Legacy single-work mode: keep the established unique-name repair
+        // and existing absent-reference behavior, but never guess duplicates.
+        return candidates.length === 1
+            ? { target: candidates[0].id, preserve: false }
+            : { target: null, preserve: candidates.length > 1 };
     };
     const attendanceWithPositions = Object.values(state.attendance || {}).filter(att => att?.positionHours?.length || att?.selectedPosition);
     const attendanceLosing = attendanceWithPositions.filter(att =>
-        (att.positionHours || []).some(ph => !legacyPositionTarget(ph.positionId))
-        || (att.selectedPosition && !legacyPositionTarget(att.selectedPosition) && !(att.selectedPosition.length > 10 && !isNaN(att.selectedPosition))));
+        (att.positionHours || []).some(ph => !resolveLegacyPosition(ph.positionId, att).target)
+        || (att.selectedPosition && !resolveLegacyPosition(att.selectedPosition, att).target && !(att.selectedPosition.length > 10 && !isNaN(att.selectedPosition))));
     const attendanceCatalogSuspicious = attendanceLosing.length >= 5 && attendanceLosing.length * 4 >= attendanceWithPositions.length;
     if (attendanceCatalogSuspicious) {
         trace.guard('guard-attendance',attendanceLosing.length);
-        console.error(`🛑 validateDataIntegrity: limpieza de puestos en asistencia OMITIDA — ${attendanceLosing.length}/${attendanceWithPositions.length} registro(s) perderían su puesto. Señal de catálogo incompleto.`);
+        console.error(`🛑 validateDataIntegrity: limpieza de puestos en asistencia OMITIDA — ${attendanceLosing.length}/${attendanceWithPositions.length} registro(s) tienen referencias sin equivalencia segura. Posible catálogo incompleto.`);
     }
     if (!positionsCatalogSuspicious && !attendanceCatalogSuspicious) Object.entries(state.attendance).forEach(([recordKey,att]) => {
+        let deferred = false;
         if (att.positionHours) {
             let remapped = false;
+            const preserved = new Set();
             const mapped = att.positionHours.map(ph => {
-                const target = legacyPositionTarget(ph.positionId);
+                const {target,preserve} = resolveLegacyPosition(ph.positionId, att);
+                if (preserve) { preserved.add(ph); deferred = true; return ph; }
                 if (target && target !== ph.positionId) { sample('attendance-hours','remap',recordKey,ph.positionId,att,att.date); remapped = true; return { ...ph, positionId: target }; }
                 if(!positionIds.has(ph.positionId))sample('attendance-hours','remove',recordKey,ph.positionId,att,att.date);
                 return ph;
             });
-            const validPh = mapped.filter(ph => positionIds.has(ph.positionId));
+            const validPh = mapped.filter(ph => positionIds.has(ph.positionId) || preserved.has(ph));
             if (remapped || validPh.length !== att.positionHours.length) {
                 trace.fix('attendance-hours');
                 att.positionHours = validPh;
@@ -1801,7 +1827,8 @@ export async function validateDataIntegrity(source='manual') {
             }
         }
         if (att.selectedPosition && !positionIds.has(att.selectedPosition)) {
-            const target = legacyPositionTarget(att.selectedPosition);
+            const {target,preserve} = resolveLegacyPosition(att.selectedPosition, att);
+            if (preserve) deferred = true;
             if (target) { sample('attendance-selected','remap',recordKey,att.selectedPosition,att,att.date); trace.fix('attendance-selected'); att.selectedPosition = target; fixes++; }
         }
             // ⚡ P3-OPT: Si la posición seleccionada no existe por ID, puede ser un "Legacy ID" (un número largo de Firebase)
@@ -1810,7 +1837,7 @@ export async function validateDataIntegrity(source='manual') {
                 const legacyId = att.selectedPosition;
                 // Si es un ID numérico largo (indicativo de Firebase), no lo borramos de inmediato
                 // ya que la sanitización en el otro módulo puede estar por ocurrir.
-                if (legacyId.length > 10 && !isNaN(legacyId)) {
+                if (resolveLegacyPosition(legacyId, att).preserve || (legacyId.length > 10 && !isNaN(legacyId))) {
                     // Esperar a que la sanitización actúe, no borrar nada
                 } else {
                     sample('attendance-selected','remove',recordKey,att.selectedPosition,att,att.date);
@@ -1819,6 +1846,7 @@ export async function validateDataIntegrity(source='manual') {
                     fixes++;
                 }
             }
+            if (deferred) trace.guard('guard-uncertain-position',1);
         });
 
     // 5. Compactar tombstones de asistencia vencidos (Fase 1, U2d). Solo borra

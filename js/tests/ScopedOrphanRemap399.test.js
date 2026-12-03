@@ -1,0 +1,66 @@
+import {validateDataIntegrity} from '../modules/services/PersistenceService.js';
+import {state} from '../modules/core/AppState.js';
+import {peekEntityScope,replaceEntityScope} from '../modules/features/projects/EntityProjectScope.js';
+
+const legacy='ayudante-1769317018450';
+const pos=(id,projectId)=>({id,name:'Ayudante',...(projectId?{projectId}:{})});
+const att=(projectId,id=legacy)=>({employeeId:'fixture-e',date:'2026-11-11',...(projectId?{projectId}:{}),updatedAt:10,selectedPosition:id,positionHours:[{positionId:id,hours:8}],hoursWorked:8,notes:'conservar',noteUpdatedAt:12,noteCard:{folder:'archive',pinned:true,updatedAt:13}});
+let prev,scope;
+beforeEach(()=>{
+ prev={employees:state.employees,positions:state.positions,leaders:state.leaders,attendance:state.attendance};
+ scope=peekEntityScope();replaceEntityScope({enabled:false,projectId:null,defaultProjectId:null});
+ state.employees=[];state.leaders=[];
+});
+afterEach(()=>{Object.assign(state,prev);replaceEntityScope(scope);});
+
+test.each([
+ ['only another project',[pos('a','A')],'B'],
+ ['two candidates in the same project',[pos('b1','B'),pos('b2','B')],'B'],
+ ['unknown attendance owner',[pos('a','A'),pos('b','B')],undefined],
+ ['unknown candidate owner',[pos('unscoped')],'B'],
+ ['no matching candidate with explicit owner',[{id:'p',name:'Pintor',projectId:'B'}],'B']
+])('%s: preserve the original reference and all attendance fields',async(_,positions,project)=>{
+ state.positions=positions;state.attendance={row:att(project)};
+ const before=JSON.parse(JSON.stringify(state.attendance));
+ expect(await validateDataIntegrity('manual')).toBe(0);
+ expect(state.attendance).toEqual(before);
+ expect(await validateDataIntegrity('manual')).toBe(0);
+});
+test.each([[pos('a','A'),pos('b','B')],[pos('b','B'),pos('a','A')]])('same project remap is independent of catalog order: %j',async(...args)=>{
+ state.positions=args;state.attendance={row:att('B')};
+ expect(await validateDataIntegrity()).toBe(2);
+ expect(state.attendance.row).toEqual({...att('B'),selectedPosition:'b',positionHours:[{positionId:'b',hours:8}]});
+ expect(await validateDataIntegrity()).toBe(0);
+});
+test('legacy unscoped unique match keeps old behavior',async()=>{
+ state.positions=[pos('unscoped')];state.attendance={row:att(undefined)};
+ expect(await validateDataIntegrity()).toBe(2);
+ expect(state.attendance.row.selectedPosition).toBe('unscoped');
+});
+test('flag ON with no owner and no default never guesses ownership',async()=>{
+ replaceEntityScope({enabled:true,projectId:'A',defaultProjectId:null});
+ state.positions=[pos('a','A')];state.attendance={row:att(undefined)};
+ expect(await validateDataIntegrity()).toBe(0);
+ expect(state.attendance.row.selectedPosition).toBe(legacy);
+});
+test('explicit known ID remains unchanged even when ownership differs',async()=>{
+ state.positions=[pos('a','A')];state.attendance={row:att('B','a')};
+ const before=JSON.parse(JSON.stringify(state.attendance));
+ expect(await validateDataIntegrity()).toBe(0);expect(state.attendance).toEqual(before);
+});
+
+test('partial catalog keeps bulk guard active and preserves unrelated safe candidate',async()=>{
+ state.positions=[pos('b','B')];
+ state.attendance={safe:att('B'),...Object.fromEntries(Array.from({length:5},(_,i)=>['missing'+i,att('B','unknown-'+i)]))};
+ const before=JSON.parse(JSON.stringify(state.attendance));
+ expect(await validateDataIntegrity()).toBe(0);
+ expect(state.attendance).toEqual(before);
+});
+test('mixed record retains uncertain hours while remapping a unique scoped candidate',async()=>{
+ state.positions=[pos('b','B')];
+ state.attendance={row:{...att('B'),positionHours:[{positionId:legacy,hours:5},{positionId:'missing',hours:3}]}};
+ expect(await validateDataIntegrity()).toBe(2);
+ expect(state.attendance.row.positionHours).toEqual([{positionId:'b',hours:5},{positionId:'missing',hours:3}]);
+ expect(state.attendance.row.hoursWorked).toBe(8);
+ expect(await validateDataIntegrity()).toBe(0);
+});

@@ -1,6 +1,14 @@
 {
-  "version": "1.7.165",
+  "version": "1.7.166",
   "changelog": [
+    {
+      "version": "1.7.166",
+      "date": "2026-12-03",
+      "title": "Protección de puestos históricos entre obras",
+      "items": [
+        "La recuperación de puestos antiguos por nombre comprueba la obra de origen. Si hay varias coincidencias, falta información de propiedad o no existe un candidato de la misma obra, se conservan las referencias y horas originales para revisión."
+      ]
+    },
     {
       "version": "1.7.165",
       "date": "2026-12-03",
