@@ -1,4 +1,4 @@
-import { sanitizeIntegrityRound, summarizeIntegrityRounds, INTEGRITY_ROUND_LIMIT } from '../../services/diagnostics/IntegrityDiagnostics.js';
+import { retainIntegrityRounds, summarizeIntegrityRounds } from '../../services/diagnostics/IntegrityDiagnostics.js';
 // Pure aggregation of bounded local observations, not Firestore billing.
 const DAY=86400000;
 const READS=new Set(['getDoc','getDocFromServer','getDocs','transaction-read','listen-delivery']);
@@ -71,7 +71,7 @@ export function buildFirebaseDiagnostics(report,range='today',metric='reads',now
         operation:TIMELINE_OPS.has(e.operation)?e.operation:'',outcome:TIMELINE_OUTCOMES.has(e.outcome)?e.outcome:'',reason:TIMELINE_REASONS.has(e.reason)?e.reason:'',
         count:safe(e.count),documents:safe(e.documents),removed:safe(e.removed)
     }));
-    const integrity=summarizeIntegrityRounds(rows.flatMap(s=>Array.isArray(s.integrityRounds)?s.integrityRounds.slice(-INTEGRITY_ROUND_LIMIT).map(sanitizeIntegrityRound):[]));
+    const integrity=summarizeIntegrityRounds(rows.flatMap(s=>retainIntegrityRounds(s.integrityRounds)));
     return {totals,breakdown,categories,days,timeline,integrity,sessions:rows.length,storageStatus:report?.storageStatus||'unknown',
         historyAtCapacity:report?.retention?.historyAtCapacity===true,clockWarning:all.some(s=>s.day>today),sessionWindowLimited,range,metric:mode};
 }

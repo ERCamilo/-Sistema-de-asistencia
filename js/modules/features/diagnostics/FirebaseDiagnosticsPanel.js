@@ -150,13 +150,13 @@ export function openFirebaseDiagnostics({readReport,exportReport,version='',now=
         const life=add(el('section','fd-card'),title('Actividad e integridad'));
         for(const [label,n] of [['Suscripciones abiertas (eventos)',t.listenStart],['Suscripciones cerradas (eventos)',t.listenStop],['Conexión del navegador recuperada',t.online],['Conexión del navegador perdida',t.offline],['Documentos retirados de consultas',t.removed],['Solicitudes de guardado',t.saveRequests],['Ejecuciones de guardado',t.saveExecutes],['Correcciones registradas',t.fixes]])life.append(add(el('div','fd-line'),el('span','fd-label',label),el('strong','',fmt(n))));
         life.append(el('small','fd-muted','Estos eventos no miden conexiones físicas, reconexiones del SDK, borrados remotos ni suscripciones activas actuales.'));
-        if(model.integrity.rounds){
+        if(model.integrity?.rounds){
             const detail=el('details','fd-details');detail.append(el('summary','','Detalle de integridad · '+fmt(model.integrity.rounds)+' rondas conservadas'));
             for(const [label,n] of [['Referencias distintas en la muestra',model.integrity.sampledUnique],['Referencias repetidas entre rondas',model.integrity.recurrent],['Referencias sin huella en la muestra',model.integrity.omitted]])detail.append(add(el('div','fd-line'),el('span','fd-label',label),el('strong','',fmt(n))));
-            for(const [category,n] of Object.entries(model.integrity.categories))detail.append(add(el('div','fd-line'),el('span','fd-label',INTEGRITY_LABELS[category]),el('strong','',fmt(n))));
-            for(const [category,n] of Object.entries(model.integrity.guards))detail.append(add(el('div','fd-line'),el('span','fd-label',INTEGRITY_LABELS[category]+' · afectados, no corregidos'),el('strong','',fmt(n))));
-            for(const [source,n] of Object.entries(model.integrity.sources))detail.append(add(el('div','fd-line'),el('span','fd-label',INTEGRITY_SOURCE_LABELS[source]+' · rondas'),el('strong','',fmt(n))));
-            detail.append(el('small','fd-muted','Muestra local: hasta 12 rondas por sesión y día, 256 referencias por ronda. No prueba convergencia ni identifica personas. Los totales de correcciones pueden incluir más rondas; las protecciones pueden repetirse.'));
+            for(const [category,n] of Object.entries(model.integrity.categories))detail.append(add(el('div','fd-line'),el('span','fd-label',INTEGRITY_LABELS[category]||category),el('strong','',fmt(n))));
+            for(const [category,n] of Object.entries(model.integrity.guards))detail.append(add(el('div','fd-line'),el('span','fd-label',(INTEGRITY_LABELS[category]||category)+' · afectados, no corregidos'),el('strong','',fmt(n))));
+            for(const [source,n] of Object.entries(model.integrity.sources))detail.append(add(el('div','fd-line'),el('span','fd-label',(INTEGRITY_SOURCE_LABELS[source]||source)+' · rondas'),el('strong','',fmt(n))));
+            detail.append(el('small','fd-muted','Muestra local: hasta 12 rondas de reparación y 12 de solo protección por sesión y día, 256 referencias por ronda de reparación. No prueba convergencia ni identifica personas. Los totales de correcciones pueden incluir más rondas; las protecciones pueden repetirse.'));
             life.append(detail);
         }
         const timeline=el('details','fd-details');timeline.append(el('summary','','Últimos eventos conservados ('+model.timeline.length+')'));

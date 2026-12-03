@@ -117,6 +117,10 @@ export async function wipeAllLocalTraces(deps = {}) {
     // 2. Purgar pendientes hacia la nube (outbox + colas legacy).
     await attempt('purge-pending-cloud-writes', () => purgePendingCloudWrites());
 
+    // Stop telemetry before deleting its secret; an in-flight integrity
+    // validation must not regenerate the key after local wipe.
+    await attempt('clear-firestore-tracking', () => clearFirestoreTracking());
+
     // 3a. Clave principal de localStorage.
     await attempt('clear-main-storage', () => clearMainStorage());
 
@@ -142,7 +146,6 @@ export async function wipeAllLocalTraces(deps = {}) {
     // 3d. IndexedDB completo (todos los stores, incluido el outbox — H2).
     await attempt('clear-indexeddb', () => clearIndexedDB());
     await attempt('clear-voice-storage', () => clearVoiceStorage());
-    await attempt('clear-firestore-tracking', () => clearFirestoreTracking());
 
     // 3e. Propiedad del dispositivo: sin datos ya no hay dueño que proteger.
     await attempt('clear-ownership', () => clearOwnership());

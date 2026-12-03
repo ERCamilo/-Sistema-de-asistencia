@@ -1594,7 +1594,7 @@ export const TOMBSTONE_RETENTION_MS = 60 * 24 * 60 * 60 * 1000; // 60 días
  */
 export async function validateDataIntegrity(source='manual') {
     let fixes = 0;
-    const trace=createIntegrityRound(source);
+    const trace=createIntegrityRound(source,{isActive:firestoreTracker.isActive});
     const scopeForTrace=peekEntityScope();
     const sample=(category,action,owner,ref,entity,date)=>trace.sample(category,action,owner,ref,effectiveProjectId(entity,scopeForTrace),date);
 

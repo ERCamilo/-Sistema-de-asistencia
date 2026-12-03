@@ -135,8 +135,15 @@ export function createFirestoreTracker({ now = Date.now, storage = () => globalT
             if(!round.fixes&&!Object.keys(round.guards).length)return;
             integrityRounds.push(round);
             integrityRounds.sort((a,b)=>a.at-b.at);
-            if(integrityRounds.length>INTEGRITY_ROUND_LIMIT)integrityRounds.shift();
-            if(!timer){timer=true;schedule(()=>{timer=false;void flush();});}
+            // Prune only the partition that received a new round; avoid
+            // copying/signing thousands of retained samples on each guard.
+            const matching=integrityRounds.filter(r=>Boolean(r.fixes)===Boolean(round.fixes));
+            if(matching.length>INTEGRITY_ROUND_LIMIT)integrityRounds.splice(integrityRounds.indexOf(matching[0]),1);
+            if(!timer){
+                timer=true;
+                try { schedule(()=>{timer=false;void flush();}); }
+                catch (_) { timer=false; }
+            }
         }catch(_){}
     }
     async function report() {
@@ -156,7 +163,7 @@ export function createFirestoreTracker({ now = Date.now, storage = () => globalT
         return {schema:1,source:'SDK client observations; NOT billable Firestore metrics',scope:'browser origin, all local sessions; no user identity', storageStatus,retention:{maxSessions:MAX_SESSIONS,days:7,historyAtCapacity:history.length>=MAX_SESSIONS-1},
             sessions:[...history.map(({key,...rest})=>rest),latest]};
     }
-    return {record,recordIntegrityRound,flush,report,snapshot,clear};
+    return {record,recordIntegrityRound,flush,report,snapshot,clear,isActive:()=>!paused};
 }
 
 export const firestoreTracker=createFirestoreTracker();
@@ -170,7 +177,7 @@ export function recordIntegrityTracking(count) {
 }
 export async function downloadFirestoreTracking() {
     const report=await firestoreTracker.report();
-    const url=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'text/plain;charset=utf-8'}));
+    const url=URL.createObjectURL(new Blob([JSON.stringify(report)],{type:'text/plain;charset=utf-8'}));
     try {
         const a=document.createElement('a'); a.href=url; a.download='sa-firebase360-'+new Date().toISOString().slice(0,10)+'.log'; a.style.display='none'; document.body.appendChild(a);
         try { a.click(); } finally { a.remove(); }
