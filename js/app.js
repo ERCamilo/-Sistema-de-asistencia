@@ -28,7 +28,7 @@ import {
     EmployeeRow, EmployeeRowCompact, WeekRow, WeekViewTotalsRow, renderSkeleton,
     DateControls, DateControlsCompact, getDayHours, getCheckColor, getFilteredEmployeesForDay,
     shouldShowCompactDayControls,
-    getEffectiveAttendanceDetailEmployeeId, usesAttendanceDetailPanel, AttendanceDetailAvatar
+    getEffectiveAttendanceDetailEmployeeId, usesAttendanceDetailPanel, AttendanceDetailAvatar, getPeriodViewDates
 } from './modules/ui/AttendanceUI.js';
 import { CalendarView } from './modules/ui/components/CalendarView.js';
 import {
@@ -51,7 +51,7 @@ import { PettyCashStore } from './modules/features/pettycash/PettyCashStore.js';
 import { initProjectsInfrastructure } from './modules/features/projects/ProjectsBoot.js';
 import { stopProjectCatalogLiveSync } from './modules/features/projects/ProjectCatalogSync.js';
 import { getActivePayrollSettings, getActiveDayHours } from './modules/features/payroll/ActivePayrollSettings.js';
-import { computeAttendanceDetailEarnings } from './modules/features/attendance/AttendanceDetailEarnings.js';
+import { computeAttendanceDetailEarnings, resolveAttendanceDetailRange } from './modules/features/attendance/AttendanceDetailEarnings.js';
 import { absorbIncomingMergeMarkers, persistDuplicateResolution } from './modules/features/employees/EmployeeDuplicateService.js';
 import { resetEntityScope, getScopedSidebarCounters } from './modules/features/projects/EntityProjectScope.js';
 import { MainSyncStore } from './modules/services/MainSyncStore.js';
@@ -1282,7 +1282,7 @@ let voiceRetentionUpgradePrompt = null;
 const voiceMvp = new VoiceMvpUI({
     beginReturn: reserveVoiceReturn,
     onSettings: initial => window.openVoiceSettings(initial),
-    onPettyCash: (record, bridge) => voicePettyCash.open(record, bridge),
+    onPettyCash: (record, bridge) => { window.activatePettyCashSync?.(); return voicePettyCash.open(record, bridge); },
     getUser: () => auth.currentUser,
     isEnabled: () => state.settings?.voiceMvpEnabled === true,
     subscribeEnabled: callback => eventBus.on('render:complete', callback),
@@ -1390,7 +1390,8 @@ voicePettyCash = new VoicePettyCashUI({
         description: [draft.concept, draft.note ? `Nota: ${draft.note}` : ''].filter(Boolean).join('\n'),
         paidTo: draft.paidTo, category: draft.category, hasReceipt: draft.hasReceipt
     }, { periodId: draft.periodId, voiceRequestId: context.requestId, canProceed: context.guard }),
-    onSaved: openPettyCashVoiceMovement
+    onSaved: openPettyCashVoiceMovement,
+    onClose: () => { if (state.activeTab !== 'pettycash') window.schedulePettyCashIdleStop?.(); }
 }).mount();
 
 window.playVoiceLoanAudio = (employeeId, requestId) => voiceMvp.run(() => voiceMvp.playLoanAudio(employeeId, requestId));
@@ -1408,6 +1409,8 @@ initBottomNav({
     voice: voiceMvp,
     pettyCash: {
         canCapture: canCapturePettyCashReceipt,
+        activateSync: () => window.activatePettyCashSync?.(),
+        catalogStatus: () => window.getPettyCashCatalogState?.()?.status || 'empty',
         useInAppCamera: () => state.settings?.newReceiptCamera === true,
         openCamera: openReceiptCamera
     },
@@ -2075,12 +2078,19 @@ function _doChangeTab(tab) {
     window.showLoader?.(true);
 
     setTimeout(() => {
+        const prevTab = state.activeTab;
         state.activeTab = tab;
         render();
 
         // Liberar bloqueo tras el renderizado inicial de pestaña
         window._isNavigating = false;
         window.hideLoader?.();
+
+        if (tab === 'pettycash') {
+            window.activatePettyCashSync?.();
+        } else if (prevTab === 'pettycash') {
+            window.schedulePettyCashIdleStop?.();
+        }
 
         // Si se abre settings y está usando IndexedDB, actualizar estadísticas
         if (tab === 'settings' && state.useIndexedDB) {
@@ -2298,9 +2308,12 @@ window.restoreSnapshot = async (snapshotId) => {
 
 async function _ensureSelectedAttendanceRange() {
     const selected = getDateKey(state.selectedDate);
-    const days = state.viewMode === 'week' ? getWeekDates(parseDate(selected)) : [parseDate(selected)];
-    const startDate = getDateKey(days[0]);
-    const endDate = getDateKey(days[days.length - 1]);
+    const days = state.viewMode === 'week' ? getPeriodViewDates(selected).dates : [selected];
+    const detailStart = usesAttendanceDetailPanel(window.innerWidth)
+        ? resolveAttendanceDetailRange(getActivePayrollSettings(state).payPeriod, selected).periodStart
+        : selected;
+    const startDate = days[0] < detailStart ? days[0] : detailStart;
+    const endDate = days[days.length - 1];
     const [cachedStart, cachedEnd] = String(state._currentSubRange || '').split('_');
     if (cachedStart && startDate >= cachedStart && endDate <= cachedEnd) return true;
 
@@ -2426,7 +2439,7 @@ window.changeViewMode = (mode) => {
     window.showLoader?.(true);
 
     // Mayor delay para asegurar persistencia visual antes del bloqueo
-    setTimeout(() => {
+    setTimeout(async () => {
         debug.log('⚡ Iniciando cambio de vista pesado...');
         state.viewMode = mode;
         state.isScrolled = false; // Resetear scroll al cambiar de vista
@@ -2434,6 +2447,7 @@ window.changeViewMode = (mode) => {
         // ✅ Guardar cambios
         saveApplicationData();
 
+        await _ensureSelectedAttendanceRange();
         // ⚡ OPTIMIZACIÓN ZONAL: Actualizar suscripción por rango
         window.updateAttendanceSubscription?.();
 
@@ -4574,27 +4588,13 @@ function _AttendanceDetailPanelInner() {
         </span>`;
     }).join('');
 
-    // ----- Compute stats over the CURRENT PAY PERIOD -----
-    // Source: período de la obra activa (Ajustes → Calendario; sin obras, el general).
-    // Range: [periodStart, periodStart + periodLength - 1]. We cap iteration
-    // at the selected date so future days of the period don't pre-count.
-    // If no period is configured, fall back to month-to-date silently and
-    // surface a hint at the bottom of the stat grid.
-    const today = state.selectedDate instanceof Date ? state.selectedDate : new Date(state.selectedDate);
-    const pp = getActivePayrollSettings(state).payPeriod;
-    let rangeStart, rangeEnd, rangeMode;
-    if (pp && pp.periodStart) {
-        rangeStart = parseDate(pp.periodStart);
-        rangeEnd = new Date(rangeStart);
-        rangeEnd.setDate(rangeStart.getDate() + ((pp.periodLength || 15) - 1));
-        rangeMode = 'period';
-    } else {
-        rangeStart = new Date(today.getFullYear(), today.getMonth(), 1);
-        rangeEnd = new Date(today.getFullYear(), today.getMonth() + 1, 0);
-        rangeMode = 'month';
-    }
-    // Iterate up to the earlier of (rangeEnd, today) so future days are excluded
-    const iterEnd = rangeEnd < today ? rangeEnd : today;
+    const today = parseDate(getDateKey(state.selectedDate));
+    const { periodStart, periodEnd, cutoff, mode: rangeMode } = resolveAttendanceDetailRange(
+        getActivePayrollSettings(state).payPeriod, today
+    );
+    const rangeStart = parseDate(periodStart);
+    const rangeEnd = parseDate(periodEnd);
+    const iterEnd = parseDate(cutoff);
 
     let periodHours = 0;
     let periodDays = 0;
@@ -4607,7 +4607,7 @@ function _AttendanceDetailPanelInner() {
             // (Flag OFF ⇒ entityInScope identidad ⇒ paridad legacy exacta).
             const attRaw = state.attendance[`${emp.id}-${dk}`];
             const att = (attRaw && entityInScope(attRaw)) ? attRaw : null;
-            if (att && att.present) {
+            if (att?.present && att.deletedAt == null) {
                 const workedHours = Number(att.hoursWorked) || 0;
                 const dailyTargetHours = resolveDailyTargetHours(dk, getActiveDayHours(state), regularHours);
                 periodDays++;
@@ -4670,8 +4670,7 @@ function _AttendanceDetailPanelInner() {
     // Sueldo del período con el mismo cálculo de Nómina (sueldo propio por
     // posición, por hora o por día, extra, feriados y días libres), hasta el
     // día seleccionado.
-    const earnings = computeAttendanceDetailEarnings(state, emp.id, getDateKey(rangeStart), getDateKey(iterEnd));
-    const salaryEstimate = earnings.gross;
+    const earnings = computeAttendanceDetailEarnings(state, emp.id, periodStart, cutoff);
     const salaryPositions = earnings.breakdown.filter(item => Number(item.subtotal) > 0);
     const salaryNote = !earnings.available
         ? 'No disponible'
@@ -4707,8 +4706,8 @@ function _AttendanceDetailPanelInner() {
         return `${rangeStart.toLocaleDateString('es', sameYear ? optsShort : optsFull)} – ${rangeEnd.toLocaleDateString('es', optsFull)}`;
     })();
     const rangeNote = rangeMode === 'period'
-        ? `Período actual · ${escapeHTML(rangeLabel)}`
-        : `Mes en curso · ${escapeHTML(rangeLabel)} <span style="color:#f59e0b;font-weight:600;">(configura el período en Ajustes → Calendario)</span>`;
+        ? `Período · ${escapeHTML(rangeLabel)} · acumulado al ${escapeHTML(formatDateShort(today))}`
+        : `Mes consultado · ${escapeHTML(rangeLabel)} · acumulado al ${escapeHTML(formatDateShort(today))} <span style="color:#f59e0b;font-weight:600;">(configura el período en Ajustes → Calendario)</span>`;
 
     const detailInteractivePanel = renderAttendanceDetailWorkPanel(emp, today);
 
@@ -4761,7 +4760,7 @@ function _AttendanceDetailPanelInner() {
                     <div class="detail-finance-icon salary" aria-hidden="true">$</div>
                     <div class="detail-finance-copy">
                     <div class="detail-stat-label">Salario (período)</div>
-                    <div class="detail-stat-value ok">${money(salaryEstimate)}</div>
+                    <div class="detail-stat-value ${earnings.available ? 'ok' : 'muted'}">${earnings.available ? money(earnings.gross) : '—'}</div>
                     <div class="detail-stat-sub">${escapeHTML(salaryNote)}</div>
                     </div>
                 </div>
@@ -4957,12 +4956,13 @@ window.changeAttendanceDetailMonth = (delta) => {
     if (typeof window.render === 'function') window.render();
 };
 
-window.selectAttendanceDetailDate = (dateKey) => {
+window.selectAttendanceDetailDate = async (dateKey) => {
     if (!dateKey) return;
     const selected = parseDate(dateKey);
     state.selectedDate = selected;
     state.attendanceDetailCalendarMonth = new Date(selected.getFullYear(), selected.getMonth(), 1);
     state.attendanceDetailPanelTab = 'hours';
+    await _ensureSelectedAttendanceRange();
     if (typeof window.render === 'function') window.render();
 };
 
@@ -6312,6 +6312,19 @@ async function maybeAttachProjectBackup(exportData) {
     exportData.data.projectBackup = manifest;
 }
 
+function attachPettyCashBackupCoverage(exportData, pettyCashBackup) {
+    const coverage = typeof window.getPettyCashBackupCoverage === 'function'
+        ? window.getPettyCashBackupCoverage()
+        : null;
+    if (!pettyCashBackup || !coverage) return;
+    exportData.data.pettyCashCoverage = coverage;
+    if (auth?.currentUser && coverage.mode === 'partial-remote') {
+        showNotification(`⚠️ Respaldo parcial de Caja Chica: faltan movimientos de ${coverage.missingPeriodCount} periodo(s) no abiertos.`, 'warning');
+    } else if (auth?.currentUser && coverage.mode !== 'verified-complete') {
+        showNotification('⚠️ Respaldo con copia local de Caja Chica (abre Caja Chica para verificar la nube).', 'warning');
+    }
+}
+
 window.exportData = async function () {
     try {
         const payrollClosures = await readPayrollClosuresForBackup(indexedDBService);
@@ -6343,6 +6356,7 @@ window.exportData = async function () {
                 ...(pettyCashBackup ? { pettyCash: pettyCashBackup } : {})
             }
         };
+        attachPettyCashBackupCoverage(exportData, pettyCashBackup);
 
         // F1.9 S1: superficie project-aware aditiva, solo ON.
         // OFF queda byte-idéntica (helper retorna sin claves ni lecturas).
@@ -6459,16 +6473,24 @@ async function applyBackupData(importedData, { pettyCashCloud = 'none', onProjec
         if (data.pettyCash && typeof data.pettyCash === 'object') {
             try {
                 const preparedPettyCash = preparePettyCashBackupForRestore(data.pettyCash);
-                await PettyCashStore.applyRemote('projects', preparedPettyCash.pettyCash.projects);
-                await PettyCashStore.applyRemote('periods', preparedPettyCash.pettyCash.periods);
-                await PettyCashStore.applyRemote('movements', preparedPettyCash.pettyCash.movements);
+                const coverageMode = data.pettyCashCoverage?.mode || null;
+                const partialCoverage = Boolean(coverageMode && coverageMode !== 'verified-complete');
+                const localRestoreScope = partialCoverage ? { retainLocal: true } : {};
+                await PettyCashStore.applyRemote('projects', preparedPettyCash.pettyCash.projects, localRestoreScope);
+                await PettyCashStore.applyRemote('periods', preparedPettyCash.pettyCash.periods, localRestoreScope);
+                await PettyCashStore.applyRemote('movements', preparedPettyCash.pettyCash.movements, localRestoreScope);
                 // Sin cola, el primer snapshot de la nube borraba lo restaurado que
                 // la nube no tenía. 'merge' conserva lo más reciente de la nube;
                 // 'replace' hace ganar al respaldo. 'none' = solo este dispositivo.
-                if (pettyCashCloud === 'merge' || pettyCashCloud === 'replace') {
-                    await PettyCashStore.enqueueRestored(preparedPettyCash.pettyCash, { mode: pettyCashCloud });
+                const effectivePettyCashCloud = (pettyCashCloud === 'replace' && partialCoverage)
+                    ? 'merge'
+                    : pettyCashCloud;
+                if (effectivePettyCashCloud === 'merge' || effectivePettyCashCloud === 'replace') {
+                    await PettyCashStore.enqueueRestored(preparedPettyCash.pettyCash, { mode: effectivePettyCashCloud });
                 }
-                if (preparedPettyCash.unrecoverableReceiptCount > 0) {
+                if (pettyCashCloud === 'replace' && partialCoverage) {
+                    pettyCashRestoreWarning = 'Respaldo parcial de Caja Chica: se aplicó en modo fusión para proteger periodos no incluidos.';
+                } else if (preparedPettyCash.unrecoverableReceiptCount > 0) {
                     pettyCashRestoreWarning = `${preparedPettyCash.unrecoverableReceiptCount} comprobante(s) solo local(es) no se pueden recuperar desde este backup.`;
                 }
                 console.log('💵 Caja chica restaurada desde el backup');
@@ -8190,7 +8212,7 @@ function _initOutgoingConflictGuard() {
                 });
             }
             // A0.5 G2–G5: aislamiento por uid — limpiar scope/colas/listeners al cambiar de cuenta o cerrar sesión
-            { const _prevUid=_lastAuthUid; const _nextUid=user?String(user.uid):null; const _isSwitch=!!(_prevUid&&_nextUid&&_prevUid!==_nextUid); const _isLogout=!!(_prevUid&&!_nextUid); if(_isSwitch||_isLogout){ try{PayrollClosureLiveSync.stop()}catch(_){} try{resetEntityScope()}catch(_){} try{await MainSyncStore.clearAll()}catch(_){} if(!_isCurrentAuthCallback())return; try{if(typeof _mirrorUnsub==='function')_mirrorUnsub()}catch(_){} try{if(typeof _settingsUnsub==='function')_settingsUnsub()}catch(_){} try{if(typeof window._attendanceUnsubscribe==='function')window._attendanceUnsubscribe()}catch(_){} try{if(typeof EmployeesLiveSync.stop==='function')EmployeesLiveSync.stop()}catch(_){} try{if(typeof PositionsLiveSync.stop==='function')PositionsLiveSync.stop()}catch(_){} try{if(typeof LeadersLiveSync.stop==='function')LeadersLiveSync.stop()}catch(_){} try{stopProjectCatalogLiveSync()}catch(_){} _mirrorUnsub=null;_settingsUnsub=null; if(typeof window._attendanceUnsubscribe!=='undefined')window._attendanceUnsubscribe=null; if(typeof window._currentSubRange!=='undefined')window._currentSubRange=null; if(_isSwitch){ try{localStorage.removeItem('asistencia_default_project_id')}catch(_){} try{localStorage.removeItem('asistencia_active_project_id')}catch(_){} try{localStorage.removeItem('migration.projectAdoption.v1')}catch(_){} } } _lastAuthUid=_nextUid; if(!user) try{PayrollClosureLiveSync.stop()}catch(_){} }
+            { const _prevUid=_lastAuthUid; const _nextUid=user?String(user.uid):null; const _isSwitch=!!(_prevUid&&_nextUid&&_prevUid!==_nextUid); const _isLogout=!!(_prevUid&&!_nextUid); if(_isSwitch||_isLogout){ try{PayrollClosureLiveSync.stop()}catch(_){} try{resetEntityScope()}catch(_){} try{await MainSyncStore.clearAll()}catch(_){} if(!_isCurrentAuthCallback())return; try{if(typeof _mirrorUnsub==='function')_mirrorUnsub()}catch(_){} try{if(typeof _settingsUnsub==='function')_settingsUnsub()}catch(_){} try{if(typeof window._attendanceUnsubscribe==='function')window._attendanceUnsubscribe()}catch(_){} try{if(typeof EmployeesLiveSync.stop==='function')EmployeesLiveSync.stop()}catch(_){} try{if(typeof PositionsLiveSync.stop==='function')PositionsLiveSync.stop()}catch(_){} try{if(typeof LeadersLiveSync.stop==='function')LeadersLiveSync.stop()}catch(_){} try{stopProjectCatalogLiveSync()}catch(_){} try{await window.stopPettyCashSync?.()}catch(_){} if(!_isCurrentAuthCallback())return; _mirrorUnsub=null;_settingsUnsub=null; if(typeof window._attendanceUnsubscribe!=='undefined')window._attendanceUnsubscribe=null; if(typeof window._currentSubRange!=='undefined')window._currentSubRange=null; if(_isSwitch){ try{localStorage.removeItem('asistencia_default_project_id')}catch(_){} try{localStorage.removeItem('asistencia_active_project_id')}catch(_){} try{localStorage.removeItem('migration.projectAdoption.v1')}catch(_){} } } _lastAuthUid=_nextUid; if(!user) try{PayrollClosureLiveSync.stop()}catch(_){} }
             state.syncStatus = user ? 'synced' : 'idle';
             render(); // Actualización inmediata de UI (Perfil/SyncStatus)
 

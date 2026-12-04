@@ -1,6 +1,7 @@
 import {validateDataIntegrity} from '../modules/services/PersistenceService.js';
 import {firestoreTracker} from '../modules/services/diagnostics/FirestoreTracking.js';
 import {state} from '../modules/core/AppState.js';
+import {calculateEmployeePayrollWithContext} from '../modules/features/payroll/PayrollService.js';
 import {peekEntityScope,replaceEntityScope} from '../modules/features/projects/EntityProjectScope.js';
 
 const legacy='ayudante-1769317018450';
@@ -99,4 +100,26 @@ test('compare explicit owners with surrounding whitespace normalized without cha
  expect(state.attendance.row.selectedPosition).toBe('b');
  expect(state.attendance.row.projectId).toBe('B');
  expect(state.positions[1].projectId).toBe(' B ');
+});
+
+// Cross-module regression: a same-name candidate is not proof that recorded
+// financial attribution belongs to the candidate. The original snapshot must
+// remain consumable by payroll until the equivalence is explicitly resolved.
+test.each([true,false])('recorded financial terms survive integrity review (split hours: %s)',async(split)=>{
+ const day='2026-11-11';
+ const recorded={schemaVersion:1,positionId:legacy,positionName:'Ayudante histórica',workLeaderId:'L-old',payerLeaderId:'L-old',workLeaderName:'Original',payerLeaderName:'Original',hourlyRate:125,workingDays:[1,2,3,4,5],restDayFactor:2};
+ state.positions=[{...pos('a','A'),hourlyRate:900,leaderId:'L-a'},{...pos('b','B'),hourlyRate:250,leaderId:'L-new'}];
+ state.leaders=[{id:'L-a',projectId:'A'},{id:'L-new',projectId:'B'}];
+ const row={...att('B'),present:true,positionAssignments:{[legacy]:recorded},positionHours:split?[{positionId:legacy,hours:8,overtimeHours:2}]:[],overtimeHours:2};
+ state.attendance={row};
+ const emp={id:'fixture-e',projectId:'B',positions:['b']};
+ const config={regularHoursPerDay:8,overtimeFactor:1.5,holidayFactor:2,holidays:[]};
+ const calculate=()=>calculateEmployeePayrollWithContext({projectId:'B',employees:[emp],positions:state.positions.filter(p=>p.projectId==='B'),leaders:state.leaders.filter(l=>l.projectId==='B'),settings:config,getAttendance:()=>state.attendance.row},config,emp.id,day,day,[],[],[],[]);
+ const original=JSON.parse(JSON.stringify(row));
+ const before=calculate();
+ expect(before.brutoOriginal).toBe(1375);
+ expect(before.breakdown[0]).toMatchObject({positionId:legacy,payerLeaderId:'L-old',hourlyRate:125,regularHours:8,overtimeHours:2});
+ await validateDataIntegrity('manual');
+ expect(state.attendance.row).toEqual(original);
+ expect(calculate()).toEqual(before);
 });

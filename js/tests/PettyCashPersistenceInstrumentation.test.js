@@ -117,8 +117,8 @@ describe('Caja Chica — instrumentación de persistencia', () => {
 
     test('mide cada snapshot recibido por el listener', () => {
         let snapshotCallback;
-        onSnapshot.mockImplementation((_ref, callback) => {
-            snapshotCallback = callback;
+        onSnapshot.mockImplementation((_ref, optsOrCb, maybeCb) => {
+            snapshotCallback = typeof optsOrCb === 'function' ? optsOrCb : maybeCb;
             return () => {};
         });
         PettyCashRepository.projects.subscribe(() => {});

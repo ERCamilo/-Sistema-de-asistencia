@@ -436,8 +436,15 @@ export function initBottomNav({ doc = document, win = window, getState, voice = 
 
     const capturePhoto = () => {
         if (!pettyCash?.canCapture?.()) {
+            pettyCash?.activateSync?.();
             navigateToItem('pettycash', { win, state: state() });
-            notify('Abre o elige un periodo de caja chica para agregar facturas.', 'info');
+            const status = pettyCash?.catalogStatus?.();
+            const msg = status === 'loading'
+                ? 'Cargando cajas y periodos de Caja chica...'
+                : status === 'offline'
+                    ? 'Sin conexión: abre Caja chica cuando recuperes red para cargar periodos.'
+                    : 'Abre o elige un periodo de caja chica para agregar facturas.';
+            notify(msg, 'info');
             return;
         }
         // Cámara a pantalla completa (prueba en Configuración → Tests).

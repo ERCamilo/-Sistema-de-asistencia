@@ -967,12 +967,16 @@ export class IndexedDBService {
     }
 
     /** Read local cash + pending writes and replace only after a synchronous merge.
-     * A read/merge/write failure aborts the transaction, preserving the old collection. */
-    async reconcilePettyCashSnapshot(storeName, merge) {
+     * A read/merge/write failure or stale-session guard aborts the transaction, preserving the old collection. */
+    async reconcilePettyCashSnapshot(storeName, merge, { isCurrent = null } = {}) {
         if (!['pettyCashProjects', 'pettyCashPeriods', 'pettyCashMovements'].includes(storeName)) {
             throw new TypeError('Unsupported cash collection');
         }
+        const staleError = () => Object.assign(new Error('Cash merge aborted: stale session'), { code: 'stale-session' });
         await this.init();
+        if (typeof isCurrent === 'function' && !isCurrent()) {
+            throw staleError();
+        }
         return new Promise((resolve, reject) => {
             const tx = this.db.transaction([storeName, 'pettyCashOutbox'], 'readwrite');
             const store = tx.objectStore(storeName);
@@ -982,13 +986,31 @@ export class IndexedDBService {
                 failure = error;
                 try { tx.abort(); } catch (_) {}
             };
+            const checkCurrent = () => {
+                if (typeof isCurrent === 'function' && !isCurrent()) {
+                    abort(staleError());
+                    return false;
+                }
+                return true;
+            };
+            const attachWriteGuard = (req) => {
+                if (typeof req?.addEventListener === 'function') {
+                    req.addEventListener('success', () => { checkCurrent(); }, { once: true });
+                    req.addEventListener('error', () => { abort(req.error); }, { once: true });
+                } else if (req) {
+                    req.onsuccess = () => { checkCurrent(); };
+                    req.onerror = () => abort(req.error);
+                }
+            };
             const ready = () => {
                 if (--pending) return;
                 try {
+                    if (!checkCurrent()) return;
                     result = merge(local, queued);
                     if (!Array.isArray(result)) throw new TypeError('Cash merge must return an array');
-                    store.clear();
-                    for (const record of result) store.put(record);
+                    if (!checkCurrent()) return;
+                    attachWriteGuard(store.clear());
+                    for (const record of result) attachWriteGuard(store.put(record));
                 } catch (error) { abort(error); }
             };
             const records = store.getAll();

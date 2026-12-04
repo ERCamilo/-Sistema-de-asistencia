@@ -111,6 +111,28 @@ export function resolvePayrollPeriod(payPeriod, today = new Date()) {
     };
 }
 
+/** Resolve the repeating payroll cycle that contains a calendar day. */
+export function resolvePayrollCycle(payPeriod, date) {
+    const selectedDay = parseDate(date);
+    const selectedKey = getDateKey(selectedDay);
+    const configured = resolvePayrollPeriod(payPeriod, selectedDay);
+    if (configured.source !== 'configured') return null;
+
+    const length = Number(payPeriod.periodLength);
+    // UTC here represents calendar days, independent of local DST transitions.
+    const dayMs = 86_400_000;
+    const utcDay = key => Date.parse(`${key}T00:00:00Z`);
+    const anchor = utcDay(configured.periodStart);
+    const offset = Math.floor((utcDay(selectedKey) - anchor) / (dayMs * length));
+    const start = anchor + offset * length * dayMs;
+    const dateKey = time => new Date(time).toISOString().slice(0, 10);
+    return {
+        periodStart: dateKey(start),
+        periodEnd: dateKey(start + (length - 1) * dayMs),
+        length
+    };
+}
+
 export function getPresentAttendanceInPeriod(employee, periodStart, periodEnd, attendance = {}) {
     if (!employee || !isValidDateKey(periodStart) || !isValidDateKey(periodEnd) || periodStart > periodEnd) return [];
     const records = [];

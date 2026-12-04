@@ -40,8 +40,8 @@ describe('PettyCashRepository — sincronización acotada', () => {
 
     test('divide más de 30 períodos y emite solo al completar todos los snapshots', () => {
         const callbacks = [];
-        onSnapshot.mockImplementation((_ref, callback) => {
-            callbacks.push(callback);
+        onSnapshot.mockImplementation((_ref, optsOrCb, maybeCb) => {
+            callbacks.push(typeof optsOrCb === 'function' ? optsOrCb : maybeCb);
             return () => {};
         });
         const onChange = jest.fn();

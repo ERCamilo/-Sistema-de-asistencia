@@ -43,7 +43,8 @@ jest.mock('../modules/data/firebase.js', () => {
         query: (ref, ...constraints) => ({ ...ref, constraints }),
         where: (field, op, value) => ({ field, op, value }),
         getDocs: async ref => snapshotOf(ref),
-        onSnapshot: (ref, cb) => {
+        onSnapshot: (ref, optsOrCb, maybeCb) => {
+            const cb = typeof optsOrCb === 'function' ? optsOrCb : maybeCb;
             const listener = { ref, cb };
             cloud.listeners.add(listener);
             cb(snapshotOf(ref));

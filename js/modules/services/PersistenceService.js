@@ -1784,6 +1784,10 @@ export async function validateDataIntegrity(source='manual') {
         const owner = explicitOwner(att);
         const candidates = positionsBySlug.get(slugify(String(pid).replace(/-\d{10,}$/, '').replace(/-/g, ' '))) || [];
         if (scopedCatalog || owner) {
+            // A recorded assignment is keyed by the historical position ID.
+            // A name match alone cannot transfer its payer or salary terms.
+            // Keep that ID so payroll can still use the captured snapshot.
+            if (att?.positionAssignments?.[pid]?.schemaVersion === 1) return { target: null, preserve: true };
             // No owner, unknown candidate owner, ambiguous match, or absent
             // catalog entry: leave the original ID and hours intact for review.
             if (!owner || candidates.some(p => !explicitOwner(p))) return { target: null, preserve: true };

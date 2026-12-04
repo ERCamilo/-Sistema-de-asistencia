@@ -3,7 +3,7 @@
  *
  * Fija el contrato de render-count de los handlers de horas-base NO-FINANCIEROS
  * (changeBaseHours / setDayHours). En vista semanal escriben state.dayHoursConfig
- * para hasta 7 días; en vista día, para 1. Antes de batchear, cada escritura disparaba
+ * para hasta 21 días visibles; en vista día, para 1. Antes de batchear, cada escritura disparaba
  * el set-trap del proxy → un render por día (semana = 9 renders, día = 3). Tras envolver
  * el loop en stateManager.batchSetState (y soltar el render() manual), el handler agenda
  * un número de renders CONSTANTE, independiente de la cantidad de días.
@@ -11,7 +11,7 @@
  * El contrato se afirma como cota en UNA sola corrida (vista semanal): el handler
  * agenda a lo sumo 2 renders (el del batch al cerrar + a lo sumo 1 que agenda
  * saveApplicationData como side-effect del guardado), un número CONSTANTE que NO
- * escala con los 7 días. Pre-batch eran 9 (7 escrituras + render() + save), así que
+ * escala con los días visibles. Pre-batch eran 9 (7 escrituras + render() + save), así que
  * la cota muerde. Se evita comparar semana-vs-día en la misma corrida porque
  * saveApplicationData está debounced y la 2da invocación se saltea (contamina el conteo).
  *
@@ -44,7 +44,8 @@ function uninstallScheduleSpy() {
 function setup(viewMode) {
     const raw = stateManager.getState();
     raw.viewMode = viewMode;
-    raw.selectedDate = new Date(2026, 5, 17); // miércoles 2026-06-17 → semana de 7 días
+    raw.selectedDate = new Date(2026, 5, 17);
+    raw.attendanceWeekSpan = '3';
     raw.dayHoursConfig = {};
     raw.settings.regularHoursPerDay = 8;
     renderOptimizer._renderQueue.length = 0;
@@ -57,8 +58,15 @@ function setup(viewMode) {
 function rendersFor(viewMode, fn) {
     setup(viewMode);
     scheduleCallCount = 0;
-    fn();
-    return scheduleCallCount;
+    const width = window.innerWidth;
+    window.innerWidth = 1280;
+    try {
+        fn();
+        testRunner.assertEquals(Object.keys(stateManager.getState().dayHoursConfig).length, viewMode === 'week' ? 21 : 1);
+        return scheduleCallCount;
+    } finally {
+        window.innerWidth = width;
+    }
 }
 
 const MAX_RENDERS = 2; // batch (1) + a lo sumo 1 de saveApplicationData; constante, no por-día/registro
