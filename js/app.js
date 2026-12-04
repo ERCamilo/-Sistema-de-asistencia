@@ -214,6 +214,7 @@ import {
 import { VoicePettyCashUI } from './modules/features/voice/VoicePettyCashUI.js';
 import { initBottomNav, watchMicPermission } from './modules/ui/navigation/BottomNav.js';
 import { chooseBottomNav } from './modules/ui/navigation/LegacyBottomNav.js';
+import { createDesktopNav } from './modules/ui/navigation/DesktopNav.js';
 import * as SyncUI from './modules/ui/SyncUI.js';
 import { upsertNote, clearNote, openVoiceNoteDraft, NotesCenter, NoteEditorModal, registerLegacyGlobals as registerNotesGlobals } from './modules/features/notes/index.js';
 import { ExportMenu, ImportFullModal, registerLegacyGlobals as registerExportGlobals } from './modules/features/export/index.js';
@@ -4365,131 +4366,14 @@ window.toggleSidebarFinancial = () => {
     }
 };
 
+function getDesktopNav() {
+    return getDesktopNav.instance || (getDesktopNav.instance = createDesktopNav({ getState: () => state }));
+}
+
 function SidebarNavigation() {
-    const t = state.activeTab;
-    const cls = (...tabs) => tabs.includes(t) ? 'sidebar-item active' : 'sidebar-item';
-
-    // Live counts for badges
-    const { activeEmployees, activeLoans } = getScopedSidebarCounters(state, peekEntityScope());
-
-    // Submenu persistence states
-    if (state.sidebarPersonalOpen === undefined) {
-        state.sidebarPersonalOpen = (state.activeTab === 'employees' || state.activeTab === 'positions');
-    }
-    if (state.sidebarFinancialOpen === undefined) {
-        state.sidebarFinancialOpen = (state.activeTab === 'export' || state.activeTab === 'pettycash');
-    }
-
-    const isPersonalActive = state.activeTab === 'employees' || state.activeTab === 'positions';
-    const isNomina = state.activeTab === 'export' && (!state.payrollViewMode || state.payrollViewMode === 'generator');
-    const isCuentas = state.activeTab === 'export' && state.payrollViewMode === 'ledger';
-    const isHistorial = state.activeTab === 'export' && state.payrollViewMode === 'history';
-    const isPettyCash = state.activeTab === 'pettycash';
-    const isFinancialActive = state.activeTab === 'export' || isPettyCash;
-
-    // "Datos" is active when on Ajustes with the data sub-tab
-    const isData = state.activeTab === 'settings' && state.settingsActiveTab === 'data';
-    const dataCls = isData ? 'sidebar-item active' : 'sidebar-item';
-
-    // "Calendario" is active when on Ajustes with the calendar sub-tab
-    const isCal = state.activeTab === 'settings' && state.settingsActiveTab === 'calendar';
-    const calCls = isCal ? 'sidebar-item active' : 'sidebar-item';
-
-    // "Ajustes" (General) is active when on settings but not calendar or data
-    const isAjustes = state.activeTab === 'settings' && !isCal && !isData;
-    const ajustesCls = isAjustes ? 'sidebar-item active' : 'sidebar-item';
-
-    const badge = (n) => n > 0 ? `<span class="sidebar-badge">${n}</span>` : '';
-
-    const chevron = (isOpen) => `
-        <svg class="sidebar-chevron ${isOpen ? 'is-open' : ''}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="13" height="13" aria-hidden="true">
-            <path d="M6 12l4-4-4-4"/>
-        </svg>`;
-
-    return `<aside class="app-sidebar" aria-label="Navegación principal">
-                <!-- Logo/Branding Box -->
-                <div class="sidebar-brand-box">
-                    <img src="feature_graphic (Custom) (1).jpeg" alt="Logo">
-                </div>
-                <button class="${cls('attendance')}" type="button" data-app-fn="changeTab" data-arg="attendance" aria-label="Asistencia" title="Asistencia">
-                    <span class="sidebar-icon">${icons.get('attendance')}</span>
-                    <span class="sidebar-label">Asistencia</span>
-                    ${badge(activeEmployees)}
-                </button>
-                <button class="${isPersonalActive ? 'sidebar-item active' : 'sidebar-item'}" type="button" data-app-fn="toggleSidebarPersonal" aria-label="Personal" title="Personal (alternar submenú)">
-                    <span class="sidebar-icon">${icons.get('personnel')}</span>
-                    <span class="sidebar-label">Personal</span>
-                    ${chevron(state.sidebarPersonalOpen)}
-                </button>
-                <div class="sidebar-subitems-wrapper ${state.sidebarPersonalOpen ? 'is-open' : ''}">
-                    <div class="sidebar-subitems">
-                        <button class="sidebar-item ${state.employeeViewMode === 'employees' || !state.employeeViewMode ? 'active' : ''}" type="button" data-app-fn="openEmpleadosPersonal" aria-label="Empleados" title="Empleados">
-                            <span class="sidebar-icon" style="font-size: 14px;">👥</span>
-                            <span class="sidebar-label">Empleados</span>
-                        </button>
-                        <button class="sidebar-item ${state.employeeViewMode === 'leaders' ? 'active' : ''}" type="button" data-app-fn="openLideresPersonal" aria-label="Líderes" title="Líderes">
-                            <span class="sidebar-icon" style="font-size: 14px;">🔑</span>
-                            <span class="sidebar-label">Líderes</span>
-                        </button>
-                        <button class="sidebar-item ${state.employeeViewMode === 'positions' ? 'active' : ''}" type="button" data-app-fn="openPuestosPersonal" aria-label="Puestos" title="Puestos">
-                            <span class="sidebar-icon" style="font-size: 14px;">💼</span>
-                            <span class="sidebar-label">Puestos</span>
-                        </button>
-                    </div>
-                </div>
-                <button class="${cls('employee-report','dashboard')}" type="button" data-app-fn="changeTab" data-arg="employee-report" aria-label="Reportes" title="Reportes">
-                    <span class="sidebar-icon">${icons.get('reports')}</span>
-                    <span class="sidebar-label">Reportes</span>
-                </button>
-                <button class="${isFinancialActive ? 'sidebar-item active' : 'sidebar-item'}" type="button" data-app-fn="toggleSidebarFinancial" aria-label="Financiero" title="Financiero (alternar submenú)">
-                    <span class="sidebar-icon" style="font-size: 16px;">🧮</span>
-                    <span class="sidebar-label">Financiero</span>
-                    ${!state.sidebarFinancialOpen ? badge(activeLoans) : ''}
-                    ${chevron(state.sidebarFinancialOpen)}
-                </button>
-                <div class="sidebar-subitems-wrapper ${state.sidebarFinancialOpen ? 'is-open' : ''}">
-                    <div class="sidebar-subitems">
-                        <button class="sidebar-item ${isNomina ? 'active' : ''}" type="button" data-app-fn="openNomina" aria-label="Nómina" title="Nómina">
-                            <span class="sidebar-icon">${icons.get('payroll')}</span>
-                            <span class="sidebar-label">Nómina</span>
-                        </button>
-                        <button class="sidebar-item ${isCuentas ? 'active' : ''}" type="button" data-app-fn="openCuentasPorCobrar" aria-label="Préstamos / Adelantos" title="Préstamos / Adelantos">
-                            <span class="sidebar-icon">💳</span>
-                            <span class="sidebar-label">Préstamos / Adelantos</span>
-                            ${badge(activeLoans)}
-                        </button>
-                        <button class="sidebar-item ${isHistorial ? 'active' : ''}" type="button" data-app-fn="openHistorialNomina" aria-label="Historial de Nómina" title="Historial de Nómina">
-                            <span class="sidebar-icon">📜</span>
-                            <span class="sidebar-label">Historial</span>
-                        </button>
-                        <button class="sidebar-item ${isPettyCash ? 'active' : ''}" type="button" data-app-fn="changeTab" data-arg="pettycash" aria-label="Caja Chica" title="Caja Chica">
-                            <span class="sidebar-icon">${icons.get('dollar')}</span>
-                            <span class="sidebar-label">Caja Chica</span>
-                        </button>
-                    </div>
-                </div>
-                <div class="sidebar-divider"></div>
-                <div class="sidebar-section">Sistema</div>
-                <button class="${ajustesCls}" type="button" data-app-fn="openAjustesGenerales" aria-label="Ajustes" title="Ajustes">
-                    <span class="sidebar-icon">${icons.get('settings')}</span>
-                    <span class="sidebar-label">Ajustes</span>
-                </button>
-                <button class="${calCls}" type="button" data-app-fn="openCalendarioAjustes" aria-label="Calendario" title="Calendario">
-                    <span class="sidebar-icon">📅</span>
-                    <span class="sidebar-label">Calendario</span>
-                </button>
-                <button class="${dataCls}" type="button" data-app-fn="openDatosAjustes" aria-label="Datos" title="Datos">
-                    <span class="sidebar-icon">${icons.get('save')}</span>
-                    <span class="sidebar-label">Datos</span>
-                </button>
-                <div class="sidebar-foot">
-                    <span class="sidebar-foot-dot"></span>
-                    <div>
-                        <div class="sidebar-foot-title">v${APP_CONFIG.VERSION}</div>
-                        <div class="sidebar-foot-sub">build ${formatBuild(BUILD).display}</div>
-                    </div>
-                </div>
-            </aside>`;
+    const desktopNav = getDesktopNav();
+    const counters = getScopedSidebarCounters(state, peekEntityScope());
+    return desktopNav.render(state, { ...counters, version: APP_CONFIG.VERSION, build: formatBuild(BUILD).display });
 }
 
 /**

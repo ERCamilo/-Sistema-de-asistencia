@@ -1,6 +1,14 @@
 {
-  "version": "1.7.169",
+  "version": "1.7.170",
   "changelog": [
+    {
+      "version": "1.7.170",
+      "date": "2026-12-04",
+      "title": "Navegación de escritorio con doble riel",
+      "items": [
+        "Menú lateral con secciones fijas e iconos del móvil, segundo panel contextual plegable y acceso directo a las pantallas de cada sección."
+      ]
+    },
     {
       "version": "1.7.169",
       "date": "2026-12-04",
