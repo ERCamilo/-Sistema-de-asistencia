@@ -4,7 +4,7 @@ export const INTEGRITY_KEY_STORAGE='asistencia_integrity_diagnostic_key_v1';
 export const INTEGRITY_SAMPLE_LIMIT=256;
 export const INTEGRITY_ROUND_LIMIT=12;
 export const INTEGRITY_SOURCES=new Set(['manual','local-save','local-load','legacy-load','post-mirror','zonal-initial']);
-export const INTEGRITY_CATEGORIES=new Set(['nested-id','employee-positions','employee-salary','position-leader','cross-project-leader','attendance-hours','attendance-selected','tombstone','guard-employee','guard-leader','guard-attendance']);
+export const INTEGRITY_CATEGORIES=new Set(['nested-id','employee-positions','employee-salary','position-leader','cross-project-leader','attendance-hours','attendance-selected','tombstone','guard-employee','guard-leader','guard-attendance','guard-uncertain-position']);
 const isSampleCategory=k=>INTEGRITY_CATEGORIES.has(k)&&!k.startsWith('guard-');
 const ACTIONS=new Set(['remove','remap','unlink','preserve']);
 const hex=bytes=>Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
