@@ -441,6 +441,12 @@
     user-select: none;
 }
 
+.attendance-base-hours-range {
+    font-size: 0.68rem;
+    color: var(--text-secondary, #94a3b8);
+    text-align: center;
+}
+
 .view-controls-row {
     display: flex;
     gap: 16px;

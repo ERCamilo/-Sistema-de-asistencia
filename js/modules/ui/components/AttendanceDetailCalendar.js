@@ -1,13 +1,11 @@
+import { resolvePayrollCycle } from '../../features/payroll/PayrollPeriod.js';
 import icons from '../IconSystem.js';
-import { CalendarView, getPayPeriodCalendarDays } from './CalendarView.js';
+import { CalendarView } from './CalendarView.js';
 
 export function normalizeAttendanceDetailCalendarView(value) {
     return value === 'full' ? 'full' : 'period';
 }
 
-export function hasConfiguredPayPeriod(payPeriod) {
-    return getPayPeriodCalendarDays(payPeriod).length > 0;
-}
 
 export function AttendanceDetailCalendar({
     employee,
@@ -19,7 +17,7 @@ export function AttendanceDetailCalendar({
     selectAction = 'selectAttendanceDetailDate'
 }) {
     const view = normalizeAttendanceDetailCalendarView(activeView);
-    const periodConfigured = hasConfiguredPayPeriod(payPeriod);
+    const cycle = view === 'period' ? resolvePayrollCycle(payPeriod, selectedDate) : null;
     const viewButton = (value, label) => `
         <button type="button"
                 class="detail-calendar-view-option ${view === value ? 'active' : ''}"
@@ -32,7 +30,7 @@ export function AttendanceDetailCalendar({
     `;
 
     let content;
-    if (view === 'period' && !periodConfigured) {
+    if (view === 'period' && !cycle) {
         content = `
             <div class="detail-calendar-period-empty" data-calendar-period-empty>
                 <span class="detail-calendar-period-empty-icon" aria-hidden="true">
@@ -56,7 +54,7 @@ export function AttendanceDetailCalendar({
             selectAction,
             showLegend: false,
             displayMode: view === 'period' ? 'period' : 'month',
-            payPeriod,
+            payPeriod: cycle && { periodStart: cycle.periodStart, periodLength: cycle.length },
             hideRegularHours: true
         });
     }

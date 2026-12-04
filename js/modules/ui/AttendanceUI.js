@@ -26,6 +26,7 @@ import {
     formatAttendanceDayNumber,
     formatAttendanceDeficit
 } from '../features/attendance/AttendanceCardMetrics.js';
+import { resolvePayrollCycle } from '../features/payroll/PayrollPeriod.js';
 import { resolveWorkRestDayFactor } from '../features/payroll/PayrollFactors.js';
 import { EmployeeAvatar } from './components/EmployeeAvatar.js';
 
@@ -319,16 +320,20 @@ function ControlesAsistenciaFeriado(isHoliday) {
                     </div>
                 </div>`
 }
-function ControlesAsistenciaHorasBase(hourColor, dayHours) {
-    //    <!-- Seccion Horas a Asignar (Centro - Auto) -->
+function ControlesAsistenciaHorasBase(hourColor, dayHours, dates) {
+    const weekly = state.viewMode === 'week';
+    const range = weekly ? getPeriodRangeText(dates[0], dates[dates.length - 1]) : '';
+    const title = weekly ? `Horas a asignar: ${range}` : 'Horas a asignar para este día';
+    const mixed = weekly && dates.some(date => getDayHours(date) !== dayHours);
     return `          
                 <div class="control-section center-control">
                     <div class="control-section-label">Horas a Asignar</div>
-                    <div class="stepper-container" title="Horas a asignar para este día">
+                    <div class="stepper-container" title="${escapeHTML(title)}">
                         <button class="stepper-btn" type="button" data-att-action="change-base-hours" data-value="-0.5" aria-label="Reducir horas">-</button>
-                        <div class="stepper-value" style="color: ${hourColor} !important;">${dayHours}h</div>
+                        <div class="stepper-value" style="color: ${hourColor} !important;">${mixed ? 'Varían' : `${dayHours}h`}</div>
                         <button class="stepper-btn" type="button" data-att-action="change-base-hours" data-value="0.5" aria-label="Aumentar horas">+</button>
                     </div>
+                    ${weekly ? `<span class="attendance-base-hours-range">${escapeHTML(range)}</span>` : ''}
                 </div>`
 }
 function ControlesAsistenciaHoy(isToday, todayBtnStyle, todayIconColor) {
@@ -417,7 +422,7 @@ export function DateControls() {
                 ${ControlesAsistenciaFeriado(isHoliday)}
 
                 <!-- Seccion Horas Base (Centro - Auto) -->
-                ${ControlesAsistenciaHorasBase(hourColor, dayHours)}
+                ${ControlesAsistenciaHorasBase(hourColor, dayHours, getAttendanceBaseHourDates(state.selectedDate, periodInfo))}
 
                 <!-- Seccion Hoy (Derecha - 1fr) -->
                 ${ControlesAsistenciaHoy(isToday, todayBtnStyle, todayIconColor)}
@@ -1316,26 +1321,9 @@ export function getPeriodViewDates(selectedDateInput = state.selectedDate) {
     const payPeriod = (settingsPp?.periodStart && Number(settingsPp?.periodLength) > 0)
         ? settingsPp
         : ((exportPp?.periodStart && Number(exportPp?.periodLength) > 0) ? exportPp : (settingsPp || exportPp));
-    const length = Number(payPeriod?.periodLength);
-
-    // Si hay un período de nómina configurado con fecha de inicio y longitud válidas:
-    if (payPeriod?.periodStart && Number.isInteger(length) && length >= 1 && length <= 366) {
-        const configuredStart = new Date(`${payPeriod.periodStart}T00:00:00`);
-        const selDate = typeof selectedDateInput === 'string' ? parseDate(selectedDateInput) : new Date(selectedDateInput);
-        
-        // Calcular ciclo activo que contiene la fecha seleccionada
-        const diffDays = Math.floor((selDate.getTime() - configuredStart.getTime()) / (1000 * 60 * 60 * 24));
-        const cycleOffset = Math.floor(diffDays / length);
-
-        const cycleStartDate = new Date(configuredStart);
-        cycleStartDate.setDate(configuredStart.getDate() + (cycleOffset * length));
-
-        const allPeriodDates = [];
-        for (let i = 0; i < length; i++) {
-            const d = new Date(cycleStartDate);
-            d.setDate(d.getDate() + i);
-            allPeriodDates.push(getDateKey(d));
-        }
+    const cycle = resolvePayrollCycle(payPeriod, selectedKey);
+    if (cycle) {
+        const allPeriodDates = Array.from({ length: cycle.length }, (_, i) => DateUtils.addDays(cycle.periodStart, i));
 
         // --- EN MÓVIL: SUBDIVISIONES DE 7 DÍAS DEL PERÍODO ---
         if (isMobile) {
@@ -1403,6 +1391,13 @@ export function getPeriodViewDates(selectedDateInput = state.selectedDate) {
         hasPagination: false,
         totalPeriodDays: 7
     };
+}
+
+/** The base-hours control follows the dates displayed on the current page. */
+export function getAttendanceBaseHourDates(selectedDate = state.selectedDate, periodInfo = null) {
+    const selectedKey = getDateKey(selectedDate);
+    if (state.viewMode !== 'week') return [selectedKey];
+    return (periodInfo || getPeriodViewDates(selectedKey)).dates;
 }
 
 /**
