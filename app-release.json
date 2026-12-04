@@ -1,6 +1,23 @@
 {
-  "version": "1.7.166",
+  "version": "1.7.168",
   "changelog": [
+    {
+      "version": "1.7.168",
+      "date": "2026-12-04",
+      "title": "Horas para todos los días visibles",
+      "items": [
+        "En Asistencia semanal, el selector ajusta todos los días que aparecen en la tabla, incluso cuando se muestran varias semanas o una página del período de nómina."
+      ]
+    },
+    {
+      "version": "1.7.167",
+      "date": "2026-12-04",
+      "title": "Períodos y horas semanales de Asistencia",
+      "items": [
+        "El panel lateral calcula el salario bruto del ciclo consultado hasta el día seleccionado.",
+        "El selector de horas semanal muestra y ajusta el bloque de fechas correspondiente."
+      ]
+    },
     {
       "version": "1.7.166",
       "date": "2026-12-03",

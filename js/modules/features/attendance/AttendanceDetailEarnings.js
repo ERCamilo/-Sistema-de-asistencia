@@ -14,6 +14,23 @@ import { getActivePayrollSettings } from '../payroll/ActivePayrollSettings.js';
 import { capturePayrollProjectContext } from '../payroll/PayrollProjectContext.js';
 import { PayrollService, calculateEmployeePayrollWithContext } from '../payroll/PayrollService.js';
 
+import { getDateKey, parseDate } from '../../utils/DateUtils.js';
+import { resolvePayrollCycle } from '../payroll/PayrollPeriod.js';
+
+export function resolveAttendanceDetailRange(payPeriod, selectedDate) {
+    const day = parseDate(selectedDate);
+    const selectedKey = getDateKey(day);
+    const cycle = resolvePayrollCycle(payPeriod, day);
+    if (cycle) return { ...cycle, cutoff: selectedKey, mode: 'period' };
+
+    return {
+        periodStart: getDateKey(new Date(day.getFullYear(), day.getMonth(), 1)),
+        periodEnd: getDateKey(new Date(day.getFullYear(), day.getMonth() + 1, 0)),
+        cutoff: selectedKey,
+        mode: 'month'
+    };
+}
+
 const round2 = value => Math.round(((Number(value) || 0) + Number.EPSILON) * 100) / 100;
 
 /**

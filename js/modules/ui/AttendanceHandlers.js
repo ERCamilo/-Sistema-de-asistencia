@@ -5,7 +5,8 @@
 
 import { state, stateManager, invalidateEmployeeStats, buildAttendanceIndex } from '../core/AppState.js';
 import { saveApplicationData } from '../services/PersistenceService.js';
-import { DateUtils, getDateKey } from '../utils/DateUtils.js';
+import { getAttendanceBaseHourDates } from './AttendanceUI.js';
+import { getDateKey } from '../utils/DateUtils.js';
 import { resolveDailyTargetHours } from '../utils/AttendanceHours.js';
 import { Notification } from '../components/Notification.js';
 import { isProjectsEnabled } from '../config/FeatureFlags.js';
@@ -25,13 +26,10 @@ function persistObraDayHours(updates, delta = null) {
 }
 
 /**
- * ⏱️ Ajusta las horas base para el día seleccionado o la semana completa (+/- 0.5h)
+ * ⏱️ Ajusta las horas base para el día seleccionado o todos los días visibles (+/- 0.5h)
  */
 export function changeBaseHours(delta) {
-    // Si estamos en vista semanal, actualizamos los 7 días de la semana actual
-    const datesToUpdate = state.viewMode === 'week' 
-        ? DateUtils.getWeekDates(state.selectedDate)
-        : [getDateKey(state.selectedDate)];
+    const datesToUpdate = getAttendanceBaseHourDates();
     
     // Con obras, las horas base son de la obra activa (viajan con su configuración).
     if (usesObraDayHours()) {
@@ -45,7 +43,7 @@ export function changeBaseHours(delta) {
         return;
     }
 
-    // ⚡ Fase 4 Paso 5: las N escrituras de dayHoursConfig (hasta 7 en semana) se
+    // ⚡ Fase 4 Paso 5: las N escrituras de dayHoursConfig (hasta 21 en semana) se
     // batchean → el proxy corre silencioso y batchSetState agenda 1 render al cerrar.
     stateManager.batchSetState(() => {
         datesToUpdate.forEach(dateKey => {
@@ -134,15 +132,13 @@ export function toggleHoliday(providedDateKey = null) {
 }
 
 /**
- * ⌨️ Establece horas base manualmente (vía input) para el día o la semana
+ * ⌨️ Establece horas base manualmente (vía input) para el día o los días visibles
  */
 export function setDayHours(val) {
     const hours = Number.parseFloat(val);
     if (Number.isNaN(hours) || hours < 0 || hours > 24) return;
     
-    const datesToUpdate = state.viewMode === 'week' 
-        ? DateUtils.getWeekDates(state.selectedDate)
-        : [getDateKey(state.selectedDate)];
+    const datesToUpdate = getAttendanceBaseHourDates();
 
     if (usesObraDayHours()) {
         persistObraDayHours(Object.fromEntries(datesToUpdate.map(dateKey => [dateKey, hours])));

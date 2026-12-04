@@ -28,7 +28,7 @@ import {
     EmployeeRow, EmployeeRowCompact, WeekRow, WeekViewTotalsRow, renderSkeleton,
     DateControls, DateControlsCompact, getDayHours, getCheckColor, getFilteredEmployeesForDay,
     shouldShowCompactDayControls,
-    getEffectiveAttendanceDetailEmployeeId, usesAttendanceDetailPanel, AttendanceDetailAvatar
+    getEffectiveAttendanceDetailEmployeeId, usesAttendanceDetailPanel, AttendanceDetailAvatar, getPeriodViewDates
 } from './modules/ui/AttendanceUI.js';
 import { CalendarView } from './modules/ui/components/CalendarView.js';
 import {
@@ -51,7 +51,7 @@ import { PettyCashStore } from './modules/features/pettycash/PettyCashStore.js';
 import { initProjectsInfrastructure } from './modules/features/projects/ProjectsBoot.js';
 import { stopProjectCatalogLiveSync } from './modules/features/projects/ProjectCatalogSync.js';
 import { getActivePayrollSettings, getActiveDayHours } from './modules/features/payroll/ActivePayrollSettings.js';
-import { computeAttendanceDetailEarnings } from './modules/features/attendance/AttendanceDetailEarnings.js';
+import { computeAttendanceDetailEarnings, resolveAttendanceDetailRange } from './modules/features/attendance/AttendanceDetailEarnings.js';
 import { absorbIncomingMergeMarkers, persistDuplicateResolution } from './modules/features/employees/EmployeeDuplicateService.js';
 import { resetEntityScope, getScopedSidebarCounters } from './modules/features/projects/EntityProjectScope.js';
 import { MainSyncStore } from './modules/services/MainSyncStore.js';
@@ -2308,9 +2308,12 @@ window.restoreSnapshot = async (snapshotId) => {
 
 async function _ensureSelectedAttendanceRange() {
     const selected = getDateKey(state.selectedDate);
-    const days = state.viewMode === 'week' ? getWeekDates(parseDate(selected)) : [parseDate(selected)];
-    const startDate = getDateKey(days[0]);
-    const endDate = getDateKey(days[days.length - 1]);
+    const days = state.viewMode === 'week' ? getPeriodViewDates(selected).dates : [selected];
+    const detailStart = usesAttendanceDetailPanel(window.innerWidth)
+        ? resolveAttendanceDetailRange(getActivePayrollSettings(state).payPeriod, selected).periodStart
+        : selected;
+    const startDate = days[0] < detailStart ? days[0] : detailStart;
+    const endDate = days[days.length - 1];
     const [cachedStart, cachedEnd] = String(state._currentSubRange || '').split('_');
     if (cachedStart && startDate >= cachedStart && endDate <= cachedEnd) return true;
 
@@ -2436,7 +2439,7 @@ window.changeViewMode = (mode) => {
     window.showLoader?.(true);
 
     // Mayor delay para asegurar persistencia visual antes del bloqueo
-    setTimeout(() => {
+    setTimeout(async () => {
         debug.log('⚡ Iniciando cambio de vista pesado...');
         state.viewMode = mode;
         state.isScrolled = false; // Resetear scroll al cambiar de vista
@@ -2444,6 +2447,7 @@ window.changeViewMode = (mode) => {
         // ✅ Guardar cambios
         saveApplicationData();
 
+        await _ensureSelectedAttendanceRange();
         // ⚡ OPTIMIZACIÓN ZONAL: Actualizar suscripción por rango
         window.updateAttendanceSubscription?.();
 
@@ -4584,27 +4588,13 @@ function _AttendanceDetailPanelInner() {
         </span>`;
     }).join('');
 
-    // ----- Compute stats over the CURRENT PAY PERIOD -----
-    // Source: período de la obra activa (Ajustes → Calendario; sin obras, el general).
-    // Range: [periodStart, periodStart + periodLength - 1]. We cap iteration
-    // at the selected date so future days of the period don't pre-count.
-    // If no period is configured, fall back to month-to-date silently and
-    // surface a hint at the bottom of the stat grid.
-    const today = state.selectedDate instanceof Date ? state.selectedDate : new Date(state.selectedDate);
-    const pp = getActivePayrollSettings(state).payPeriod;
-    let rangeStart, rangeEnd, rangeMode;
-    if (pp && pp.periodStart) {
-        rangeStart = parseDate(pp.periodStart);
-        rangeEnd = new Date(rangeStart);
-        rangeEnd.setDate(rangeStart.getDate() + ((pp.periodLength || 15) - 1));
-        rangeMode = 'period';
-    } else {
-        rangeStart = new Date(today.getFullYear(), today.getMonth(), 1);
-        rangeEnd = new Date(today.getFullYear(), today.getMonth() + 1, 0);
-        rangeMode = 'month';
-    }
-    // Iterate up to the earlier of (rangeEnd, today) so future days are excluded
-    const iterEnd = rangeEnd < today ? rangeEnd : today;
+    const today = parseDate(getDateKey(state.selectedDate));
+    const { periodStart, periodEnd, cutoff, mode: rangeMode } = resolveAttendanceDetailRange(
+        getActivePayrollSettings(state).payPeriod, today
+    );
+    const rangeStart = parseDate(periodStart);
+    const rangeEnd = parseDate(periodEnd);
+    const iterEnd = parseDate(cutoff);
 
     let periodHours = 0;
     let periodDays = 0;
@@ -4617,7 +4607,7 @@ function _AttendanceDetailPanelInner() {
             // (Flag OFF ⇒ entityInScope identidad ⇒ paridad legacy exacta).
             const attRaw = state.attendance[`${emp.id}-${dk}`];
             const att = (attRaw && entityInScope(attRaw)) ? attRaw : null;
-            if (att && att.present) {
+            if (att?.present && att.deletedAt == null) {
                 const workedHours = Number(att.hoursWorked) || 0;
                 const dailyTargetHours = resolveDailyTargetHours(dk, getActiveDayHours(state), regularHours);
                 periodDays++;
@@ -4680,8 +4670,7 @@ function _AttendanceDetailPanelInner() {
     // Sueldo del período con el mismo cálculo de Nómina (sueldo propio por
     // posición, por hora o por día, extra, feriados y días libres), hasta el
     // día seleccionado.
-    const earnings = computeAttendanceDetailEarnings(state, emp.id, getDateKey(rangeStart), getDateKey(iterEnd));
-    const salaryEstimate = earnings.gross;
+    const earnings = computeAttendanceDetailEarnings(state, emp.id, periodStart, cutoff);
     const salaryPositions = earnings.breakdown.filter(item => Number(item.subtotal) > 0);
     const salaryNote = !earnings.available
         ? 'No disponible'
@@ -4717,8 +4706,8 @@ function _AttendanceDetailPanelInner() {
         return `${rangeStart.toLocaleDateString('es', sameYear ? optsShort : optsFull)} – ${rangeEnd.toLocaleDateString('es', optsFull)}`;
     })();
     const rangeNote = rangeMode === 'period'
-        ? `Período actual · ${escapeHTML(rangeLabel)}`
-        : `Mes en curso · ${escapeHTML(rangeLabel)} <span style="color:#f59e0b;font-weight:600;">(configura el período en Ajustes → Calendario)</span>`;
+        ? `Período · ${escapeHTML(rangeLabel)} · acumulado al ${escapeHTML(formatDateShort(today))}`
+        : `Mes consultado · ${escapeHTML(rangeLabel)} · acumulado al ${escapeHTML(formatDateShort(today))} <span style="color:#f59e0b;font-weight:600;">(configura el período en Ajustes → Calendario)</span>`;
 
     const detailInteractivePanel = renderAttendanceDetailWorkPanel(emp, today);
 
@@ -4771,7 +4760,7 @@ function _AttendanceDetailPanelInner() {
                     <div class="detail-finance-icon salary" aria-hidden="true">$</div>
                     <div class="detail-finance-copy">
                     <div class="detail-stat-label">Salario (período)</div>
-                    <div class="detail-stat-value ok">${money(salaryEstimate)}</div>
+                    <div class="detail-stat-value ${earnings.available ? 'ok' : 'muted'}">${earnings.available ? money(earnings.gross) : '—'}</div>
                     <div class="detail-stat-sub">${escapeHTML(salaryNote)}</div>
                     </div>
                 </div>
@@ -4967,12 +4956,13 @@ window.changeAttendanceDetailMonth = (delta) => {
     if (typeof window.render === 'function') window.render();
 };
 
-window.selectAttendanceDetailDate = (dateKey) => {
+window.selectAttendanceDetailDate = async (dateKey) => {
     if (!dateKey) return;
     const selected = parseDate(dateKey);
     state.selectedDate = selected;
     state.attendanceDetailCalendarMonth = new Date(selected.getFullYear(), selected.getMonth(), 1);
     state.attendanceDetailPanelTab = 'hours';
+    await _ensureSelectedAttendanceRange();
     if (typeof window.render === 'function') window.render();
 };
 
