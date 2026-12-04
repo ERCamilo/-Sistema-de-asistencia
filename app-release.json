@@ -6,7 +6,8 @@
       "date": "2026-12-04",
       "title": "Protección de puestos históricos entre obras",
       "items": [
-        "La recuperación de puestos antiguos por nombre comprueba la obra de origen. Si hay varias coincidencias, falta información de propiedad o no existe un candidato de la misma obra, se conservan las referencias y horas originales para revisión."
+        "La recuperación de puestos antiguos por nombre comprueba la obra de origen. Si hay varias coincidencias, falta información de propiedad o no existe un candidato de la misma obra, se conservan las referencias y horas originales para revisión.",
+        "Si existen horas de un puesto histórico sin tarifa verificable, Nómina por obra identifica las asistencias y evita confirmar, exportar o cerrar un cálculo incompleto."
       ]
     },
     {
