@@ -1,6 +1,14 @@
 {
-  "version": "1.7.166",
+  "version": "1.7.167",
   "changelog": [
+    {
+      "version": "1.7.167",
+      "date": "2026-12-04",
+      "title": "Navegación unificada en escritorio",
+      "items": [
+        "El menú lateral comparte los iconos y destinos del menú móvil, con accesos diarios y semanales, secciones desplegables y modo compacto de preferencia local."
+      ]
+    },
     {
       "version": "1.7.166",
       "date": "2026-12-03",
