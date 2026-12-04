@@ -80,6 +80,13 @@ async function check(browser, origin, width) {
     } else {
         const box = () => page.$eval(sel,e=>({width:Math.round(e.getBoundingClientRect().width),padding:Math.round(parseFloat(getComputedStyle(document.body).paddingLeft))}));
         assert.deepEqual(await box(),{width:256,padding:256});
+        await page.waitForFunction(() => document.querySelector('.sidebar-rail-brand img')?.naturalWidth > 0);
+        assert.equal(await page.$eval('.sidebar-rail-brand img',e=>e.getAttribute('src')),'icon.svg');
+        assert.equal(await page.$('.sidebar-brand-box'),null);
+        const favorite = id => sel+' [data-dnav-frequent="'+id+'"]';
+        assert.equal(await page.$eval('.sidebar-frequent-hint',e=>e.textContent),'Sugeridas');
+        assert.equal(await page.$$eval('[data-dnav-frequent]',els=>els.length),3);
+        assert.equal(await page.$$eval('[data-dnav-frequent]',els=>els.every(e=>e.getBoundingClientRect().height>=44&&e.getBoundingClientRect().width>=44)),true);
         const group = id=>sel+' [data-dnav-section="'+id+'"]';
         const item = id=>sel+' [data-dnav-item="'+id+'"]';
         assert.equal(await page.$eval(item('attendance-day'), e=>e.getAttribute('aria-current')),'page');
@@ -89,6 +96,10 @@ async function check(browser, origin, width) {
         await page.click(item('employees'));
         await page.waitForFunction(()=>window.App.state.activeTab==='employees');
         await page.waitForFunction(()=>document.querySelector('[data-dnav-item="employees"]')?.getAttribute('aria-current')==='page');
+        await page.waitForFunction(()=>document.querySelector('[data-dnav-frequent="employees"]')?.getAttribute('aria-current')==='page');
+        const beforeRerender = await page.evaluate(()=>localStorage.getItem('sa.desktopNav.usage.v1'));
+        await page.evaluate(()=>window.render());await sleep(250);
+        assert.equal(await page.evaluate(()=>localStorage.getItem('sa.desktopNav.usage.v1')),beforeRerender);
         await page.click(sel+' [data-dnav-toggle]');await sleep(350);
         assert.deepEqual(await box(),{width:72,padding:72});
         await page.reload({waitUntil:'networkidle2'});await page.waitForSelector(sel+'[data-compact]',{visible:true});
@@ -99,13 +110,17 @@ async function check(browser, origin, width) {
         await page.focus(item('attendance-week')); await page.keyboard.press('Enter');
         await page.waitForFunction(()=>window.App.state.activeTab==='attendance'&&window.App.state.viewMode==='week');
         await page.waitForFunction(()=>document.querySelector('[data-dnav-item="attendance-week"]')?.getAttribute('aria-current')==='page');
+        await page.waitForSelector(favorite('employees'),{visible:true});
+        await page.click(favorite('employees'));
+        await page.waitForFunction(()=>window.App.state.activeTab==='employees');
+        await page.waitForFunction(()=>document.querySelector('[data-dnav-frequent="employees"]')?.getAttribute('aria-current')==='page');
         await page.emulateMediaFeatures([{name:'prefers-reduced-motion',value:'reduce'}]);
         assert.equal(await page.$eval(sel,e=>getComputedStyle(e).transitionDuration),'0s');
         if (process.env.SIDEBAR_SCREENSHOTS) await page.screenshot({path:path.join(process.env.SIDEBAR_SCREENSHOTS,'sa-desktop-nav-'+width+'.png')});
     }
     assert.deepEqual(errors,[]);
     await context.close();
-    console.log('PASS '+width+'px: responsive, sidebar visibility'+(width>=1024?', routes, keyboard, compact persistence, reduced motion':''));
+    console.log('PASS '+width+'px: responsive, sidebar visibility'+(width>=1024?', routes, logo, frequent shortcuts, keyboard, compact persistence, reduced motion':''));
 }
 (async()=>{
  const {default: puppeteer}=await import('puppeteer-core');
