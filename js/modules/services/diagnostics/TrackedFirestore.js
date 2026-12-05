@@ -1,9 +1,12 @@
 // Preserve Firebase's public argument/return contracts. No extra SDK reads,
 // listeners, writes or transaction attempts are introduced by diagnostics.
 const COLLECTIONS = new Set(['employees','positions','leaders','attendance','pettyCash','cashPeriods','projects','projectsV1','projectRegistryV1','projectAliasesV1','payrollClosures','payrollClosureClaims','snapshots']);
-export function instrumentFirestore(sdk, tracker, now=Date.now) {
+export function instrumentFirestore(sdk, tracker, now=Date.now, {getCurrentUid}={}) {
     const targets=new WeakMap();
-    const emit=event=>{try {tracker.record(event);} catch (_) {}};
+    const capture=()=>{try{return getCurrentUid?tracker.captureAccountContext?.(getCurrentUid())??null:undefined;}catch(_){return null;}};
+    const same=(a,b)=>{try{return tracker.sameAccountContext?.(a,b)===true;}catch(_){return false;}};
+    const emit=(event,context)=>{try {if(context===undefined)tracker.record(event);else tracker.record(event,context);} catch (_) {}};
+    const emitter=context=>event=>emit(event,context);
     const moduleOf=target=>{
         try {
             if(targets.has(target)) return targets.get(target);
@@ -22,7 +25,8 @@ export function instrumentFirestore(sdk, tracker, now=Date.now) {
             return {documents:docs,outcome:m?.hasPendingWrites?'pending':m?.fromCache===true?'cache':m?.fromCache===false?'server':'unknown'};
         } catch (_) {return {documents:0,outcome:'unknown'};}
     };
-    function timed(operation, target, call, read=false, reason='direct') {
+    function timed(operation, target, call, read=false, reason='direct', context=capture()) {
+        const emit=emitter(context);
         const module=moduleOf(target), start=now();
         emit({module,operation,reason,outcome:'attempt'});
         try {
@@ -43,6 +47,7 @@ export function instrumentFirestore(sdk, tracker, now=Date.now) {
         return q;
     };
     wrappers.onSnapshot=(...args)=>{
+        const emit=emitter(capture());
         const module=moduleOf(args[0]);
         // Current SA call sites use next/error callbacks. Also handle observer
         // overload and SnapshotListenOptions, without synthesizing callbacks.
@@ -88,23 +93,24 @@ export function instrumentFirestore(sdk, tracker, now=Date.now) {
             return ()=>{try{return unsubscribe();}finally{close();}};
         } catch(error){emit({module,operation:'listen',outcome:'error',error:error?.code||'unknown'});close();throw error;}
     };
-    function trackedWriter(writer, kind, writes) {
+    function trackedWriter(writer, kind, writes, context) {
         let proxy;
         proxy=new Proxy(writer,{get(target,prop){
             const method=Reflect.get(target,prop,target);
             if(typeof method!=='function') return method;
-            if(prop==='get' && kind==='transaction') return (...args)=>timed('transaction-read',args[0],()=>method.apply(target,args),true,'transaction');
+            if(prop==='get' && kind==='transaction') return (...args)=>timed('transaction-read',args[0],()=>method.apply(target,args),true,'transaction',context);
             if(['set','update','delete'].includes(prop)) return (...args)=>{
                 const result=method.apply(target,args);
                 const module=moduleOf(args[0]); writes[module]=(writes[module]||0)+1;
                 return result===target?proxy:result;
             };
-            if(prop==='commit' && kind==='batch') return (...args)=>finishCommit('batch',writes,()=>method.apply(target,args));
+            if(prop==='commit' && kind==='batch') return (...args)=>{const current=capture();return finishCommit('batch',writes,()=>method.apply(target,args),current===undefined?undefined:same(context,current)?current:null);};
             return method.bind(target);
         }});
         return proxy;
     }
-    function finishCommit(kind,writes,call){
+    function finishCommit(kind,writes,call,context){
+        const emit=emitter(context);
         const start=now();
         const publish=(outcome,error)=>{for(const [module,n] of Object.entries(writes)) emit({module,operation:kind+'-write',reason:kind,outcome,documents:outcome==='ok'?n:0,count:n,...(error?{error:error.code||'unknown'}:{})});};
         emit({module:'sync',operation:kind,outcome:'attempt'});
@@ -112,16 +118,16 @@ export function instrumentFirestore(sdk, tracker, now=Date.now) {
             error=>{publish('error',error);emit({module:'sync',operation:kind,outcome:'error',error:error?.code||'unknown',durationMs:now()-start});throw error;});}
         catch(error){publish('error',error);emit({module:'sync',operation:kind,outcome:'error',error:error?.code||'unknown'});throw error;}
     }
-    wrappers.writeBatch=(...args)=>trackedWriter(sdk.writeBatch(...args),'batch',{});
+    wrappers.writeBatch=(...args)=>trackedWriter(sdk.writeBatch(...args),'batch',{},capture());
     wrappers.runTransaction=(db,fn,...options)=>{
-        const writes={};
+        const writes={},context=capture(),emit=emitter(context);
         return finishCommit('transaction',writes,()=>sdk.runTransaction(db,tx=>{
             // SDK may call the callback more than once. Only final committed
             // attempt contributes write confirmations; reads remain attempts.
             for(const key of Object.keys(writes)) delete writes[key];
             emit({module:'sync',operation:'transaction',outcome:'start',reason:'transaction'});
-            return fn(trackedWriter(tx,'transaction',writes));
-        },...options));
+            return fn(trackedWriter(tx,'transaction',writes,context));
+        },...options),context);
     };
     return wrappers;
 }

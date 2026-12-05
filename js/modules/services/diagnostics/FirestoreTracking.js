@@ -1,3 +1,4 @@
+import { createAccountObservationStorage } from './AccountObservationStorage.js';
 import { sanitizeIntegrityRound, INTEGRITY_ROUND_LIMIT } from './IntegrityDiagnostics.js';
 // Local-only, bounded telemetry. Never store a document path, payload,
 // account identifier, query arguments, error message, or stack trace.
@@ -15,11 +16,104 @@ const number = value => Number.isFinite(value) ? Math.max(0, Math.min(1e9, Math.
 const choice = (set, value, fallback) => set.has(value) ? value : fallback;
 
 export function createFirestoreTracker({ now = Date.now, storage = () => globalThis.indexedDB,
-    schedule = fn => setTimeout(fn, 3000), session = globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2) } = {}) {
+    schedule = fn => setTimeout(fn, 3000), cryptoProvider = () => globalThis.crypto, session = globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2) } = {}) {
     const startedAt = now();
     let day = Math.floor(startedAt/DAY), counters = {}, recent = [], integrityRounds = [], timer = false;
     let counterSize = 0, overflowEvents = 0, paused = false;
     let database, saving = Promise.resolve(), storageStatus = 'not-yet-saved';
+    // F15-A1: attribution by initiating auth context. Raw UID is never serialized.
+    // Tokens carry no readable identity and are invalidated by wipe/eviction.
+    const accountBuckets = new Map();
+    let activeUid = null, generation = 0, tokens = new WeakMap();
+    let unattributed = {},bucketSequence=0,accountSaving=Promise.resolve(),accountStorageStatus='not-yet-saved',accountInvalidated=false;
+    const accountStorage=createAccountObservationStorage({storage,cryptoProvider,now});
+    const newBucket = () => ({current:{},late:{},overflow:0,at:0,key:session+':'+(++bucketSequence)});
+    function invalidateAccounts(){
+        accountInvalidated=true;activeUid=null;generation++;tokens=new WeakMap();accountBuckets.clear();unattributed={};
+    }
+    function flushAccounts(){
+        if(paused||accountInvalidated||!accountBuckets.size)return accountSaving;
+        const rows=[...accountBuckets.entries()].filter(([,b])=>b.at).map(([uid,b])=>({
+            uid,key:b.key,at:b.at,current:JSON.parse(JSON.stringify(b.current)),late:JSON.parse(JSON.stringify(b.late)),overflow:b.overflow
+        }));
+        accountSaving=accountSaving.catch(()=>{}).then(async()=>{
+            if(paused||accountInvalidated)return;
+            accountStorageStatus=await accountStorage.save(rows);
+            if(accountStorageStatus==='invalidated')invalidateAccounts();
+        });
+        return accountSaving;
+    }
+    async function accountReport(){
+        const uid=activeUid,epoch=generation;
+        if(!uid||accountInvalidated)return {...accountSnapshot(),storageStatus:accountInvalidated?'invalidated':accountStorageStatus};
+        await flushAccounts();
+        if(uid!==activeUid||epoch!==generation)return {authenticated:false,current:{},late:{},storageStatus:accountInvalidated?'invalidated':'stale-context'};
+        const result=await accountStorage.read(uid);
+        if(result.status==='invalidated')invalidateAccounts();
+        if(uid!==activeUid||epoch!==generation)return {authenticated:false,current:{},late:{},storageStatus:accountInvalidated?'invalidated':'stale-context'};
+        const local=accountSnapshot();
+        if(result.status!=='saved'||accountStorageStatus!=='saved')return {...local,storageStatus:'memory-only'};
+        const total={current:{},late:{},overflow:0};
+        for(const row of result.rows){
+            total.overflow+=Number(row.overflow)||0;
+            for(const kind of ['current','late']){
+                for(const [key,value] of Object.entries(row[kind]||{})){
+                    const c=total[kind][key]||(total[kind][key]={events:0,documents:0,durationMs:0,removed:0});
+                    for(const field of ['events','documents','durationMs','removed'])c[field]+=Number(value[field])||0;
+                }
+            }
+        }
+        return {...local,...total,scope:'persisted observations, current account, this browser origin; not billing',
+            storageStatus:'saved',retention:{maxSnapshots:80,daysSinceLastObservation:7,atCapacity:result.atCapacity},
+            limitations:'other tabs contribute their last saved snapshot; no cross-device aggregation'};
+    }
+    function setAuthenticatedAccount(uid) {
+        if(paused||accountInvalidated)return;
+        const next=typeof uid==='string'&&uid.length?uid:null;
+        if(next===activeUid)return;
+        generation++;
+        activeUid=next;
+        if(!next)return;
+        void accountStorage.initialize().catch(()=>{});
+        const bucket=accountBuckets.get(next)||newBucket();
+        accountBuckets.delete(next);
+        accountBuckets.set(next,bucket);
+        if(accountBuckets.size>16)void flushAccounts();
+        while(accountBuckets.size>16) accountBuckets.delete(accountBuckets.keys().next().value);
+    }
+    function captureAccountContext(uid) {
+        if(paused||accountInvalidated||!activeUid||uid!==activeUid)return null;
+        const token=Object.freeze({});
+        tokens.set(token,{uid:activeUid,generation,bucket:accountBuckets.get(activeUid)});
+        return token;
+    }
+    function sameAccountContext(a,b) {
+        const x=tokens.get(a),y=tokens.get(b);
+        return Boolean(x&&y&&x.uid===y.uid&&x.generation===y.generation&&x.bucket===y.bucket);
+    }
+    function addAccountObservation(event,key,token) {
+        if(accountInvalidated)return;
+        const meta=tokens.get(token);
+        const bucket=meta&&accountBuckets.get(meta.uid)===meta.bucket?meta.bucket:null;
+        if(bucket)bucket.at=event.at;
+        const partition=bucket?(meta.generation===generation?bucket.current:bucket.late):unattributed;
+        if(!partition[key]&&Object.keys(partition).length>=MAX_COUNTERS){
+            if(bucket)bucket.overflow+=event.count;
+            return;
+        }
+        const counter=partition[key]||(partition[key]={events:0,documents:0,durationMs:0,removed:0});
+        counter.events+=event.count;counter.documents+=event.documents;
+        counter.durationMs+=event.durationMs;counter.removed+=event.removed;
+    }
+    function accountSnapshot() {
+        const bucket=activeUid&&accountBuckets.get(activeUid);
+        return {schema:1,scope:'memory-only, current account, this tab; not billing',
+            attribution:'initiating authenticated context; late observations separated; unattributed is tab-wide',
+            authenticated:Boolean(bucket),current:JSON.parse(JSON.stringify(bucket?.current||{})),
+            late:JSON.parse(JSON.stringify(bucket?.late||{})),overflow:bucket?.overflow||0,
+            unattributed:JSON.parse(JSON.stringify(unattributed))};
+    }
+
     const snapshot = () => ({schema:1, session, day, startedAt, at:now(), overflowEvents, counters:JSON.parse(JSON.stringify(counters)), recent:recent.map(e=>({...e})),integrityRounds:integrityRounds.map(sanitizeIntegrityRound)});
     const order = (a,b) => (a.day-b.day) || ((a.at||0)-(b.at||0)) || ((a.startedAt||0)-(b.startedAt||0)) || String(a.key).localeCompare(String(b.key));
     function open() {
@@ -76,18 +170,19 @@ export function createFirestoreTracker({ now = Date.now, storage = () => globalT
         });
         return saving;
     }
-    function flush() { return paused ? Promise.resolve() : persist(snapshot()); }
+    function flush() { return paused ? Promise.resolve() : Promise.all([persist(snapshot()),flushAccounts()]); }
     // Full local wipe must not be undone by a pending telemetry timer.
     async function clear() {
-        paused=true; counters={}; recent=[]; integrityRounds=[]; counterSize=0; overflowEvents=0;
-        await saving.catch(()=>{});
+        paused=true; activeUid=null; generation++; tokens=new WeakMap(); accountBuckets.clear(); unattributed={}; counters={}; recent=[]; integrityRounds=[]; counterSize=0; overflowEvents=0;
+        await Promise.all([saving.catch(()=>{}),accountSaving.catch(()=>{})]);
+        const accountsCleared=await accountStorage.clear();
         try {
             const idb=storage();
-            if(!idb) { storageStatus='cleared'; return true; }
+            if(!idb) { storageStatus=accountsCleared?'cleared':'wipe-unverified'; return accountsCleared; }
             // Avoid creating an empty diagnostics database solely to wipe it.
             if(!database && typeof idb.databases==='function') {
                 const list=await idb.databases();
-                if(!list.some(d=>d.name===DB_NAME)) { storageStatus='cleared'; return true; }
+                if(!list.some(d=>d.name===DB_NAME)) { storageStatus=accountsCleared?'cleared':'wipe-unverified'; return accountsCleared; }
             }
             const db=await open();
             await new Promise((resolve,reject)=>{
@@ -95,11 +190,11 @@ export function createFirestoreTracker({ now = Date.now, storage = () => globalT
                 tx.oncomplete=resolve; tx.onabort=tx.onerror=()=>reject(Error('local-storage'));
                 tx.objectStore('sessions').clear();
             });
-            storageStatus='cleared';
-            return true;
+            storageStatus=accountsCleared?'cleared':'wipe-unverified';
+            return accountsCleared;
         } catch (err) { if(err?.name==='InvalidStateError') database=null; storageStatus='wipe-unverified'; return false; }
     }
-    function record(input={}) {
+    function record(input={}, accountContext=undefined) {
         try {
             if(paused) return;
             const nextDay=Math.floor(now()/DAY);
@@ -111,6 +206,7 @@ export function createFirestoreTracker({ now = Date.now, storage = () => globalT
                 ...(input.error ? {error:choice(ERRORS,input.error,'unknown')} : {})
             };
             const key = [event.module,event.operation,event.outcome,event.reason,...(event.error?[event.error]:[])].join('|');
+            if(accountContext!==undefined) { try { addAccountObservation(event,key,accountContext); } catch (_) {} }
             if(!counters[key] && counterSize < MAX_COUNTERS) { counters[key]={events:0,documents:0,durationMs:0,removed:0}; counterSize++; }
             const c=counters[key];
             if(c) { c.events += event.count; c.documents += event.documents; c.durationMs += event.durationMs; c.removed += event.removed; }
@@ -163,7 +259,7 @@ export function createFirestoreTracker({ now = Date.now, storage = () => globalT
         return {schema:1,source:'SDK client observations; NOT billable Firestore metrics',scope:'browser origin, all local sessions; no user identity', storageStatus,retention:{maxSessions:MAX_SESSIONS,days:7,historyAtCapacity:history.length>=MAX_SESSIONS-1},
             sessions:[...history.map(({key,...rest})=>rest),latest]};
     }
-    return {record,recordIntegrityRound,flush,report,snapshot,clear,isActive:()=>!paused};
+    return {record,recordIntegrityRound,flush,report,snapshot,clear,setAuthenticatedAccount,captureAccountContext,sameAccountContext,accountSnapshot,accountReport,isActive:()=>!paused};
 }
 
 export const firestoreTracker=createFirestoreTracker();
