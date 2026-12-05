@@ -1,0 +1,10 @@
+# F15-A1a — observación por contexto de autenticación
+Base 697744b8 (v1.7.169). Primer incremento de #416, no entrega completa.
+
+- Capturar contexto de inicio en operaciones SDK, listeners y transacciones. UID debe coincidir con identidad Auth observada; caso desconocido queda sin atribuir. Los tokens son objetos opacos, no contienen datos serializables. Cambios de UID/logout invalidan generación; respuestas tardías se contabilizan por contexto de inicio en partición late, no como cuota confirmada del autor actual.
+- Batch: si contexto de creación y commit no coinciden, no atribuir. No cambia llamadas SDK, parámetros, resultados ni reintentos.
+- Contadores separados en memoria, hasta 16 cuentas por pestaña y 512 claves por partición. Se conserva el agregado existente y su informe; no se serializan UIDs ni particiones de cuenta. accountSnapshot() es una interfaz interna del tracker, no UI nueva. "current" son observaciones no tardías acumuladas en esta pestaña para la cuenta activa, incluso si hubo sesiones anteriores; "late" no implica facturación de esa cuenta. "unattributed" es de toda la pestaña, no de la cuenta.
+- Borrado local invalida tokens y elimina particiones; el tracker queda pausado según contrato anterior. Fallo diagnóstico no debe bloquear operación.
+- 5 pruebas rojas iniciales en base (API de atribución inexistente) → 5 verdes; 4 casos adicionales: auth desconocida/desacuerdo, repetición de auth, expulsión por cap, agregado previo sin duplicación/filtración.
+- Pendientes A1b: persistencia pseudónima por cuenta con clave local y coordinación multipestaña, cobertura reload y cierre inesperado, borrado distribuido, atribuir fuentes lógicas save/integrity y medir sobrecarga. A2: ventanas temporales y detección de ráfagas. No hay límites, UI, control central ni medición de facturación en este incremento. No usar late/unattributed para imponer cuotas. La observación de auth no es garantía de credenciales efectivamente utilizadas por SDK.
+- Datos sintéticos únicamente, sin Firebase producción. Revisión independiente pendiente.
