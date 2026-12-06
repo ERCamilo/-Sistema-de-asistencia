@@ -125,6 +125,21 @@ body.has-sidebar {
 .sidebar-frequent-hint { font-size:10px; font-weight:400; color:var(--text-dim); }
 .sidebar-frequent .sidebar-item { font-size:12px; gap:7px; padding-inline:7px; }
 .sidebar-frequent .sidebar-label { white-space:normal; overflow-wrap:normal; }
+.sidebar-shortcuts { flex:none; display:grid; gap:0; min-width:0; }
+.sidebar-shortcut-groups { display:grid; gap:10px; min-width:0; }
+.sidebar-shortcut-row { display:grid; grid-template-columns:minmax(0,1fr) 44px; align-items:center; gap:0; min-width:0; }
+.sidebar-shortcut-row:not(:has(.sidebar-pin)) { grid-template-columns:minmax(0,1fr); }
+.sidebar-shortcut-row > .sidebar-item { gap:5px; padding-inline:6px; font-size:12px; }
+.sidebar-shortcut-row .sidebar-label { white-space:normal; overflow-wrap:anywhere; }
+.sidebar-shortcut-row > .sidebar-item .sidebar-icon { width:19px; height:19px; }
+.sidebar-pin { width:44px; height:44px; display:grid; place-items:center; color:var(--text-dim); background:transparent; border:0; border-radius:11px; cursor:pointer; transition:color var(--dur-fast,160ms) ease,background var(--dur-fast,160ms) ease; }
+.sidebar-pin svg { width:17px; height:17px; opacity:.8; }
+.sidebar-pin[aria-pressed=true] { color:var(--accent); }
+.sidebar-pin[aria-pressed=true] svg { fill:color-mix(in srgb,var(--accent) 22%,transparent); opacity:1; }
+.sidebar-pin:hover,.sidebar-pin:focus-visible { background:var(--hover); color:var(--text); }
+.sidebar-pin:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+.sidebar-pin-status { color:var(--text-dim); font-size:11px; line-height:1.3; padding-inline:7px; }
+.sidebar-pin-status:not(:empty) { padding-top:6px; }
 .sidebar-panel[hidden] { display:none!important; }
 .sidebar-panel { animation:sidebarPanelIn var(--dur-base,220ms) var(--ease-out,ease-out) both; }
 @keyframes sidebarPanelIn { from { opacity:0;transform:translateX(-6px); } to { opacity:1;transform:none; } }
@@ -143,7 +158,7 @@ body.has-sidebar {
     .app-sidebar[data-compact] .sidebar-secondary { opacity:0; transform:translateX(-8px); pointer-events:none; }
 }
 @media (prefers-reduced-motion:reduce) {
-    body.has-sidebar,body.has-sidebar .app-sidebar,.sidebar-item,.sidebar-toggle,.sidebar-secondary { transition:none; }
+    body.has-sidebar,body.has-sidebar .app-sidebar,.sidebar-item,.sidebar-toggle,.sidebar-secondary,.sidebar-pin { transition:none; }
     .sidebar-panel { animation:none; }
     .sidebar-item:active,.sidebar-toggle:active { transform:none; }
 }
