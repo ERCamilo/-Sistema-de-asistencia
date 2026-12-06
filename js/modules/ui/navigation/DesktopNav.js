@@ -47,7 +47,7 @@ export function createDesktopNav({ doc = document, win = window, getState = () =
         const frequent = suggested ? SUGGESTED.map(id => available.find(entry => entry.id === id)).filter(Boolean) : ranked;
         const row = (entry, type) => `<div class="sidebar-shortcut-row"><button type="button" class="sidebar-item sidebar-child${entry.id === active ? ' active' : ''}" data-dnav-${type}="${entry.id}" aria-label="${escape(itemLabel(entry))}" title="${escape(entry.desc)}"${entry.id === active ? ' aria-current="page"' : ''}><span class="sidebar-icon">${navIcon(entry.id)}</span><span class="sidebar-label">${escape(itemLabel(entry))}</span></button>${pinButton(entry)}</div>`;
         return `${fixed.length ? `<nav class="sidebar-frequent sidebar-pinned" aria-label="Pantallas fijadas"><div class="sidebar-frequent-heading"><span>Favoritas</span><span class="sidebar-frequent-hint">${fixed.length}/${PIN_LIMIT}</span></div><div class="sidebar-subitems">${fixed.map(entry => row(entry, 'pinned')).join('')}</div></nav>` : ''}
-        ${frequent.length ? `<nav class="sidebar-frequent" aria-label="Pantallas más usadas"><div class="sidebar-frequent-heading"><span>Más usadas</span>${suggested ? '<span class="sidebar-frequent-hint">Sugeridas</span>' : ''}</div><div class="sidebar-subitems">${frequent.map(entry => row(entry, 'frequent')).join('')}</div></nav>` : ''}
+        ${!fixed.length && frequent.length ? `<nav class="sidebar-frequent" aria-label="Pantallas más usadas"><div class="sidebar-frequent-heading"><span>Más usadas</span>${suggested ? '<span class="sidebar-frequent-hint">Sugeridas</span>' : ''}</div><div class="sidebar-subitems">${frequent.map(entry => row(entry, 'frequent')).join('')}</div></nav>` : ''}
         `;
     }
 

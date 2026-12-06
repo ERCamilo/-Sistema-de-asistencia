@@ -127,15 +127,17 @@ body.has-sidebar {
 .sidebar-frequent .sidebar-label { white-space:normal; overflow-wrap:normal; }
 .sidebar-shortcuts { flex:none; display:grid; gap:0; min-width:0; }
 .sidebar-shortcut-groups { display:grid; gap:10px; min-width:0; }
-.sidebar-shortcut-row { display:grid; grid-template-columns:minmax(0,1fr) 44px; align-items:center; gap:0; min-width:0; }
+.sidebar-shortcut-row { display:grid; grid-template-columns:minmax(0,1fr) 28px; align-items:center; gap:0; min-width:0; }
 .sidebar-shortcut-row:not(:has(.sidebar-pin)) { grid-template-columns:minmax(0,1fr); }
 .sidebar-shortcut-row > .sidebar-item { gap:5px; padding-inline:6px; font-size:12px; }
 .sidebar-shortcut-row .sidebar-label { white-space:normal; overflow-wrap:anywhere; }
 .sidebar-shortcut-row > .sidebar-item .sidebar-icon { width:19px; height:19px; }
-.sidebar-pin { width:44px; height:44px; display:grid; place-items:center; color:var(--text-dim); background:transparent; border:0; border-radius:11px; cursor:pointer; transition:color var(--dur-fast,160ms) ease,background var(--dur-fast,160ms) ease; }
-.sidebar-pin svg { width:17px; height:17px; opacity:.8; }
+.sidebar-pin { width:28px; height:44px; display:grid; place-items:center; color:var(--text-dim); background:transparent; border:0; border-radius:11px; cursor:pointer; transition:color var(--dur-fast,160ms) ease,background var(--dur-fast,160ms) ease; }
+.sidebar-pin svg { width:13px; height:13px; opacity:.48; }
+.sidebar-shortcut-row:hover .sidebar-pin svg,.sidebar-pin:focus-visible svg { opacity:1; }
 .sidebar-pin[aria-pressed=true] { color:var(--accent); }
-.sidebar-pin[aria-pressed=true] svg { fill:color-mix(in srgb,var(--accent) 22%,transparent); opacity:1; }
+.sidebar-pin[aria-pressed=true] svg { fill:color-mix(in srgb,var(--accent) 12%,transparent); opacity:.85; }
+@media (pointer:coarse) { .sidebar-shortcut-row:has(.sidebar-pin) { grid-template-columns:minmax(0,1fr) 44px; } .sidebar-pin { width:44px; } }
 .sidebar-pin:hover,.sidebar-pin:focus-visible { background:var(--hover); color:var(--text); }
 .sidebar-pin:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
 .sidebar-pin-status { color:var(--text-dim); font-size:11px; line-height:1.3; padding-inline:7px; }

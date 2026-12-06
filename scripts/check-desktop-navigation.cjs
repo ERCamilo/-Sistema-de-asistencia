@@ -90,13 +90,14 @@ async function check(browser, origin, width) {
         const pin = id => sel+' [data-dnav-shortcuts] [data-dnav-pin="'+id+'"]';
         await page.focus(pin('employees')); await page.keyboard.press('Enter');
         await page.waitForSelector('[data-dnav-pinned="employees"]',{visible:true});
-        assert.equal(await page.$(favorite('employees')),null);
+        assert.equal(await page.$$eval('[data-dnav-frequent]',els=>els.length),0);
         assert.equal(await page.evaluate(()=>window.App.state.activeTab),'attendance');
         assert.equal(await page.$eval(pin('employees'),e=>e.getAttribute('aria-pressed')),'true');
-        assert.equal(await page.$eval(pin('employees'),e=>e.getBoundingClientRect().width>=44&&e.getBoundingClientRect().height>=44),true);
+        assert.equal(await page.$eval(pin('employees'),e=>e.getBoundingClientRect().width>=24&&e.getBoundingClientRect().width<=32&&e.getBoundingClientRect().height>=44),true);
         await page.click(pin('employees'));
         await page.waitForSelector(favorite('employees'),{visible:true});
         assert.equal(await page.$('[data-dnav-pinned="employees"]'),null);
+        assert.equal(await page.$$eval('[data-dnav-frequent]',els=>els.length),3);
         const group = id=>sel+' [data-dnav-section="'+id+'"]';
         const item = id=>sel+' [data-dnav-item="'+id+'"]';
         assert.equal(await page.$eval(item('attendance-day'), e=>e.getAttribute('aria-current')),'page');
@@ -123,7 +124,7 @@ async function check(browser, origin, width) {
         await page.waitForFunction(()=>window.App.state.activeTab==='attendance'&&window.App.state.viewMode==='week');
         await page.waitForFunction(()=>document.querySelector('[data-dnav-item="attendance-week"]')?.getAttribute('aria-current')==='page');
         await page.waitForSelector('[data-dnav-pinned="employees"]',{visible:true});
-        assert.equal(await page.$(favorite('employees')),null);
+        assert.equal(await page.$$eval('[data-dnav-frequent]',els=>els.length),0);
         await page.click('[data-dnav-pinned="employees"]');
         await page.waitForFunction(()=>window.App.state.activeTab==='employees');
         await page.waitForFunction(()=>document.querySelector('[data-dnav-pinned="employees"]')?.getAttribute('aria-current')==='page');
