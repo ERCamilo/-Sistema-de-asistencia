@@ -24,7 +24,7 @@
 #settings-screen {
     --stg-bg: var(--panel, #131d2e);
     --stg-card-bg: var(--panel-2, #1b273d);
-    --stg-canvas: var(--bg, #0b1320);
+    --stg-canvas: #000;
     --stg-border-card: var(--border, #2a3a56);
     --stg-text-primary: var(--text, #f4f6fa);
     --stg-text-secondary: var(--text-dim, #a4b1c7);
@@ -41,7 +41,7 @@
 #settings-screen[data-settings-theme="high-contrast"] {
     --stg-bg: #11161d;
     --stg-card-bg: #18202a;
-    --stg-canvas: #0b0e11;
+    --stg-canvas: #000;
     --stg-border-card: #64748b;
     --stg-text-primary: #ffffff;
     --stg-text-secondary: #d5e0ec;
@@ -216,6 +216,10 @@
     border: 1px solid var(--stg-border-card);
     border-radius: 16px;
     overflow: visible;
+}
+
+#settings-screen .nav-tabs.stg-m3-tabs:has(.nav-tab:nth-child(4)) {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr));
 }
 
 #settings-screen .nav-tabs.stg-m3-tabs .nav-tab {
@@ -393,6 +397,10 @@
 #settings-screen [data-settings-tab-body] {
     position: relative;
     overflow-x: clip;
+}
+
+#settings-screen [data-settings-tab-body].is-pushing {
+    overflow: clip;
 }
 
 .stg-subpage {
@@ -1571,9 +1579,9 @@
 
 .settings-tool-group {
     margin-top: 14px;
-    border: 1px solid var(--border);
+    border: 1px solid var(--stg-border-card);
     border-radius: 16px;
-    background: var(--panel-2);
+    background: var(--stg-bg);
     overflow: hidden;
 }
 
@@ -1586,7 +1594,7 @@
     min-height: 44px;
     padding: 14px 16px;
     cursor: pointer;
-    color: var(--text);
+    color: var(--stg-text-primary);
 }
 
 .settings-tool-group > summary::-webkit-details-marker {
@@ -1598,8 +1606,8 @@
     width: 8px;
     height: 8px;
     flex: none;
-    border-right: 2px solid var(--text-dim);
-    border-bottom: 2px solid var(--text-dim);
+    border-right: 2px solid var(--stg-text-secondary);
+    border-bottom: 2px solid var(--stg-text-secondary);
     transform: rotate(-45deg);
     transition: transform 0.2s ease;
     margin-right: 4px;
@@ -1615,7 +1623,7 @@
 }
 
 .settings-tool-group > summary small {
-    color: var(--text-dim);
+    color: var(--stg-text-secondary);
     font-size: 0.8rem;
     line-height: 1.45;
 }
@@ -1765,11 +1773,64 @@
     transition: box-shadow 0.3s ease;
 }
 
+/* ─── Banner Modo Desarrollador y tarjetas en Pruebas ─── */
+.stg-dev-banner {
+    background: var(--stg-bg);
+    border: 1px solid var(--stg-border-card);
+    border-radius: var(--stg-radius);
+    padding: 14px 16px;
+    margin-bottom: 18px;
+    display: grid;
+    gap: 12px;
+}
+
+.stg-dev-banner-head {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+}
+
+.stg-dev-banner-head > div {
+    min-width: 0;
+    flex: 1 1 auto;
+}
+
+.stg-dev-banner-head h3 {
+    margin: 0;
+    color: var(--stg-text-primary);
+    font-size: 0.96rem;
+    font-weight: 700;
+}
+
+.stg-dev-banner-head p {
+    margin: 4px 0 0;
+    color: var(--stg-text-secondary);
+    font-size: 0.8rem;
+    line-height: 1.4;
+}
+
+.stg-subpage .stg-card {
+    background: var(--stg-bg);
+    border-radius: var(--stg-radius);
+    padding: 16px;
+}
+
+.stg-subpage .stg-card h3,
+.stg-subpage .stg-card h4 {
+    margin: 0 0 10px;
+    color: var(--stg-text-primary);
+    font-size: 0.96rem;
+    font-weight: 700;
+}
+
 /* ─── Refinamientos Alto Contraste (Obra / Campo) ─── */
 #settings-screen[data-settings-theme="high-contrast"] .stg-m3-group,
 #settings-screen[data-settings-theme="high-contrast"] .stg-search-bar,
 #settings-screen[data-settings-theme="high-contrast"] .nav-tabs.stg-m3-tabs,
 #settings-screen[data-settings-theme="high-contrast"] .stg-panel,
+#settings-screen[data-settings-theme="high-contrast"] .stg-card,
+#settings-screen[data-settings-theme="high-contrast"] .stg-choice-option,
+#settings-screen[data-settings-theme="high-contrast"] .settings-tool-group,
 #settings-screen[data-settings-theme="high-contrast"] .stg-theme-option {
     border-width: 2px;
 }

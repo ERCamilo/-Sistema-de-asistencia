@@ -1,6 +1,15 @@
 {
-  "version": "1.7.170",
+  "version": "1.7.171",
   "changelog": [
+    {
+      "version": "1.7.171",
+      "date": "2026-12-07",
+      "title": "Pestaña Pruebas renovada y transiciones sin cortes",
+      "items": [
+        "Organiza la pestaña Pruebas en categorías y subpantallas enfocadas al estilo Android manteniendo todas las funciones experimentales y herramientas de desarrollo.",
+        "Suaviza la transición Push Nativo fijando la altura y el fondo continuo entre pantallas para evitar cortes, parpadeos o saltos al entrar o volver."
+      ]
+    },
     {
       "version": "1.7.170",
       "date": "2026-12-07",

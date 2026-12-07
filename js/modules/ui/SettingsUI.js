@@ -37,8 +37,10 @@ import { StorageSummary, SyncCard, SyncSummary, getSettingsSyncStatus, attachSet
 import {
     DATA_SECTION_BY_ID,
     GENERAL_SECTION_BY_ID,
+    TESTS_SECTION_BY_ID,
     buildDataSubtitles,
     buildGeneralSubtitles,
+    buildTestsSubtitles,
     searchSettings,
     settingsIcon
 } from './settings/SettingsNavigationModel.js';
@@ -49,11 +51,15 @@ export { SyncCard, refreshDeviceSettingsDiagnostics } from './settings/SettingsD
 // ============================================
 const _nav = {
     lastTab: null,
-    sections: { general: null, data: null },
+    sections: { general: null, data: null, tests: null },
     searchQuery: '',
     pendingSection: null,
     pendingFocusId: null
 };
+
+function _hasDrilldownHub(tab) {
+    return tab === 'general' || tab === 'data' || tab === 'tests';
+}
 
 const _PUSH_DURATION_MS = 280;
 const _PUSH_EASING = 'cubic-bezier(0.2, 0, 0, 1)';
@@ -83,11 +89,22 @@ function _stripGhostAttrs(root) {
     }
 }
 
+function _resolveSurfaceBg(el) {
+    let cur = el;
+    while (cur && cur.nodeType === 1) {
+        const bg = typeof window !== 'undefined' && window.getComputedStyle?.(cur)?.backgroundColor;
+        if (bg && bg !== 'transparent' && bg !== 'rgba(0, 0, 0, 0)') return bg;
+        cur = cur.parentElement;
+    }
+    return '#000000';
+}
+
 export function _resetSettingsNavState() {
     _cancelPushTransition();
     _nav.lastTab = null;
     _nav.sections.general = null;
     _nav.sections.data = null;
+    _nav.sections.tests = null;
     _nav.searchQuery = '';
     _nav.pendingSection = null;
     _nav.pendingFocusId = null;
@@ -123,7 +140,7 @@ function _syncSectionView(tab, sectionId, doc = document) {
     }
 }
 
-function _transitionSectionPush(tab, targetSection, direction, doc = document) {
+function _transitionSectionPush(tab, targetSection, direction, doc = document, { onSettled } = {}) {
     _cancelPushTransition();
     const screen = doc.getElementById('settings-screen');
     const tabBody = screen?.querySelector('[data-settings-tab-body]');
@@ -140,31 +157,59 @@ function _transitionSectionPush(tab, targetSection, direction, doc = document) {
         && (outgoingEl.getBoundingClientRect?.().height || 0) > 0
     );
 
-    let ghost = null;
-    if (canAnimate) {
-        ghost = doc.createElement('div');
-        ghost.className = `stg-push-ghost ${direction === 'forward' ? 'is-under' : 'is-over'}`;
-        ghost.setAttribute('aria-hidden', 'true');
-        ghost.inert = true;
-        const clone = outgoingEl.cloneNode(true);
-        _stripGhostAttrs(clone);
-        ghost.appendChild(clone);
-        tabBody.appendChild(ghost);
-    }
-
-    _syncSectionView(tab, targetSection, doc);
-
-    const incomingEl = direction === 'forward'
-        ? [...(screen?.querySelectorAll('[data-settings-panel]') || [])].find(el => el.dataset.settingsPanel === targetSection)
-        : screen?.querySelector(`[data-settings-hub="${tab}"]`);
-
-    if (!canAnimate || !ghost || !incomingEl || typeof incomingEl.animate !== 'function') {
-        ghost?.remove();
+    if (!canAnimate) {
+        _syncSectionView(tab, targetSection, doc);
+        onSettled?.();
         return;
     }
 
+    const outH = outgoingEl.getBoundingClientRect().height;
+    const beforeTop = tabBody.getBoundingClientRect().top;
+    if ((screen.getBoundingClientRect?.().top ?? 0) < 0) {
+        screen.scrollIntoView?.({ block: 'start', behavior: 'auto' });
+    }
+    const afterTop = tabBody.getBoundingClientRect().top;
+    const offsetY = Math.min(0, beforeTop - afterTop);
+
     const isForward = direction === 'forward';
+    const ghost = doc.createElement('div');
+    ghost.className = `stg-push-ghost ${isForward ? 'is-under' : 'is-over'}`;
+    ghost.setAttribute('aria-hidden', 'true');
+    ghost.inert = true;
+    ghost.style.top = `${offsetY}px`;
+    const clone = outgoingEl.cloneNode(true);
+    _stripGhostAttrs(clone);
+    ghost.appendChild(clone);
+    tabBody.appendChild(ghost);
+
+    _syncSectionView(tab, targetSection, doc);
+
+    const incomingEl = isForward
+        ? [...(screen?.querySelectorAll('[data-settings-panel]') || [])].find(el => el.dataset.settingsPanel === targetSection)
+        : screen?.querySelector(`[data-settings-hub="${tab}"]`);
+
+    if (!incomingEl || typeof incomingEl.animate !== 'function') {
+        ghost.remove();
+        onSettled?.();
+        return;
+    }
+
+    const inH = incomingEl.getBoundingClientRect?.().height || 0;
+    const visibleOutH = Math.max(0, outH + offsetY);
+    const stageH = Math.ceil(Math.max(visibleOutH, inH));
+    const surfaceBg = _resolveSurfaceBg(screen);
+
+    tabBody.classList.add('is-pushing');
+    if (stageH > 0) tabBody.style.minHeight = `${stageH}px`;
     incomingEl.classList.add('stg-push-active', isForward ? 'is-over' : 'is-under');
+
+    if (isForward) {
+        if (stageH > 0) incomingEl.style.minHeight = `${stageH}px`;
+        incomingEl.style.background = surfaceBg;
+    } else {
+        ghost.style.minHeight = `${Math.ceil(Math.max(outH, stageH - offsetY))}px`;
+        ghost.style.background = surfaceBg;
+    }
 
     const ghostFrames = isForward
         ? [{ transform: 'translateX(0%)', opacity: 1 }, { transform: 'translateX(-26%)', opacity: 0.45 }]
@@ -178,17 +223,22 @@ function _transitionSectionPush(tab, targetSection, direction, doc = document) {
     const animIncoming = incomingEl.animate(incomingFrames, timing);
 
     let cleaned = false;
-    const cleanup = () => {
+    const cleanup = (fromCancel = false) => {
         if (cleaned) return;
         cleaned = true;
         if (_activePushCleanup === cleanup) _activePushCleanup = null;
         try { animGhost.cancel(); } catch (_) { /* ignore */ }
         try { animIncoming.cancel(); } catch (_) { /* ignore */ }
         ghost.remove();
+        tabBody.classList.remove('is-pushing');
+        tabBody.style.minHeight = '';
         incomingEl.classList.remove('stg-push-active', 'is-over', 'is-under');
+        incomingEl.style.minHeight = '';
+        incomingEl.style.background = '';
+        if (!fromCancel) onSettled?.();
     };
     _activePushCleanup = cleanup;
-    Promise.allSettled([animGhost.finished, animIncoming.finished]).then(cleanup);
+    Promise.allSettled([animGhost.finished, animIncoming.finished]).then(() => cleanup(false));
 }
 
 function _refreshHubSubtitles(tab, doc = document) {
@@ -200,7 +250,9 @@ function _refreshHubSubtitles(tab, doc = document) {
         ? buildGeneralSubtitles(st, APP_CONFIG.VERSION)
         : tab === 'data'
             ? buildDataSubtitles(st, context.currentUser)
-            : null;
+            : tab === 'tests'
+                ? buildTestsSubtitles(st)
+                : null;
     if (!subtitles) return;
     for (const row of screen.querySelectorAll(`[data-settings-hub="${tab}"] [data-settings-action="open-settings-section"]`)) {
         const sub = subtitles[row.dataset.value];
@@ -275,7 +327,7 @@ function _renderSearchResults(doc = document) {
     }
 
     const tab = _currentSettingsTab(doc);
-    _syncSectionView(tab, tab === 'general' || tab === 'data' ? _nav.sections[tab] : null, doc);
+    _syncSectionView(tab, _hasDrilldownHub(tab) ? _nav.sections[tab] : null, doc);
     const tabContent = screen.querySelector('[data-settings-tab-body]');
     if (tabContent) tabContent.hidden = searching;
 }
@@ -287,6 +339,8 @@ function _revealPanelForField(panelId, doc = document) {
         _nav.sections.general = panelId;
     } else if (tab === 'data' && DATA_SECTION_BY_ID.has(panelId)) {
         _nav.sections.data = panelId;
+    } else if (tab === 'tests' && TESTS_SECTION_BY_ID.has(panelId)) {
+        _nav.sections.tests = panelId;
     } else {
         return;
     }
@@ -331,26 +385,30 @@ const _SETTINGS_ACTION_MAP = {
     'open-voice-settings': () => window.openVoiceSettings?.(),
     'open-settings-section': (sectionId) => {
         const tab = _currentSettingsTab();
-        if (tab !== 'general' && tab !== 'data') return;
+        if (!_hasDrilldownHub(tab)) return;
         _nav.sections[tab] = sectionId || null;
-        _transitionSectionPush(tab, _nav.sections[tab], 'forward', document);
-        const panel = [...document.querySelectorAll('[data-settings-panel]')]
-            .find(el => el.dataset.settingsPanel === sectionId);
-        panel?.querySelector('[data-settings-action="settings-back"]')?.focus({ preventScroll: true });
-        document.getElementById('settings-screen')?.scrollIntoView?.({ block: 'start', behavior: 'auto' });
+        _transitionSectionPush(tab, _nav.sections[tab], 'forward', document, {
+            onSettled: () => {
+                const panel = [...document.querySelectorAll('[data-settings-panel]')]
+                    .find(el => el.dataset.settingsPanel === sectionId);
+                panel?.querySelector('[data-settings-action="settings-back"]')?.focus({ preventScroll: true });
+            }
+        });
     },
     'settings-back': () => {
         const tab = _currentSettingsTab();
-        if (tab !== 'general' && tab !== 'data') return;
+        if (!_hasDrilldownHub(tab)) return;
         const prev = _nav.sections[tab];
         _nav.sections[tab] = null;
         _refreshHubSubtitles(tab, document);
-        _transitionSectionPush(tab, null, 'backward', document);
-        if (prev) {
-            const hubRow = [...document.querySelectorAll(`[data-settings-hub="${tab}"] [data-settings-action="open-settings-section"]`)]
-                .find(el => el.dataset.value === prev);
-            hubRow?.focus({ preventScroll: true });
-        }
+        _transitionSectionPush(tab, null, 'backward', document, {
+            onSettled: () => {
+                if (!prev) return;
+                const hubRow = [...document.querySelectorAll(`[data-settings-hub="${tab}"] [data-settings-action="open-settings-section"]`)]
+                    .find(el => el.dataset.value === prev);
+                hubRow?.focus({ preventScroll: true });
+            }
+        });
     },
     'clear-settings-search': () => {
         _nav.searchQuery = '';
@@ -389,7 +447,7 @@ const _SETTINGS_ACTION_MAP = {
             return;
         }
 
-        if (targetTab === 'general' || targetTab === 'data') {
+        if (_hasDrilldownHub(targetTab)) {
             _nav.sections[targetTab] = targetSection;
             _syncSectionView(targetTab, targetSection, document);
         }
@@ -837,6 +895,7 @@ function getIcons() { return context.icons; }
 
 /** Apply pending state updates before reading the form, preserving edited fields. */
 export function reconcileSettingsDraftBeforeSave(doc = document) {
+    _cancelPushTransition();
     const screen = doc.getElementById('settings-screen');
     if (!screen) return;
     const snapshot = captureSettingsDraft(doc);
@@ -881,6 +940,7 @@ function addSettingsSaveModes(html) {
 // ============================================
 
 export function SettingsTab() {
+    _cancelPushTransition();
     const state = getState();
 
     // Fallback para pestaña activa si está indefinida. Tests solo existe en
@@ -891,11 +951,11 @@ export function SettingsTab() {
 
     if (activeTab !== _nav.lastTab) {
         if (_nav.pendingSection && _nav.pendingSection.tab === activeTab) {
-            if (activeTab === 'general' || activeTab === 'data') {
+            if (_hasDrilldownHub(activeTab)) {
                 _nav.sections[activeTab] = _nav.pendingSection.section || null;
             }
             _nav.pendingSection = null;
-        } else if (activeTab === 'general' || activeTab === 'data') {
+        } else if (_hasDrilldownHub(activeTab)) {
             _nav.sections[activeTab] = null;
         }
         _nav.searchQuery = '';
@@ -906,7 +966,7 @@ export function SettingsTab() {
         _nav.sections.data = null;
     }
 
-    const activeSection = (activeTab === 'general' || activeTab === 'data') ? (_nav.sections[activeTab] || null) : null;
+    const activeSection = _hasDrilldownHub(activeTab) ? (_nav.sections[activeTab] || null) : null;
     const searching = Boolean(_nav.searchQuery.trim());
     const focusAfterRender = _nav.pendingFocusId;
     _nav.pendingFocusId = null;
@@ -934,6 +994,7 @@ export function SettingsTab() {
     }
 
     const visualTheme = state.settings?.settingsVisualTheme === 'high-contrast' ? 'high-contrast' : 'm3-dark';
+    const deviceStatusHTML = activeTab === 'data' ? SettingsDashboard({ hidden: searching || Boolean(activeSection) }) : '';
 
     return addSettingsSaveModes(`
                 <div id="settings-screen"
@@ -1001,13 +1062,12 @@ export function SettingsTab() {
                     </div>
 
                     <!-- Contenido de las Pestañas -->
-                    ${activeTab === 'data' ? SettingsDashboard({ hidden: searching || Boolean(activeSection) }) : ''}
                     <div data-settings-tab-body${searching ? ' hidden' : ''}>
                         ${activeTab === 'calendar' ? '<p class="settings-save-guide">Automático: se guarda al cambiar. Al guardar: confirma los cambios en la barra inferior.</p>' : ''}
                         ${activeTab === 'general' ? SettingsGeneralTab({ ...context, activeSection, version: APP_CONFIG.VERSION }) : ''}
-                        ${activeTab === 'data' ? SettingsDataTab({ ...context, activeSection }) : ''}
+                        ${activeTab === 'data' ? SettingsDataTab({ ...context, activeSection, deviceStatusHTML }) : ''}
                         ${activeTab === 'calendar' ? SettingsTabCalendar(calendarContext) : ''}
-                        ${activeTab === 'tests' ? SettingsTestsTab(context) : ''}
+                        ${activeTab === 'tests' ? SettingsTestsTab({ ...context, activeSection }) : ''}
                     </div>
 
                     <div class="stg-footer-minimal">

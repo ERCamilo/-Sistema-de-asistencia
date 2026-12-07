@@ -50,6 +50,7 @@ export function SettingsDataTab(context) {
     const state = context.state;
     const activeSection = context.activeSection || null;
     const currentUser = context.currentUser;
+    const deviceStatusHTML = context.deviceStatusHTML || '';
     const initials = (currentUser?.displayName || 'Usuario')
         .trim()
         .split(/\s+/)
@@ -95,6 +96,7 @@ export function SettingsDataTab(context) {
 
     const hubHTML = `
         <div class="stg-hub" data-settings-hub="data" ${activeSection ? 'hidden' : ''}>
+            ${deviceStatusHTML}
             ${accountHeroHTML}
             ${DATA_SECTION_GROUPS.map(group => {
                 const visibleItems = group.items.filter(item => !item.requiresAuth || !!currentUser);

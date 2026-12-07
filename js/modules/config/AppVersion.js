@@ -1,6 +1,7 @@
 // Release logic: pure data and injected IO, without browser globals.
-const APP_VERSION = '1.7.170';
+const APP_VERSION = '1.7.171';
 const CHANGELOG = [
+    { version: '1.7.171', date: '2026-12-07', title: 'Pestaña Pruebas renovada y transiciones sin cortes', items: ['Organiza la pestaña Pruebas en categorías y subpantallas enfocadas al estilo Android manteniendo todas las funciones experimentales y herramientas de desarrollo.', 'Suaviza la transición Push Nativo fijando la altura y el fondo continuo entre pantallas para evitar cortes, parpadeos o saltos al entrar o volver.'] },
     { version: '1.7.170', date: '2026-12-07', title: 'Temas visuales y navegación fluida en Ajustes', items: ['Agrega transición lateral Push Nativo con curva Material Emphasized, respuesta táctil Ripple estilo Android y selector de tema visual en Apariencia e interfaz.', 'Incluye Material 3 Oscuro por defecto, modo Alto contraste (Obra) para mayor legibilidad y la opción reservada para el futuro modo claro.'] },
     { version: '1.7.169', date: '2026-12-07', title: 'Menú de Ajustes renovado estilo móvil', items: ['Ajustes organiza General y Datos en categorías agrupadas con el estado actual visible en cada fila y subpantallas enfocadas con botón Atrás.', 'El buscador rápido encuentra cualquier ajuste al instante y te lleva directo a su sección, conservando tus cambios pendientes sin guardar.'] },
     { version: '1.7.168', date: '2026-12-04', title: 'Horas para todos los días visibles', items: ['En Asistencia semanal, el selector ajusta todos los días que aparecen en la tabla, incluso cuando se muestran varias semanas o una página del período de nómina.'] },

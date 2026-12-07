@@ -21,7 +21,8 @@ const ICON_PATHS = {
     database: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>',
     settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
     flask: '<path d="M9 3h6"/><path d="M10 3v6l-5.2 8.7A2 2 0 0 0 6.5 21h11a2 2 0 0 0 1.7-3.3L14 9V3"/><path d="M7.5 15h9"/>',
-    palette: '<circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.9 0 1.6-.7 1.6-1.6 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1 0-.9.7-1.6 1.6-1.6H16c3.3 0 6-2.7 6-6 0-5-4.5-8.6-10-8.6Z"/>'
+    palette: '<circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.9 0 1.6-.7 1.6-1.6 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1 0-.9.7-1.6 1.6-1.6H16c3.3 0 6-2.7 6-6 0-5-4.5-8.6-10-8.6Z"/>',
+    camera: '<path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/>'
 };
 
 export function settingsIcon(name, { size = 20, className = '' } = {}) {
@@ -147,12 +148,67 @@ export const DATA_SECTION_GROUPS = Object.freeze([
     }
 ]);
 
+export const TESTS_SECTION_GROUPS = Object.freeze([
+    {
+        id: 'experiments',
+        title: 'Funciones en prueba',
+        titleId: 'settings-experiments-title',
+        items: [
+            {
+                id: 'navigation',
+                title: 'Navegación y NFC',
+                icon: 'sliders',
+                tone: 'cyan',
+                desc: 'Barra inferior de 5 posiciones y prueba de lectura NFC'
+            },
+            {
+                id: 'camera',
+                title: 'Cámara de facturas',
+                icon: 'camera',
+                tone: 'sky',
+                desc: 'Cámara 2.0/2.1, recorte, enderezado y diagnóstico local'
+            },
+            {
+                id: 'pettycash',
+                title: 'Caja chica experimental',
+                icon: 'creditCard',
+                tone: 'green',
+                desc: 'Pantalla nueva de Caja chica e indicador de seguridad'
+            }
+        ]
+    },
+    {
+        id: 'tools',
+        title: 'Diagnóstico y herramientas',
+        items: [
+            {
+                id: 'diagnostics',
+                title: 'Pruebas y diagnóstico',
+                icon: 'shield',
+                tone: 'amber',
+                desc: 'Guía de inicio, suite automática y simulador de carga'
+            },
+            {
+                id: 'devtools',
+                title: 'Herramientas de desarrollo',
+                icon: 'wrench',
+                tone: 'slate',
+                desc: 'Conexión SplitX y vistas previas seguras de modales y avisos'
+            }
+        ]
+    }
+]);
+
 export const GENERAL_SECTION_BY_ID = new Map(
     GENERAL_SECTION_GROUPS.flatMap(group => group.items.map(item => [item.id, item]))
 );
 
 export const DATA_SECTION_BY_ID = new Map(
     DATA_SECTION_GROUPS.flatMap(group => group.items.map(item => [item.id, item]))
+);
+
+export const TESTS_SECTION_BY_ID = new Map(
+    TESTS_SECTION_GROUPS.flatMap(group => group.items.map(item => [item.id, item]))
 );
 
 export function buildGeneralSubtitles(state = {}, version = '') {
@@ -214,6 +270,20 @@ export function buildDataSubtitles(state = {}, currentUser = null) {
         storage: `${state.useIndexedDB ? 'IndexedDB' : 'LocalStorage'} · Exportar e importar .json`,
         health: 'Duplicados, obras e historial huérfano',
         danger: currentUser ? 'Reemplazar nube o borrar datos' : 'Borrado local total'
+    };
+}
+
+export function buildTestsSubtitles(state = {}) {
+    const s = state.settings || {};
+    const camOn = s.newReceiptCamera !== false;
+    const camLabel = camOn ? (s.receiptCamera21 === true ? 'Cámara 2.1' : 'Cámara 2.0') : 'Cámara nativa';
+
+    return {
+        navigation: `Barra nueva: ${s.newBottomNav === true ? 'Activa' : 'Apagada'} · Lectura NFC`,
+        camera: `${camLabel} · Recorte: ${s.receiptAutoCrop === true ? 'Sí' : 'No'} · Enderezar: ${s.receiptStraighten === true ? 'Sí' : 'No'}`,
+        pettycash: `Pantalla nueva: ${s.newPettyCashScreen === true ? 'Activa' : 'Apagada'} · Confianza: ${s.pettyCashReadConfidence === true ? 'Visible' : 'Oculta'}`,
+        diagnostics: 'Guía de inicio · Suite automática · Loader',
+        devtools: `SplitX (${s.splitxUrl ? 'Personalizada' : 'Oficial'}) · Modales y avisos`
     };
 }
 
@@ -515,16 +585,64 @@ export const SETTINGS_SEARCH_ITEMS = Object.freeze([
         keywords: 'borrar eliminar reemplazar nube local peligro reset'
     },
     {
-        id: 'tests-experiments',
-        title: 'Pruebas, barra inferior y cámara',
-        subtitle: 'Funciones experimentales, NFC, tests y SplitX',
-        category: 'Pruebas · Desarrollador',
-        icon: 'flask',
+        id: 'tests-nav-nfc',
+        title: 'Barra inferior de prueba y NFC',
+        subtitle: 'Barra de 5 posiciones y lectura de tarjetas NFC',
+        category: 'Pruebas · Funciones en prueba',
+        icon: 'sliders',
         tab: 'tests',
-        section: null,
+        section: 'navigation',
         focusId: 'newBottomNav',
         requiresDev: true,
-        keywords: 'pruebas tests desarrollador barra inferior camara nfc splitx'
+        keywords: 'pruebas tests desarrollador barra inferior navegacion nfc tarjeta'
+    },
+    {
+        id: 'tests-camera',
+        title: 'Cámara de facturas, recorte y enderezado',
+        subtitle: 'Versión 2.0/2.1, recorte automático y diagnóstico local',
+        category: 'Pruebas · Funciones en prueba',
+        icon: 'camera',
+        tab: 'tests',
+        section: 'camera',
+        focusId: 'newReceiptCamera',
+        requiresDev: true,
+        keywords: 'pruebas tests desarrollador camara facturas 2.1 recorte enderezar'
+    },
+    {
+        id: 'tests-pettycash',
+        title: 'Caja chica experimental y seguridad de lectura',
+        subtitle: 'Pantalla nueva de Caja chica e indicador de confianza',
+        category: 'Pruebas · Funciones en prueba',
+        icon: 'creditCard',
+        tab: 'tests',
+        section: 'pettycash',
+        focusId: 'newPettyCashScreen',
+        requiresDev: true,
+        keywords: 'pruebas tests desarrollador caja chica pantalla nueva confianza lectura'
+    },
+    {
+        id: 'tests-diagnostics',
+        title: 'Guía de inicio, suite automática y loader',
+        subtitle: 'Comprobar aplicación y simulación de pantalla de carga',
+        category: 'Pruebas · Diagnóstico y herramientas',
+        icon: 'shield',
+        tab: 'tests',
+        section: 'diagnostics',
+        focusId: 'settings-diagnostics-tools',
+        requiresDev: true,
+        keywords: 'pruebas tests diagnostico suite automatica guia inicio onboarding loader'
+    },
+    {
+        id: 'tests-devtools',
+        title: 'SplitX y vista previa de modales y avisos',
+        subtitle: 'URL personalizada de SplitX y muestras de desarrollo',
+        category: 'Pruebas · Diagnóstico y herramientas',
+        icon: 'wrench',
+        tab: 'tests',
+        section: 'devtools',
+        focusId: 'settings-development-tools',
+        requiresDev: true,
+        keywords: 'pruebas tests desarrollador splitx modales notificaciones vista previa'
     }
 ]);
 

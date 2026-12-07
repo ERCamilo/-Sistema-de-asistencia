@@ -2,8 +2,10 @@ import { SettingsTab, initSettingsUI, _resetSettingsNavState, commitAutoSaveOpti
 import {
     GENERAL_SECTION_GROUPS,
     DATA_SECTION_GROUPS,
+    TESTS_SECTION_GROUPS,
     buildGeneralSubtitles,
     buildDataSubtitles,
+    buildTestsSubtitles,
     normalizeSearchText,
     searchSettings
 } from '../modules/ui/settings/SettingsNavigationModel.js';
@@ -390,4 +392,85 @@ describe('Ajustes estilo Android — Temas visuales (Material 3, Alto contraste 
         expect(backBtn.querySelector('.stg-ripple-wave')).not.toBeNull();
     });
 });
+
+describe('Ajustes estilo Android — Pruebas (modo desarrollador)', () => {
+    test('renderiza el hub agrupado de Pruebas con sus 5 subpantallas y banner desarrollador', () => {
+        localStorage.setItem(DEV_MODE_KEY, '1');
+        setupSettings('tests');
+
+        const hub = document.querySelector('[data-settings-hub="tests"]');
+        expect(hub).not.toBeNull();
+        expect(hub.hidden).toBe(false);
+        expect(hub.querySelector('[data-developer-mode]')).not.toBeNull();
+        expect(document.getElementById('settings-experiments-title').textContent).toBe('Funciones en prueba');
+
+        const rows = [...hub.querySelectorAll('[data-settings-action="open-settings-section"]')].map(el => el.dataset.value);
+        const expected = TESTS_SECTION_GROUPS.flatMap(g => g.items.map(i => i.id));
+        expect(rows).toEqual(expected);
+
+        for (const id of expected) {
+            const panel = document.querySelector(`[data-settings-panel="${id}"]`);
+            expect(panel).not.toBeNull();
+            expect(panel.hidden).toBe(true);
+        }
+
+        const subs = buildTestsSubtitles({ settings: { newBottomNav: true, receiptCamera21: true, receiptAutoCrop: true } });
+        expect(subs.navigation).toContain('Activa');
+        expect(subs.camera).toContain('Cámara 2.1');
+        expect(subs.camera).toContain('Recorte: Sí');
+    });
+
+    test('abrir una categoría en Pruebas activa AppHistory, conserva experimentos fuera de details y ← actualiza subtítulos', () => {
+        localStorage.setItem(DEV_MODE_KEY, '1');
+        setupSettings('tests');
+
+        const hub = document.querySelector('[data-settings-hub="tests"]');
+        hub.querySelector('[data-value="camera"]').click();
+
+        const cameraPanel = document.querySelector('[data-settings-panel="camera"]');
+        expect(hub.hidden).toBe(true);
+        expect(cameraPanel.hidden).toBe(false);
+        expect(cameraPanel.getAttribute('data-history-layer')).toBe('on');
+        expect(document.getElementById('receiptAutoCrop').closest('details')).toBeNull();
+
+        stateManager.batchSetState(raw => { raw.settings.receiptAutoCrop = true; });
+        cameraPanel.querySelector('[data-settings-action="settings-back"]').click();
+
+        expect(hub.hidden).toBe(false);
+        expect(cameraPanel.hidden).toBe(true);
+        expect(hub.querySelector('[data-value="camera"] small').textContent).toContain('Recorte: Sí');
+    });
+
+    test('buscar "camara" y "splitx" en modo desarrollador abre la subpantalla correspondiente en Pruebas', () => {
+        localStorage.setItem(DEV_MODE_KEY, '1');
+        setupSettings('general');
+
+        window.changeSettingsTab = jest.fn((nextTab) => {
+            stateManager.batchSetState(raw => { raw.settingsActiveTab = nextTab; });
+            document.body.innerHTML = SettingsTab();
+        });
+
+        const input = document.getElementById('settingsSearchInput');
+        input.value = 'camara';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        const camHit = [...document.querySelectorAll('[data-settings-action="jump-settings-result"]')]
+            .find(btn => btn.dataset.tab === 'tests' && btn.dataset.section === 'camera');
+        expect(camHit).toBeTruthy();
+        camHit.click();
+
+        expect(document.querySelector('[data-settings-panel="camera"]').hidden).toBe(false);
+        expect(document.getElementById('settings-screen').dataset.settingsDraftTab).toBe('tests');
+
+        const input2 = document.getElementById('settingsSearchInput');
+        input2.value = 'splitx';
+        input2.dispatchEvent(new Event('input', { bubbles: true }));
+        const splitxHit = [...document.querySelectorAll('[data-settings-action="jump-settings-result"]')]
+            .find(btn => btn.dataset.tab === 'tests' && btn.dataset.section === 'devtools');
+        expect(splitxHit).toBeTruthy();
+        splitxHit.click();
+
+        expect(document.querySelector('[data-settings-panel="devtools"]').hidden).toBe(false);
+    });
+});
+
 
