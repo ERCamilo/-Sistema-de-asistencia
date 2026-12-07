@@ -19,6 +19,7 @@ import {
 } from '../modules/ui/settings/SettingsDraftBar.js';
 import { clearSettingsFormErrors, showSettingsFieldError } from '../modules/ui/settings/SettingsFormFeedback.js';
 import { DEV_MODE_KEY } from '../modules/ui/settings/DeveloperMode.js';
+import { APP_CONFIG } from '../modules/config/Config.js';
 
 jest.mock('../modules/services/PersistenceService.js', () => ({ saveApplicationData: jest.fn() }));
 
@@ -101,12 +102,13 @@ describe('SettingsNavigationModel — modelo puro y buscador', () => {
     test('subtítulos dinámicos reflejan estado actual en General y Datos', () => {
         const gen = buildGeneralSubtitles({
             settings: { ...BASE_SETTINGS, weatherEnabled: true, loansCapacityStyle: 'stacked', loansKpiDensity: 'compact' }
-        }, '1.7.169');
+        });
         expect(gen.company).toContain('Constructora Horizonte');
         expect(gen.appearance).toContain('Clima activo');
         expect(gen.loans).toContain('Barra multicapa');
         expect(gen.loans).toContain('Vista minimalista');
-        expect(gen.about).toContain('Versión 1.7.169');
+        expect(gen.maintenance).toContain('Ayuda:');
+        expect(gen.about).toBeUndefined();
 
         const dataSignedIn = buildDataSubtitles({
             useIndexedDB: true,
@@ -131,7 +133,7 @@ describe('Ajustes estilo Android — Hub y subpantallas en General', () => {
         expect(sections).toEqual(GENERAL_SECTION_GROUPS.map(g => g.title));
 
         const rows = [...hub.querySelectorAll('[data-settings-action="open-settings-section"]')].map(el => el.dataset.value);
-        expect(rows).toEqual(['company', 'appearance', 'attendance', 'loans', 'maintenance', 'about']);
+        expect(rows).toEqual(['company', 'appearance', 'attendance', 'loans', 'maintenance']);
 
         expect(hub.querySelector('[data-settings-action="open-voice-settings"]')).not.toBeNull();
         expect(hub.textContent).toContain('Constructora Horizonte');
@@ -472,5 +474,108 @@ describe('Ajustes estilo Android — Pruebas (modo desarrollador)', () => {
         expect(document.querySelector('[data-settings-panel="devtools"]').hidden).toBe(false);
     });
 });
+
+describe('Ajustes estilo Android — Tarjeta unificada de aplicación, versión e instalación', () => {
+    test('muestra una sola tarjeta en los hubs (General, Datos, Calendario, Pruebas) y la oculta al abrir subpantallas o buscar', () => {
+        for (const tab of ['general', 'data', 'calendar', 'tests']) {
+            if (tab === 'tests') localStorage.setItem(DEV_MODE_KEY, '1');
+            else localStorage.removeItem(DEV_MODE_KEY);
+            setupSettings(tab);
+
+            const cards = document.querySelectorAll('#settings-app-card[data-settings-app-card]');
+            expect(cards).toHaveLength(1);
+            const card = cards[0];
+            expect(card.hidden).toBe(false);
+            expect(card.textContent).toContain(`Versión ${APP_CONFIG.VERSION}`);
+            expect(card.querySelector('#settings-version-tap-btn')).not.toBeNull();
+            expect(card.querySelector('#install-pwa-button')).not.toBeNull();
+            expect(card.querySelector('#settings-check-updates-btn')).not.toBeNull();
+            expect(card.querySelector('#settings-repair-app-btn')).not.toBeNull();
+            expect(card.querySelector('#settings-whats-new-btn')).not.toBeNull();
+            expect(card.querySelector('#install-pwa-status')).not.toBeNull();
+            expect(card.querySelector('#app-update-status')).not.toBeNull();
+            expect(card.querySelector('#settings-install-manual')).not.toBeNull();
+        }
+
+        setupSettings('general');
+        const card = document.getElementById('settings-app-card');
+        document.querySelector('[data-settings-hub="general"] [data-value="company"]').click();
+        expect(card.hidden).toBe(true);
+        document.querySelector('[data-settings-panel="company"] [data-settings-action="settings-back"]').click();
+        expect(card.hidden).toBe(false);
+
+        const search = document.getElementById('settingsSearchInput');
+        search.value = 'clima';
+        search.dispatchEvent(new Event('input', { bubbles: true }));
+        expect(card.hidden).toBe(true);
+        document.querySelector('[data-settings-action="clear-settings-search"]').click();
+        expect(card.hidden).toBe(false);
+    });
+
+    test('tocar 7 veces la versión desde Datos abre Pruebas y volver a tocar 7 veces desde Pruebas la oculta', () => {
+        const notify = jest.fn();
+        window.showNotification = notify;
+        window.changeSettingsTab = jest.fn((nextTab) => {
+            stateManager.batchSetState(raw => { raw.settingsActiveTab = nextTab; });
+            document.body.innerHTML = SettingsTab();
+        });
+
+        try {
+            setupSettings('data');
+            for (let i = 0; i < 7; i++) {
+                document.getElementById('settings-version-tap-btn').click();
+            }
+            expect(localStorage.getItem(DEV_MODE_KEY)).toBe('1');
+            expect(window.changeSettingsTab).toHaveBeenLastCalledWith('tests');
+            expect(document.querySelector('[data-settings-hub="tests"]')).not.toBeNull();
+
+            for (let i = 0; i < 7; i++) {
+                document.getElementById('settings-version-tap-btn').click();
+            }
+            expect(localStorage.getItem(DEV_MODE_KEY)).toBeNull();
+            expect(window.changeSettingsTab).toHaveBeenLastCalledWith('general');
+            expect(document.querySelector('[data-settings-action="change-settings-tab"][data-value="tests"]')).toBeNull();
+        } finally {
+            delete window.showNotification;
+        }
+    });
+
+    test('Instalar app delega a handleInstallPWA si existe y abre los pasos manuales como respaldo si no está', () => {
+        setupSettings('general');
+        const installBtn = document.getElementById('install-pwa-button');
+        const manual = document.getElementById('settings-install-manual');
+        expect(manual.open).toBe(false);
+
+        installBtn.click();
+        expect(manual.open).toBe(true);
+        installBtn.click();
+        expect(manual.open).toBe(false);
+
+        window.handleInstallPWA = jest.fn();
+        try {
+            installBtn.click();
+            expect(window.handleInstallPWA).toHaveBeenCalledTimes(1);
+            expect(manual.open).toBe(false);
+        } finally {
+            delete window.handleInstallPWA;
+        }
+    });
+
+    test('buscar instalar, actualizar, reparar o pruebas apunta a la tarjeta unificada y Dirección de SA vive en Ayuda, Mini y soporte', () => {
+        expect(searchSettings('instalar', { developerMode: false }).some(i => i.focusId === 'install-pwa-button' && i.section === null)).toBe(true);
+        expect(searchSettings('actualizar', { developerMode: false }).some(i => i.focusId === 'settings-check-updates-btn' && i.section === null)).toBe(true);
+        expect(searchSettings('reparar', { developerMode: false }).some(i => i.focusId === 'settings-repair-app-btn' && i.section === null)).toBe(true);
+        expect(searchSettings('pruebas', { developerMode: false }).some(i => i.focusId === 'settings-check-updates-btn' && i.section === null)).toBe(true);
+
+        setupSettings('general');
+        document.querySelector('[data-settings-hub="general"] [data-value="maintenance"]').click();
+        const maintenancePanel = document.querySelector('[data-settings-panel="maintenance"]');
+        expect(maintenancePanel.hidden).toBe(false);
+        expect(maintenancePanel.querySelector('[data-settings-current-address]')).not.toBeNull();
+        expect(maintenancePanel.querySelector('[data-settings-current-origin]')).not.toBeNull();
+        expect(maintenancePanel.querySelector('#settings-export-errors-btn')).not.toBeNull();
+    });
+});
+
 
 

@@ -573,16 +573,23 @@
     margin-top: 12px;
 }
 
-/* ─── Tarjeta Acerca de la aplicación ─── */
-.stg-about-hero {
-    display: flex;
-    align-items: center;
-    gap: 14px;
+/* ─── Tarjeta unificada de Aplicación, Versión e Instalación ─── */
+.stg-app-card {
+    margin-top: 22px;
     padding: 16px;
-    margin-bottom: 18px;
     background: var(--stg-bg);
     border: 1px solid var(--stg-border-card);
     border-radius: var(--stg-radius);
+    display: grid;
+    gap: 14px;
+    min-width: 0;
+}
+
+.stg-app-card-head {
+    display: flex;
+    align-items: flex-start;
+    gap: 14px;
+    flex-wrap: wrap;
 }
 
 .stg-about-badge {
@@ -591,52 +598,69 @@
     border-radius: 14px;
     display: grid;
     place-items: center;
-    background: rgba(34, 211, 238, 0.14);
+    background: color-mix(in srgb, var(--stg-accent) 16%, transparent);
     color: var(--stg-accent);
     flex: none;
 }
 
-.stg-about-copy {
-    flex: 1 1 auto;
+.stg-app-card-copy {
+    flex: 1 1 180px;
     min-width: 0;
     display: grid;
-    gap: 4px;
+    gap: 6px;
 }
 
-.stg-about-copy > strong {
+.stg-app-card-copy > strong {
     color: var(--stg-text-primary);
     font-size: 1rem;
     font-weight: 700;
 }
 
-.stg-about-copy > small {
+.stg-app-dev-hint,
+.stg-app-safety-note {
     color: var(--stg-text-secondary);
-    font-size: 0.76rem;
-    line-height: 1.4;
+    font-size: 0.78rem;
+    line-height: 1.45;
 }
 
 .stg-about-meta {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 6px;
+    gap: 8px;
     font-size: 0.8rem;
     color: var(--stg-text-secondary);
+}
+
+.stg-app-meta-detail {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
 }
 
 #settings-screen .stg-version-tap {
     display: inline-flex;
     align-items: center;
-    padding: 6px 10px;
+    justify-content: center;
+    min-height: 44px;
+    min-width: 44px;
+    padding: 8px 14px;
     border: 1px solid var(--stg-border-card);
-    border-radius: 8px;
+    border-radius: 10px;
     background: var(--stg-card-bg);
     color: var(--stg-text-primary);
     font: inherit;
-    cursor: default;
+    font-size: 0.84rem;
+    cursor: pointer;
+    transition: border-color 0.2s ease, background-color 0.2s ease;
     -webkit-tap-highlight-color: transparent;
     touch-action: manipulation;
     user-select: none;
+}
+
+#settings-screen .stg-version-tap:hover {
+    border-color: var(--stg-accent);
 }
 
 #settings-screen .stg-version-tap:focus-visible {
@@ -644,13 +668,122 @@
     outline-offset: 2px;
 }
 
-.stg-footer-minimal {
-    margin-top: 20px;
-    padding: 10px 8px 6px;
+.stg-pwa-status:empty,
+.stg-update-status:empty {
+    display: none;
+}
+
+.stg-update-status {
+    margin: 0;
+    font-size: 0.82rem;
+    line-height: 1.45;
+    color: var(--stg-text-primary);
+}
+
+.stg-pwa-notice {
+    padding: 10px 12px;
+    border-radius: 12px;
+    font-size: 0.82rem;
+    font-weight: 600;
+    line-height: 1.45;
+    border: 1px solid transparent;
+}
+
+.stg-pwa-notice.is-installed {
+    background: rgba(16, 185, 129, 0.14);
+    border-color: rgba(52, 211, 153, 0.45);
+    color: #a7f3d0;
+}
+
+.stg-pwa-notice.is-available {
+    background: rgba(34, 211, 238, 0.12);
+    border-color: rgba(103, 226, 237, 0.42);
+    color: #cffafe;
+}
+
+.stg-pwa-notice.is-manual {
+    background: rgba(245, 158, 11, 0.14);
+    border-color: rgba(251, 191, 36, 0.45);
+    color: #fef3c7;
+}
+
+.stg-app-actions {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+    gap: 10px;
+}
+
+#settings-screen .stg-app-actions .stg-app-btn {
+    min-height: 44px;
+    width: 100%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 10px 12px;
+    border-radius: 12px;
+    font-weight: 600;
+    font-size: 0.84rem;
+    line-height: 1.25;
+    white-space: normal;
     text-align: center;
+}
+
+#settings-screen .stg-app-actions .stg-app-btn svg {
+    flex: none;
+}
+
+.stg-install-help {
+    border-top: 1px solid var(--stg-border);
+    padding-top: 4px;
+}
+
+.stg-install-help > summary {
+    list-style: none;
+    min-height: 44px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    cursor: pointer;
+    color: var(--stg-text-primary);
+    font-size: 0.84rem;
+    font-weight: 600;
+}
+
+.stg-install-help > summary::-webkit-details-marker {
+    display: none;
+}
+
+.stg-install-help > summary::after {
+    content: "";
+    width: 8px;
+    height: 8px;
+    flex: none;
+    border-right: 2px solid var(--stg-text-secondary);
+    border-bottom: 2px solid var(--stg-text-secondary);
+    transform: rotate(-45deg);
+    transition: transform 0.2s ease;
+    margin-right: 4px;
+}
+
+.stg-install-help[open] > summary::after {
+    transform: rotate(45deg);
+}
+
+.stg-install-steps {
+    margin: 4px 0 6px;
+    padding-left: 18px;
+    display: grid;
+    gap: 6px;
     color: var(--stg-text-secondary);
-    font-size: 0.75rem;
-    line-height: 1.4;
+    font-size: 0.8rem;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.stg-install-steps strong {
+    color: var(--stg-text-primary);
 }
 
 /* ─── Panel principal de seccion (Calendario / Tests / Cards) ─── */
@@ -1829,6 +1962,8 @@
 #settings-screen[data-settings-theme="high-contrast"] .nav-tabs.stg-m3-tabs,
 #settings-screen[data-settings-theme="high-contrast"] .stg-panel,
 #settings-screen[data-settings-theme="high-contrast"] .stg-card,
+#settings-screen[data-settings-theme="high-contrast"] .stg-app-card,
+#settings-screen[data-settings-theme="high-contrast"] .stg-pwa-notice,
 #settings-screen[data-settings-theme="high-contrast"] .stg-choice-option,
 #settings-screen[data-settings-theme="high-contrast"] .settings-tool-group,
 #settings-screen[data-settings-theme="high-contrast"] .stg-theme-option {
@@ -1858,6 +1993,12 @@
 
 #settings-screen[data-settings-theme="high-contrast"] .btn-secondary {
     border-color: #94a3b8;
+    color: #ffffff;
+}
+
+#settings-screen[data-settings-theme="high-contrast"] .stg-pwa-notice {
+    background: #000000;
+    border-color: #ffffff;
     color: #ffffff;
 }
 

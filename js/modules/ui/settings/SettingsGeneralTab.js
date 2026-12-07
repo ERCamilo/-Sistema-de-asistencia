@@ -3,7 +3,6 @@
  * Estilo visual: Material 3 / Android Settings sobre tokens de design.md
  */
 import { normalizeHelpMode } from '../../components/HelpController.js';
-import { APP_CONFIG } from '../../config/Config.js';
 import { escapeAttr, escapeHTML } from '../../utils/Sanitize.js';
 import {
     GENERAL_SECTION_GROUPS,
@@ -67,7 +66,6 @@ export function SettingsGeneralTab(context) {
     const state = context.state;
     const icons = context.icons;
     const activeSection = context.activeSection || null;
-    const version = context.version || APP_CONFIG.VERSION;
     const helpMode = normalizeHelpMode(state.settings.helpMode);
     const visualTheme = state.settings.settingsVisualTheme === 'high-contrast' ? 'high-contrast' : 'm3-dark';
 
@@ -88,7 +86,7 @@ export function SettingsGeneralTab(context) {
         .map(set => `<option value="${set}" ${state.settings.iconSet === set ? 'selected' : ''}>${set}</option>`)
         .join('');
 
-    const subtitles = buildGeneralSubtitles(state, version);
+    const subtitles = buildGeneralSubtitles(state);
     const sectionsById = new Map();
     for (const group of GENERAL_SECTION_GROUPS) {
         for (const item of group.items) sectionsById.set(item.id, item);
@@ -511,60 +509,16 @@ export function SettingsGeneralTab(context) {
         </div>
 
         <div class="stg-m3-section">
-            <div class="stg-m3-section-title">Mantenimiento</div>
+            <div class="stg-m3-section-title">Soporte y conexión</div>
             <div class="stg-m3-group stg-m3-group--padded">
-                <div class="settings-inline-action">
-                    <span>
-                        ¿La interfaz se ve incompleta? Renueva los archivos de la aplicación.
-                        <strong>Conserva tus datos, fotos y comprobantes.</strong>
-                    </span>
-                    <button type="button" id="settings-repair-btn" data-settings-action="clear-cache" class="btn btn-secondary">
-                        Reparar interfaz
-                    </button>
-                </div>
-                <hr class="stg-divider">
                 <div class="settings-inline-action">
                     <span>
                         Si algo falló, exportá el registro de errores técnicos para compartirlo con soporte.
                     </span>
-                    <button type="button" data-settings-action="export-error-log" class="btn btn-secondary">
+                    <button type="button" id="settings-export-errors-btn" data-settings-action="export-error-log" class="btn btn-secondary">
                         Exportar log de errores
                     </button>
                 </div>
-            </div>
-        </div>
-    `);
-
-    const aboutPanel = renderSubpage(sectionsById.get('about'), activeSection, `
-        <div class="stg-about-hero">
-            <div class="stg-about-badge">${settingsIcon('info', { size: 24 })}</div>
-            <div class="stg-about-copy">
-                <strong>Control de Asistencia</strong>
-                <div class="stg-about-meta">
-                    <button type="button"
-                            class="stg-version-tap"
-                            data-settings-action="version-tap"
-                            aria-label="Versión ${escapeAttr(version)}">
-                        <strong>Versión ${escapeHTML(version)}</strong>
-                    </button>
-                    <span aria-hidden="true">·</span>
-                    <span title="Versión del Service Worker (caché PWA)">SW <strong>${escapeHTML(state.swVersion || '…')}</strong></span>
-                    <span aria-hidden="true">·</span>
-                    <span>Actualizado: ${escapeHTML(APP_CONFIG.LAST_UPDATED)}</span>
-                </div>
-                <small>Toca 7 veces la versión para opciones de desarrollador.</small>
-            </div>
-        </div>
-
-        <div class="stg-m3-section">
-            <div class="stg-m3-section-title">Actualizaciones</div>
-            <div class="stg-m3-group stg-m3-group--padded">
-                <div class="app-release-actions">
-                    <button type="button" id="settings-whats-new-btn" class="btn btn-secondary" data-settings-action="whats-new">Novedades</button>
-                    <button type="button" id="settings-check-updates-btn" class="btn btn-primary" data-settings-action="check-app-updates">Buscar actualizaciones</button>
-                    <button type="button" class="btn btn-secondary" data-settings-action="repair-app-interface">Reparar interfaz</button>
-                </div>
-                <p id="app-update-status" role="status" aria-live="polite"></p>
             </div>
         </div>
 
@@ -577,7 +531,7 @@ export function SettingsGeneralTab(context) {
                 </dl>
             </div>
         </section>
-    `, { saveNote: false });
+    `);
 
     return `
         ${hubHTML}
@@ -586,6 +540,5 @@ export function SettingsGeneralTab(context) {
         ${attendancePanel}
         ${loansPanel}
         ${maintenancePanel}
-        ${aboutPanel}
     `;
 }

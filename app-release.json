@@ -1,6 +1,15 @@
 {
-  "version": "1.7.171",
+  "version": "1.7.172",
   "changelog": [
+    {
+      "version": "1.7.172",
+      "date": "2026-12-07",
+      "title": "Tarjeta unificada de aplicación, versión e instalación",
+      "items": [
+        "Reúne versión actual, modo desarrollador (7 toques para Pruebas), instalar aplicación (PWA), buscar actualizaciones, reparar interfaz y novedades en una sola tarjeta al pie de Ajustes.",
+        "Incluye pasos de instalación manual para Android, iPhone y PC cuando el navegador no muestra el aviso automático y mueve Dirección de SA a Ayuda, Mini y soporte."
+      ]
+    },
     {
       "version": "1.7.171",
       "date": "2026-12-07",

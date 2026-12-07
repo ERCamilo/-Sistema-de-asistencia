@@ -22,7 +22,10 @@ const ICON_PATHS = {
     settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
     flask: '<path d="M9 3h6"/><path d="M10 3v6l-5.2 8.7A2 2 0 0 0 6.5 21h11a2 2 0 0 0 1.7-3.3L14 9V3"/><path d="M7.5 15h9"/>',
     palette: '<circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.9 0 1.6-.7 1.6-1.6 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1 0-.9.7-1.6 1.6-1.6H16c3.3 0 6-2.7 6-6 0-5-4.5-8.6-10-8.6Z"/>',
-    camera: '<path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/>'
+    camera: '<path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/>',
+    download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>',
+    refresh: '<path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>',
+    smartphone: '<rect x="5" y="2" width="14" height="20" rx="2" ry="2"/><line x1="12" y1="18" x2="12.01" y2="18"/>'
 };
 
 export function settingsIcon(name, { size = 20, className = '' } = {}) {
@@ -79,17 +82,10 @@ export const GENERAL_SECTION_GROUPS = Object.freeze([
         items: [
             {
                 id: 'maintenance',
-                title: 'Ayuda, Mini y mantenimiento',
+                title: 'Ayuda, Mini y soporte',
                 icon: 'wrench',
                 tone: 'slate',
-                desc: 'Tooltips, revisión de Mini y diagnóstico'
-            },
-            {
-                id: 'about',
-                title: 'Acerca de la aplicación',
-                icon: 'info',
-                tone: 'cyan',
-                desc: 'Versión, novedades, actualizaciones y dirección'
+                desc: 'Tooltips, revisión de Mini, log de errores y dirección de SA'
             }
         ]
     }
@@ -211,7 +207,7 @@ export const TESTS_SECTION_BY_ID = new Map(
     TESTS_SECTION_GROUPS.flatMap(group => group.items.map(item => [item.id, item]))
 );
 
-export function buildGeneralSubtitles(state = {}, version = '') {
+export function buildGeneralSubtitles(state = {}) {
     const s = state.settings || {};
     const companyName = String(s.companyName || '').trim() || 'Sin nombre';
     const navLabel = s.legacyNavigation ? 'Menú superior' : 'Barra inferior';
@@ -231,15 +227,12 @@ export function buildGeneralSubtitles(state = {}, version = '') {
     const helpLabel = helpMode === 'first-time' ? 'Una vez' : helpMode === 'off' ? 'Apagada' : 'Siempre';
     const miniLabel = s.miniConnectedReviewMode === 'compare' ? 'Comparar lista' : 'Revisión guiada';
 
-    const versionLabel = version ? `Versión ${version}` : 'Versión actual';
-
     return {
         company: `${companyName} · Configurar proyecto`,
         appearance: `${themePrefix}${navLabel} · Iconos ${iconLabel} · Clima ${weatherLabel}`,
         attendance: `Marca de agua: ${watermarksOn ? watermarkContent : 'Oculta'} · Déficit: ${showDeficit ? deficitUnit : 'Oculto'}`,
         loans: `${loansStyle} · ${loansDensity}`,
-        maintenance: `Ayuda: ${helpLabel} · Mini: ${miniLabel}`,
-        about: `${versionLabel} · Novedades y actualizaciones`
+        maintenance: `Ayuda: ${helpLabel} · Mini: ${miniLabel}`
     };
 }
 
@@ -473,26 +466,48 @@ export const SETTINGS_SEARCH_ITEMS = Object.freeze([
         keywords: 'mini asistencia revision alias coincidencias borrar'
     },
     {
-        id: 'repair-interface',
-        title: 'Reparar interfaz y log de errores',
-        subtitle: 'Renueva los archivos de la app o exporta diagnóstico',
-        category: 'General · Ayuda y mantenimiento',
-        icon: 'wrench',
+        id: 'install-app',
+        title: 'Instalar aplicación (PWA)',
+        subtitle: 'Instala la app en tu pantalla de inicio o consulta pasos manuales',
+        category: 'Ajustes · Aplicación y versión',
+        icon: 'download',
         tab: 'general',
-        section: 'maintenance',
-        focusId: 'settings-repair-btn',
-        keywords: 'reparar cache interfaz log errores soporte'
+        section: null,
+        focusId: 'install-pwa-button',
+        keywords: 'instalar instalacion app pwa pantalla inicio escritorio telefono'
     },
     {
         id: 'about-updates',
-        title: 'Versión, novedades y actualizaciones',
-        subtitle: 'Consulta cambios recientes, versión o busca actualizaciones',
-        category: 'General · Acerca de la aplicación',
+        title: 'Versión, actualizaciones y modo Pruebas',
+        subtitle: 'Consulta la versión actual, novedades, actualizaciones o activa Pruebas',
+        category: 'Ajustes · Aplicación y versión',
         icon: 'info',
         tab: 'general',
-        section: 'about',
+        section: null,
         focusId: 'settings-check-updates-btn',
-        keywords: 'version novedades actualizaciones pwa direccion origen sw desarrollador'
+        keywords: 'version novedades actualizar actualizacion actualizaciones sw desarrollador pruebas tests 7 toques'
+    },
+    {
+        id: 'repair-interface',
+        title: 'Reparar interfaz',
+        subtitle: 'Renueva los archivos de la app conservando tus datos',
+        category: 'Ajustes · Aplicación y versión',
+        icon: 'wrench',
+        tab: 'general',
+        section: null,
+        focusId: 'settings-repair-app-btn',
+        keywords: 'reparar cache interfaz ui pantalla archivos'
+    },
+    {
+        id: 'support-logs',
+        title: 'Log de errores y dirección de SA',
+        subtitle: 'Exporta el registro técnico y consulta la dirección de conexión',
+        category: 'General · Ayuda, Mini y soporte',
+        icon: 'wrench',
+        tab: 'general',
+        section: 'maintenance',
+        focusId: 'settings-export-errors-btn',
+        keywords: 'log errores soporte direccion pagina origen url conexion'
     },
     {
         id: 'pay-period',

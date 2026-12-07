@@ -1516,6 +1516,8 @@ const employeeReportDateManager = new EmployeeReportDateManager(state, saveAppli
 // 📱 INSTALLPROMPTMANAGER (Inyectado)
 // ============================================
 const installPrompt = new InstallPromptManager(eventBus, NotificationSystem, debug, render);
+eventBus.on('install:available', () => window.updateInstallPWAButton?.());
+eventBus.on('install:completed', () => window.updateInstallPWAButton?.());
 
 // ============================================
 // 📤 EXPORTSERVICE (Inyectado)
@@ -2112,6 +2114,7 @@ function _doChangeTab(tab) {
 window.changeSettingsTab = async (tab) => {
     state.settingsActiveTab = tab;
     render();
+    window.updateInstallPWAButton?.();
 
     // Fase 4: Si entramos en la pestaña de datos, cargar snapshots de la nube
     if (tab === 'data' && window.currentUser) {
@@ -5904,42 +5907,43 @@ window.updateIndexedDBStats = async function () {
 window.handleInstallPWA = async function () {
     const button = document.getElementById('install-pwa-button');
     const status = document.getElementById('install-pwa-status');
+    const manual = document.getElementById('settings-install-manual');
+    const isStandalone = window.matchMedia?.('(display-mode: standalone)')?.matches || window.navigator?.standalone === true;
 
     if (!installPrompt.canInstall()) {
-        // Verificar si ya está instalada
-        if (window.matchMedia('(display-mode: standalone)').matches) {
-            status.innerHTML = `
-                        <div style="padding: 12px; background: #10b981; color: white; border-radius: 8px; margin-bottom: 12px; text-align: center;">
-                            ✅ La app ya está instalada
-                        </div>
-                    `;
-            button.style.display = 'none';
+        if (isStandalone) {
+            if (status) {
+                status.innerHTML = '<div class="stg-pwa-notice is-installed">App instalada en este dispositivo</div>';
+            }
+            if (button) button.hidden = true;
+            if (manual) manual.hidden = true;
         } else {
-            status.innerHTML = `
-                        <div style="padding: 12px; background: #f59e0b; color: white; border-radius: 8px; margin-bottom: 12px; font-size: 0.875rem;">
-                            ℹ️ Instalación no disponible en este momento<br>
-                            <span style="font-size: 0.75rem; opacity: 0.9;">
-                                Usa las instrucciones manuales abajo ↓
-                            </span>
-                        </div>
-                    `;
-            button.disabled = true;
-            button.style.opacity = '0.5';
-            button.style.cursor = 'not-allowed';
+            if (status) {
+                status.innerHTML = '<div class="stg-pwa-notice is-manual">Instalación automática no disponible en este navegador. Sigue los pasos manuales de abajo.</div>';
+            }
+            if (button) {
+                button.hidden = false;
+                button.disabled = false;
+            }
+            if (manual) {
+                manual.hidden = false;
+                manual.open = true;
+                manual.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
+            }
         }
         return;
     }
 
-    // Instalar
     const installed = await installPrompt.install();
 
     if (installed) {
-        status.innerHTML = `
-                    <div style="padding: 12px; background: #10b981; color: white; border-radius: 8px; margin-bottom: 12px; text-align: center;">
-                        ✅ ¡App instalada correctamente!
-                    </div>
-                `;
-        button.style.display = 'none';
+        if (status) {
+            status.innerHTML = '<div class="stg-pwa-notice is-installed">App instalada correctamente</div>';
+        }
+        if (button) button.hidden = true;
+        if (manual) manual.hidden = true;
+    } else {
+        window.updateInstallPWAButton?.();
     }
 };
 
@@ -5947,43 +5951,30 @@ window.handleInstallPWA = async function () {
 window.updateInstallPWAButton = function () {
     const button = document.getElementById('install-pwa-button');
     const status = document.getElementById('install-pwa-status');
+    const manual = document.getElementById('settings-install-manual');
 
     if (!button || !status) return;
 
-    // Verificar si ya está instalada
-    if (window.matchMedia('(display-mode: standalone)').matches) {
-        status.innerHTML = `
-                    <div style="padding: 12px; background: #10b981; color: white; border-radius: 8px; margin-bottom: 12px; text-align: center;">
-                        ✅ App instalada - Estás usando la versión instalada
-                    </div>
-                `;
-        button.style.display = 'none';
+    const isStandalone = window.matchMedia?.('(display-mode: standalone)')?.matches || window.navigator?.standalone === true;
+    if (isStandalone) {
+        status.innerHTML = '<div class="stg-pwa-notice is-installed">App instalada en este dispositivo</div>';
+        button.hidden = true;
+        if (manual) manual.hidden = true;
         return;
     }
 
-    // Verificar si puede instalar
-    if (!installPrompt.canInstall()) {
-        status.innerHTML = `
-                    <div style="padding: 12px; background: #f59e0b; color: white; border-radius: 8px; margin-bottom: 12px; font-size: 0.875rem;">
-                        ℹ️ Instalación automática no disponible<br>
-                        <span style="font-size: 0.75rem; opacity: 0.9;">
-                            Usa las instrucciones manuales abajo ↓
-                        </span>
-                    </div>
-                `;
-        button.disabled = true;
-        button.style.opacity = '0.5';
-        button.style.cursor = 'not-allowed';
-    } else {
-        status.innerHTML = `
-                    <div style="padding: 12px; background: #0891b2; color: white; border-radius: 8px; margin-bottom: 12px; text-align: center;">
-                        ✨ ¡Instalación disponible!
-                    </div>
-                `;
+    if (installPrompt.canInstall()) {
+        status.innerHTML = '<div class="stg-pwa-notice is-available">Instalación directa disponible en este dispositivo</div>';
+        button.hidden = false;
         button.disabled = false;
-        button.style.opacity = '1';
-        button.style.cursor = 'pointer';
+        if (manual) manual.hidden = false;
+        return;
     }
+
+    if (!status.querySelector('.is-manual')) status.innerHTML = '';
+    button.hidden = false;
+    button.disabled = false;
+    if (manual) manual.hidden = false;
 };
 
 // ============================================
