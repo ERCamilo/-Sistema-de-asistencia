@@ -1,3 +1,4 @@
+import { createAnomalyObservation, recordAnomalyObservation, summarizeAnomalies } from './AccountObservationAnomalies.js';
 import { createAccountWindows, recordAccountWindow, summarizeAccountWindows } from './AccountObservationWindows.js';
 import { createAccountObservationStorage } from './AccountObservationStorage.js';
 import { sanitizeIntegrityRound, INTEGRITY_ROUND_LIMIT } from './IntegrityDiagnostics.js';
@@ -43,14 +44,14 @@ export function createFirestoreTracker({ now = Date.now, storage = () => globalT
         try{accountChannel?.close();}catch(_){}
         accountChannel=null;
     }
-    const newBucket = () => ({current:{},late:{},overflow:0,at:0,key:session+':'+(++bucketSequence),windows:createAccountWindows()});
+    const newBucket = () => ({current:{},late:{},overflow:0,at:0,key:session+':'+(++bucketSequence),windows:createAccountWindows(),anomaly:createAnomalyObservation()});
     function invalidateAccounts(){
         accountInvalidated=true;accountStorage.invalidate();closeAccountChannel();activeUid=null;generation++;tokens=new WeakMap();accountBuckets.clear();unattributed={};
     }
     function flushAccounts(){
         if(paused||accountInvalidated||!accountBuckets.size)return accountSaving;
         const rows=[...accountBuckets.entries()].filter(([,b])=>b.at).map(([uid,b])=>({
-            uid,key:b.key,at:b.at,current:JSON.parse(JSON.stringify(b.current)),late:JSON.parse(JSON.stringify(b.late)),overflow:b.overflow,windows:JSON.parse(JSON.stringify(b.windows))
+            uid,key:b.key,at:b.at,current:JSON.parse(JSON.stringify(b.current)),late:JSON.parse(JSON.stringify(b.late)),overflow:b.overflow,windows:JSON.parse(JSON.stringify(b.windows)),anomaly:JSON.parse(JSON.stringify(b.anomaly))
         }));
         accountSaving=accountSaving.catch(()=>{}).then(async()=>{
             if(paused||accountInvalidated)return;
@@ -79,7 +80,8 @@ export function createFirestoreTracker({ now = Date.now, storage = () => globalT
                 }
             }
         }
-        return {...local,...total,windows:summarizeAccountWindows(result.rows.map(row=>row.windows),now()),scope:'persisted observations, current account, this browser origin; not billing',
+        return {...local,...total,windows:summarizeAccountWindows(result.rows.map(row=>row.windows),now()),
+            anomalies:summarizeAnomalies(result.rows.map(row=>row.anomaly),now(),{coverage:['last-saved-other-tabs','local-origin-only',...(result.atCapacity?['retention-capacity']:[])]}),scope:'persisted observations, current account, this browser origin; not billing',
             storageStatus:'saved',retention:{maxSnapshots:80,daysSinceLastObservation:7,atCapacity:result.atCapacity},
             limitations:'other tabs contribute their last saved snapshot; no cross-device aggregation'};
     }
@@ -114,7 +116,9 @@ export function createFirestoreTracker({ now = Date.now, storage = () => globalT
         const bucket=meta&&accountBuckets.get(meta.uid)===meta.bucket?meta.bucket:null;
         if(bucket){
             bucket.at=Math.max(bucket.at,event.at);
-            recordAccountWindow(bucket.windows,event,meta.generation===generation?'current':'late');
+            const kind=meta.generation===generation?'current':'late';
+            recordAccountWindow(bucket.windows,event,kind);
+            recordAnomalyObservation(bucket.anomaly,event,kind);
         }
         const partition=bucket?(meta.generation===generation?bucket.current:bucket.late):unattributed;
         if(!partition[key]&&Object.keys(partition).length>=MAX_COUNTERS){
@@ -129,7 +133,7 @@ export function createFirestoreTracker({ now = Date.now, storage = () => globalT
         const bucket=activeUid&&accountBuckets.get(activeUid);
         return {schema:1,scope:'memory-only, current account, this tab; not billing',
             attribution:'initiating authenticated context; late observations separated; unattributed is tab-wide',
-            authenticated:Boolean(bucket),windows:summarizeAccountWindows(bucket?[bucket.windows]:[],now()),current:JSON.parse(JSON.stringify(bucket?.current||{})),
+            authenticated:Boolean(bucket),anomalies:summarizeAnomalies(bucket?[bucket.anomaly]:[],now(),{authenticated:Boolean(bucket),coverage:['this-tab-only','local-origin-only']}),windows:summarizeAccountWindows(bucket?[bucket.windows]:[],now()),current:JSON.parse(JSON.stringify(bucket?.current||{})),
             late:JSON.parse(JSON.stringify(bucket?.late||{})),overflow:bucket?.overflow||0,
             unattributed:JSON.parse(JSON.stringify(unattributed))};
     }
