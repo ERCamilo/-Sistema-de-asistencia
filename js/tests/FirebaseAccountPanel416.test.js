@@ -84,3 +84,22 @@ test('task policy explains conditional review without asserting live classificat
     expect(shadow.textContent).toContain('operaciones desconocidas se mantienen');
     expect(shadow.querySelector('button')).toBeNull();
 });
+
+
+test('recovery plan shows hypothetical delay, never a successful retry or active countdown',async()=>{
+    let t=at;
+    tracker=createFirestoreTracker({now:()=>t,storage:()=>null,schedule:()=>{},channelFactory:()=>null});
+    tracker.setAuthenticatedAccount('A');
+    for(let round=0;round<2;round++){
+        for(let i=0;i<4;i++){
+            tracker.record({module:'attendance',operation:'getDocs',outcome:'attempt',count:20},tracker.captureAccountContext('A'));t+=5000;
+        }
+        tracker.accountSnapshot();t+=40000;
+    }
+    open();await tick();
+    expect(text()).toContain('Recuperación simulada');
+    expect(text()).toContain('Espera propuesta');
+    expect(text()).toContain('No se han programado tareas ni confirmado reintentos');
+    expect(section().querySelector('.fd-account-shadow button')).toBeNull();
+    tracker.setAuthenticatedAccount('B');expect(text()).not.toContain('Espera propuesta');
+});

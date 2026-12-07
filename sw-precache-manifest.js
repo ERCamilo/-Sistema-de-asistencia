@@ -463,6 +463,7 @@ self.SW_PRECACHE_MANIFEST = [
     "./js/modules/services/diagnostics/AccountObservationStorage.js",
     "./js/modules/services/diagnostics/AccountObservationWindows.js",
     "./js/modules/services/diagnostics/AccountShadowCircuit.js",
+    "./js/modules/services/diagnostics/AccountShadowRecovery.js",
     "./js/modules/services/diagnostics/AccountShadowTaskPolicy.js",
     "./js/modules/services/diagnostics/FirestoreTracking.js",
     "./js/modules/services/diagnostics/IntegrityDiagnostics.js",

@@ -1,5 +1,6 @@
 // F15-B1: advisory simulation only. No business-path hooks, timers, or admission API.
 import { describeShadowTasks } from './AccountShadowTaskPolicy.js';
+import { createShadowRecovery, increaseShadowCooldown, describeShadowRecovery, canFinishShadowRecovery } from './AccountShadowRecovery.js';
 const GAP=120000;
 const PATTERNS=new Set(['repeated-reads','repeated-errors','listener-churn','integrity-save-cycle','transaction-retries']);
 const RECOMMENDATIONS={
@@ -9,9 +10,9 @@ const RECOMMENDATIONS={
     recovery:['review-gradual-resumption']
 };
 const INVALID_COVERAGE=new Set(['clock-warning','no-authenticated-account','pre-anomaly-snapshots','retention-capacity']);
-export const createShadowCircuit=()=>({stage:'unknown',lastAt:null,streak:0,quiet:0,patterns:[]});
+export const createShadowCircuit=({random=Math.random}={})=>({stage:'unknown',lastAt:null,streak:0,quiet:0,patterns:[],recovery:createShadowRecovery(),random});
 function reset(circuit){
-    circuit.stage='unknown';circuit.lastAt=null;circuit.streak=0;circuit.quiet=0;circuit.patterns=[];
+    circuit.stage='unknown';circuit.lastAt=null;circuit.streak=0;circuit.quiet=0;circuit.patterns=[];circuit.recovery=createShadowRecovery();
 }
 function result(circuit,reason){
     return {schema:1,mode:'shadow',enforced:false,scope:'active account, this tab, in memory',
@@ -19,6 +20,7 @@ function result(circuit,reason){
         evaluatedAt:circuit.lastAt,patterns:[...circuit.patterns],
         recommendations:[...RECOMMENDATIONS[circuit.stage]],
         taskPolicy:describeShadowTasks({mode:'shadow',enforced:false,stage:circuit.stage}),
+        recoveryPlan:describeShadowRecovery(circuit.recovery,circuit.stage,circuit.lastAt),
         protectedOperations:['attendance-capture','durable-pending-writes','integrity','local-persistence'],
         limitations:'on-demand simulation, not continuous monitoring or a quota'};
 }
@@ -42,12 +44,14 @@ export function evaluateShadowCircuit(circuit,sample){
         circuit.patterns=common.length?common:patterns;
         circuit.quiet=0;
         circuit.stage=circuit.streak>=3?'protection':circuit.streak===2?'reduced':'warning';
+        if(circuit.streak>=2||circuit.recovery.level>0)circuit.recovery=increaseShadowCooldown(circuit.recovery,at,circuit.random);
         return result(circuit,'candidate-pattern');
     }
     circuit.patterns=[];circuit.streak=0;
     if(['warning','reduced','protection','recovery'].includes(circuit.stage)){
         circuit.quiet=Math.min(2,circuit.quiet+1);
-        circuit.stage=circuit.quiet>=2?'normal':'recovery';
-    }else{circuit.stage='normal';circuit.quiet=0;}
+        circuit.stage=circuit.quiet>=2&&canFinishShadowRecovery(circuit.recovery,at)?'normal':'recovery';
+        if(circuit.stage==='normal')circuit.recovery=createShadowRecovery();
+    }else{circuit.stage='normal';circuit.quiet=0;circuit.recovery=createShadowRecovery();}
     return result(circuit,'no-candidate-pattern-in-sample');
 }

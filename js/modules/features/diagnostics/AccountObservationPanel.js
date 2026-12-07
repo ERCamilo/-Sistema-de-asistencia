@@ -37,6 +37,14 @@ function renderShadow(report){
     for(const code of Array.isArray(shadow.recommendations)?shadow.recommendations:[]){
         if(Object.hasOwn(SHADOW_ADVICE,code))node.append(el('span','fd-muted',SHADOW_ADVICE[code]));
     }
+    const plan=shadow.recoveryPlan;
+    if(plan?.mode==='shadow'&&plan.enforced===false&&['cooldown','review-one'].includes(plan.status)){
+        const reviewDate=new Date(plan.reviewAfter);
+        const reviewTime=Number.isFinite(plan.reviewAfter)&&Number.isFinite(reviewDate.getTime())?reviewDate.toISOString().slice(11,19)+' UTC':'no verificada';
+        node.append(el('strong','','Recuperación simulada'));
+        node.append(el('span','fd-muted',plan.status==='cooldown'?'Espera propuesta: '+number(Math.ceil(plan.delayMs/1000))+' s. Revisión no antes de '+reviewTime+'.':'Evaluar una sola tarea redundante a la vez.'));
+        node.append(el('small','fd-muted','No se han programado tareas ni confirmado reintentos. Se necesita otra muestra y verificar el contexto antes de actuar.'));
+    }
     node.append(el('small','fd-muted','Asistencia, persistencia local, integridad y pendientes durables no se limitan. Sin señales no significa consumo normal.'));
     if(shadow.taskPolicy?.mode==='shadow'&&shadow.taskPolicy.liveClassification===false){
         const policy=el('details','fd-details');
