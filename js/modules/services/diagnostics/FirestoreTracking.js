@@ -16,7 +16,7 @@ const number = value => Number.isFinite(value) ? Math.max(0, Math.min(1e9, Math.
 const choice = (set, value, fallback) => set.has(value) ? value : fallback;
 
 export function createFirestoreTracker({ now = Date.now, storage = () => globalThis.indexedDB,
-    schedule = fn => setTimeout(fn, 3000), cryptoProvider = () => globalThis.crypto, session = globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2) } = {}) {
+    schedule = fn => setTimeout(fn, 3000), cryptoProvider = () => globalThis.crypto, channelFactory = () => typeof globalThis.BroadcastChannel === 'function' ? new globalThis.BroadcastChannel('sa-firebase360-account-wipe-v1') : null, session = globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2) } = {}) {
     const startedAt = now();
     let day = Math.floor(startedAt/DAY), counters = {}, recent = [], integrityRounds = [], timer = false;
     let counterSize = 0, overflowEvents = 0, paused = false;
@@ -26,10 +26,25 @@ export function createFirestoreTracker({ now = Date.now, storage = () => globalT
     const accountBuckets = new Map();
     let activeUid = null, generation = 0, tokens = new WeakMap();
     let unattributed = {},bucketSequence=0,accountSaving=Promise.resolve(),accountStorageStatus='not-yet-saved',accountInvalidated=false;
-    const accountStorage=createAccountObservationStorage({storage,cryptoProvider,now});
+    const accountStorage=createAccountObservationStorage({storage,cryptoProvider,now,startedAt});
+    let accountChannel=null;
+    function ensureAccountChannel(){
+        if(accountChannel)return accountChannel;
+        try{
+            accountChannel=channelFactory();
+            if(accountChannel)accountChannel.onmessage=event=>{
+                if(event.data==='account-observations-wiped')invalidateAccounts();
+            };
+        }catch(_){}
+        return accountChannel;
+    }
+    function closeAccountChannel(){
+        try{accountChannel?.close();}catch(_){}
+        accountChannel=null;
+    }
     const newBucket = () => ({current:{},late:{},overflow:0,at:0,key:session+':'+(++bucketSequence)});
     function invalidateAccounts(){
-        accountInvalidated=true;activeUid=null;generation++;tokens=new WeakMap();accountBuckets.clear();unattributed={};
+        accountInvalidated=true;accountStorage.invalidate();closeAccountChannel();activeUid=null;generation++;tokens=new WeakMap();accountBuckets.clear();unattributed={};
     }
     function flushAccounts(){
         if(paused||accountInvalidated||!accountBuckets.size)return accountSaving;
@@ -74,6 +89,7 @@ export function createFirestoreTracker({ now = Date.now, storage = () => globalT
         generation++;
         activeUid=next;
         if(!next)return;
+        ensureAccountChannel();
         void accountStorage.initialize().catch(()=>{});
         const bucket=accountBuckets.get(next)||newBucket();
         accountBuckets.delete(next);
@@ -176,6 +192,10 @@ export function createFirestoreTracker({ now = Date.now, storage = () => globalT
         paused=true; activeUid=null; generation++; tokens=new WeakMap(); accountBuckets.clear(); unattributed={}; counters={}; recent=[]; integrityRounds=[]; counterSize=0; overflowEvents=0;
         await Promise.all([saving.catch(()=>{}),accountSaving.catch(()=>{})]);
         const accountsCleared=await accountStorage.clear();
+        if(accountsCleared){
+            try{ensureAccountChannel()?.postMessage('account-observations-wiped');}catch(_){}
+        }
+        closeAccountChannel();
         try {
             const idb=storage();
             if(!idb) { storageStatus=accountsCleared?'cleared':'wipe-unverified'; return accountsCleared; }

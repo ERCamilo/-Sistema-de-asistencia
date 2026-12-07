@@ -6,7 +6,7 @@ const LIMIT=80;
 const hex=bytes=>Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
 const unhex=value=>Uint8Array.from(value.match(/../g),n=>parseInt(n,16));
 
-export function createAccountObservationStorage({storage,cryptoProvider,now}){
+export function createAccountObservationStorage({storage,cryptoProvider,now,startedAt}){
     let opened,identity,invalidated=false;
     function open(){
         if(opened)return opened;
@@ -44,17 +44,28 @@ export function createAccountObservationStorage({storage,cryptoProvider,now}){
         });
     }
     function initialize(){
+        if(invalidated)return Promise.reject(Error("invalidated"));
         if(identity)return identity;
         const pending=(async()=>{
             const crypto=cryptoProvider();
             if(!crypto?.subtle||!crypto?.getRandomValues||!storage())throw Error('unavailable');
             const proposed=hex(crypto.getRandomValues(new Uint8Array(32)));
             const meta=await tx('readwrite',(m,_,done)=>{
-                const req=m.get('identity');
-                req.onsuccess=()=>{
-                    if(req.result){done(req.result);return;}
-                    const value={epoch:proposed};
-                    m.put(value,'identity');done(value);
+                const barrier=m.get('wipeAt');
+                barrier.onsuccess=()=>{
+                    // A tab that existed before the last wipe must reload before
+                    // joining a new epoch, even if it had not initialized yet.
+                    // Equal wall-clock timestamps are deliberately conservative.
+                    if(invalidated||(Number.isFinite(barrier.result)&&startedAt<=barrier.result)){
+                        invalidated=true;done(null);return;
+                    }
+                    const req=m.get('identity');
+                    req.onsuccess=()=>{
+                        if(invalidated){done(null);return;}
+                        if(req.result){done(req.result);return;}
+                        const value={epoch:proposed};
+                        m.put(value,'identity');done(value);
+                    };
                 };
             });
             if(!/^[0-9a-f]{64}$/.test(meta?.epoch||''))throw Error('invalid-key');
@@ -73,7 +84,7 @@ export function createAccountObservationStorage({storage,cryptoProvider,now}){
         return tx(mode,(m,rows,done)=>{
             const req=m.get('identity');
             req.onsuccess=()=>{
-                if(req.result?.epoch!==ctx.epoch){invalidated=true;done(null);return;}
+                if(invalidated||req.result?.epoch!==ctx.epoch){invalidated=true;done(null);return;}
                 run(rows,done);
             };
         });
@@ -98,7 +109,7 @@ export function createAccountObservationStorage({storage,cryptoProvider,now}){
                 };
             });
             return result?'saved':'invalidated';
-        }catch(_){return 'memory-only';}
+        }catch(_){return invalidated?'invalidated':'memory-only';}
     }
     async function read(uid){
         if(invalidated)return {status:'invalidated',rows:[]};
@@ -112,7 +123,7 @@ export function createAccountObservationStorage({storage,cryptoProvider,now}){
                 };
             });
             return result?{status:'saved',...result}:{status:'invalidated',rows:[]};
-        }catch(_){return {status:'memory-only',rows:[]};}
+        }catch(_){return {status:invalidated?'invalidated':'memory-only',rows:[]};}
     }
     async function clear(){
         invalidated=true;
@@ -124,9 +135,9 @@ export function createAccountObservationStorage({storage,cryptoProvider,now}){
                 const list=await idb.databases();
                 if(!list.some(db=>db.name===DB))return true;
             }
-            await tx('readwrite',(meta,rows,done)=>{meta.delete('identity');rows.clear();done(true);});
+            await tx('readwrite',(meta,rows,done)=>{meta.delete('identity');meta.put(now(),'wipeAt');rows.clear();done(true);});
             return true;
         }catch(_){return false;}
     }
-    return {initialize,save,read,clear};
+    return {initialize,save,read,clear,invalidate:()=>{invalidated=true;}};
 }

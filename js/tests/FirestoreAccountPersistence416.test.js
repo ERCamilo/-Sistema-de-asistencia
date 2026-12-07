@@ -108,3 +108,38 @@ test('the shared retention cap bounds durable rows and is reported as incomplete
     expect(report.retention.atCapacity).toBe(true);
     expect(await storedRows(idb)).toHaveLength(80);
 });
+
+test('a tab created before wipe cannot initialize a new epoch and restore old observations',async()=>{
+    const idb=new IDBFactory();let time=Date.UTC(2026,11,5);const now=()=>time;
+    const a=setup(idb,'a',now),old=setup(idb,'old',now);
+    a.login('private-A');await a.read(3);await a.tracker.flush();
+    time+=1000;
+    expect(await a.tracker.clear()).toBe(true);
+    old.login('private-A');await old.read(11);await old.tracker.flush();
+    expect((await old.tracker.accountReport()).storageStatus).toBe('invalidated');
+    time+=1000;
+    const fresh=setup(idb,'fresh',now);fresh.login('private-A');await fresh.read(5);
+    expect((await fresh.tracker.accountReport()).current[key].documents).toBe(5);
+});
+
+test('wipe notification invalidates another tab in memory without waiting for flush',async()=>{
+    const idb=new IDBFactory(),channels=new Set();
+    const channelFactory=()=>{
+        const channel={onmessage:null,postMessage(data){
+            for(const peer of channels)if(peer!==channel)queueMicrotask(()=>peer.onmessage?.({data}));
+        },close(){channels.delete(channel);}};
+        channels.add(channel);return channel;
+    };
+    const make=session=>createFirestoreTracker({storage:()=>idb,cryptoProvider:()=>webcrypto,
+        channelFactory,session,schedule:()=>{}});
+    const a=make('a'),b=make('b');
+    a.setAuthenticatedAccount('private-A');b.setAuthenticatedAccount('private-A');
+    const token=b.captureAccountContext('private-A');
+    b.record({module:'attendance',operation:'getDocs',outcome:'server',documents:3},token);
+    await b.flush();expect(b.accountSnapshot().current[key].documents).toBe(3);
+    expect(await a.clear()).toBe(true);
+    expect(b.accountSnapshot().authenticated).toBe(false);
+    b.record({module:'attendance',operation:'getDocs',outcome:'server',documents:5},token);
+    expect(b.accountSnapshot().current).toEqual({});
+    expect((await b.accountReport()).storageStatus).toBe('invalidated');
+});
