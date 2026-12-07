@@ -10,21 +10,56 @@ import { state } from '../core/AppState.js';
 import { EmployeeRepository } from '../services/EmployeeRepository.js';
 import FirebaseService from '../services/FirebaseService.js';
 import { reconcileCloudFromLocal } from '../services/CloudReconcile.js';
+import { peekEntityScope } from '../features/projects/ProjectContext.js';
 import { html, safeJoin } from '../utils/SafeHtml.js';
 
 let _inFlight = false;
 
+function _idsFingerprint(list) {
+    if (!Array.isArray(list)) return '';
+    return list.map((e) => (e && e.id != null ? String(e.id) : null)).filter(Boolean).sort().join('\u001f');
+}
+
+function _captureScope(deps) {
+    return {
+        uid: deps.getUserUid(),
+        projectId: deps.getProjectId(),
+        localSig: _idsFingerprint(deps.getLocalEmployees())
+    };
+}
+
+function _isScopeIntact(deps, snap) {
+    return Boolean(snap.uid)
+        && deps.getUserUid() === snap.uid
+        && deps.getProjectId() === snap.projectId
+        && _idsFingerprint(deps.getLocalEmployees()) === snap.localSig;
+}
+
+function _abortScopeChanged(deps) {
+    deps.notify.error('La cuenta, la obra o los datos locales cambiaron durante la confirmación. Operación cancelada.');
+    return { status: 'aborted', reason: 'scope-changed' };
+}
+
 function _resolveDeps(overrides = {}) {
+    const getUserUid = overrides.getUserUid ?? (() => (globalThis.currentUser?.uid ?? (overrides.hasUser ? '__session__' : null)));
+    const getProjectId = overrides.getProjectId ?? (() => peekEntityScope()?.projectId ?? null);
+    const getLocalEmployees = overrides.getLocalEmployees ?? (() => overrides.employees ?? state.employees);
     return {
         employees: overrides.employees ?? state.employees,
         schemaVersion: overrides.schemaVersion ?? state.settings?.schemaVersion,
-        hasUser: overrides.hasUser ?? Boolean(globalThis.currentUser),
+        hasUser: overrides.hasUser ?? Boolean(getUserUid()),
+        getUserUid,
+        getProjectId,
+        getLocalEmployees,
         loadCloudEmployees: overrides.loadCloudEmployees ?? (() => EmployeeRepository.loadAll()),
         confirm: overrides.confirm ?? ((opts) => Modal.confirm(opts)),
         createSnapshot: overrides.createSnapshot ?? (async () => {
-            if (globalThis.createFirebaseSnapshot) {
-                await globalThis.createFirebaseSnapshot('pre-restore', 'pre-cloud-reconcile');
+            if (typeof globalThis.createFirebaseSnapshot !== 'function') {
+                throw new Error('createFirebaseSnapshot no disponible');
             }
+            const snapshotId = await globalThis.createFirebaseSnapshot('pre-restore', 'pre-cloud-reconcile');
+            if (!snapshotId) throw new Error('Snapshot de seguridad no confirmado');
+            return snapshotId;
         }),
         reconcile: overrides.reconcile ?? reconcileCloudFromLocal,
         repository: overrides.repository ?? EmployeeRepository,
@@ -60,7 +95,7 @@ async function _loadCloudOrphans(deps) {
         deps.notify.error('No se pudo leer la nube. Revisa tu conexión.');
         return null;
     }
-    const localIds = new Set((deps.employees || []).map((e) => String(e.id)));
+    const localIds = new Set((deps.getLocalEmployees() || []).map((e) => String(e.id)));
     const orphans = cloud.filter((c) => c && c.id && !localIds.has(String(c.id)));
     if (orphans.length === 0) {
         deps.notify.info('✨ La nube ya está alineada con local. Nada que reconciliar.');
@@ -69,32 +104,28 @@ async function _loadCloudOrphans(deps) {
     return orphans;
 }
 
-async function _runCloudReconcile(deps) {
-    const orphans = await _loadCloudOrphans(deps);
-    if (!orphans) return { status: 'error' };
-    if (orphans.length === 0) return { status: 'aligned' };
-
-    const confirm = await deps.confirm({
-        title: 'Forzar limpieza nube ↔ local',
-        message: _buildOrphanConfirmMessage(orphans, (deps.employees || []).length),
-        confirmText: `Sí, eliminar ${orphans.length} y reconciliar`,
-        cancelText: 'Cancelar'
-    });
-    if (!confirm) return { status: 'cancelled' };
-
+async function _executeReconcile(deps, orphans, scopeSnap) {
     try {
-        await deps.createSnapshot();
+        const snapshotId = await deps.createSnapshot();
+        if (!snapshotId) throw new Error('Snapshot de seguridad no confirmado');
     } catch (e) {
         console.error('No se pudo crear snapshot pre-cloud-reconcile:', e);
         deps.notify.error('No se pudo crear el snapshot de seguridad. Cancelando.');
         return { status: 'snapshot-error' };
     }
-
+    if (!_isScopeIntact(deps, scopeSnap)) return _abortScopeChanged(deps);
     try {
-        const res = await deps.reconcile(deps.employees, {
+        const res = await deps.reconcile(deps.getLocalEmployees(), {
             repository: deps.repository,
-            onUploaded: deps.markUploaded
+            onUploaded: deps.markUploaded,
+            allowedDeleteIds: orphans.map((o) => String(o.id)),
+            abortOnDrift: true,
+            verifyScope: () => _isScopeIntact(deps, scopeSnap)
         });
+        if (res?.aborted) {
+            deps.notify.error('La nube o la sesión cambiaron antes de completar el borrado. Reconciliación abortada.');
+            return { status: 'aborted', reason: res.reason || 'aborted', result: res };
+        }
         const summary = `${res.deleted.length} huérfanos borrados · ${res.written} empleados re-empujados`;
         if (res.errors.length > 0) {
             console.warn('Reconciliación con errores parciales:', res.errors);
@@ -109,6 +140,24 @@ async function _runCloudReconcile(deps) {
         deps.notify.error('Error durante la reconciliación. Revisa la consola.');
         return { status: 'reconcile-error' };
     }
+}
+
+async function _runCloudReconcile(deps) {
+    const scopeSnap = _captureScope(deps);
+    const orphans = await _loadCloudOrphans(deps);
+    if (!orphans) return { status: 'error' };
+    if (orphans.length === 0) return { status: 'aligned' };
+    if (!_isScopeIntact(deps, scopeSnap)) return _abortScopeChanged(deps);
+
+    const confirm = await deps.confirm({
+        title: 'Forzar limpieza nube ↔ local',
+        message: _buildOrphanConfirmMessage(orphans, (deps.getLocalEmployees() || []).length),
+        confirmText: `Sí, eliminar ${orphans.length} y reconciliar`,
+        cancelText: 'Cancelar'
+    });
+    if (!confirm) return { status: 'cancelled' };
+    if (!_isScopeIntact(deps, scopeSnap)) return _abortScopeChanged(deps);
+    return _executeReconcile(deps, orphans, scopeSnap);
 }
 
 export async function openCloudReconcileModal(overrides = {}) {

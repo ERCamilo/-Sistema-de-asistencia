@@ -1,6 +1,15 @@
 {
-  "version": "1.7.169",
+  "version": "1.7.170",
   "changelog": [
+    {
+      "version": "1.7.170",
+      "date": "2026-12-07",
+      "title": "Actualizaciones PWA estables y reconciliación protegida",
+      "items": [
+        "Elimina referencias obsoletas de capturas en el Service Worker para asegurar la preparación y activación de actualizaciones offline.",
+        "Exige respaldo confirmado antes de borrar registros en la reconciliación nube ↔ local y detiene la operación si cambian la cuenta, la obra o los datos remotos durante la confirmación."
+      ]
+    },
     {
       "version": "1.7.169",
       "date": "2026-12-07",

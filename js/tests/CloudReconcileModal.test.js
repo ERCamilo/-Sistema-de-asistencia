@@ -164,7 +164,7 @@ describe('Slice 1D — CloudReconcileModal y Limpieza de Código Muerto (REQ-R1D
                 hasUser: true,
                 loadCloudEmployees: async () => [{ id: 'o1', name: 'Orphan' }],
                 confirm: async () => true,
-                createSnapshot: async () => {},
+                createSnapshot: async () => 'snap-1',
                 reconcile: async (emps, opts) => {
                     opts.onUploaded?.(emps);
                     return reconcile(emps, opts);
@@ -174,6 +174,11 @@ describe('Slice 1D — CloudReconcileModal y Limpieza de Código Muerto (REQ-R1D
                 render
             });
             expect(ok.status).toBe('completed');
+            expect(reconcile).toHaveBeenLastCalledWith(employees, expect.objectContaining({
+                allowedDeleteIds: ['o1'],
+                abortOnDrift: true,
+                verifyScope: expect.any(Function)
+            }));
             expect(markUploaded).toHaveBeenCalledWith(employees);
             expect(notify.success).toHaveBeenCalledWith(expect.stringContaining('1 huérfanos borrados'));
             expect(render).toHaveBeenCalledTimes(1);
@@ -184,7 +189,7 @@ describe('Slice 1D — CloudReconcileModal y Limpieza de Código Muerto (REQ-R1D
                 hasUser: true,
                 loadCloudEmployees: async () => [{ id: 'o1', name: 'Orphan' }],
                 confirm: async () => true,
-                createSnapshot: async () => {},
+                createSnapshot: async () => 'snap-1',
                 reconcile: async () => ({ deleted: ['o1'], written: 1, errors: ['e2 failed'] }),
                 notify,
                 render
@@ -198,7 +203,7 @@ describe('Slice 1D — CloudReconcileModal y Limpieza de Código Muerto (REQ-R1D
                 hasUser: true,
                 loadCloudEmployees: async () => [{ id: 'o1', name: 'Orphan' }],
                 confirm: async () => true,
-                createSnapshot: async () => {},
+                createSnapshot: async () => 'snap-1',
                 reconcile: async () => { throw new Error('network lost'); },
                 notify,
                 render
@@ -236,6 +241,92 @@ describe('Slice 1D — CloudReconcileModal y Limpieza de Código Muerto (REQ-R1D
             releaseCloud([]);
             const r1 = await p1;
             expect(r1.status).toBe('aligned');
+
+            // P1: respaldo ausente (sin globalThis.createFirebaseSnapshot) o nulo aborta sin llamar reconcile
+            const prevGlobalSnap = globalThis.createFirebaseSnapshot;
+            const prevGlobalUser = globalThis.currentUser;
+            globalThis.createFirebaseSnapshot = undefined;
+            globalThis.currentUser = { uid: 'uid-1' };
+            try {
+                reconcile.mockClear();
+                const noGlobalSnap = await openCloudReconcileModal({
+                    employees,
+                    schemaVersion: 2,
+                    loadCloudEmployees: async () => [{ id: 'o1', name: 'Orphan' }],
+                    confirm: async () => true,
+                    reconcile,
+                    notify
+                });
+                expect(noGlobalSnap.status).toBe('snapshot-error');
+                expect(reconcile).not.toHaveBeenCalled();
+            } finally {
+                globalThis.createFirebaseSnapshot = prevGlobalSnap;
+                globalThis.currentUser = prevGlobalUser;
+            }
+
+            reconcile.mockClear();
+            const nullSnap = await openCloudReconcileModal({
+                employees,
+                schemaVersion: 2,
+                hasUser: true,
+                loadCloudEmployees: async () => [{ id: 'o1', name: 'Orphan' }],
+                confirm: async () => true,
+                createSnapshot: async () => null,
+                reconcile,
+                notify
+            });
+            expect(nullSnap.status).toBe('snapshot-error');
+            expect(reconcile).not.toHaveBeenCalled();
+
+            // P1: cambio de cuenta o de obra/local durante confirmación aborta sin crear snapshot ni borrar
+            let activeUid = 'uid-A';
+            const snapSpy = jest.fn(async () => 'snap-1');
+            reconcile.mockClear();
+            const uidChanged = await openCloudReconcileModal({
+                employees,
+                schemaVersion: 2,
+                getUserUid: () => activeUid,
+                loadCloudEmployees: async () => [{ id: 'o1', name: 'Orphan' }],
+                confirm: async () => { activeUid = 'uid-B'; return true; },
+                createSnapshot: snapSpy,
+                reconcile,
+                notify
+            });
+            expect(uidChanged.status).toBe('aborted');
+            expect(uidChanged.reason).toBe('scope-changed');
+            expect(snapSpy).not.toHaveBeenCalled();
+            expect(reconcile).not.toHaveBeenCalled();
+
+            let activeProj = 'proj-1';
+            let localEmps = [{ id: 'e1' }];
+            reconcile.mockClear();
+            const projChanged = await openCloudReconcileModal({
+                getLocalEmployees: () => localEmps,
+                getUserUid: () => 'uid-A',
+                getProjectId: () => activeProj,
+                schemaVersion: 2,
+                loadCloudEmployees: async () => [{ id: 'o1', name: 'Orphan' }],
+                confirm: async () => true,
+                createSnapshot: async () => { activeProj = 'proj-2'; return 'snap-1'; },
+                reconcile,
+                notify
+            });
+            expect(projChanged.status).toBe('aborted');
+            expect(projChanged.reason).toBe('scope-changed');
+            expect(reconcile).not.toHaveBeenCalled();
+
+            const driftAborted = await openCloudReconcileModal({
+                employees,
+                schemaVersion: 2,
+                hasUser: true,
+                loadCloudEmployees: async () => [{ id: 'o1', name: 'Orphan' }],
+                confirm: async () => true,
+                createSnapshot: async () => 'snap-1',
+                reconcile: async () => ({ aborted: true, reason: 'cloud-drift', deleted: [], written: 0, errors: [] }),
+                notify
+            });
+            expect(driftAborted.status).toBe('aborted');
+            expect(driftAborted.reason).toBe('cloud-drift');
         } finally {
             errSpy.mockRestore();
             warnSpy.mockRestore();

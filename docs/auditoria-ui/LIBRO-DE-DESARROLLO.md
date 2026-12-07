@@ -30,6 +30,7 @@ Este documento actúa como índice vivo del proceso de mejora continua sobre **C
 3. **Día del Juicio consolidado y bajo confirmación:** ejecutar al cierre del Run completo (no slice por slice), **preguntando siempre antes al usuario** y usando el **modelo ligero (`flash`)** por defecto.
 4. **Subagentes limpios (sin skills extra ni Caveman):** invocar subagentes sin cargar skills adicionales ni bloques de estilo Caveman — únicamente con su objetivo puntual, alcance inmutable y formato compacto de salida — para consumir menos recursos y mantener el foco.
 5. **Cierre explícito por Run:** anunciar cuando concluye cada Run con métricas verificadas, ganancia técnica y explicación clara orientada al cliente antes de abrir el siguiente Run.
+6. **Modelo Coordinador + Verificador (a partir de Run 2):** el agente principal coordina y verifica (audita `pre-produccion`, prepara ramas e issues delegables con especificaciones y criterios de aceptación claros por Run, revisa PRs/ramas entrantes y valida CI antes de aprobar merges).
 
 ---
 
@@ -54,7 +55,7 @@ Este documento actúa como índice vivo del proceso de mejora continua sobre **C
 
 | Run | Issues | Rama | Estado | Bitácora |
 | :---: | :--- | :--- | :---: | :--- |
-| **Run 1** | [#423](https://github.com/ERCamilo/-Sistema-de-asistencia/issues/423), [#425](https://github.com/ERCamilo/-Sistema-de-asistencia/issues/425) | `feat/auditoria-ui-run-01` | ✅ Completado (`v1.7.169`, `JUDGMENT: APPROVED`, `770/770` suites, `8,004` tests) | [run-01-bitacora.md](run-01-bitacora.md) |
+| **Run 1** | [#423](https://github.com/ERCamilo/-Sistema-de-asistencia/issues/423), [#425](https://github.com/ERCamilo/-Sistema-de-asistencia/issues/425) | `feat/auditoria-ui-run-01` | ✅ Completado ([PR #440](https://github.com/ERCamilo/-Sistema-de-asistencia/pull/440) → `pre-produccion`, `v1.7.170`, `JUDGMENT: APPROVED`, `770/770` suites, `8,008` tests) | [run-01-bitacora.md](run-01-bitacora.md) |
 | **Run 2** | [#424](https://github.com/ERCamilo/-Sistema-de-asistencia/issues/424) | — | ⏳ Pendiente | — |
 | **Run 3** | [#426](https://github.com/ERCamilo/-Sistema-de-asistencia/issues/426) | — | ⏳ Pendiente | — |
 | **Run 4** | [#427](https://github.com/ERCamilo/-Sistema-de-asistencia/issues/427) | — | ⏳ Pendiente | — |

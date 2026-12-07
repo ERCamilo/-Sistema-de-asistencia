@@ -1,6 +1,6 @@
 # Run 1 — Bitácora: Seguridad XSS (`#423`) y Limpieza de Código Muerto (`#425`)
 
-> **Estado actual:** ✅ **Run 1 completado y publicado en `feat/auditoria-ui-run-01`** (`v1.7.169`, `JUDGMENT: APPROVED` en 1A, 1B y Día del Juicio consolidado `1C + 1D`, `770/770` suites / `8,004` tests PASS). Reglas piloto + subagentes limpios formalizadas en `LIBRO-DE-DESARROLLO.md`.
+> **Estado actual:** ✅ **Run 1 completado y publicado en `feat/auditoria-ui-run-01`** (`v1.7.170`, `JUDGMENT: APPROVED` en 1A, 1B y Día del Juicio consolidado `1C + 1D`, `770/770` suites / `8,008` tests PASS, correcciones `P0+2×P1` verificadas en Chromium real). Reglas piloto + modelo Coordinador-Verificador en `LIBRO-DE-DESARROLLO.md`.
 
 | Campo | Valor |
 |---|---|
@@ -207,5 +207,29 @@ Al ejecutar `npm test` completo tras 1C–1D afloraron 2 contract tests regex pr
 - **`node scripts/release-manifest.cjs --check`:** PASS (código `0`; `--release` espera incremento de `APP_VERSION` / `CHANGELOG` al momento del commit).
 - **Telemetría comparativa del piloto (`1C + 1D`):** **`4` subagentes `flash`** en total (`0` cazadores Script-First + `2` jueces Ronda 0 + `2` jueces Ronda 1) frente a **`10` subagentes** usados en `SDD + 1A + 1B` (`3` EGM + `2` JD 1A + `3` CF Security 1B + `2` JD 1B).
 - **Cierre Release (`v1.7.169`):** versión `1.7.169` y `CHANGELOG` en [`AppVersion.js`](../../js/modules/config/AppVersion.js) / [`app-release.json`](../../app-release.json), `npm run build` + `npm run test:release` verificados, reglas piloto + subagentes limpios (sin skills extra ni Caveman) formalizadas en [`LIBRO-DE-DESARROLLO.md`](LIBRO-DE-DESARROLLO.md) y rama `feat/auditoria-ui-run-01` publicada lista para PR hacia `pre-produccion`.
+
+---
+
+## Corrección Post-Revisión PR `#440` (`P0` PWA + `2×P1` `CloudReconcile`)
+
+### 1. Hallazgos Corregidos (`Rojo → Verde`)
+- **`P0` Instalación y actualización PWA ([`sw.js`](../../sw.js) + [`BuildScript.test.js`](../../js/tests/BuildScript.test.js)):** retiradas las 5 referencias obsoletas `./screenshots/*.png` en `APP_SHELL` (L214–224) y `screenshots/.*` en `isUiAsset` (L385) que rompían `PREPARE_APP_UPDATE` al ser excluidas de `dist/` por [`scripts/build.cjs`](../../scripts/build.cjs); añadida prueba de coherencia `dist/` vs `APP_SHELL` y `sw-precache-manifest.js`.
+- **`P1` Respaldo garantizado ([`CloudReconcileModal.js`](../../js/modules/ui/CloudReconcileModal.js)):** el proveedor por defecto ahora falla explícitamente si falta `globalThis.createFirebaseSnapshot` o si no devuelve un `snapshotId` confirmado, bloqueando toda eliminación previa sin respaldo.
+- **`P1` Drift concurrente y aislamiento cuenta/obra ([`CloudReconcile.js`](../../js/modules/services/CloudReconcile.js) + [`CloudReconcileModal.js`](../../js/modules/ui/CloudReconcileModal.js) + [`CloudReconcileTests.js`](../../js/tests/CloudReconcileTests.js) + [`CloudReconcileModal.test.js`](../../js/tests/CloudReconcileModal.test.js)):** añadidas cotas `allowedDeleteIds`, `abortOnDrift`, `verifyScope` (verificando UID de sesión, `peekEntityScope().projectId` y huella de IDs locales antes de mostrar confirmación, tras confirmar y tras el snapshot) y guardia `!Array.isArray(cloudListRaw)` en `loadAll()`.
+
+### 2. Verificación Local en Chromium Real y Gates
+- **Suites Jest dirigidas (7 suites):** **7/7 suites PASS**, **50/50 tests PASS**.
+- **Checks reales en Chromium (`/usr/bin/google-chrome`) del workflow `.github/workflows/test.yml`:**
+  - `npm run test:pwa-launch`: **PASS** (`/` y `/nested/`, online y offline).
+  - `npm run test:app-updates`: **PASS**.
+  - `npm run test:loan-history-layout`: **PASS**.
+  - `npm run test:loans-load-time`: **PASS**.
+  - `npm run test:payroll-controls`: **PASS**.
+  - `node scripts/check-project-actions.cjs`: **PASS** (`320px`, `390px`, `1280px`).
+  - `npm run test:payroll-filter`: **PASS** (`320px`, `390px`, `1280px`).
+  - `npm run test:payroll-history-print`: **PASS** (`390px`, `1280px`).
+- **Suite completa (`npm test -- --silent`):** **770/770 suites PASS**, **8,008/8,008 tests PASS** (`0` fallos, `0` omitidos, `201.476 s`).
+- **Build, verificadores y deuda:** `npm run build` (**514** módulos → `js/app.js` **3,497 KB**, **29** activos precacheados), `verify_slice1a..1d.mjs` todos `ok: true`, `npm run lint:state` (`332/336`) y publicación **`v1.7.170`** en `feat/auditoria-ui-run-01` (PR `#440` → `pre-produccion`).
+
 
 

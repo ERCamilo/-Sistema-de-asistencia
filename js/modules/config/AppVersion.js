@@ -1,6 +1,7 @@
 // Release logic: pure data and injected IO, without browser globals.
-const APP_VERSION = '1.7.169';
+const APP_VERSION = '1.7.170';
 const CHANGELOG = [
+    { version: '1.7.170', date: '2026-12-07', title: 'Actualizaciones PWA estables y reconciliación protegida', items: ['Elimina referencias obsoletas de capturas en el Service Worker para asegurar la preparación y activación de actualizaciones offline.', 'Exige respaldo confirmado antes de borrar registros en la reconciliación nube ↔ local y detiene la operación si cambian la cuenta, la obra o los datos remotos durante la confirmación.'] },
     { version: '1.7.169', date: '2026-12-07', title: 'Seguridad en pantallas y sincronización más limpia', items: ['Refuerza la protección de texto, nombres, notas, respaldos, clima y comprobantes en vistas y diálogos para evitar contenido malicioso o etiquetas visibles por error.', 'Reemplaza la herramienta antigua de reconciliación nube ↔ local por un diálogo moderno con control de cancelación, errores de red y protección contra doble clic.', 'Retira módulos en desuso y archivos internos de prueba del paquete publicado para entregar una aplicación más liviana y limpia.'] },
     { version: '1.7.168', date: '2026-12-04', title: 'Horas para todos los días visibles', items: ['En Asistencia semanal, el selector ajusta todos los días que aparecen en la tabla, incluso cuando se muestran varias semanas o una página del período de nómina.'] },
     { version: '1.7.167', date: '2026-12-04', title: 'Períodos y horas semanales de Asistencia', items: ['El panel lateral calcula el salario bruto del ciclo consultado hasta el día seleccionado.', 'El selector de horas semanal muestra y ajusta el bloque de fechas correspondiente.'] },
