@@ -69,6 +69,7 @@ export function SettingsGeneralTab(context) {
     const activeSection = context.activeSection || null;
     const version = context.version || APP_CONFIG.VERSION;
     const helpMode = normalizeHelpMode(state.settings.helpMode);
+    const visualTheme = state.settings.settingsVisualTheme === 'high-contrast' ? 'high-contrast' : 'm3-dark';
 
     let currentAddress = 'No disponible';
     let currentOrigin = 'No disponible';
@@ -151,6 +152,48 @@ export function SettingsGeneralTab(context) {
     `);
 
     const appearancePanel = renderSubpage(sectionsById.get('appearance'), activeSection, `
+        <div class="stg-m3-section">
+            <div class="stg-m3-section-title">Tema visual</div>
+            <div class="stg-m3-group stg-m3-group--padded">
+                <fieldset class="stg-choice-fieldset">
+                    <legend>Estilo de colores Material</legend>
+                    <div class="stg-theme-grid">
+                        <label class="stg-theme-option ${visualTheme === 'm3-dark' ? 'is-selected' : ''}">
+                            <input type="radio"
+                                   id="settingsVisualTheme-dark"
+                                   name="settingsVisualTheme"
+                                   value="m3-dark"
+                                   ${visualTheme === 'm3-dark' ? 'checked' : ''}>
+                            <span class="stg-theme-swatch is-m3-dark" aria-hidden="true"><i></i><i></i><i></i></span>
+                            <span class="stg-theme-copy">
+                                <strong>Material 3 Oscuro</strong>
+                                <small>Oscuro obsidiana con acento cian (predeterminado).</small>
+                            </span>
+                        </label>
+                        <label class="stg-theme-option ${visualTheme === 'high-contrast' ? 'is-selected' : ''}">
+                            <input type="radio"
+                                   id="settingsVisualTheme-hc"
+                                   name="settingsVisualTheme"
+                                   value="high-contrast"
+                                   ${visualTheme === 'high-contrast' ? 'checked' : ''}>
+                            <span class="stg-theme-swatch is-high-contrast" aria-hidden="true"><i></i><i></i><i></i></span>
+                            <span class="stg-theme-copy">
+                                <strong>Alto contraste (Obra)</strong>
+                                <small>Bordes marcados, blanco puro y acento ámbar para legibilidad extrema.</small>
+                            </span>
+                        </label>
+                        <div class="stg-theme-option is-coming-soon" aria-disabled="true">
+                            <span class="stg-theme-swatch is-m3-light" aria-hidden="true"><i></i><i></i><i></i></span>
+                            <span class="stg-theme-copy">
+                                <strong>Material You Claro <span class="stg-soon-badge">Próximamente</span></strong>
+                                <small>Paleta clara para exteriores preparada para una próxima versión.</small>
+                            </span>
+                        </div>
+                    </div>
+                </fieldset>
+            </div>
+        </div>
+
         <div class="stg-m3-section">
             <div class="stg-m3-section-title">Navegación y alertas</div>
             <div class="stg-m3-group">

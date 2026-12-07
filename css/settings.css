@@ -24,6 +24,7 @@
 #settings-screen {
     --stg-bg: var(--panel, #131d2e);
     --stg-card-bg: var(--panel-2, #1b273d);
+    --stg-canvas: var(--bg, #0b1320);
     --stg-border-card: var(--border, #2a3a56);
     --stg-text-primary: var(--text, #f4f6fa);
     --stg-text-secondary: var(--text-dim, #a4b1c7);
@@ -36,6 +37,24 @@
     margin: 0 auto;
     overflow-wrap: anywhere;
 }
+
+#settings-screen[data-settings-theme="high-contrast"] {
+    --stg-bg: #11161d;
+    --stg-card-bg: #18202a;
+    --stg-canvas: #0b0e11;
+    --stg-border-card: #64748b;
+    --stg-text-primary: #ffffff;
+    --stg-text-secondary: #d5e0ec;
+    --stg-text-muted: #d5e0ec;
+    --stg-accent: #fbbf24;
+    --on-accent: #111827;
+    --stg-accent-glow: rgba(251, 191, 36, 0.18);
+    --stg-success: #6ee7b7;
+    --stg-warning: #fde68a;
+    --stg-danger: #fca5a5;
+}
+
+/* Espacio reservado para futura implementación de tema claro (m3-light) en #settings-screen[data-settings-theme="m3-light"] */
 
 #settings-screen [hidden] {
     display: none !important;
@@ -200,6 +219,8 @@
 }
 
 #settings-screen .nav-tabs.stg-m3-tabs .nav-tab {
+    position: relative;
+    overflow: hidden;
     width: 100%;
     min-width: 44px;
     min-height: 44px;
@@ -272,6 +293,8 @@
 
 #settings-screen .stg-m3-row,
 #settings-screen .stg-m3-group > .settings-voice-entry {
+    position: relative;
+    overflow: hidden;
     width: 100%;
     min-height: 64px;
     padding: 13px 16px;
@@ -366,20 +389,68 @@
     flex: none;
 }
 
-/* ─── Subpantallas enfocadas (drill-down Android) ─── */
+/* ─── Subpantallas y transición Push Nativo (Parallax) ─── */
+#settings-screen [data-settings-tab-body] {
+    position: relative;
+    overflow-x: clip;
+}
+
 .stg-subpage {
     display: block;
 }
 
+.stg-push-ghost {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    pointer-events: none;
+    will-change: transform, opacity;
+    background: var(--stg-canvas);
+}
+
+.stg-push-ghost.is-under,
+.stg-push-active.is-under {
+    z-index: 1;
+}
+
+.stg-push-active.is-over {
+    position: relative;
+    z-index: 2;
+    background: var(--stg-canvas);
+    box-shadow: -12px 0 28px rgba(0, 0, 0, 0.35);
+}
+
+.stg-push-ghost.is-over {
+    position: absolute;
+    z-index: 2;
+    background: var(--stg-canvas);
+    box-shadow: -12px 0 28px rgba(0, 0, 0, 0.35);
+}
+
+/* Ripple táctil Android */
+.stg-ripple-wave {
+    position: absolute;
+    border-radius: 50%;
+    pointer-events: none;
+    background: currentColor;
+    opacity: 0.16;
+    transform: scale(0);
+    display: none;
+}
+
 @media (prefers-reduced-motion: no-preference) {
-    .stg-subpage:not([hidden]) {
-        animation: stgSubpageIn 180ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+    .stg-ripple-wave {
+        display: block;
+        animation: stgRipple 460ms cubic-bezier(0.2, 0, 0, 1) forwards;
     }
 }
 
-@keyframes stgSubpageIn {
-    from { opacity: 0; transform: translateY(6px); }
-    to { opacity: 1; transform: none; }
+@keyframes stgRipple {
+    to {
+        transform: scale(2.6);
+        opacity: 0;
+    }
 }
 
 .stg-subpage-header {
@@ -391,6 +462,8 @@
 }
 
 #settings-screen .stg-back-btn {
+    position: relative;
+    overflow: hidden;
     width: 44px;
     height: 44px;
     min-width: 44px;
@@ -876,6 +949,141 @@
 .stg-choice-option.is-selected .stg-choice-copy small,
 .stg-choice-option.is-selected small {
     color: var(--on-accent, #07131b);
+}
+
+/* ─── Selector de Tema Visual (Material 3 / Alto Contraste / Claro futuro) ─── */
+.stg-theme-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+}
+
+.stg-theme-option {
+    position: relative;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 60px;
+    padding: 12px 14px;
+    border: 1.5px solid var(--stg-border-card);
+    border-radius: 14px;
+    background: var(--stg-card-bg);
+    color: var(--stg-text-primary);
+    cursor: pointer;
+    transition: border-color 0.16s ease, background 0.16s ease;
+}
+
+.stg-theme-option:not(.is-coming-soon):hover {
+    background: var(--hover, #24334e);
+    border-color: var(--stg-accent);
+}
+
+.stg-theme-option.is-selected {
+    border-color: var(--stg-accent);
+    background: rgba(34, 211, 238, 0.10);
+}
+
+#settings-screen[data-settings-theme="high-contrast"] .stg-theme-option.is-selected {
+    background: rgba(251, 191, 36, 0.14);
+}
+
+.stg-theme-option:focus-within {
+    outline: 2px solid var(--stg-accent);
+    outline-offset: 2px;
+}
+
+.stg-theme-option input[type="radio"] {
+    width: 18px;
+    height: 18px;
+    flex: none;
+    margin: 0;
+    accent-color: var(--stg-accent);
+    cursor: pointer;
+}
+
+.stg-theme-swatch {
+    width: 40px;
+    height: 40px;
+    border-radius: 12px;
+    padding: 6px;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    align-items: center;
+    gap: 3px;
+    flex: none;
+    border: 1px solid rgba(148, 163, 184, 0.35);
+}
+
+.stg-theme-swatch i {
+    display: block;
+    height: 20px;
+    border-radius: 4px;
+}
+
+.stg-theme-swatch.is-m3-dark {
+    background: #0a1017;
+}
+.stg-theme-swatch.is-m3-dark i:nth-child(1) { background: #131d2e; }
+.stg-theme-swatch.is-m3-dark i:nth-child(2) { background: #22d3ee; }
+.stg-theme-swatch.is-m3-dark i:nth-child(3) { background: #eef3f7; }
+
+.stg-theme-swatch.is-high-contrast {
+    background: #0b0e11;
+    border-color: #fbbf24;
+}
+.stg-theme-swatch.is-high-contrast i:nth-child(1) { background: #18202a; }
+.stg-theme-swatch.is-high-contrast i:nth-child(2) { background: #fbbf24; }
+.stg-theme-swatch.is-high-contrast i:nth-child(3) { background: #ffffff; }
+
+.stg-theme-swatch.is-m3-light {
+    background: #eef3f1;
+    border-color: #0f766e;
+}
+.stg-theme-swatch.is-m3-light i:nth-child(1) { background: #ffffff; }
+.stg-theme-swatch.is-m3-light i:nth-child(2) { background: #0f766e; }
+.stg-theme-swatch.is-m3-light i:nth-child(3) { background: #0f172a; }
+
+.stg-theme-copy {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: grid;
+    gap: 3px;
+}
+
+.stg-theme-copy strong {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.9rem;
+    font-weight: 700;
+    color: var(--stg-text-primary);
+    line-height: 1.25;
+}
+
+.stg-theme-copy small {
+    font-size: 0.76rem;
+    color: var(--stg-text-secondary);
+    line-height: 1.38;
+}
+
+.stg-theme-option.is-coming-soon {
+    border-style: dashed;
+    cursor: default;
+}
+
+.stg-soon-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--stg-bg);
+    border: 1px solid var(--stg-border-card);
+    color: var(--stg-text-secondary);
+    font-size: 0.7rem;
+    font-weight: 700;
+    letter-spacing: 0.02em;
 }
 
 .stg-choice-option input[type="radio"] {
@@ -1557,13 +1765,62 @@
     transition: box-shadow 0.3s ease;
 }
 
+/* ─── Refinamientos Alto Contraste (Obra / Campo) ─── */
+#settings-screen[data-settings-theme="high-contrast"] .stg-m3-group,
+#settings-screen[data-settings-theme="high-contrast"] .stg-search-bar,
+#settings-screen[data-settings-theme="high-contrast"] .nav-tabs.stg-m3-tabs,
+#settings-screen[data-settings-theme="high-contrast"] .stg-panel,
+#settings-screen[data-settings-theme="high-contrast"] .stg-theme-option {
+    border-width: 2px;
+}
+
+#settings-screen[data-settings-theme="high-contrast"] .stg-m3-row,
+#settings-screen[data-settings-theme="high-contrast"] .stg-m3-group > .settings-voice-entry {
+    min-height: 68px;
+}
+
+#settings-screen[data-settings-theme="high-contrast"] .stg-switch-row.is-active .stg-switch-track {
+    background: #fbbf24;
+    border-color: #fbbf24;
+}
+
+#settings-screen[data-settings-theme="high-contrast"] .stg-switch-row.is-active .stg-switch-handle {
+    background: #111827;
+}
+
+#settings-screen[data-settings-theme="high-contrast"] .btn-primary,
+#settings-screen[data-settings-theme="high-contrast"] .stg-cal-advance-btn {
+    background: #fbbf24;
+    color: #111827;
+    border-color: #fbbf24;
+}
+
+#settings-screen[data-settings-theme="high-contrast"] .btn-secondary {
+    border-color: #94a3b8;
+    color: #ffffff;
+}
+
+#settings-screen[data-settings-theme="high-contrast"] .stg-m3-icon.is-cyan,
+#settings-screen[data-settings-theme="high-contrast"] .stg-m3-icon.is-sky,
+#settings-screen[data-settings-theme="high-contrast"] .stg-m3-icon.is-blue,
+#settings-screen[data-settings-theme="high-contrast"] .stg-m3-icon.is-green,
+#settings-screen[data-settings-theme="high-contrast"] .stg-m3-icon.is-amber,
+#settings-screen[data-settings-theme="high-contrast"] .stg-m3-icon.is-slate,
+#settings-screen[data-settings-theme="high-contrast"] .stg-m3-icon.is-red {
+    border: 1.5px solid currentColor;
+}
+
 @media (prefers-reduced-motion: reduce) {
-    .stg-subpage:not([hidden]),
+    .stg-push-ghost,
+    .stg-push-active,
     .stg-switch-track,
     .stg-switch-handle,
     .settings-tool-group > summary::after {
         animation: none !important;
         transition: none !important;
+    }
+    .stg-ripple-wave {
+        display: none !important;
     }
 }
 

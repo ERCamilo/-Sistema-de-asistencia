@@ -1,6 +1,7 @@
 // Release logic: pure data and injected IO, without browser globals.
-const APP_VERSION = '1.7.169';
+const APP_VERSION = '1.7.170';
 const CHANGELOG = [
+    { version: '1.7.170', date: '2026-12-07', title: 'Temas visuales y navegación fluida en Ajustes', items: ['Agrega transición lateral Push Nativo con curva Material Emphasized, respuesta táctil Ripple estilo Android y selector de tema visual en Apariencia e interfaz.', 'Incluye Material 3 Oscuro por defecto, modo Alto contraste (Obra) para mayor legibilidad y la opción reservada para el futuro modo claro.'] },
     { version: '1.7.169', date: '2026-12-07', title: 'Menú de Ajustes renovado estilo móvil', items: ['Ajustes organiza General y Datos en categorías agrupadas con el estado actual visible en cada fila y subpantallas enfocadas con botón Atrás.', 'El buscador rápido encuentra cualquier ajuste al instante y te lleva directo a su sección, conservando tus cambios pendientes sin guardar.'] },
     { version: '1.7.168', date: '2026-12-04', title: 'Horas para todos los días visibles', items: ['En Asistencia semanal, el selector ajusta todos los días que aparecen en la tabla, incluso cuando se muestran varias semanas o una página del período de nómina.'] },
     { version: '1.7.167', date: '2026-12-04', title: 'Períodos y horas semanales de Asistencia', items: ['El panel lateral calcula el salario bruto del ciclo consultado hasta el día seleccionado.', 'El selector de horas semanal muestra y ajusta el bloque de fechas correspondiente.'] },

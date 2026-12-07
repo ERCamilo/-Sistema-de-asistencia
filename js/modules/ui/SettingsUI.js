@@ -55,7 +55,36 @@ const _nav = {
     pendingFocusId: null
 };
 
+const _PUSH_DURATION_MS = 280;
+const _PUSH_EASING = 'cubic-bezier(0.2, 0, 0, 1)';
+let _activePushCleanup = null;
+
+function _prefersReducedMotion() {
+    return Boolean(typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+}
+
+function _cancelPushTransition() {
+    if (typeof _activePushCleanup === 'function') {
+        const fn = _activePushCleanup;
+        _activePushCleanup = null;
+        fn();
+    }
+}
+
+function _stripGhostAttrs(root) {
+    const ATTRS = ['id', 'for', 'name', 'data-settings-panel', 'data-settings-hub', 'data-history-layer', 'data-history-close', 'data-settings-action'];
+    const queue = [root];
+    while (queue.length) {
+        const node = queue.shift();
+        if (node?.removeAttribute) {
+            for (const attr of ATTRS) node.removeAttribute(attr);
+        }
+        if (node?.children) queue.push(...node.children);
+    }
+}
+
 export function _resetSettingsNavState() {
+    _cancelPushTransition();
     _nav.lastTab = null;
     _nav.sections.general = null;
     _nav.sections.data = null;
@@ -92,6 +121,74 @@ function _syncSectionView(tab, sectionId, doc = document) {
         const status = doc.getElementById('settings-device-status');
         if (status) status.hidden = searching || Boolean(activeSection);
     }
+}
+
+function _transitionSectionPush(tab, targetSection, direction, doc = document) {
+    _cancelPushTransition();
+    const screen = doc.getElementById('settings-screen');
+    const tabBody = screen?.querySelector('[data-settings-tab-body]');
+    const outgoingEl = direction === 'forward'
+        ? screen?.querySelector(`[data-settings-hub="${tab}"]`)
+        : [...(screen?.querySelectorAll('[data-settings-panel]') || [])].find(el => !el.hidden);
+
+    const canAnimate = Boolean(
+        !_prefersReducedMotion()
+        && tabBody
+        && outgoingEl
+        && !outgoingEl.hidden
+        && typeof outgoingEl.animate === 'function'
+        && (outgoingEl.getBoundingClientRect?.().height || 0) > 0
+    );
+
+    let ghost = null;
+    if (canAnimate) {
+        ghost = doc.createElement('div');
+        ghost.className = `stg-push-ghost ${direction === 'forward' ? 'is-under' : 'is-over'}`;
+        ghost.setAttribute('aria-hidden', 'true');
+        ghost.inert = true;
+        const clone = outgoingEl.cloneNode(true);
+        _stripGhostAttrs(clone);
+        ghost.appendChild(clone);
+        tabBody.appendChild(ghost);
+    }
+
+    _syncSectionView(tab, targetSection, doc);
+
+    const incomingEl = direction === 'forward'
+        ? [...(screen?.querySelectorAll('[data-settings-panel]') || [])].find(el => el.dataset.settingsPanel === targetSection)
+        : screen?.querySelector(`[data-settings-hub="${tab}"]`);
+
+    if (!canAnimate || !ghost || !incomingEl || typeof incomingEl.animate !== 'function') {
+        ghost?.remove();
+        return;
+    }
+
+    const isForward = direction === 'forward';
+    incomingEl.classList.add('stg-push-active', isForward ? 'is-over' : 'is-under');
+
+    const ghostFrames = isForward
+        ? [{ transform: 'translateX(0%)', opacity: 1 }, { transform: 'translateX(-26%)', opacity: 0.45 }]
+        : [{ transform: 'translateX(0%)' }, { transform: 'translateX(100%)' }];
+    const incomingFrames = isForward
+        ? [{ transform: 'translateX(100%)' }, { transform: 'translateX(0%)' }]
+        : [{ transform: 'translateX(-26%)', opacity: 0.45 }, { transform: 'translateX(0%)', opacity: 1 }];
+
+    const timing = { duration: _PUSH_DURATION_MS, easing: _PUSH_EASING, fill: 'both' };
+    const animGhost = ghost.animate(ghostFrames, timing);
+    const animIncoming = incomingEl.animate(incomingFrames, timing);
+
+    let cleaned = false;
+    const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
+        if (_activePushCleanup === cleanup) _activePushCleanup = null;
+        try { animGhost.cancel(); } catch (_) { /* ignore */ }
+        try { animIncoming.cancel(); } catch (_) { /* ignore */ }
+        ghost.remove();
+        incomingEl.classList.remove('stg-push-active', 'is-over', 'is-under');
+    };
+    _activePushCleanup = cleanup;
+    Promise.allSettled([animGhost.finished, animIncoming.finished]).then(cleanup);
 }
 
 function _refreshHubSubtitles(tab, doc = document) {
@@ -163,6 +260,7 @@ function _searchResultsMarkup(query) {
 }
 
 function _renderSearchResults(doc = document) {
+    _cancelPushTransition();
     const screen = doc.getElementById('settings-screen');
     if (!screen) return;
     const query = _nav.searchQuery;
@@ -235,7 +333,7 @@ const _SETTINGS_ACTION_MAP = {
         const tab = _currentSettingsTab();
         if (tab !== 'general' && tab !== 'data') return;
         _nav.sections[tab] = sectionId || null;
-        _syncSectionView(tab, _nav.sections[tab], document);
+        _transitionSectionPush(tab, _nav.sections[tab], 'forward', document);
         const panel = [...document.querySelectorAll('[data-settings-panel]')]
             .find(el => el.dataset.settingsPanel === sectionId);
         panel?.querySelector('[data-settings-action="settings-back"]')?.focus({ preventScroll: true });
@@ -247,7 +345,7 @@ const _SETTINGS_ACTION_MAP = {
         const prev = _nav.sections[tab];
         _nav.sections[tab] = null;
         _refreshHubSubtitles(tab, document);
-        _syncSectionView(tab, null, document);
+        _transitionSectionPush(tab, null, 'backward', document);
         if (prev) {
             const hubRow = [...document.querySelectorAll(`[data-settings-hub="${tab}"] [data-settings-action="open-settings-section"]`)]
                 .find(el => el.dataset.value === prev);
@@ -563,7 +661,8 @@ const AUTO_SAVE_OPTION_VALUES = new Map([
     ['loansKpiDensity', new Set(['full', 'compact'])],
     ['miniConnectedReviewMode', new Set(['daily', 'compare'])],
     ['navCenterMode', new Set(['auto', 'plus', 'mic'])],
-    ['navStyle', new Set(['subbar', 'menu', 'twotap'])]
+    ['navStyle', new Set(['subbar', 'menu', 'twotap'])],
+    ['settingsVisualTheme', new Set(['m3-dark', 'high-contrast'])]
 ]);
 
 function commitAutoSaveSetting({ key, value, deps = {} } = {}) {
@@ -651,6 +750,17 @@ function _handleSettingsOption(target) {
             'is-selected',
             option.querySelector('input')?.checked === true
         ));
+
+    target.closest('.stg-theme-grid')
+        ?.querySelectorAll('.stg-theme-option')
+        .forEach(option => option.classList.toggle(
+            'is-selected',
+            option.querySelector('input')?.checked === true
+        ));
+
+    if (target.name === 'settingsVisualTheme') {
+        document.getElementById('settings-screen')?.setAttribute('data-settings-theme', target.value);
+    }
 }
 
 function _handleSettingsChange(e) {
@@ -675,6 +785,30 @@ function _handleSettingsInput(e) {
     }
 }
 
+function _handleSettingsPointerDown(e) {
+    if (_prefersReducedMotion()) return;
+    if (e.button && e.button !== 0) return;
+    const target = e.target?.closest?.('#settings-screen .stg-m3-row, #settings-screen .stg-back-btn, #settings-screen .stg-m3-tabs .nav-tab, #settings-screen .stg-theme-option:not(.is-coming-soon)');
+    if (!target) return;
+    const rect = target.getBoundingClientRect?.() || { width: 0, height: 0, left: 0, top: 0 };
+    const size = Math.max(rect.width, rect.height, 44) * 1.15;
+    const cx = Number.isFinite(e.clientX) ? e.clientX - rect.left : rect.width / 2;
+    const cy = Number.isFinite(e.clientY) ? e.clientY - rect.top : rect.height / 2;
+    const doc = target.ownerDocument || document;
+    const wave = doc.createElement('span');
+    wave.className = 'stg-ripple-wave';
+    wave.setAttribute('aria-hidden', 'true');
+    wave.style.width = `${size}px`;
+    wave.style.height = `${size}px`;
+    wave.style.left = `${cx - size / 2}px`;
+    wave.style.top = `${cy - size / 2}px`;
+    target.appendChild(wave);
+    const remove = () => wave.remove();
+    wave.addEventListener?.('animationend', remove, { once: true });
+    const timer = setTimeout(remove, 550);
+    timer.unref?.();
+}
+
 let _settingsDelegationAttached = false;
 function _attachSettingsDelegation() {
     if (_settingsDelegationAttached) return;
@@ -682,6 +816,7 @@ function _attachSettingsDelegation() {
     document.addEventListener('keydown', _handleSettingsKeydown);
     document.addEventListener('change', _handleSettingsChange);
     document.addEventListener('input', _handleSettingsInput);
+    document.addEventListener('pointerdown', _handleSettingsPointerDown);
     document.addEventListener('sa:settings-reveal-panel', (e) => _revealPanelForField(e.detail?.panel, document));
     _settingsDelegationAttached = true;
 }
@@ -798,12 +933,15 @@ export function SettingsTab() {
         }
     }
 
+    const visualTheme = state.settings?.settingsVisualTheme === 'high-contrast' ? 'high-contrast' : 'm3-dark';
+
     return addSettingsSaveModes(`
                 <div id="settings-screen"
                      data-settings-draft-tab="${activeTab}"
                      data-settings-draft-scope="${escapeAttr(JSON.stringify([activeTab, activeTab === 'calendar' ? calendarContext.payrollProjectId || 'global' : 'global']))}"
                      data-settings-view="${activeSection ? 'section' : 'hub'}"
-                     data-settings-active-section="${escapeAttr(activeSection || '')}">
+                     data-settings-active-section="${escapeAttr(activeSection || '')}"
+                     data-settings-theme="${visualTheme}">
                     <div class="stg-header stg-shell-header">
                         <div>
                             <h3>

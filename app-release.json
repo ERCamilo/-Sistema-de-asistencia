@@ -1,6 +1,15 @@
 {
-  "version": "1.7.169",
+  "version": "1.7.170",
   "changelog": [
+    {
+      "version": "1.7.170",
+      "date": "2026-12-07",
+      "title": "Temas visuales y navegación fluida en Ajustes",
+      "items": [
+        "Agrega transición lateral Push Nativo con curva Material Emphasized, respuesta táctil Ripple estilo Android y selector de tema visual en Apariencia e interfaz.",
+        "Incluye Material 3 Oscuro por defecto, modo Alto contraste (Obra) para mayor legibilidad y la opción reservada para el futuro modo claro."
+      ]
+    },
     {
       "version": "1.7.169",
       "date": "2026-12-07",

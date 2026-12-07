@@ -166,6 +166,7 @@ const initialState = {
         holidays: [],
         scrollTopButton: false, // botón flotante "Ir arriba" (oculto por defecto)
         scrollbarMode: 'on-scroll', // Opciones: 'always', 'on-scroll', 'hidden'
+        settingsVisualTheme: 'm3-dark', // 'm3-dark' | 'high-contrast' (futuro: 'm3-light')
         miniConnectedReviewMode: 'daily', // Texto y conectados: 'daily' (revisión guiada) | 'compare' (lista con SA)
         payPeriod: {
             periodStart: null,   // '2026-03-27' — primer día del período actual

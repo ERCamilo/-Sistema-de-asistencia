@@ -1,4 +1,4 @@
-import { SettingsTab, initSettingsUI, _resetSettingsNavState } from '../modules/ui/SettingsUI.js';
+import { SettingsTab, initSettingsUI, _resetSettingsNavState, commitAutoSaveOption } from '../modules/ui/SettingsUI.js';
 import {
     GENERAL_SECTION_GROUPS,
     DATA_SECTION_GROUPS,
@@ -306,3 +306,88 @@ describe('Ajustes estilo Android — Datos (sesión vs invitado)', () => {
         expect(document.querySelector('[data-settings-panel="snapshots"]').textContent).toContain('Versiones de respaldo');
     });
 });
+
+describe('Ajustes estilo Android — Temas visuales (Material 3, Alto contraste y Claro futuro) y Ripple', () => {
+    test('commitAutoSaveOption valida settingsVisualTheme y rechaza valores futuros o desconocidos', () => {
+        const fakeState = { settings: {} };
+        const fakeSave = jest.fn();
+        const batch = jest.fn(cb => cb());
+
+        expect(commitAutoSaveOption({
+            name: 'settingsVisualTheme',
+            value: 'high-contrast',
+            deps: { state: fakeState, batchSetState: batch, save: fakeSave, now: () => 1234 }
+        })).toEqual({ committed: true, key: 'settingsVisualTheme' });
+        expect(fakeState.settings.settingsVisualTheme).toBe('high-contrast');
+
+        expect(commitAutoSaveOption({
+            name: 'settingsVisualTheme',
+            value: 'm3-dark',
+            deps: { state: fakeState, batchSetState: batch, save: fakeSave, now: () => 1235 }
+        })).toEqual({ committed: true, key: 'settingsVisualTheme' });
+        expect(fakeState.settings.settingsVisualTheme).toBe('m3-dark');
+
+        expect(commitAutoSaveOption({
+            name: 'settingsVisualTheme',
+            value: 'm3-light',
+            deps: { state: fakeState, batchSetState: batch, save: fakeSave, now: () => 1236 }
+        })).toEqual({ committed: false });
+        expect(commitAutoSaveOption({
+            name: 'settingsVisualTheme',
+            value: 'neon-invalid',
+            deps: { state: fakeState, batchSetState: batch, save: fakeSave, now: () => 1237 }
+        })).toEqual({ committed: false });
+    });
+
+    test('elegir Alto contraste actualiza el tema en vivo, persiste en state y actualiza subtítulo al volver', () => {
+        setupSettings('general');
+        const screen = document.getElementById('settings-screen');
+        expect(screen.dataset.settingsTheme).toBe('m3-dark');
+
+        document.querySelector('[data-settings-hub="general"] [data-value="appearance"]').click();
+        const hcRadio = document.getElementById('settingsVisualTheme-hc');
+        expect(hcRadio).not.toBeNull();
+
+        hcRadio.checked = true;
+        hcRadio.dispatchEvent(new Event('change', { bubbles: true }));
+
+        expect(screen.dataset.settingsTheme).toBe('high-contrast');
+        expect(state.settings.settingsVisualTheme).toBe('high-contrast');
+
+        const soonCard = document.querySelector('.stg-theme-option.is-coming-soon');
+        expect(soonCard).not.toBeNull();
+        expect(soonCard.textContent).toContain('Material You Claro');
+        expect(soonCard.textContent).toContain('Próximamente');
+        soonCard.click();
+        expect(state.settings.settingsVisualTheme).toBe('high-contrast');
+
+        document.querySelector('[data-settings-panel="appearance"] [data-settings-action="settings-back"]').click();
+        const appearanceSub = document.querySelector('[data-settings-hub="general"] [data-value="appearance"] .m3-sub, [data-settings-hub="general"] [data-value="appearance"] small');
+        expect(appearanceSub.textContent).toContain('Alto contraste');
+    });
+
+    test('buscar "alto contraste" y "claro" salta a Apariencia; pointerdown genera onda ripple sin errores', () => {
+        setupSettings('general');
+        const input = document.getElementById('settingsSearchInput');
+
+        input.value = 'alto contraste';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        let themeHit = [...document.querySelectorAll('[data-settings-action="jump-settings-result"]')]
+            .find(btn => btn.dataset.focusId === 'settingsVisualTheme-dark');
+        expect(themeHit).toBeTruthy();
+
+        input.value = 'claro';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        themeHit = [...document.querySelectorAll('[data-settings-action="jump-settings-result"]')]
+            .find(btn => btn.dataset.focusId === 'settingsVisualTheme-dark');
+        expect(themeHit).toBeTruthy();
+        themeHit.click();
+
+        expect(document.querySelector('[data-settings-panel="appearance"]').hidden).toBe(false);
+
+        const backBtn = document.querySelector('[data-settings-panel="appearance"] [data-settings-action="settings-back"]');
+        backBtn.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+        expect(backBtn.querySelector('.stg-ripple-wave')).not.toBeNull();
+    });
+});
+

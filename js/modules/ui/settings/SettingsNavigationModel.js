@@ -20,7 +20,8 @@ const ICON_PATHS = {
     calendar: '<rect x="3" y="4" width="18" height="17" rx="2"/><path d="M3 10h18"/><path d="M8 2v4"/><path d="M16 2v4"/>',
     database: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>',
     settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
-    flask: '<path d="M9 3h6"/><path d="M10 3v6l-5.2 8.7A2 2 0 0 0 6.5 21h11a2 2 0 0 0 1.7-3.3L14 9V3"/><path d="M7.5 15h9"/>'
+    flask: '<path d="M9 3h6"/><path d="M10 3v6l-5.2 8.7A2 2 0 0 0 6.5 21h11a2 2 0 0 0 1.7-3.3L14 9V3"/><path d="M7.5 15h9"/>',
+    palette: '<circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.9 0 1.6-.7 1.6-1.6 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1 0-.9.7-1.6 1.6-1.6H16c3.3 0 6-2.7 6-6 0-5-4.5-8.6-10-8.6Z"/>'
 };
 
 export function settingsIcon(name, { size = 20, className = '' } = {}) {
@@ -160,6 +161,7 @@ export function buildGeneralSubtitles(state = {}, version = '') {
     const navLabel = s.legacyNavigation ? 'Menú superior' : 'Barra inferior';
     const iconLabel = s.iconSet || 'unicode';
     const weatherLabel = s.weatherEnabled === true ? 'activo' : 'apagado';
+    const themePrefix = s.settingsVisualTheme === 'high-contrast' ? 'Alto contraste · ' : '';
 
     const watermarksOn = s.attendancePositionWatermarks !== false;
     const watermarkContent = s.attendanceWatermarkContent === 'number' ? 'Número' : 'Icono';
@@ -177,7 +179,7 @@ export function buildGeneralSubtitles(state = {}, version = '') {
 
     return {
         company: `${companyName} · Configurar proyecto`,
-        appearance: `${navLabel} · Iconos ${iconLabel} · Clima ${weatherLabel}`,
+        appearance: `${themePrefix}${navLabel} · Iconos ${iconLabel} · Clima ${weatherLabel}`,
         attendance: `Marca de agua: ${watermarksOn ? watermarkContent : 'Oculta'} · Déficit: ${showDeficit ? deficitUnit : 'Oculto'}`,
         loans: `${loansStyle} · ${loansDensity}`,
         maintenance: `Ayuda: ${helpLabel} · Mini: ${miniLabel}`,
@@ -256,6 +258,17 @@ export const SETTINGS_SEARCH_ITEMS = Object.freeze([
         section: null,
         action: 'open-voice-settings',
         keywords: 'voz dictado microfono audio grabaciones pronunciaciones alias'
+    },
+    {
+        id: 'visual-theme',
+        title: 'Tema visual y alto contraste',
+        subtitle: 'Material 3 Oscuro, Alto contraste y modo claro (próximamente)',
+        category: 'General · Apariencia e interfaz',
+        icon: 'palette',
+        tab: 'general',
+        section: 'appearance',
+        focusId: 'settingsVisualTheme-dark',
+        keywords: 'tema color oscuro claro alto contraste material obra apariencia visual'
     },
     {
         id: 'legacy-navigation',
