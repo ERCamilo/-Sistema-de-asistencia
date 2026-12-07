@@ -37,6 +37,7 @@ function renderShadow(report){
     for(const code of Array.isArray(shadow.recommendations)?shadow.recommendations:[]){
         if(Object.hasOwn(SHADOW_ADVICE,code))node.append(el('span','fd-muted',SHADOW_ADVICE[code]));
     }
+    if(shadow.reason==='insufficient-positive-evidence')node.append(el('small','fd-muted','La inactividad, caché o intentos sin confirmar no demuestran recuperación. Se necesitan nuevas muestras con resultados del servidor.'));
     const plan=shadow.recoveryPlan;
     if(plan?.mode==='shadow'&&plan.enforced===false&&['cooldown','review-one'].includes(plan.status)){
         const reviewDate=new Date(plan.reviewAfter);

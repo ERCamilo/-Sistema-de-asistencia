@@ -1,7 +1,7 @@
 // Provisional observation-only indicators. These thresholds are not budgets,
 // billing limits, evidence of causation, or authority to interrupt operations.
 const STEP=5000, SLOTS=12;
-const METRICS=['serverDocuments','readAttempts','mutationsConfirmed','errors','listenerStarts','listenerStops','integrityRounds','postIntegritySaves','transactionAttempts','transactionRequests'];
+const METRICS=['serverDocuments','readAttempts','mutationsConfirmed','errors','listenerStarts','listenerStops','integrityRounds','postIntegritySaves','transactionAttempts','transactionRequests','successfulObservations'];
 const READS=new Set(['getDoc','getDocFromServer','getDocs','transaction-read','listen-delivery']);
 const WRITES=new Set(['setDoc','updateDoc','deleteDoc','batch-write','transaction-write']);
 const ERROR_OPS=new Set(['getDoc','getDocFromServer','getDocs','setDoc','updateDoc','deleteDoc','listen','batch','transaction']);
@@ -9,7 +9,7 @@ const empty=()=>Object.fromEntries(METRICS.map(key=>[key,0]));
 const num=n=>Number.isFinite(n)&&n>0?Math.floor(n):0;
 const add=(a,b)=>Math.min(Number.MAX_SAFE_INTEGER,num(a)+num(b));
 const slotAt=at=>Math.floor(at/STEP);
-export const createAnomalyObservation=()=>({version:1,lastAt:null,clockWarning:false,bins:{}});
+export const createAnomalyObservation=()=>({version:2,lastAt:null,clockWarning:false,stableSince:null,temporalEpoch:0,bins:{}});
 function delta(event){
     const {operation:op,outcome,reason,count,documents}=event,d={};
     if(READS.has(op)&&outcome==='server')d.serverDocuments=documents;
@@ -22,11 +22,22 @@ function delta(event){
     if(op==='save-request'&&reason==='post-integrity')d.postIntegritySaves=count;
     if(op==='transaction'&&outcome==='start')d.transactionAttempts=count;
     if(op==='transaction'&&outcome==='attempt')d.transactionRequests=count;
+    if((READS.has(op)&&op!=='listen-delivery'&&outcome==='server')||(WRITES.has(op)&&outcome==='ok'))d.successfulObservations=count;
     return d;
 }
 export function recordAnomalyObservation(acc,event,kind){
     const at=event.at;
-    if(!Number.isFinite(at)||(acc.lastAt!==null&&at<acc.lastAt)){acc.clockWarning=true;return;}
+    if(!Number.isFinite(at)||(acc.lastAt!==null&&at<acc.lastAt)){
+        acc.clockWarning=true;acc.stableSince=null;acc.temporalEpoch++;acc.bins={};
+        acc.lastAt=Number.isFinite(at)?at:null;return;
+    }
+    if(acc.clockWarning){
+        if(acc.stableSince===null)acc.stableSince=at;
+        acc.lastAt=at;
+        if(at-acc.stableSince<STEP*SLOTS)return;
+        // Start a fresh temporal epoch; never reuse suspect bins.
+        acc.clockWarning=false;acc.stableSince=null;acc.bins={};
+    }
     const slot=slotAt(at);
     if(acc.lastAt===null||slotAt(acc.lastAt)!==slot){
         for(const key of Object.keys(acc.bins))if(Number(key)<slot-SLOTS+1)delete acc.bins[key];
@@ -43,7 +54,7 @@ export function summarizeAnomalies(observations,at,{coverage=[],authenticated=tr
     const flags=new Set(coverage),bins=Array.from({length:SLOTS},()=>empty());
     if(!authenticated)flags.add('no-authenticated-account');
     for(const acc of observations){
-        if(acc?.version!==1){flags.add('pre-anomaly-snapshots');continue;}
+        if(![1,2].includes(acc?.version)){flags.add('pre-anomaly-snapshots');continue;}
         if(acc.clockWarning||acc.lastAt>at){flags.add('clock-warning');continue;}
         for(const [key,values] of Object.entries(acc.bins||{})){
             const slot=Number(key);
@@ -74,5 +85,5 @@ export function summarizeAnomalies(observations,at,{coverage=[],authenticated=tr
             {signal('transaction-retries','candidate-pattern','transactionAttempts',12,active('transactionAttempts'));signals.at(-1).support={transactionRequests:totals.transactionRequests};}
     }
     return {schema:1,mode:'observation',thresholds:'provisional-fixture-v1',basis:'12 aligned 5-second bins including current; approx 55–60 seconds; current attribution only',
-        start:first*STEP,observedThrough:at,totals,signals,coverage:[...flags],interpretation:'candidates only; no signal does not certify normal usage'};
+        start:first*STEP,observedThrough:at,totals,signals,evidence:{successfulBins:active('successfulObservations'),successfulObservations:totals.successfulObservations},coverage:[...flags],interpretation:'candidates only; no signal does not certify normal usage'};
 }

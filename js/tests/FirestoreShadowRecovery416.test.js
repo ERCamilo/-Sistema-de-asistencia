@@ -1,6 +1,6 @@
 import {createShadowCircuit,evaluateShadowCircuit} from '../modules/services/diagnostics/AccountShadowCircuit.js';
 const base=Date.UTC(2026,11,7,12), minute=60000;
-const sample=(at,pattern=true,coverage=[])=>({observedThrough:at,start:at-55000,coverage,signals:pattern?[{code:'repeated-reads',classification:'candidate-pattern'}]:[]});
+const sample=(at,pattern=true,coverage=[])=>({observedThrough:at,start:at-55000,coverage,evidence:{successfulBins:2},totals:{errors:0},signals:pattern?[{code:'repeated-reads',classification:'candidate-pattern'}]:[]});
 const step=(c,i,pattern=true,coverage=[])=>evaluateShadowCircuit(c,sample(base+i*minute,pattern,coverage));
 
 test('sustained patterns increase hypothetical cooldown with bounded jitter and never schedule tasks',()=>{
@@ -80,7 +80,7 @@ test('tracker account switch clears recovery plan without touching pending work'
         t+=40000;
     }
     tr.setAuthenticatedAccount('B');
-    expect(tr.accountSnapshot().shadow.recoveryPlan).toMatchObject({status:'idle',level:0,actualScheduled:0});
+    expect(tr.accountSnapshot().shadow.recoveryPlan).toMatchObject({status:'unavailable',level:0,actualScheduled:0});
     tr.setAuthenticatedAccount('A');
     expect(tr.accountSnapshot().shadow.recoveryPlan.level).toBe(0);
     await tr.clear();

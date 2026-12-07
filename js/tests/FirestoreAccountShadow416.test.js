@@ -3,7 +3,7 @@ import { createShadowCircuit, evaluateShadowCircuit } from '../modules/services/
 
 const base=Date.UTC(2026,11,7,12);
 const minute=60000;
-const sample=(at,codes=[],coverage=[])=>({observedThrough:at,start:at-minute+5000,coverage,
+const sample=(at,codes=[],coverage=[])=>({observedThrough:at,start:at-minute+5000,coverage,evidence:{successfulBins:2},totals:{errors:0},
     signals:codes.map(code=>({code,classification:code==='server-volume'?'volume':'candidate-pattern'}))});
 const repeated=['repeated-reads'];
 const evaluate=(c,t,codes=repeated,coverage=[])=>evaluateShadowCircuit(c,sample(t,codes,coverage));
@@ -50,9 +50,10 @@ test('tracker simulation is per active session, never a blocking decision, and r
     expect(tr.accountSnapshot().shadow.stage).toBe('warning');
     expect(tr.accountSnapshot().shadow.enforced).toBe(false);
     tr.setAuthenticatedAccount('B');
-    expect(tr.accountSnapshot().shadow.stage).toBe('normal');
+    expect(tr.accountSnapshot().shadow.stage).toBe('unknown');
     tr.setAuthenticatedAccount('A');
-    expect(tr.accountSnapshot().shadow.stage).toBe('warning');
+    expect(tr.accountSnapshot().shadow.stage).toBe('unknown');
+    expect(tr.accountSnapshot().anomalies.totals.readAttempts).toBe(80);
     tr.setAuthenticatedAccount(null);
     expect(tr.accountSnapshot().shadow.stage).toBe('unknown');
 });

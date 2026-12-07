@@ -94,7 +94,7 @@ test('recovery plan shows hypothetical delay, never a successful retry or active
         for(let i=0;i<4;i++){
             tracker.record({module:'attendance',operation:'getDocs',outcome:'attempt',count:20},tracker.captureAccountContext('A'));t+=5000;
         }
-        tracker.accountSnapshot();t+=40000;
+        tracker.accountSnapshot();if(round===0)t+=40000;
     }
     open();await tick();
     expect(text()).toContain('Recuperación simulada');
