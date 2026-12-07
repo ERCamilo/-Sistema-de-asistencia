@@ -18,6 +18,7 @@ import { formatBuild } from '../modules/utils/BuildVersion.js';
 
 const read = (rel) => fs.readFileSync(path.resolve(__dirname, rel), 'utf8');
 const APP_SRC = read('../app.js');
+const DESKTOP_NAV_SRC = read('../modules/ui/navigation/DesktopNav.js');
 const HOOK_SRC = (() => {
     try { return read('../../.githooks/pre-commit'); } catch (_) { return ''; }
 })();
@@ -73,13 +74,11 @@ testRunner.addSuite('BuildVersion — cableado del footer (contrato de fuente)',
     },
 
     'el footer lee APP_CONFIG.VERSION y el BUILD formateado'() {
-        const idx = APP_SRC.indexOf('sidebar-foot-sub');
-        testRunner.assert(idx !== -1, 'debe existir el footer');
-        const around = APP_SRC.slice(idx - 400, idx + 400);
-        testRunner.assert(/APP_CONFIG\.VERSION/.test(around),
-            'la versión semántica debe salir de APP_CONFIG.VERSION');
-        testRunner.assert(/formatBuild\(/.test(around) || /_buildLabel/.test(around),
-            'el build debe salir del formateador, no de un literal');
+        testRunner.assert(DESKTOP_NAV_SRC.includes('sidebar-foot-sub'), 'debe existir el footer del menú');
+        testRunner.assert(/desktopNav\.render\(state,\s*\{[^}]*version:\s*APP_CONFIG\.VERSION[^}]*build:\s*formatBuild\(BUILD\)\.display/.test(APP_SRC),
+            'app.js debe pasar la versión real y el build formateado al menú');
+        testRunner.assert(DESKTOP_NAV_SRC.includes('v${escape(version)}') && DESKTOP_NAV_SRC.includes('build ${escape(build)}'),
+            'el footer debe renderizar las dos entradas, sin valores fijos');
     },
 
     'app.js importa BUILD y formatBuild'() {
