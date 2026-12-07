@@ -116,5 +116,32 @@ test('window memory is bounded independently of event volume and elapsed minutes
     const windows=a.tracker.accountSnapshot().windows;
     expect(windows.minute.current.serverDocuments).toBe(2);
     expect(JSON.stringify(windows).length).toBeLessThan(5000);
-    expect(Object.keys(windows).sort()).toEqual(['basis','clockWarning','day','hour','legacySnapshots','minute','schema','skippedEvents']);
+    expect(Object.keys(windows).sort()).toEqual(['basis','clockWarning','day','hour','legacySnapshots','logicalLegacySnapshots','minute','schema','skippedEvents']);
+});
+
+
+test('v1 snapshots preserve SDK counters but report missing logical source coverage',async()=>{
+    const idb=new IDBFactory();const a=setup(idb,'a',()=>base);
+    a.login('A');await a.read(6);await a.tracker.flush();
+    const db=await new Promise((resolve,reject)=>{
+        const req=idb.open('sa-firebase360-account-observations-v1',1);
+        req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
+    });
+    await new Promise((resolve,reject)=>{
+        const tx=db.transaction('observations','readwrite'),store=tx.objectStore('observations');
+        tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);
+        const req=store.getAll();
+        req.onsuccess=()=>{for(const row of req.result){
+            row.windows.version=1;
+            for(const window of ['minute','hour','day'])for(const kind of ['current','late']){
+                for(const key of ['saveRequests','saveExecutes','localSaveRequests','postIntegritySaveRequests','integrityRounds','integrityFixes'])delete row.windows[window][kind][key];
+            }
+            store.put(row);
+        }};
+    });db.close();
+    const b=setup(idb,'reload',()=>base);b.login('A');await b.read(2);
+    b.event('save-request','start',0,1,'post-integrity');
+    const report=await b.tracker.accountReport();
+    expect(report.windows.logicalLegacySnapshots).toBe(1);
+    expect(report.windows.minute.current).toMatchObject({serverDocuments:8,saveRequests:1,postIntegritySaveRequests:1});
 });

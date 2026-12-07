@@ -287,13 +287,16 @@ export function createFirestoreTracker({ now = Date.now, storage = () => globalT
 }
 
 export const firestoreTracker=createFirestoreTracker();
-export function recordSaveTracking(operation, options={}) {
+export function recordSaveTracking(operation, options={}, context=null) {
     firestoreTracker.record({module:'sync',operation,outcome:'start',reason:
         options?.diagnosticReason==='post-integrity'?'post-integrity':
-        options?.localOnly?'local':options?.force?'forced':options?.dateKey||options?.dateKeys?.length?'date':'general'});
+        options?.localOnly?'local':options?.force?'forced':options?.dateKey||options?.dateKeys?.length?'date':'general'},context);
 }
-export function recordIntegrityTracking(count) {
-    if(count>0) firestoreTracker.record({module:'sync',operation:'integrity',outcome:'ok',reason:'repair',count});
+export function recordIntegrityStartTracking(context=null) {
+    firestoreTracker.record({module:'sync',operation:'integrity',outcome:'start',reason:'repair'},context);
+}
+export function recordIntegrityTracking(count, context=null) {
+    if(count>0) firestoreTracker.record({module:'sync',operation:'integrity',outcome:'ok',reason:'repair',count},context);
 }
 export async function downloadFirestoreTracking() {
     const report=await firestoreTracker.report();

@@ -6,13 +6,13 @@ const READS=new Set(['getDoc','getDocFromServer','getDocs','transaction-read','l
 const MUTATIONS=new Set(['setDoc','updateDoc','deleteDoc','transaction-write','batch-write']);
 const TOP_LEVEL=new Set(['getDoc','getDocFromServer','getDocs','setDoc','updateDoc','deleteDoc','listen','transaction','batch']);
 const ORIGINS={server:'serverDocuments',cache:'cacheDocuments',pending:'pendingDocuments',unknown:'unknownDocuments'};
-const METRICS=['serverDocuments','cacheDocuments','pendingDocuments','unknownDocuments','readAttempts','directMutationAttempts','mutationsConfirmed','directDeletesConfirmed','errors','listenerStarts','listenerStops','listenerDeliveries','transactionAttempts','transactionRequests','batchRequests'];
+const METRICS=['serverDocuments','cacheDocuments','pendingDocuments','unknownDocuments','readAttempts','directMutationAttempts','mutationsConfirmed','directDeletesConfirmed','errors','listenerStarts','listenerStops','listenerDeliveries','transactionAttempts','transactionRequests','batchRequests','saveRequests','saveExecutes','localSaveRequests','postIntegritySaveRequests','integrityRounds','integrityFixes'];
 const empty=()=>Object.fromEntries(METRICS.map(key=>[key,0]));
 const startOf=(at,duration)=>Math.floor(at/duration)*duration;
 const add=(a,b)=>Math.min(Number.MAX_SAFE_INTEGER,a+(Number.isFinite(b)&&b>0?b:0));
-export const createAccountWindows=()=>({version:1,lastAt:null,clockWarning:false,skippedEvents:0});
+export const createAccountWindows=()=>({version:2,lastAt:null,clockWarning:false,skippedEvents:0});
 function delta(event){
-    const d=empty(),{operation:op,outcome,reason,count,documents}=event;
+    const d={}, {operation:op,outcome,reason,count,documents}=event;
     if(READS.has(op)&&Object.hasOwn(ORIGINS,outcome))d[ORIGINS[outcome]]=documents;
     if(READS.has(op)&&op!=='listen-delivery'&&outcome==='attempt')d.readAttempts=count;
     if(['setDoc','updateDoc','deleteDoc'].includes(op)&&outcome==='attempt')d.directMutationAttempts=count;
@@ -25,6 +25,14 @@ function delta(event){
     if(op==='transaction'&&outcome==='start'&&reason==='transaction')d.transactionAttempts=count;
     if(op==='transaction'&&outcome==='attempt')d.transactionRequests=count;
     if(op==='batch'&&outcome==='attempt')d.batchRequests=count;
+    if(op==='save-request'){
+        d.saveRequests=count;
+        if(reason==='local')d.localSaveRequests=count;
+        if(reason==='post-integrity')d.postIntegritySaveRequests=count;
+    }
+    if(op==='save-execute')d.saveExecutes=count;
+    if(op==='integrity'&&outcome==='start')d.integrityRounds=count;
+    if(op==='integrity'&&outcome==='ok')d.integrityFixes=count;
     return d;
 }
 export function recordAccountWindow(accumulator,event,kind){
@@ -38,18 +46,19 @@ export function recordAccountWindow(accumulator,event,kind){
         const start=startOf(at,duration);
         if(accumulator[name]?.start!==start)accumulator[name]={start,current:empty(),late:empty()};
         const target=accumulator[name][kind];
-        for(const key of METRICS)target[key]=add(target[key],d[key]);
+        for(const [key,value] of Object.entries(d))target[key]=add(target[key],value);
     }
 }
 export function summarizeAccountWindows(states,at){
-    const result={schema:1,basis:'UTC calendar intervals; observed, not billed',
-        clockWarning:false,skippedEvents:0,legacySnapshots:0};
+    const result={schema:2,basis:'UTC calendar intervals; observed, not billed',
+        clockWarning:false,skippedEvents:0,legacySnapshots:0,logicalLegacySnapshots:0};
     for(const [name,duration] of Object.entries(DURATIONS)){
         const start=startOf(at,duration);
         result[name]={start,end:start+duration,current:empty(),late:empty()};
     }
     for(const accumulator of states){
-        if(accumulator?.version!==1){result.legacySnapshots++;continue;}
+        if(![1,2].includes(accumulator?.version)){result.legacySnapshots++;continue;}
+        if(accumulator.version===1)result.logicalLegacySnapshots++;
         result.clockWarning ||= Boolean(accumulator.clockWarning);
         result.skippedEvents=add(result.skippedEvents,accumulator.skippedEvents);
         if(accumulator.lastAt!==null&&accumulator.lastAt>at){result.clockWarning=true;continue;}
