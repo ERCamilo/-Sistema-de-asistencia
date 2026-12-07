@@ -564,7 +564,11 @@ class FirebaseService {
      *   con comentario libre del usuario.
      */
     async createSnapshot(state, type = 'auto', reasonOrOpts = null) {
-        if (!auth.currentUser) return;
+        const snapshotUid = auth.currentUser?.uid;
+        if (!snapshotUid) return;
+        const assertSnapshotAccount = () => {
+            if (auth.currentUser?.uid !== snapshotUid) throw new Error('La cuenta cambió durante el respaldo.');
+        };
 
         // Permitir tanto string (reason) como objeto { reason, userNote }
         let reason = null;
@@ -597,7 +601,7 @@ class FirebaseService {
             const cleanState = JSON.parse(JSON.stringify(snapshotContext));
 
             const timestamp = Date.now();
-            const docRef = doc(db, 'users', auth.currentUser.uid, 'snapshots', `snapshot_${timestamp}`);
+            const docRef = doc(db, 'users', snapshotUid, 'snapshots', `snapshot_${timestamp}`);
             
             const stateString = JSON.stringify(cleanState);
             const FIRESTORE_SAFE_BYTES = 800000; // margen bajo el límite de ~1MB por doc
@@ -626,7 +630,8 @@ class FirebaseService {
                     const parts = splitIntoChunks(b64, FIRESTORE_SAFE_BYTES);
                     // Trozos PRIMERO: si el doc principal existe, sus trozos también.
                     for (let i = 0; i < parts.length; i++) {
-                        const chunkRef = doc(db, 'users', auth.currentUser.uid, 'snapshots', chunkDocId(docRef.id, i));
+                        const chunkRef = doc(db, 'users', snapshotUid, 'snapshots', chunkDocId(docRef.id, i));
+                        assertSnapshotAccount();
                         await setDoc(chunkRef, { snapshotId: docRef.id, index: i, data: parts[i] });
                     }
                     chunkCount = parts.length;
@@ -635,6 +640,7 @@ class FirebaseService {
                 }
             }
 
+            assertSnapshotAccount();
             await setDoc(docRef, {
                 state: tooBigInline ? null : cleanState,
                 compressedState: compressedState,
@@ -656,6 +662,7 @@ class FirebaseService {
                     lastChangedBy: getDeviceId()
                 }
             });
+            assertSnapshotAccount();
             console.log(`📸 Snapshot (${type}/${resolvedReason}) creado en Firebase${chunkCount ? ` (${chunkCount} trozos)` : ''}`);
 
             // 📣 Notificar al usuario (solo snapshots automáticos/del sistema;
@@ -675,6 +682,7 @@ class FirebaseService {
                     console.warn('⚠️ Retención de snapshots no crítica falló:', e));
             }
 
+            assertSnapshotAccount();
             return docRef.id;
         } catch (error) {
             console.error('❌ Error creando snapshot:', error);
