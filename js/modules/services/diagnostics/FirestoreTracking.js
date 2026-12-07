@@ -1,3 +1,4 @@
+import { createShadowCircuit, evaluateShadowCircuit } from './AccountShadowCircuit.js';
 import { createAnomalyObservation, recordAnomalyObservation, summarizeAnomalies } from './AccountObservationAnomalies.js';
 import { createAccountWindows, recordAccountWindow, summarizeAccountWindows } from './AccountObservationWindows.js';
 import { createAccountObservationStorage } from './AccountObservationStorage.js';
@@ -33,9 +34,11 @@ export function createFirestoreTracker({ now = Date.now, storage = () => globalT
         return ()=>accountContextListeners.delete(listener);
     }
     function notifyAccountContext(){
+        shadowCircuit=createShadowCircuit();
         for(const listener of [...accountContextListeners])try{listener();}catch(_){}
     }
     let activeUid = null, generation = 0, tokens = new WeakMap();
+    let shadowCircuit=createShadowCircuit();
     let unattributed = {},bucketSequence=0,accountSaving=Promise.resolve(),accountStorageStatus='not-yet-saved',accountInvalidated=false;
     const accountStorage=createAccountObservationStorage({storage,cryptoProvider,now,startedAt});
     let accountChannel=null;
@@ -141,9 +144,11 @@ export function createFirestoreTracker({ now = Date.now, storage = () => globalT
     }
     function accountSnapshot() {
         const bucket=activeUid&&accountBuckets.get(activeUid);
+        const at=now(), anomalies=summarizeAnomalies(bucket?[bucket.anomaly]:[],at,{authenticated:Boolean(bucket),coverage:['this-tab-only','local-origin-only']});
+        const shadow=evaluateShadowCircuit(shadowCircuit,anomalies);
         return {schema:1,scope:'memory-only, current account, this tab; not billing',
             attribution:'initiating authenticated context; late observations separated; unattributed is tab-wide',
-            authenticated:Boolean(bucket),anomalies:summarizeAnomalies(bucket?[bucket.anomaly]:[],now(),{authenticated:Boolean(bucket),coverage:['this-tab-only','local-origin-only']}),windows:summarizeAccountWindows(bucket?[bucket.windows]:[],now()),current:JSON.parse(JSON.stringify(bucket?.current||{})),
+            authenticated:Boolean(bucket),anomalies,shadow,windows:summarizeAccountWindows(bucket?[bucket.windows]:[],at),current:JSON.parse(JSON.stringify(bucket?.current||{})),
             late:JSON.parse(JSON.stringify(bucket?.late||{})),overflow:bucket?.overflow||0,
             unattributed:JSON.parse(JSON.stringify(unattributed))};
     }

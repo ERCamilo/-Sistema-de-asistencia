@@ -61,3 +61,16 @@ test('coverage labels and no-signal state are honest',async()=>{
     expect(text()).toContain('Solo esta pestaña');
     expect(text()).toContain('No incluye otros dispositivos');
 });
+
+
+test('shadow simulation is explicitly separate from account-wide signals and never renders active restrictions',async()=>{
+    observe('A',777);
+    open();await tick();
+    const shadow=section().querySelector('.fd-account-shadow');
+    expect(shadow.textContent).toContain('Cortacircuito simulado');
+    expect(shadow.textContent).toContain('Solo esta pestaña y sesión');
+    expect(shadow.textContent).toContain('No se aplica ninguna restricción');
+    expect(shadow.textContent).toContain('Sin señales no significa consumo normal');
+    expect(shadow.querySelector('button')).toBeNull();
+    tracker.setAuthenticatedAccount('B');expect(section().querySelector('.fd-account-shadow')).toBeNull();
+});

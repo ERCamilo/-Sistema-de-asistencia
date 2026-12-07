@@ -21,6 +21,25 @@ const COVERAGE={
     'clock-warning':'Reloj incoherente: se excluyeron muestras dudosas.',
     'no-authenticated-account':'No hay una cuenta autenticada.'
 };
+const SHADOW_STAGES={unknown:'Evidencia insuficiente',normal:'Sin patrón candidato en la muestra',warning:'Advertencia',reduced:'Reducción sugerida',protection:'Protección sugerida',recovery:'Recuperación sugerida'};
+const SHADOW_ADVICE={
+    'inspect-repeated-pattern':'Revisar el patrón repetido.',
+    'defer-nonessential-refresh':'Evaluar aplazar refrescos no esenciales.',
+    'review-nonessential-listener-reopens':'Revisar reaperturas de suscripciones no esenciales.',
+    'review-gradual-resumption':'Evaluar reanudación gradual.'
+};
+function renderShadow(report){
+    const shadow=report.shadow;
+    if(!shadow||shadow.mode!=='shadow'||shadow.enforced!==false||!Object.hasOwn(SHADOW_STAGES,shadow.stage))return null;
+    const node=add(el('div','fd-account-signal fd-account-shadow'),
+        el('strong','','Cortacircuito simulado · '+SHADOW_STAGES[shadow.stage]),
+        el('small','fd-muted','Solo esta pestaña y sesión; evaluación al actualizar. No se aplica ninguna restricción.'));
+    for(const code of Array.isArray(shadow.recommendations)?shadow.recommendations:[]){
+        if(Object.hasOwn(SHADOW_ADVICE,code))node.append(el('span','fd-muted',SHADOW_ADVICE[code]));
+    }
+    node.append(el('small','fd-muted','Asistencia, persistencia local, integridad y pendientes durables no se limitan. Sin señales no significa consumo normal.'));
+    return node;
+}
 export function createAccountObservationPanel(readReport,subscribeContext){
     const host=el('section','fd-card fd-account');
     let revision=0,alive=true,unsubscribe=()=>{};
@@ -33,6 +52,7 @@ export function createAccountObservationPanel(readReport,subscribeContext){
         const a=report.anomalies,stamp=new Date(a.observedThrough);
         host.append(el('small','fd-muted',Number.isFinite(stamp.getTime())?'Muestra al '+stamp.toISOString().slice(0,19).replace('T',' ')+' UTC · ventana aprox. 55–60 s. Actualizar para volver a medir.':'Hora de muestra no verificada. Actualizar para volver a medir.'));
         host.append(el('p','fd-muted','Indicadores experimentales, no cuotas ni facturación. El volumen alto puede ser legítimo; una señal no demuestra un bucle.'));
+        const shadow=renderShadow(report);if(shadow)host.append(shadow);
         const counts=el('div','fd-account-counts');
         for(const [key,label] of [['minute','Minuto UTC'],['hour','Hora UTC'],['day','Día UTC']]){
             const data=report.windows?.[key]?.current;

@@ -79,6 +79,8 @@ try{
   await page.goto(origin);await page.waitForFunction(()=>window.ready);await page.click('#open');
   await page.waitForSelector('.fd-dialog .rng-seg');await page.waitForFunction(()=>document.querySelector('.fd-body')?.getAttribute('aria-busy')==='false');
   await page.waitForSelector('.fd-account-volume');
+  assert.match(await page.$eval('.fd-account-shadow',e=>e.textContent),/Cortacircuito simulado/);
+  assert.match(await page.$eval('.fd-account-shadow',e=>e.textContent),/No se aplica ninguna restricción/);
   assert.match(await page.$eval('.fd-account',e=>e.textContent),/777/);
   assert.match(await page.$eval('.fd-account',e=>e.textContent),/no evidencia de bucle/);
   assert.ok(!(await page.$eval('.fd-account',e=>e.textContent)).includes('fixture-account-A'));
