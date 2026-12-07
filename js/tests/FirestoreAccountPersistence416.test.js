@@ -64,7 +64,7 @@ test('crypto unavailable fails closed into memory-only without writing UID',asyn
 
 async function storedRows(idb){
     const db=await new Promise((resolve,reject)=>{
-        const req=idb.open('sa-firebase360-account-observations-v1',1);
+        const req=idb.open('sa-firebase360-account-observations-v1');
         req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
     });
     try{return await new Promise((resolve,reject)=>{

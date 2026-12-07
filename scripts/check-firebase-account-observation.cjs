@@ -99,7 +99,8 @@ const N=10000;
             await old.evaluate(async()=>{
                 const {createFirestoreTracker}=await import('/js/modules/services/diagnostics/FirestoreTracking.js');
                 window.tracker=createFirestoreTracker({now:()=>Date.UTC(2026,11,7,11),session:'old',schedule:()=>{},channelFactory:()=>null});
-                await indexedDB.databases();
+                window.tracker.record({module:'attendance',operation:'getDocs',outcome:'server',documents:11});
+                await window.tracker.flush();
             });
             const report=await a.evaluate(async()=>{
                 const {createFirestoreTracker}=await import('/js/modules/services/diagnostics/FirestoreTracking.js');
@@ -117,9 +118,9 @@ const N=10000;
             const stale=await old.evaluate(async()=>{
                 const tracker=window.tracker;tracker.setAuthenticatedAccount('fixture');
                 tracker.record({module:'attendance',operation:'getDocs',outcome:'server',documents:13},tracker.captureAccountContext('fixture'));
-                await tracker.flush();return (await tracker.accountReport()).storageStatus;
+                await tracker.flush();return [(await tracker.accountReport()).storageStatus,(await tracker.report()).storageStatus];
             });
-            assert.equal(stale,'invalidated');
+            assert.deepEqual(stale,['invalidated','invalidated']);
             const fresh=await pageFor(context);
             const after=await fresh.evaluate(async()=>{
                 const {createFirestoreTracker}=await import('/js/modules/services/diagnostics/FirestoreTracking.js');
@@ -127,11 +128,12 @@ const N=10000;
                 tracker.setAuthenticatedAccount('fixture');
                 tracker.record({module:'attendance',operation:'getDocs',outcome:'server',documents:2},tracker.captureAccountContext('fixture'));
                 const r=await tracker.accountReport();
-                return [r.storageStatus,r.windows.minute.current.serverDocuments];
+                const general=await tracker.report();
+                return [r.storageStatus,r.windows.minute.current.serverDocuments,general.sessions.reduce((n,row)=>n+(row.counters['attendance|getDocs|server|direct']?.documents??0),0)];
             });
-            assert.deepEqual(after,['saved',2]);
+            assert.deepEqual(after,['saved',2,2]);
         }finally{await context.close();}
-        console.log('Real IndexedDB: concurrent report, wipe, stale admission, fresh generation PASS');
+        console.log('Real IndexedDB: concurrent report, account + aggregate wipe, stale admission, fresh generation PASS');
         assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
         console.log(JSON.stringify({browser:await browser.version(),eventsPerRun:N,samples,realIndexedDBMultipage:'PASS 3/3',externalRequests:external.length,pageErrors:errors.length},null,2));
     }finally{await browser?.close();server.close();}

@@ -26,7 +26,9 @@ export function createFirestoreTracker({ now = Date.now, storage = () => globalT
     let database, saving = Promise.resolve(), storageStatus = 'not-yet-saved';
     // F15-A1: attribution by initiating auth context. Raw UID is never serialized.
     // Tokens carry no readable identity and are invalidated by wipe/eviction.
-    const accountBuckets = new Map();
+    const accountBuckets = new Map(), sealedBuckets=new Map();
+    const retainedDay=at=>Math.floor(at/DAY)-6;
+    const eligible=(b,at)=>b?.revision>0&&b.observationDay>=retainedDay(at);
     const accountContextListeners = new Set();
     function subscribeAccountContext(listener){
         if(typeof listener!=='function')return ()=>{};
@@ -39,7 +41,7 @@ export function createFirestoreTracker({ now = Date.now, storage = () => globalT
     }
     let activeUid = null, generation = 0, tokens = new WeakMap();
     let shadowCircuit=createShadowCircuit(),sessionAnomaly=createAnomalyObservation();
-    let unattributed = {},bucketSequence=0,accountSaving=Promise.resolve(),accountStorageStatus='not-yet-saved',accountInvalidated=false;
+    let unattributed = {},bucketSequence=0,accountSaving=Promise.resolve(),accountStorageStatus='not-yet-saved',accountInvalidated=false,lastAccountSaveDay=null,sealedCoverageLimited=false;
     const accountStorage=createAccountObservationStorage({storage,cryptoProvider,now,startedAt});
     let accountChannel=null;
     function ensureAccountChannel(){
@@ -47,7 +49,7 @@ export function createFirestoreTracker({ now = Date.now, storage = () => globalT
         try{
             accountChannel=channelFactory();
             if(accountChannel)accountChannel.onmessage=event=>{
-                if(event.data==='account-observations-wiped')invalidateAccounts();
+                if(event.data?.type==='account-observations-wiped')accountStorage.onWipeGeneration(event.data.generation,invalidateAccounts);
             };
         }catch(_){}
         return accountChannel;
@@ -56,18 +58,51 @@ export function createFirestoreTracker({ now = Date.now, storage = () => globalT
         try{accountChannel?.close();}catch(_){}
         accountChannel=null;
     }
-    const newBucket = () => ({current:{},late:{},overflow:0,at:0,revision:0,key:session+':'+(++bucketSequence),windows:createAccountWindows(),anomaly:createAnomalyObservation()});
+    const newBucket = (slot=null) => {
+        const key=session+':'+(++bucketSequence);
+        return {slot:slot??key,current:{},late:{},overflow:0,at:0,observationDay:null,revision:0,savedRevision:0,key,windows:createAccountWindows(),anomaly:createAnomalyObservation()};
+    };
+    const localRows=uid=>[...sealedBuckets.values(),...Array.from(accountBuckets,([id,b])=>({uid:id,b}))].filter(row=>uid===undefined||row.uid===uid);
+    function seal(uid,b){
+        sealedBuckets.set(b.key,{uid,b});
+        if(sealedBuckets.size>16){
+            void flushAccounts();
+            const oldest=sealedBuckets.keys().next().value;
+            if(sealedBuckets.get(oldest).b.savedRevision!==sealedBuckets.get(oldest).b.revision)sealedCoverageLimited=true;
+            sealedBuckets.delete(oldest);
+        }
+    }
+    function summarizeCounters(rows){
+        const total={current:{},late:{},overflow:0};
+        for(const row of rows){
+            total.overflow+=Number(row.overflow)||0;
+            for(const kind of ['current','late'])for(const [key,value] of Object.entries(row[kind]||{})){
+                const c=total[kind][key]||(total[kind][key]={events:0,documents:0,durationMs:0,removed:0});
+                for(const field of ['events','documents','durationMs','removed'])c[field]+=Number(value[field])||0;
+            }
+        }
+        return total;
+    }
     function invalidateAccounts(){
-        accountInvalidated=true;accountStorage.invalidate();closeAccountChannel();activeUid=null;generation++;tokens=new WeakMap();accountBuckets.clear();unattributed={};notifyAccountContext();
+        paused=true;storageStatus='invalidated';counters={};recent=[];integrityRounds=[];counterSize=0;overflowEvents=0;
+        accountInvalidated=true;accountStorage.invalidate();closeAccountChannel();activeUid=null;generation++;tokens=new WeakMap();accountBuckets.clear();sealedBuckets.clear();unattributed={};notifyAccountContext();
     }
     function flushAccounts(){
         if(paused||accountInvalidated||!accountBuckets.size)return accountSaving;
-        const rows=[...accountBuckets.entries()].filter(([,b])=>b.at).map(([uid,b])=>({
-            uid,key:b.key,at:b.at,revision:b.revision,current:JSON.parse(JSON.stringify(b.current)),late:JSON.parse(JSON.stringify(b.late)),overflow:b.overflow,windows:JSON.parse(JSON.stringify(b.windows)),anomaly:JSON.parse(JSON.stringify(b.anomaly))
+        const at=now();
+        for(const [key,{b}] of sealedBuckets)if(!eligible(b,at))sealedBuckets.delete(key);
+        const candidates=localRows().filter(({b})=>eligible(b,at)&&b.savedRevision!==b.revision);
+        if(!candidates.length&&accountStorageStatus==='saved'&&lastAccountSaveDay===Math.floor(at/DAY))return accountSaving;
+        const rows=candidates.map(({uid,b})=>({
+            uid,key:b.key,at:b.at,observationDay:b.observationDay,revision:b.revision,current:JSON.parse(JSON.stringify(b.current)),late:JSON.parse(JSON.stringify(b.late)),overflow:b.overflow,windows:JSON.parse(JSON.stringify(b.windows)),anomaly:JSON.parse(JSON.stringify(b.anomaly))
         }));
         accountSaving=accountSaving.catch(()=>{}).then(async()=>{
             if(paused||accountInvalidated)return;
             accountStorageStatus=await accountStorage.save(rows);
+            if(accountStorageStatus==='saved'){
+                lastAccountSaveDay=Math.floor(at/DAY);
+                for(let i=0;i<rows.length;i++)candidates[i].b.savedRevision=Math.max(candidates[i].b.savedRevision,rows[i].revision);
+            }
             if(accountStorageStatus==='invalidated')invalidateAccounts();
         });
         return accountSaving;
@@ -85,29 +120,19 @@ export function createFirestoreTracker({ now = Date.now, storage = () => globalT
         // Same synchronous cut for local counters, window and detector. The
         // durable row for this bucket may predate events received during await.
         const at=local.anomalies.observedThrough;
-        const bucket=accountBuckets.get(uid);
-        const rows=result.rows.filter(row=>row.at>=at-7*DAY);
+        const rows=result.rows.filter(row=>row.observationDay>=retainedDay(at));
         let localUnflushed=false;
-        if(bucket?.at>=at-7*DAY&&bucket.revision>0){
+        for(const {b:bucket} of localRows(uid)){
+            if(!eligible(bucket,at))continue;
             const index=rows.findIndex(row=>row.key===bucket.key);
-            localUnflushed=index<0||rows[index].revision!==bucket.revision;
-            // Replace, never add a second copy of the same bucket.
-            const fresh={key:bucket.key,at:bucket.at,revision:bucket.revision,current:local.current,late:local.late,overflow:local.overflow,windows:bucket.windows,anomaly:bucket.anomaly};
+            localUnflushed ||= index<0||rows[index].revision!==bucket.revision;
+            const fresh={key:bucket.key,at:bucket.at,observationDay:bucket.observationDay,revision:bucket.revision,current:bucket.current,late:bucket.late,overflow:bucket.overflow,windows:bucket.windows,anomaly:bucket.anomaly};
             if(index>=0)rows[index]=fresh;else rows.push(fresh);
         }
-        const total={current:{},late:{},overflow:0};
-        for(const row of rows){
-            total.overflow+=Number(row.overflow)||0;
-            for(const kind of ['current','late']){
-                for(const [key,value] of Object.entries(row[kind]||{})){
-                    const c=total[kind][key]||(total[kind][key]={events:0,documents:0,durationMs:0,removed:0});
-                    for(const field of ['events','documents','durationMs','removed'])c[field]+=Number(value[field])||0;
-                }
-            }
-        }
+        const total=summarizeCounters(rows);
         return {...local,...total,windows:summarizeAccountWindows(rows.map(row=>row.windows),at),
-            anomalies:summarizeAnomalies(rows.map(row=>row.anomaly),at,{coverage:['last-saved-other-tabs','local-origin-only',...(result.atCapacity?['retention-capacity']:[])]}),scope:'persisted observations, current account, this browser origin; not billing',
-            storageStatus:'saved',localUnflushed,retention:{maxSnapshots:80,daysSinceLastObservation:7,atCapacity:result.atCapacity},
+            anomalies:summarizeAnomalies(rows.map(row=>row.anomaly),at,{coverage:['last-saved-other-tabs','local-origin-only',...(result.atCapacity||sealedCoverageLimited?['retention-capacity']:[])]}),scope:'persisted observations, current account, this browser origin; not billing',
+            storageStatus:'saved',localUnflushed,retention:{maxSnapshots:80,utcCalendarDays:7,atCapacity:result.atCapacity},
             limitations:'current tab includes memory through the sample cutoff; other tabs contribute their last saved snapshot; no cross-device aggregation'};
     }
     function setAuthenticatedAccount(uid) {
@@ -129,18 +154,25 @@ export function createFirestoreTracker({ now = Date.now, storage = () => globalT
     function captureAccountContext(uid) {
         if(paused||accountInvalidated||!activeUid||uid!==activeUid)return null;
         const token=Object.freeze({});
-        tokens.set(token,{uid:activeUid,generation,bucket:accountBuckets.get(activeUid)});
+        tokens.set(token,{uid:activeUid,generation,slot:accountBuckets.get(activeUid)?.slot});
         return token;
     }
     function sameAccountContext(a,b) {
         const x=tokens.get(a),y=tokens.get(b);
-        return Boolean(x&&y&&x.uid===y.uid&&x.generation===y.generation&&x.bucket===y.bucket);
+        return Boolean(x&&y&&x.uid===y.uid&&x.generation===y.generation&&x.slot===y.slot);
     }
     function addAccountObservation(event,key,token) {
         if(accountInvalidated)return;
         const meta=tokens.get(token);
-        const bucket=meta&&accountBuckets.get(meta.uid)===meta.bucket?meta.bucket:null;
+        let bucket=meta&&accountBuckets.get(meta.uid);
+        if(!bucket||bucket.slot!==meta.slot)bucket=null;
         if(bucket){
+            const nextDay=Math.floor(event.at/DAY);
+            if(bucket.observationDay!==null&&nextDay>bucket.observationDay){
+                const previous=bucket;
+                bucket=newBucket(previous.slot);accountBuckets.set(meta.uid,bucket);seal(meta.uid,previous);
+            }
+            bucket.observationDay??=nextDay;
             bucket.at=Math.max(bucket.at,event.at);bucket.revision++;
             const kind=meta.generation===generation?'current':'late';
             recordAccountWindow(bucket.windows,event,kind);
@@ -158,13 +190,12 @@ export function createFirestoreTracker({ now = Date.now, storage = () => globalT
     }
     function accountSnapshot() {
         const bucket=activeUid&&accountBuckets.get(activeUid);
-        const at=now(), anomalies=summarizeAnomalies(bucket?[bucket.anomaly]:[],at,{authenticated:Boolean(bucket),coverage:['this-tab-only','local-origin-only']});
+        const at=now(),rows=bucket?localRows(activeUid).map(({b})=>b).filter(b=>eligible(b,at)):[], anomalies=summarizeAnomalies(rows.map(b=>b.anomaly),at,{authenticated:Boolean(bucket),coverage:['this-tab-only','local-origin-only',...(sealedCoverageLimited?['retention-capacity']:[])]});
         const sessionSample=summarizeAnomalies(bucket?[sessionAnomaly]:[],at,{authenticated:Boolean(bucket),coverage:['this-tab-only','local-origin-only']});
         const shadow={...evaluateShadowCircuit(shadowCircuit,{...sessionSample,temporalEpoch:sessionAnomaly.temporalEpoch}),observedThrough:at,coverage:sessionSample.coverage};
         return {schema:1,scope:'memory-only, current account, this tab; not billing',
             attribution:'initiating authenticated context; late observations separated; unattributed is tab-wide',
-            authenticated:Boolean(bucket),anomalies,shadow,windows:summarizeAccountWindows(bucket?[bucket.windows]:[],at),current:JSON.parse(JSON.stringify(bucket?.current||{})),
-            late:JSON.parse(JSON.stringify(bucket?.late||{})),overflow:bucket?.overflow||0,
+            authenticated:Boolean(bucket),anomalies,shadow,windows:summarizeAccountWindows(rows.map(b=>b.windows),at),...summarizeCounters(rows),
             unattributed:JSON.parse(JSON.stringify(unattributed))};
     }
 
@@ -175,8 +206,12 @@ export function createFirestoreTracker({ now = Date.now, storage = () => globalT
         database = new Promise((resolve,reject)=>{
             const idb = storage();
             if (!idb) { reject(Error('unavailable')); return; }
-            const req = idb.open(DB_NAME, 1);
-            req.onupgradeneeded = () => req.result.createObjectStore('sessions', {keyPath:'key'});
+            const req = idb.open(DB_NAME, 2);
+            req.onupgradeneeded = () => {
+                const db=req.result;
+                if(!db.objectStoreNames.contains('sessions'))db.createObjectStore('sessions',{keyPath:'key'});
+                if(!db.objectStoreNames.contains('meta'))db.createObjectStore('meta');
+            };
             let failed=false;
             req.onsuccess = () => {
                 const db = req.result;
@@ -192,14 +227,29 @@ export function createFirestoreTracker({ now = Date.now, storage = () => globalT
         pending.catch(()=>{if(database===pending) database=null;});
         return pending;
     }
+    // The aggregate has its own atomic fence in the same database as its rows.
+    // Startup admission precedes authentication and never rejoins after wipe.
+    const aggregateAdmission=open().then(db=>new Promise((resolve,reject)=>{
+        const tx=db.transaction('meta','readonly'),req=tx.objectStore('meta').get('wipeGeneration');
+        tx.oncomplete=()=>resolve(req.result??0);
+        tx.onabort=tx.onerror=()=>reject(Error('local-storage'));
+    }));
+    aggregateAdmission.catch(()=>{});
     function persist(value) {
         saving = saving.catch(()=>{}).then(async()=>{
             try {
+                const admitted=await aggregateAdmission;
+                if(paused)return;
                 const db = await open();
-                await new Promise((resolve,reject)=>{
-                    const tx = db.transaction('sessions','readwrite'), store = tx.objectStore('sessions');
-                    tx.oncomplete = resolve;
+                const accepted=await new Promise((resolve,reject)=>{
+                    const tx = db.transaction(['meta','sessions'],'readwrite'), store = tx.objectStore('sessions');
+                    let valid=false;
+                    tx.oncomplete = ()=>resolve(valid);
                     tx.onabort = tx.onerror = () => reject(Error('local-storage'));
+                    const fence=tx.objectStore('meta').get('wipeGeneration');
+                    fence.onsuccess=()=>{
+                    if(paused||!Number.isSafeInteger(admitted)||(fence.result??0)!==admitted)return;
+                    valid=true;
                     const key = String(value.day).padStart(8,'0') + ':' + value.session;
                     store.put({...value,key});
                     // One bounded snapshot per tab/day; prune in the same local transaction.
@@ -218,8 +268,10 @@ export function createFirestoreTracker({ now = Date.now, storage = () => globalT
                             for(const r of candidates.slice(0,Math.max(0,keep.length-MAX_SESSIONS))) store.delete(r.key);
                         };
                     };
+                    };
                 });
-                storageStatus = 'saved';
+                if(!accepted){if(!paused)invalidateAccounts();return;}
+                if(!paused)storageStatus = 'saved';
             } catch (err) { if(err?.name==='InvalidStateError') database=null; storageStatus = 'memory-only'; }
         });
         return saving;
@@ -227,31 +279,35 @@ export function createFirestoreTracker({ now = Date.now, storage = () => globalT
     function flush() { return paused ? Promise.resolve() : Promise.all([persist(snapshot()),flushAccounts()]); }
     // Full local wipe must not be undone by a pending telemetry timer.
     async function clear() {
-        paused=true; activeUid=null; generation++; tokens=new WeakMap(); accountBuckets.clear(); unattributed={}; counters={}; recent=[]; integrityRounds=[]; counterSize=0; overflowEvents=0;
+        paused=true; activeUid=null; generation++; tokens=new WeakMap(); accountBuckets.clear(); sealedBuckets.clear(); unattributed={}; counters={}; recent=[]; integrityRounds=[]; counterSize=0; overflowEvents=0;
         notifyAccountContext();
         await Promise.all([saving.catch(()=>{}),accountSaving.catch(()=>{})]);
         const accountsCleared=await accountStorage.clear();
-        if(accountsCleared){
-            try{ensureAccountChannel()?.postMessage('account-observations-wiped');}catch(_){}
-        }
-        closeAccountChannel();
+        let aggregateCleared=false;
         try {
-            const idb=storage();
-            if(!idb) { storageStatus=accountsCleared?'cleared':'wipe-unverified'; return accountsCleared; }
-            // Avoid creating an empty diagnostics database solely to wipe it.
-            if(!database && typeof idb.databases==='function') {
-                const list=await idb.databases();
-                if(!list.some(d=>d.name===DB_NAME)) { storageStatus=accountsCleared?'cleared':'wipe-unverified'; return accountsCleared; }
-            }
+            if(!storage())throw Error('unavailable');
+            await aggregateAdmission.catch(()=>{});
             const db=await open();
             await new Promise((resolve,reject)=>{
-                const tx=db.transaction('sessions','readwrite');
-                tx.oncomplete=resolve; tx.onabort=tx.onerror=()=>reject(Error('local-storage'));
-                tx.objectStore('sessions').clear();
+                const tx=db.transaction(['meta','sessions'],'readwrite'),meta=tx.objectStore('meta');
+                tx.oncomplete=resolve;tx.onabort=tx.onerror=()=>reject(Error('local-storage'));
+                const req=meta.get('wipeGeneration');
+                req.onsuccess=()=>{
+                    const current=req.result??0;
+                    if(!Number.isSafeInteger(current)||current<0||current>=Number.MAX_SAFE_INTEGER){tx.abort();return;}
+                    meta.put(current+1,'wipeGeneration');
+                    tx.objectStore('sessions').clear();
+                };
             });
-            storageStatus=accountsCleared?'cleared':'wipe-unverified';
-            return accountsCleared;
-        } catch (err) { if(err?.name==='InvalidStateError') database=null; storageStatus='wipe-unverified'; return false; }
+            aggregateCleared=true;
+        }catch(err){if(err?.name==='InvalidStateError')database=null;}
+        if(accountsCleared){
+            try{ensureAccountChannel()?.postMessage({type:'account-observations-wiped',generation:accountStorage.wipeGeneration()});}catch(_){}
+        }
+        closeAccountChannel();
+        const cleared=accountsCleared&&aggregateCleared;
+        storageStatus=cleared?'cleared':'wipe-unverified';
+        return cleared;
     }
     function record(input={}, accountContext=undefined) {
         try {
@@ -305,13 +361,22 @@ export function createFirestoreTracker({ now = Date.now, storage = () => globalT
         await flush();
         let history=[];
         try {
-            const db=await open();
-            history=await new Promise((resolve,reject)=>{
-                const tx=db.transaction('sessions','readonly');
-                const req=tx.objectStore('sessions').getAll();
-                req.onsuccess=()=>resolve(req.result);
-                req.onerror=()=>reject(Error('local-storage'));
-            });
+            if(!paused){
+                const admitted=await aggregateAdmission,db=await open();
+                const result=await new Promise((resolve,reject)=>{
+                    const tx=db.transaction(['meta','sessions'],'readonly');
+                    let rows=null;
+                    tx.oncomplete=()=>resolve(rows);
+                    tx.onabort=tx.onerror=()=>reject(Error('local-storage'));
+                    const fence=tx.objectStore('meta').get('wipeGeneration');
+                    fence.onsuccess=()=>{
+                        if(!Number.isSafeInteger(admitted)||(fence.result??0)!==admitted)return;
+                        const req=tx.objectStore('sessions').getAll();
+                        req.onsuccess=()=>{rows=req.result;};
+                    };
+                });
+                if(result===null)invalidateAccounts();else if(!paused)history=result;
+            }
         } catch (err) { if(err?.name==='InvalidStateError') database=null; storageStatus='memory-only'; }
         const latest=snapshot();
         history=history.filter(r=>r.day>=Math.max(day,Math.floor(now()/DAY))-6 && !(r.session===session && r.day===day)).sort(order).slice(-MAX_SESSIONS+1);

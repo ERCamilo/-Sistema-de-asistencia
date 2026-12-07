@@ -80,7 +80,7 @@ test('pre-A2 durable rows are identified as incomplete temporal coverage, never 
     const idb=new IDBFactory();const a=setup(idb,'a',()=>base);
     a.login('A');await a.read(12);await a.tracker.flush();
     const db=await new Promise((resolve,reject)=>{
-        const req=idb.open('sa-firebase360-account-observations-v1',1);
+        const req=idb.open('sa-firebase360-account-observations-v1');
         req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
     });
     await new Promise((resolve,reject)=>{
@@ -124,7 +124,7 @@ test('v1 snapshots preserve SDK counters but report missing logical source cover
     const idb=new IDBFactory();const a=setup(idb,'a',()=>base);
     a.login('A');await a.read(6);await a.tracker.flush();
     const db=await new Promise((resolve,reject)=>{
-        const req=idb.open('sa-firebase360-account-observations-v1',1);
+        const req=idb.open('sa-firebase360-account-observations-v1');
         req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
     });
     await new Promise((resolve,reject)=>{

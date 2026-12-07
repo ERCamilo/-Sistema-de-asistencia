@@ -7,17 +7,25 @@ const hex=bytes=>Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
 const unhex=value=>Uint8Array.from(value.match(/../g),n=>parseInt(n,16));
 
 export function createAccountObservationStorage({storage,cryptoProvider,now,startedAt}){
-    let opened,identity,invalidated=false,admittedOnce=false;
+    let opened,identity,invalidated=false,admittedGeneration=null,lastWipeGeneration=null;
     function open(){
         if(opened)return opened;
         const pending=new Promise((resolve,reject)=>{
             const idb=storage();
             if(!idb){reject(Error('storage'));return;}
-            const req=idb.open(DB,1);
+            const req=idb.open(DB,2);
             let failed=false;
             req.onupgradeneeded=()=>{
-                req.result.createObjectStore('meta');
-                req.result.createObjectStore('observations',{keyPath:'key'});
+                const db=req.result;
+                if(!db.objectStoreNames.contains('meta'))db.createObjectStore('meta');
+                const store=db.objectStoreNames.contains('observations')?req.transaction.objectStore('observations'):db.createObjectStore('observations',{keyPath:'key'});
+                if(!store.indexNames.contains('accountKey'))store.createIndex('accountKey','accountKey');
+                if(!store.indexNames.contains('observationDay'))store.createIndex('observationDay','observationDay');
+                if(!store.indexNames.contains('at'))store.createIndex('at','at');
+                // Prior preview rows lack an unambiguous observation day.
+                // Remove only diagnostic rows that cannot satisfy retention.
+                const cursor=store.openCursor();
+                cursor.onsuccess=()=>{const row=cursor.result;if(row){if(!Number.isInteger(row.value.observationDay))row.delete();row.continue();}};
             };
             req.onsuccess=()=>{
                 const db=req.result;
@@ -50,7 +58,7 @@ export function createAccountObservationStorage({storage,cryptoProvider,now,star
         const req=meta.get('wipeGeneration');
         req.onsuccess=()=>done(req.result??0);
     });
-    admission.then(()=>{admittedOnce=true;},()=>{});
+    admission.then(value=>{admittedGeneration=value;},()=>{});
     function initialize(){
         if(invalidated)return Promise.reject(Error("invalidated"));
         if(identity)return identity;
@@ -110,15 +118,18 @@ export function createAccountObservationStorage({storage,cryptoProvider,now,star
                 ...snapshot,accountKey:await pseudonym(uid,ctx)
             })));
             const result=await guarded(ctx,'readwrite',(store,done)=>{
-                const cutoff=now()-7*DAY;
-                for(const row of rows)if(row.at>=cutoff)store.put(row);
-                const req=store.getAll();
-                req.onsuccess=()=>{
-                    const all=req.result;
-                    for(const row of all)if(row.at<cutoff)store.delete(row.key);
-                    const keep=all.filter(row=>row.at>=cutoff).sort((a,b)=>b.at-a.at||String(b.key).localeCompare(String(a.key)));
-                    for(const row of keep.slice(LIMIT))store.delete(row.key);
-                    done(true);
+                const cutoff=Math.floor(now()/DAY)-6;
+                for(const row of rows)if(Number.isInteger(row.observationDay)&&row.observationDay>=cutoff)store.put(row);
+                // Key-only pruning: do not clone every account's payload.
+                const cursor=store.index('observationDay').openKeyCursor();
+                cursor.onsuccess=()=>{
+                    const row=cursor.result;
+                    if(row&&row.key<cutoff){store.delete(row.primaryKey);row.continue();return;}
+                    const keys=store.index('at').getAllKeys();
+                    keys.onsuccess=()=>{
+                        for(const key of keys.result.slice(0,Math.max(0,keys.result.length-LIMIT)))store.delete(key);
+                        done(true);
+                    };
                 };
             });
             return result?'saved':'invalidated';
@@ -129,11 +140,15 @@ export function createAccountObservationStorage({storage,cryptoProvider,now,star
         try{
             const ctx=await initialize(),accountKey=await pseudonym(uid,ctx);
             const result=await guarded(ctx,'readonly',(store,done)=>{
-                const req=store.getAll();
-                req.onsuccess=()=>{
-                    const rows=req.result.filter(r=>r.at>=now()-7*DAY);
-                    done({rows:rows.filter(r=>r.accountKey===accountKey),atCapacity:rows.length>=LIMIT});
-                };
+                const cutoff=Math.floor(now()/DAY)-6;
+                const req=store.index('accountKey').getAll(accountKey);
+                const count=store.count();
+                let rows,capacity;
+                const finish=()=>{if(rows!==undefined&&capacity!==undefined)done({rows,atCapacity:capacity});};
+                req.onsuccess=()=>{rows=req.result.filter(r=>Number.isInteger(r.observationDay)&&r.observationDay>=cutoff);finish();};
+                // Capacity is conservative: expired rows awaiting pruning may
+                // count towards the physical cap, never understate coverage.
+                count.onsuccess=()=>{capacity=count.result>=LIMIT;finish();};
             });
             return result?{status:'saved',...result}:{status:'invalidated',rows:[]};
         }catch(_){return {status:invalidated?'invalidated':'memory-only',rows:[]};}
@@ -142,11 +157,11 @@ export function createAccountObservationStorage({storage,cryptoProvider,now,star
         invalidated=true;
         try{
             const idb=storage();
-            if(!idb)return !admittedOnce&&!identity;
+            if(!idb)return false;
             if(identity)await identity.catch(()=>{});
             await admission.catch(()=>{});
             // Always leave a barrier, including if the database was empty.
-            await tx('readwrite',(meta,rows,done,t)=>{
+            lastWipeGeneration=await tx('readwrite',(meta,rows,done,t)=>{
                 const req=meta.get('wipeGeneration');
                 req.onsuccess=()=>{
                     const current=req.result??0;
@@ -158,12 +173,18 @@ export function createAccountObservationStorage({storage,cryptoProvider,now,star
                         meta.delete('identity');
                         meta.put(current+1,'wipeGeneration');
                         meta.put(Number.isFinite(barrier.result)?Math.max(at,barrier.result):at,'wipeAt');
-                        rows.clear();done(true);
+                        rows.clear();done(current+1);
                     };
                 };
             });
             return true;
         }catch(_){return false;}
     }
-    return {initialize,save,read,clear,invalidate:()=>{invalidated=true;}};
+    function onWipeGeneration(value,invalidate){
+        if(!Number.isSafeInteger(value)||value<1)return;
+        const check=admitted=>{if(Number.isSafeInteger(admitted)&&admitted<value)invalidate();};
+        if(admittedGeneration!==null)check(admittedGeneration);
+        else admission.then(check,()=>{});
+    }
+    return {initialize,save,read,clear,onWipeGeneration,wipeGeneration:()=>lastWipeGeneration,invalidate:()=>{invalidated=true;}};
 }

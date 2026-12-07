@@ -94,7 +94,7 @@ test('a pre-A3 snapshot does not masquerade as measured silence',async()=>{
     const idb=new IDBFactory(),a=make(idb,'old',()=>base);a.login('A');
     a.event('getDocs','server',1,1000);await a.tracker.flush();
     const db=await new Promise((resolve,reject)=>{
-        const req=idb.open('sa-firebase360-account-observations-v1',1);
+        const req=idb.open('sa-firebase360-account-observations-v1');
         req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
     });
     await new Promise((resolve,reject)=>{

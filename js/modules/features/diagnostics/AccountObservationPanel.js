@@ -109,7 +109,7 @@ export function createAccountObservationPanel(readReport,subscribeContext){
         if(report.storageStatus!=='saved')coverage.push('Persistencia no confirmada; solo memoria local.');
         if(report.localUnflushed)coverage.push('Incluye observaciones recientes de esta pestaña aún no confirmadas en disco.');
         if(report.windows?.logicalLegacySnapshots>0)coverage.push('Cobertura parcial de guardados e integridad.');
-        observations.append(el('small','fd-muted',coverage.join(' ')+' Se excluyen respuestas tardías y operaciones sin atribución.'));
+        observations.append(el('small','fd-muted',coverage.join(' ')+' Retención: hasta siete días calendario UTC y 80 registros compartidos. Se excluyen respuestas tardías y operaciones sin atribución.'));
         host.append(observations);
         const shadow=renderShadow(report);if(shadow)host.append(shadow);
     }
