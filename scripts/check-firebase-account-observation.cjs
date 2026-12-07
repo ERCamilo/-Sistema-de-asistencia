@@ -91,6 +91,47 @@ const N=10000;
                 }finally{await context.close();}
             }
         }
+        // Real IDB, no broadcast delivery: stale admission, concurrent report,
+        // wipe and new tab in the next durable generation.
+        const context=await browser.createBrowserContext();
+        try{
+            const old=await pageFor(context),a=await pageFor(context);
+            await old.evaluate(async()=>{
+                const {createFirestoreTracker}=await import('/js/modules/services/diagnostics/FirestoreTracking.js');
+                window.tracker=createFirestoreTracker({now:()=>Date.UTC(2026,11,7,11),session:'old',schedule:()=>{},channelFactory:()=>null});
+                await indexedDB.databases();
+            });
+            const report=await a.evaluate(async()=>{
+                const {createFirestoreTracker}=await import('/js/modules/services/diagnostics/FirestoreTracking.js');
+                let t=Date.UTC(2026,11,7,10);
+                const tracker=createFirestoreTracker({now:()=>t,session:'wipe',schedule:()=>{},channelFactory:()=>null});
+                tracker.setAuthenticatedAccount('fixture');
+                const record=n=>tracker.record({module:'attendance',operation:'getDocs',outcome:'server',documents:n},tracker.captureAccountContext('fixture'));
+                record(3);await tracker.flush();
+                const pending=tracker.accountReport();t+=1000;record(5);
+                const r=await pending;
+                t+=1000;const cleared=await tracker.clear();
+                return {docs:r.windows.minute.current.serverDocuments,unflushed:r.localUnflushed,cleared};
+            });
+            assert.deepEqual(report,{docs:8,unflushed:true,cleared:true});
+            const stale=await old.evaluate(async()=>{
+                const tracker=window.tracker;tracker.setAuthenticatedAccount('fixture');
+                tracker.record({module:'attendance',operation:'getDocs',outcome:'server',documents:13},tracker.captureAccountContext('fixture'));
+                await tracker.flush();return (await tracker.accountReport()).storageStatus;
+            });
+            assert.equal(stale,'invalidated');
+            const fresh=await pageFor(context);
+            const after=await fresh.evaluate(async()=>{
+                const {createFirestoreTracker}=await import('/js/modules/services/diagnostics/FirestoreTracking.js');
+                const tracker=createFirestoreTracker({now:()=>Date.UTC(2026,11,7,10)+3000,session:'fresh',schedule:()=>{},channelFactory:()=>null});
+                tracker.setAuthenticatedAccount('fixture');
+                tracker.record({module:'attendance',operation:'getDocs',outcome:'server',documents:2},tracker.captureAccountContext('fixture'));
+                const r=await tracker.accountReport();
+                return [r.storageStatus,r.windows.minute.current.serverDocuments];
+            });
+            assert.deepEqual(after,['saved',2]);
+        }finally{await context.close();}
+        console.log('Real IndexedDB: concurrent report, wipe, stale admission, fresh generation PASS');
         assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
         console.log(JSON.stringify({browser:await browser.version(),eventsPerRun:N,samples,realIndexedDBMultipage:'PASS 3/3',externalRequests:external.length,pageErrors:errors.length},null,2));
     }finally{await browser?.close();server.close();}

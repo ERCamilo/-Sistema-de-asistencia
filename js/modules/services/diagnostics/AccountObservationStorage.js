@@ -7,7 +7,7 @@ const hex=bytes=>Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
 const unhex=value=>Uint8Array.from(value.match(/../g),n=>parseInt(n,16));
 
 export function createAccountObservationStorage({storage,cryptoProvider,now,startedAt}){
-    let opened,identity,invalidated=false;
+    let opened,identity,invalidated=false,admittedOnce=false;
     function open(){
         if(opened)return opened;
         const pending=new Promise((resolve,reject)=>{
@@ -43,28 +43,41 @@ export function createAccountObservationStorage({storage,cryptoProvider,now,star
             catch(_){try{t.abort();}catch(_){} reject(Error('storage'));}
         });
     }
+    // Capture a durable admission generation at tab startup, before auth.
+    // No identity or observations are written by this read-only registration.
+    // Never retry a failed admission into a potentially newer generation.
+    const admission=tx('readonly',(meta,_,done)=>{
+        const req=meta.get('wipeGeneration');
+        req.onsuccess=()=>done(req.result??0);
+    });
+    admission.then(()=>{admittedOnce=true;},()=>{});
     function initialize(){
         if(invalidated)return Promise.reject(Error("invalidated"));
         if(identity)return identity;
         const pending=(async()=>{
             const crypto=cryptoProvider();
             if(!crypto?.subtle||!crypto?.getRandomValues||!storage())throw Error('unavailable');
+            const admitted=await admission;
+            if(!Number.isSafeInteger(admitted)||admitted<0)throw Error('invalid-generation');
             const proposed=hex(crypto.getRandomValues(new Uint8Array(32)));
             const meta=await tx('readwrite',(m,_,done)=>{
-                const barrier=m.get('wipeAt');
-                barrier.onsuccess=()=>{
-                    // A tab that existed before the last wipe must reload before
-                    // joining a new epoch, even if it had not initialized yet.
-                    // Equal wall-clock timestamps are deliberately conservative.
-                    if(invalidated||(Number.isFinite(barrier.result)&&startedAt<=barrier.result)){
-                        invalidated=true;done(null);return;
-                    }
-                    const req=m.get('identity');
-                    req.onsuccess=()=>{
-                        if(invalidated){done(null);return;}
-                        if(req.result){done(req.result);return;}
-                        const value={epoch:proposed};
-                        m.put(value,'identity');done(value);
+                const fence=m.get('wipeGeneration');
+                fence.onsuccess=()=>{
+                    if(invalidated||(fence.result??0)!==admitted){invalidated=true;done(null);return;}
+                    const barrier=m.get('wipeAt');
+                    barrier.onsuccess=()=>{
+                        // Wall time remains a conservative secondary barrier if
+                        // startup admission itself raced with the wipe.
+                        if(invalidated||(Number.isFinite(barrier.result)&&startedAt<=barrier.result)){
+                            invalidated=true;done(null);return;
+                        }
+                        const req=m.get('identity');
+                        req.onsuccess=()=>{
+                            if(invalidated){done(null);return;}
+                            if(req.result){done(req.result);return;}
+                            const value={epoch:proposed};
+                            m.put(value,'identity');done(value);
+                        };
                     };
                 };
             });
@@ -129,13 +142,26 @@ export function createAccountObservationStorage({storage,cryptoProvider,now,star
         invalidated=true;
         try{
             const idb=storage();
-            if(!idb)return true;
+            if(!idb)return !admittedOnce&&!identity;
             if(identity)await identity.catch(()=>{});
-            if(!opened&&typeof idb.databases==='function'){
-                const list=await idb.databases();
-                if(!list.some(db=>db.name===DB))return true;
-            }
-            await tx('readwrite',(meta,rows,done)=>{meta.delete('identity');meta.put(now(),'wipeAt');rows.clear();done(true);});
+            await admission.catch(()=>{});
+            // Always leave a barrier, including if the database was empty.
+            await tx('readwrite',(meta,rows,done,t)=>{
+                const req=meta.get('wipeGeneration');
+                req.onsuccess=()=>{
+                    const current=req.result??0;
+                    if(!Number.isSafeInteger(current)||current<0||current>=Number.MAX_SAFE_INTEGER){t.abort();return;}
+                    const barrier=meta.get('wipeAt');
+                    barrier.onsuccess=()=>{
+                        const at=now();
+                        if(!Number.isFinite(at)){t.abort();return;}
+                        meta.delete('identity');
+                        meta.put(current+1,'wipeGeneration');
+                        meta.put(Number.isFinite(barrier.result)?Math.max(at,barrier.result):at,'wipeAt');
+                        rows.clear();done(true);
+                    };
+                };
+            });
             return true;
         }catch(_){return false;}
     }

@@ -94,6 +94,7 @@ export function createAccountObservationPanel(readReport,subscribeContext){
         }
         const coverage=Array.isArray(a.coverage)?a.coverage.filter(key=>Object.hasOwn(COVERAGE,key)).map(key=>COVERAGE[key]):[];
         if(report.storageStatus!=='saved')coverage.push('Persistencia no confirmada; solo memoria local.');
+        if(report.localUnflushed)coverage.push('Incluye observaciones recientes de esta pestaña aún no confirmadas en disco.');
         if(report.windows?.logicalLegacySnapshots>0)coverage.push('Cobertura parcial de guardados e integridad.');
         host.append(el('small','fd-muted',coverage.join(' ')+' Se excluyen respuestas tardías y operaciones sin atribución.'));
     }
