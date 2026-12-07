@@ -1,6 +1,14 @@
 {
-  "version": "1.7.170",
+  "version": "1.7.171",
   "changelog": [
+    {
+      "version": "1.7.171",
+      "date": "2026-12-07",
+      "title": "Reconciliación con respaldo y verificación de cambios",
+      "items": [
+        "Protege los empleados modificados desde otro dispositivo durante la reconciliación, conserva los registros exclusivos de la nube en el respaldo y avisa cuando solo se guardó parte de los empleados."
+      ]
+    },
     {
       "version": "1.7.170",
       "date": "2026-12-07",

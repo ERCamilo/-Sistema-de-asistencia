@@ -6386,10 +6386,13 @@ window.exportData = async function () {
 /**
  * 📸 Creador de Snapshots accesible globalmente para RestoreUI
  */
-window.createFirebaseSnapshot = async function (type = 'auto', reason = null) {
-    if (!window.currentUser) return null;
+window.createFirebaseSnapshot = async function (type = 'auto', reason = null, employeesOverride = null) {
+    if (!window.currentUser || (Array.isArray(employeesOverride) && auth.currentUser?.uid !== window.currentUser.uid)) return null;
     try {
-        const id = await FirebaseService.createSnapshot(state, type, reason);
+        const snapshotState = Array.isArray(employeesOverride)
+            ? { ...state, employees: employeesOverride }
+            : state;
+        const id = await FirebaseService.createSnapshot(snapshotState, type, reason);
         return id;
     } catch (error) {
         console.error('Error creando snapshot:', error);

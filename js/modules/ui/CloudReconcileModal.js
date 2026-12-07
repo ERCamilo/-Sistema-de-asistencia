@@ -9,22 +9,22 @@ import { Notification as NotificationSystem } from '../components/Notification.j
 import { state } from '../core/AppState.js';
 import { EmployeeRepository } from '../services/EmployeeRepository.js';
 import FirebaseService from '../services/FirebaseService.js';
-import { reconcileCloudFromLocal } from '../services/CloudReconcile.js';
+import { reconcileCloudFromLocal, employeeReconcileFingerprint } from '../services/CloudReconcile.js';
 import { peekEntityScope } from '../features/projects/ProjectContext.js';
 import { html, safeJoin } from '../utils/SafeHtml.js';
 
 let _inFlight = false;
 
-function _idsFingerprint(list) {
+function _localFingerprint(list) {
     if (!Array.isArray(list)) return '';
-    return list.map((e) => (e && e.id != null ? String(e.id) : null)).filter(Boolean).sort().join('\u001f');
+    return employeeReconcileFingerprint(list.filter(e => e?.id != null).map(employeeReconcileFingerprint).sort());
 }
 
 function _captureScope(deps) {
     return {
         uid: deps.getUserUid(),
         projectId: deps.getProjectId(),
-        localSig: _idsFingerprint(deps.getLocalEmployees())
+        localSig: _localFingerprint(deps.getLocalEmployees())
     };
 }
 
@@ -32,7 +32,7 @@ function _isScopeIntact(deps, snap) {
     return Boolean(snap.uid)
         && deps.getUserUid() === snap.uid
         && deps.getProjectId() === snap.projectId
-        && _idsFingerprint(deps.getLocalEmployees()) === snap.localSig;
+        && _localFingerprint(deps.getLocalEmployees()) === snap.localSig;
 }
 
 function _abortScopeChanged(deps) {
@@ -53,11 +53,11 @@ function _resolveDeps(overrides = {}) {
         getLocalEmployees,
         loadCloudEmployees: overrides.loadCloudEmployees ?? (() => EmployeeRepository.loadAll()),
         confirm: overrides.confirm ?? ((opts) => Modal.confirm(opts)),
-        createSnapshot: overrides.createSnapshot ?? (async () => {
+        createSnapshot: overrides.createSnapshot ?? (async (employees) => {
             if (typeof globalThis.createFirebaseSnapshot !== 'function') {
                 throw new Error('createFirebaseSnapshot no disponible');
             }
-            const snapshotId = await globalThis.createFirebaseSnapshot('pre-restore', 'pre-cloud-reconcile');
+            const snapshotId = await globalThis.createFirebaseSnapshot('pre-restore', 'pre-cloud-reconcile', employees);
             if (!snapshotId) throw new Error('Snapshot de seguridad no confirmado');
             return snapshotId;
         }),
@@ -106,7 +106,7 @@ async function _loadCloudOrphans(deps) {
 
 async function _executeReconcile(deps, orphans, scopeSnap) {
     try {
-        const snapshotId = await deps.createSnapshot();
+        const snapshotId = await deps.createSnapshot([...deps.getLocalEmployees(), ...orphans]);
         if (!snapshotId) throw new Error('Snapshot de seguridad no confirmado');
     } catch (e) {
         console.error('No se pudo crear snapshot pre-cloud-reconcile:', e);
@@ -119,11 +119,13 @@ async function _executeReconcile(deps, orphans, scopeSnap) {
             repository: deps.repository,
             onUploaded: deps.markUploaded,
             allowedDeleteIds: orphans.map((o) => String(o.id)),
+            confirmedOrphans: orphans,
+            expectedUid: scopeSnap.uid,
             abortOnDrift: true,
             verifyScope: () => _isScopeIntact(deps, scopeSnap)
         });
         if (res?.aborted) {
-            deps.notify.error('La nube o la sesión cambiaron antes de completar el borrado. Reconciliación abortada.');
+            deps.notify.error('La reconciliación se detuvo antes de completarse. Revisa el respaldo y los cambios pendientes antes de reintentar.');
             return { status: 'aborted', reason: res.reason || 'aborted', result: res };
         }
         const summary = `${res.deleted.length} huérfanos borrados · ${res.written} empleados re-empujados`;
@@ -134,7 +136,7 @@ async function _executeReconcile(deps, orphans, scopeSnap) {
             deps.notify.success(`✅ Reconciliación completa: ${summary}.`);
         }
         deps.render?.();
-        return { status: 'completed', result: res };
+        return { status: res.errors.length > 0 ? 'partial' : 'completed', result: res };
     } catch (e) {
         console.error('Error en reconcileCloudFromLocal:', e);
         deps.notify.error('Error durante la reconciliación. Revisa la consola.');
@@ -144,8 +146,10 @@ async function _executeReconcile(deps, orphans, scopeSnap) {
 
 async function _runCloudReconcile(deps) {
     const scopeSnap = _captureScope(deps);
-    const orphans = await _loadCloudOrphans(deps);
-    if (!orphans) return { status: 'error' };
+    const loaded = await _loadCloudOrphans(deps);
+    if (!loaded) return { status: 'error' };
+    // Freeze the confirmed data by value, not by reference to a live roster.
+    const orphans = loaded.map(e => JSON.parse(employeeReconcileFingerprint(e)));
     if (orphans.length === 0) return { status: 'aligned' };
     if (!_isScopeIntact(deps, scopeSnap)) return _abortScopeChanged(deps);
 
