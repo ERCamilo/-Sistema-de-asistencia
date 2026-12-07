@@ -454,3 +454,14 @@
 @media(max-width:360px){.fd-body{padding-inline:9px}.fd-tools{padding-inline:9px}.fd-card{padding:8px}.fd-kpi{padding:8px}.fd-kpi .fd-number{font-size:18px}.fd-legend-row{gap:5px}}
 @media(prefers-reduced-motion:reduce){.fd-dialog *,.fd-dialog *::before,.fd-dialog *::after{animation-duration:.01ms!important;transition-duration:.01ms!important}}
 .fd-kpi .fd-number.fd-long{font-size:14px;display:block;overflow-wrap:anywhere;height:auto;min-height:30px;line-height:1.35}
+
+.fd-account{margin:0 14px 10px;overflow-wrap:anywhere}
+.fd-account>p,.fd-aggregate-label{margin:0}
+.fd-account-mode{font-size:12px;font-weight:600;color:var(--accent)}
+.fd-account-counts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.fd-account-count{display:grid;gap:3px;background:var(--panel-2);border-radius:9px;padding:8px;min-width:0}
+.fd-account-count strong{font-size:clamp(14px,4vw,20px);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.fd-account-signal{display:grid;gap:4px;border:1px solid var(--border);border-inline-start:3px solid var(--accent);border-radius:8px;padding:9px;background:var(--panel-2)}
+.fd-account-pattern{border-inline-start-color:#f5b544}
+.fd-aggregate-label{font-weight:600}
+@media(max-width:360px){.fd-account{margin-inline:9px}.fd-account-count{padding:6px}}

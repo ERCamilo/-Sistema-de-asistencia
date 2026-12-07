@@ -116,3 +116,28 @@ test('no session and a wiped tracker cannot report signals for old context',asyn
     expect(a.tracker.accountSnapshot().anomalies.coverage).toContain('no-authenticated-account');
     await a.tracker.clear();expect(codes(a.tracker.accountSnapshot())).toEqual([]);
 });
+
+
+// Calibration fixtures, not production traffic or measured billing.
+test('a synthetic startup with the documented 239-document volume and a few reads does not imply a loop',()=>{
+    let t=base;const a=make(undefined,'startup',()=>t);a.login('A');
+    for(const size of [224,10,5]){
+        a.event('getDocs','attempt');a.event('getDocs','server',1,size);t+=5000;
+    }
+    expect(a.tracker.accountSnapshot().anomalies.totals.serverDocuments).toBe(239);
+    expect(codes(a.tracker.accountSnapshot())).toEqual([]);
+});
+test('one large restore/import and many local save requests remain volume-only in the fixture',()=>{
+    let t=base;const a=make(undefined,'restore',()=>t);a.login('A');
+    a.event('getDocs','attempt');a.event('getDocs','server',1,2000);
+    a.event('batch','attempt');a.event('batch-write','ok',500,500,'batch');
+    a.event('save-request','start',100,0,'local');
+    expect(codes(a.tracker.accountSnapshot())).toEqual(['server-volume','mutation-volume']);
+});
+test('synthetic repeated startup-size requests can cross volume and repeated-read criteria independently',()=>{
+    let t=base;const a=make(undefined,'repeated',()=>t);a.login('A');
+    for(let i=0;i<4;i++){
+        a.event('getDocs','attempt',15);a.event('getDocs','server',1,239);t+=5000;
+    }
+    expect(codes(a.tracker.accountSnapshot())).toEqual(['server-volume','repeated-reads']);
+});

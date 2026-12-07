@@ -20,7 +20,7 @@ window.closeModal=()=>{window.backgroundClosed++;document.querySelector('.modal-
 document.addEventListener('keydown',_handleAppKeydown);
 window.failRead=false;
 window.staleSession=false;
-window.openPanel=()=>openFirebaseDiagnostics({readReport:()=>{window.reads++;if(window.failRead)return Promise.reject(Error('fixture'));if(window.staleSession)return Promise.resolve({storageStatus:'saved',sessions:[{session:'inactive',day:Math.floor(time/86400000)-7,counters:{'employees|getDocs|server|direct':{events:1,documents:10}},recent:[]}]});return tracker.report();},exportReport:async()=>{window.exported++;},version:'fixture',now:()=>time});
+window.openPanel=()=>openFirebaseDiagnostics({readAccountReport:()=>tracker.accountReport(),subscribeAccountContext:fn=>tracker.subscribeAccountContext(fn),readReport:()=>{window.reads++;if(window.failRead)return Promise.reject(Error('fixture'));if(window.staleSession)return Promise.resolve({storageStatus:'saved',sessions:[{session:'inactive',day:Math.floor(time/86400000)-7,counters:{'employees|getDocs|server|direct':{events:1,documents:10}},recent:[]}]});return tracker.report();},exportReport:async()=>{window.exported++;},version:'fixture',now:()=>time});
 window.checkSafeCharts=()=>{
  const host=document.createElement('div');document.body.append(host);
  const marker='<img src=x onerror=alert(1)>';
@@ -51,6 +51,12 @@ for(const source of ['local-load','zonal-initial']){
 }
 tracker.record({module:'sync',operation:'save-request',outcome:'queued',reason:'general'});
 await tracker.flush();
+tracker.setAuthenticatedAccount('fixture-account-A');
+const accountToken=tracker.captureAccountContext('fixture-account-A');
+tracker.record({module:'attendance',operation:'getDocs',outcome:'server',documents:777},accountToken);
+await tracker.flush();
+// Account fixture also contributes to the aggregate; tests use the new expected totals.
+window.changeAccount=()=>tracker.setAuthenticatedAccount('fixture-account-B');
 window.exported=0;window.reads=0;
 document.querySelector('#open').onclick=window.openPanel;
 window.ready=true;
@@ -72,13 +78,17 @@ try{
   page.on('request',r=>{if(r.url().startsWith(origin)||r.url().startsWith('data:'))r.continue();else{external.push(r.url());r.abort();}});
   await page.goto(origin);await page.waitForFunction(()=>window.ready);await page.click('#open');
   await page.waitForSelector('.fd-dialog .rng-seg');await page.waitForFunction(()=>document.querySelector('.fd-body')?.getAttribute('aria-busy')==='false');
-  assert.deepEqual(await page.$$eval('.fd-kpi .fd-number',els=>els.map(e=>e.getAttribute('aria-label'))),['333','3','0','191']);
-  assert.equal(await page.$eval('.fd-legend-row strong',e=>e.textContent),'125');
+  await page.waitForSelector('.fd-account-volume');
+  assert.match(await page.$eval('.fd-account',e=>e.textContent),/777/);
+  assert.match(await page.$eval('.fd-account',e=>e.textContent),/no evidencia de bucle/);
+  assert.ok(!(await page.$eval('.fd-account',e=>e.textContent)).includes('fixture-account-A'));
+  assert.deepEqual(await page.$$eval('.fd-kpi .fd-number',els=>els.map(e=>e.getAttribute('aria-label'))),['1,110','3','0','191']);
+  assert.equal(await page.$eval('.fd-legend-row strong',e=>e.textContent),'898');
   assert.equal(await page.$$eval('.fd-details .fd-line',lines=>lines.find(e=>e.textContent.includes('Referencias repetidas entre rondas'))?.querySelector('strong')?.textContent),'1');
   assert.ok(await page.$$eval('.fd-details .fd-line',lines=>lines.some(e=>e.textContent.includes('Carga inicial de asistencia'))));
   await page.click('.fd-legend-row');assert.equal(await page.$eval('.fd-legend-row',e=>e.getAttribute('aria-pressed')),'true');
   await page.click('[data-value="week"]');assert.equal(await page.$$eval('.fd-day',e=>e.length),7);
-  assert.equal(await page.$eval('.fd-kpi .fd-number',e=>e.getAttribute('aria-label')),'419');
+  assert.equal(await page.$eval('.fd-kpi .fd-number',e=>e.getAttribute('aria-label')),'1,196');
   await page.click('[data-value="writes"]');assert.equal(await page.$eval('.fd-legend-row strong',e=>e.textContent),'4');
   assert.ok(await page.$eval('.fd-day.fd-missing',e=>e.textContent));
   await page.evaluate(()=>{
@@ -95,6 +105,12 @@ try{
   await page.click('.fd-actions button:first-child');await page.waitForFunction(()=>window.reads===2&&document.querySelector('.fd-body')?.getAttribute('aria-busy')==='false');
   await page.click('.fd-actions button:last-child');assert.equal(await page.evaluate(()=>window.exported),1);
   assert.ok(await page.$eval('.fd-events',e=>e.textContent.includes('En cola')));
+  await page.evaluate(()=>window.changeAccount());
+  assert.match(await page.$eval('.fd-account',e=>e.textContent),/La sesión cambió/);
+  assert.ok(!(await page.$eval('.fd-account',e=>e.textContent)).includes('777'));
+  await page.click('.fd-actions button:first-child');
+  await page.waitForFunction(()=>document.querySelector('.fd-account')?.textContent.includes('No se detectaron señales'));
+  assert.ok(!(await page.$eval('.fd-account',e=>e.textContent)).includes('777'));
   // Select the first observed day (not the last) after refresh, then resize.
   await page.evaluate(()=>[...document.querySelectorAll('.fd-day')].find((b,i,a)=>!b.classList.contains('fd-missing')&&i<a.length-1).click());
   const selectedBefore=await page.$eval('.fd-day[aria-pressed="true"]',e=>e.textContent);

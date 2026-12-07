@@ -26,6 +26,15 @@ export function createFirestoreTracker({ now = Date.now, storage = () => globalT
     // F15-A1: attribution by initiating auth context. Raw UID is never serialized.
     // Tokens carry no readable identity and are invalidated by wipe/eviction.
     const accountBuckets = new Map();
+    const accountContextListeners = new Set();
+    function subscribeAccountContext(listener){
+        if(typeof listener!=='function')return ()=>{};
+        accountContextListeners.add(listener);
+        return ()=>accountContextListeners.delete(listener);
+    }
+    function notifyAccountContext(){
+        for(const listener of [...accountContextListeners])try{listener();}catch(_){}
+    }
     let activeUid = null, generation = 0, tokens = new WeakMap();
     let unattributed = {},bucketSequence=0,accountSaving=Promise.resolve(),accountStorageStatus='not-yet-saved',accountInvalidated=false;
     const accountStorage=createAccountObservationStorage({storage,cryptoProvider,now,startedAt});
@@ -46,7 +55,7 @@ export function createFirestoreTracker({ now = Date.now, storage = () => globalT
     }
     const newBucket = () => ({current:{},late:{},overflow:0,at:0,key:session+':'+(++bucketSequence),windows:createAccountWindows(),anomaly:createAnomalyObservation()});
     function invalidateAccounts(){
-        accountInvalidated=true;accountStorage.invalidate();closeAccountChannel();activeUid=null;generation++;tokens=new WeakMap();accountBuckets.clear();unattributed={};
+        accountInvalidated=true;accountStorage.invalidate();closeAccountChannel();activeUid=null;generation++;tokens=new WeakMap();accountBuckets.clear();unattributed={};notifyAccountContext();
     }
     function flushAccounts(){
         if(paused||accountInvalidated||!accountBuckets.size)return accountSaving;
@@ -91,7 +100,7 @@ export function createFirestoreTracker({ now = Date.now, storage = () => globalT
         if(next===activeUid)return;
         generation++;
         activeUid=next;
-        if(!next)return;
+        if(!next){notifyAccountContext();return;}
         ensureAccountChannel();
         void accountStorage.initialize().catch(()=>{});
         const bucket=accountBuckets.get(next)||newBucket();
@@ -99,6 +108,7 @@ export function createFirestoreTracker({ now = Date.now, storage = () => globalT
         accountBuckets.set(next,bucket);
         if(accountBuckets.size>16)void flushAccounts();
         while(accountBuckets.size>16) accountBuckets.delete(accountBuckets.keys().next().value);
+        notifyAccountContext();
     }
     function captureAccountContext(uid) {
         if(paused||accountInvalidated||!activeUid||uid!==activeUid)return null;
@@ -198,6 +208,7 @@ export function createFirestoreTracker({ now = Date.now, storage = () => globalT
     // Full local wipe must not be undone by a pending telemetry timer.
     async function clear() {
         paused=true; activeUid=null; generation++; tokens=new WeakMap(); accountBuckets.clear(); unattributed={}; counters={}; recent=[]; integrityRounds=[]; counterSize=0; overflowEvents=0;
+        notifyAccountContext();
         await Promise.all([saving.catch(()=>{}),accountSaving.catch(()=>{})]);
         const accountsCleared=await accountStorage.clear();
         if(accountsCleared){
@@ -287,7 +298,7 @@ export function createFirestoreTracker({ now = Date.now, storage = () => globalT
         return {schema:1,source:'SDK client observations; NOT billable Firestore metrics',scope:'browser origin, all local sessions; no user identity', storageStatus,retention:{maxSessions:MAX_SESSIONS,days:7,historyAtCapacity:history.length>=MAX_SESSIONS-1},
             sessions:[...history.map(({key,...rest})=>rest),latest]};
     }
-    return {record,recordIntegrityRound,flush,report,snapshot,clear,setAuthenticatedAccount,captureAccountContext,sameAccountContext,accountSnapshot,accountReport,isActive:()=>!paused};
+    return {record,recordIntegrityRound,flush,report,snapshot,clear,setAuthenticatedAccount,captureAccountContext,sameAccountContext,accountSnapshot,accountReport,subscribeAccountContext,isActive:()=>!paused};
 }
 
 export const firestoreTracker=createFirestoreTracker();

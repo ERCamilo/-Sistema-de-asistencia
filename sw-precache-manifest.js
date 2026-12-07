@@ -82,6 +82,7 @@ self.SW_PRECACHE_MANIFEST = [
     "./js/modules/features/attendance/MiniImportDateGuard.js",
     "./js/modules/features/attendance/MiniPositionMatch.js",
     "./js/modules/features/attendance/MultiDayAttendanceResolver.js",
+    "./js/modules/features/diagnostics/AccountObservationPanel.js",
     "./js/modules/features/diagnostics/FirebaseDiagnosticsModel.js",
     "./js/modules/features/diagnostics/FirebaseDiagnosticsPanel.js",
     "./js/modules/features/diagnostics/lab/motion.js",
