@@ -1,0 +1,308 @@
+import { SettingsTab, initSettingsUI, _resetSettingsNavState } from '../modules/ui/SettingsUI.js';
+import {
+    GENERAL_SECTION_GROUPS,
+    DATA_SECTION_GROUPS,
+    buildGeneralSubtitles,
+    buildDataSubtitles,
+    normalizeSearchText,
+    searchSettings
+} from '../modules/ui/settings/SettingsNavigationModel.js';
+import { state, stateManager } from '../modules/core/AppState.js';
+import { DOMDiff } from '../modules/utils/DOMDiff.js';
+import {
+    captureSettingsDraft,
+    restoreSettingsDraft,
+    discardSettingsDraft,
+    refreshSettingsDraftBar
+} from '../modules/ui/settings/SettingsDraftBar.js';
+import { clearSettingsFormErrors, showSettingsFieldError } from '../modules/ui/settings/SettingsFormFeedback.js';
+import { DEV_MODE_KEY } from '../modules/ui/settings/DeveloperMode.js';
+
+jest.mock('../modules/services/PersistenceService.js', () => ({ saveApplicationData: jest.fn() }));
+
+const BASE_SETTINGS = {
+    companyName: 'Constructora Horizonte',
+    regularHoursPerDay: 8,
+    overtimeFactor: 1.5,
+    holidayFactor: 2,
+    restDayFactor: 1.5,
+    defaultDeductionPercentage: 2,
+    holidays: [],
+    payPeriod: {},
+    iconSet: 'unicode',
+    weatherEnabled: false,
+    legacyNavigation: false,
+    attendancePositionWatermarks: true,
+    attendanceWatermarkContent: 'position',
+    showAttendanceCardDeficit: false,
+    attendanceDeficitUnit: 'days',
+    loansCapacityStyle: 'gauge',
+    loansKpiDensity: 'full',
+    helpMode: 'always',
+    miniConnectedReviewMode: 'daily',
+    backupFrequency: 'daily',
+    mirrorCadence: '5m'
+};
+
+function setupSettings(tab = 'general', { currentUser = null, settingOverrides = {}, snapshots = [] } = {}) {
+    stateManager.batchSetState(raw => {
+        raw.activeTab = 'settings';
+        raw.settingsActiveTab = tab;
+        raw.snapshots = snapshots;
+        Object.assign(raw.settings, BASE_SETTINGS, settingOverrides);
+    });
+    initSettingsUI({
+        state,
+        icons: { get: () => '', getAvailableSets: () => ['unicode', 'lucide'] },
+        holidayService: { renderSettingsCalendar: () => '<div id="mock-calendar">Calendario</div>' },
+        get currentUser() { return currentUser; },
+        get autoSyncEnabled() { return true; },
+        calculateStorageStats: () => ({ percentage: 10, usedMB: 0.5, available: '4.5MB' })
+    });
+    document.body.innerHTML = SettingsTab();
+    refreshSettingsDraftBar(document);
+}
+
+beforeEach(() => {
+    localStorage.removeItem(DEV_MODE_KEY);
+    _resetSettingsNavState();
+});
+
+afterEach(() => {
+    localStorage.removeItem(DEV_MODE_KEY);
+    clearSettingsFormErrors(document);
+    discardSettingsDraft({ doc: document });
+    _resetSettingsNavState();
+    document.body.innerHTML = '';
+    delete window.changeSettingsTab;
+    delete window.showConfirm;
+    delete window.openVoiceSettings;
+    jest.clearAllMocks();
+});
+
+describe('SettingsNavigationModel — modelo puro y buscador', () => {
+    test('normaliza tildes y mayúsculas en la búsqueda', () => {
+        expect(normalizeSearchText('Nómina y Deducción')).toBe('nomina y deduccion');
+        const hits = searchSettings('nomina');
+        expect(hits.length).toBeGreaterThan(0);
+        expect(hits.some(item => item.tab === 'calendar')).toBe(true);
+    });
+
+    test('respeta modo desarrollador y sesión al buscar ajustes', () => {
+        expect(searchSettings('camara', { developerMode: false })).toEqual([]);
+        expect(searchSettings('camara', { developerMode: true }).some(i => i.tab === 'tests')).toBe(true);
+
+        expect(searchSettings('snapshots', { signedIn: false })).toEqual([]);
+        expect(searchSettings('snapshots', { signedIn: true }).some(i => i.section === 'snapshots')).toBe(true);
+    });
+
+    test('subtítulos dinámicos reflejan estado actual en General y Datos', () => {
+        const gen = buildGeneralSubtitles({
+            settings: { ...BASE_SETTINGS, weatherEnabled: true, loansCapacityStyle: 'stacked', loansKpiDensity: 'compact' }
+        }, '1.7.169');
+        expect(gen.company).toContain('Constructora Horizonte');
+        expect(gen.appearance).toContain('Clima activo');
+        expect(gen.loans).toContain('Barra multicapa');
+        expect(gen.loans).toContain('Vista minimalista');
+        expect(gen.about).toContain('Versión 1.7.169');
+
+        const dataSignedIn = buildDataSubtitles({
+            useIndexedDB: true,
+            snapshots: [{ id: '1' }, { id: '2' }],
+            settings: { backupFrequency: 'weekly', mirrorCadence: '1m' }
+        }, { uid: 'u1' });
+        expect(dataSignedIn.cloud).toContain('Semanales');
+        expect(dataSignedIn.cloud).toContain('1 min');
+        expect(dataSignedIn.snapshots).toContain('2 versiones');
+        expect(dataSignedIn.storage).toContain('IndexedDB');
+    });
+});
+
+describe('Ajustes estilo Android — Hub y subpantallas en General', () => {
+    test('renderiza el hub agrupado con subtítulos dinámicos, entrada a Voz y paneles ocultos en el DOM', () => {
+        setupSettings('general');
+
+        const hub = document.querySelector('[data-settings-hub="general"]');
+        expect(hub.hidden).toBe(false);
+
+        const sections = [...hub.querySelectorAll('.stg-m3-section-title')].map(el => el.textContent.trim());
+        expect(sections).toEqual(GENERAL_SECTION_GROUPS.map(g => g.title));
+
+        const rows = [...hub.querySelectorAll('[data-settings-action="open-settings-section"]')].map(el => el.dataset.value);
+        expect(rows).toEqual(['company', 'appearance', 'attendance', 'loans', 'maintenance', 'about']);
+
+        expect(hub.querySelector('[data-settings-action="open-voice-settings"]')).not.toBeNull();
+        expect(hub.textContent).toContain('Constructora Horizonte');
+
+        for (const id of rows) {
+            const panel = document.querySelector(`[data-settings-panel="${id}"]`);
+            expect(panel).not.toBeNull();
+            expect(panel.hidden).toBe(true);
+            expect(panel.hasAttribute('data-history-layer')).toBe(false);
+        }
+    });
+
+    test('abrir una categoría muestra su subpantalla con capa AppHistory y ← vuelve al hub conservando borradores y actualizando subtítulos', () => {
+        setupSettings('general');
+
+        document.querySelector('[data-settings-hub="general"] [data-value="company"]').click();
+        const hub = document.querySelector('[data-settings-hub="general"]');
+        const companyPanel = document.querySelector('[data-settings-panel="company"]');
+        expect(hub.hidden).toBe(true);
+        expect(companyPanel.hidden).toBe(false);
+        expect(companyPanel.getAttribute('data-history-layer')).toBe('on');
+
+        const nameInput = document.getElementById('companyName');
+        nameInput.value = 'Obra Editada';
+        nameInput.dispatchEvent(new Event('input', { bubbles: true }));
+
+        companyPanel.querySelector('[data-settings-action="settings-back"]').click();
+        expect(hub.hidden).toBe(false);
+        expect(companyPanel.hidden).toBe(true);
+        expect(companyPanel.hasAttribute('data-history-layer')).toBe(false);
+        expect(document.getElementById('companyName').value).toBe('Obra Editada');
+        expect(document.getElementById('settings-draft-bar').hidden).toBe(false);
+
+        document.querySelector('[data-settings-hub="general"] [data-value="appearance"]').click();
+        const weather = document.getElementById('weatherEnabled');
+        weather.checked = true;
+        weather.dispatchEvent(new Event('change', { bubbles: true }));
+        document.querySelector('[data-settings-panel="appearance"] [data-settings-action="settings-back"]').click();
+
+        const appearanceSub = document.querySelector('[data-settings-hub="general"] [data-value="appearance"] .stg-m3-copy small').textContent;
+        expect(appearanceSub).toContain('Clima activo');
+        expect(document.getElementById('companyName').value).toBe('Obra Editada');
+    });
+
+    test('un re-render reactivo vía DOMDiff conserva la subpantalla abierta; cambiar de pestaña vuelve al hub', () => {
+        setupSettings('general');
+        document.querySelector('[data-settings-hub="general"] [data-value="attendance"]').click();
+
+        const screen = document.getElementById('settings-screen');
+        const snap = captureSettingsDraft(document);
+        DOMDiff.patchSelf(screen, SettingsTab());
+        restoreSettingsDraft(snap, document);
+
+        expect(document.querySelector('[data-settings-panel="attendance"]').hidden).toBe(false);
+        expect(document.querySelector('[data-settings-hub="general"]').hidden).toBe(true);
+
+        stateManager.batchSetState(raw => { raw.settingsActiveTab = 'data'; });
+        DOMDiff.patchSelf(document.getElementById('settings-screen'), SettingsTab());
+        expect(document.querySelector('[data-settings-hub="data"]').hidden).toBe(false);
+    });
+
+    test('error de validación en un campo oculto abre automáticamente su subpantalla antes de enfocarlo', () => {
+        setupSettings('general');
+        expect(document.querySelector('[data-settings-panel="company"]').hidden).toBe(true);
+
+        showSettingsFieldError('companyName', 'Escribe el nombre de la empresa', document);
+
+        expect(document.querySelector('[data-settings-panel="company"]').hidden).toBe(false);
+        expect(document.querySelector('[data-settings-hub="general"]').hidden).toBe(true);
+        expect(document.activeElement).toBe(document.getElementById('companyName'));
+        expect(document.getElementById('settings-error-companyName').textContent).toContain('Escribe el nombre');
+    });
+});
+
+describe('Ajustes estilo Android — Buscador y navegación entre pestañas', () => {
+    test('buscar "clima", "feriado", "respaldo" y "voz" filtra y salta al ajuste correspondiente', () => {
+        setupSettings('general');
+        const input = document.getElementById('settingsSearchInput');
+
+        input.value = 'clima';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        const resultsHost = document.querySelector('[data-settings-search-results]');
+        expect(resultsHost.hidden).toBe(false);
+        expect(document.querySelector('[data-settings-tab-body]').hidden).toBe(true);
+
+        const climateResult = [...resultsHost.querySelectorAll('[data-settings-action="jump-settings-result"]')]
+            .find(btn => btn.dataset.section === 'appearance');
+        expect(climateResult).toBeTruthy();
+        climateResult.click();
+
+        expect(resultsHost.hidden).toBe(true);
+        expect(document.querySelector('[data-settings-panel="appearance"]').hidden).toBe(false);
+        expect(document.activeElement).toBe(document.getElementById('weatherEnabled'));
+
+        input.value = 'voz';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        window.openVoiceSettings = jest.fn();
+        document.querySelector('[data-settings-action="jump-settings-result"][data-target-action="open-voice-settings"]').click();
+        expect(window.openVoiceSettings).toHaveBeenCalledTimes(1);
+
+        input.value = 'respaldo';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        const storageHit = [...document.querySelectorAll('[data-settings-action="jump-settings-result"]')]
+            .find(btn => btn.dataset.tab === 'data' && btn.dataset.section === 'storage');
+        expect(storageHit).toBeTruthy();
+
+        window.changeSettingsTab = (tab) => {
+            stateManager.batchSetState(raw => { raw.settingsActiveTab = tab; });
+            DOMDiff.patchSelf(document.getElementById('settings-screen'), SettingsTab());
+        };
+        storageHit.click();
+        expect(document.querySelector('[data-settings-panel="storage"]').hidden).toBe(false);
+
+        input.value = 'feriado';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        const holidayHit = [...document.querySelectorAll('[data-settings-action="jump-settings-result"]')]
+            .find(btn => btn.dataset.tab === 'calendar');
+        expect(holidayHit).toBeTruthy();
+        holidayHit.click();
+        expect(document.getElementById('mock-calendar')).not.toBeNull();
+    });
+
+    test('saltar desde el buscador a otra pestaña con borrador pendiente pide confirmación antes de descartar', () => {
+        setupSettings('general');
+        const company = document.getElementById('companyName');
+        company.value = 'Borrador sin guardar';
+        company.dispatchEvent(new Event('input', { bubbles: true }));
+
+        const search = document.getElementById('settingsSearchInput');
+        search.value = 'feriado';
+        search.dispatchEvent(new Event('input', { bubbles: true }));
+
+        window.changeSettingsTab = jest.fn();
+        window.showConfirm = jest.fn();
+
+        const holidayHit = [...document.querySelectorAll('[data-settings-action="jump-settings-result"]')]
+            .find(btn => btn.dataset.tab === 'calendar');
+        holidayHit.click();
+
+        expect(window.showConfirm).toHaveBeenCalledTimes(1);
+        expect(window.changeSettingsTab).not.toHaveBeenCalled();
+
+        window.showConfirm.mock.calls[0][0].onConfirm();
+        expect(window.changeSettingsTab).toHaveBeenCalledWith('calendar');
+    });
+});
+
+describe('Ajustes estilo Android — Datos (sesión vs invitado)', () => {
+    test('sin sesión muestra tarjeta de acceso y solo categorías locales; oculta Estado del dispositivo al abrir subpantalla', () => {
+        setupSettings('data', { currentUser: null });
+        const hub = document.querySelector('[data-settings-hub="data"]');
+        const rows = [...hub.querySelectorAll('[data-settings-action="open-settings-section"]')].map(el => el.dataset.value);
+        expect(rows).toEqual(['storage', 'health', 'danger']);
+        expect(document.getElementById('settings-device-status').hidden).toBe(false);
+        expect(document.getElementById('settings-device-status').open).toBe(false);
+
+        hub.querySelector('[data-value="storage"]').click();
+        expect(document.querySelector('[data-settings-panel="storage"]').hidden).toBe(false);
+        expect(document.getElementById('settings-device-status').hidden).toBe(true);
+    });
+
+    test('con sesión muestra todas las categorías de Datos (nube, copias, almacenamiento, salud y avanzado)', () => {
+        setupSettings('data', {
+            currentUser: { uid: 'u1', displayName: 'Erlin Camilo', email: 'erlin@example.invalid' },
+            snapshots: [{ id: 'snap-1', type: 'manual', createdAt: Date.now(), employeeCount: 4, attendanceCount: 12 }]
+        });
+        const hub = document.querySelector('[data-settings-hub="data"]');
+        const rows = [...hub.querySelectorAll('[data-settings-action="open-settings-section"]')].map(el => el.dataset.value);
+        const expected = DATA_SECTION_GROUPS.flatMap(g => g.items.map(i => i.id));
+        expect(rows).toEqual(expected);
+
+        hub.querySelector('[data-value="snapshots"]').click();
+        expect(document.querySelector('[data-settings-panel="snapshots"]').hidden).toBe(false);
+        expect(document.querySelector('[data-settings-panel="snapshots"]').textContent).toContain('Versiones de respaldo');
+    });
+});

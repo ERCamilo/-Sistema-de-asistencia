@@ -1,6 +1,15 @@
 {
-  "version": "1.7.168",
+  "version": "1.7.169",
   "changelog": [
+    {
+      "version": "1.7.169",
+      "date": "2026-12-07",
+      "title": "Menú de Ajustes renovado estilo móvil",
+      "items": [
+        "Ajustes organiza General y Datos en categorías agrupadas con el estado actual visible en cada fila y subpantallas enfocadas con botón Atrás.",
+        "El buscador rápido encuentra cualquier ajuste al instante y te lleva directo a su sección, conservando tus cambios pendientes sin guardar."
+      ]
+    },
     {
       "version": "1.7.168",
       "date": "2026-12-04",

@@ -30,11 +30,174 @@ import {
     miniAttendanceAliasStore
 } from '../services/MiniAttendanceAliasStore.js';
 import { getLocalOwnerUid } from '../services/LocalDataOwner.js';
-import { escapeAttr } from '../utils/Sanitize.js';
+import { escapeAttr, escapeHTML } from '../utils/Sanitize.js';
 import { DOMDiff } from '../utils/DOMDiff.js';
 import { clearSettingsFormErrors, refreshSettingsFormErrors, showSettingsFormError } from './settings/SettingsFormFeedback.js';
 import { StorageSummary, SyncCard, SyncSummary, getSettingsSyncStatus, attachSettingsDiagnostics, refreshDeviceSettingsDiagnostics } from './settings/SettingsDiagnostics.js';
+import {
+    DATA_SECTION_BY_ID,
+    GENERAL_SECTION_BY_ID,
+    buildDataSubtitles,
+    buildGeneralSubtitles,
+    searchSettings,
+    settingsIcon
+} from './settings/SettingsNavigationModel.js';
 export { SyncCard, refreshDeviceSettingsDiagnostics } from './settings/SettingsDiagnostics.js';
+
+// ============================================
+// NAVEGACIÓN ANDROID DEL MENÚ DE AJUSTES (estado local, no AppState)
+// ============================================
+const _nav = {
+    lastTab: null,
+    sections: { general: null, data: null },
+    searchQuery: '',
+    pendingSection: null,
+    pendingFocusId: null
+};
+
+export function _resetSettingsNavState() {
+    _nav.lastTab = null;
+    _nav.sections.general = null;
+    _nav.sections.data = null;
+    _nav.searchQuery = '';
+    _nav.pendingSection = null;
+    _nav.pendingFocusId = null;
+}
+
+function _currentSettingsTab(doc = document) {
+    const screen = doc.getElementById('settings-screen');
+    return screen?.dataset.settingsDraftTab || getState()?.settingsActiveTab || 'general';
+}
+
+function _syncSectionView(tab, sectionId, doc = document) {
+    const screen = doc.getElementById('settings-screen');
+    if (!screen) return;
+    const activeSection = sectionId || null;
+    const searching = Boolean(_nav.searchQuery.trim());
+
+    screen.dataset.settingsView = activeSection ? 'section' : 'hub';
+    screen.dataset.settingsActiveSection = activeSection || '';
+
+    const hub = screen.querySelector(`[data-settings-hub="${tab}"]`);
+    if (hub) hub.hidden = searching || Boolean(activeSection);
+
+    for (const panel of screen.querySelectorAll('[data-settings-panel]')) {
+        const isTarget = !searching && panel.dataset.settingsPanel === activeSection;
+        panel.hidden = !isTarget;
+        if (isTarget) panel.setAttribute('data-history-layer', 'on');
+        else panel.removeAttribute('data-history-layer');
+    }
+
+    if (tab === 'data') {
+        const status = doc.getElementById('settings-device-status');
+        if (status) status.hidden = searching || Boolean(activeSection);
+    }
+}
+
+function _refreshHubSubtitles(tab, doc = document) {
+    const screen = doc.getElementById('settings-screen');
+    if (!screen) return;
+    const st = getState();
+    if (!st) return;
+    const subtitles = tab === 'general'
+        ? buildGeneralSubtitles(st, APP_CONFIG.VERSION)
+        : tab === 'data'
+            ? buildDataSubtitles(st, context.currentUser)
+            : null;
+    if (!subtitles) return;
+    for (const row of screen.querySelectorAll(`[data-settings-hub="${tab}"] [data-settings-action="open-settings-section"]`)) {
+        const sub = subtitles[row.dataset.value];
+        const label = row.querySelector('.stg-m3-copy small');
+        if (sub && label) label.textContent = sub;
+    }
+}
+
+function _focusAndHighlight(id, doc = document) {
+    if (!id) return;
+    const target = doc.getElementById(id);
+    if (!target) return;
+    target.scrollIntoView?.({ block: 'center', behavior: 'auto' });
+    const focusable = target.matches?.('input, select, textarea, button, a[href]')
+        ? target
+        : target.querySelector?.('input, select, textarea, button') || target;
+    focusable.focus?.({ preventScroll: true });
+    const highlightTarget = target.closest('.stg-m3-group, .stg-switch-row, .form-group, .stg-panel') || target;
+    highlightTarget.classList?.remove('stg-search-highlight');
+    void highlightTarget.offsetWidth;
+    highlightTarget.classList?.add('stg-search-highlight');
+    setTimeout(() => highlightTarget.classList?.remove('stg-search-highlight'), 1400);
+}
+
+function _searchResultsMarkup(query) {
+    const developerMode = isDeveloperMode();
+    const signedIn = Boolean(context.currentUser);
+    const results = searchSettings(query, { developerMode, signedIn });
+    if (!results.length) {
+        return `
+            <div class="stg-search-empty" role="status">
+                No se encontraron ajustes para «${escapeHTML(query.trim())}».
+            </div>
+        `;
+    }
+    return `
+        <div class="stg-m3-section-title">Resultados (${results.length})</div>
+        <div class="stg-m3-group">
+            ${results.map(item => `
+                <button type="button"
+                        class="stg-m3-row stg-search-result-row"
+                        data-settings-action="jump-settings-result"
+                        data-tab="${item.tab}"
+                        data-section="${item.section || ''}"
+                        data-focus-id="${item.focusId || ''}"
+                        data-target-action="${item.action || ''}">
+                    <span class="stg-m3-icon is-cyan">${settingsIcon(item.icon, { size: 20 })}</span>
+                    <span class="stg-m3-copy">
+                        <strong>${escapeHTML(item.title)}</strong>
+                        <small>${escapeHTML(item.category)} · ${escapeHTML(item.subtitle)}</small>
+                    </span>
+                    <span class="stg-m3-chevron">${settingsIcon('chevronRight', { size: 18 })}</span>
+                </button>
+            `).join('')}
+        </div>
+    `;
+}
+
+function _renderSearchResults(doc = document) {
+    const screen = doc.getElementById('settings-screen');
+    if (!screen) return;
+    const query = _nav.searchQuery;
+    const searching = Boolean(query.trim());
+    const clearBtn = screen.querySelector('[data-settings-action="clear-settings-search"]');
+    if (clearBtn) clearBtn.hidden = !searching;
+
+    const resultsHost = screen.querySelector('[data-settings-search-results]');
+    if (resultsHost) {
+        resultsHost.hidden = !searching;
+        resultsHost.innerHTML = searching ? _searchResultsMarkup(query) : '';
+    }
+
+    const tab = _currentSettingsTab(doc);
+    _syncSectionView(tab, tab === 'general' || tab === 'data' ? _nav.sections[tab] : null, doc);
+    const tabContent = screen.querySelector('[data-settings-tab-body]');
+    if (tabContent) tabContent.hidden = searching;
+}
+
+function _revealPanelForField(panelId, doc = document) {
+    if (!panelId) return;
+    const tab = _currentSettingsTab(doc);
+    if (tab === 'general' && GENERAL_SECTION_BY_ID.has(panelId)) {
+        _nav.sections.general = panelId;
+    } else if (tab === 'data' && DATA_SECTION_BY_ID.has(panelId)) {
+        _nav.sections.data = panelId;
+    } else {
+        return;
+    }
+    _nav.searchQuery = '';
+    const input = doc.getElementById('settingsSearchInput');
+    if (input) input.value = '';
+    _renderSearchResults(doc);
+    _syncSectionView(tab, panelId, doc);
+}
 
 // ============================================
 // EVENT DELEGATION (data-settings-action)
@@ -68,6 +231,72 @@ const _SETTINGS_ACTION_MAP = {
     'refresh-device-diagnostics': () => refreshDeviceSettingsDiagnostics(),
     'manage-voice-audio': () => window.openVoiceAudioStorage?.(),
     'open-voice-settings': () => window.openVoiceSettings?.(),
+    'open-settings-section': (sectionId) => {
+        const tab = _currentSettingsTab();
+        if (tab !== 'general' && tab !== 'data') return;
+        _nav.sections[tab] = sectionId || null;
+        _syncSectionView(tab, _nav.sections[tab], document);
+        const panel = [...document.querySelectorAll('[data-settings-panel]')]
+            .find(el => el.dataset.settingsPanel === sectionId);
+        panel?.querySelector('[data-settings-action="settings-back"]')?.focus({ preventScroll: true });
+        document.getElementById('settings-screen')?.scrollIntoView?.({ block: 'start', behavior: 'auto' });
+    },
+    'settings-back': () => {
+        const tab = _currentSettingsTab();
+        if (tab !== 'general' && tab !== 'data') return;
+        const prev = _nav.sections[tab];
+        _nav.sections[tab] = null;
+        _refreshHubSubtitles(tab, document);
+        _syncSectionView(tab, null, document);
+        if (prev) {
+            const hubRow = [...document.querySelectorAll(`[data-settings-hub="${tab}"] [data-settings-action="open-settings-section"]`)]
+                .find(el => el.dataset.value === prev);
+            hubRow?.focus({ preventScroll: true });
+        }
+    },
+    'clear-settings-search': () => {
+        _nav.searchQuery = '';
+        const input = document.getElementById('settingsSearchInput');
+        if (input) {
+            input.value = '';
+            input.focus();
+        }
+        _renderSearchResults(document);
+    },
+    'jump-settings-result': (_arg, el) => {
+        const targetTab = el?.dataset.tab || 'general';
+        const targetSection = el?.dataset.section || null;
+        const focusId = el?.dataset.focusId || null;
+        const targetAction = el?.dataset.targetAction || '';
+
+        _nav.searchQuery = '';
+        const input = document.getElementById('settingsSearchInput');
+        if (input) input.value = '';
+        _renderSearchResults(document);
+
+        if (targetAction && _SETTINGS_ACTION_MAP[targetAction]) {
+            _SETTINGS_ACTION_MAP[targetAction]();
+            return;
+        }
+
+        const currentTab = _currentSettingsTab();
+        if (targetTab !== currentTab) {
+            guardSettingsDraftOnLeave({
+                onProceed: () => {
+                    _nav.pendingSection = { tab: targetTab, section: targetSection };
+                    _nav.pendingFocusId = focusId;
+                    window.changeSettingsTab?.(targetTab);
+                }
+            });
+            return;
+        }
+
+        if (targetTab === 'general' || targetTab === 'data') {
+            _nav.sections[targetTab] = targetSection;
+            _syncSectionView(targetTab, targetSection, document);
+        }
+        if (focusId) _focusAndHighlight(focusId, document);
+    },
     // Cambiar de sub-pestaña re-renderiza el formulario desde state y pisa el
     // draft: con draft sucio se pregunta antes (guardSettingsDraftOnLeave).
     'change-settings-tab': (tab) => guardSettingsDraftOnLeave({
@@ -440,6 +669,10 @@ function _handleSettingsChange(e) {
 // formulario de Ajustes recalcula y muestra/oculta la barra pegajosa.
 function _handleSettingsInput(e) {
     if (_isDraftField(e.target)) refreshSettingsDraftBar(document);
+    if (e.target?.id === 'settingsSearchInput') {
+        _nav.searchQuery = e.target.value;
+        _renderSearchResults(document);
+    }
 }
 
 let _settingsDelegationAttached = false;
@@ -449,6 +682,7 @@ function _attachSettingsDelegation() {
     document.addEventListener('keydown', _handleSettingsKeydown);
     document.addEventListener('change', _handleSettingsChange);
     document.addEventListener('input', _handleSettingsInput);
+    document.addEventListener('sa:settings-reveal-panel', (e) => _revealPanelForField(e.detail?.panel, document));
     _settingsDelegationAttached = true;
 }
 _attachSettingsDelegation();
@@ -458,6 +692,7 @@ let detachDiagnostics = null;
 
 export function initSettingsUI(dependencies) {
     detachDiagnostics?.();
+    _resetSettingsNavState();
     context = dependencies;
     detachDiagnostics = attachSettingsDiagnostics(context);
 }
@@ -512,13 +747,39 @@ function addSettingsSaveModes(html) {
 
 export function SettingsTab() {
     const state = getState();
-    const icons = getIcons();
 
     // Fallback para pestaña activa si está indefinida. Tests solo existe en
     // modo desarrollador (tocar 7 veces la versión, ver DeveloperMode.js).
     const developerMode = isDeveloperMode();
     const requestedTab = state.settingsActiveTab || 'general';
     const activeTab = requestedTab === 'tests' && !developerMode ? 'general' : requestedTab;
+
+    if (activeTab !== _nav.lastTab) {
+        if (_nav.pendingSection && _nav.pendingSection.tab === activeTab) {
+            if (activeTab === 'general' || activeTab === 'data') {
+                _nav.sections[activeTab] = _nav.pendingSection.section || null;
+            }
+            _nav.pendingSection = null;
+        } else if (activeTab === 'general' || activeTab === 'data') {
+            _nav.sections[activeTab] = null;
+        }
+        _nav.searchQuery = '';
+        _nav.lastTab = activeTab;
+    }
+
+    if (activeTab === 'data' && !context.currentUser && (_nav.sections.data === 'cloud' || _nav.sections.data === 'snapshots')) {
+        _nav.sections.data = null;
+    }
+
+    const activeSection = (activeTab === 'general' || activeTab === 'data') ? (_nav.sections[activeTab] || null) : null;
+    const searching = Boolean(_nav.searchQuery.trim());
+    const focusAfterRender = _nav.pendingFocusId;
+    _nav.pendingFocusId = null;
+    if (focusAfterRender && typeof document !== 'undefined') {
+        const schedule = (typeof window !== 'undefined' && window.requestAnimationFrame) || ((fn) => setTimeout(fn, 0));
+        schedule(() => _focusAndHighlight(focusAfterRender, document));
+    }
+
     let calendarContext = context;
     if (activeTab === 'calendar' && context.payrollRuntime) {
         const payrollView = context.payrollRuntime.getCurrentView();
@@ -538,62 +799,81 @@ export function SettingsTab() {
     }
 
     return addSettingsSaveModes(`
-                <div id="settings-screen" data-settings-draft-tab="${activeTab}" data-settings-draft-scope="${escapeAttr(JSON.stringify([activeTab, activeTab === 'calendar' ? calendarContext.payrollProjectId || 'global' : 'global']))}" style="max-width: 900px; margin: 0 auto;">
-                    <div class="stg-header" style="margin-bottom: 20px;">
+                <div id="settings-screen"
+                     data-settings-draft-tab="${activeTab}"
+                     data-settings-draft-scope="${escapeAttr(JSON.stringify([activeTab, activeTab === 'calendar' ? calendarContext.payrollProjectId || 'global' : 'global']))}"
+                     data-settings-view="${activeSection ? 'section' : 'hub'}"
+                     data-settings-active-section="${escapeAttr(activeSection || '')}">
+                    <div class="stg-header stg-shell-header">
                         <div>
                             <h3>
-                                <span>${icons.get('settings', { size: 24 })}</span>
+                                <span>${settingsIcon('settings', { size: 22 })}</span>
                                 <span>Ajustes</span>
                             </h3>
-                            <p>Preferencias y datos de tu sistema.</p>
+                            <p>Preferencias, sincronización y configuración de tu obra.</p>
                         </div>
                     </div>
-                    
-                    <!-- Navegación de Pestañas -->
-                    <div class="nav-tabs" style="margin-bottom: 32px;">
 
-                        <button class="nav-tab ${activeTab === 'data' ? 'active' : ''}" 
+                    <div class="stg-search-wrap">
+                        <div class="stg-search-bar">
+                            <span class="stg-search-icon">${settingsIcon('search', { size: 18 })}</span>
+                            <input type="search"
+                                   id="settingsSearchInput"
+                                   class="stg-search-input"
+                                   value="${escapeAttr(_nav.searchQuery)}"
+                                   placeholder="Buscar en ajustes…"
+                                   aria-label="Buscar en ajustes"
+                                   autocomplete="off">
+                            <button type="button"
+                                    class="stg-search-clear"
+                                    data-settings-action="clear-settings-search"
+                                    aria-label="Limpiar búsqueda"
+                                    ${searching ? '' : 'hidden'}>
+                                ${settingsIcon('close', { size: 16 })}
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Navegación de Pestañas -->
+                    <div class="nav-tabs stg-m3-tabs">
+
+                        <button class="nav-tab ${activeTab === 'data' ? 'active' : ''}"
                                 type="button" aria-label="Datos" data-settings-action="change-settings-tab" data-value="data" aria-pressed="${activeTab === 'data'}">
-                            <span>${icons.get('save')}</span><span class="tab-text"> Datos</span>
+                            <span>${settingsIcon('database', { size: 17 })}</span><span class="tab-text"> Datos</span>
                         </button>
 
-                        <button class="nav-tab ${activeTab === 'general' ? 'active' : ''}" 
+                        <button class="nav-tab ${activeTab === 'general' ? 'active' : ''}"
                                 type="button" aria-label="General" data-settings-action="change-settings-tab" data-value="general" aria-pressed="${activeTab === 'general'}">
-                            <span>${icons.get('settings')}</span><span class="tab-text"> General</span>
+                            <span>${settingsIcon('settings', { size: 17 })}</span><span class="tab-text"> General</span>
                         </button>
 
                         <button class="nav-tab ${activeTab === 'calendar' ? 'active' : ''}"
                                 type="button" aria-label="Calendario" data-settings-action="change-settings-tab" data-value="calendar" aria-pressed="${activeTab === 'calendar'}">
-                            <span>${icons.get('calendar')}</span><span class="tab-text"> Calendario</span>
+                            <span>${settingsIcon('calendar', { size: 17 })}</span><span class="tab-text"> Calendario</span>
                         </button>
 
                         ${developerMode ? `<button class="nav-tab ${activeTab === 'tests' ? 'active' : ''}"
                                 type="button" aria-label="Pruebas" data-settings-action="change-settings-tab" data-value="tests" aria-pressed="${activeTab === 'tests'}">
-                            <span>${icons.get('info')}</span><span class="tab-text"> Pruebas</span>
+                            <span>${settingsIcon('flask', { size: 17 })}</span><span class="tab-text"> Pruebas</span>
                         </button>` : ''}
                     </div>
 
-                    <p class="settings-save-guide">Automático: se guarda al cambiar. Al guardar: confirma los cambios en la barra inferior.</p>
-                    <!-- Contenido de las Pestañas -->
-                    ${activeTab === 'data' ? SettingsDashboard() : ''}
-                    ${activeTab === 'general' ? SettingsGeneralTab(context) : ''}
-                    ${activeTab === 'data' ? SettingsDataTab(context) : ''}
-                    ${activeTab === 'calendar' ? SettingsTabCalendar(calendarContext) : ''}
-                    ${activeTab === 'tests' ? SettingsTestsTab(context) : ''}
-                    
+                    <div class="stg-search-results" data-settings-search-results${searching ? '' : ' hidden'}>
+                        ${searching ? _searchResultsMarkup(_nav.searchQuery) : ''}
+                    </div>
 
-                    <!-- Versión y fecha de actualización -->
-                    <div class="stg-footer">
-                        <div style="display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: center;">
-                            <span>${icons.get('info', { size: 12 })}</span>
-                            <button type="button" class="stg-version-tap" data-settings-action="version-tap" aria-label="Versión ${APP_CONFIG.VERSION}"><strong>Versión ${APP_CONFIG.VERSION}</strong></button><div class="app-release-actions"><button type="button" class="btn btn-secondary" data-settings-action="whats-new">Novedades</button><button type="button" class="btn btn-primary" data-settings-action="check-app-updates">Buscar actualizaciones</button><button type="button" class="btn btn-secondary" data-settings-action="repair-app-interface">Reparar interfaz</button></div><p id="app-update-status" role="status" aria-live="polite"></p>
-                            <span style="opacity: 0.5;">·</span>
-                            <span title="Versión del Service Worker (caché PWA)">
-                                SW <strong>${state.swVersion || '…'}</strong>
-                            </span>
-                            <span style="opacity: 0.5;">·</span>
-                            <span>Actualizado: ${APP_CONFIG.LAST_UPDATED}</span>
-                        </div>
+                    <!-- Contenido de las Pestañas -->
+                    ${activeTab === 'data' ? SettingsDashboard({ hidden: searching || Boolean(activeSection) }) : ''}
+                    <div data-settings-tab-body${searching ? ' hidden' : ''}>
+                        ${activeTab === 'calendar' ? '<p class="settings-save-guide">Automático: se guarda al cambiar. Al guardar: confirma los cambios en la barra inferior.</p>' : ''}
+                        ${activeTab === 'general' ? SettingsGeneralTab({ ...context, activeSection, version: APP_CONFIG.VERSION }) : ''}
+                        ${activeTab === 'data' ? SettingsDataTab({ ...context, activeSection }) : ''}
+                        ${activeTab === 'calendar' ? SettingsTabCalendar(calendarContext) : ''}
+                        ${activeTab === 'tests' ? SettingsTestsTab(context) : ''}
+                    </div>
+
+                    <div class="stg-footer-minimal">
+                        Control de Asistencia · v${escapeHTML(APP_CONFIG.VERSION)} · Actualizado ${escapeHTML(APP_CONFIG.LAST_UPDATED)}
                     </div>
                 </div>
             `);
@@ -603,10 +883,10 @@ export function SettingsTab() {
 // DASHBOARD DE CONFIGURACIÓN
 // ============================================
 
-function SettingsDashboard() {
+function SettingsDashboard({ hidden = false } = {}) {
     const open = document.getElementById('settings-device-status')?.open === true;
     return `
-                <details id="settings-device-status" class="settings-tool-group settings-device-status" ${open ? 'open' : ''}>
+                <details id="settings-device-status" class="settings-tool-group settings-device-status" ${open ? 'open' : ''}${hidden ? ' hidden' : ''}>
                     <summary><span><strong>Estado de este dispositivo</strong>${SyncSummary(getSettingsSyncStatus(context))}</span></summary>
                     <div class="settings-tool-content stg-status-bar">
                         ${StorageSummary()}

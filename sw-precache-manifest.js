@@ -519,6 +519,7 @@ self.SW_PRECACHE_MANIFEST = [
     "./js/modules/ui/settings/SettingsDraftBar.js",
     "./js/modules/ui/settings/SettingsFormFeedback.js",
     "./js/modules/ui/settings/SettingsGeneralTab.js",
+    "./js/modules/ui/settings/SettingsNavigationModel.js",
     "./js/modules/ui/settings/SettingsTestsTab.js",
     "./js/modules/ui/settings/SettingsVoiceCard.js",
     "./js/modules/utils/AttendanceHours.js",
