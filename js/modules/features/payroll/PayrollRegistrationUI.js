@@ -115,7 +115,7 @@ export function renderPayrollRegistrationLoans({ registration, summary, excess =
 export function renderPayrollRegistrationActions({ registration, gate, excess = [], variant = 'panel' }) {
     const canConfirm = Boolean(
         gate?.hasRows && gate?.invalidCount === 0 &&
-        !['history-loading', 'history-error', 'in-progress', 'already-closed', 'leader-filtered'].includes(gate?.reason)
+        !['history-loading', 'history-error', 'in-progress', 'already-closed', 'leader-filtered', 'unresolved-historical-position'].includes(gate?.reason)
     );
     const blocker = !gate?.enabled && gate?.reason && gate.reason !== 'payroll-not-confirmed'
         ? payrollClosureBlockerMessage(gate)

@@ -64,16 +64,15 @@ test('reproduces recurrent stale remote attendance with newer timestamp and unch
  }finally{publish.mockRestore();Object.assign(state,prev);}
 });
 
-test('legacy slug collision maps to the first matching name even if it belongs to another project (characterization)',async()=>{
+test('legacy slug collision remaps only to the unique matching project',async()=>{
  const prev={employees:state.employees,positions:state.positions,leaders:state.leaders,attendance:state.attendance};
  try{
   state.employees=[];state.leaders=[];
   state.positions=[{id:'pos-a',name:'Ayudante',projectId:'A'},{id:'pos-b',name:'Ayudante',projectId:'B'}];
   state.attendance={row:{employeeId:'fixture',date:'2026-11-11',projectId:'B',updatedAt:10,selectedPosition:'ayudante-1769317018450',positionHours:[{positionId:'ayudante-1769317018450',hours:8}]}};
   expect(await validateDataIntegrity('manual')).toBe(2);
-  // Existing defect; do not interpret this assertion as desired behavior.
-  expect(state.attendance.row.selectedPosition).toBe('pos-a');
-  expect(state.attendance.row.positionHours[0].positionId).toBe('pos-a');
+  expect(state.attendance.row.selectedPosition).toBe('pos-b');
+  expect(state.attendance.row.positionHours[0].positionId).toBe('pos-b');
   expect(state.attendance.row.projectId).toBe('B');
  }finally{Object.assign(state,prev);}
 });

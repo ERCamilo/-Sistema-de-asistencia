@@ -134,6 +134,59 @@ describe('nómina por obra: horas de todos los puestos o solo los del líder', (
         } finally { window.jspdf = previous; }
     }
 
+    test('unresolved historical position with hours blocks scoped payment and exports until resolved', async () => {
+        stateManager.batchSetState(raw => {
+            raw.attendance['E1-2026-03-05'].selectedPosition = 'historical-missing';
+            raw.attendance['E1-2026-03-05'].positionHours = [
+                { positionId: 'POS-1', hours: 3 }, { positionId: 'historical-missing', hours: 5 }
+            ];
+        });
+        await PayrollUI.refreshScopedPayrollPreview({ periodStart: '2026-03-01', periodEnd: '2026-03-15' });
+        expect(runtime.getCurrentView().previewRows.find(row => row._employeeId === 'E1')._brutoOriginal).toBe(1100);
+        PayrollUI.setPayrollGuideStep('review');
+        const host = document.createElement('div');
+        host.innerHTML = PayrollUI.PayrollTab();
+        const previous = window.showNotification;
+        window.showNotification = jest.fn();
+        try {
+            PayrollUI.copyExportJSON();
+            expect(clipboard).toHaveLength(0);
+            expect(window.showNotification).toHaveBeenCalledWith(expect.stringContaining('puesto'), 'warning');
+            expect(host.querySelector('[data-payroll-historical-position-warning]').textContent).toContain('histórico');
+            expect(host.querySelector('[data-payroll-action="open-payroll-closure"]').disabled).toBe(true);
+            PayrollUI.togglePayrollPaidConfirmation(true);
+            expect(appState.exportConfig.payrollPaidConfirmation).toBeFalsy();
+            await PayrollUI.openPayrollClosure();
+            expect(appState.attendance['E1-2026-03-05'].positionHours[1]).toEqual({ positionId: 'historical-missing', hours: 5 });
+            stateManager.batchSetState(raw => {
+                raw.positions.push({ id: 'historical-missing', projectId: P, name: 'Puesto recuperado', hourlyRate: 100, workingDays: [0,1,2,3,4,5,6] });
+            });
+            await PayrollUI.refreshScopedPayrollPreview({ periodStart: '2026-03-01', periodEnd: '2026-03-15' });
+            expect(runtime.getCurrentView().previewRows.find(row => row._employeeId === 'E1')._brutoOriginal).toBe(1600);
+            expect(await exported()).toBeDefined();
+        } finally { window.showNotification = previous; }
+    });
+
+    test('historical warning respects the period, project, tombstones and recorded terms', async () => {
+        stateManager.batchSetState(raw => {
+            const record = (date, overrides = {}) => ({ employeeId: 'E1', date, projectId: P,
+                present: true, selectedPosition: 'missing', hoursWorked: 8, ...overrides });
+            raw.attendance['E1-2026-02-01'] = record('2026-02-01');
+            raw.attendance['E1-2026-03-07'] = record('2026-03-07', { projectId: 'OTHER' });
+            raw.attendance['E1-2026-03-08'] = record('2026-03-08', { deletedAt: 10 });
+            raw.attendance['E1-2026-03-09'] = record('2026-03-09', { hoursWorked: 0 });
+            raw.attendance['E1-2026-03-10'] = record('2026-03-10', { positionAssignments: {
+                missing: { schemaVersion: 1, positionId: 'missing', positionName: 'Histórico', hourlyRate: 100,
+                    workLeaderId: 'L1', payerLeaderId: 'L1', workingDays: [0,1,2,3,4,5,6] }
+            }});
+        });
+        await PayrollUI.refreshScopedPayrollPreview({ periodStart: '2026-03-01', periodEnd: '2026-03-15' });
+        const host = document.createElement('div');
+        host.innerHTML = PayrollUI.PayrollTab();
+        expect(host.querySelector('[data-payroll-historical-position-warning]')).toBeNull();
+        expect(await exported()).toBeDefined();
+    });
+
     async function configureLoan() {
         stateManager.batchSetState(raw => {
             raw.employees[0].positionAssignments = {

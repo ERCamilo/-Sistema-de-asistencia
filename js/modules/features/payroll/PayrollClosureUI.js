@@ -3,6 +3,7 @@ import { formatCurrency } from '../../utils/Formatters.js';
 import { escapeHTML } from '../../utils/Sanitize.js';
 
 export function payrollClosureBlockerMessage(gate) {
+    if (gate?.reason === 'unresolved-historical-position') return 'Revisa las horas con puestos históricos sin tarifa verificable antes de cerrar la nómina.';
     if (gate?.reason === 'preview-stale') return 'Actualiza la vista previa: cambiaron los datos de la nómina.';
     if (gate?.reason === 'invalid-loan-amount') return 'Corrige «Otro monto» antes de confirmar la nómina.';
     if (gate?.reason === 'no-rows') return 'No hay empleados con un pago válido en esta vista previa.';
@@ -29,7 +30,7 @@ export function renderPayrollClosurePanel({ gate, now = Date.now() } = {}) {
     const canUndo = Boolean(periodClosure?.status === 'closed');
     const canConfirm = Boolean(
         gate?.hasRows && gate?.invalidCount === 0 &&
-        !['history-loading', 'in-progress', 'already-closed', 'leader-filtered', 'employee-filtered', 'preview-stale', 'invalid-loan-amount'].includes(gate?.reason)
+        !['history-loading', 'in-progress', 'already-closed', 'leader-filtered', 'employee-filtered', 'preview-stale', 'invalid-loan-amount', 'unresolved-historical-position'].includes(gate?.reason)
     );
 
     return `
