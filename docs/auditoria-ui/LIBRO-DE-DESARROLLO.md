@@ -39,7 +39,7 @@ Este documento actúa como índice vivo del proceso de mejora continua sobre **C
 | Tema | Decisión | Estado |
 | :--- | :--- | :---: |
 | **1. Blindaje XSS** | **1-B** — Tagged template `html\`...\`` con escape por defecto y `unsafeHtml(raw, reason)` | 🔒 Cerrada |
-| **2. Transición CSP (`_headers`)** | Se evaluará antes del **Run 2** (`#424`) | ⏳ Pendiente Run 2 |
+| **2. Transición CSP (`_headers`)** | **2-C** — Doble cabecera: `Content-Security-Policy` enforcing (scripts `'self'`, sin `'unsafe-inline'`, sin IP dev) + `Content-Security-Policy-Report-Only` estricto (`style-src` sin `'unsafe-inline'`) para telemetría de Runs 3–10 | 🔒 Cerrada |
 | **3. Tipografía y CSS** | **3-C** — Fuentes 100 % offline + `@layer` + CSS partido (núcleo + módulos bajo demanda) | 🔒 Cerrada |
 | **4. Fluidez en Asistencia** | **4-C** — Mutación quirúrgica optimista + `content-visibility: auto` + persistencia tras paint | 🔒 Cerrada |
 | **5. Retiro de vistas legacy** | Se evaluará **B vs C (o híbrido)** antes del **Run 5** | ⏳ Pendiente Run 5 |

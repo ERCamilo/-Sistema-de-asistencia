@@ -83,7 +83,7 @@ import {
     consumePayrollClosureAdjustments,
     restorePayrollClosureAdjustments
 } from './PayrollClosureAdjustments.js';
-import { getPayrollEmployeesForPeriod, resolvePayrollPeriod } from './PayrollPeriod.js';
+import { getPayrollEmployeesForPeriod, resolvePayrollPeriod, getUnresolvedPayrollPositions } from './PayrollPeriod.js';
 import { summarizeAdjustmentDetails } from './PayrollSummary.js';
 import { buildPayrollHistoricalOrganization } from './PayrollHistoricalIdentity.js';
 import {
@@ -167,8 +167,16 @@ const payrollLoanAmountDrafts = new Map();
 const payrollLoanPercentageDrafts = new Map();
 const STALE_PAYROLL_MESSAGE = 'La asistencia, las tarifas o la configuración cambiaron. Actualiza la vista previa antes de exportar o confirmar la nómina.';
 
+function scopedHistoricalPositionProblems(view) {
+    return view?.enabled && view.status === 'ready' && view.period
+        ? getUnresolvedPayrollPositions(view.request?.ctx, view.period.periodStart, view.period.periodEnd) : [];
+}
+
+const HISTORICAL_POSITION_MESSAGE = 'Hay horas con un puesto histórico sin tarifa verificable. Revisa las asistencias indicadas antes de exportar o cerrar la nómina.';
+
 function payrollPreviewBlocker(view) {
     if (view?.enabled && view.previewStale) return STALE_PAYROLL_MESSAGE;
+    if (scopedHistoricalPositionProblems(view).length) return HISTORICAL_POSITION_MESSAGE;
     if (payrollLoanPercentageDrafts.size) return 'Corrige el porcentaje antes de exportar o confirmar la nómina.';
     if (payrollLoanAmountDrafts.size) return 'Corrige el campo «Otro monto» o elige Todo o Solo interés antes de exportar o confirmar la nómina.';
     return null;
@@ -1123,6 +1131,7 @@ function ScopedPayrollTab(view) {
         period.periodEnd
     );
     const closureState = currentPayrollClosureState();
+    const historicalPositionProblems = scopedHistoricalPositionProblems(view);
     const registrationView = payrollRegistrationView(
         state,
         period.periodStart,
@@ -1175,6 +1184,12 @@ function ScopedPayrollTab(view) {
                 </nav>
 
                 <main class="payroll-guide-content">
+                    ${historicalPositionProblems.length ? `<section class="payroll-preview-stale" role="alert" data-payroll-historical-position-warning>
+                        <strong>${HISTORICAL_POSITION_MESSAGE}</strong>
+                        <ul>${historicalPositionProblems.slice(0, 5).map(item => `<li>${escapeHTML(item.employeeName || item.employeeId)} · ${escapeHTML(item.date || '')}</li>`).join('')}</ul>
+                        ${historicalPositionProblems.length > 5 ? `<p>Y ${historicalPositionProblems.length - 5} incidencia(s) más.</p>` : ''}
+                    </section>` : ''}
+
                     <!-- Paso 1: Período -->
                     <section class="payroll-guide-panel payroll-guide-panel--period" ${guideStep === 'period' ? '' : 'hidden'}>
                         <div class="payroll-guide-panel__intro">
@@ -1352,7 +1367,7 @@ function ScopedPayrollTab(view) {
                 <!-- Resumen lateral -->
                 <aside class="payroll-guide-summary ${mobileSummaryExpanded ? 'is-mobile-expanded' : ''}" aria-label="Resumen de nómina de la obra">
                     ${renderPayrollMobileSummary({ expanded: mobileSummaryExpanded, periodStart: period.periodStart, periodEnd: period.periodEnd,
-                        employeeCount: rows.length, total: totalAmount, invalid: hasInvalidNetRows, zero: invalidNetRows.length === 0 && rows.some(row => getReviewNet(row) === 0) })}
+                        employeeCount: rows.length, total: totalAmount, invalid: hasInvalidNetRows || historicalPositionProblems.length > 0, zero: invalidNetRows.length === 0 && rows.some(row => getReviewNet(row) === 0) })}
                     <div class="payroll-guide-summary__details">
                         <div class="payroll-guide-summary__header">
                             <span>Resumen de nómina</span>
@@ -1367,8 +1382,8 @@ function ScopedPayrollTab(view) {
                             <div><dt>Préstamos${activeRegistration ? ' · ya anotados' : ''}</dt><dd style="${loanAmount > 0 ? 'color: #f59e0b;' : 'color: #94a3b8;'}">${loanAmount > 0 ? `-${formatCurrency(loanAmount)}` : '$0.00'}</dd></div>
                             <div class="is-total"><dt>Total neto</dt><dd>${formatCurrency(totalAmount)}</dd></div>
                         </dl>
-                        <div class="payroll-guide-summary__validation is-valid">
-                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="margin-right: 6px; vertical-align: -2px;"><polyline points="20 6 9 17 4 12"></polyline></svg>Obra: ${escapeHTML(view.projectId)} · Cálculo listo
+                        <div class="payroll-guide-summary__validation ${historicalPositionProblems.length ? 'is-invalid' : 'is-valid'}">
+                            ${historicalPositionProblems.length ? 'Cálculo incompleto: revisa los puestos históricos.' : `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="margin-right: 6px; vertical-align: -2px;"><polyline points="20 6 9 17 4 12"></polyline></svg>Obra: ${escapeHTML(view.projectId)} · Cálculo listo`}
                         </div>
                         ${activeRegistration ? renderPayrollRegistrationActions({
                             registration: activeRegistration.registration,
@@ -1379,22 +1394,22 @@ function ScopedPayrollTab(view) {
                         <div class="payroll-guide-summary__actions">
                             <button type="button"
                                     data-payroll-action="send-to-splitx"
-                                    ${hasInvalidNetRows ? 'disabled aria-disabled="true"' : ''}>
+                                    ${hasInvalidNetRows || historicalPositionProblems.length ? 'disabled aria-disabled="true"' : ''}>
                                 ${icons.get('splitx', { size: 16 })} Abrir en SplitX
                             </button>
                             <button type="button"
                                     data-payroll-action="export-payroll-pdf"
-                                    ${hasInvalidNetRows ? 'disabled aria-disabled="true"' : ''}>
+                                    ${hasInvalidNetRows || historicalPositionProblems.length ? 'disabled aria-disabled="true"' : ''}>
                                 ${icons.get('file-pdf', { size: 15 })} Exportar PDF
                             </button>
                             <button type="button"
                                     data-payroll-action="copy-export-json"
-                                    ${hasInvalidNetRows ? 'disabled aria-disabled="true"' : ''}>
+                                    ${hasInvalidNetRows || historicalPositionProblems.length ? 'disabled aria-disabled="true"' : ''}>
                                 ${icons.get('copy', { size: 15 })} Copiar JSON
                             </button>
                             <button type="button"
                                     data-payroll-action="download-export-json"
-                                    ${hasInvalidNetRows ? 'disabled aria-disabled="true"' : ''}>
+                                    ${hasInvalidNetRows || historicalPositionProblems.length ? 'disabled aria-disabled="true"' : ''}>
                                 ${icons.get('download', { size: 15 })} Descargar .json
                             </button>
                         </div>
@@ -4642,6 +4657,7 @@ function currentPayrollClosureState({ activeClosures = null, historyReady = null
     if (isPayrollReviewPartial(payrollReviewEmployeeSelection(scopedView, state))) {
         gate = { ...gate, enabled: false, reason: 'employee-filtered' };
     }
+    if (scopedHistoricalPositionProblems(scopedView).length) gate = { ...gate, enabled: false, reason: 'unresolved-historical-position' };
     return { state, rows, leaderAdjustments, fingerprint, activeClosures: cache.items, gate, isScoped, projectId, periodStart, periodEnd };
 }
 

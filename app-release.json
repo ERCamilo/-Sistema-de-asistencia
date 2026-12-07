@@ -4,20 +4,20 @@
     {
       "version": "1.7.170",
       "date": "2026-12-07",
-      "title": "Actualizaciones PWA estables y reconciliación protegida",
+      "title": "Seguridad en pantallas, PWA estable y reconciliación protegida",
       "items": [
-        "Elimina referencias obsoletas de capturas en el Service Worker para asegurar la preparación y activación de actualizaciones offline.",
-        "Exige respaldo confirmado antes de borrar registros en la reconciliación nube ↔ local y detiene la operación si cambian la cuenta, la obra o los datos remotos durante la confirmación."
+        "Refuerza la protección de texto, nombres, notas, respaldos, clima y comprobantes en vistas y diálogos para evitar contenido malicioso o etiquetas visibles por error.",
+        "Reemplaza la herramienta antigua de reconciliación nube ↔ local por un diálogo moderno con respaldo verificado, control de cambios concurrentes y protección contra doble clic.",
+        "Retira módulos en desuso, archivos internos de prueba y referencias obsoletas del Service Worker para entregar una aplicación más liviana y actualizaciones offline confiables."
       ]
     },
     {
       "version": "1.7.169",
-      "date": "2026-12-07",
-      "title": "Seguridad en pantallas y sincronización más limpia",
+      "date": "2026-12-04",
+      "title": "Protección de puestos históricos entre obras",
       "items": [
-        "Refuerza la protección de texto, nombres, notas, respaldos, clima y comprobantes en vistas y diálogos para evitar contenido malicioso o etiquetas visibles por error.",
-        "Reemplaza la herramienta antigua de reconciliación nube ↔ local por un diálogo moderno con control de cancelación, errores de red y protección contra doble clic.",
-        "Retira módulos en desuso y archivos internos de prueba del paquete publicado para entregar una aplicación más liviana y limpia."
+        "La recuperación de puestos antiguos por nombre comprueba la obra de origen. Si hay varias coincidencias, falta información de propiedad o no existe un candidato de la misma obra, se conservan las referencias y horas originales para revisión.",
+        "Si existen horas de un puesto histórico sin tarifa verificable, Nómina por obra identifica las asistencias y evita confirmar, exportar o cerrar un cálculo incompleto."
       ]
     },
     {
