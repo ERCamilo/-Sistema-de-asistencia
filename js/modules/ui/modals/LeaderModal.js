@@ -3,6 +3,8 @@ import { getState, context } from '../../features/employees/EmployeesUI.js';
 import { peekEntityScope, entityInScope } from '../../features/projects/ProjectContext.js';
 import icons from '../../ui/IconSystem.js';
 import { notifyPayRateChange, payRateChanged } from '../../features/payroll/PayRateChangeNotice.js';
+import { escapeHTML, escapeAttr } from '../../utils/Sanitize.js';
+import { toFiniteNumber } from '../../core/AppState.js';
 
 export class LeaderModal {
     static open(leaderId = null) {
@@ -22,6 +24,8 @@ export class LeaderModal {
         })();
 
         state.showOptionalFields = !!(ldr?.phone || ldr?.email || ldr?.notes);
+        const ownRestFactor = toFiniteNumber(ldr?.restDayFactor, '', true);
+        const globalRestFactor = toFiniteNumber(state.settings?.restDayFactor, 1.5, true);
 
         const contentHTML = `
             <div style="max-height: 70vh; overflow-y: auto; padding-right: 8px;">
@@ -30,12 +34,12 @@ export class LeaderModal {
                         <span>🔢 Número de Líder</span>
                         ${!isEdit ? `<span style="background: rgba(6, 182, 212, 0.1); color: #06b6d4; border: 1px solid rgba(6, 182, 212, 0.2); padding: 2px 8px; border-radius: 99px; font-size: 0.65rem; font-weight: 700;">✨ AUTOMÁTICO</span>` : ''}
                     </label>
-                    <input type="text" id="ldrNumber" class="form-input" value="${suggestedNumber}" placeholder="L001" required>
+                    <input type="text" id="ldrNumber" class="form-input" value="${escapeAttr(suggestedNumber)}" placeholder="L001" required>
                 </div>
 
                 <div class="form-group">
                     <label class="form-label">📝 Nombre Completo *</label>
-                    <input type="text" id="ldrName" class="form-input" value="${ldr?.name || ''}" placeholder="Ej: Carlos López" required>
+                    <input type="text" id="ldrName" class="form-input" value="${escapeAttr(ldr?.name || '')}" placeholder="Ej: Carlos López" required>
                 </div>
 
                 <div class="form-group">
@@ -45,8 +49,8 @@ export class LeaderModal {
                     </label>
                     <div style="display: flex; align-items: center; gap: 12px;">
                         <input type="number" inputmode="decimal" id="ldrRestDayFactor" class="form-input"
-                               value="${ldr?.restDayFactor != null ? ldr.restDayFactor : ''}"
-                               placeholder="Hereda de Ajustes: ${state.settings?.restDayFactor || 1.5}x"
+                               value="${escapeAttr(ownRestFactor)}"
+                               placeholder="Hereda de Ajustes: ${globalRestFactor}x"
                                min="1" max="5" step="0.25" style="flex: 1;">
                         <span style="color: #94a3b8; font-size: 0.875rem;">x</span>
                     </div>
@@ -68,17 +72,17 @@ export class LeaderModal {
                 <div id="optionalFieldsContainer" style="display: ${state.showOptionalFields ? 'block' : 'none'}; animation: fadeIn 0.3s ease-out;">
                     <div class="form-group">
                         <label class="form-label">📞 Teléfono</label>
-                        <input type="tel" id="ldrPhone" class="form-input" value="${ldr?.phone || ''}" placeholder="+1-809-555-1234">
+                        <input type="tel" id="ldrPhone" class="form-input" value="${escapeAttr(ldr?.phone || '')}" placeholder="+1-809-555-1234">
                     </div>
                     
                     <div class="form-group">
                         <label class="form-label">📧 Email</label>
-                        <input type="email" id="ldrEmail" class="form-input" value="${ldr?.email || ''}" placeholder="lider@ejemplo.com">
+                        <input type="email" id="ldrEmail" class="form-input" value="${escapeAttr(ldr?.email || '')}" placeholder="lider@ejemplo.com">
                     </div>
                     
                     <div class="form-group">
                         <label class="form-label">📋 Notas y Responsabilidades</label>
-                        <textarea id="ldrNotes" class="form-textarea" placeholder="Sueldo, horarios, dependencias..." style="min-height: 80px;">${ldr?.notes || ''}</textarea>
+                        <textarea id="ldrNotes" class="form-textarea" placeholder="Sueldo, horarios, dependencias..." style="min-height: 80px;">${escapeHTML(ldr?.notes || '')}</textarea>
                     </div>
                 </div>
                 

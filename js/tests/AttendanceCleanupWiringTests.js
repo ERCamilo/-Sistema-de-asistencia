@@ -12,7 +12,7 @@ import fs from 'fs';
 import path from 'path';
 
 const LIST_SRC = fs.readFileSync(path.resolve(__dirname, '../modules/features/employees/EmployeesList.js'), 'utf8');
-const MAINT_SRC = fs.readFileSync(path.resolve(__dirname, '../modules/ui/MaintenanceUI.js'), 'utf8');
+const BOOT_SRC = fs.readFileSync(path.resolve(__dirname, '../modules/ui/DuplicatesScreenBoot.js'), 'utf8');
 const APP_SRC = fs.readFileSync(path.resolve(__dirname, '../app.js'), 'utf8');
 const UI_SRC = fs.readFileSync(path.resolve(__dirname, '../modules/ui/SettingsUI.js'), 'utf8');
 const DATA_TAB_SRC = fs.readFileSync(path.resolve(__dirname, '../modules/ui/settings/SettingsDataTab.js'), 'utf8');
@@ -47,11 +47,14 @@ testRunner.addSuite("AttendanceCleanupWiring — modal extra al eliminar (lista)
 
 });
 
-testRunner.addSuite("AttendanceCleanupWiring — wizard borra el historial de los eliminados", {
+testRunner.addSuite("AttendanceCleanupWiring — pantalla Duplicados borra el historial de los eliminados", {
 
-    "MaintenanceUI importa y llama purgeEmployeeAttendanceHistory por cada eliminado"() {
-        testRunner.assert(/for\s*\(\s*const\s+delId[\s\S]{0,120}deleteDuplicateEmployee\s*\(\s*delId/.test(MAINT_SRC),
-            'cada empleado eliminado en el wizard pasa por deleteDuplicateEmployee');
+    "DuplicatesScreenBoot y EmployeeDuplicateService purgan historial al eliminar duplicados"() {
+        testRunner.assert(/applyPlan:\s*applyDuplicateGroupPlan/.test(BOOT_SRC)
+            && /persistDuplicateResolution\(\{\s*skipValidation:\s*false,\s*clearAttendance:\s*true\s*\}\)/.test(BOOT_SRC),
+            'DuplicatesScreenBoot debe delegar el plan en applyDuplicateGroupPlan y persistDuplicateResolution');
+        testRunner.assert(/for\s*\(\s*const\s+id\s+of\s+plan\.deleteIds[\s\S]{0,120}deleteDuplicateEmployee\s*\(\s*id/.test(DUP_SRC),
+            'cada eliminado del plan pasa por deleteDuplicateEmployee');
         testRunner.assert(/purgeEmployeeAttendanceHistory/.test(DUP_SRC) && /AttendanceCleanupRunner\.js/.test(DUP_SRC)
             && /purgeAttendance\s*=\s*true/.test(DUP_SRC) && /purgeEmployeeAttendanceHistory\s*\(\s*id\s*\)/.test(DUP_SRC),
             'deleteDuplicateEmployee purga el historial por defecto');

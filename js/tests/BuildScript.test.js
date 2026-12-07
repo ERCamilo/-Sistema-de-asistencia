@@ -58,9 +58,11 @@ describe('scripts/build.cjs', () => {
         expect(read('index.html')).toContain('<script type="module" src="js/app.js"></script>');
     });
 
-    test('no publica archivos de desarrollo', () => {
-        for (const rel of ['js/tests', 'node_modules', 'docs', 'supabase', 'scripts', 'infra', '.github', '.git',
-            'package.json', 'pnpm-lock.yaml', 'jest.config.js', 'firestore.rules', 'dist']) {
+    test('no publica archivos de desarrollo (REQ-R1D-05)', () => {
+        for (const rel of ['js/tests', 'node_modules', 'docs', 'openspec', 'supabase', 'scripts', 'infra', '.github', '.git',
+            'package.json', 'pnpm-lock.yaml', 'jest.config.js', 'firestore.rules', 'dist',
+            'Onboarding-funcional.html', '_mobile_preview.html', 'pruebas', 'screenshots',
+            'design.md', 'ROADMAP_BASE_SA_MINI_INTEGRACION.md', 'README.md', 'ExtractedDashboard.js']) {
             expect(exists(rel)).toBe(false);
         }
     });

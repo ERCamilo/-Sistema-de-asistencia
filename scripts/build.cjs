@@ -40,7 +40,10 @@ const EXCLUDED = new Set([
     'package.json', 'package-lock.json', 'pnpm-lock.yaml',
     'jest.config.js', 'jest.emulator.config.cjs', 'jest.setup.js', 'babel.config.json',
     'firebase.json', 'firebase.sync-lab.json', 'firestore.rules', 'firestore.indexes.json', 'storage.rules',
-    'capture_screenshots.js'
+    'capture_screenshots.js',
+    // REQ-R1D-05: excluir prototipos, carpetas de pruebas/capturas y documentación interna de dist/
+    'Onboarding-funcional.html', '_mobile_preview.html', 'pruebas', 'screenshots',
+    'design.md', 'ROADMAP_BASE_SA_MINI_INTEGRACION.md', 'README.md'
 ]);
 /** Nested paths that are never published. */
 const EXCLUDED_NESTED = new Set(['js/tests']);

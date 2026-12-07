@@ -5,14 +5,14 @@ import { effectivePositionLeaderId, resolveEmployeePositionTerms } from '../feat
  */
 
 import { getActivePayrollSettings, getActiveDayHours } from '../features/payroll/ActivePayrollSettings.js';
-import { state, calculateStats, getEmployeeTotalHours } from '../core/AppState.js';
+import { state, calculateStats, toFiniteNumber } from '../core/AppState.js';
 import icons from './IconSystem.js';
 import { entityInScope, peekEntityScope } from '../features/projects/ProjectContext.js';
 import { formatDateShort, getDateKey, wasEmployeeActiveInRange, wasEmployeeActiveOnDate, isEmployeeVisibleOnDate, parseDate, isDayHoliday, getWeekRangeText, getPeriodRangeText, DateUtils } from '../utils/DateUtils.js';
 import { ScrollService } from '../services/ScrollService.js';
 import { componentMemo } from '../utils/MemoCache.js';
 import { EmptyState } from '../components/EmptyState.js';
-import { escapeHTML } from '../utils/Sanitize.js';
+import { escapeHTML, escapeAttr } from '../utils/Sanitize.js'; // REQ-R1B-02
 import { normalizeRegularHoursPerDay, resolveDailyTargetHours } from '../utils/AttendanceHours.js';
 import {
     renderPositionIconSvg,
@@ -70,7 +70,6 @@ const _ACTION_MAP = {
     'handle-week-check': (_, el, e) => { e?.stopPropagation(); window.handleWeekCheck?.(el.dataset.empId, el.dataset.dateKey, e, el); },
     'toggle-week-position': (_, el, e) => { e?.stopPropagation(); window.toggleWeekPosition?.(el.dataset.empId, el.dataset.posId, el.dataset.dateKey); },
     'change-week-span': (val) => window.changeAttendanceWeekSpan?.(val),
-    'change-period-page': (delta) => window.changePeriodPage?.(parseInt(delta, 10)),
     'toggle-legend': () => window.toggleLegend?.(),
     'toggle-weather': () => window.toggleWeatherExpanded?.(),
     'toggle-position': (_, el) => window.togglePosition?.(el.dataset.empId, el.dataset.posId),
@@ -88,7 +87,7 @@ function _handleAttendanceClick(e) {
     const action = target.dataset.attAction;
     if (action === 'set-search-filter') return;
     if ((action === 'set-leader-filter' || action === 'set-position-filter') && target.tagName === 'SELECT') return;
-    const handler = _ACTION_MAP[action];
+    const handler = Object.hasOwn(_ACTION_MAP, action) ? _ACTION_MAP[action] : null;
     if (!handler) return;
     const arg = target.dataset.id ?? target.dataset.value ?? null;
     handler(arg, target, e);
@@ -252,7 +251,7 @@ export function getCheckColor(att, date) {
     if (isDayHoliday(date, getActivePayrollSettings(state).holidays)) return 'check-holiday';
 
     // Horas trabajadas vs Configuración Global General
-    const hours = att.hoursWorked || 0;
+    const hours = toFiniteNumber(att.hoursWorked);
     const regular = normalizeRegularHoursPerDay(getActivePayrollSettings(state).regularHoursPerDay);
     const tolerance = 0.1;
 
@@ -447,17 +446,17 @@ export function renderSkeleton(count = 5) {
 
 function statCard(f, nombreID, nombre, icon, stats, filtro) {
     const filterVal = filtro || 'null';
-    return `<div class="stat-item ${f === nombreID ? 'active' : ''}" role="button" tabindex="0" data-att-action="set-employee-filter" data-value="${filterVal}">
+    return `<div class="stat-item ${f === nombreID ? 'active' : ''}" role="button" tabindex="0" data-att-action="set-employee-filter" data-value="${escapeAttr(filterVal)}">
         <div class="stat-icon">${icon}</div>
-        <div class="stat-value">${stats}</div>
+        <div class="stat-value">${escapeHTML(String(stats === '' || stats === null || stats === undefined ? 0 : stats))}</div>
         <div class="stat-label">${nombre}</div>
     </div>`
 }
 function statCard_clock(f, nombreID, nombre, icon, stats, filtro) {
     const filterVal = filtro || 'null';
-    return `<div class="stat-item ${f === nombreID ? 'active' : ''}" role="button" tabindex="0" data-att-action="set-employee-filter" data-value="${filterVal}">
+    return `<div class="stat-item ${f === nombreID ? 'active' : ''}" role="button" tabindex="0" data-att-action="set-employee-filter" data-value="${escapeAttr(filterVal)}">
         <div class="stat-icon">${icon}</div>
-        <div class="stat-value-clock">${stats}</div>
+        <div class="stat-value-clock">${escapeHTML(String(stats === '' || stats === null || stats === undefined ? 0 : stats))}</div>
         <div class="stat-label">${nombre}</div>
     </div>`
 }
@@ -470,6 +469,7 @@ export function StatsGrid() {
         absent: 'Mostrando solo AUSENTES',
         overtime: 'Mostrando solo con EXTRAS'
     };
+    const activeFilterText = Object.hasOwn(filterNames, f) ? filterNames[f] : '';
     return `<div id="day-stats" class="stats-combined"><div class="stats-row">
     
              ${statCard(f, 'present', 'Presente', '✅', stats.present, 'present')}
@@ -478,8 +478,8 @@ export function StatsGrid() {
              ${statCard(f, 'overtime', 'Extras', '⚡', stats.overtimeHours, 'overtime')}
 
 
-            </div>${f ? `<div class="filter-status-notification">
-                <span class="filter-status-text" style="display: inline-flex; align-items: center; gap: 6px;">${icons.get('filter', { size: 14 })} ${filterNames[f]}</span>
+            </div>${activeFilterText ? `<div class="filter-status-notification">
+                <span class="filter-status-text" style="display: inline-flex; align-items: center; gap: 6px;">${icons.get('filter', { size: 14 })} ${activeFilterText}</span>
                 <button type="button" data-att-action="set-employee-filter" data-value="null" class="view-btn" style="padding: 4px 12px; font-size: 0.75rem; display: inline-flex; align-items: center; gap: 4px;" aria-label="Limpiar filtro">${icons.get('close', { size: 12 })} Limpiar</button>
             </div>` : ''}</div>`;
 }
@@ -975,7 +975,7 @@ function _buildEmployeeRow(emp, dateKey, key, att, watermarkModel, periodMetrics
     // Extraer badge de horas (Antes era ternario anidado)
     const multiPosIcon = isMultiPosition ? ' 🔄' : '';
     const hoursBadgeHTML = isChecked
-        ? `<div class="hours-badge">${att.hoursWorked}h${multiPosIcon}</div>`
+        ? `<div class="hours-badge">${toFiniteNumber(att.hoursWorked)}h${multiPosIcon}</div>`
         : '';
 
     const workedPositionIds = isChecked
@@ -1011,14 +1011,15 @@ function _buildEmployeeRow(emp, dateKey, key, att, watermarkModel, periodMetrics
         }
     }
 
+    const safeEmpId = escapeAttr(emp.id);
     const fingerprint = `${dateKey}-${att?.updatedAt || 0}-${emp.updatedAt || 0}-${isChecked ? 'present' : 'absent'}-${state.listDisplayMode}-${cardStatus.kind}-${isDetailSelected ? 'selected' : 'idle'}-${watermarkModel?.fingerprint || 'hidden'}-${isRestDay ? 'rest' : 'work'}`;
-    return `<div id="emp-row-${emp.id}" class="employee-row ${isDetailSelected ? 'is-detail-selected' : ''}${cardStatus.kind === 'not-active-on-date' ? ' inactive-on-date' : ''}" data-memo-f="${fingerprint}">
+    return `<div id="emp-row-${safeEmpId}" class="employee-row ${isDetailSelected ? 'is-detail-selected' : ''}${cardStatus.kind === 'not-active-on-date' ? ' inactive-on-date' : ''}" data-memo-f="${escapeAttr(fingerprint)}">
                 ${renderAttendanceWatermark(watermarkModel)}
                 <div class="employee-info">
                     <div class="employee-header">
                         <div class="employee-identity">
                             <span class="employee-number-badge" aria-label="Empleado número ${escapeHTML(String(emp.number ?? ''))}">${escapeHTML(String(emp.number ?? ''))}</span>
-                            <div class="employee-name" role="button" tabindex="0" data-att-action="view-employee-details" data-id="${emp.id}" aria-label="Ver detalles de ${escapeHTML(emp.name)}">${escapeHTML(emp.name)}</div>
+                            <div class="employee-name" role="button" tabindex="0" data-att-action="view-employee-details" data-id="${safeEmpId}" aria-label="Ver detalles de ${escapeHTML(emp.name)}">${escapeHTML(emp.name)}</div>
                         </div>
                         <div class="employee-status-slot">${renderAttendanceCardStatus(cardStatus)}${restDayPill}</div>
                     </div>
@@ -1029,15 +1030,15 @@ function _buildEmployeeRow(emp, dateKey, key, att, watermarkModel, periodMetrics
         const isWorked = workedPositionIds.includes(pid);
 
         // Estilos Neón dinámicos
-        const posColor = pos.color || "#64748b";
+        const posColor = safePositionColor(pos.color, '#64748b');
         const neonStyle = isWorked ? `border-color: ${posColor}; box-shadow: 0 0 10px ${posColor}66; background: ${posColor}15; color: #fff;` : '';
 
         const posAction = isChecked ? 'toggle-position' : 'select-temp-position';
         return `<button class="position-toggle ${isActive ? 'active' : ''} ${isWorked ? 'worked-today' : ''}"
                                                    type="button"
                                                    style="${neonStyle}"
-                                                   data-att-action="${posAction}" data-emp-id="${emp.id}" data-pos-id="${pid}">
-                                         <span class="pos-dot" style="background:${posColor};"></span>${pos.name || "Posición"}
+                                                   data-att-action="${posAction}" data-emp-id="${safeEmpId}" data-pos-id="${escapeAttr(pid)}">
+                                         <span class="pos-dot" style="background:${posColor};"></span>${escapeHTML(pos.name || 'Posición')}
                                        </button>`;
     }).join('')}
                     </div>
@@ -1053,11 +1054,13 @@ function _buildEmployeeRow(emp, dateKey, key, att, watermarkModel, periodMetrics
             const posFactor = workRestDayFactor(emp, pos, att);
             phFactorBadge = `<span class="attendance-status-pill is-rest-day" style="font-size: 0.65rem; padding: 2px 6px; margin-left: 6px;" title="Día no laborable (${posFactor}x)">${icons.get('calendar', { size: 10 })}<span>Día libre (${posFactor}x)</span></span>`;
         }
+        const phHours = toFiniteNumber(ph.hours);
+        const phOvertime = toFiniteNumber(ph.overtimeHours);
         return `<div style="display: flex; align-items: center; gap: 8px; font-size: 0.875rem; margin-bottom: 4px;">
-                                              <span style="width: 8px; height: 8px; border-radius: 50%; background: ${pos?.color || '#64748b'};"></span>
+                                              <span style="width: 8px; height: 8px; border-radius: 50%; background: ${safePositionColor(pos?.color, '#64748b')};"></span>
                                               <span style="flex: 1; color: #f1f5f9;">${escapeHTML(pos?.name || '?')}</span>
                                               <div style="display: flex; align-items: center;">
-                                                  <span style="color: #10b981; font-weight: 600;">${ph.hours}h${ph.overtimeHours > 0 ? ` +${ph.overtimeHours}h` : ''}</span>
+                                                  <span style="color: #10b981; font-weight: 600;">${phHours}h${phOvertime > 0 ? ` +${phOvertime}h` : ''}</span>
                                                   ${phFactorBadge}
                                               </div>
                                           </div>`;
@@ -1073,19 +1076,19 @@ function _buildEmployeeRow(emp, dateKey, key, att, watermarkModel, periodMetrics
                     </div>
                     ${periodMetrics.selectedDayNote ? `
                         <div class="attendance-card-note" title="${escapeHTML(periodMetrics.selectedDayNote)}"
-                             data-att-action="open-advanced-attendance" data-id="${emp.id}">
+                             data-att-action="open-advanced-attendance" data-id="${safeEmpId}">
                             ${icons.get('file', { size: 12 })}<span>${escapeHTML(periodMetrics.selectedDayNote)}</span>
                         </div>
                     ` : ''}
                 </div>
                 <div style="display: flex; flex-direction: column; gap: 6px; align-items: center; justify-content: center; min-width: 60px; flex-shrink: 0;">
                     <label class="check-container" style="position: relative;">
-                        <input type="checkbox" class="check-input" ${isChecked ? 'checked' : ''} data-att-action="handle-checkbox-click" data-emp-id="${emp.id}">
+                        <input type="checkbox" class="check-input" ${isChecked ? 'checked' : ''} data-att-action="handle-checkbox-click" data-emp-id="${safeEmpId}">
                         <div class="check-box ${checkColor}">${isChecked ? '✓' : ''}</div>
                         ${hoursBadgeHTML}
                     </label>
                     ${isChecked && hasMultiplePositions ? `
-                        <button data-att-action="open-advanced-attendance" data-id="${emp.id}" 
+                        <button data-att-action="open-advanced-attendance" data-id="${safeEmpId}" 
                                 style="width: 40px; height: 40px; border-radius: 8px; background: #1e293b; border: 2px solid #334155; color: #06b6d4; font-size: 1.25rem; font-weight: 700; cursor: pointer; transition: all 0.2s; display: flex; align-items: center; justify-content: center;">
                             +
                         </button>
@@ -1126,24 +1129,25 @@ export function EmployeeRowCompact(emp) {
         restDayPill = `<span class="attendance-status-pill is-rest-day" role="status" title="Asistencia en día de descanso (${restDayFactor}x)">${icons.get('calendar', { size: 12 })}<span>Día libre (${restDayFactor}x)</span></span>`;
     }
 
-    return `<div id="emp-row-${emp.id}" class="employee-row compact-mode employee-row-compact ${isDetailSelected ? 'is-detail-selected' : ''}${cardStatus.kind === 'not-active-on-date' ? ' inactive-on-date' : ''}">
+    const safeEmpId = escapeAttr(emp.id);
+    return `<div id="emp-row-${safeEmpId}" class="employee-row compact-mode employee-row-compact ${isDetailSelected ? 'is-detail-selected' : ''}${cardStatus.kind === 'not-active-on-date' ? ' inactive-on-date' : ''}">
                 ${renderAttendanceWatermark(watermarkModel)}
                 <div style="flex: 1; display: flex; flex-direction: column; overflow: hidden;">
                     <div class="employee-header">
                         <div class="employee-compact-heading">
                             <span class="employee-number-badge" aria-label="Empleado número ${escapeHTML(String(emp.number ?? ''))}">${escapeHTML(String(emp.number ?? ''))}</span>
-                            <div class="employee-compact-name" role="button" tabindex="0" data-att-action="view-employee-details" data-id="${emp.id}" aria-label="Ver detalles de ${escapeHTML(emp.name)}">${escapeHTML(emp.name)}</div>
+                            <div class="employee-compact-name" role="button" tabindex="0" data-att-action="view-employee-details" data-id="${safeEmpId}" aria-label="Ver detalles de ${escapeHTML(emp.name)}">${escapeHTML(emp.name)}</div>
                         </div>
                         <div class="employee-status-slot">${renderAttendanceCardStatus(cardStatus)}${restDayPill}</div>
                     </div>
                     <div style="font-size: 0.7rem; color: #64748b; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
-                        ${emp.positions.map(pid => state.positions.find(p => p.id === pid)?.name).join(', ')}
+                        ${escapeHTML(emp.positions.map(pid => state.positions.find(p => p.id === pid)?.name).join(', '))}
                     </div>
                 </div>
                 <div style="display: flex; align-items: center; gap: 12px;">
-                    ${isChecked ? `<div style="color: #10b981; font-weight: 700; font-size: 0.875rem;">${att.hoursWorked}h</div>` : ''}
+                    ${isChecked ? `<div style="color: #10b981; font-weight: 700; font-size: 0.875rem;">${toFiniteNumber(att.hoursWorked)}h</div>` : ''}
                     <label class="check-container" style="margin: 0;">
-                        <input type="checkbox" class="check-input" ${isChecked ? 'checked' : ''} data-att-action="handle-checkbox-click" data-emp-id="${emp.id}">
+                        <input type="checkbox" class="check-input" ${isChecked ? 'checked' : ''} data-att-action="handle-checkbox-click" data-emp-id="${safeEmpId}">
                         <div class="check-box ${checkColor}" style="width: 32px; height: 32px; font-size: 0.875rem;">${isChecked ? '✓' : ''}</div>
                     </label>
                 </div>
@@ -1231,7 +1235,7 @@ export function getFilteredEmployeesForDay() {
             const isChecked = att && att.present;
             if (state.employeeFilter === 'present') return isChecked;
             if (state.employeeFilter === 'absent') return !isChecked;
-            if (state.employeeFilter === 'overtime') return isChecked && att.hoursWorked > dayHours;
+            if (state.employeeFilter === 'overtime') return isChecked && toFiniteNumber(att.hoursWorked) > dayHours;
             return true;
         });
     }
@@ -1241,7 +1245,7 @@ export function getFilteredEmployeesForDay() {
         const term = state.filters.search.toLowerCase();
         employees = employees.filter(emp => {
             const matchesName = emp.name.toLowerCase().includes(term);
-            const matchesNumber = emp.number.toLowerCase().includes(term);
+            const matchesNumber = String(emp.number ?? '').toLowerCase().includes(term);
             const matchesPosition = emp.positions?.some(pid => state.positions.find(p => p.id === pid)?.name.toLowerCase().includes(term));
             return matchesName || matchesNumber || matchesPosition;
         });
@@ -1504,18 +1508,19 @@ export function WeekRow(emp, week, positionMapArg = null) {
 }
 
 function _buildWeekRow(emp, week, positionMap, depsFingerprint) {
+    const safeEmpId = escapeAttr(emp.id);
     const fingerprint = `${emp.id}-${getDateKey(week[0])}-${depsFingerprint}`;
     return `
-        <tr id="week-row-${emp.id}" data-memo-f="${fingerprint}">
+        <tr id="week-row-${safeEmpId}" data-memo-f="${escapeAttr(fingerprint)}">
             <td class="sticky-column">
                 <div class="week-employee-cell">
                         <div class="week-employee-name-container">
-                            <div class="week-employee-name" style="cursor: pointer;" role="button" tabindex="0" data-att-action="view-employee-details" data-id="${emp.id}" aria-label="Ver detalles de ${escapeHTML(emp.name)}">${formatSplitName(emp.name)}</div>
+                            <div class="week-employee-name" style="cursor: pointer;" role="button" tabindex="0" data-att-action="view-employee-details" data-id="${safeEmpId}" aria-label="Ver detalles de ${escapeHTML(emp.name)}">${formatSplitName(emp.name)}</div>
                         <div class="week-employee-positions" style="font-size: 0.65rem; color: #94a3b8; margin-top: 2px;">
-                            ${emp.positions?.map(pid => positionMap.get(pid)?.name).filter(Boolean).join(' • ') || 'Sin posición'}
+                            ${escapeHTML(emp.positions?.map(pid => positionMap.get(pid)?.name).filter(Boolean).join(' • ') || 'Sin posición')}
                         </div>
                     </div>
-                    <div class="employee-number">${emp.number}</div>
+                    <div class="employee-number">${escapeHTML(String(emp.number ?? ''))}</div>
                 </div>
             </td>
             ${week.map(date => {
@@ -1537,9 +1542,9 @@ function _buildWeekRow(emp, week, positionMap, depsFingerprint) {
         return `
                     <td class="${isS ? 'sunday-cell' : ''} ${isH ? 'holiday-cell' : ''}">
                         <div class="day-cell">
-                            <div class="week-check-wrapper" role="button" tabindex="0" data-att-action="handle-week-check" data-emp-id="${emp.id}" data-date-key="${dKey}">
+                            <div class="week-check-wrapper" role="button" tabindex="0" data-att-action="handle-week-check" data-emp-id="${safeEmpId}" data-date-key="${dKey}">
                                 <div class="check-box week-check-box ${cColor}">${isCh ? '✓' : ''}</div>
-                                ${isCh ? `<div class="hours-badge">${att.hoursWorked}h</div>` : ''}
+                                ${isCh ? `<div class="hours-badge">${toFiniteNumber(att.hoursWorked)}h</div>` : ''}
                             </div>
                             ${isCh && emp.positions?.length > 1 ? `
                                 <div class="week-position-toggles">
@@ -1547,9 +1552,9 @@ function _buildWeekRow(emp, week, positionMap, depsFingerprint) {
             const pos = positionMap.get(pid);
             if (!pos) return '';
             const isSel = selP === pid;
-            return `<button class="week-position-toggle ${isSel ? 'active' : ''}" 
-                                                        data-att-action="toggle-week-position" data-emp-id="${emp.id}" data-pos-id="${pid}" data-date-key="${dKey}">
-                                                    ${pos.name.substring(0, 3)}
+            return `<button type="button" class="week-position-toggle ${isSel ? 'active' : ''}" 
+                                                        data-att-action="toggle-week-position" data-emp-id="${safeEmpId}" data-pos-id="${escapeAttr(pid)}" data-date-key="${dKey}">
+                                                    ${escapeHTML(String(pos.name || '').substring(0, 3))}
                                                 </button>`;
         }).filter(Boolean).join('')}
                                 </div>
@@ -1581,7 +1586,7 @@ export function WeekViewTotalsRow(datesArg = null) {
         // ⚡ P3-OPT: Lookup O(1) en lugar de filter O(N) sobre todo el historial
         // F1.5: los totales del día cuentan sólo registros del proyecto efectivo.
         const dayAttendance = (state.attendanceByDate[dKey] || []).filter(a => a.present && entityInScope(a));
-        const totalHours = dayAttendance.reduce((sum, a) => sum + (a.hoursWorked || 0), 0);
+        const totalHours = dayAttendance.reduce((sum, a) => sum + toFiniteNumber(a.hoursWorked), 0);
         const presentCount = dayAttendance.length;
         return `
                     <td class="${isS ? 'sunday-cell' : ''} ${isH ? 'holiday-cell' : ''}" style="text-align: center; padding: 12px 8px;">
@@ -1616,7 +1621,7 @@ export function getFilteredEmployeesForWeek(week, positionMapArg = null) {
         }
         return false;
     });
-    employees.sort((a, b) => (a.number || '').localeCompare(b.number || '', 'es', { numeric: true }));
+    employees.sort((a, b) => String(a.number ?? '').localeCompare(String(b.number ?? ''), 'es', { numeric: true }));
 
     if (state.filters.leaderId && state.filters.leaderId !== 'all') {
         employees = employees.filter(emp => emp.positions?.some(pid => String(effectivePositionLeaderId(emp, positionMap.get(pid))) === String(state.filters.leaderId)));
@@ -1626,7 +1631,7 @@ export function getFilteredEmployeesForWeek(week, positionMapArg = null) {
         const term = state.filters.search.toLowerCase();
         employees = employees.filter(emp => {
             const matchesName = emp.name.toLowerCase().includes(term);
-            const matchesNumber = emp.number.toLowerCase().includes(term);
+            const matchesNumber = String(emp.number ?? '').toLowerCase().includes(term);
             const matchesPosition = emp.positions?.some(pid => positionMap.get(pid)?.name.toLowerCase().includes(term));
             return matchesName || matchesNumber || matchesPosition;
         });

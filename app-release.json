@@ -1,6 +1,16 @@
 {
-  "version": "1.7.168",
+  "version": "1.7.169",
   "changelog": [
+    {
+      "version": "1.7.169",
+      "date": "2026-12-07",
+      "title": "Seguridad en pantallas y sincronización más limpia",
+      "items": [
+        "Refuerza la protección de texto, nombres, notas, respaldos, clima y comprobantes en vistas y diálogos para evitar contenido malicioso o etiquetas visibles por error.",
+        "Reemplaza la herramienta antigua de reconciliación nube ↔ local por un diálogo moderno con control de cancelación, errores de red y protección contra doble clic.",
+        "Retira módulos en desuso y archivos internos de prueba del paquete publicado para entregar una aplicación más liviana y limpia."
+      ]
+    },
     {
       "version": "1.7.168",
       "date": "2026-12-04",

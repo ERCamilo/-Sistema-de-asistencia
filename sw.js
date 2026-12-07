@@ -6,7 +6,7 @@
  * Formato: YYYY.MMDD.HHmm — NO editar manualmente.
  */
 
-const CACHE_VERSION = '2026.1204.060255'
+const CACHE_VERSION = '2026.1207.114740'
 const CACHE_NAME = `asistencia-v${CACHE_VERSION}`;
 
 // Grafo completo de módulos de arranque, generado por scripts/sw-precache.cjs
@@ -120,7 +120,6 @@ const APP_SHELL = [
     './js/modules/components/TabComponent.js',
     './js/modules/components/TableComponent.js',
     './js/modules/components/TooltipComponent.js',
-    './js/modules/components/VirtualScroll.js',
 
     // Services
     './js/modules/services/DataService.js',
@@ -161,7 +160,7 @@ const APP_SHELL = [
     './js/modules/ui/AttendanceUI.js',
     './js/modules/ui/Header.js',
     './js/modules/ui/IconSystem.js',
-    './js/modules/ui/MaintenanceUI.js',
+    './js/modules/ui/CloudReconcileModal.js',
     './js/modules/ui/DuplicatesScreen.js',
     './js/modules/ui/DuplicatesScreenBoot.js',
     './js/modules/ui/ModalManager.js',
@@ -169,7 +168,6 @@ const APP_SHELL = [
     './js/modules/ui/RestoreUI.js',
     './js/modules/ui/SettingsUI.js',
     './js/modules/ui/SyncUI.js',
-    './js/modules/ui/VirtualScroll.js',
     './js/modules/ui/components/CalendarView.js',
     './js/modules/ui/components/EmployeeFloatingCard.js',
     './js/modules/ui/modals/AdvancedAttendanceModal.js',

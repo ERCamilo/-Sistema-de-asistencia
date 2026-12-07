@@ -11,7 +11,7 @@
  * Además se avisa si un día es anterior a la fecha de ingreso del empleado.
  */
 import { Modal } from '../../components/Modal.js';
-import { escapeHTML } from '../../utils/Sanitize.js';
+import { html, safeJoin } from '../../utils/SafeHtml.js';
 
 export const DATE_AGE_LEVEL = Object.freeze({ OK: 'ok', INFO: 'info', CONFIRM: 'confirm', STRONG: 'strong' });
 const RANK = { ok: 0, info: 1, confirm: 2, strong: 3 };
@@ -64,26 +64,27 @@ const describeAge = day => day.ageDays < 0 ? `${-day.ageDays} día(s) en el futu
 
 function hireIssuesHtml(issues) {
     if (!issues.length) return '';
-    const items = issues.slice(0, 6).map(issue => `<li>#${escapeHTML(String(issue.number))} ${escapeHTML(issue.name)}: ${formatDay(issue.date)} (ingreso ${formatDay(issue.hireDate)})</li>`).join('');
-    return `<p style="margin:10px 0 4px;color:#fbbf24;">Días anteriores a la fecha de ingreso del empleado:</p><ul style="margin:0;padding-left:18px;color:#cbd5e1;">${items}${issues.length > 6 ? `<li>y ${issues.length - 6} más</li>` : ''}</ul>
-        <p style="margin:6px 0 0;color:#94a3b8;font-size:0.85rem;">Se aplicarán igual. Si la fecha de ingreso está mal, corrígela en la ficha del empleado.</p>`;
+    const items = issues.slice(0, 6).map(issue => html`<li>#${String(issue.number)} ${issue.name}: ${formatDay(issue.date)} (ingreso ${formatDay(issue.hireDate)})</li>`);
+    const extra = issues.length > 6 ? html`<li>y ${issues.length - 6} más</li>` : '';
+    return html`<p style="margin:10px 0 4px;color:#fbbf24;">Días anteriores a la fecha de ingreso del empleado:</p><ul style="margin:0;padding-left:18px;color:#cbd5e1;">${safeJoin(items)}${extra}</ul><p style="margin:6px 0 0;color:#94a3b8;font-size:0.85rem;">Se aplicarán igual. Si la fecha de ingreso está mal, corrígela en la ficha del empleado.</p>`;
 }
 
 function strongConfirm({ assessment, notify }) {
     return new Promise(resolve => {
         const flagged = assessment.days.filter(day => day.level === DATE_AGE_LEVEL.STRONG);
-        const list = flagged.slice(0, 8).map(day => `<li><strong>${formatDay(day.date)}</strong> · ${describeAge(day)}</li>`).join('');
+        const list = safeJoin(flagged.slice(0, 8).map(day => html`<li><strong>${formatDay(day.date)}</strong> · ${describeAge(day)}</li>`));
+        const extra = flagged.length > 8 ? html`<li>y ${flagged.length - 8} más</li>` : '';
         const token = assessment.confirmToken;
         let settled = false;
         const finish = value => { if (!settled) { settled = true; resolve(value); } };
         const modal = new Modal({
             title: '⚠️ Fechas muy lejanas',
             size: 'small',
-            content: `<div class="mini-date-guard">
+            content: html`<div class="mini-date-guard">
                 <p style="margin:0 0 8px;color:#e2e8f0;">Vas a aplicar asistencia de fechas muy lejanas a hoy. Suele ser un error de fecha en Mini (por ejemplo, el año).</p>
-                <ul style="margin:0;padding-left:18px;color:#fca5a5;">${list}${flagged.length > 8 ? `<li>y ${flagged.length - 8} más</li>` : ''}</ul>
+                <ul style="margin:0;padding-left:18px;color:#fca5a5;">${list}${extra}</ul>
                 ${hireIssuesHtml(assessment.hireIssues)}
-                <label style="display:block;margin-top:12px;color:#cbd5e1;font-size:0.9rem;">Para continuar escribe el año <strong>${escapeHTML(token)}</strong>:
+                <label style="display:block;margin-top:12px;color:#cbd5e1;font-size:0.9rem;">Para continuar escribe el año <strong>${token}</strong>:
                     <input type="text" inputmode="numeric" data-mini-date-token class="form-input" autocomplete="off" style="margin-top:6px;width:100%;">
                 </label>
             </div>`,
@@ -118,7 +119,9 @@ export function confirmMiniImportDates(days, { today = new Date(), employees = [
     }
     if (assessment.level === DATE_AGE_LEVEL.CONFIRM) {
         const flagged = assessment.days.filter(day => day.level === DATE_AGE_LEVEL.CONFIRM);
-        const message = `Vas a aplicar asistencia de hace más de un mes: ${flagged.slice(0, 6).map(day => `<strong>${formatDay(day.date)}</strong>`).join(', ')}${flagged.length > 6 ? ` y ${flagged.length - 6} más` : ''}. Verifica que la fecha en Mini sea correcta.${hireIssuesHtml(assessment.hireIssues)}`;
+        const dateNodes = safeJoin(flagged.slice(0, 6).map(day => html`<strong>${formatDay(day.date)}</strong>`), ', ');
+        const extra = flagged.length > 6 ? ` y ${flagged.length - 6} más` : '';
+        const message = html`Vas a aplicar asistencia de hace más de un mes: ${dateNodes}${extra}. Verifica que la fecha en Mini sea correcta.${hireIssuesHtml(assessment.hireIssues)}`;
         return (ui.confirm || (options => Modal.confirm(options)))({
             title: '⚠️ Fecha de hace más de un mes', message, confirmText: 'Sí, aplicar', cancelText: 'Revisar fecha', type: 'warning'
         });

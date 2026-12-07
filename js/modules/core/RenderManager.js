@@ -8,6 +8,7 @@ import { perfMonitor } from './Performance.js';
 import { eventBus } from './Events.js';
 import { captureSettingsDraft, restoreSettingsDraft } from '../ui/settings/SettingsDraftBar.js';
 import { createScreenTracker } from './ScreenScroll.js';
+import { isSafeHtml, toSafeHtmlString } from '../utils/SafeHtml.js';
 
 // Pantalla visible en el render anterior: al cambiar, se empieza desde arriba.
 const screenTracker = createScreenTracker();
@@ -88,9 +89,9 @@ export function setupHeaderHeightObserver() {
  * caso hay que parchear el nodo en el lugar (patchSelf) en vez de sus hijos (apply).
  */
 function rootIdEquals(html, zoneId) {
-    if (typeof html !== 'string') return !!html && html.id === zoneId;
+    if (typeof html !== 'string' && !isSafeHtml(html)) return !!html && html.id === zoneId;
     const template = document.createElement('template');
-    template.innerHTML = html.trim();
+    template.innerHTML = toSafeHtmlString(html).trim();
     return template.content.firstElementChild?.id === zoneId;
 }
 
@@ -427,7 +428,7 @@ export function restoreScrollPosition() {
                 if (id === '__weekTable') {
                     el = document.querySelector('.week-table-container');
                 } else {
-                    el = document.querySelector(`[data-preserve-scroll="${id}"]`);
+                    el = Array.from(document.querySelectorAll('[data-preserve-scroll]')).find((n) => n.dataset?.preserveScroll === id);
                 }
                 if (!el) return;
 

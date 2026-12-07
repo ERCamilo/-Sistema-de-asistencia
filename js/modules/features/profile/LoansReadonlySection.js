@@ -17,6 +17,7 @@
  */
 
 import { formatTimeSince } from '../../utils/RelativeTime.js';
+import { escapeHTML, escapeAttr } from '../../utils/Sanitize.js'; // REQ-R1B-05
 
 function fmt(n) {
     const v = Number(n) || 0;
@@ -30,8 +31,8 @@ function statusBadge(status) {
         'written-off': { label: 'Castigado', color: '#94a3b8', bg: 'rgba(148, 163, 184, 0.1)' },
         anulado:    { label: 'Anulado',  color: '#ef4444', bg: 'rgba(239, 68, 68, 0.1)' }
     };
-    const info = map[status] || { label: status || '—', color: '#94a3b8', bg: 'rgba(148, 163, 184, 0.1)' };
-    return `<span style="padding: 2px 8px; border-radius: 4px; font-size: 0.7rem; font-weight: 700; background: ${info.bg}; color: ${info.color}; border: 1px solid ${info.color};">${info.label}</span>`;
+    const info = Object.hasOwn(map, status) ? map[status] : { label: status || '—', color: '#94a3b8', bg: 'rgba(148, 163, 184, 0.1)' };
+    return `<span style="padding: 2px 8px; border-radius: 4px; font-size: 0.7rem; font-weight: 700; background: ${info.bg}; color: ${info.color}; border: 1px solid ${info.color};">${escapeHTML(info.label)}</span>`;
 }
 
 function loanRow(loan) {
@@ -47,13 +48,13 @@ function loanRow(loan) {
             <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; margin-bottom: 6px;">
                 <div style="flex: 1; min-width: 0;">
                     <div style="color: #f1f5f9; font-weight: 700; font-size: 0.9rem; margin-bottom: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
-                        ${loan.concept || 'Préstamo'}
+                        ${escapeHTML(loan?.concept || 'Préstamo')}
                     </div>
                     <div style="color: #64748b; font-size: 0.7rem;">
-                        ${loan.startDate || ''}
+                        ${escapeHTML(loan?.startDate || '')}
                     </div>
                 </div>
-                ${statusBadge(loan.status)}
+                ${statusBadge(loan?.status)}
             </div>
             <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; font-size: 0.8rem;">
                 <div>
@@ -113,7 +114,7 @@ export function generateLoansReadonlySection(emp) {
                         ${emp?.updatedAt ? ` · ⏱️ Último cambio del empleado: ${empLastChange}` : ''}
                     </div>
                 </div>
-                <button type="button" data-app-fn="openLoansLedgerFor" data-arg="${empId}"
+                <button type="button" data-app-fn="openLoansLedgerFor" data-arg="${escapeAttr(empId)}"
                         style="background: #f59e0b; color: #0f172a; border: none; padding: 10px 16px; border-radius: 10px; font-weight: 900; font-size: 0.8rem; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;">
                     📊 Gestionar en Préstamos / Adelantos →
                 </button>

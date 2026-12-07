@@ -1,4 +1,17 @@
 import icons from '../ui/IconSystem.js';
+import { isSafeHtml, toSafeHtmlString } from '../utils/SafeHtml.js';
+import { isDomNode } from '../utils/DOMDiff.js';
+import { escapeHTML, escapeAttr } from '../utils/Sanitize.js';
+
+let _seq = 0;
+const _SIZES = { small: 'modal-small', medium: 'modal-medium', large: 'modal-large', fullscreen: 'modal-fullscreen' };
+const _POS = { center: 'center', right: 'right', left: 'left' };
+const _TYPES = { text: 'text', number: 'number', email: 'email', tel: 'tel', password: 'password', url: 'url', search: 'search', date: 'date' };
+const _txt = (v) => (v == null ? '' : (isSafeHtml(v) ? toSafeHtmlString(v) : escapeHTML(v)));
+const _btnCls = (c) => (typeof c === 'string' ? c : 'btn-secondary').replace(/[^a-zA-Z0-9_\-\s]/g, '').trim() || 'btn-secondary';
+const _btnSty = (s) => (typeof s === 'string' && !/expression\s*\(|url\s*\(|javascript\s*:|@import|["<>\\]/i.test(s)) ? escapeAttr(s.trim()) : '';
+
+// REQ-R1A-06 & REQ-R1C-05: compatibilidad SafeHtml/Node y escape por defecto.
 export class Modal {
     constructor(options = {}) {
         this.title = options.title || '';
@@ -18,27 +31,22 @@ export class Modal {
 
     // Crear el HTML del modal
     render() {
-        const sizeClasses = {
-            small: 'modal-small',
-            medium: 'modal-medium',
-            large: 'modal-large',
-            fullscreen: 'modal-fullscreen'
-        };
-
-        const variantClass = this.variant === 'drawer' ? `modal-drawer modal-drawer-${this.position}` : '';
+        const sizeCls = Object.hasOwn(_SIZES, this.size) ? _SIZES[this.size] : 'modal-medium';
+        const posCls = Object.hasOwn(_POS, this.position) ? _POS[this.position] : 'center';
+        const variantClass = this.variant === 'drawer' ? `modal-drawer modal-drawer-${posCls}` : '';
         const animationClass = this.variant === 'drawer' ? 'drawer-enter' : 'modal-enter';
 
-        const titleId = `modal-title-${Math.random().toString(36).slice(2, 9)}`;
+        const titleId = `modal-title-${++_seq}`;
         this._titleId = titleId;
         const modalHTML = `
                     <div class="modal-overlay ${this.backdrop ? 'modal-backdrop' : ''} ${this.variant === 'drawer' ? 'drawer-overlay' : ''}" data-modal-overlay role="presentation">
-                        <div class="modal-container ${sizeClasses[this.size]} ${variantClass} ${animationClass}" data-modal-container role="dialog" aria-modal="true" aria-labelledby="${titleId}" tabindex="-1">
+                        <div class="modal-container ${sizeCls} ${variantClass} ${animationClass}" data-modal-container role="dialog" aria-modal="true" aria-labelledby="${titleId}" tabindex="-1">
                             <div class="modal-header" style="${this.subtitle ? 'flex-direction: column; align-items: flex-start; gap: 4px;' : ''}">
                                 <div style="display: flex; justify-content: space-between; align-items: center; width: 100%;">
-                                    <h2 class="modal-title" id="${titleId}">${this.title}</h2>
-                                    ${this.closable ? `<button class="modal-close" data-modal-close aria-label="Cerrar">${icons.get('close')}</button>` : ''}
+                                    <h2 class="modal-title" id="${titleId}">${_txt(this.title)}</h2>
+                                    ${this.closable ? `<button type="button" class="modal-close" data-modal-close aria-label="Cerrar">${icons.get('close')}</button>` : ''}
                                 </div>
-                                ${this.subtitle ? `<div class="modal-subtitle" style="font-size: 0.85rem; color: #94a3b8; font-weight: 500; margin-top: 2px;">${this.subtitle}</div>` : ''}
+                                ${this.subtitle ? `<div class="modal-subtitle" style="font-size: 0.85rem; color: #94a3b8; font-weight: 500; margin-top: 2px;">${_txt(this.subtitle)}</div>` : ''}
                             </div>
                             <div class="modal-body"></div>
                             ${this.buttons ? this.renderButtons() : ''}
@@ -50,11 +58,11 @@ export class Modal {
         div.innerHTML = modalHTML;
         this.element = div.firstElementChild;
 
-        // Inyectar contenido (string o Elemento)
+        // Inyectar contenido (string, SafeHtml o Elemento)
         const body = this.element.querySelector('.modal-body');
-        if (typeof this.content === 'string') {
-            body.innerHTML = this.content;
-        } else if (this.content instanceof HTMLElement) {
+        if (typeof this.content === 'string' || isSafeHtml(this.content)) {
+            body.innerHTML = toSafeHtmlString(this.content);
+        } else if (isDomNode(this.content)) {
             body.appendChild(this.content);
         }
 
@@ -67,9 +75,8 @@ export class Modal {
     // Renderizar botones personalizados
     renderButtons() {
         const buttonsHTML = this.buttons.map((btn, index) => {
-            const btnClass = btn.class || 'btn-secondary';
-            const btnStyle = btn.style ? `style="${btn.style}"` : '';
-            return `<button class="modal-btn ${btnClass}" data-button-index="${index}" ${btnStyle}>${btn.text}</button>`;
+            const btnStyle = _btnSty(btn.style);
+            return `<button type="button" class="modal-btn ${_btnCls(btn.class)}" data-button-index="${index}" ${btnStyle ? `style="${btnStyle}"` : ''}>${_txt(btn.text)}</button>`;
         }).join('');
 
         return `<div class="modal-footer">${buttonsHTML}</div>`;
@@ -237,9 +244,9 @@ export class Modal {
         if (this.element) {
             const body = this.element.querySelector('.modal-body');
             if (body) {
-                if (typeof newContent === 'string') {
-                    body.innerHTML = newContent;
-                } else if (newContent instanceof HTMLElement) {
+                if (typeof newContent === 'string' || isSafeHtml(newContent)) {
+                    body.innerHTML = toSafeHtmlString(newContent);
+                } else if (isDomNode(newContent)) {
                     body.innerHTML = '';
                     body.appendChild(newContent);
                 }
@@ -254,7 +261,7 @@ export class Modal {
         return new Promise((resolve) => {
             const modal = new Modal({
                 title: options.title || '¿Confirmar?',
-                content: `<p style="color: #94a3b8; line-height: 1.6;">${options.message || '¿Estás seguro?'}</p>`,
+                content: `<p style="color: #94a3b8; line-height: 1.6;">${_txt(options.message || '¿Estás seguro?')}</p>`,
                 size: 'small',
                 onClose: () => {
                     if (!modal._resolved) {
@@ -295,7 +302,7 @@ export class Modal {
         return new Promise((resolve) => {
             const modal = new Modal({
                 title: options.title || 'Información',
-                content: `<p style="color: #94a3b8; line-height: 1.6;">${options.message || ''}</p>`,
+                content: `<p style="color: #94a3b8; line-height: 1.6;">${_txt(options.message || '')}</p>`,
                 size: 'small',
                 onClose: () => {
                     if (!modal._resolved) {
@@ -324,15 +331,17 @@ export class Modal {
     // Modal de prompt — retorna Promise<string|null>
     static prompt(options = {}) {
         return new Promise((resolve) => {
-            const inputId = `modal-prompt-input-${Date.now()}`;
-            const escapeAttr = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+            const inputId = `modal-prompt-input-${++_seq}`;
+            const inputType = Object.hasOwn(_TYPES, options.inputType) ? _TYPES[options.inputType] : 'text';
+            const ariaSource = options.title || options.message || 'Entrada';
+            const ariaRaw = isSafeHtml(ariaSource) ? toSafeHtmlString(ariaSource).replace(/<[^>]*>/g, '') : ariaSource;
             const content = `
-                <p style="color: #94a3b8; line-height: 1.6; margin-bottom: 12px;">${options.message || ''}</p>
-                <input id="${inputId}" type="${options.inputType || 'text'}" class="form-input"
+                <p style="color: #94a3b8; line-height: 1.6; margin-bottom: 12px;">${_txt(options.message || '')}</p>
+                <input id="${inputId}" type="${inputType}" class="form-input"
                     placeholder="${escapeAttr(options.placeholder || '')}"
                     value="${escapeAttr(options.defaultValue || '')}"
                     style="width: 100%; padding: 10px 12px; background: #0f172a; border: 1px solid #334155; border-radius: 8px; color: #e2e8f0; font-size: 0.95rem;"
-                    aria-label="${escapeAttr(options.title || options.message || 'Entrada')}">
+                    aria-label="${escapeAttr(ariaRaw)}">
             `;
             const modal = new Modal({
                 title: options.title || 'Ingrese un valor',

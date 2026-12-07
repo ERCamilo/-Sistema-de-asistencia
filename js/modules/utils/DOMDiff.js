@@ -5,25 +5,43 @@
  * 
  * @author Antigravity (Senior Amazon Engineer)
  */
+import { isSafeHtml, toSafeHtmlString } from './SafeHtml.js';
+
+// REQ-R1A-06: validacion WebIDL de Node resistente a objetos falsificados y cross-realm.
+export function isDomNode(node, { allowComment = false } = {}) {
+    if (!node || typeof node !== 'object') return false;
+    if (typeof Node === 'undefined' || typeof Node.prototype?.hasChildNodes !== 'function') {
+        return false;
+    }
+    try {
+        Node.prototype.hasChildNodes.call(node);
+    } catch (_) {
+        return false;
+    }
+    const t = node.nodeType;
+    if (t === 1 || t === 3 || t === 11) return true;
+    return allowComment && t === 8;
+}
+
 export class DOMDiff {
     /**
      * Patches an existing DOM element to match a new HTML structure.
      * @param {HTMLElement} target - The current DOM element to update.
-     * @param {string|HTMLElement} source - The new HTML string or element to compare against.
+     * @param {string|HTMLElement|object} source - The new HTML string, SafeHtml, or element to compare against.
      */
     static apply(target, source) {
-        if (!target) return;
+        if (!isDomNode(target)) return;
 
-        let newRoot;
-        if (typeof source === 'string') {
+        if (typeof source === 'string' || isSafeHtml(source)) {
             const template = document.createElement('template');
-            template.innerHTML = source.trim();
+            template.innerHTML = toSafeHtmlString(source).trim();
             
             // We patch the children of 'target' to match the children of the template
             this.patchChildren(target, template.content);
             return;
         }
 
+        if (!isDomNode(source, { allowComment: true })) return;
         this.patch(target, source);
     }
 
@@ -41,16 +59,18 @@ export class DOMDiff {
      * old one and dropped sibling columns, collapsing the card's flex layout.
      *
      * @param {HTMLElement} target - The element to update in place.
-     * @param {string|HTMLElement} source - New HTML whose root maps to target.
+     * @param {string|HTMLElement|object} source - New HTML/SafeHtml/Node whose root maps to target.
      */
     static patchSelf(target, source) {
-        if (!target) return;
+        if (!isDomNode(target)) return;
 
         let newRoot = source;
-        if (typeof source === 'string') {
+        if (typeof source === 'string' || isSafeHtml(source)) {
             const template = document.createElement('template');
-            template.innerHTML = source.trim();
+            template.innerHTML = toSafeHtmlString(source).trim();
             newRoot = template.content.firstElementChild;
+        } else if (!isDomNode(source, { allowComment: true })) {
+            return;
         }
         if (!newRoot) return;
 
@@ -65,12 +85,14 @@ export class DOMDiff {
     static patch(oldNode, newNode) {
         // 1. If nodes are different types, replace entirely
         if (oldNode.nodeType !== newNode.nodeType || oldNode.nodeName !== newNode.nodeName) {
-            oldNode.parentNode.replaceChild(newNode.cloneNode(true), oldNode);
+            if (oldNode.parentNode) {
+                oldNode.parentNode.replaceChild(newNode.cloneNode(true), oldNode);
+            }
             return;
         }
 
         // 2. Handle Text Nodes
-        if (oldNode.nodeType === Node.TEXT_NODE) {
+        if (oldNode.nodeType === 3) {
             if (oldNode.textContent !== newNode.textContent) {
                 oldNode.textContent = newNode.textContent;
             }
@@ -78,7 +100,7 @@ export class DOMDiff {
         }
 
         // 3. Handle Element Nodes
-        if (oldNode.nodeType === Node.ELEMENT_NODE) {
+        if (oldNode.nodeType === 1) {
             this.patchAttributes(oldNode, newNode);
             this.patchChildren(oldNode, newNode);
         }
@@ -148,7 +170,7 @@ export class DOMDiff {
             if (oldChild && newChild) {
                 // ⚡ Mega-Opt: Si tienen un "fingerprint" de memoización, comparar primero.
                 // Esto es mucho más rápido que isEqualNode para componentes complejos.
-                if (oldChild.nodeType === Node.ELEMENT_NODE && newChild.nodeType === Node.ELEMENT_NODE) {
+                if (oldChild.nodeType === 1 && newChild.nodeType === 1) {
                     const oldFingerprint = oldChild.getAttribute('data-memo-f');
                     const newFingerprint = newChild.getAttribute('data-memo-f');
                     if (oldFingerprint && newFingerprint && oldFingerprint === newFingerprint) {

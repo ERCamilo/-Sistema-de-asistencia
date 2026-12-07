@@ -13,6 +13,9 @@ import { saveApplicationData } from '../../services/PersistenceService.js';
 import { normalizeRegularHoursPerDay } from '../../utils/AttendanceHours.js';
 import { entityInScope } from '../../features/projects/ProjectContext.js';
 import { stampBirthProject } from '../../features/attendance/AttendanceRecordWriter.js';
+import { escapeHTML, escapeAttr } from '../../utils/Sanitize.js';
+import { safePositionColor } from '../../features/employees/PositionVisuals.js';
+import { toFiniteNumber } from '../../core/AppState.js';
 
 /**
  * ⚙️ CLASE: AdvancedAttendanceModal
@@ -80,20 +83,20 @@ export class AdvancedAttendanceModal {
         
         // Asegurar valores por defecto
         const hoursWorked = att.hoursWorked !== undefined
-            ? att.hoursWorked
+            ? toFiniteNumber(att.hoursWorked)
             : normalizeRegularHoursPerDay(getActivePayrollSettings(state).regularHoursPerDay);
-        const overtimeHours = att.overtimeHours || 0;
+        const overtimeHours = toFiniteNumber(att.overtimeHours);
         const isHoliday = att.isHoliday || false;
         const notes = att.notes || '';
 
         // Inicializar positionHours si está vacío
         let positionHours = att.positionHours || [];
         if (positionHours.length === 0) {
-            if (att.present && att.selectedPosition && att.hoursWorked > 0) {
+            if (att.present && att.selectedPosition && hoursWorked > 0) {
                 positionHours = emp.positions.map(pid => ({
                     positionId: pid,
-                    hours: pid === att.selectedPosition ? att.hoursWorked : 0,
-                    overtimeHours: pid === att.selectedPosition ? (att.overtimeHours || 0) : 0
+                    hours: pid === att.selectedPosition ? hoursWorked : 0,
+                    overtimeHours: pid === att.selectedPosition ? overtimeHours : 0
                 }));
             } else {
                 positionHours = emp.positions.map(pid => ({
@@ -104,13 +107,13 @@ export class AdvancedAttendanceModal {
             }
         }
 
-        const totalFractionated = positionHours.reduce((sum, ph) => sum + ph.hours, 0);
+        const totalFractionated = positionHours.reduce((sum, ph) => sum + toFiniteNumber(ph.hours), 0);
 
         return `
             <div class="modal-info" style="margin-bottom: 20px;">
                 <div class="info-row" style="display: flex; justify-content: space-between;">
                     <span class="info-label" style="color: #64748b; font-size: 0.85rem;">Fecha:</span>
-                    <span class="info-value" style="color: #f1f5f9; font-weight: 600;">${formatDateShort(state.selectedDate)}</span>
+                    <span class="info-value" style="color: #f1f5f9; font-weight: 600;">${escapeHTML(formatDateShort(state.selectedDate))}</span>
                 </div>
             </div>
             
@@ -120,7 +123,7 @@ export class AdvancedAttendanceModal {
                 
                 <div class="form-group" style="margin-top: 16px;">
                     <label class="form-label" style="display: block; margin-bottom: 8px; color: #94a3b8; font-size: 0.85rem;">📝 Notas</label>
-                    <textarea id="notes" class="form-textarea" placeholder="Observaciones adicionales..." style="width: 100%; background: #0f172a; border: 1px solid #334155; border-radius: 8px; color: #f1f5f9; padding: 10px; min-height: 80px;">${notes}</textarea>
+                    <textarea id="notes" class="form-textarea" placeholder="Observaciones adicionales..." style="width: 100%; background: #0f172a; border: 1px solid #334155; border-radius: 8px; color: #f1f5f9; padding: 10px; min-height: 80px;">${escapeHTML(notes)}</textarea>
                 </div>
             </form>
         `;
@@ -139,36 +142,38 @@ export class AdvancedAttendanceModal {
                     const config = position?.salaryConfig || { amount: positionSalary, period: 'month', workDays: [] };
                     const display = payrollService.formatSalaryDisplay(config);
                     const ph = positionHours.find(p => p.positionId === pid) || { hours: 0, overtimeHours: 0 };
+                    const safePid = escapeAttr(pid);
+                    const safeHours = toFiniteNumber(ph.hours);
+                    const safeOvertime = toFiniteNumber(ph.overtimeHours);
 
                     return `
                         <div style="background: #1e293b; padding: 12px; border-radius: 8px; margin-bottom: 12px; border: 1px solid #334155;">
                             <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 8px;">
-                                <span style="width: 12px; height: 12px; border-radius: 50%; background: ${position?.color || '#06b6d4'};"></span>
-                                <span style="font-weight: 600; color: #f1f5f9; font-size: 0.9rem;">${position?.name}</span>
-                                <span style="margin-left: auto; font-size: 0.75rem; color: #64748b;">${display.full}</span>
+                                <span style="width: 12px; height: 12px; border-radius: 50%; background: ${safePositionColor(position?.color, '#06b6d4')};"></span>
+                                <span style="font-weight: 600; color: #f1f5f9; font-size: 0.9rem;">${escapeHTML(position?.name || '')}</span>
+                                <span style="margin-left: auto; font-size: 0.75rem; color: #64748b;">${escapeHTML(display?.full || '')}</span>
                             </div>
                             <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
                                 <div>
                                     <label style="font-size: 0.75rem; color: #64748b; display: block; margin-bottom: 4px;">Horas:</label>
                                     <input type="number" inputmode="decimal" 
-                                           id="posHours_${pid}" 
+                                           id="posHours_${safePid}" 
                                            class="form-input pos-hour-input" 
                                            min="0" 
                                            max="24" 
                                            step="0.5" 
-                                           value="${ph.hours}"
-                                           onchange="updateAdvancedTotalHours()"
+                                           value="${safeHours}"
                                            style="width: 100%; background: #0f172a; border: 1px solid #334155; border-radius: 6px; color: #f1f5f9; padding: 6px 8px; font-size: 0.875rem;">
                                 </div>
                                 <div>
                                     <label style="font-size: 0.75rem; color: #64748b; display: block; margin-bottom: 4px;">Extras:</label>
                                     <input type="number" inputmode="decimal" 
-                                           id="posOvertime_${pid}" 
+                                           id="posOvertime_${safePid}" 
                                            class="form-input" 
                                            min="0" 
                                            max="12" 
                                            step="0.5" 
-                                           value="${ph.overtimeHours}"
+                                           value="${safeOvertime}"
                                            style="width: 100%; background: #0f172a; border: 1px solid #334155; border-radius: 6px; color: #f1f5f9; padding: 6px 8px; font-size: 0.875rem;">
                                 </div>
                             </div>
@@ -179,7 +184,7 @@ export class AdvancedAttendanceModal {
                 <div style="background: linear-gradient(135deg, #1e293b, #334155); padding: 12px; border-radius: 8px; border: 1px solid #06b6d4; text-align: center;">
                     <div style="font-size: 0.75rem; color: #64748b; margin-bottom: 4px;">Total de Horas:</div>
                     <div id="totalHoursDisplay" style="font-size: 1.5rem; font-weight: 700; color: #10b981;">
-                        ${totalFractionated.toFixed(1)}h
+                        ${toFiniteNumber(totalFractionated).toFixed(1)}h
                     </div>
                 </div>
             </div>
@@ -187,16 +192,22 @@ export class AdvancedAttendanceModal {
     }
 
     static initListeners(emp) {
-        // Asignar funciones globales temporales para compatibilidad con el HTML inyectado
+        // Delegación sin handler onchange inline (REQ-R1C-01)
         window.updateAdvancedTotalHours = () => {
             let total = 0;
             emp.positions.forEach(pid => {
                 const input = document.getElementById(`posHours_${pid}`);
-                if (input) total += parseFloat(input.value) || 0;
+                if (input) total += toFiniteNumber(input.value);
             });
             const display = document.getElementById('totalHoursDisplay');
             if (display) display.textContent = `${total.toFixed(1)}h`;
         };
+        const form = document.getElementById('advancedAttendanceForm');
+        if (form) {
+            form.addEventListener('change', (e) => {
+                if (e.target.closest('.pos-hour-input')) window.updateAdvancedTotalHours();
+            });
+        }
     }
 }
 
@@ -221,8 +232,8 @@ export function saveAdvancedAttendance() {
         const overtimeInput = document.getElementById(`posOvertime_${pid}`);
 
         if (hoursInput) {
-            const hours = parseFloat(hoursInput.value) || 0;
-            const overtime = parseFloat(overtimeInput.value) || 0;
+            const hours = toFiniteNumber(hoursInput.value);
+            const overtime = toFiniteNumber(overtimeInput?.value);
 
             if (hours > 0 || overtime > 0) {
                 positionHours.push({

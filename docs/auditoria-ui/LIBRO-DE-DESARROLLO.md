@@ -1,0 +1,66 @@
+# Libro de Desarrollo — Auditoría UI/UX, Seguridad y Rendimiento
+
+Este documento actúa como índice vivo del proceso de mejora continua sobre **Control de Asistencia**, manteniendo trazabilidad estricta entre especificaciones SDD (`openspec/changes/`), pruebas automatizadas (`js/tests/`), bitácoras de ejecución y los issues de GitHub ([#439](https://github.com/ERCamilo/-Sistema-de-asistencia/issues/439)).
+
+---
+
+## 1. Constitución de Ingeniería
+
+**Jerarquía de decisiones (orden de prioridad innegociable):**
+1. **Funcionalidad y resiliencia** (offline-first, cero regresiones de datos/cálculo, rollback seguro)
+2. **Secure by default** (diseño Poka-Yoke, escape por defecto, verificación independiente)
+3. **Documentación** (SDD + bitácoras + trazabilidad bidireccional `REQ-*`)
+4. **Accesibilidad y comodidad** (A11y, teclado, ARIA, lectores de pantalla, ergonomía móvil)
+5. **Optimización y velocidad** (60 FPS, payload reducido, code-splitting)
+6. **Complejidad visual** (solo la mínima necesaria para claridad operativa)
+
+**Disciplinas obligatorias por Run:**
+- **SDD (`openspec`)**: propuesta + spec RFC 2119 + diseño + tareas + política `ask-always`.
+- **EGM (`elephant-goldfish-model`)**: revisión de especificaciones por subagentes Goldfish sin contexto previo.
+- **Modern Web Guidance**: consulta de guías modernas Baseline antes de editar HTML/CSS/DOM/JS cliente.
+- **Script-First TDD**: scripts deterministas en `scratch/` validados `Rojo → Verde` para análisis o ediciones `≥3` archivos.
+- **TDD + Property-Based Testing**: `Rojo → Verde` en arreglos/hallazgos; `Verde → Rojo → Verde` en cambios de arquitectura; bombardeo determinista de casos extremos.
+- **Poka-Yoke + NASA Power of 10**: estados inválidos imposibles por construcción; funciones `≤60` líneas, cotas explícitas, aserciones de precondición y cero código muerto.
+- **Cloudflare Security Audit + Día del Juicio (`judgment-day`)**: verificación independiente de seguridad y revisión adversarial dual ciega (máx. 2 rondas) antes de aceptar cada slice/PR importante.
+- **Trazabilidad Bidireccional**: cada `REQ-*` enlaza a código y test, y cada cambio de producción enlaza a un `REQ-*`.
+
+### Protocolo Operativo de Eficiencia y Subagentes (Validado en Piloto Run 1)
+1. **Análisis previo de cada Run:** desglosar sub-runs, qué busca/mejora cada una y qué decisiones abiertas existen antes de empezar código.
+2. **Caza y verificación 100 % Script-First:** análisis estáticos, búsquedas de seguridad/código muerto y chequeos de contrato mediante scripts deterministas en `scratch/` (`Rojo → Verde`), sin subagentes cazadores.
+3. **Día del Juicio consolidado y bajo confirmación:** ejecutar al cierre del Run completo (no slice por slice), **preguntando siempre antes al usuario** y usando el **modelo ligero (`flash`)** por defecto.
+4. **Subagentes limpios (sin skills extra ni Caveman):** invocar subagentes sin cargar skills adicionales ni bloques de estilo Caveman — únicamente con su objetivo puntual, alcance inmutable y formato compacto de salida — para consumir menos recursos y mantener el foco.
+5. **Cierre explícito por Run:** anunciar cuando concluye cada Run con métricas verificadas, ganancia técnica y explicación clara orientada al cliente antes de abrir el siguiente Run.
+
+---
+
+## 2. Decisiones Bloqueadas
+
+| Tema | Decisión | Estado |
+| :--- | :--- | :---: |
+| **1. Blindaje XSS** | **1-B** — Tagged template `html\`...\`` con escape por defecto y `unsafeHtml(raw, reason)` | 🔒 Cerrada |
+| **2. Transición CSP (`_headers`)** | Se evaluará antes del **Run 2** (`#424`) | ⏳ Pendiente Run 2 |
+| **3. Tipografía y CSS** | **3-C** — Fuentes 100 % offline + `@layer` + CSS partido (núcleo + módulos bajo demanda) | 🔒 Cerrada |
+| **4. Fluidez en Asistencia** | **4-C** — Mutación quirúrgica optimista + `content-visibility: auto` + persistencia tras paint | 🔒 Cerrada |
+| **5. Retiro de vistas legacy** | Se evaluará **B vs C (o híbrido)** antes del **Run 5** | ⏳ Pendiente Run 5 |
+| **6. Pestaña Nómina en Perfil** | **6-C** — Pestaña unificada "Finanzas del empleado" en solo lectura | 🔒 Cerrada |
+| **7. Presupuesto de slices y Libro** | **7-C** — Regla híbrida Google (`≤400` líneas lógica + slices *pure-delete/move*) | 🔒 Cerrada |
+| **Motor PBT** | **PBT-A** — Helper determinista propio sin añadir dependencias npm | 🔒 Cerrada |
+| **Retiro `MaintenanceUI`** | **1D-C** — Extraer `CloudReconcileModal`, asegurar equivalencia de tests en Verde, luego retirar | 🔒 Cerrada |
+| **Eficiencia y Subagentes** | **Piloto aprobado** — Análisis previo por Run, caza 100 % Script-First, Día del Juicio consolidado en `flash` previa confirmación, y subagentes limpios sin skills extra ni Caveman | 🔒 Cerrada |
+
+---
+
+## 3. Índice de Runs y Bitácoras
+
+| Run | Issues | Rama | Estado | Bitácora |
+| :---: | :--- | :--- | :---: | :--- |
+| **Run 1** | [#423](https://github.com/ERCamilo/-Sistema-de-asistencia/issues/423), [#425](https://github.com/ERCamilo/-Sistema-de-asistencia/issues/425) | `feat/auditoria-ui-run-01` | ✅ Completado (`v1.7.169`, `JUDGMENT: APPROVED`, `770/770` suites, `8,004` tests) | [run-01-bitacora.md](run-01-bitacora.md) |
+| **Run 2** | [#424](https://github.com/ERCamilo/-Sistema-de-asistencia/issues/424) | — | ⏳ Pendiente | — |
+| **Run 3** | [#426](https://github.com/ERCamilo/-Sistema-de-asistencia/issues/426) | — | ⏳ Pendiente | — |
+| **Run 4** | [#427](https://github.com/ERCamilo/-Sistema-de-asistencia/issues/427) | — | ⏳ Pendiente | — |
+| **Run 5** | [#428](https://github.com/ERCamilo/-Sistema-de-asistencia/issues/428), [#429](https://github.com/ERCamilo/-Sistema-de-asistencia/issues/429) | — | ⏳ Pendiente | — |
+| **Run 6** | [#430](https://github.com/ERCamilo/-Sistema-de-asistencia/issues/430), [#436](https://github.com/ERCamilo/-Sistema-de-asistencia/issues/436) | — | ⏳ Pendiente | — |
+| **Run 7** | [#434](https://github.com/ERCamilo/-Sistema-de-asistencia/issues/434), [#433](https://github.com/ERCamilo/-Sistema-de-asistencia/issues/433) | — | ⏳ Pendiente | — |
+| **Run 8** | [#432](https://github.com/ERCamilo/-Sistema-de-asistencia/issues/432), [#431](https://github.com/ERCamilo/-Sistema-de-asistencia/issues/431) | — | ⏳ Pendiente | — |
+| **Run 9** | [#437](https://github.com/ERCamilo/-Sistema-de-asistencia/issues/437) | — | ⏳ Pendiente | — |
+| **Run 10** | [#435](https://github.com/ERCamilo/-Sistema-de-asistencia/issues/435), [#438](https://github.com/ERCamilo/-Sistema-de-asistencia/issues/438), [#439](https://github.com/ERCamilo/-Sistema-de-asistencia/issues/439) | — | ⏳ Pendiente | — |

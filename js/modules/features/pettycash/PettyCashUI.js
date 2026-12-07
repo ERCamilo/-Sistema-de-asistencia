@@ -16,6 +16,12 @@ import { getProjectReconciliationSnapshot } from '../projects/ProjectReconciliat
 import { state } from '../../core/AppState.js';
 import icons from '../../ui/IconSystem.js';
 import { Modal } from '../../components/Modal.js';
+import { html } from '../../utils/SafeHtml.js';
+
+function _safeReceiptUrl(raw) {
+    const s = String(raw ?? '').trim();
+    return /^(https?:\/\/|blob:|data:image\/(?:png|jpeg|jpg|webp|gif);base64,)/i.test(s) ? s : '';
+}
 import {
     resumenPeriodo, round2,
     periodsOfProject, movementsOfPeriod, saldoProyectoFlat
@@ -2487,7 +2493,7 @@ export function registerPettyCashGlobals() {
         if (!proj) return;
         const modal = new Modal({
             title: '🧾 Datos fiscales del proyecto',
-            subtitle: esc(proj.name || ''),
+            subtitle: proj.name || '',
             content: projectFiscalFormHTML(proj),
             size: 'small',
             buttons: [
@@ -2525,7 +2531,7 @@ export function registerPettyCashGlobals() {
         const proj = currentProject();
         if (!proj) return;
         const pers = periodsOfProject(d.periods, proj.id);
-        const ok = await Modal.confirm({ title: '🗑️ Eliminar proyecto', message: `¿Eliminar el proyecto "${esc(proj.name)}"${pers.length ? ` y sus ${pers.length} periodo(s)` : ''}? No se puede deshacer.`, confirmText: 'Eliminar', cancelText: 'Cancelar', type: 'danger' });
+        const ok = await Modal.confirm({ title: '🗑️ Eliminar proyecto', message: `¿Eliminar el proyecto "${proj.name}"${pers.length ? ` y sus ${pers.length} periodo(s)` : ''}? No se puede deshacer.`, confirmText: 'Eliminar', cancelText: 'Cancelar', type: 'danger' });
         if (!ok) return;
         // cascada: movimientos + periodos del proyecto
         d.movements.filter(m => m.projectId === proj.id).forEach(m => {
@@ -2593,7 +2599,7 @@ export function registerPettyCashGlobals() {
         const period = currentPeriod();
         if (!period) return;
         const movs = movementsOfPeriod(d.movements, period.id);
-        const ok = await Modal.confirm({ title: '🗑️ Eliminar periodo', message: `¿Eliminar el periodo "${esc(period.label)}"${movs.length ? ` y sus ${movs.length} movimiento(s)` : ''}? No se puede deshacer.`, confirmText: 'Eliminar', cancelText: 'Cancelar', type: 'danger' });
+        const ok = await Modal.confirm({ title: '🗑️ Eliminar periodo', message: `¿Eliminar el periodo "${period.label}"${movs.length ? ` y sus ${movs.length} movimiento(s)` : ''}? No se puede deshacer.`, confirmText: 'Eliminar', cancelText: 'Cancelar', type: 'danger' });
         if (!ok) return;
         movs.forEach(m => {
             if (m.receiptStatus) discardMovementReceipt(m.id).then(drainPendingReceiptDeletes, (e) => console.warn('delete receipt', e));
@@ -3387,19 +3393,25 @@ export function registerPettyCashGlobals() {
                 sourceIsPreview = !!source && source === rec?.previewDataUrl;
             }
             if (!source) throw remoteError || new Error('Comprobante no disponible');
+            const safePreviewUrl = _safeReceiptUrl(rec?.previewDataUrl);
+            const safeSourceUrl = _safeReceiptUrl(source);
+            if (!safeSourceUrl && !(mimeType === 'application/pdf' && sourceIsPreview && safePreviewUrl)) throw new Error('URL de comprobante inválida');
             if (mimeType === 'application/pdf') {
                 Modal.alert({
                     title: '🧾 Comprobante PDF',
-                    message: `<div style="display:grid;gap:12px;text-align:center;">
-                        ${rec?.previewDataUrl ? `<img src="${esc(rec.previewDataUrl)}" alt="Vista previa del PDF" style="max-width:100%;max-height:260px;margin:auto;border-radius:8px;">` : ''}
+                    message: html`<div style="display:grid;gap:12px;text-align:center;">
+                        ${safePreviewUrl ? html`<img src="${safePreviewUrl}" alt="Vista previa del PDF" style="max-width:100%;max-height:260px;margin:auto;border-radius:8px;">` : ''}
                         ${sourceIsPreview
-                            ? '<div style="color:#f59e0b;font-size:.82rem;">Vista previa local. Conéctate para abrir el PDF original.</div>'
-                            : `<a href="${esc(source)}" target="_blank" rel="noopener" style="display:inline-flex;justify-content:center;background:#06b6d4;color:#06202a;border-radius:8px;padding:10px 14px;font-weight:800;text-decoration:none;">Abrir PDF original</a>`}
+                            ? html`<div style="color:#f59e0b;font-size:.82rem;">Vista previa local. Conéctate para abrir el PDF original.</div>`
+                            : html`<a href="${safeSourceUrl}" target="_blank" rel="noopener" style="display:inline-flex;justify-content:center;background:#06b6d4;color:#06202a;border-radius:8px;padding:10px 14px;font-weight:800;text-decoration:none;">Abrir PDF original</a>`}
                     </div>`
                 });
                 if (objectUrl) setTimeout(() => URL.revokeObjectURL(objectUrl), 300000);
             } else {
-                Modal.alert({ title: '🧾 Comprobante', message: `<img src="${esc(source)}" style="max-width:100%;border-radius:8px;">` });
+                Modal.alert({
+                    title: '🧾 Comprobante',
+                    message: html`<img src="${safeSourceUrl}" style="max-width:100%;border-radius:8px;">`
+                });
             }
         } catch (e) {
             console.warn('getReceipt', e);
@@ -3522,7 +3534,7 @@ export function registerPettyCashGlobals() {
         const mov = d.movements.find(m => m.id === movId);
         if (!mov) return;
         const label = mov.type === 'gasto' ? (mov.paidTo || mov.description || 'gasto') : 'reposición';
-        const ok = await Modal.confirm({ title: '🗑️ Eliminar movimiento', message: `¿Eliminar "${esc(label)}" de ${rd(mov.amount)}?`, confirmText: 'Eliminar', cancelText: 'Cancelar', type: 'danger' });
+        const ok = await Modal.confirm({ title: '🗑️ Eliminar movimiento', message: `¿Eliminar "${label}" de ${rd(mov.amount)}?`, confirmText: 'Eliminar', cancelText: 'Cancelar', type: 'danger' });
         if (!ok) return;
         if (mov.receiptStatus) await discardMovementReceipt(movId);
         removeMovementDoc(movId, 'Movimiento eliminado');
@@ -3537,7 +3549,7 @@ export function registerPettyCashGlobals() {
         const period = currentPeriod();
         if (!period) return;
         const r = resumenPeriodo(movementsOfPeriod(d.movements, period.id));
-        const contadoStr = await Modal.prompt({ title: '🔒 Cerrar periodo — conciliación', message: `Saldo calculado: <b>${rd(r.saldo)}</b>. Ingresa el efectivo realmente contado (RD$):`, inputType: 'number', defaultValue: String(Math.max(0, r.saldo)), confirmText: 'Cerrar periodo', cancelText: 'Cancelar' });
+        const contadoStr = await Modal.prompt({ title: '🔒 Cerrar periodo — conciliación', message: html`Saldo calculado: <b>${rd(r.saldo)}</b>. Ingresa el efectivo realmente contado (RD$):`, inputType: 'number', defaultValue: String(Math.max(0, r.saldo)), confirmText: 'Cerrar periodo', cancelText: 'Cancelar' });
         if (contadoStr === null) return;
         const contado = round2(parseFloat(contadoStr) || 0);
         const diferencia = round2(contado - r.saldo);
@@ -3549,6 +3561,6 @@ export function registerPettyCashGlobals() {
         period.updatedAt = Date.now();
         persist(); savePeriod(period, 'Periodo cerrado'); refreshLiveMovementScope(); window.render?.();
         const estado = diferencia === 0 ? 'Cuadra perfecto ✓' : diferencia > 0 ? `Sobra ${rd(diferencia)}` : `Falta ${rd(-diferencia)}`;
-        Modal.alert({ title: 'Periodo cerrado', message: `Saldo calculado: ${rd(r.saldo)}<br>Efectivo contado: ${rd(contado)}<br><b>Diferencia: ${estado}</b>` });
+        Modal.alert({ title: 'Periodo cerrado', message: html`Saldo calculado: ${rd(r.saldo)}<br>Efectivo contado: ${rd(contado)}<br><b>Diferencia: ${estado}</b>` });
     };
 }

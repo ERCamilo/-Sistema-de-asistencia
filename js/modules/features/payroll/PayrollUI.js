@@ -4848,7 +4848,7 @@ export async function removeDuplicatePayrollClosure(closureId) {
     } catch (error) {
         await Modal.alert({
             title: 'No se quitó la copia',
-            message: escapeHTML(error?.message || 'No se pudo anular la copia repetida.')
+            message: error?.message || 'No se pudo anular la copia repetida.'
         });
     } finally {
         payrollClosureInProgress = false;
@@ -5290,7 +5290,7 @@ export async function openPayrollClosure() {
     } catch (error) {
         await Modal.alert({
             title: 'No se cerró la nómina',
-            message: escapeHTML(error?.message || 'La información cambió. Revisá la Nómina antes de intentarlo nuevamente.')
+            message: error?.message || 'La información cambió. Revisá la Nómina antes de intentarlo nuevamente.'
         });
         if (isProjectsEnabled()) {
             throw error;
@@ -5435,7 +5435,7 @@ export async function undoPayrollClosure(closureId) {
     } catch (error) {
         await Modal.alert({
             title: 'No se puede deshacer',
-            message: escapeHTML(error?.message || 'El cierre no se puede deshacer de forma segura.')
+            message: error?.message || 'El cierre no se puede deshacer de forma segura.'
         });
         if (isProjectsEnabled()) {
             throw error;

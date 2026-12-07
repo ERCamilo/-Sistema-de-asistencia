@@ -13,7 +13,7 @@
  */
 
 import { getActivePayrollSettings } from '../payroll/ActivePayrollSettings.js';
-import { state } from '../../core/AppState.js';
+import { state, toFiniteNumber } from '../../core/AppState.js';
 import { payrollService } from '../../services/index.js';
 import { formatCurrency } from '../../utils/Formatters.js';
 import { CalendarView } from '../../ui/components/CalendarView.js';
@@ -21,6 +21,8 @@ import icons from '../../ui/IconSystem.js';
 import { ProfileStartDatePicker, ProfileEndDatePicker, ProfileHireDatePicker, calculateMonthlyEstimate } from './ProfilePickers.js';
 import { renderEmployeeScheduledAdjustments } from '../payroll/PayrollAdjustmentScheduled.js';
 import { isProjectsEnabled } from '../../config/FeatureFlags.js';
+import { escapeHTML, escapeAttr } from '../../utils/Sanitize.js'; // REQ-R1B-05
+import { safePositionColor } from '../employees/PositionVisuals.js';
 
 // ─── Tab: Nómina ─────────────────────────────────────────────────────────────
 
@@ -136,17 +138,23 @@ export function ProfileTabNomina(emp) {
 
             ${payroll.breakdown.map(b => {
         const isExpanded = state.employeeProfile.expandedPositions && state.employeeProfile.expandedPositions[b.positionId];
-        return `<div data-position-id="${b.positionId}"
-                     style="background: #0f172a; padding: 12px; border-radius: 8px; border-left: 4px solid ${b.positionColor}; margin-bottom: 12px; cursor: pointer; transition: all 0.2s;"
-                     role="button" tabindex="0" data-app-fn="togglePositionBreakdown" data-arg="${b.positionId}"
+        const safePosId = escapeAttr(b.positionId);
+        const posColor = safePositionColor(b.positionColor, '#64748b');
+        const overtimeFactor = toFiniteNumber(state.settings?.overtimeFactor, 1, true);
+        const restDayFactor = toFiniteNumber(b.restDayFactor, 1.5, true);
+        const holidayFactor = toFiniteNumber(state.settings?.holidayFactor, 2, true);
+        const regularHoursPerDay = toFiniteNumber(getActivePayrollSettings(state).regularHoursPerDay, 8, true);
+        return `<div data-position-id="${safePosId}"
+                     style="background: #0f172a; padding: 12px; border-radius: 8px; border-left: 4px solid ${posColor}; margin-bottom: 12px; cursor: pointer; transition: all 0.2s;"
+                     role="button" tabindex="0" data-app-fn="togglePositionBreakdown" data-arg="${safePosId}"
                      onmouseover="this.style.background='#1a2332'"
                      onmouseout="this.style.background='#0f172a'">
 
                     <div style="display: flex; justify-content: space-between; align-items: center;">
                         <div style="display: flex; align-items: center; gap: 10px;">
-                            <span class="position-arrow" style="font-size: 1.25rem; color: ${b.positionColor}; transition: transform 0.2s; display: inline-block; transform: rotate(${isExpanded ? '90deg' : '0deg'});">▶</span>
-                            <span style="width: 12px; height: 12px; border-radius: 50%; background: ${b.positionColor};"></span>
-                            <span style="font-size: 0.95rem; font-weight: 700; color: #f1f5f9;">${b.positionName}</span>
+                            <span class="position-arrow" style="font-size: 1.25rem; color: ${posColor}; transition: transform 0.2s; display: inline-block; transform: rotate(${isExpanded ? '90deg' : '0deg'});">▶</span>
+                            <span style="width: 12px; height: 12px; border-radius: 50%; background: ${posColor};"></span>
+                            <span style="font-size: 0.95rem; font-weight: 700; color: #f1f5f9;">${escapeHTML(b.positionName)}</span>
                         </div>
                         <span style="font-size: 1.125rem; font-weight: 700; color: #06b6d4;">$${Math.round(b.subtotal).toLocaleString()}</span>
                     </div>
@@ -154,7 +162,7 @@ export function ProfileTabNomina(emp) {
                     <div class="position-details" style="display: ${isExpanded ? 'block' : 'none'}; margin-top: 12px; padding-top: 12px; border-top: 1px solid #334155; animation: slideDown 0.2s ease-out;">
                         <div style="font-size: 0.75rem; color: #94a3b8; margin-bottom: 12px;">
                             💰 Tarifa: <span style="color: #f1f5f9; font-weight: 600;">$${Math.round(b.hourlyRate)}/hora</span>
-                            · <span style="color: #06b6d4;">$${Math.round(b.hourlyRate * getActivePayrollSettings(state).regularHoursPerDay)}/día</span>
+                            · <span style="color: #06b6d4;">$${Math.round(b.hourlyRate * regularHoursPerDay)}/día</span>
                             · <span style="color: #64748b;">~$${Math.round(b.monthlyEquivalent).toLocaleString()}/mes</span>
                         </div>
 
@@ -170,17 +178,17 @@ export function ProfileTabNomina(emp) {
                             </div>` : ''}
                             ${b.overtimeHours > 0 ? `
                             <div style="display: flex; justify-content: space-between;">
-                                <span style="color: #64748b;">• Horas extras (${state.settings.overtimeFactor}x):</span>
+                                <span style="color: #64748b;">• Horas extras (${overtimeFactor}x):</span>
                                 <span style="color: #3b82f6; font-weight: 600;">${b.overtimeHours.toFixed(1)}h × ${formatCurrency(b.overtimeRate)}/h = ${formatCurrency(b.overtimeAmount)}</span>
                             </div>` : ''}
                             ${(b.restDayHours || 0) > 0 ? `
                             <div style="display: flex; justify-content: space-between;">
-                                <span style="color: #64748b;">• Horas día libre (${b.restDayFactor || 1.5}x):</span>
+                                <span style="color: #64748b;">• Horas día libre (${restDayFactor}x):</span>
                                 <span style="color: #8b5cf6; font-weight: 600;">${b.restDayHours.toFixed(1)}h × ${formatCurrency(b.restDayRate)}/h = ${formatCurrency(b.restDayAmount)}</span>
                             </div>` : ''}
                             ${b.holidayHours > 0 ? `
                             <div style="display: flex; justify-content: space-between;">
-                                <span style="color: #64748b;">• Horas festivo (${state.settings.holidayFactor}x):</span>
+                                <span style="color: #64748b;">• Horas festivo (${holidayFactor}x):</span>
                                 <span style="color: #f59e0b; font-weight: 600;">${b.holidayHours.toFixed(1)}h × ${formatCurrency(b.holidayRate)}/h = ${formatCurrency(b.holidayAmount)}</span>
                             </div>` : ''}
                         </div>
@@ -260,7 +268,7 @@ export function ProfileTabResumen(emp) {
                 🎯 POSICIONES ACTUALES
             </div>
             <div style="font-size: 1rem; color: #f1f5f9; font-weight: 600;">
-                ${positions}
+                ${escapeHTML(positions)}
             </div>
         </div>
 
@@ -274,13 +282,13 @@ export function ProfileTabResumen(emp) {
             <div style="font-size: 0.72rem; color: #8fa3c3; line-height: 1.6;">
                 ${monthlyEst.breakdown.map(b => {
         if (!b.hourlyRate || b.hourlyRate <= 0) {
-            return `<div style="margin-bottom:3px; color:#f59e0b;">• ${b.position}: ⚠️ Tarifa por hora no configurada</div>`;
+            return `<div style="margin-bottom:3px; color:#f59e0b;">• ${escapeHTML(b.position)}: ⚠️ Tarifa por hora no configurada</div>`;
         }
-        return `<div style="margin-bottom:3px;">• ${b.position}: ${formatCurrency(b.hourlyRate)}/h × ${b.daysPerWeek} días/sem → ${formatCurrency(b.monthly)}</div>`;
+        return `<div style="margin-bottom:3px;">• ${escapeHTML(b.position)}: ${formatCurrency(b.hourlyRate)}/h × ${b.daysPerWeek} días/sem → ${formatCurrency(b.monthly)}</div>`;
     }).join('')}
             </div>
             <div style="font-size: 0.68rem; color: #64748b; margin-top: 8px; padding-top: 8px; border-top: 1px solid rgba(100,116,139,0.2);">
-                📊 Basado en ${getActivePayrollSettings(state).regularHoursPerDay}h/día × 4.33 semanas/mes
+                📊 Basado en ${toFiniteNumber(getActivePayrollSettings(state).regularHoursPerDay, 8, true)}h/día × 4.33 semanas/mes
             </div>
         </div>
 
@@ -289,7 +297,7 @@ export function ProfileTabResumen(emp) {
                 📋 INFORMACIÓN BÁSICA
             </div>
             <div style="display: grid; gap: 10px; font-size: 0.875rem;">
-                <div><span style="color: #94a3b8;">Número:</span> <span style="color: #f1f5f9; font-weight: 600;">#${emp.number}</span></div>
+                <div><span style="color: #94a3b8;">Número:</span> <span style="color: #f1f5f9; font-weight: 600;">#${escapeHTML(String(emp.number ?? ''))}</span></div>
                 <div style="display:flex; align-items:center; justify-content:space-between;">
                     <span style="color: #94a3b8;">Contratado:</span>
                     <span style="color: #f1f5f9; font-weight: 600; cursor:pointer; padding:4px 10px; border-radius:6px; background:rgba(6,182,212,0.1); border:1px solid rgba(6,182,212,0.2); transition:all 0.2s;"
@@ -300,8 +308,8 @@ export function ProfileTabResumen(emp) {
                     </span>
                 </div>
                 ${state.showProfileHireDatePicker ? ProfileHireDatePicker(emp) : ''}
-                ${emp.phone ? `<div><span style="color: #94a3b8;">Teléfono:</span> <span style="color: #f1f5f9; font-weight: 600;">${emp.phone}</span></div>` : ''}
-                ${emp.email ? `<div><span style="color: #94a3b8;">Email:</span> <span style="color: #f1f5f9; font-weight: 600;">${emp.email}</span></div>` : ''}
+                ${emp.phone ? `<div><span style="color: #94a3b8;">Teléfono:</span> <span style="color: #f1f5f9; font-weight: 600;">${escapeHTML(emp.phone)}</span></div>` : ''}
+                ${emp.email ? `<div><span style="color: #94a3b8;">Email:</span> <span style="color: #f1f5f9; font-weight: 600;">${escapeHTML(emp.email)}</span></div>` : ''}
                 <div><span style="color: #94a3b8;">Próximo pago:</span> <span style="color: #f1f5f9; font-weight: 600;">${lastPayment}</span></div>
             </div>
         </div>
@@ -311,7 +319,7 @@ export function ProfileTabResumen(emp) {
                 📝 NOTAS
             </div>
             <div style="font-size: 0.875rem; color: #f1f5f9; white-space: pre-wrap;">
-                ${emp.notes}
+                ${escapeHTML(emp.notes)}
             </div>
         </div>` : ''}
     </div>`;
@@ -358,7 +366,7 @@ export function ProfileTabDocumentos(emp) {
                 📝 NOTAS Y OBSERVACIONES
             </div>
             <div style="font-size: 0.875rem; color: #f1f5f9; white-space: pre-wrap;">
-                ${emp.notes}
+                ${escapeHTML(emp.notes)}
             </div>
         </div>` : ''}
 
@@ -375,7 +383,7 @@ export function ProfileTabDocumentos(emp) {
                                 <div style="font-size: 0.875rem; color: #f1f5f9; font-weight: 600;">$${Math.round(p.amount).toLocaleString()}</div>
                                 <div style="font-size: 0.7rem; color: #94a3b8;">${date}</div>
                             </div>
-                            <div style="font-size: 0.7rem; color: #64748b;">${p.period}</div>
+                            <div style="font-size: 0.7rem; color: #64748b;">${escapeHTML(p.period)}</div>
                         </div>`;
     }).join('')}
                 </div>

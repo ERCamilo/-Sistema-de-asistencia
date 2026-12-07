@@ -1,87 +1,48 @@
 /**
- * 🧪 WizardDeleteWiringTests (Feature #2)
+ * 🧪 WizardDeleteWiringTests (Feature #2 — migrado a DuplicatesScreen / EmployeeDuplicateService en Slice 1D)
  *
- * Contract tests del cableado de "eliminar" en el wizard de duplicados
- * (MaintenanceUI). La lógica pura está en ManualGroupValidatorTests
- * (rol 'delete' → deleteIds) y EmployeeDeletionGuardTests
- * (canDeleteDuplicateEmployee).
+ * Contract tests del cableado de "Eliminar" en la pantalla única de duplicados.
+ * Trazabilidad SDD: REQ-R1D-02.
  */
 
 import fs from 'fs';
 import path from 'path';
 
-const MAINT_SRC = fs.readFileSync(path.resolve(__dirname, '../modules/ui/MaintenanceUI.js'), 'utf8');
+const SCREEN_SRC = fs.readFileSync(path.resolve(__dirname, '../modules/ui/DuplicatesScreen.js'), 'utf8');
+const BOOT_SRC = fs.readFileSync(path.resolve(__dirname, '../modules/ui/DuplicatesScreenBoot.js'), 'utf8');
+const GROUPS_SRC = fs.readFileSync(path.resolve(__dirname, '../modules/features/employees/DuplicateGroups.js'), 'utf8');
+const DUP_SRC = fs.readFileSync(path.resolve(__dirname, '../modules/features/employees/EmployeeDuplicateService.js'), 'utf8');
 
-const DUP_SRC = require('fs').readFileSync(require('path').resolve(__dirname, '../modules/features/employees/EmployeeDuplicateService.js'), 'utf8');
-testRunner.addSuite("WizardDeleteWiring — botón y ejecución", {
+testRunner.addSuite("WizardDeleteWiring — botón, guard de saldo y tombstone en Duplicados", {
 
-    "MaintenanceUI importa el guard liviano y el encolado de tombstone"() {
-        testRunner.assert(/canDeleteDuplicateEmployee/.test(MAINT_SRC) && /EmployeeDeletionGuard\.js/.test(MAINT_SRC),
-            'debe importar canDeleteDuplicateEmployee');
-        // El borrado va por el servicio único de duplicados (lápida, no hard-delete).
-        testRunner.assert(/deleteDuplicateEmployee/.test(MAINT_SRC) && /EmployeeDuplicateService\.js/.test(MAINT_SRC),
-            'debe usar deleteDuplicateEmployee del servicio único');
-        testRunner.assert(/enqueueEmployeeTombstone/.test(DUP_SRC),
-            'el servicio debe encolar enqueueEmployeeTombstone (borrado robusto, no hard-delete)');
+    "DuplicateGroups/EmployeeDuplicateService cablean el guard y el encolado de tombstone"() {
+        testRunner.assert(/canDeleteDuplicateEmployee/.test(GROUPS_SRC) && /EmployeeDeletionGuard/.test(GROUPS_SRC),
+            'DuplicateGroups debe consultar canDeleteDuplicateEmployee');
+        testRunner.assert(/deleteDuplicateEmployee/.test(DUP_SRC) && /enqueueEmployeeTombstone/.test(DUP_SRC),
+            'EmployeeDuplicateService debe encolar tombstone en lugar de hard-delete');
+        testRunner.assert(/applyDuplicateGroupPlan/.test(BOOT_SRC),
+            'DuplicatesScreenBoot debe usar applyDuplicateGroupPlan');
     },
 
-    "la tarjeta del wizard tiene el botón 'Eliminar' con data-role='delete'"() {
+    "DuplicatesScreen incluye el botón de rol 'Eliminar' y muestra avisos de saldo o pérdida de datos"() {
+        testRunner.assert(/role:\s*DUPLICATE_ROLES\.DELETE,\s*label:\s*'Eliminar'/.test(SCREEN_SRC),
+            'ROLE_BUTTONS debe ofrecer la acción Eliminar');
+        testRunner.assert(/member\.hasOpenBalance/.test(SCREEN_SRC)
+            && /Tiene préstamos con saldo/.test(SCREEN_SRC),
+            'debe advertir explícitamente cuando tiene préstamos con saldo pendiente');
+        testRunner.assert(/member\.attendanceCount[\s\S]{0,160}asistencia[\s\S]{0,80}préstamo/.test(SCREEN_SRC),
+            'debe advertir sobre asistencia/préstamos que se pierden al eliminar');
+    },
+
+    "applyDuplicateGroupPlan ejecuta deleteIds con el mismo timestamp y saca de state vía batchSetState"() {
         testRunner.assert(
-            /set-member-role[\s\S]{0,60}'Eliminar'[\s\S]{0,60}'delete'/.test(MAINT_SRC),
-            'debe existir el botón Eliminar que asigna el rol delete'
-        );
-    },
-
-    "applyManualGroup lee deleteIds de la validación"() {
-        testRunner.assert(
-            /const\s*\{\s*masterId[^}]*deleteIds\s*\}\s*=\s*validation/.test(MAINT_SRC),
-            'applyManualGroup debe desestructurar deleteIds'
-        );
-    },
-
-    "confirma los borrados ANTES de ejecutar (guard + advertencia)"() {
-        testRunner.assert(/_confirmDuplicateDeletes\s*\(/.test(MAINT_SRC),
-            'debe existir la confirmación previa');
-        const idx = MAINT_SRC.indexOf('async _confirmDuplicateDeletes');
-        testRunner.assert(idx !== -1, 'debe existir el método de confirmación');
-        const block = MAINT_SRC.slice(idx, idx + 2400);
-        testRunner.assert(/canDeleteDuplicateEmployee\s*\(/.test(block),
-            'debe chequear el guard de saldo (bloquea si debe plata)');
-        testRunner.assert(/attendanceCount|asistencia/.test(block) && /loans|préstamo/.test(block),
-            'debe advertir sobre asistencia/préstamos que se pierden');
-        testRunner.assert(/Modal\.confirm/.test(block), 'debe pedir confirmación');
-        testRunner.assert(/escapeHTML\s*\(/.test(block), 'debe escapar los nombres (innerHTML de Modal.confirm)');
-    },
-
-    // 🐛 Judgment Day Fase 2A: el mensaje de bloqueo del guard pasa por
-    // NotificationSystem.error -> Notification.innerHTML (sin escape propio),
-    // pero interpolaba "${m.name || m.id}" crudo. Debe escaparse como el resto.
-    "el error de guard de saldo escapa el nombre del duplicado (XSS)"() {
-        const idx = MAINT_SRC.indexOf('async _confirmDuplicateDeletes');
-        const block = MAINT_SRC.slice(idx, idx + 2400);
-        testRunner.assert(
-            /NotificationSystem\.error\([\s\S]{0,160}escapeHTML\(\s*m\.name/.test(block),
-            'el mensaje de bloqueo va por Notification (innerHTML) — debe escapar m.name'
-        );
-    },
-
-    "el guard bloquea el apply entero si algún borrado tiene saldo (return sin ejecutar)"() {
-        const idx = MAINT_SRC.indexOf('if (deleteIds && deleteIds.length > 0)');
-        testRunner.assert(idx !== -1, 'debe gatear la ejecución por deleteIds');
-        const block = MAINT_SRC.slice(idx, idx + 260);
-        testRunner.assert(/_confirmDuplicateDeletes[\s\S]{0,80}if\s*\(\s*!proceed\s*\)\s*return/.test(block),
-            'si la confirmación no procede, applyManualGroup debe abortar sin tocar nada');
-    },
-
-    "ejecuta el tombstone sacando de state (batchSetState) y encolando con el ts del borrado"() {
-        testRunner.assert(
-            /for\s*\(\s*const\s+delId\s+of\s+deleteIds\s*\)\s*deleteDuplicateEmployee\s*\(\s*delId\s*,\s*\{\s*at:\s*now\s*\}\s*\)/.test(MAINT_SRC),
-            'debe eliminar cada duplicado con el ts del borrado'
+            /for\s*\(\s*const\s+id\s+of\s+plan\.deleteIds[\s\S]{0,120}deleteDuplicateEmployee\s*\(\s*id\s*,\s*\{\s*at\s*\}/.test(DUP_SRC),
+            'debe eliminar cada duplicado de deleteIds con timestamp compartido'
         );
         testRunner.assert(
             /stateManager\.batchSetState[\s\S]{0,160}state\.employees\s*=\s*state\.employees\.filter/.test(DUP_SRC)
             && /enqueueEmployeeTombstone\s*\(\s*id\s*,\s*at\s*\)/.test(DUP_SRC),
-            'el servicio saca de state (batchSetState) y encola la lápida con el ts del borrado'
+            'deleteDuplicateEmployee debe sacar de state vía batchSetState y encolar tombstone'
         );
     }
 

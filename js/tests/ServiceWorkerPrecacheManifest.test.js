@@ -24,6 +24,7 @@ describe('Service Worker — manifiesto de precache del grafo de arranque', () =
             './js/modules/data/firebase.js',
             './js/modules/services/PersistenceService.js',
             './js/modules/features/payroll/PayrollUI.js',
+            './js/modules/ui/CloudReconcileModal.js',
             './js/modules/config/BuildInfo.js',
             './js/modules/utils/BuildVersion.js'
         ]));
@@ -39,9 +40,19 @@ describe('Service Worker — manifiesto de precache del grafo de arranque', () =
         expect(assets).toContain('./css/employee_profile.css?v=2');
     });
 
-    test('no incluye URLs externas ni archivos de test', () => {
+    test('no incluye URLs externas, archivos de test ni módulos retirados/excluidos', () => {
         expect(assets.every((a) => a.startsWith('./'))).toBe(true);
         expect(assets.some((a) => a.includes('/tests/'))).toBe(false);
+        for (const forbidden of [
+            './js/modules/ui/MaintenanceUI.js',
+            './js/modules/ui/VirtualScroll.js',
+            './js/modules/components/VirtualScroll.js',
+            './ExtractedDashboard.js',
+            './Onboarding-funcional.html',
+            './_mobile_preview.html'
+        ]) {
+            expect(assets).not.toContain(forbidden);
+        }
     });
 
     test('sw.js carga el manifiesto versionado y lo precachea completo al instalar', async () => {
