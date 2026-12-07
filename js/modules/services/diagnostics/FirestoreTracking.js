@@ -159,7 +159,8 @@ export function createFirestoreTracker({ now = Date.now, storage = () => globalT
     function accountSnapshot() {
         const bucket=activeUid&&accountBuckets.get(activeUid);
         const at=now(), anomalies=summarizeAnomalies(bucket?[bucket.anomaly]:[],at,{authenticated:Boolean(bucket),coverage:['this-tab-only','local-origin-only']});
-        const shadow=evaluateShadowCircuit(shadowCircuit,{...summarizeAnomalies(bucket?[sessionAnomaly]:[],at,{authenticated:Boolean(bucket),coverage:['this-tab-only','local-origin-only']}),temporalEpoch:sessionAnomaly.temporalEpoch});
+        const sessionSample=summarizeAnomalies(bucket?[sessionAnomaly]:[],at,{authenticated:Boolean(bucket),coverage:['this-tab-only','local-origin-only']});
+        const shadow={...evaluateShadowCircuit(shadowCircuit,{...sessionSample,temporalEpoch:sessionAnomaly.temporalEpoch}),observedThrough:at,coverage:sessionSample.coverage};
         return {schema:1,scope:'memory-only, current account, this tab; not billing',
             attribution:'initiating authenticated context; late observations separated; unattributed is tab-wide',
             authenticated:Boolean(bucket),anomalies,shadow,windows:summarizeAccountWindows(bucket?[bucket.windows]:[],at),current:JSON.parse(JSON.stringify(bucket?.current||{})),
@@ -264,7 +265,7 @@ export function createFirestoreTracker({ now = Date.now, storage = () => globalT
                 ...(input.error ? {error:choice(ERRORS,input.error,'unknown')} : {})
             };
             const key = [event.module,event.operation,event.outcome,event.reason,...(event.error?[event.error]:[])].join('|');
-            if(accountContext!==undefined) { try { addAccountObservation(event,key,accountContext); } catch (_) {} }
+            if(accountContext!==undefined) { try { addAccountObservation({...event,purpose:input.purpose},key,accountContext); } catch (_) {} }
             if(!counters[key] && counterSize < MAX_COUNTERS) { counters[key]={events:0,documents:0,durationMs:0,removed:0}; counterSize++; }
             const c=counters[key];
             if(c) { c.events += event.count; c.documents += event.documents; c.durationMs += event.durationMs; c.removed += event.removed; }

@@ -1,7 +1,9 @@
 // Provisional observation-only indicators. These thresholds are not budgets,
 // billing limits, evidence of causation, or authority to interrupt operations.
 const STEP=5000, SLOTS=12;
-const METRICS=['serverDocuments','readAttempts','mutationsConfirmed','errors','listenerStarts','listenerStops','integrityRounds','postIntegritySaves','transactionAttempts','transactionRequests','successfulObservations'];
+export const READ_PURPOSES=Object.freeze(['attendance-range','snapshot-catalog','petty-cash-load']);
+const purposeMetric=purpose=>'readPurpose:'+purpose;
+const METRICS=['serverDocuments','readAttempts','mutationsConfirmed','errors','listenerStarts','listenerStops','integrityRounds','postIntegritySaves','transactionAttempts','transactionRequests','successfulObservations',...READ_PURPOSES.map(purposeMetric)];
 const READS=new Set(['getDoc','getDocFromServer','getDocs','transaction-read','listen-delivery']);
 const WRITES=new Set(['setDoc','updateDoc','deleteDoc','batch-write','transaction-write']);
 const ERROR_OPS=new Set(['getDoc','getDocFromServer','getDocs','setDoc','updateDoc','deleteDoc','listen','batch','transaction']);
@@ -9,11 +11,14 @@ const empty=()=>Object.fromEntries(METRICS.map(key=>[key,0]));
 const num=n=>Number.isFinite(n)&&n>0?Math.floor(n):0;
 const add=(a,b)=>Math.min(Number.MAX_SAFE_INTEGER,num(a)+num(b));
 const slotAt=at=>Math.floor(at/STEP);
-export const createAnomalyObservation=()=>({version:2,lastAt:null,clockWarning:false,stableSince:null,temporalEpoch:0,bins:{}});
+export const createAnomalyObservation=()=>({version:3,lastAt:null,clockWarning:false,stableSince:null,temporalEpoch:0,bins:{}});
 function delta(event){
     const {operation:op,outcome,reason,count,documents}=event,d={};
     if(READS.has(op)&&outcome==='server')d.serverDocuments=documents;
-    if(READS.has(op)&&op!=='listen-delivery'&&outcome==='attempt')d.readAttempts=count;
+    if(READS.has(op)&&op!=='listen-delivery'&&outcome==='attempt'){
+        d.readAttempts=count;
+        if(READ_PURPOSES.includes(event.purpose))d[purposeMetric(event.purpose)]=count;
+    }
     if(WRITES.has(op)&&outcome==='ok')d.mutationsConfirmed=documents;
     if(ERROR_OPS.has(op)&&outcome==='error')d.errors=count;
     if(op==='listen'&&outcome==='start')d.listenerStarts=count;
@@ -54,7 +59,7 @@ export function summarizeAnomalies(observations,at,{coverage=[],authenticated=tr
     const flags=new Set(coverage),bins=Array.from({length:SLOTS},()=>empty());
     if(!authenticated)flags.add('no-authenticated-account');
     for(const acc of observations){
-        if(![1,2].includes(acc?.version)){flags.add('pre-anomaly-snapshots');continue;}
+        if(![1,2,3].includes(acc?.version)){flags.add('pre-anomaly-snapshots');continue;}
         if(acc.clockWarning||acc.lastAt>at){flags.add('clock-warning');continue;}
         for(const [key,values] of Object.entries(acc.bins||{})){
             const slot=Number(key);
@@ -68,7 +73,7 @@ export function summarizeAnomalies(observations,at,{coverage=[],authenticated=tr
     const active=metric=>bins.filter(b=>b[metric]>0).length;
     const signals=[];
     const signal=(code,classification,metric,threshold,activeBins=0)=>{
-        signals.push({code,classification,metric,observed:totals[metric],threshold,activeBins});
+        signals.push({code,classification,metric,observed:totals[metric],threshold,activeBins,...(classification==='candidate-pattern'?{causality:'not-established'}:{})});
     };
     if(authenticated){
         // High volume alone can be a legitimate startup, import or restore.
@@ -84,6 +89,9 @@ export function summarizeAnomalies(observations,at,{coverage=[],authenticated=tr
         if(totals.transactionAttempts>=12&&totals.transactionRequests>0&&totals.transactionAttempts>=totals.transactionRequests*2&&active('transactionAttempts')>=3)
             {signal('transaction-retries','candidate-pattern','transactionAttempts',12,active('transactionAttempts'));signals.at(-1).support={transactionRequests:totals.transactionRequests};}
     }
+    const counts=Object.fromEntries(READ_PURPOSES.map(p=>[p,totals[purposeMetric(p)]]));
+    const known=Math.min(totals.readAttempts,Object.values(counts).reduce((sum,n)=>add(sum,n),0));
+    const readPurpose={total:totals.readAttempts,known,unknown:totals.readAttempts-known,counts};
     return {schema:1,mode:'observation',thresholds:'provisional-fixture-v1',basis:'12 aligned 5-second bins including current; approx 55–60 seconds; current attribution only',
-        start:first*STEP,observedThrough:at,totals,signals,evidence:{successfulBins:active('successfulObservations'),successfulObservations:totals.successfulObservations},coverage:[...flags],interpretation:'candidates only; no signal does not certify normal usage'};
+        start:first*STEP,observedThrough:at,totals,signals,readPurpose,evidence:{successfulBins:active('successfulObservations'),successfulObservations:totals.successfulObservations},coverage:[...flags],interpretation:'candidates only; no signal does not certify normal usage'};
 }

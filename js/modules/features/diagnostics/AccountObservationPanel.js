@@ -31,9 +31,14 @@ const SHADOW_ADVICE={
 function renderShadow(report){
     const shadow=report.shadow;
     if(!shadow||shadow.mode!=='shadow'||shadow.enforced!==false||!Object.hasOwn(SHADOW_STAGES,shadow.stage))return null;
-    const node=add(el('div','fd-account-signal fd-account-shadow'),
-        el('strong','','Cortacircuito simulado · '+SHADOW_STAGES[shadow.stage]),
+    const node=add(el('section','fd-account-signal fd-account-shadow'),
+        el('h4','fd-account-heading','Cortacircuito simulado · sesión actual'),
+        el('strong','',SHADOW_STAGES[shadow.stage]),
         el('small','fd-muted','Solo esta pestaña y sesión; evaluación al actualizar. No se aplica ninguna restricción.'));
+    const evaluated=new Date(shadow.evaluatedAt);
+    node.append(el('small','fd-muted',Number.isFinite(shadow.evaluatedAt)&&Number.isFinite(evaluated.getTime())?'Evaluación al '+evaluated.toISOString().slice(0,19).replace('T',' ')+' UTC':'Evaluación sin evidencia suficiente.'));
+    node.append(el('small','fd-muted','No descarta señales de otras pestañas ni del historial de la cuenta.'));
+    if(shadow.coverage?.includes('clock-warning'))node.append(el('small','fd-muted',COVERAGE['clock-warning']));
     for(const code of Array.isArray(shadow.recommendations)?shadow.recommendations:[]){
         if(Object.hasOwn(SHADOW_ADVICE,code))node.append(el('span','fd-muted',SHADOW_ADVICE[code]));
     }
@@ -67,36 +72,46 @@ export function createAccountObservationPanel(readReport,subscribeContext){
             host.append(el('p','fd-muted','No hay una muestra disponible para la cuenta activa. Actualizar después de iniciar sesión.'));return;
         }
         const a=report.anomalies,stamp=new Date(a.observedThrough);
-        host.append(el('small','fd-muted',Number.isFinite(stamp.getTime())?'Muestra al '+stamp.toISOString().slice(0,19).replace('T',' ')+' UTC · ventana aprox. 55–60 s. Actualizar para volver a medir.':'Hora de muestra no verificada. Actualizar para volver a medir.'));
-        host.append(el('p','fd-muted','Indicadores experimentales, no cuotas ni facturación. El volumen alto puede ser legítimo; una señal no demuestra un bucle.'));
-        const shadow=renderShadow(report);if(shadow)host.append(shadow);
+        const observations=el('section','fd-account-observations');
+        observations.append(el('h4','fd-account-heading','Actividad observada · cuenta en este navegador'));
+        observations.append(el('small','fd-muted',Number.isFinite(stamp.getTime())?'Muestra al '+stamp.toISOString().slice(0,19).replace('T',' ')+' UTC · ventana aprox. 55–60 s. Actualizar para volver a medir.':'Hora de muestra no verificada. Actualizar para volver a medir.'));
+        observations.append(el('p','fd-muted','Indicadores experimentales, no cuotas ni facturación. El volumen alto puede ser legítimo; una señal no demuestra un bucle.'));
+
         const counts=el('div','fd-account-counts');
         for(const [key,label] of [['minute','Minuto UTC'],['hour','Hora UTC'],['day','Día UTC']]){
             const data=report.windows?.[key]?.current;
             counts.append(add(el('div','fd-account-count'),el('span','fd-muted',label),el('strong','',number(data?.serverDocuments)),el('small','fd-muted','Docs. servidor')));
         }
-        host.append(counts);
+        observations.append(counts);
         const details=el('details','fd-details');
         details.append(el('summary','','Actividad de la ventana reciente'));
         for(const [label,key] of [['Intentos de lectura','readAttempts'],['Mutaciones confirmadas','mutationsConfirmed'],['Errores','errors'],['Aperturas de suscripción','listenerStarts'],['Cierres de suscripción','listenerStops'],['Rondas de integridad','integrityRounds'],['Guardados tras validación','postIntegritySaves']]){
             details.append(add(el('div','fd-line'),el('span','fd-label',label),el('strong','',number(a.totals?.[key]))));
         }
-        host.append(details);
+        if(a.readPurpose){
+            const labels={'attendance-range':'Consulta de asistencia','snapshot-catalog':'Catálogo de respaldos','petty-cash-load':'Carga de Caja Chica'};
+            details.append(el('p','fd-muted','Propósito declarado por la llamada (no indica redundancia ni causalidad).'));
+            for(const [key,label] of Object.entries(labels))if(a.readPurpose.counts?.[key]>0)details.append(add(el('div','fd-line'),el('span','fd-label',label),el('strong','',number(a.readPurpose.counts[key]))));
+            details.append(add(el('div','fd-line'),el('span','fd-label','Intentos sin propósito identificado'),el('strong','',number(a.readPurpose.unknown))));
+        }
+        observations.append(details);
         const signals=Array.isArray(a.signals)?a.signals.filter(s=>Object.hasOwn(SIGNALS,s?.code)):[];
-        if(!signals.length)host.append(el('p','fd-muted','No se detectaron señales en esta muestra; esto no garantiza un consumo normal.'));
+        if(!signals.length)observations.append(el('p','fd-muted','No se detectaron señales en esta muestra; esto no garantiza un consumo normal.'));
         for(const signal of signals){
             const [label,metric]=SIGNALS[signal.code],volume=signal.code==='server-volume'||signal.code==='mutation-volume';
             const row=add(el('div','fd-account-signal '+(volume?'fd-account-volume':'fd-account-pattern'),
                 ''),el('strong','',label),el('span','fd-muted',metric+': '+number(signal.observed)+' · referencia experimental: '+number(signal.threshold)));
-            row.append(el('small','fd-muted',volume?'Aviso de volumen, no evidencia de bucle.':'Patrón candidato; revisar contexto antes de tomar medidas.'));
+            row.append(el('small','fd-muted',volume?'Aviso de volumen, no evidencia de bucle.':'Patrón candidato; puede ser trabajo legítimo o red intermitente. No se ha demostrado causalidad.'));
             if(!volume&&signal.activeBins>0)row.append(el('small','fd-muted','Intervalos con actividad: '+number(signal.activeBins)));
-            host.append(row);
+            observations.append(row);
         }
         const coverage=Array.isArray(a.coverage)?a.coverage.filter(key=>Object.hasOwn(COVERAGE,key)).map(key=>COVERAGE[key]):[];
         if(report.storageStatus!=='saved')coverage.push('Persistencia no confirmada; solo memoria local.');
         if(report.localUnflushed)coverage.push('Incluye observaciones recientes de esta pestaña aún no confirmadas en disco.');
         if(report.windows?.logicalLegacySnapshots>0)coverage.push('Cobertura parcial de guardados e integridad.');
-        host.append(el('small','fd-muted',coverage.join(' ')+' Se excluyen respuestas tardías y operaciones sin atribución.'));
+        observations.append(el('small','fd-muted',coverage.join(' ')+' Se excluyen respuestas tardías y operaciones sin atribución.'));
+        host.append(observations);
+        const shadow=renderShadow(report);if(shadow)host.append(shadow);
     }
     function invalidate(){
         revision++;

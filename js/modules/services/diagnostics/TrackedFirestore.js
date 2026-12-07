@@ -25,8 +25,9 @@ export function instrumentFirestore(sdk, tracker, now=Date.now, {getCurrentUid}=
             return {documents:docs,outcome:m?.hasPendingWrites?'pending':m?.fromCache===true?'cache':m?.fromCache===false?'server':'unknown'};
         } catch (_) {return {documents:0,outcome:'unknown'};}
     };
-    function timed(operation, target, call, read=false, reason='direct', context=capture()) {
-        const emit=emitter(context);
+    function timed(operation, target, call, read=false, reason='direct', context=capture(), purpose) {
+        const publish=emitter(context);
+        const emit=purpose===undefined?publish:event=>publish({...event,purpose});
         const module=moduleOf(target), start=now();
         emit({module,operation,reason,outcome:'attempt'});
         try {
@@ -41,6 +42,8 @@ export function instrumentFirestore(sdk, tracker, now=Date.now, {getCurrentUid}=
     for(const operation of ['getDoc','getDocFromServer','getDocs','setDoc','updateDoc','deleteDoc']) {
         wrappers[operation]=(...args)=>timed(operation,args[0],()=>sdk[operation](...args),operation.startsWith('get'));
     }
+    // Explicit per-invocation purpose. No ambient async scope or SDK argument changes.
+    wrappers.getDocs.withPurpose=(purpose,...args)=>timed('getDocs',args[0],()=>sdk.getDocs(...args),true,'direct',capture(),purpose);
     wrappers.query=(...args)=>{
         const q=sdk.query(...args);
         try {targets.set(q,moduleOf(args[0]));} catch (_) {}

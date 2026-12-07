@@ -465,3 +465,8 @@
 .fd-account-pattern{border-inline-start-color:#f5b544}
 .fd-aggregate-label{font-weight:600}
 @media(max-width:360px){.fd-account{margin-inline:9px}.fd-account-count{padding:6px}}
+
+.fd-account-observations{display:grid;gap:8px;min-width:0}
+.fd-account-heading{font-size:13px;font-weight:650;margin:0}
+.fd-account-shadow{border-inline-start-color:var(--border);margin-top:5px}
+.fd-account-observations>p{margin:0}

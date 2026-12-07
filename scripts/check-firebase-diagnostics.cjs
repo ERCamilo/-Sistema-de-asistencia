@@ -55,6 +55,13 @@ tracker.setAuthenticatedAccount('fixture-account-A');
 const accountToken=tracker.captureAccountContext('fixture-account-A');
 tracker.record({module:'attendance',operation:'getDocs',outcome:'server',documents:777},accountToken);
 await tracker.flush();
+const peer=createFirestoreTracker({now:()=>time,schedule:()=>{},session:'peer-fixture'});
+peer.setAuthenticatedAccount('fixture-account-A');
+for(let i=0;i<4;i++){
+ peer.record({module:'attendance',operation:'getDocs',outcome:'attempt',count:20,purpose:'attendance-range'},peer.captureAccountContext('fixture-account-A'));
+ time+=5000;
+}
+await peer.flush();
 // Account fixture also contributes to the aggregate; tests use the new expected totals.
 window.changeAccount=()=>tracker.setAuthenticatedAccount('fixture-account-B');
 window.exported=0;window.reads=0;
@@ -80,6 +87,10 @@ try{
   await page.waitForSelector('.fd-dialog .rng-seg');await page.waitForFunction(()=>document.querySelector('.fd-body')?.getAttribute('aria-busy')==='false');
   await page.waitForSelector('.fd-account-volume');
   assert.match(await page.$eval('.fd-account-shadow',e=>e.textContent),/Cortacircuito simulado/);
+  assert.match(await page.$eval('.fd-account-observations',e=>e.textContent),/Posibles lecturas repetitivas/);
+  assert.match(await page.$eval('.fd-account-observations',e=>e.textContent),/Otras pestañas: hasta su último guardado/);
+  assert.match(await page.$eval('.fd-account-shadow',e=>e.textContent),/Sin patrón candidato en la muestra/);
+  assert.match(await page.$eval('.fd-account-shadow',e=>e.textContent),/No descarta señales de otras pestañas/);
   assert.match(await page.$eval('.fd-account-shadow',e=>e.textContent),/No se aplica ninguna restricción/);
   assert.match(await page.$eval('.fd-account-shadow',e=>e.textContent),/no se están evaluando llamadas individuales/);
   assert.match(await page.$eval('.fd-account',e=>e.textContent),/777/);
