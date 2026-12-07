@@ -91,8 +91,18 @@ testRunner.addSuite('AuthHeader — avatar abre el CS; login sin sesión', {
                 'debe renderizar la foto recibida desde Google');
             testRunner.assert(/header-user-initials[^>]*>EC</.test(html),
                 'las iniciales permanecen detrás de la foto como fallback');
-            testRunner.assert(/onerror="this\.remove\(\)"/.test(html),
-                'si Google no entrega la imagen, se revelan las iniciales');
+            const host = document.createElement('div');
+            document.body.append(host);
+            try {
+                host.innerHTML = html;
+                const image = host.querySelector('.header-user-avatar-img');
+                testRunner.assert(!image.hasAttribute('onerror'), 'no instala código inline');
+                image.dispatchEvent(new Event('error'));
+                testRunner.assert(!host.contains(image), 'el fallo de imagen revela las iniciales');
+                testRunner.assertEquals(host.querySelector('.header-user-initials').textContent, 'EC');
+            } finally {
+                host.remove();
+            }
         } finally { global.window.currentUser = prev; }
     },
 

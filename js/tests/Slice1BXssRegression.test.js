@@ -482,9 +482,11 @@ describe('Slice 1B — Cierre XSS en Vistas Principales y Fallback (REQ-R1B-01 .
 
     test('REQ-R1B-06: index.html fallback window.onerror construye DOM puro sin innerHTML ni onclick ni duplicados', () => {
         const html = fs.readFileSync(path.resolve(__dirname, '../../index.html'), 'utf8');
-        const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
-        expect(scriptMatch).not.toBeNull();
-        const executableScript = scriptMatch[1].replace(/\/\/.*$/gm, '');
+        const scripts = new DOMParser().parseFromString(html, 'text/html').scripts;
+        expect(Array.from(scripts).every(script => script.src && !script.textContent.trim())).toBe(true);
+        expect(html.match(/<script\b[^>]*>/i)?.[0]).toBe('<script src="js/boot-error-guard.js">');
+        const script = fs.readFileSync(path.resolve(__dirname, '../boot-error-guard.js'), 'utf8');
+        const executableScript = script.replace(/\/\/.*$/gm, '');
         expect(executableScript).not.toMatch(/innerHTML|insertAdjacentHTML|document\.write|\bimport\s/);
 
         const prevNotification = window.Notification;
@@ -492,7 +494,7 @@ describe('Slice 1B — Cierre XSS en Vistas Principales y Fallback (REQ-R1B-01 .
         const prevUnhandled = window.onunhandledrejection;
         try {
             window.Notification = undefined;
-            const evalFn = new Function(scriptMatch[1]);
+            const evalFn = new Function(script);
             evalFn();
 
             window.onerror('<img src=x onerror=alert(1)>', 'app.js', 12, 4, new Error('fail'));

@@ -1,3 +1,4 @@
+import './PettyCashDomActions.js';
 import { getProjectReconciliationSnapshot } from '../projects/ProjectReconciliationUI.js';
 /**
  * PettyCashUI — pantalla de Caja Chica (Fase 1, integración Paso 4 · opción C).
@@ -1393,7 +1394,7 @@ function _cameraBatchModal(session) {
                     style="min-height:44px;background:#263244;border:1px solid #475569;border-radius:9px;color:#f8fafc;font-weight:750;cursor:pointer;">Terminar</button>
                 <label style="min-height:44px;background:#06b6d4;border-radius:9px;color:#06202a;font-weight:850;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:8px;">
                     ${icons.get('camera', { size: 17 })} Otra foto
-                    <input type="file" accept="image/*" capture="environment" onchange="window.pcCameraBatchPhoto(this)" style="display:none;">
+                    <input type="file" accept="image/*" capture="environment" data-ui-change="pcCameraBatchPhoto" style="display:none;">
                 </label>
             </div>
         </div>
@@ -1419,13 +1420,13 @@ function _receiptSourcePickerModal(open) {
                     ${icons.get('image', { size: 28 })}
                     <span>Galería</span>
                     <small style="font-size:.68rem;font-weight:650;opacity:.8;">Fotos e imágenes</small>
-                    <input type="file" accept="image/*" multiple onchange="window.pcBatchPhotos(this)" style="display:none;">
+                    <input type="file" accept="image/*" multiple data-ui-change="pcBatchPhotos" style="display:none;">
                 </label>
                 <label style="min-height:112px;background:#263244;border:1px solid #475569;border-radius:12px;color:#f8fafc;font-weight:850;cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:9px;text-align:center;padding:14px;">
                     ${icons.get('folder-open', { size: 28 })}
                     <span>Archivos / PDF</span>
                     <small style="font-size:.68rem;font-weight:650;color:#94a3b8;">Imágenes y documentos</small>
-                    <input type="file" accept="image/*,application/pdf" multiple onchange="window.pcBatchPhotos(this)" style="display:none;">
+                    <input type="file" accept="image/*,application/pdf" multiple data-ui-change="pcBatchPhotos" style="display:none;">
                 </label>
             </div>
         </div>
@@ -1454,7 +1455,7 @@ function _projectBar(d, obra = { obraId: null, knownObraIds: [], obras: [] }) {
         : '';
     return `
     <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:18px;">
-        <select onchange="window.pcSelectProject(this.value)"
+        <select data-ui-change="pcSelectProject"
             style="flex:1;min-width:180px;background:#1e293b;color:#e2e8f0;border:1px solid #334155;border-radius:8px;padding:9px 12px;font-size:.95rem;">
             <option value="">— Selecciona un proyecto —</option>
             ${options}
@@ -1492,10 +1493,10 @@ function _compactTopbar(d, obra, proj) {
             : `Ver cajas de todas las obras (${view.hiddenCount} más)`}</button>` : '';
     const iconBtn = (fn, title, icon) => `<button type="button" class="pcn-icon-btn pcn-icon-btn--sm" data-app-fn="${fn}" title="${title}" aria-label="${title}">${icon}</button>`;
     return `<div class="pcn-topbar" data-pcn-topbar>
-        <select class="pcn-select" onchange="window.pcSelectProject(this.value)" aria-label="Caja chica">
+        <select class="pcn-select" data-ui-change="pcSelectProject" aria-label="Caja chica">
             <option value="">— Selecciona un proyecto —</option>${projectOptions}
         </select>
-        ${proj ? `<select class="pcn-select pcn-select--period" data-pcn-period onchange="window.pcSelectPeriod(this.value)" aria-label="Periodo">${periodOptions}</select>
+        ${proj ? `<select class="pcn-select pcn-select--period" data-pcn-period data-ui-change="pcSelectPeriod" aria-label="Periodo">${periodOptions}</select>
         <button type="button" class="pcn-link" data-app-fn="pcNewPeriod">+ Periodo</button>
         ${iconBtn('pcEditProject', 'Renombrar proyecto', '✏️')}${iconBtn('pcEditProjectFiscal', 'Datos fiscales del proyecto', '🧾')}${iconBtn('pcDeleteProject', 'Eliminar proyecto', '🗑️')}` : ''}
         <button type="button" class="pcn-link" data-app-fn="pcNewProject">+ Proyecto</button>
@@ -1603,6 +1604,16 @@ function _periodPanel(period, top = '') {
         return _periodPanelNew(period, { movs, visibleMovs, duplicatesByMovement, activeMovementBatchIds, summary: r, cerrada, editMov, top });
     }
 
+    return (renderLegacyPettyCashPeriodControls({ period, cerrada, d, periodForm, r, form, editMov, reviewMovs, duplicatesByMovement }) +
+        renderLegacyPettyCashHistory({
+            reviewMovs, movementSearchQuery, missingMatches, missingOnly, searchedMovs, duplicatesByMovement,
+            d, historyMovs, page, cerrada, activeMovementBatchIds
+        }));
+}
+
+function renderLegacyPettyCashPeriodControls({
+    period, cerrada, d, periodForm, r, form, editMov, reviewMovs, duplicatesByMovement
+}) {
     return `
     <div style="background:#0f172a;border:1px solid #1e293b;border-radius:14px;padding:16px;">
         <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:8px;">
@@ -1624,7 +1635,7 @@ function _periodPanel(period, top = '') {
                 </button>` : `
                 <label style="background:#8b5cf6;color:#fff;border-radius:8px;padding:8px 12px;font-weight:700;cursor:pointer;display:flex;align-items:center;gap:6px;" title="Tomar varias fotos consecutivas">
                     ${icons.get('camera', { size: 16 })} Cámara
-                    <input type="file" accept="image/*" capture="environment" onchange="window.pcCameraBatchPhoto(this)" style="display:none;">
+                    <input type="file" accept="image/*" capture="environment" data-ui-change="pcCameraBatchPhoto" style="display:none;">
                 </label>`}
                 <button type="button" data-app-fn="pcOpenReceiptSourcePicker"
                     style="background:#263244;color:#fff;border:1px solid #475569;border-radius:8px;padding:8px 12px;font-weight:700;cursor:pointer;display:flex;align-items:center;gap:6px;">
@@ -1650,7 +1661,14 @@ function _periodPanel(period, top = '') {
         ${form && !cerrada ? _movementForm(form) : ''}
         ${editMov ? _movementEditForm(editMov, cerrada) : ''}
         ${_reviewPendingMovementsTable(reviewMovs, cerrada, duplicatesByMovement)}
-        <section data-petty-cash-history style="margin-top:${reviewMovs.length ? '16px' : '0'};">
+`;
+}
+
+function renderLegacyPettyCashHistory({
+    reviewMovs, movementSearchQuery, missingMatches, missingOnly, searchedMovs, duplicatesByMovement, d,
+    historyMovs, page, cerrada, activeMovementBatchIds
+}) {
+    return `        <section data-petty-cash-history style="margin-top:${reviewMovs.length ? '16px' : '0'};">
         <div style="font-size:.72rem;font-weight:850;letter-spacing:.06em;color:#94a3b8;margin:0 0 8px;text-transform:uppercase;">Historial del período</div>
         ${_movementSearchControl(movementSearchQuery, { count: missingMatches.length, active: missingOnly })}
         ${_duplicateSummary(searchedMovs, duplicatesByMovement)}
@@ -1826,11 +1844,11 @@ function _movementForm(form) {
                     : `<div style="display:flex;gap:8px;flex-wrap:wrap;">
                         <label style="display:inline-flex;align-items:center;gap:6px;background:#1e293b;border:1px solid #334155;color:#cbd5e1;border-radius:7px;padding:8px 12px;cursor:pointer;font-size:.85rem;">
                             ${icons.get('camera', { size: 16 })} Tomar foto
-                            <input type="file" accept="image/*" capture="environment" onchange="window.pcPhotoNew(this)" style="display:none;">
+                            <input type="file" accept="image/*" capture="environment" data-ui-change="pcPhotoNew" style="display:none;">
                         </label>
                         <label style="display:inline-flex;align-items:center;gap:6px;background:#1e293b;border:1px solid #334155;color:#cbd5e1;border-radius:7px;padding:8px 12px;cursor:pointer;font-size:.85rem;">
                             ${icons.get('image', { size: 16 })} Elegir imagen o PDF
-                            <input type="file" accept="image/*,application/pdf" onchange="window.pcPhotoNew(this)" style="display:none;">
+                            <input type="file" accept="image/*,application/pdf" data-ui-change="pcPhotoNew" style="display:none;">
                         </label>
                        </div>`}
             </div>` : `
@@ -1979,11 +1997,11 @@ function _movementEditForm(mov, cerrada) {
                 ${ro ? '' : `
                     <label style="background:#1e293b;border:1px solid #334155;color:#cbd5e1;border-radius:7px;padding:6px 10px;cursor:pointer;font-size:.8rem;">
                         ${icons.get('camera', { size: 15 })} Cámara
-                        <input type="file" accept="image/*" capture="environment" onchange="window.pcPhotoEdit(this)" style="display:none;">
+                        <input type="file" accept="image/*" capture="environment" data-ui-change="pcPhotoEdit" style="display:none;">
                     </label>
                     <label style="background:#1e293b;border:1px solid #334155;color:#cbd5e1;border-radius:7px;padding:6px 10px;cursor:pointer;font-size:.8rem;">
                         ${icons.get('image', { size: 15 })} Imagen o PDF
-                        <input type="file" accept="image/*,application/pdf" onchange="window.pcPhotoEdit(this)" style="display:none;">
+                        <input type="file" accept="image/*,application/pdf" data-ui-change="pcPhotoEdit" style="display:none;">
                     </label>`}
                 ${(!ro && (mov.receiptStatus || pc()._editPhoto)) ? `<button type="button" data-app-fn="pcRescanReceipt" data-arg="${mov.id}" style="background:#8b5cf6;color:#fff;border:none;border-radius:7px;padding:6px 10px;font-weight:700;cursor:pointer;">⚡ Re-escanear con IA</button>` : ''}
                 ${pc()._rescanStatus ? `<span style="font-size:.72rem;color:#a78bfa;">${esc(pc()._rescanStatus)}</span>` : ''}
@@ -2016,7 +2034,7 @@ function _movementSearchControl(query, missing = null) {
             class="employee-search-input petty-cash-search-input"
             aria-label="Buscar movimientos del periodo"
             placeholder="Buscar por número, proveedor, NCF, fecha o monto..."
-            oninput="window.pcSetMovementSearch(this.value)"
+            data-ui-input="pcSetMovementSearch"
             style="width:100%;min-height:44px;background:#172033;color:#f8fafc;border:1px solid #334155;border-radius:9px;padding:8px ${query ? '52px' : '12px'} 8px 38px;font-size:.82rem;outline:none;">
         ${query ? `<button type="button" data-app-fn="pcClearMovementSearch" aria-label="Limpiar búsqueda"
             style="position:absolute;right:0;top:50%;transform:translateY(-50%);width:44px;height:44px;background:#334155;color:#fff;border:none;border-radius:7px;display:grid;place-items:center;cursor:pointer;">✕</button>` : ''}
@@ -2041,7 +2059,7 @@ function _movementSortControls(d, count, totalCount = count) {
         <div style="display:flex;align-items:flex-end;gap:8px;flex:1;justify-content:flex-end;min-width:min(100%,280px);">
             <label style="display:flex;flex-direction:column;gap:4px;flex:1;max-width:220px;font-size:.62rem;font-weight:800;letter-spacing:.05em;color:#64748b;">
                 ORDENAR
-                <select aria-label="Ordenar registros" onchange="window.pcSetMovementSort(this.value)"
+                <select aria-label="Ordenar registros" data-ui-change="pcSetMovementSort"
                     style="width:100%;min-height:38px;background:#263244;color:#f8fafc;border:1px solid #475569;border-radius:8px;padding:7px 30px 7px 10px;font-size:.78rem;font-weight:700;">
                     <option value="recordNumber" ${sort.field === 'recordNumber' ? 'selected' : ''}>Número de registro</option>
                     <option value="invoiceDate" ${sort.field === 'invoiceDate' ? 'selected' : ''}>Fecha de factura</option>

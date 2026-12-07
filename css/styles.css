@@ -6409,4 +6409,95 @@
     }
 }
 
+/* REQ-R2B-01: interaction formerly declared on the markup. */
+.hover-dark-overlay:hover {
+    background: rgba(0,0,0,0.4) !important;
+}
 
+/* REQ-R2B-01: interaction formerly declared on the markup. */
+.hover-danger-fill:hover {
+    background: #ef4444 !important;
+    color: #fff !important;
+}
+
+/* REQ-R2B-01: interaction formerly declared on the markup. */
+.hover-accent-panel:hover {
+    border-color: #06b6d4 !important;
+    background: rgba(6, 182, 212, 0.1) !important;
+}
+
+/* REQ-R2B-01: interaction formerly declared on the markup. */
+.hover-scale-up:hover {
+    transform: scale(1.05) !important;
+}
+
+/* REQ-R2B-01: interaction formerly declared on the markup. */
+.hover-amber-lift:hover {
+    transform: translateY(-2px) !important;
+    box-shadow: 0 4px 12px rgba(245, 158, 11, 0.3) !important;
+}
+
+/* REQ-R2B-01: interaction formerly declared on the markup. */
+.hover-danger-solid:hover {
+    background: #dc2626 !important;
+}
+
+/* REQ-R2B-02: interaction formerly declared on the markup. */
+.hover-loan-picker:hover {
+    background: #0f172a !important;
+}
+
+/* REQ-R2B-02: interaction formerly declared on the markup. */
+.hover-loan-highlight:hover {
+    border-color: rgb(16, 185, 115) !important;
+    opacity: 1 !important;
+}
+
+/* REQ-R2B-02: interaction formerly declared on the markup. */
+.hover-muted-border:hover {
+    border-color: #94a3b8 !important;
+}
+
+/* REQ-R2B-01: interaction formerly declared on the markup. */
+.hover-accent-border:hover {
+    border-color: #06b6d4 !important;
+}
+
+/* REQ-R2B-01: interaction formerly declared on the markup. */
+.hover-export-dismiss:hover {
+    background: #334155 !important;
+    color: #f1f5f9 !important;
+}
+
+/* REQ-R2B-01: interaction formerly declared on the markup. */
+.hover-slate-panel:hover {
+    background: #334155 !important;
+}
+
+/* REQ-R2B-01: interaction formerly declared on the markup. */
+.hover-success-border:hover {
+    border-color: #10b981 !important;
+}
+
+/* REQ-R2C-03: interaction formerly declared on the markup. */
+.hover-calendar-day:hover {
+    transform: scale(1.05) !important;
+    box-shadow: 0 4px 12px rgba(0,0,0,0.3) !important;
+}
+
+/* REQ-R2C-03: interaction formerly declared on the markup. */
+.hover-holiday-panel:hover {
+    border-color: #06b6d4 !important;
+    background: #334155 !important;
+}
+
+/* REQ-R2C-03: interaction formerly declared on the markup. */
+.hover-profile-action:hover {
+    background: rgba(6,182,212,0.15) !important;
+    border-color: rgba(6,182,212,0.3) !important;
+}
+
+/* REQ-R2C-03: interaction formerly declared on the markup. */
+.hover-profile-card:hover {
+    background: #1a2332 !important;
+}

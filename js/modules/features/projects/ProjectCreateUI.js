@@ -1,3 +1,4 @@
+import '../../utils/DelegatedEvents.js';
 import { projectSetupService } from './ProjectSetupService.js';
 import { mountProjectOnboarding } from './ProjectOnboarding.js';
 import { attachProjectDialogA11y } from './ProjectDialogA11y.js';
@@ -37,7 +38,7 @@ export function renderProjectCreateFormHTML() {
                 <button type="button" class="project-icon-btn" data-project-create-cancel aria-label="Cancelar">${ICONS.close}</button>
             </div>
             <p class="project-create-copy">Asistente mínimo: el nuevo proyecto comenzará con asistencia, nómina y caja vacías.</p>
-            <form data-project-create-element onsubmit="return false;">
+            <form data-project-create-element data-prevent-submit>
                 <div class="project-field" style="margin-top:0">
                     <label for="project-create-name-input">Nombre del proyecto</label>
                     <input id="project-create-name-input" type="text" data-project-create-name maxlength="80" placeholder="Ej. Torre Mirador, Obra Las Acacias" autocomplete="off">

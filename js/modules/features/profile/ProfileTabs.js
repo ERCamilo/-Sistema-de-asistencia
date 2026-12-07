@@ -61,6 +61,15 @@ export function ProfileTabNomina(emp) {
         draft: state.employeeProfile.manualAdjustmentDraft || null
     });
 
+    return (renderProfilePayrollPeriod(startFormatted, endFormatted, lastPayment) +
+        renderProfilePayrollDetails({
+            workedDays, totalHours, totalOvertime, payroll, scheduledAdjustmentsHTML, deductionsHTML,
+            bonusesHTML, advancesHTML
+        }) +
+        renderProfilePayrollNetTotal(payroll));
+}
+
+function renderProfilePayrollPeriod(startFormatted, endFormatted, lastPayment) {
     return `<div style="display: flex; flex-direction: column; gap: 20px;">
         <!-- Selector de Período -->
         <div style="background: #1e293b; padding: 16px; border-radius: 8px; border: 1px solid #334155;">
@@ -111,14 +120,14 @@ export function ProfileTabNomina(emp) {
             </div>
         </div>
 
-        <!-- Tarjetas Estadísticas -->
-        <div class="profile-stats-row">
-            <div class="profile-stat-card"><span>Días</span><strong>${workedDays || 0}</strong></div>
-            <div class="profile-stat-card"><span>Horas</span><strong>${Math.round(totalHours)}h</strong></div>
-            <div class="profile-stat-card"><span>Extras</span><strong>${Math.round(totalOvertime)}h</strong></div>
-        </div>
+`;
+}
 
-        <!-- Resumen de Ganancias -->
+function renderProfilePayrollDetails({
+    workedDays, totalHours, totalOvertime, payroll, scheduledAdjustmentsHTML,
+    deductionsHTML, bonusesHTML, advancesHTML
+}) {
+    return renderProfilePayrollStatistics(workedDays, totalHours, totalOvertime) + `        <!-- Resumen de Ganancias -->
         <div class="profile-earnings-row">
             <div class="profile-gross-card">
                 <div class="profile-earnings-label">TOTAL BRUTO</div>
@@ -144,11 +153,76 @@ export function ProfileTabNomina(emp) {
         const restDayFactor = toFiniteNumber(b.restDayFactor, 1.5, true);
         const holidayFactor = toFiniteNumber(state.settings?.holidayFactor, 2, true);
         const regularHoursPerDay = toFiniteNumber(getActivePayrollSettings(state).regularHoursPerDay, 8, true);
-        return `<div data-position-id="${safePosId}"
+        return (renderProfilePayrollPositionHeader({
+            safePosId, posColor, isExpanded, b, regularHoursPerDay, overtimeFactor, restDayFactor,
+            holidayFactor
+        }) +
+            renderProfilePayrollPositionTotals(b));
+    }).join('')}
+
+            <div style="border-top: 2px solid #06b6d4; padding-top: 12px; margin-top: 12px;">
+                <div style="display: flex; justify-content: space-between; align-items: center;">
+                    <span style="font-size: 0.95rem; font-weight: 700; color: #f1f5f9;">TOTAL BRUTO:</span>
+                    <span style="font-size: 1.5rem; font-weight: 700; color: #06b6d4;">${formatCurrency(payroll.bruto)}</span>
+                </div>
+            </div>
+        </div>
+
+        <!-- Planes programados guardados en el empleado -->
+        ${scheduledAdjustmentsHTML}
+
+        <!-- Deducciones / Bonos / Adelantos (HTML generado por app.js) -->
+        <div id="deductions-section" style="background: #1e293b; padding: 16px; border-radius: 8px; border: 1px solid #334155; margin-bottom: 16px;">${deductionsHTML}</div>
+        <div id="bonuses-section" style="background: #1e293b; padding: 16px; border-radius: 8px; border: 1px solid #334155; margin-bottom: 16px;">${bonusesHTML}</div>
+        <div id="advances-section" style="background: #1e293b; padding: 16px; border-radius: 8px; border: 1px solid #334155;">${advancesHTML}</div>
+`;
+}
+
+function renderProfilePayrollStatistics(workedDays, totalHours, totalOvertime) {
+    return `        <!-- Tarjetas Estadísticas -->
+        <div class="profile-stats-row">
+            <div class="profile-stat-card"><span>Días</span><strong>${workedDays || 0}</strong></div>
+            <div class="profile-stat-card"><span>Horas</span><strong>${Math.round(totalHours)}h</strong></div>
+            <div class="profile-stat-card"><span>Extras</span><strong>${Math.round(totalOvertime)}h</strong></div>
+        </div>
+
+`;
+}
+
+function renderProfilePayrollNetTotal(payroll) {
+    return `
+        <!-- Total Neto -->
+        <div id="neto-total" style="background: linear-gradient(135deg, #10b981, #06b6d4); padding: 20px; border-radius: 8px;">
+            <div style="display: flex; justify-content: space-between; align-items: center;">
+                <div>
+                    <div style="font-size: 0.875rem; color: rgba(0,0,0,0.7); font-weight: 600; margin-bottom: 4px;">💰 NETO A PAGAR</div>
+                    <div style="font-size: 2rem; font-weight: 900; color: #000;">${formatCurrency(payroll.neto)}</div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Acciones -->
+        <div style="display: flex; flex-wrap: wrap; gap: 12px;">
+            <button type="button" data-app-fn="pdf-soon" style="flex: 1; min-width: 200px; padding: 12px 16px; background: #1e293b; border: 1px solid #06b6d4; border-radius: 8px; color: #06b6d4; font-weight: 700; cursor: pointer; font-size: 0.875rem;">
+                📄 Generar Recibo PDF
+            </button>
+            <button type="button" data-app-fn="wa-soon" style="flex: 1; min-width: 200px; padding: 12px 16px; background: linear-gradient(135deg, #25D366, #128C7E); border: none; border-radius: 8px; color: #fff; font-weight: 700; cursor: pointer; font-size: 0.875rem;">
+                💬 Enviar por WhatsApp
+            </button>
+            <button type="button" data-app-fn="markAsPaid" style="flex: 1; min-width: 200px; padding: 12px 16px; background: linear-gradient(135deg, #f59e0b, #fbbf24); border: none; border-radius: 8px; color: #000; font-weight: 700; cursor: pointer; font-size: 0.875rem;">
+                ✅ Marcar como Pagado
+            </button>
+        </div>
+    </div>`;
+}
+
+function renderProfilePayrollPositionHeader({
+    safePosId, posColor, isExpanded, b, regularHoursPerDay, overtimeFactor, restDayFactor, holidayFactor
+}) {
+    return `<div data-position-id="${safePosId}"
                      style="background: #0f172a; padding: 12px; border-radius: 8px; border-left: 4px solid ${posColor}; margin-bottom: 12px; cursor: pointer; transition: all 0.2s;"
                      role="button" tabindex="0" data-app-fn="togglePositionBreakdown" data-arg="${safePosId}"
-                     onmouseover="this.style.background='#1a2332'"
-                     onmouseout="this.style.background='#0f172a'">
+                     class="hover-profile-card">
 
                     <div style="display: flex; justify-content: space-between; align-items: center;">
                         <div style="display: flex; align-items: center; gap: 10px;">
@@ -193,7 +267,11 @@ export function ProfileTabNomina(emp) {
                             </div>` : ''}
                         </div>
 
-                        <div style="border-top: 1px solid #334155; padding-top: 8px; margin-top: 8px;">
+`;
+}
+
+function renderProfilePayrollPositionTotals(b) {
+    return `                        <div style="border-top: 1px solid #334155; padding-top: 8px; margin-top: 8px;">
                             <div style="display: flex; justify-content: space-between; align-items: center;">
                                 <span style="font-size: 0.875rem; color: #94a3b8;">Subtotal:</span>
                                 <span style="font-size: 1.125rem; font-weight: 700; color: #06b6d4;">${formatCurrency(b.subtotal)}</span>
@@ -201,47 +279,6 @@ export function ProfileTabNomina(emp) {
                         </div>
                     </div>
                 </div>`;
-    }).join('')}
-
-            <div style="border-top: 2px solid #06b6d4; padding-top: 12px; margin-top: 12px;">
-                <div style="display: flex; justify-content: space-between; align-items: center;">
-                    <span style="font-size: 0.95rem; font-weight: 700; color: #f1f5f9;">TOTAL BRUTO:</span>
-                    <span style="font-size: 1.5rem; font-weight: 700; color: #06b6d4;">${formatCurrency(payroll.bruto)}</span>
-                </div>
-            </div>
-        </div>
-
-        <!-- Planes programados guardados en el empleado -->
-        ${scheduledAdjustmentsHTML}
-
-        <!-- Deducciones / Bonos / Adelantos (HTML generado por app.js) -->
-        <div id="deductions-section" style="background: #1e293b; padding: 16px; border-radius: 8px; border: 1px solid #334155; margin-bottom: 16px;">${deductionsHTML}</div>
-        <div id="bonuses-section" style="background: #1e293b; padding: 16px; border-radius: 8px; border: 1px solid #334155; margin-bottom: 16px;">${bonusesHTML}</div>
-        <div id="advances-section" style="background: #1e293b; padding: 16px; border-radius: 8px; border: 1px solid #334155;">${advancesHTML}</div>
-
-        <!-- Total Neto -->
-        <div id="neto-total" style="background: linear-gradient(135deg, #10b981, #06b6d4); padding: 20px; border-radius: 8px;">
-            <div style="display: flex; justify-content: space-between; align-items: center;">
-                <div>
-                    <div style="font-size: 0.875rem; color: rgba(0,0,0,0.7); font-weight: 600; margin-bottom: 4px;">💰 NETO A PAGAR</div>
-                    <div style="font-size: 2rem; font-weight: 900; color: #000;">${formatCurrency(payroll.neto)}</div>
-                </div>
-            </div>
-        </div>
-
-        <!-- Acciones -->
-        <div style="display: flex; flex-wrap: wrap; gap: 12px;">
-            <button type="button" data-app-fn="pdf-soon" style="flex: 1; min-width: 200px; padding: 12px 16px; background: #1e293b; border: 1px solid #06b6d4; border-radius: 8px; color: #06b6d4; font-weight: 700; cursor: pointer; font-size: 0.875rem;">
-                📄 Generar Recibo PDF
-            </button>
-            <button type="button" data-app-fn="wa-soon" style="flex: 1; min-width: 200px; padding: 12px 16px; background: linear-gradient(135deg, #25D366, #128C7E); border: none; border-radius: 8px; color: #fff; font-weight: 700; cursor: pointer; font-size: 0.875rem;">
-                💬 Enviar por WhatsApp
-            </button>
-            <button type="button" data-app-fn="markAsPaid" style="flex: 1; min-width: 200px; padding: 12px 16px; background: linear-gradient(135deg, #f59e0b, #fbbf24); border: none; border-radius: 8px; color: #000; font-weight: 700; cursor: pointer; font-size: 0.875rem;">
-                ✅ Marcar como Pagado
-            </button>
-        </div>
-    </div>`;
 }
 
 // ─── Tab: Resumen ────────────────────────────────────────────────────────────
@@ -262,6 +299,11 @@ export function ProfileTabResumen(emp) {
 
     const monthlyEst = calculateMonthlyEstimate(emp);
 
+    return (renderProfileOverviewDetails(positions, monthlyEst, emp, hireDate, lastPayment) +
+        renderProfileOverviewNotes(emp));
+}
+
+function renderProfileOverviewDetails(positions, monthlyEst, emp, hireDate, lastPayment) {
     return `<div style="display: flex; flex-direction: column; gap: 20px;">
         <div style="background: #1e293b; padding: 16px; border-radius: 8px; border: 1px solid #334155;">
             <div style="font-size: 0.875rem; font-weight: 700; color: #06b6d4; margin-bottom: 12px;">
@@ -302,8 +344,7 @@ export function ProfileTabResumen(emp) {
                     <span style="color: #94a3b8;">Contratado:</span>
                     <span style="color: #f1f5f9; font-weight: 600; cursor:pointer; padding:4px 10px; border-radius:6px; background:rgba(6,182,212,0.1); border:1px solid rgba(6,182,212,0.2); transition:all 0.2s;"
                           role="button" tabindex="0" data-app-fn="toggle-profile-hire-date-picker"
-                          onmouseover="this.style.background='rgba(6,182,212,0.15)'; this.style.borderColor='rgba(6,182,212,0.3)';"
-                          onmouseout="this.style.background='rgba(6,182,212,0.1)'; this.style.borderColor='rgba(6,182,212,0.2)';">
+                          class="hover-profile-action">
                         ${hireDate} 📅
                     </span>
                 </div>
@@ -314,7 +355,11 @@ export function ProfileTabResumen(emp) {
             </div>
         </div>
 
-        ${emp.notes ? `<div style="background: #1e293b; padding: 16px; border-radius: 8px; border: 1px solid #334155;">
+`;
+}
+
+function renderProfileOverviewNotes(emp) {
+    return `        ${emp.notes ? `<div style="background: #1e293b; padding: 16px; border-radius: 8px; border: 1px solid #334155;">
             <div style="font-size: 0.875rem; font-weight: 700; color: #06b6d4; margin-bottom: 12px;">
                 📝 NOTAS
             </div>

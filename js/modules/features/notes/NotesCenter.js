@@ -1,3 +1,4 @@
+import './NotesDomActions.js';
 import { state } from '../../core/AppState.js';
 import { formatDateShort } from '../../utils/DateUtils.js';
 import { escapeHTML, escapeAttr } from '../../utils/Sanitize.js';
@@ -85,7 +86,7 @@ export function NotesCenter() {
                 ${Object.entries(folderNames).map(([folder, label]) => button(label, 'notesChooseFolder', folder, `aria-pressed="${folder === view.folder}"`)).join('')}
                 ${employeeId ? button('Todos los empleados', 'backToNotesList') : ''}
             </nav>` : ''}
-            ${inList && view.searching ? `<label class="notes-center__search"><span>Buscar notas</span><input id="notes-search" type="search" autocomplete="off" placeholder="Nombre, número o texto" value="${escapeAttr(view.search)}" oninput="notesChangeSearch(this.value)"></label>` : ''}
+            ${inList && view.searching ? `<label class="notes-center__search"><span>Buscar notas</span><input id="notes-search" type="search" autocomplete="off" placeholder="Nombre, número o texto" value="${escapeAttr(view.search)}" data-ui-input="notesChangeSearch"></label>` : ''}
             <div class="notes-center__body">${body}</div>
             ${inList && view.folder === 'active' ? `<footer class="notes-center__footer">${button('+ Nueva nota', 'notesChooseEmployee', '', 'class="notes-center__primary"')}</footer>` : ''}
             ${view.undo ? `<aside class="notes-center__feedback"><span role="status">${view.undo.message}</span>${button('Deshacer', 'undoNoteCard')}${button('×', 'notesDismissFeedback', '', 'aria-label="Cerrar aviso"')}</aside>` : ''}

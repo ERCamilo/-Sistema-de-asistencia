@@ -1,3 +1,4 @@
+import './SettingsDomActions.js';
 /**
  * SettingsDataTab.js - Componente de la pestaña Datos, Sincronización y Backups
  * Estilo visual: SyncCenter (stg-* classes)
@@ -14,6 +15,12 @@ export function SettingsDataTab(context) {
     const currentUser = context.currentUser;
     const initials = (currentUser?.displayName || 'Usuario').trim().split(/\s+/).slice(0, 2).map(part => part[0] || '').join('').toUpperCase();
 
+    return (renderSettingsCloudAndBackup(currentUser, initials, state, context) +
+        renderSettingsStorageAndImport(state, currentUser) +
+        renderSettingsLocalCleanup());
+}
+
+function renderSettingsCloudAndBackup(currentUser, initials, state, context) {
     return `
                     <!-- Sincronización con Firebase (Google) -->
                     <div class="stg-panel ${currentUser ? 'connected' : ''}">
@@ -29,69 +36,8 @@ export function SettingsDataTab(context) {
                                 <img src="https://www.gstatic.com/firebasejs/ui/2.0.0/images/auth/google.svg" width="20" height="20">
                                 Continuar con Google
                             </button>
-                        ` : `
-                            <div class="stg-user-card">
-                                <span class="stg-account-avatar" aria-hidden="true" data-memo-f="${escapeAttr(JSON.stringify(['account-avatar', currentUser.uid || currentUser.email, currentUser.displayName, currentUser.photoURL]))}">
-                                    <span>${escapeHTML(initials)}</span>
-                                    ${currentUser.photoURL ? `<img src="${escapeAttr(currentUser.photoURL)}" alt="" onerror="this.remove()">` : ''}
-                                </span>
-                                <div class="stg-user-card-info">
-                                    <div class="stg-user-card-name">${escapeHTML(currentUser.displayName || 'Usuario')}</div>
-                                    <div class="stg-user-card-email">${escapeHTML(currentUser.email)}</div>
-                                </div>
-                                <button type="button" data-settings-action="logout-firebase" style="padding: 6px 12px; background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.2); color: #ef4444; border-radius: 6px; font-size: 0.75rem; cursor: pointer;">
-                                    Salir
-                                </button>
-                            </div>
-
-                            <!-- Herramientas de Nube -->
-                            <div class="stg-card-title">Respaldos en la nube</div>
-                            <div class="stg-actions-grid">
-                                <button type="button" data-settings-action="sync-firebase-now" class="stg-action">
-                                    <span class="stg-action-icon blue">&#8635;</span>
-                                    <span class="stg-action-copy">
-                                        <strong>Sincronizar datos</strong>
-                                        <small>Sincronizar estado actual con la nube.</small>
-                                    </span>
-                                </button>
-                                <button type="button" data-settings-action="sync-history-now" class="stg-action">
-                                    <span class="stg-action-icon cyan">&#128197;</span>
-                                    <span class="stg-action-copy">
-                                        <strong>Sincronizar historial</strong>
-                                        <small>Sincronizar historial completo.</small>
-                                    </span>
-                                </button>
-                                <button type="button" data-settings-action="create-firebase-snapshot" class="stg-action span-2">
-                                    <span class="stg-action-icon green">&#9679;</span>
-                                    <span class="stg-action-copy">
-                                        <strong>Crear copia de respaldo</strong>
-                                        <small>Guarda una copia manual del estado actual.</small>
-                                    </span>
-                                </button>
-                            </div>
-                            
-                            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-top: 12px;">
-                                <div class="form-group" style="margin-bottom: 0;">
-                                    <label class="form-label" style="font-size: 0.78rem; color: var(--stg-text-secondary); margin-bottom: 6px; display: block;">Copias automáticas</label>
-                                    <select id="backupFrequency" onchange="updateBackupFrequency(this.value)" class="form-input" style="padding: 9px 36px 9px 12px; font-size: 0.88rem; line-height: 1.4; height: auto;">
-                                        <option value="none" ${state.settings?.backupFrequency === 'none' ? 'selected' : ''}>Desactivado</option>
-                                        <option value="daily" ${state.settings?.backupFrequency === 'daily' ? 'selected' : ''}>Diario</option>
-                                        <option value="weekly" ${state.settings?.backupFrequency === 'weekly' ? 'selected' : ''}>Semanal</option>
-                                        <option value="monthly" ${state.settings?.backupFrequency === 'monthly' ? 'selected' : ''}>Mensual</option>
-                                    </select>
-                                </div>
-                                <div class="form-group" style="margin-bottom: 0;">
-                                    <label class="form-label" style="font-size: 0.78rem; color: var(--stg-text-secondary); margin-bottom: 6px; display: block;">Frecuencia de actualización</label>
-                                    <select id="mirrorCadence" onchange="updateMirrorCadence(this.value)" class="form-input" style="padding: 9px 36px 9px 12px; font-size: 0.88rem; line-height: 1.4; height: auto;">
-                                        <option value="instant" ${state.settings?.mirrorCadence === 'instant' ? 'selected' : ''}>Instantáneo (Sin espera)</option>
-                                        <option value="1m" ${state.settings?.mirrorCadence === '1m' ? 'selected' : ''}>1 min (Rápido)</option>
-                                        <option value="5m" ${(state.settings?.mirrorCadence === '5m' || !state.settings?.mirrorCadence) ? 'selected' : ''}>5 min (Recomendado)</option>
-                                        <option value="15m" ${state.settings?.mirrorCadence === '15m' ? 'selected' : ''}>15 min (Ahorro)</option>
-                                        <option value="manual" ${state.settings?.mirrorCadence === 'manual' ? 'selected' : ''}>Solo al cerrar / Manual</option>
-                                    </select>
-                                </div>
-                            </div>
-                        `}
+                        ` : (renderSettingsCloudAccount(currentUser, initials) +
+                            renderSettingsCloudBackupFields(state))}
                     </div>
 
                     <!-- Historial de Snapshots -->
@@ -127,20 +73,24 @@ export function SettingsDataTab(context) {
                             </div>
 
                             <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px;">
-                                <!-- Sistema de Almacenamiento -->
+`;
+}
+
+function renderSettingsStorageAndImport(state, currentUser) {
+    return `                                <!-- Sistema de Almacenamiento -->
                                 <div class="stg-card" data-settings-storage-section>
                                     <h4 class="stg-card-title">Almacenamiento de este dispositivo</h4>
                                     ${StorageCard()}
                                     <div class="stg-card-title">Dónde guardar los datos principales</div>
                                     <div style="display: flex; gap: 8px; margin-bottom: 12px;">
                                         <label style="flex: 1; cursor: pointer;">
-                                            <input type="radio" name="storageTypeData" value="localStorage" ${!state.useIndexedDB ? 'checked' : ''} onchange="handleStorageTypeChange(this.value)" style="display: none;">
+                                            <input type="radio" name="storageTypeData" value="localStorage" ${!state.useIndexedDB ? 'checked' : ''} data-ui-change="handleStorageTypeChange" style="display: none;">
                                             <div style="padding: 10px; background: ${!state.useIndexedDB ? 'var(--stg-accent)' : 'var(--stg-card-bg)'}; border-radius: 8px; text-align: center; border: 1px solid ${!state.useIndexedDB ? 'var(--stg-accent)' : 'var(--stg-border-card)'};">
                                                 <div style="font-weight: 600; font-size: 0.9rem; color: ${!state.useIndexedDB ? 'var(--on-accent)' : 'var(--text-dim)'};">Local</div>
                                             </div>
                                         </label>
                                         <label style="flex: 1; cursor: pointer;">
-                                            <input type="radio" name="storageTypeData" value="indexedDB" ${state.useIndexedDB ? 'checked' : ''} onchange="handleStorageTypeChange(this.value)" style="display: none;">
+                                            <input type="radio" name="storageTypeData" value="indexedDB" ${state.useIndexedDB ? 'checked' : ''} data-ui-change="handleStorageTypeChange" style="display: none;">
                                             <div style="padding: 10px; background: ${state.useIndexedDB ? 'var(--stg-accent)' : 'var(--stg-card-bg)'}; border-radius: 8px; text-align: center; border: 1px solid ${state.useIndexedDB ? 'var(--stg-accent)' : 'var(--stg-border-card)'};">
                                                 <div style="font-weight: 600; font-size: 0.9rem; color: ${state.useIndexedDB ? 'var(--on-accent)' : 'var(--text-dim)'};">IndexedDB</div>
                                             </div>
@@ -154,7 +104,7 @@ export function SettingsDataTab(context) {
                                     <div class="stg-card-title" style="margin-bottom: 2px;">Archivo de respaldo (.json)</div>
                                     <button type="button" data-settings-action="export-data" class="btn-secondary" style="width: 100%; justify-content: center; padding: 10px; border-radius: 8px;">Descargar respaldo</button>
                                     <button type="button" data-settings-action="open-import-input" class="btn-secondary" style="width: 100%; justify-content: center; padding: 10px; border-radius: 8px;">Cargar respaldo</button>
-                                    <input type="file" id="import-file-input" accept=".json" style="display: none;" onchange="importData(event)">
+                                    <input type="file" id="import-file-input" accept=".json" style="display: none;" data-ui-change="importData">
                                 </div>
                             </div>
 
@@ -169,7 +119,35 @@ export function SettingsDataTab(context) {
                         </div>
 
                         <!-- Datos en la Nube -->
-                        ${currentUser ? `
+                        ${currentUser ? (renderSettingsLocalModeIntro() +
+                            renderSettingsLocalModeActions()) : ''}
+                    </div>
+
+`;
+}
+
+function renderSettingsLocalCleanup() {
+    return `                    <!-- Limpieza de datos locales (aparece siempre) -->
+                    <div class="stg-panel">
+                        <div class="stg-header">
+                            <div>
+                                <h3>Limpieza de datos</h3>
+                            </div>
+                        </div>
+                        <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
+                            <span style="font-size: 0.8rem; color: #94a3b8; flex: 1; min-width: 200px; line-height: 1.5;">
+                                Elimina el historial de asistencia de empleados que ya <strong style="color:#cbd5e1;">fueron borrados</strong> y cuyos registros quedaron sueltos. No afecta a los empleados actuales.
+                            </span>
+                            <button type="button" data-settings-action="purge-orphan-attendance" class="btn-secondary" style="padding: 8px 16px; font-size: 0.8rem; white-space: nowrap; border-color: rgba(239,68,68,0.3); color: #fca5a5;">
+                                Eliminar historial de empleados borrados
+                            </button>
+                        </div>
+                    </div>
+            `;
+}
+
+function renderSettingsLocalModeIntro() {
+    return `
                         <div class="stg-panel connected">
                             <div class="stg-header">
                                 <div>
@@ -219,31 +197,86 @@ export function SettingsDataTab(context) {
                                         Borrar Todos los Manuales
                                     </button>
                                 </div>
-                                <p style="margin: 8px 0 0 0; font-size: 0.65rem; color: var(--stg-text-secondary);">
+`;
+}
+
+function renderSettingsLocalModeActions() {
+    return `                                <p style="margin: 8px 0 0 0; font-size: 0.65rem; color: var(--stg-text-secondary);">
                                     * Las versiones marcadas como 'Protegidas' (p. ej. pre-restauración) no se borrarán.
                                 </p>
                             </div>
                         </div>
-                        ` : ''}
-                    </div>
+                        `;
+}
 
-                    <!-- Limpieza de datos locales (aparece siempre) -->
-                    <div class="stg-panel">
-                        <div class="stg-header">
-                            <div>
-                                <h3>Limpieza de datos</h3>
+function renderSettingsCloudAccount(currentUser, initials) {
+    return `
+                            <div class="stg-user-card">
+                                <span class="stg-account-avatar" aria-hidden="true" data-memo-f="${escapeAttr(JSON.stringify(['account-avatar', currentUser.uid || currentUser.email, currentUser.displayName, currentUser.photoURL]))}">
+                                    <span>${escapeHTML(initials)}</span>
+                                    ${currentUser.photoURL ? `<img src="${escapeAttr(currentUser.photoURL)}" alt="" data-img-fallback="remove">` : ''}
+                                </span>
+                                <div class="stg-user-card-info">
+                                    <div class="stg-user-card-name">${escapeHTML(currentUser.displayName || 'Usuario')}</div>
+                                    <div class="stg-user-card-email">${escapeHTML(currentUser.email)}</div>
+                                </div>
+                                <button type="button" data-settings-action="logout-firebase" style="padding: 6px 12px; background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.2); color: #ef4444; border-radius: 6px; font-size: 0.75rem; cursor: pointer;">
+                                    Salir
+                                </button>
                             </div>
-                        </div>
-                        <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
-                            <span style="font-size: 0.8rem; color: #94a3b8; flex: 1; min-width: 200px; line-height: 1.5;">
-                                Elimina el historial de asistencia de empleados que ya <strong style="color:#cbd5e1;">fueron borrados</strong> y cuyos registros quedaron sueltos. No afecta a los empleados actuales.
-                            </span>
-                            <button type="button" data-settings-action="purge-orphan-attendance" class="btn-secondary" style="padding: 8px 16px; font-size: 0.8rem; white-space: nowrap; border-color: rgba(239,68,68,0.3); color: #fca5a5;">
-                                Eliminar historial de empleados borrados
-                            </button>
-                        </div>
-                    </div>
-            `;
+
+                            <!-- Herramientas de Nube -->
+                            <div class="stg-card-title">Respaldos en la nube</div>
+                            <div class="stg-actions-grid">
+                                <button type="button" data-settings-action="sync-firebase-now" class="stg-action">
+                                    <span class="stg-action-icon blue">&#8635;</span>
+                                    <span class="stg-action-copy">
+                                        <strong>Sincronizar datos</strong>
+                                        <small>Sincronizar estado actual con la nube.</small>
+                                    </span>
+                                </button>
+                                <button type="button" data-settings-action="sync-history-now" class="stg-action">
+                                    <span class="stg-action-icon cyan">&#128197;</span>
+                                    <span class="stg-action-copy">
+                                        <strong>Sincronizar historial</strong>
+                                        <small>Sincronizar historial completo.</small>
+                                    </span>
+                                </button>
+                                <button type="button" data-settings-action="create-firebase-snapshot" class="stg-action span-2">
+                                    <span class="stg-action-icon green">&#9679;</span>
+                                    <span class="stg-action-copy">
+                                        <strong>Crear copia de respaldo</strong>
+                                        <small>Guarda una copia manual del estado actual.</small>
+                                    </span>
+                                </button>
+                            </div>
+
+`;
+}
+
+function renderSettingsCloudBackupFields(state) {
+    return `                            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-top: 12px;">
+                                <div class="form-group" style="margin-bottom: 0;">
+                                    <label class="form-label" style="font-size: 0.78rem; color: var(--stg-text-secondary); margin-bottom: 6px; display: block;">Copias automáticas</label>
+                                    <select id="backupFrequency" data-ui-change="updateBackupFrequency" class="form-input" style="padding: 9px 36px 9px 12px; font-size: 0.88rem; line-height: 1.4; height: auto;">
+                                        <option value="none" ${state.settings?.backupFrequency === 'none' ? 'selected' : ''}>Desactivado</option>
+                                        <option value="daily" ${state.settings?.backupFrequency === 'daily' ? 'selected' : ''}>Diario</option>
+                                        <option value="weekly" ${state.settings?.backupFrequency === 'weekly' ? 'selected' : ''}>Semanal</option>
+                                        <option value="monthly" ${state.settings?.backupFrequency === 'monthly' ? 'selected' : ''}>Mensual</option>
+                                    </select>
+                                </div>
+                                <div class="form-group" style="margin-bottom: 0;">
+                                    <label class="form-label" style="font-size: 0.78rem; color: var(--stg-text-secondary); margin-bottom: 6px; display: block;">Frecuencia de actualización</label>
+                                    <select id="mirrorCadence" data-ui-change="updateMirrorCadence" class="form-input" style="padding: 9px 36px 9px 12px; font-size: 0.88rem; line-height: 1.4; height: auto;">
+                                        <option value="instant" ${state.settings?.mirrorCadence === 'instant' ? 'selected' : ''}>Instantáneo (Sin espera)</option>
+                                        <option value="1m" ${state.settings?.mirrorCadence === '1m' ? 'selected' : ''}>1 min (Rápido)</option>
+                                        <option value="5m" ${(state.settings?.mirrorCadence === '5m' || !state.settings?.mirrorCadence) ? 'selected' : ''}>5 min (Recomendado)</option>
+                                        <option value="15m" ${state.settings?.mirrorCadence === '15m' ? 'selected' : ''}>15 min (Ahorro)</option>
+                                        <option value="manual" ${state.settings?.mirrorCadence === 'manual' ? 'selected' : ''}>Solo al cerrar / Manual</option>
+                                    </select>
+                                </div>
+                            </div>
+                        `;
 }
 
 function SnapshotHistory(context) {

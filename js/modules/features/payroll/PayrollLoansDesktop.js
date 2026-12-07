@@ -1,3 +1,4 @@
+import './PayrollDomActions.js';
 import { formatCurrency } from '../../utils/Formatters.js';
 import { escapeHTML } from '../../utils/Sanitize.js';
 import { formatDateShort } from '../../utils/DateUtils.js';
@@ -260,6 +261,14 @@ function renderModePanel(group, draft = null, percentageDraft = null) {
     const customValue = group.selectedCount ? String(selected) : '';
     const errorId = `payroll-loan-percentage-error-${id}`;
     const owedLeft = Math.max(0, Math.round((group.eligibleBalance - selected) * 100) / 100);
+    return renderPayrollLoanAmountModes({
+        group, salary, button, id, draft, customValue, percentage, errorId, percentageDraft, net, owedLeft
+    });
+}
+
+function renderPayrollLoanAmountModes({
+    group, salary, button, id, draft, customValue, percentage, errorId, percentageDraft, net, owedLeft
+}) {
     return `
         <div class="payroll-loan-mode" role="group" aria-label="Cuánto descontar a ${safe(group.employeeName)}"
              data-salary-available="${salary.salaryAvailable}" data-collectible-debt="${group.collectibleDebt}">
@@ -283,7 +292,7 @@ function renderModePanel(group, draft = null, percentageDraft = null) {
                            data-id="${id}" data-payroll-loan-custom-amount value="${safe(draft ? draft.value : customValue)}"
                            ${draft ? `aria-invalid="true" aria-describedby="payroll-loan-amount-error-${id}"` : ''}
                            aria-label="Otro monto para ${safe(group.employeeName)}"
-                           onchange="PayrollUI.setPayrollLoanCustomAmount(this.dataset.id, this.value)">
+                           data-ui-change="setPayrollLoanCustomAmount">
                 </label>
                 <div class="payroll-loan-percentage">
                     <label class="sr-only" for="payroll-loan-range-${id}">Porcentaje del sueldo disponible para ${safe(group.employeeName)}</label>

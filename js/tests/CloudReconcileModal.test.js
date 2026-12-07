@@ -194,7 +194,7 @@ describe('Slice 1D — CloudReconcileModal y Limpieza de Código Muerto (REQ-R1D
                 notify,
                 render
             });
-            expect(partial.status).toBe('completed');
+            expect(partial.status).toBe('partial');
             expect(notify.error).toHaveBeenCalledWith(expect.stringContaining('1 errores'));
 
             const boom = await openCloudReconcileModal({

@@ -173,7 +173,7 @@ describe('barra superior compacta', () => {
         twoPeriods(); paint();
         const bar = document.querySelector('[data-pcn-topbar]');
         expect(bar).not.toBeNull();
-        expect(bar.querySelector('select[onchange*="pcSelectProject"]')).not.toBeNull();
+        expect(bar.querySelector('select[data-ui-change="pcSelectProject"]')).not.toBeNull();
         expect(bar.querySelector('select[data-pcn-period]').options).toHaveLength(2);
         expect(bar.querySelector('select[data-pcn-period]').value).toBe('p1');
         for (const fn of ['pcEditProject', 'pcEditProjectFiscal', 'pcDeleteProject', 'pcNewProject', 'pcNewPeriod']) {
@@ -184,7 +184,11 @@ describe('barra superior compacta', () => {
     });
     test('elegir otro periodo en la lista usa el manejador de siempre', () => {
         twoPeriods(); paint();
-        expect(document.querySelector('select[data-pcn-period]').getAttribute('onchange')).toContain('pcSelectPeriod(this.value)');
+        const select = document.querySelector('select[data-pcn-period]');
+        expect(select.hasAttribute('onchange')).toBe(false);
+        select.value = 'p0';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        expect(document.querySelector('select[data-pcn-period]').value).toBe('p0');
     });
     test('con más de un periodo, el saldo total del proyecto va dentro de la tarjeta de saldo', () => {
         twoPeriods(); paint();

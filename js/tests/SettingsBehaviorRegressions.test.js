@@ -53,9 +53,9 @@ test('Datos: dos errores de avatar terminan en respaldo local sin nuevas URLs re
     const ctx=context({settings:settings(),snapshots:[]});ctx.currentUser={uid:'account',displayName:'Ana Perez',email:'a@example.invalid',photoURL:'https://lh3.googleusercontent.com/missing.png'};
     const root=document.createElement('div');document.body.append(root);DOMDiff.apply(root,SettingsDataTab(ctx));
     const img=root.querySelector('.stg-user-card img');
-    // jsdom does not fetch images or execute inline handlers; execute the actual attribute.
-    const onerror=new Function(img.getAttribute('onerror'));
-    onerror.call(img);onerror.call(img);
+    expect(img.hasAttribute('onerror')).toBe(false);
+    img.dispatchEvent(new Event('error'));
+    img.dispatchEvent(new Event('error'));
     expect(root.querySelector('.stg-user-card img')).toBeNull();
     DOMDiff.apply(root,SettingsDataTab(ctx));
     expect(root.querySelector('.stg-user-card img')).toBeNull();

@@ -150,7 +150,13 @@ export class HolidayService {
 
         const dayNames = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
 
-        return `
+        return (renderSettingsCalendarHeader.call(this, month, dayNames) +
+            renderSettingsCalendarGrid(days, settings, pStart, pEnd, pp));
+    }
+}
+
+function renderSettingsCalendarHeader(month, dayNames) {
+    return `
                 <div style="background: #0f172a; border-radius: 8px; padding: 16px;">
                     <!-- Header del calendario -->
                     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
@@ -158,8 +164,7 @@ export class HolidayService {
                                 data-holiday-action="change-settings-calendar-month" data-value="-1"
                                 aria-label="Mes anterior"
                                 style="background: #1e293b; border: 1px solid #334155; color: #06b6d4; width: 44px; height: 44px; flex-shrink: 0; border-radius: 8px; cursor: pointer; font-size: 1.25rem; display: flex; align-items: center; justify-content: center; transition: all 0.2s;"
-                                onmouseover="this.style.borderColor='#06b6d4'; this.style.background='#334155'"
-                                onmouseout="this.style.borderColor='#334155'; this.style.background='#1e293b'">
+                                class="hover-holiday-panel">
                             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg>
                         </button>
                         <div style="font-size: 1rem; font-weight: 700; color: #f1f5f9;">
@@ -169,8 +174,7 @@ export class HolidayService {
                                 data-holiday-action="change-settings-calendar-month" data-value="1"
                                 aria-label="Mes siguiente"
                                 style="background: #1e293b; border: 1px solid #334155; color: #06b6d4; width: 44px; height: 44px; flex-shrink: 0; border-radius: 8px; cursor: pointer; font-size: 1.25rem; display: flex; align-items: center; justify-content: center; transition: all 0.2s;"
-                                onmouseover="this.style.borderColor='#06b6d4'; this.style.background='#334155'"
-                                onmouseout="this.style.borderColor='#334155'; this.style.background='#1e293b'">
+                                class="hover-holiday-panel">
                             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
                         </button>
                     </div>
@@ -204,7 +208,11 @@ export class HolidayService {
                             </div>
                         `).join('')}
 
-                        <!-- Días -->
+`;
+}
+
+function renderSettingsCalendarGrid(days, settings, pStart, pEnd, pp) {
+    return `                        <!-- Días -->
                         ${days.map(({ date, currentMonth }) => {
         const dateKey = getDateKey(date);
         const isHoliday = settings.holidays.includes(dateKey);
@@ -245,7 +253,19 @@ export class HolidayService {
 
         const isClickable = currentMonth;
 
-        return `
+        return renderSettingsCalendarDay({
+            isClickable, dateKey, bgColor, borderColor, textColor, isHoliday, dayIcon, date
+        });
+    }).join('')}
+                    </div></div>
+                </div>
+            `;
+}
+
+function renderSettingsCalendarDay({
+    isClickable, dateKey, bgColor, borderColor, textColor, isHoliday, dayIcon, date
+}) {
+    return `
                                 <div ${isClickable ? `role="button" tabindex="0" data-holiday-action="handle-calendar-day-click" data-value="${dateKey}"` : ''}
                                      style="
                                         background: ${bgColor};
@@ -261,16 +281,11 @@ export class HolidayService {
                                         justify-content: center;
                                         transition: all 0.2s;
                                      "
-                                     ${isClickable ? `onmouseover="this.style.transform='scale(1.05)'; this.style.boxShadow='0 4px 12px rgba(0,0,0,0.3)'" onmouseout="this.style.transform='scale(1)'; this.style.boxShadow='none'"` : ''}>
+                                     ${isClickable ? `class="hover-calendar-day"` : ''}>
                                     <div style="color: ${textColor}; font-size: 0.875rem; font-weight: ${isHoliday ? '700' : '500'}; margin-bottom: ${dayIcon ? '4px' : '0'};">
                                         ${date.getDate()}
                                     </div>
                                     ${dayIcon ? `<div style="font-size: 0.7rem; line-height: 1;">${dayIcon}</div>` : ''}
                                 </div>
                             `;
-    }).join('')}
-                    </div></div>
-                </div>
-            `;
-    }
 }

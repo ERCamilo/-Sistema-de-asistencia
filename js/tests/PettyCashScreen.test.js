@@ -56,7 +56,15 @@ describe('acciones', () => {
         render(model({ cameraMode: 'native' }));
         const input = document.querySelector('[data-pcn-cta] input[type="file"]');
         expect(input.getAttribute('capture')).toBe('environment');
-        expect(input.getAttribute('onchange')).toContain('pcCameraBatchPhoto');
+        expect(input.hasAttribute('onchange')).toBe(false);
+        const previous = window.pcCameraBatchPhoto;
+        window.pcCameraBatchPhoto = jest.fn();
+        try {
+            input.dispatchEvent(new Event('change', { bubbles: true }));
+            expect(window.pcCameraBatchPhoto).toHaveBeenCalledWith(input);
+        } finally {
+            window.pcCameraBatchPhoto = previous;
+        }
     });
     test('gasto manual, reposición y archivos usan los manejadores existentes', () => {
         render(model());

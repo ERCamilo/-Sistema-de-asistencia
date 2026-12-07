@@ -1,3 +1,4 @@
+import './LoansDomActions.js';
 import { isFinancialLoan, isPayrollLoanPayment } from './LoanReadPolicy.js';
 /**
  * 📤 LoanExportPanel — botón y panel «Exportar» de la pantalla principal de
@@ -79,12 +80,12 @@ export function ExportPanel(model) {
     const p = exportPreview(model.employees, range);
     const months = exportMonths(model.employees, today);
     const periods = Number(payPeriod?.periodLength) > 0 ? exportPeriods(model.employees, payPeriod, today) : [];
-    const radio = (key, label, extra) => `<label><input type="radio" name="lx-range" ${x.range === key ? 'checked' : ''} onchange="lxSet('range','${key}')"> ${label}</label>${x.range === key ? `<div class="lp-xp__sub">${extra}</div>` : ''}`;
-    const monthSel = `<select aria-label="Mes" onchange="lxSet('month', this.value)">${months.map(m => `<option value="${m}" ${m === range.from.slice(0, 7) ? 'selected' : ''}>${MONTHS_LONG[Number(m.slice(5)) - 1]} ${m.slice(0, 4)}</option>`).join('')}</select>`;
+    const radio = (key, label, extra) => `<label><input type="radio" name="lx-range" ${x.range === key ? 'checked' : ''} data-ui-change="lxSetRange" data-ui-arg2="${escapeAttr(key)}"> ${label}</label>${x.range === key ? `<div class="lp-xp__sub">${extra}</div>` : ''}`;
+    const monthSel = `<select aria-label="Mes" data-ui-change="lxSet" data-ui-arg="month">${months.map(m => `<option value="${m}" ${m === range.from.slice(0, 7) ? 'selected' : ''}>${MONTHS_LONG[Number(m.slice(5)) - 1]} ${m.slice(0, 4)}</option>`).join('')}</select>`;
     const periodSel = periods.length
-        ? `<select aria-label="Periodo de nómina" onchange="lxSet('period', this.value)">${periods.map(b => `<option value="${escapeAttr(b.key)}" ${b.start === range.from ? 'selected' : ''}>${escapeHTML(b.long.replace('Periodo ', ''))}</option>`).join('')}</select>`
+        ? `<select aria-label="Periodo de nómina" data-ui-change="lxSet" data-ui-arg="period">${periods.map(b => `<option value="${escapeAttr(b.key)}" ${b.start === range.from ? 'selected' : ''}>${escapeHTML(b.long.replace('Periodo ', ''))}</option>`).join('')}</select>`
         : '<small>Configura el periodo en Nómina.</small>';
-    const customSel = `<input type="date" aria-label="Desde" value="${escapeAttr(range.from)}" onchange="lxSet('from', this.value)"><input type="date" aria-label="Hasta" value="${escapeAttr(range.to)}" onchange="lxSet('to', this.value)">`;
+    const customSel = `<input type="date" aria-label="Desde" value="${escapeAttr(range.from)}" data-ui-change="lxSet" data-ui-arg="from"><input type="date" aria-label="Hasta" value="${escapeAttr(range.to)}" data-ui-change="lxSet" data-ui-arg="to">`;
     const M = v => formatCurrency(v);
     const anyPart = EXPORT_PARTS.some(k => x.parts[k]);
     return `<section class="lp-xp" role="dialog" aria-label="Exportar préstamos">
@@ -105,8 +106,8 @@ export function ExportPanel(model) {
             </ul>
             <p class="lp-xp__hint"><b>Sin datos personales:</b> los empleados van solo por su número de empleado; no lleva nombres, notas ni conceptos. Tú sabes quién es cada número; la IA no.</p>
         </div>` : `<div><h5>Qué incluir</h5>
-            ${EXPORT_PARTS.map(k => `<label><input type="checkbox" ${x.parts[k] ? 'checked' : ''} onchange="lxPart('${k}')"> ${escapeHTML(typeof PART_LABEL[k] === 'string' ? PART_LABEL[k] : PART_LABEL[k][x.fmt])}</label>`).join('')}
-            <label class="lp-xp__gap"><input type="checkbox" ${x.voided ? 'checked' : ''} onchange="lxPart('voided')"> Incluir préstamos anulados en la lista por préstamo</label>
+            ${EXPORT_PARTS.map(k => `<label><input type="checkbox" ${x.parts[k] ? 'checked' : ''} data-ui-change="lxPart" data-ui-arg="${escapeAttr(k)}"> ${escapeHTML(typeof PART_LABEL[k] === 'string' ? PART_LABEL[k] : PART_LABEL[k][x.fmt])}</label>`).join('')}
+            <label class="lp-xp__gap"><input type="checkbox" ${x.voided ? 'checked' : ''} data-ui-change="lxPart" data-ui-arg="voided"> Incluir préstamos anulados en la lista por préstamo</label>
             <p class="lp-xp__hint">${x.fmt === 'excel' ? 'Un archivo con una hoja por cada parte marcada; los montos van como números para poder sumarlos.' : 'Un documento con el resumen arriba, la gráfica y las tablas; el encabezado lleva la obra, el rango y la fecha de emisión.'}</p>
         </div>`}
         <div><h5>Vista previa · ${escapeHTML(range.label)}</h5><div class="lp-xp__prev">

@@ -1552,6 +1552,8 @@
     }
 
     .mini-import-footer.mini-import-review-navigation {
+        /* El pie ocupa su propio espacio para no tapar las acciones de la ficha. */
+        position: static;
         display: grid !important;
         grid-template-columns: 1fr 1fr !important;
         gap: 8px !important;
