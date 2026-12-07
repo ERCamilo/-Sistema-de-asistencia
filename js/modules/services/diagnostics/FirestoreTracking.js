@@ -83,6 +83,39 @@ export function createFirestoreTracker({ now = Date.now, storage = () => globalT
         }
         return total;
     }
+    // A saved snapshot is a baseline, not proof that its row remains in the
+    // bounded store. Subtract only matching temporal partitions, never revive
+    // an evicted prefix when new observations arrive.
+    const clone=value=>JSON.parse(JSON.stringify(value));
+    function subtractMetrics(current,prior={}){
+        return Object.fromEntries(Object.entries(current||{}).map(([key,n])=>[key,Math.max(0,n-(prior?.[key]||0))]));
+    }
+    function withoutPrefix(row,prior){
+        if(!prior)return row;
+        const result={...row,overflow:Math.max(0,row.overflow-prior.overflow)};
+        for(const kind of ['current','late']){
+            result[kind]={};
+            for(const [key,metric] of Object.entries(row[kind])){
+                const delta=subtractMetrics(metric,prior[kind]?.[key]);
+                if(Object.values(delta).some(Boolean))result[kind][key]=delta;
+            }
+        }
+        result.windows={...row.windows,skippedEvents:Math.max(0,row.windows.skippedEvents-prior.windows.skippedEvents)};
+        for(const name of ['minute','hour','day']){
+            const window=row.windows[name],old=prior.windows[name];
+            if(window&&old?.start===window.start)result.windows[name]={...window,current:subtractMetrics(window.current,old.current),late:subtractMetrics(window.late,old.late)};
+        }
+        result.anomaly={...row.anomaly,bins:{}};
+        const sameEpoch=row.anomaly.temporalEpoch===prior.anomaly.temporalEpoch;
+        for(const [slot,metrics] of Object.entries(row.anomaly.bins)){
+            const delta=subtractMetrics(metrics,sameEpoch?prior.anomaly.bins[slot]:undefined);
+            if(Object.values(delta).some(Boolean))result.anomaly.bins[slot]=delta;
+        }
+        return result;
+    }
+    function bucketRow(b){
+        return {key:b.key,at:b.at,observationDay:b.observationDay,revision:b.revision,current:b.current,late:b.late,overflow:b.overflow,windows:b.windows,anomaly:b.anomaly};
+    }
     function invalidateAccounts(){
         paused=true;storageStatus='invalidated';counters={};recent=[];integrityRounds=[];counterSize=0;overflowEvents=0;
         accountInvalidated=true;accountStorage.invalidate();closeAccountChannel();activeUid=null;generation++;tokens=new WeakMap();accountBuckets.clear();sealedBuckets.clear();unattributed={};notifyAccountContext();
@@ -93,15 +126,25 @@ export function createFirestoreTracker({ now = Date.now, storage = () => globalT
         for(const [key,{b}] of sealedBuckets)if(!eligible(b,at))sealedBuckets.delete(key);
         const candidates=localRows().filter(({b})=>eligible(b,at)&&b.savedRevision!==b.revision);
         if(!candidates.length&&accountStorageStatus==='saved'&&lastAccountSaveDay===Math.floor(at/DAY))return accountSaving;
-        const rows=candidates.map(({uid,b})=>({
-            uid,key:b.key,at:b.at,observationDay:b.observationDay,revision:b.revision,current:JSON.parse(JSON.stringify(b.current)),late:JSON.parse(JSON.stringify(b.late)),overflow:b.overflow,windows:JSON.parse(JSON.stringify(b.windows)),anomaly:JSON.parse(JSON.stringify(b.anomaly))
-        }));
+        const captured=candidates.map(({uid,b})=>({uid,b,row:clone(bucketRow(b))}));
         accountSaving=accountSaving.catch(()=>{}).then(async()=>{
             if(paused||accountInvalidated)return;
-            accountStorageStatus=await accountStorage.save(rows);
+            // Captures remain synchronous for report consistency; baselines
+            // are selected only once earlier queued saves have settled.
+            const pending=captured.filter(({b,row})=>row.revision>b.savedRevision);
+            const rows=pending.map(({uid,b,row})=>({
+                uid,...withoutPrefix(row,b.excludedPrefix),
+                ...(b.savedSnapshot?{ifEvicted:withoutPrefix(row,b.savedSnapshot)}:{})
+            }));
+            const result=await accountStorage.save(rows);
+            accountStorageStatus=result.status;
             if(accountStorageStatus==='saved'){
                 lastAccountSaveDay=Math.floor(at/DAY);
-                for(let i=0;i<rows.length;i++)candidates[i].b.savedRevision=Math.max(candidates[i].b.savedRevision,rows[i].revision);
+                const rebased=new Set(result.rebasedKeys);
+                for(const {b,row} of pending){
+                    if(rebased.has(row.key))b.excludedPrefix=b.savedSnapshot;
+                    b.savedSnapshot=row;b.savedRevision=row.revision;
+                }
             }
             if(accountStorageStatus==='invalidated')invalidateAccounts();
         });
@@ -125,15 +168,16 @@ export function createFirestoreTracker({ now = Date.now, storage = () => globalT
         for(const {b:bucket} of localRows(uid)){
             if(!eligible(bucket,at))continue;
             const index=rows.findIndex(row=>row.key===bucket.key);
+            if(index<0&&bucket.savedRevision===bucket.revision)continue;
+            const fresh=withoutPrefix(bucketRow(bucket),index<0?bucket.savedSnapshot:bucket.excludedPrefix);
             localUnflushed ||= index<0||rows[index].revision!==bucket.revision;
-            const fresh={key:bucket.key,at:bucket.at,observationDay:bucket.observationDay,revision:bucket.revision,current:bucket.current,late:bucket.late,overflow:bucket.overflow,windows:bucket.windows,anomaly:bucket.anomaly};
             if(index>=0)rows[index]=fresh;else rows.push(fresh);
         }
         const total=summarizeCounters(rows);
         return {...local,...total,windows:summarizeAccountWindows(rows.map(row=>row.windows),at),
             anomalies:summarizeAnomalies(rows.map(row=>row.anomaly),at,{coverage:['last-saved-other-tabs','local-origin-only',...(result.atCapacity||sealedCoverageLimited?['retention-capacity']:[])]}),scope:'persisted observations, current account, this browser origin; not billing',
             storageStatus:'saved',localUnflushed,retention:{maxSnapshots:80,utcCalendarDays:7,atCapacity:result.atCapacity},
-            limitations:'current tab includes memory through the sample cutoff; other tabs contribute their last saved snapshot; no cross-device aggregation'};
+            limitations:'retained durable rows plus genuinely unsaved local observations through sample cutoff; other tabs contribute last saved snapshot; no cross-device aggregation'};
     }
     function setAuthenticatedAccount(uid) {
         if(paused||accountInvalidated)return;
@@ -168,6 +212,18 @@ export function createFirestoreTracker({ now = Date.now, storage = () => globalT
         if(!bucket||bucket.slot!==meta.slot)bucket=null;
         if(bucket){
             const nextDay=Math.floor(event.at/DAY);
+            if(bucket.observationDay!==null&&nextDay<bucket.observationDay){
+                const kind=meta.generation===generation?'current':'late';
+                bucket.revision++;
+                recordAccountWindow(bucket.windows,event,kind);
+                const quarantine=anomaly=>{
+                    recordAnomalyObservation(anomaly,event,kind);
+                    anomaly.clockWarning=true;anomaly.stableSince=null;anomaly.bins={};
+                };
+                quarantine(bucket.anomaly);
+                if(kind==='current')quarantine(sessionAnomaly);
+                return;
+            }
             if(bucket.observationDay!==null&&nextDay>bucket.observationDay){
                 const previous=bucket;
                 bucket=newBucket(previous.slot);accountBuckets.set(meta.uid,bucket);seal(meta.uid,previous);

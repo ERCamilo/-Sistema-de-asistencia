@@ -111,29 +111,46 @@ export function createAccountObservationStorage({storage,cryptoProvider,now,star
         });
     }
     async function save(snapshots){
-        if(invalidated)return 'invalidated';
+        if(invalidated)return {status:'invalidated'};
         try{
             const ctx=await initialize();
-            const rows=await Promise.all(snapshots.map(async ({uid,...snapshot})=>({
-                ...snapshot,accountKey:await pseudonym(uid,ctx)
+            const rows=await Promise.all(snapshots.map(async ({uid,ifEvicted,...snapshot})=>({
+                snapshot,ifEvicted,accountKey:await pseudonym(uid,ctx)
             })));
             const result=await guarded(ctx,'readwrite',(store,done)=>{
-                const cutoff=Math.floor(now()/DAY)-6;
-                for(const row of rows)if(Number.isInteger(row.observationDay)&&row.observationDay>=cutoff)store.put(row);
-                // Key-only pruning: do not clone every account's payload.
-                const cursor=store.index('observationDay').openKeyCursor();
-                cursor.onsuccess=()=>{
-                    const row=cursor.result;
-                    if(row&&row.key<cutoff){store.delete(row.primaryKey);row.continue();return;}
-                    const keys=store.index('at').getAllKeys();
-                    keys.onsuccess=()=>{
-                        for(const key of keys.result.slice(0,Math.max(0,keys.result.length-LIMIT)))store.delete(key);
-                        done(true);
+                const cutoff=Math.floor(now()/DAY)-6,rebasedKeys=[];
+                // Read existence and write the replacement within the same
+                // transaction as capacity eviction. Never reinsert an old prefix.
+                function prune(){
+                    const cursor=store.index('observationDay').openKeyCursor();
+                    cursor.onsuccess=()=>{
+                        const row=cursor.result;
+                        if(row&&row.key<cutoff){store.delete(row.primaryKey);row.continue();return;}
+                        const keys=store.index('at').getAllKeys();
+                        keys.onsuccess=()=>{
+                            for(const key of keys.result.slice(0,Math.max(0,keys.result.length-LIMIT)))store.delete(key);
+                            done({rebasedKeys});
+                        };
                     };
-                };
+                }
+                const eligible=rows.filter(({snapshot})=>Number.isInteger(snapshot.observationDay)&&snapshot.observationDay>=cutoff);
+                let remaining=eligible.length;
+                if(!remaining){prune();return;}
+                for(const {snapshot,ifEvicted,accountKey} of eligible){
+                    const write=value=>{
+                        store.put({...value,accountKey});
+                        if(!--remaining)prune();
+                    };
+                    if(!ifEvicted){write(snapshot);continue;}
+                    const req=store.getKey(snapshot.key);
+                    req.onsuccess=()=>{
+                        if(req.result===undefined){rebasedKeys.push(snapshot.key);write(ifEvicted);}
+                        else write(snapshot);
+                    };
+                }
             });
-            return result?'saved':'invalidated';
-        }catch(_){return invalidated?'invalidated':'memory-only';}
+            return result?{status:'saved',...result}:{status:'invalidated'};
+        }catch(_){return {status:invalidated?'invalidated':'memory-only'};}
     }
     async function read(uid){
         if(invalidated)return {status:'invalidated',rows:[]};

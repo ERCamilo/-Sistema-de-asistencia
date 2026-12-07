@@ -18,6 +18,7 @@ try{
   page.on('pageerror',e=>errors.push(e.message));
   await page.setRequestInterception(true);
   page.on('request',r=>{if(r.url().startsWith(origin+'/'))r.continue();else{external.push(r.url());r.abort();}});
+  await page.setViewport({width:390,height:844,isMobile:true,hasTouch:true});
   await page.goto(origin);
  }
  const seed=await Promise.all(pages.map((page,p)=>page.evaluate(async(p)=>{
@@ -37,6 +38,7 @@ try{
     tr.record({module,operation:'getDocs',outcome,reason,documents:outcome==='server'?1:0},token);
    }
    await tr.flush();
+   if(p===0&&n===0)window.oldTracker={tracker:tr,advance:at=>{t=at;}};
   }
   return performance.now()-start;
  },p)));
@@ -47,7 +49,7 @@ try{
  });
  assert.equal(stats.rows,80);assert.equal(stats.rawUID,false);
  const run=async(throttle)=>{
-  for(const page of pages){await page.setViewport({width:390,height:844,isMobile:true,hasTouch:true});await page.emulateCPUThrottling(throttle);}
+  for(const page of pages)await page.emulateCPUThrottling(throttle);
   return Promise.all(pages.map((page,p)=>page.evaluate(async(p)=>{
    const {createFirestoreTracker}=await import('/js/modules/services/diagnostics/FirestoreTracking.js');
    const t=Date.UTC(2026,11,7,12)+100;
@@ -62,6 +64,33 @@ try{
  for(const rounds of [desktop,throttled])for(let p=0;p<4;p++)for(const r of rounds[p]){
   assert.equal(r.documents,p===3?1200:3600);assert.equal(r.atCapacity,true);assert.equal(r.status,'saved');
  }
+ // At capacity, retain the owning tab of the oldest row and exercise
+ // eviction, readback, and a new write after eviction in actual IndexedDB.
+ for(const page of pages)await page.emulateCPUThrottling(1);
+ await pages[1].evaluate(async()=>{
+  const {createFirestoreTracker}=await import('/js/modules/services/diagnostics/FirestoreTracking.js');
+  const tr=createFirestoreTracker({now:()=>Date.UTC(2026,11,7,12)+200,schedule:()=>{},session:'capacity-new',channelFactory:()=>null});
+  tr.setAuthenticatedAccount('fixture-A');
+  tr.record({module:'attendance',operation:'getDocs',outcome:'server',documents:1},tr.captureAccountContext('fixture-A'));
+  await tr.flush();
+ });
+ const rebased=await pages[0].evaluate(async()=>{
+  const {tracker,advance}=window.oldTracker;
+  advance(Date.UTC(2026,11,7,12)+201);
+  const before=await tracker.accountReport();
+  tracker.record({module:'attendance',operation:'getDocs',outcome:'server',documents:2},tracker.captureAccountContext('fixture-A'));
+  await tracker.flush();
+  const after=await tracker.accountReport();
+  return [before.windows.minute.current.serverDocuments,before.localUnflushed,after.windows.minute.current.serverDocuments,after.localUnflushed];
+ });
+ assert.deepEqual(rebased,[3541,false,3483,false]);
+ const fresh=await pages[2].evaluate(async()=>{
+  const {createFirestoreTracker}=await import('/js/modules/services/diagnostics/FirestoreTracking.js');
+  const tr=createFirestoreTracker({now:()=>Date.UTC(2026,11,7,12)+202,schedule:()=>{},session:'capacity-fresh',channelFactory:()=>null});
+  tr.setAuthenticatedAccount('fixture-A');return (await tr.accountReport()).windows.minute.current.serverDocuments;
+ });
+ assert.equal(fresh,3483);
+ console.log('Real IndexedDB capacity eviction: 3541 -> 3483, new reads retained, old prefix excluded PASS');
  const percentiles=rounds=>{const a=rounds.flat().map(r=>r.ms).sort((a,b)=>a-b);return {medianMs:a[Math.floor(a.length/2)],p95Ms:a[Math.ceil(a.length*.95)-1],maxMs:a.at(-1)};};
  assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
  console.log(JSON.stringify({browser:await browser.version(),seedMs:seed,rows:stats.rows,rowJsonBytes:stats.bytes,realTabs:4,combinationsPerRow:180,reportSamplesPerMode:20,desktop:percentiles(desktop),cpu4x:percentiles(throttled),externalRequests:external.length,pageErrors:errors.length},null,2));
