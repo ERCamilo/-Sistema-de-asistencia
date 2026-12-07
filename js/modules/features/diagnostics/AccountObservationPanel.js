@@ -38,6 +38,14 @@ function renderShadow(report){
         if(Object.hasOwn(SHADOW_ADVICE,code))node.append(el('span','fd-muted',SHADOW_ADVICE[code]));
     }
     node.append(el('small','fd-muted','Asistencia, persistencia local, integridad y pendientes durables no se limitan. Sin señales no significa consumo normal.'));
+    if(shadow.taskPolicy?.mode==='shadow'&&shadow.taskPolicy.liveClassification===false){
+        const policy=el('details','fd-details');
+        policy.append(el('summary','','Operaciones que podrían optimizarse'));
+        policy.append(el('p','fd-muted','Refrescos redundantes de la lista de respaldos: solo si no existe demanda visible, proceso activo ni trabajo pendiente y se verifica que la consulta es redundante.'));
+        policy.append(el('p','fd-muted','Reaperturas de Caja Chica sin actividad: revisar su política de inactividad existente. No cerrar suscripciones necesarias ni interferir con comprobantes pendientes.'));
+        policy.append(el('p','fd-muted','Respaldos, restauraciones, nómina, sincronización manual y operaciones desconocidas se mantienen. Clasificación de diseño; no se están evaluando llamadas individuales.'));
+        node.append(policy);
+    }
     return node;
 }
 export function createAccountObservationPanel(readReport,subscribeContext){

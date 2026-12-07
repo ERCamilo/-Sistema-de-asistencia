@@ -74,3 +74,13 @@ test('shadow simulation is explicitly separate from account-wide signals and nev
     expect(shadow.querySelector('button')).toBeNull();
     tracker.setAuthenticatedAccount('B');expect(section().querySelector('.fd-account-shadow')).toBeNull();
 });
+
+
+test('task policy explains conditional review without asserting live classification or enabling restrictions',async()=>{
+    observe('A',777);open();await tick();
+    const shadow=section().querySelector('.fd-account-shadow');
+    expect(shadow.textContent).toContain('Operaciones que podrían optimizarse');
+    expect(shadow.textContent).toContain('no se están evaluando llamadas individuales');
+    expect(shadow.textContent).toContain('operaciones desconocidas se mantienen');
+    expect(shadow.querySelector('button')).toBeNull();
+});

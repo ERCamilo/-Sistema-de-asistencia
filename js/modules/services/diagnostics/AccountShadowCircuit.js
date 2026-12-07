@@ -1,4 +1,5 @@
 // F15-B1: advisory simulation only. No business-path hooks, timers, or admission API.
+import { describeShadowTasks } from './AccountShadowTaskPolicy.js';
 const GAP=120000;
 const PATTERNS=new Set(['repeated-reads','repeated-errors','listener-churn','integrity-save-cycle','transaction-retries']);
 const RECOMMENDATIONS={
@@ -17,6 +18,7 @@ function result(circuit,reason){
         stage:circuit.stage,reason,consecutiveSamples:circuit.streak,quietSamples:circuit.quiet,
         evaluatedAt:circuit.lastAt,patterns:[...circuit.patterns],
         recommendations:[...RECOMMENDATIONS[circuit.stage]],
+        taskPolicy:describeShadowTasks({mode:'shadow',enforced:false,stage:circuit.stage}),
         protectedOperations:['attendance-capture','durable-pending-writes','integrity','local-persistence'],
         limitations:'on-demand simulation, not continuous monitoring or a quota'};
 }
