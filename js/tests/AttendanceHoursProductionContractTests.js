@@ -25,9 +25,11 @@ function between(startAnchor, endAnchor) {
 testRunner.addSuite('app.js — contrato productivo de horas de asistencia', {
     'modal avanzado enlaza su valor inicial al normalizador canónico'() {
         testRunner.assert(
-            /const\s+hoursWorked\s*=\s*att\.hoursWorked\s*!==\s*undefined\s*\?\s*att\.hoursWorked\s*:\s*normalizeRegularHoursPerDay\s*\(\s*getActivePayrollSettings\(state\)\.regularHoursPerDay\s*\)/.test(ADVANCED_MODAL_SRC),
+            /const\s+hoursWorked\s*=\s*att\.hoursWorked\s*!==\s*undefined\s*\?\s*(?:toFiniteNumber\s*\(\s*att\.hoursWorked\s*\)|att\.hoursWorked)\s*:\s*normalizeRegularHoursPerDay\s*\(\s*getActivePayrollSettings\(state\)\.regularHoursPerDay\s*\)/.test(ADVANCED_MODAL_SRC),
             'AdvancedAttendanceModal debe normalizar el setting persistido y no mantener su propio || 8'
         );
+        testRunner.assert(!/regularHoursPerDay\s*(?:\|\||\?\?)\s*8/.test(ADVANCED_MODAL_SRC),
+            'AdvancedAttendanceModal no debe mantener un fallback paralelo de 8h');
         testRunner.assertEquals(normalizeRegularHoursPerDay(6), 6);
         testRunner.assertEquals(normalizeRegularHoursPerDay('7.5'), 7.5);
         testRunner.assertEquals(normalizeRegularHoursPerDay('invalid'), 8);

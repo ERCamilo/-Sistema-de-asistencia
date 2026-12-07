@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 🏷️ PositionsList — Card template + handlers for positions.
  *
  * Sprint 7b: handlers moved here from EmployeesUI.js. They no longer need
@@ -9,6 +9,7 @@ import icons from '../../ui/IconSystem.js';
 import { getActivePayrollSettings } from '../payroll/ActivePayrollSettings.js';
 import { entityInScope, peekEntityScope } from '../projects/ProjectContext.js';
 import { escapeHTML } from '../../utils/Sanitize.js';
+import { html, unsafeHtml } from '../../utils/SafeHtml.js';
 import { state, stateManager } from '../../core/AppState.js';
 import { render } from '../../core/RenderManager.js';
 import { saveApplicationData, enqueueCloudPositionDelete, ensureAllAttendanceHistory } from '../../services/PersistenceService.js';
@@ -234,8 +235,10 @@ export function togglePositionStatus(positionId) {
 
     const action = pos.active ? 'desactivar' : 'activar';
     Modal.confirm({
-        title: pos.active ? `${icons.get('x-circle')} Desactivar Posición` : `${icons.get('info')} Activar Posición`,
-        message: `¿Estás seguro de ${action} la posición "${escapeHTML(pos.name)}"?`,
+        title: pos.active
+            ? html`${unsafeHtml(icons.get('x-circle'), 'IconSystem SVG')} Desactivar Posición`
+            : html`${unsafeHtml(icons.get('info'), 'IconSystem SVG')} Activar Posición`,
+        message: html`¿Estás seguro de ${action} la posición "${pos.name}"?`,
         confirmText: pos.active ? 'Sí, desactivar' : 'Sí, activar',
         cancelText: 'Cancelar',
         type: pos.active ? 'warning' : 'info',
@@ -308,8 +311,8 @@ export async function deletePosition(positionId) {
 
     if (pos.active) {
         Modal.confirm({
-            title: `${icons.get('alert')} No se puede eliminar`,
-            message: `La posición "${escapeHTML(pos.name)}" está activa. Desactívala primero para poder eliminarla.`,
+            title: html`${unsafeHtml(icons.get('alert'), 'IconSystem SVG')} No se puede eliminar`,
+            message: html`La posición "${pos.name}" está activa. Desactívala primero para poder eliminarla.`,
             confirmText: 'Aceptar',
             cancelText: 'Cerrar',
             type: 'warning',
@@ -321,8 +324,8 @@ export async function deletePosition(positionId) {
     const hasAssigned = state.employees.some(e => (e.positions || []).includes(pos.id));
     if (hasAssigned) {
         Modal.confirm({
-            title: `${icons.get('alert')} No se puede eliminar`,
-            message: `La posición "${escapeHTML(pos.name)}" tiene empleados asignados.`,
+            title: html`${unsafeHtml(icons.get('alert'), 'IconSystem SVG')} No se puede eliminar`,
+            message: html`La posición "${pos.name}" tiene empleados asignados.`,
             confirmText: 'Aceptar',
             cancelText: 'Cerrar',
             type: 'warning',
@@ -346,9 +349,8 @@ export async function deletePosition(positionId) {
     const history = collectPositionDays(state.attendance, { positionId: pos.id });
     if (history.count > 0) {
         Modal.confirm({
-            title: `${icons.get('alert')} No se puede eliminar`,
-            message: `La posición "${escapeHTML(pos.name)}" tiene <strong>${history.count}</strong> día${history.count === 1 ? '' : 's'} de asistencia registrado${history.count === 1 ? '' : 's'} entre <strong>${history.firstDate}</strong> y <strong>${history.lastDate}</strong>.<br><br>` +
-                `Eliminarla borraría esa información del historial y los reportes viejos de nómina dejarían de cuadrar. Mantenela desactivada: no se puede asignar ni usar, pero el historial queda íntegro.`,
+            title: html`${unsafeHtml(icons.get('alert'), 'IconSystem SVG')} No se puede eliminar`,
+            message: html`La posición "${pos.name}" tiene <strong>${history.count}</strong> día${history.count === 1 ? '' : 's'} de asistencia registrado${history.count === 1 ? '' : 's'} entre <strong>${history.firstDate}</strong> y <strong>${history.lastDate}</strong>.<br><br>Eliminarla borraría esa información del historial y los reportes viejos de nómina dejarían de cuadrar. Mantenela desactivada: no se puede asignar ni usar, pero el historial queda íntegro.`,
             confirmText: 'Entendido',
             cancelText: 'Cerrar',
             type: 'warning',
@@ -358,8 +360,8 @@ export async function deletePosition(positionId) {
     }
 
     Modal.confirm({
-        title: `${icons.get('delete')} Eliminar Posición`,
-        message: `¿Seguro que deseas eliminar la posición "${escapeHTML(pos.name)}"? Esta acción no se puede deshacer.`,
+        title: html`${unsafeHtml(icons.get('delete'), 'IconSystem SVG')} Eliminar Posición`,
+        message: html`¿Seguro que deseas eliminar la posición "${pos.name}"? Esta acción no se puede deshacer.`,
         confirmText: 'Sí, eliminar',
         cancelText: 'Cancelar',
         type: 'danger',

@@ -15,7 +15,7 @@ import { eventBus } from '../../core/Events.js';
 import { notifyPayRateChange, payRateChanged } from '../../features/payroll/PayRateChangeNotice.js';
 import { collectPositionDays, reassignPositionDays } from '../../services/AttendancePositionAudit.js';
 import { escapeHTML, escapeAttr } from '../../utils/Sanitize.js';
-import { stateManager, buildAttendanceIndex } from '../../core/AppState.js';
+import { stateManager, buildAttendanceIndex, toFiniteNumber } from '../../core/AppState.js';
 import { normalizeRegularHoursPerDay } from '../../utils/AttendanceHours.js';
 import { peekEntityScope, entityInScope } from '../../features/projects/ProjectContext.js';
 import { sameEmployeeNumber } from '../../features/employees/EmployeeNumberIdentity.js';
@@ -44,7 +44,7 @@ export class EmployeeModal {
         const emp = employeeId ? (state.employees.find(e => e.id === employeeId) || state.employees.find(e => e.key === employeeId)) : null;
         const isEdit = !!emp;
         const mainTitle = isEdit ? 'Editar Empleado' : 'Nuevo Empleado';
-        const subtitle = isEdit ? escapeHTML(emp.name) : null;
+        const subtitle = isEdit ? emp.name : null;
 
         // Lógica de número sugerido (F1.4: sólo empleados del proyecto activo)
         const scope = peekEntityScope();
@@ -69,16 +69,16 @@ export class EmployeeModal {
                             <strong>${escapeHTML(emp.name || 'Empleado')}</strong>
                             <span>Foto del empleado</span>
                             <div class="employee-editor-photo-actions"
-                                 data-employee-photo-editor-actions data-employee-id="${escapeHTML(emp.id)}">
+                                 data-employee-photo-editor-actions data-employee-id="${escapeAttr(emp.id)}">
                                 <button type="button" data-employee-photo-action="change"
-                                        data-employee-id="${escapeHTML(emp.id)}"
-                                        data-employee-name="${escapeHTML(emp.name || 'Empleado')}">Agregar foto</button>
+                                        data-employee-id="${escapeAttr(emp.id)}"
+                                        data-employee-name="${escapeAttr(emp.name || 'Empleado')}">Agregar foto</button>
                                 <button type="button" data-employee-photo-action="adjust" hidden disabled
                                         aria-disabled="true"
                                         title="El ajuste de recorte todavía no está disponible">Ajustar</button>
                                 <button type="button" data-employee-photo-action="delete" hidden
-                                        data-employee-id="${escapeHTML(emp.id)}"
-                                        data-employee-name="${escapeHTML(emp.name || 'Empleado')}">Eliminar</button>
+                                        data-employee-id="${escapeAttr(emp.id)}"
+                                        data-employee-name="${escapeAttr(emp.name || 'Empleado')}">Eliminar</button>
                             </div>
                         </div>
                     </div>
@@ -262,7 +262,7 @@ export class EmployeeModal {
             modalInstance._draftConfirmationOpen = true;
             Modal.confirm({
                 title: 'Cambios en los mismos campos',
-                message: `Recibiste cambios en: ${escapeHTML(plan.conflicts.join(', '))}. ¿Guardar tus valores para esos campos? Los campos que no editaste conservarán los datos más recientes.`,
+                message: `Recibiste cambios en: ${plan.conflicts.join(', ')}. ¿Guardar tus valores para esos campos? Los campos que no editaste conservarán los datos más recientes.`,
                 confirmText: 'Guardar mis cambios', cancelText: 'Seguir editando'
             }).then(confirmed => {
                 modalInstance._draftConfirmationOpen = false;
@@ -578,25 +578,27 @@ export class EmployeeModal {
                 return;
             }
             const { pid, audit } = items[i];
+            const safeHours = toFiniteNumber(audit.totalHours);
+            const safeCount = toFiniteNumber(audit.count);
             const fromRate = rateOf(pid);
-            const fromMoney = Math.round(audit.totalHours * fromRate);
+            const fromMoney = Math.round(safeHours * fromRate);
             const destinations = remaining.filter(id => id !== pid);
             const selectId = `reassign-dest-select-${i}`;
 
             const options = destinations.map(id => {
                 const r = rateOf(id);
-                const est = Math.round(audit.totalHours * r);
-                return `<option value="${escapeHTML(id)}">${escapeHTML(posName(id))} — $${r}/hr (≈ $${est.toLocaleString()})</option>`;
+                const est = Math.round(safeHours * r);
+                return `<option value="${escapeAttr(id)}">${escapeHTML(posName(id))} — $${r}/hr (≈ $${est.toLocaleString()})</option>`;
             }).join('');
 
             const content = `
                 <div style="padding:4px 2px; display:flex; flex-direction:column; gap:10px;">
                     <p style="color:#e2e8f0;margin:0;line-height:1.5;">
                         <strong>${escapeHTML(emp.name)}</strong> trabajó
-                        <strong>${audit.count} día${audit.count === 1 ? '' : 's'}</strong> como
+                        <strong>${safeCount} día${safeCount === 1 ? '' : 's'}</strong> como
                         <strong>${escapeHTML(posName(pid))}</strong>
-                        entre <strong>${audit.firstDate}</strong> y <strong>${audit.lastDate}</strong>
-                        (${audit.totalHours}h ≈ $${fromMoney.toLocaleString()}).
+                        entre <strong>${escapeHTML(audit.firstDate)}</strong> y <strong>${escapeHTML(audit.lastDate)}</strong>
+                        (${safeHours}h ≈ $${fromMoney.toLocaleString()}).
                     </p>
                     <p style="color:#94a3b8;font-size:0.85rem;margin:0;line-height:1.5;">
                         Al quitarle la posición, su historial NO se pierde: esos días
@@ -647,7 +649,7 @@ export class EmployeeModal {
             });
 
             new Modal({
-                title: `⚠️ ${escapeHTML(posName(pid))}: días trabajados`,
+                title: `⚠️ ${posName(pid)}: días trabajados`,
                 content, size: 'medium', buttons
             }).open();
         };

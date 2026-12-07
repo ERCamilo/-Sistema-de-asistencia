@@ -147,6 +147,7 @@ import { UndoManager } from './modules/utils/UndoManager.js';
 import { DateUtils, parseDate, getDateKey, isDayHoliday, formatDate, formatDateShort, formatMonthYear, formatDateRangeWithMonth, wasEmployeeActiveOnDate, wasEmployeeActiveInRange, getWeekRangeText as pillWeekRange } from './modules/utils/DateUtils.js';
 import { normalizeRegularHoursPerDay, resolveDailyTargetHours } from './modules/utils/AttendanceHours.js';
 import { escapeHTML as _escapeHTML_split } from './modules/utils/Sanitize.js';
+import { html as _safeHtmlTag } from './modules/utils/SafeHtml.js';
 // Local alias so the detail panel can use escapeHTML(...) without colliding
 // with any other escapeHTML helper defined later in this file.
 const escapeHTML = _escapeHTML_split;
@@ -245,16 +246,15 @@ import { ensureJsPDFLoaded, ensureHtml2CanvasLoaded } from './modules/utils/Lazy
 import { eventBus } from './modules/core/Events.js';
 import { launchOnboardingV2 } from './modules/ui/onboarding/OnboardingPreview.js';
 import { ModalManager } from './modules/ui/ModalManager.js';
-import { VirtualScrollComponent } from './modules/components/VirtualScroll.js';
+// REQ-R1D-03: componente de lista legacy retirado (#425)
 import { ExportService } from './modules/services/ExportService.js';
-import { MaintenanceUI } from './modules/ui/MaintenanceUI.js';
+// REQ-R1D-02: módulo legacy e instancia global retirados (#425)
 import { SystemAlertsManager } from './modules/components/SystemAlertsManager.js';
 
 installSaProductionTurn(window, auth);
 
 // Inicializar SystemAlertsManager globalmente
 window._systemAlerts = new SystemAlertsManager();
-window._maintenanceUI = new MaintenanceUI();
 
 // 💾 BatchedSaver compartido para escrituras de IndexedDB desde Firebase
 // Acumula dateKeys que llegan en ráfaga y los persiste con una sola escritura
@@ -404,7 +404,7 @@ document.addEventListener('keydown', _handleAppKeydown);
 import { EmployeeStatsService } from './modules/features/stats/EmployeeStatsService.js';
 import { EmployeeFloatingCard } from './modules/ui/components/EmployeeFloatingCard.js';
 import { InstallPromptManager } from './modules/services/InstallPromptManager.js';
-import './modules/ui/MaintenanceUI.js';
+// REQ-R1D-02: import duplicado legacy retirado (#425)
 import './modules/ui/DuplicatesScreenBoot.js';
 
 
@@ -1457,8 +1457,7 @@ window.setPositionSortBy = EmployeesUI.setPositionSortBy;
 window.openPositionForm = EmployeesUI.openPositionForm;
 window.savePosition = EmployeesUI.savePosition;
 window.togglePositionStatus = EmployeesUI.togglePositionStatus;
-window.deletePosition = EmployeesUI.deletePosition;
-window.deletePosition = EmployeesUI.deletePosition;
+window.deletePosition = EmployeesUI.deletePosition; // REQ-R1D-04: asignación duplicada eliminada
 window.openEmployeeProfile = EmployeesUI.openEmployeeProfile;
 
 // ============================================
@@ -1507,10 +1506,7 @@ const employeeReportDateManager = new EmployeeReportDateManager(state, saveAppli
 
 
 
-// ============================================
-// 📜 VIRTUALSCROLLCOMPONENT (Importado)
-// ============================================
-// Clase manejada por el módulo js/modules/components/VirtualScroll.js
+// REQ-R1D-03: bloque de lista legacy retirado en Slice 1D (#425)
 
 // ============================================
 // 📱 INSTALLPROMPTMANAGER (Inyectado)
@@ -6854,8 +6850,7 @@ window.purgeOrphanAttendanceHandler = function () {
     if (!window.showConfirm) return;
     window.showConfirm({
         title: '🧹 Eliminar historial de empleados borrados',
-        message: `Se eliminarán <strong>${orphanCount}</strong> registro(s) de asistencia que pertenecían a empleados ya borrados.<br><br>` +
-            `No afecta a ningún empleado actual. El borrado se propaga a tus otros dispositivos. ¿Continuar?`,
+        message: _safeHtmlTag`Se eliminarán <strong>${orphanCount}</strong> registro(s) de asistencia que pertenecían a empleados ya borrados.<br><br>No afecta a ningún empleado actual. El borrado se propaga a tus otros dispositivos. ¿Continuar?`,
         confirmText: 'Sí, eliminar',
         cancelText: 'Cancelar',
         type: 'danger',
@@ -7864,10 +7859,7 @@ async function _checkSanitizationCloudSyncPrompt() {
 
     const confirmed = await Modal.confirm({
         title: '🛡️ Saneamiento de datos completado',
-        message:
-            `Al cargar, se encontraron y corrigieron <strong>${count}</strong> elemento(s) en ` +
-            `tus datos locales (IDs faltantes, referencias huérfanas).<br><br>` +
-            `¿Deseas subir estas correcciones a la nube ahora?`,
+        message: _safeHtmlTag`Al cargar, se encontraron y corrigieron <strong>${count}</strong> elemento(s) en tus datos locales (IDs faltantes, referencias huérfanas).<br><br>¿Deseas subir estas correcciones a la nube ahora?`,
         confirmText: '☁️ Subir a la nube',
         cancelText: 'Solo mantener local'
     });
@@ -8152,13 +8144,7 @@ function _initOutgoingConflictGuard() {
             console.warn('🔐 Datos locales pertenecen a otra cuenta. Sincronización bloqueada hasta resolver.');
             const wipeAndContinue = await Modal.confirm({
                 title: '🔐 Este dispositivo tiene datos de otra cuenta',
-                message:
-                    `Iniciaste sesión como <b>${escapeHTML(user.email || user.uid)}</b>, pero los datos guardados ` +
-                    `en este dispositivo pertenecen a otra cuenta.<br><br>` +
-                    `Para proteger ambos lados, la sincronización está pausada.<br><br>` +
-                    `<b>Borrar datos locales:</b> se eliminan los datos del dispositivo y se cargan ` +
-                    `los de tu cuenta desde la nube (los datos de la otra cuenta NO se tocan en su nube).<br>` +
-                    `<b>Cerrar sesión:</b> todo queda como estaba.`,
+                message: _safeHtmlTag`Iniciaste sesión como <b>${user.email || user.uid}</b>, pero los datos guardados en este dispositivo pertenecen a otra cuenta.<br><br>Para proteger ambos lados, la sincronización está pausada.<br><br><b>Borrar datos locales:</b> se eliminan los datos del dispositivo y se cargan los de tu cuenta desde la nube (los datos de la otra cuenta NO se tocan en su nube).<br><b>Cerrar sesión:</b> todo queda como estaba.`,
                 confirmText: 'Borrar datos locales y continuar',
                 cancelText: 'Cerrar sesión',
                 type: 'danger'

@@ -140,6 +140,55 @@ testRunner.addSuite("CloudReconcile — diff y borrado de huérfanos", {
             testRunner.assert(phases.includes('pushing-local'));
             testRunner.assert(phases.includes('done'));
         });
+    },
+
+    "abortOnDrift + allowedDeleteIds abortan antes de borrar si apareció un registro nuevo en la nube (P1)"() {
+        const repo = makeRepo({ cloud: [{ id: 'EMP1' }, { id: 'UUID-A' }, { id: 'EMP-NEW' }] });
+        return reconcileCloudFromLocal([{ id: 'EMP1' }], {
+            repository: repo,
+            allowedDeleteIds: ['UUID-A'],
+            abortOnDrift: true
+        }).then(res => {
+            testRunner.assertEquals(res.aborted, true);
+            testRunner.assertEquals(res.reason, 'cloud-drift');
+            testRunner.assert(Array.isArray(res.unexpectedIds) && res.unexpectedIds.includes('EMP-NEW'));
+            testRunner.assertEquals(repo.deletedIds.length, 0, 'no debe borrar nada si hubo drift');
+            testRunner.assertEquals(repo.saveManyCalls, 0, 'no debe escribir si abortó por drift');
+        });
+    },
+
+    "verifyScope aborta inmediatamente si cambia la cuenta o la obra (P1)"() {
+        const repo = makeRepo({ cloud: [{ id: 'EMP1' }, { id: 'UUID-A' }, { id: 'UUID-B' }] });
+        let calls = 0;
+        return reconcileCloudFromLocal([{ id: 'EMP1' }], {
+            repository: repo,
+            allowedDeleteIds: ['UUID-A', 'UUID-B'],
+            abortOnDrift: true,
+            verifyScope: () => {
+                calls++;
+                // Allow initial check + first delete check, then abort before second delete
+                return calls <= 2;
+            }
+        }).then(res => {
+            testRunner.assertEquals(res.aborted, true);
+            testRunner.assertEquals(res.reason, 'scope-changed');
+            testRunner.assertEquals(repo.deletedIds.length, 1);
+            testRunner.assertEquals(repo.saveManyCalls, 0);
+        });
+    },
+
+    "loadAll malformado (no-array truthy) nunca borra nada y registra error (P1)"() {
+        const repo = {
+            deletedIds: [],
+            saveManyCalls: 0,
+            async loadAll() { return { unexpected: true }; },
+            async deleteOne(id) { this.deletedIds.push(id); },
+            async saveMany(list) { this.saveManyCalls++; return { written: list.length, saved: list }; }
+        };
+        return reconcileCloudFromLocal([{ id: 'EMP1' }], { repository: repo }).then(res => {
+            testRunner.assertEquals(repo.deletedIds.length, 0);
+            testRunner.assert(res.errors.some(e => e.op === 'loadCloud'));
+        });
     }
 
 });

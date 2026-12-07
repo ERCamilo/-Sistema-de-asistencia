@@ -382,23 +382,33 @@ export function calculateStats() {
     ).length;
     const absent = Math.max(0, activeEmps - present);
     
-    const totalHours = todayAtt.reduce((sum, a) => sum + (a.present ? (a.hoursWorked || 0) : 0), 0);
+    // REQ-R1B-02: Coerción numérica explícita ante strings corruptos/Infinity de sync/backup
+    const totalHours = todayAtt.reduce((sum, a) => sum + (a.present ? toFiniteNumber(a.hoursWorked) : 0), 0);
     const overtimeHours = todayAtt.reduce((sum, a) => {
         if (!a.present) return sum;
         
         // ⚡ REGLA: Si es multiposición, ya tenemos las extras calculadas manualmente (prioridad)
-        if (a.multiPosition && typeof a.overtimeHours === 'number') {
+        if (a.multiPosition && typeof a.overtimeHours === 'number' && Number.isFinite(a.overtimeHours)) {
             return sum + a.overtimeHours;
         }
 
         // Cálculo automático basado en el umbral global de ajustes (no el selector diario)
         const threshold = normalizeRegularHoursPerDay(resolvePayrollSettings(state).regularHoursPerDay);
-        return sum + Math.max(0, (a.hoursWorked || 0) - threshold);
+        return sum + Math.max(0, toFiniteNumber(a.hoursWorked) - threshold);
     }, 0);
     
     return { present, absent, totalHours, overtimeHours };
 }
 window.calculateStats = calculateStats;
+
+export function toFiniteNumber(value, fallback = 0, positiveOnly = false) {
+    if (value === null || value === undefined || typeof value === 'boolean') return fallback;
+    if (typeof value === 'string' && value.trim() === '') return fallback;
+    const n = Number(value);
+    if (!Number.isFinite(n)) return fallback;
+    if (positiveOnly && n <= 0) return fallback;
+    return n;
+}
 
 // getEmployeeTotalHours movido a js/modules/features/stats/EmployeeStatsService.js
 
@@ -439,8 +449,8 @@ export function getEmployeeMTDStats(empId, dateInput) {
         const att = stateManager._state.attendance[key];
         if (att && att.present) {
             days++;
-            hours += (att.hoursWorked || 0);
-            overtime += (att.overtimeHours || 0);
+            hours += toFiniteNumber(att.hoursWorked);
+            overtime += toFiniteNumber(att.overtimeHours);
         }
     }
 
@@ -453,7 +463,7 @@ export function getEmployeeMTDStats(empId, dateInput) {
 
 export function getHoursWorked(empId, dateKey) {
     const att = stateManager._state.attendance[`${empId}-${dateKey}`];
-    return (att && att.present) ? (att.hoursWorked || 0) : 0;
+    return (att && att.present) ? toFiniteNumber(att.hoursWorked) : 0;
 }
 
 export function getEmployeeTotalHours(empId, start, end) {

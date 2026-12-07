@@ -1,5 +1,5 @@
 import icons from './IconSystem.js';
-import { escapeHTML, escapeAttr } from '../utils/Sanitize.js';
+import { escapeHTML, escapeAttr, safeUrl } from '../utils/Sanitize.js'; // REQ-R1B-01
 import { isProjectsEnabled } from '../config/FeatureFlags.js';
 
 // ============================================
@@ -16,8 +16,8 @@ function _handleHeaderClick(e) {
     const target = e.target.closest('[data-header-action]');
     if (!target) return;
     const action = target.dataset.headerAction;
+    if (!Object.hasOwn(_HEADER_ACTION_MAP, action)) return;
     const handler = _HEADER_ACTION_MAP[action];
-    if (!handler) return;
     const arg = target.dataset.id ?? target.dataset.value ?? null;
     handler(arg, target, e);
 }
@@ -60,7 +60,7 @@ function _renderUserPill() {
                     <span class="header-login-text">Iniciar sesión</span>
                 </button>`;
     }
-    const displayName = u.displayName || u.email || 'Usuario';
+    const displayName = String(u.displayName || u.email || 'Usuario');
     // Compact name: "Erlin C." from "Erlin Camilo"
     const parts = displayName.split(/\s+/).filter(Boolean);
     const compact = parts.length >= 2
@@ -70,11 +70,12 @@ function _renderUserPill() {
     const photoURL = u.photoURL
         || u.providerData?.find((provider) => provider?.photoURL)?.photoURL
         || '';
+    const safePhotoURL = safeUrl(photoURL); // REQ-R1B-01
     const avatar = `
         <span class="header-user-avatar" aria-hidden="true">
             <span class="header-user-initials">${escapeHTML(initials)}</span>
-            ${photoURL
-                ? `<img src="${escapeAttr(photoURL)}" alt="" class="header-user-avatar-img"
+            ${safePhotoURL
+                ? `<img src="${escapeAttr(safePhotoURL)}" alt="" class="header-user-avatar-img"
                         referrerpolicy="no-referrer" decoding="async" onerror="this.remove()">`
                 : ''}
         </span>
@@ -97,7 +98,7 @@ export const Header = ({
     changeTab,
     legacyNavigation
 }) => {
-    const subtitle = _HEADER_SUBTITLE[activeTab] || '';
+    const subtitle = Object.hasOwn(_HEADER_SUBTITLE, activeTab) ? _HEADER_SUBTITLE[activeTab] : ''; // REQ-R1B-01
     // F1 R02: compact persistent active-project indicator. Flag OFF ⇒ hidden
     // (legacy header byte-identical). Uses text/SVG, no emoji.
     let showProjectName = '';
@@ -124,8 +125,8 @@ export const Header = ({
                     <div class="header-left">
                         <div class="header-logo">C</div>
                         <div class="header-brand-block">
-                            <h1 class="company-name">${companyName || 'Contrutek'}</h1>
-                            ${subtitle ? `<div class="header-context-sub">${subtitle}</div>` : ''}
+                            <h1 class="company-name">${escapeHTML(companyName || 'Contrutek')}</h1>
+                            ${subtitle ? `<div class="header-context-sub">${escapeHTML(subtitle)}</div>` : ''}
                         </div>
                         ${projectIndicator}
                     </div>

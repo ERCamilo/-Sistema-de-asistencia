@@ -58,9 +58,11 @@ describe('scripts/build.cjs', () => {
         expect(read('index.html')).toContain('<script type="module" src="js/app.js"></script>');
     });
 
-    test('no publica archivos de desarrollo', () => {
-        for (const rel of ['js/tests', 'node_modules', 'docs', 'supabase', 'scripts', 'infra', '.github', '.git',
-            'package.json', 'pnpm-lock.yaml', 'jest.config.js', 'firestore.rules', 'dist']) {
+    test('no publica archivos de desarrollo (REQ-R1D-05)', () => {
+        for (const rel of ['js/tests', 'node_modules', 'docs', 'openspec', 'supabase', 'scripts', 'infra', '.github', '.git',
+            'package.json', 'pnpm-lock.yaml', 'jest.config.js', 'firestore.rules', 'dist',
+            'Onboarding-funcional.html', '_mobile_preview.html', 'pruebas', 'screenshots',
+            'design.md', 'ROADMAP_BASE_SA_MINI_INTEGRACION.md', 'README.md', 'ExtractedDashboard.js']) {
             expect(exists(rel)).toBe(false);
         }
     });
@@ -96,5 +98,29 @@ describe('scripts/build.cjs', () => {
         expect(repoManifestBefore).toContain('"./js/modules/services/PersistenceService.js"');
         // …y un dist/ local (si alguien compiló antes) queda intacto.
         expect(fs.existsSync(repoDist) ? fs.statSync(repoDist).mtimeMs : null).toBe(repoDistBefore);
+    });
+
+    test('todos los activos no-JS de APP_SHELL y el manifiesto de sw.js existen en dist/ (coherencia PWA)', () => {
+        const swSrc = read('sw.js');
+        const shellMatch = swSrc.match(/const\s+APP_SHELL\s*=\s*\[([\s\S]*?)\];/);
+        expect(shellMatch).not.toBeNull();
+        const shellEntries = [...shellMatch[1].matchAll(/['"]([^'"]+)['"]/g)].map((m) => m[1]);
+        expect(shellEntries.some((entry) => entry.startsWith('./screenshots/'))).toBe(false);
+
+        for (const entry of shellEntries) {
+            if (entry === './' || entry.endsWith('.js')) continue;
+            const rel = entry.replace(/^\.\//, '').split('?')[0];
+            expect({ entry, exists: exists(rel) }).toEqual({ entry, exists: true });
+        }
+
+        const manifestSrc = read('sw-precache-manifest.js');
+        const mfMatch = manifestSrc.match(/self\.SW_PRECACHE_MANIFEST\s*=\s*\[([\s\S]*?)\];/);
+        expect(mfMatch).not.toBeNull();
+        const mfEntries = [...mfMatch[1].matchAll(/['"]([^'"]+)['"]/g)].map((m) => m[1]);
+        expect(mfEntries.length).toBeGreaterThan(0);
+        for (const entry of mfEntries) {
+            const rel = entry.replace(/^\.\//, '').split('?')[0];
+            expect({ entry, exists: exists(rel) }).toEqual({ entry, exists: true });
+        }
     });
 });

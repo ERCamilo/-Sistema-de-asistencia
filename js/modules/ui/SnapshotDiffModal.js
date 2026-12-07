@@ -18,18 +18,24 @@
 
 import { computeSnapshotDiff } from '../services/SnapshotDiff.js';
 import { getReasonInfo } from '../services/SnapshotReasons.js';
+import { escapeHTML } from '../utils/Sanitize.js';
+import { safePositionColor } from '../features/employees/PositionVisuals.js';
+import { toFiniteNumber } from '../core/AppState.js';
 
 const MODAL_CLASS = 'snapshot-diff-modal';
 
 function row(label, snap, curr, delta) {
-    const sign = delta > 0 ? '+' : '';
-    const deltaColor = delta < 0 ? '#ef4444' : (delta > 0 ? '#10b981' : '#94a3b8');
-    const deltaText = delta === 0 ? '=' : `${sign}${delta}`;
+    const safeSnap = toFiniteNumber(snap);
+    const safeCurr = toFiniteNumber(curr);
+    const safeDelta = toFiniteNumber(delta);
+    const sign = safeDelta > 0 ? '+' : '';
+    const deltaColor = safeDelta < 0 ? '#ef4444' : (safeDelta > 0 ? '#10b981' : '#94a3b8');
+    const deltaText = safeDelta === 0 ? '=' : `${sign}${safeDelta}`;
     return `
         <tr style="border-bottom: 1px solid rgba(51, 65, 85, 0.3);">
-            <td style="padding: 10px 12px; font-weight: 500;">${label}</td>
-            <td style="padding: 10px 12px; text-align: center; color: #cbd5e1;">${snap}</td>
-            <td style="padding: 10px 12px; text-align: center; color: #cbd5e1;">${curr}</td>
+            <td style="padding: 10px 12px; font-weight: 500;">${escapeHTML(label)}</td>
+            <td style="padding: 10px 12px; text-align: center; color: #cbd5e1;">${safeSnap}</td>
+            <td style="padding: 10px 12px; text-align: center; color: #cbd5e1;">${safeCurr}</td>
             <td style="padding: 10px 12px; text-align: center; color: ${deltaColor}; font-weight: 700;">${deltaText}</td>
         </tr>
     `;
@@ -40,8 +46,8 @@ function lostList(title, items, maxItems = 5) {
     const visible = items.slice(0, maxItems);
     const overflow = items.length - visible.length;
     const li = visible.map(it => {
-        const name = it.name || it.employeeName || it.id;
-        const detail = it.amount ? ` <span style="opacity: 0.7;">($${it.amount})</span>` : '';
+        const name = escapeHTML(it.name || it.employeeName || it.id || '');
+        const detail = it.amount ? ` <span style="opacity: 0.7;">($${escapeHTML(String(it.amount))})</span>` : '';
         return `<li style="padding: 2px 0;">${name}${detail}</li>`;
     }).join('');
     const more = overflow > 0
@@ -50,7 +56,7 @@ function lostList(title, items, maxItems = 5) {
     return `
         <div style="margin-top: 10px;">
             <div style="font-size: 0.78rem; color: #fca5a5; font-weight: 600; margin-bottom: 4px;">
-                ${title}
+                ${escapeHTML(title)}
             </div>
             <ul style="margin: 0; padding-left: 20px; font-size: 0.78rem; color: #fecaca;">
                 ${li}${more}
@@ -68,6 +74,9 @@ export const SnapshotDiffModal = {
         const diff = computeSnapshotDiff(snapshotState, currentState);
         const meta = opts.snapshotMeta || {};
         const reasonInfo = getReasonInfo(meta.reason, meta.type);
+        const reasonColor = safePositionColor(reasonInfo?.color, '#06b6d4');
+        const reasonIcon = escapeHTML(reasonInfo?.icon || '📸');
+        const reasonLabel = escapeHTML(reasonInfo?.label || meta.reasonLabel || 'Snapshot');
 
         const lossBlock = diff.willLoseData ? `
             <div class="diff-warning" data-role="warning" style="background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.3); padding: 12px 14px; border-radius: 8px; margin-bottom: 18px;">
@@ -85,11 +94,11 @@ export const SnapshotDiffModal = {
         ` : '';
 
         const reasonBlock = meta.reason || meta.reasonLabel ? `
-            <div style="background: rgba(30, 41, 59, 0.6); padding: 10px 12px; border-radius: 8px; margin-bottom: 16px; border-left: 3px solid ${reasonInfo.color || '#06b6d4'};">
+            <div style="background: rgba(30, 41, 59, 0.6); padding: 10px 12px; border-radius: 8px; margin-bottom: 16px; border-left: 3px solid ${reasonColor};">
                 <div style="font-size: 0.7rem; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 2px;">Razón del snapshot</div>
                 <div style="color: #f1f5f9; font-size: 0.9rem; display: flex; align-items: center; gap: 6px;">
-                    <span>${reasonInfo.icon || '📸'}</span>
-                    <span>${reasonInfo.label || meta.reasonLabel || 'Snapshot'}</span>
+                    <span>${reasonIcon}</span>
+                    <span>${reasonLabel}</span>
                 </div>
             </div>
         ` : '';
@@ -152,7 +161,11 @@ export const SnapshotDiffModal = {
         document.body.insertAdjacentHTML('beforeend', html);
         const modal = document.querySelector(`.${MODAL_CLASS}`);
 
-        const close = () => { if (modal && modal.parentNode) modal.parentNode.removeChild(modal); };
+        let onKey = null;
+        const close = () => {
+            if (onKey) document.removeEventListener('keydown', onKey);
+            if (modal && modal.parentNode) modal.parentNode.removeChild(modal);
+        };
 
         modal.querySelector('[data-action="cancel"]').addEventListener('click', () => {
             close();
@@ -164,9 +177,8 @@ export const SnapshotDiffModal = {
         });
 
         // Esc cierra (sin restaurar)
-        const onKey = (e) => {
+        onKey = (e) => {
             if (e.key === 'Escape') {
-                document.removeEventListener('keydown', onKey);
                 close();
                 if (typeof opts.onCancel === 'function') opts.onCancel();
             }

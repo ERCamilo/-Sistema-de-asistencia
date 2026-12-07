@@ -22,6 +22,7 @@ import { registerLoanAccountGlobals } from './LoanAccountController.js';
 import { nextLoanNumber } from './LoanDataBackfill.js';
 import { state, stateManager } from '../../core/AppState.js';
 import { render } from '../../core/RenderManager.js';
+import { html } from '../../utils/SafeHtml.js';
 import { saveApplicationData } from '../../services/PersistenceService.js';
 import { getDateKey } from '../../utils/DateUtils.js';
 import {
@@ -501,10 +502,7 @@ export function submitNewLoan() {
     if (similar && typeof window !== 'undefined' && typeof window.showConfirm === 'function') {
         window.showConfirm({
             title: 'Préstamo parecido ya registrado',
-            message: `Este empleado ya tiene un préstamo por el MISMO monto con fecha cercana ` +
-                `("${escapeHTML(similar.concept || 'Préstamo')}", ${escapeHTML(similar.startDate)}). ` +
-                `Puede que ya esté anotado — quizá desde otro dispositivo.<br><br>` +
-                `¿Registrar este préstamo de todas formas?`,
+            message: html`Este empleado ya tiene un préstamo por el MISMO monto con fecha cercana ("${similar.concept || 'Préstamo'}", ${similar.startDate}). Puede que ya esté anotado — quizá desde otro dispositivo.<br><br>¿Registrar este préstamo de todas formas?`,
             confirmText: 'Sí, registrar igual',
             cancelText: 'Cancelar',
             type: 'warning',
@@ -916,9 +914,7 @@ export function resolveDupDeleteLoan(loanId) {
     const loan = (emp.loans || []).find(l => l.id === loanId);
     window.showConfirm({
         title: 'Eliminar préstamo duplicado',
-        message: `Se anulará y eliminará el préstamo "${escapeHTML(loan?.concept || 'Préstamo')}" ` +
-            `(${escapeHTML(loan?.startDate || '')}) de forma permanente. El otro préstamo del par queda intacto. ` +
-            `Esta acción se propaga a los demás dispositivos. ¿Continuar?`,
+        message: html`Se anulará y eliminará el préstamo "${loan?.concept || 'Préstamo'}" (${loan?.startDate || ''}) de forma permanente. El otro préstamo del par queda intacto. Esta acción se propaga a los demás dispositivos. ¿Continuar?`,
         confirmText: 'Sí, eliminar este',
         cancelText: 'Cancelar',
         type: 'danger',

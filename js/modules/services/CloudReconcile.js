@@ -52,16 +52,36 @@ export async function reconcileCloudFromLocal(localEmployees, opts = {}) {
             .filter(Boolean)
     );
 
+    const verifyScope = typeof opts.verifyScope === 'function' ? opts.verifyScope : () => true;
+    const allowedSet = opts.allowedDeleteIds != null
+        ? new Set(Array.from(opts.allowedDeleteIds, (id) => String(id)))
+        : null;
+    const abortResult = (reason, extra = {}) => ({
+        cloudBefore: extra.cloudBefore ?? 0,
+        cloudAfter: extra.cloudAfter ?? 0,
+        deleted: extra.deleted ?? [],
+        written: 0,
+        saved: [],
+        errors,
+        aborted: true,
+        reason,
+        ...(extra.unexpectedIds ? { unexpectedIds: extra.unexpectedIds } : {})
+    });
+
+    if (!verifyScope()) {
+        errors.push({ op: 'scope', error: 'La cuenta, la obra o los datos locales cambiaron antes de iniciar.' });
+        return abortResult('scope-changed');
+    }
+
     onProgress({ phase: 'loading-cloud' });
-    // M1: loadAll() devuelve null ante fallo de lectura. Si no pudimos leer la
-    // nube NO calculamos huérfanos (borrar basándonos en una lectura fallida
-    // podría arrasar la nube). Lo tratamos como lista vacía → 0 borrados, y
-    // dejamos constancia del error; el push de lo local sigue su curso.
+    // M1: loadAll() devuelve null (o valor no-array) ante fallo de lectura.
+    // Si no pudimos leer la nube NO calculamos ni ejecutamos borrados.
     const cloudListRaw = await repository.loadAll();
-    if (cloudListRaw === null) {
+    const validCloud = Array.isArray(cloudListRaw);
+    if (!validCloud) {
         errors.push({ op: 'loadCloud', error: 'No se pudo leer la nube; se omite el borrado de huérfanos' });
     }
-    const cloudList = Array.isArray(cloudListRaw) ? cloudListRaw : [];
+    const cloudList = validCloud ? cloudListRaw : [];
     const cloudBefore = cloudList.length;
 
     const orphans = cloudList
@@ -69,16 +89,34 @@ export async function reconcileCloudFromLocal(localEmployees, opts = {}) {
         .filter(Boolean)
         .filter(id => !localIds.has(id));
 
+    if (allowedSet) {
+        const unexpectedIds = orphans.filter(id => !allowedSet.has(id));
+        if (opts.abortOnDrift && unexpectedIds.length > 0) {
+            errors.push({ op: 'drift', error: 'Nuevos registros en la nube tras la confirmación', ids: unexpectedIds });
+            return abortResult('cloud-drift', { cloudBefore, cloudAfter: cloudBefore, unexpectedIds });
+        }
+    }
+    const toDelete = allowedSet ? orphans.filter(id => allowedSet.has(id)) : orphans;
+
     const deleted = [];
-    for (let i = 0; i < orphans.length; i++) {
-        const id = orphans[i];
-        onProgress({ phase: 'deleting', current: i + 1, total: orphans.length });
+    for (let i = 0; i < toDelete.length; i++) {
+        if (!verifyScope()) {
+            errors.push({ op: 'scope', error: 'Cambio de cuenta o de obra detectado durante la limpieza.' });
+            return abortResult('scope-changed', { cloudBefore, cloudAfter: cloudBefore - deleted.length, deleted });
+        }
+        const id = toDelete[i];
+        onProgress({ phase: 'deleting', current: i + 1, total: toDelete.length });
         try {
             await repository.deleteOne(id);
             deleted.push(id);
         } catch (e) {
             errors.push({ id, op: 'delete', error: String(e?.message || e) });
         }
+    }
+
+    if (!verifyScope()) {
+        errors.push({ op: 'scope', error: 'Cambio de cuenta o de obra detectado antes de escribir en la nube.' });
+        return abortResult('scope-changed', { cloudBefore, cloudAfter: cloudBefore - deleted.length, deleted });
     }
 
     onProgress({ phase: 'pushing-local', total: localList.length });
