@@ -312,7 +312,8 @@ class FirebaseService {
 
         if (isMigratedEmployees) {
             if (!stillCurrent()) return;
-            const emps = _employeeUploadTracker.filterChanged(Array.isArray(employees) ? employees : []);
+            const emps = await _employeeUploadTracker.filterChangedVerified(Array.isArray(employees) ? employees : [],()=>_isCapturedAuthCurrent(_captured));
+            if (!stillCurrent()) return;
             if (emps.length > 0) {
                 const res = await EmployeeRepository.saveMany(emps, { mergeRemote: true });
                 if (!stillCurrent()) return;
@@ -322,13 +323,15 @@ class FirebaseService {
                     await onProgress('employees', (Array.isArray(employees) ? employees : []).filter(item => !confirmed.has(String(item?.id))));
                     if (!stillCurrent()) return;
                 }
-                _employeeUploadTracker.markUploaded(res.saved);
+                await _employeeUploadTracker.markUploadedVerified(res.saved,()=>_isCapturedAuthCurrent(_captured));
+                if (!stillCurrent()) return;
             }
         }
 
         if (isMigratedGranular) {
             if (!stillCurrent()) return;
-            const pos = _positionUploadTracker.filterChanged(Array.isArray(positions) ? positions : []);
+            const pos = await _positionUploadTracker.filterChangedVerified(Array.isArray(positions) ? positions : [],()=>_isCapturedAuthCurrent(_captured));
+            if (!stillCurrent()) return;
             if (pos.length > 0) {
                 const res = await PositionRepository.saveMany(pos, { mergeRemote: true });
                 if (!stillCurrent()) return;
@@ -338,10 +341,12 @@ class FirebaseService {
                     await onProgress('positions', (Array.isArray(positions) ? positions : []).filter(item => !confirmed.has(String(item?.id))));
                     if (!stillCurrent()) return;
                 }
-                _positionUploadTracker.markUploaded(res.saved);
+                await _positionUploadTracker.markUploadedVerified(res.saved,()=>_isCapturedAuthCurrent(_captured));
+                if (!stillCurrent()) return;
             }
             if (!stillCurrent()) return;
-            const leads = _leaderUploadTracker.filterChanged(Array.isArray(leaders) ? leaders : []);
+            const leads = await _leaderUploadTracker.filterChangedVerified(Array.isArray(leaders) ? leaders : [],()=>_isCapturedAuthCurrent(_captured));
+            if (!stillCurrent()) return;
             if (leads.length > 0) {
                 const res = await LeaderRepository.saveMany(leads, { mergeRemote: true });
                 if (!stillCurrent()) return;
@@ -351,7 +356,8 @@ class FirebaseService {
                     await onProgress('leaders', (Array.isArray(leaders) ? leaders : []).filter(item => !confirmed.has(String(item?.id))));
                     if (!stillCurrent()) return;
                 }
-                _leaderUploadTracker.markUploaded(res.saved);
+                await _leaderUploadTracker.markUploadedVerified(res.saved,()=>_isCapturedAuthCurrent(_captured));
+                if (!stillCurrent()) return;
             }
         }
         if (failures.length) {

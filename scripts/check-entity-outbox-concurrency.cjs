@@ -59,8 +59,30 @@ try{
   for(let i=0;i<40;i++)await db.enqueueEntityOutbox({...row,ts:i});
   return db.count('mainSyncOutbox');
  });
- assert.equal(identical,1);assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
- console.log(JSON.stringify({browser:await browser.version(),realTabs:2,leaseTakeover:'PASS',distinctSnapshots:stats,enqueueMs:{median:percentile(.5),p95:percentile(.95),max:sorted.at(-1)},identical40Rows:identical,externalRequests:external.length,pageErrors:errors.length},null,2));
+ assert.equal(identical,1);
+ const mark=await a.evaluate(async()=>{
+  const {createEntityUploadTracker}=await import('/js/modules/services/EntityUploadTracker.js');
+  const tracker=createEntityUploadTracker('fixture-durable-fingerprint',{getOwner:()=> 'fixture-A'});
+  const items=Array.from({length:100},(_,i)=>({id:'e'+i,updatedAt:1000,name:'synthetic-private-name-'+i,loans:[{id:'l'+i,amount:10}]}));
+  const start=performance.now();await tracker.markUploadedVerified(items);
+  const elapsed=performance.now()-start,raw=localStorage.getItem('fixture-durable-fingerprint');
+  return {elapsed,bytes:new TextEncoder().encode(raw).byteLength,containsPayload:raw.includes('synthetic-private-name'),version:JSON.parse(raw).version};
+ });
+ await a.reload();
+ const reload=await a.evaluate(async()=>{
+  const {createEntityUploadTracker}=await import('/js/modules/services/EntityUploadTracker.js');
+  let owner='fixture-A';
+  const tracker=createEntityUploadTracker('fixture-durable-fingerprint',{getOwner:()=>owner});
+  const items=Array.from({length:100},(_,i)=>({id:'e'+i,updatedAt:1000,name:'synthetic-private-name-'+i,loans:[{id:'l'+i,amount:10}]}));
+  const start=performance.now(),unchanged=(await tracker.filterChangedVerified(items)).length,elapsed=performance.now()-start;
+  items[0].name='edited-with-same-timestamp';
+  const changed=(await tracker.filterChangedVerified(items)).map(i=>i.id);
+  owner='fixture-B';const other=(await tracker.filterChangedVerified(items)).length;
+  return {unchanged,changed,other,elapsed};
+ });
+ assert.equal(mark.version,3);assert.equal(mark.containsPayload,false);assert.equal(reload.unchanged,0);assert.deepEqual(reload.changed,['e0']);assert.equal(reload.other,100);
+ assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
+ console.log(JSON.stringify({browser:await browser.version(),realTabs:2,leaseTakeover:'PASS',distinctSnapshots:stats,enqueueMs:{median:percentile(.5),p95:percentile(.95),max:sorted.at(-1)},identical40Rows:identical,fingerprint:{mark,reload},externalRequests:external.length,pageErrors:errors.length},null,2));
  await context.close();
 }finally{await browser?.close();server.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

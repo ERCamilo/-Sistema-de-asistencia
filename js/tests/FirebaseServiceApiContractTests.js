@@ -338,7 +338,7 @@ testRunner.addSuite("FirebaseService — saveEntities NO re-sube entidades sin c
         const b = saveEntitiesBlock();
         testRunner.assert(!!b, 'saveEntities debe existir');
         testRunner.assert(
-            /filterChanged\s*\([\s\S]{0,80}\)[\s\S]{0,120}EmployeeRepository\.saveMany/.test(b[0]),
+            /filterChangedVerified\s*\([\s\S]{0,200}\)[\s\S]{0,180}EmployeeRepository\.saveMany/.test(b[0]),
             'debe filtrar employees con el tracker (filterChanged) antes de subirlos'
         );
     },
@@ -346,11 +346,11 @@ testRunner.addSuite("FirebaseService — saveEntities NO re-sube entidades sin c
     "saveEntities filtra positions y leaders con sus propios trackers"() {
         const b = saveEntitiesBlock();
         testRunner.assert(
-            /filterChanged\s*\([\s\S]{0,80}\)[\s\S]{0,120}PositionRepository\.saveMany/.test(b[0]),
+            /filterChangedVerified\s*\([\s\S]{0,200}\)[\s\S]{0,180}PositionRepository\.saveMany/.test(b[0]),
             'positions debe filtrarse antes de PositionRepository.saveMany'
         );
         testRunner.assert(
-            /filterChanged\s*\([\s\S]{0,80}\)[\s\S]{0,120}LeaderRepository\.saveMany/.test(b[0]),
+            /filterChangedVerified\s*\([\s\S]{0,200}\)[\s\S]{0,180}LeaderRepository\.saveMany/.test(b[0]),
             'leaders debe filtrarse antes de LeaderRepository.saveMany'
         );
     },
@@ -358,8 +358,8 @@ testRunner.addSuite("FirebaseService — saveEntities NO re-sube entidades sin c
     "saveEntities marca como subidas las entidades tras un saveMany exitoso"() {
         const b = saveEntitiesBlock();
         testRunner.assert(
-            (b[0].match(/markUploaded\s*\(/g) || []).length >= 3,
-            'debe llamar markUploaded tras cada saveMany exitoso (employees, positions, leaders)'
+            (b[0].match(/markUploadedVerified\s*\(/g) || []).length >= 3,
+            'debe llamar markUploadedVerified tras cada saveMany exitoso (employees, positions, leaders)'
         );
     },
 

@@ -28,23 +28,62 @@
  * @param {string} [storageKey] clave de localStorage donde persistir el
  *   watermark. Distinta por tipo de entidad (employees/positions/leaders).
  */
-export function createEntityUploadTracker(storageKey, {getOwner} = {}) {
+export function createEntityUploadTracker(storageKey, {getOwner,cryptoProvider=()=>globalThis.crypto,encode=value=>new TextEncoder().encode(value)} = {}) {
     let lastUploadedById = new Map();
-    let loadedOwner = null;
-    // Exact payload comparison in memory only. Never duplicate personnel
-    // content in localStorage; after reload equal timestamps are unverified.
+    let loadedOwner = null, revision=0;
+    let confirmedDigests=new Map();
+    const validDigest=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
+    // Exact payload comparison in memory, with optional SHA-256 evidence
+    // persisted after verified completion. Never persist full payloads.
     let confirmedContent=new Map(), contentBytes=0;
     const CONTENT_BUDGET=2*1024*1024; // estimated UTF-16 bytes per tracker, not heap size
     function content(item){
-        try {
-            // Reject values JSON would silently erase or coerce. An
-            // unverifiable payload must remain a candidate for upload.
-            const value=JSON.stringify(item,(_key,v)=>{
-                if(v===undefined||typeof v==='function'||typeof v==='symbol'||(typeof v==='number'&&!Number.isFinite(v)))throw Error('unverifiable-content');
-                return v;
-            });
-            return typeof value==='string'?value:null;
+        // Only plain, losslessly JSON-encodable data is eligible. Sorting
+        // object keys avoids re-upload on a mere property-order change.
+        function canonical(v){
+            if(v===null||typeof v==='string'||typeof v==='boolean')return JSON.stringify(v);
+            if(typeof v==='number'&&Number.isFinite(v))return JSON.stringify(v);
+            if(Array.isArray(v)){
+                if(Object.keys(v).length!==v.length)throw Error('unverifiable-array');
+                return '['+Array.from(v,canonical).join(',')+']';
+            }
+            if(v&&typeof v==='object'&&(Object.getPrototypeOf(v)===Object.prototype||Object.getPrototypeOf(v)===null)){
+                if(Object.getOwnPropertySymbols(v).length)throw Error('unverifiable-symbol');
+                return '{'+Object.keys(v).sort().map(k=>{
+                    const desc=Object.getOwnPropertyDescriptor(v,k);
+                    if(!desc||!Object.hasOwn(desc,'value'))throw Error('unverifiable-accessor');
+                    return JSON.stringify(k)+':'+canonical(desc.value);
+                }).join(',')+'}';
+            }
+            throw Error('unverifiable-content');
+        }
+        try{return canonical(item);}catch(_){return null;}
+    }
+    async function digest(owner,value){
+        try{
+            if(value===null||2*value.length>CONTENT_BUDGET)return null;
+            const api=cryptoProvider();
+            if(!api?.subtle?.digest)return null;
+            const bytes=await api.subtle.digest('SHA-256',encode(JSON.stringify(['entity-upload-v3',storageKey??null,owner,value])));
+            const result=Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');
+            return validDigest(result)?result:null;
         }catch(_){return null;}
+    }
+    async function digestBatch(items,owner){
+        const results=[];
+        let proofBytes=0;
+        // Bound simultaneous jobs and retained canonical proofs per call.
+        for(let i=0;i<items.length;i+=16){
+            const group=items.slice(i,i+16).map(item=>{
+                const value=content(item);
+                if(value===null||proofBytes+2*value.length>CONTENT_BUDGET)return null;
+                proofBytes+=2*value.length;
+                return value;
+            });
+            const hashes=await Promise.all(group.map(value=>digest(owner,value)));
+            results.push(...group.map((value,j)=>({value,hash:hashes[j]})));
+        }
+        return results;
     }
     function clearContent(){confirmedContent=new Map();contentBytes=0;}
     function rememberContent(key,item){
@@ -67,13 +106,15 @@ export function createEntityUploadTracker(storageKey, {getOwner} = {}) {
             let parsed = JSON.parse(raw);
             if (getOwner) {
                 // An unscoped watermark cannot prove a write in this account.
-                if (parsed?.version !== 2 || parsed.ownerUid !== loadedOwner) return;
+                if (![2,3].includes(parsed?.version) || parsed.ownerUid !== loadedOwner) return;
+                const version=parsed.version;
                 parsed = parsed.entries;
+                if(version===3&&Array.isArray(parsed))confirmedDigests=new Map(parsed.filter(e=>Array.isArray(e)&&e.length===3&&Number.isFinite(e[1])&&validDigest(e[2])).map(([id,_ts,hash])=>[id,hash]));
             }
             if (Array.isArray(parsed)) {
                 // [[id, updatedAt], ...] → sólo pares válidos con updatedAt finito.
                 lastUploadedById = new Map(
-                    parsed.filter(e => Array.isArray(e) && e.length === 2 && Number.isFinite(e[1]))
+                    parsed.filter(e => Array.isArray(e) && (e.length === 2 || (getOwner&&e.length===3)) && Number.isFinite(e[1])).map(([id,ts])=>[id,ts])
                 );
             }
         } catch (e) {
@@ -84,7 +125,7 @@ export function createEntityUploadTracker(storageKey, {getOwner} = {}) {
     function _persist() {
         if (!storageKey || typeof localStorage === 'undefined') return;
         try {
-            localStorage.setItem(storageKey, JSON.stringify(getOwner ? {version:2,ownerUid:loadedOwner,entries:[...lastUploadedById.entries()]} : [...lastUploadedById.entries()]));
+            localStorage.setItem(storageKey, JSON.stringify(getOwner ? {version:3,ownerUid:loadedOwner,entries:[...lastUploadedById.entries()].map(([id,ts])=>[id,ts,confirmedDigests.get(id)??null])} : [...lastUploadedById.entries()]));
         } catch (e) {
             // Cuota de storage llena / no disponible → seguir en memoria.
         }
@@ -95,6 +136,7 @@ export function createEntityUploadTracker(storageKey, {getOwner} = {}) {
         const owner = getOwner() || null;
         if (owner !== loadedOwner) {
             loadedOwner = owner;
+            revision++;confirmedDigests=new Map();
             lastUploadedById = new Map();
             clearContent();
             if (owner) _load();
@@ -103,7 +145,7 @@ export function createEntityUploadTracker(storageKey, {getOwner} = {}) {
     }
     if (!getOwner) _load();
 
-    return {
+    const tracker = {
         /**
          * @param {Array<object>} items
          * @returns {Array<object>} solo los items cuyo updatedAt es más
@@ -136,14 +178,42 @@ export function createEntityUploadTracker(storageKey, {getOwner} = {}) {
                 const current = Number.isFinite(item.updatedAt) ? item.updatedAt : 0;
                 const key=String(item.id), previous=lastUploadedById.get(key);
                 lastUploadedById.set(key, Number.isFinite(previous) ? Math.max(previous,current) : current);
-                if(getOwner&&(!Number.isFinite(previous)||current>=previous))rememberContent(key,item);
+                if(getOwner&&(!Number.isFinite(previous)||current>=previous)){rememberContent(key,item);confirmedDigests.delete(key);}
                 touched = true;
             });
-            if (touched) _persist();
+            if (touched) {revision++;_persist();}
+        },
+
+        async filterChangedVerified(items,isCurrent=()=>true){
+            const candidates=tracker.filterChanged(items);
+            if(!getOwner||!loadedOwner||!candidates.length)return candidates;
+            const owner=loadedOwner,epoch=revision;
+            const equal=candidates.filter(item=>lastUploadedById.get(String(item.id))===(Number.isFinite(item.updatedAt)?item.updatedAt:0)&&confirmedDigests.has(String(item.id)));
+            const proofs=await digestBatch(equal,owner);
+            if(!isCurrent()||getOwner()!==owner||revision!==epoch)return candidates;
+            const exact=new Set(equal.filter((item,i)=>proofs[i].hash!==null&&content(item)===proofs[i].value&&confirmedDigests.get(String(item.id))===proofs[i].hash));
+            return candidates.filter(item=>!exact.has(item));
+        },
+        async markUploadedVerified(items,isCurrent=()=>true){
+            if(!isCurrent()||!selectOwner())return;
+            const valid=(Array.isArray(items)?items:[]).filter(item=>item&&item.id!=null);
+            if(!getOwner){tracker.markUploaded(valid);return;}
+            const owner=loadedOwner,epoch=revision;
+            const proofs=await digestBatch(valid,owner);
+            if(!isCurrent()||getOwner()!==owner||revision!==epoch)return;
+            // Sync update and persistence occur without another await.
+            const unchanged=valid.filter((item,i)=>proofs[i].value!==null&&content(item)===proofs[i].value);
+            tracker.markUploaded(unchanged);
+            for(let i=0;i<valid.length;i++){
+                const item=valid[i],key=String(item.id),ts=Number.isFinite(item.updatedAt)?item.updatedAt:0;
+                if(lastUploadedById.get(key)===ts&&proofs[i].hash!==null&&content(item)===proofs[i].value)confirmedDigests.set(key,proofs[i].hash);
+            }
+            if(unchanged.length)_persist();
         },
 
         /** Utilidad de test / logout: olvida todo lo rastreado (memoria + storage). */
         reset() {
+            revision++;confirmedDigests=new Map();
             lastUploadedById = new Map();
             clearContent();
             if (storageKey && typeof localStorage !== 'undefined') {
@@ -151,6 +221,7 @@ export function createEntityUploadTracker(storageKey, {getOwner} = {}) {
             }
         }
     };
+    return tracker;
 }
 
 export default createEntityUploadTracker;

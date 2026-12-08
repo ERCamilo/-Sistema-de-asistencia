@@ -120,3 +120,55 @@ test('F02.4b: unverifiable or oversized content cannot suppress an equal-timesta
     const unverifiable={...employee,extra:undefined};
     a.markUploaded([unverifiable]);expect(a.filterChanged([unverifiable])).toEqual([unverifiable]);
 });
+
+test('F02.4c: verified content survives reload without storing payload or hiding a changed equal-timestamp entity',async()=>{
+    const key='fixture-durable-content';
+    const {webcrypto}=require('node:crypto');
+    const {TextEncoder}=require('node:util');
+    const options={getOwner:()=>owner,cryptoProvider:()=>webcrypto,encode:value=>new TextEncoder().encode(value)};
+    const first=createEntityUploadTracker(key,options);
+    const items=Array.from({length:100},(_,i)=>({id:'e'+i,updatedAt:1000,name:'synthetic-person-'+i}));
+    await first.markUploadedVerified(items);
+    expect(localStorage.getItem(key)).not.toContain('synthetic-person');
+    const reload=createEntityUploadTracker(key,options);
+    expect(await reload.filterChangedVerified(items)).toEqual([]);
+    const changed={...items[0],name:'changed'};
+    expect(await reload.filterChangedVerified([changed,...items.slice(1)])).toEqual([changed]);
+    owner='B';expect(await reload.filterChangedVerified(items)).toEqual(items);
+});
+
+test('F02.4c: a delayed digest cannot record a confirmation after its context becomes invalid',async()=>{
+    const key='fixture-digest-race';
+    let resolve,entered,current=true;
+    const pending=new Promise(r=>{resolve=r;});
+    const started=new Promise(r=>{entered=r;});
+    const fakeCrypto={subtle:{digest:()=>{entered();return pending;}}};
+    const tracker=createEntityUploadTracker(key,{getOwner:()=>owner,cryptoProvider:()=>fakeCrypto,encode:()=>new Uint8Array([1])});
+    const mark=tracker.markUploadedVerified([employee],()=>current);
+    await started;current=false;owner='B';resolve(new Uint8Array(32).buffer);
+    await mark;
+    expect(localStorage.getItem(key)).toBeNull();
+});
+
+test('F02.4c: property order does not change a verified fingerprint; crypto failure keeps candidates',async()=>{
+    const {webcrypto}=require('node:crypto');
+    const {TextEncoder}=require('node:util');
+    const key='fixture-canonical';
+    const options={getOwner:()=>owner,cryptoProvider:()=>webcrypto,encode:value=>new TextEncoder().encode(value)};
+    const first=createEntityUploadTracker(key,options);
+    await first.markUploadedVerified([{id:'e1',updatedAt:1000,nested:{a:1,b:2}}]);
+    const reordered={nested:{b:2,a:1},updatedAt:1000,id:'e1'};
+    expect(await createEntityUploadTracker(key,options).filterChangedVerified([reordered])).toEqual([]);
+    expect(await createEntityUploadTracker(key,{...options,cryptoProvider:()=>null}).filterChangedVerified([reordered])).toEqual([reordered]);
+});
+
+test('F02.4c: a changed reference during hashing cannot confirm the changed payload',async()=>{
+    let resolve,entered;
+    const pending=new Promise(r=>{resolve=r;});
+    const started=new Promise(r=>{entered=r;});
+    const tracker=createEntityUploadTracker('fixture-mutable',{getOwner:()=>owner,cryptoProvider:()=>({subtle:{digest:()=>{entered();return pending;}}}),encode:()=>new Uint8Array([1])});
+    const item={...employee,name:'original'};
+    const mark=tracker.markUploadedVerified([item]);
+    await started;item.name='changed';resolve(new Uint8Array(32).buffer);await mark;
+    expect(tracker.filterChanged([item])).toEqual([item]);
+});
