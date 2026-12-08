@@ -266,3 +266,64 @@ test.each([['positions',PositionRepository],['leaders',LeaderRepository]])('F02.
     expect(await db.getAll(OUTBOX)).toMatchObject([{[field]:ambiguous,status:'dead'}]);
     expect(g.onCloudResult.mock.calls.some(([ok])=>ok)).toBe(false);
 });
+
+test('F02.4c.3: known remote conflict survives reload and is not retried with transient peer',async()=>{
+    const catalog=[{id:'p-conflict',updatedAt:1000},{id:'p-offline',updatedAt:1000}];
+    PositionRepository.saveMany.mockImplementationOnce(async()=>({written:0,saved:[],failed:[
+        {id:'p-conflict',code:'failed-precondition',reviewReason:'remote-newer'},
+        {id:'p-offline',code:'unavailable'}
+    ]})).mockImplementation(async items=>success(items));
+    await MainSyncStore.enqueueEntities([],catalog,[],3,'fixture-A');
+    const g=guards();await MainSyncStore.flush(g);
+    expect(await db.getAll(OUTBOX)).toMatchObject([{positions:catalog,status:'pending',entityReview:{positions:['remote-newer',null]}}]);
+    db.db.close();db=new IndexedDBService(dbName);await db.init();bind(db);
+    await MainSyncStore.flush(g);
+    expect(PositionRepository.saveMany.mock.calls[1][0]).toEqual([catalog[1]]);
+    expect(await db.getAll(OUTBOX)).toMatchObject([{positions:[catalog[0]],status:'dead',entityReview:{positions:['remote-newer']}}]);
+    expect(await MainSyncStore.requeueDeadEntries('fixture-A')).toBe(0);
+    expect(await MainSyncStore.getQueueStatus('fixture-A')).toMatchObject({reviewEntities:1,reviewReasons:{'remote-newer':1}});
+    expect(g.onCloudResult.mock.calls.some(([ok])=>ok)).toBe(false);
+});
+
+test('F02.4c.3: duplicate and invalid ID causes persist without needing a cloud call',async()=>{
+    const emp=jest.spyOn(EmployeeRepository,'saveMany').mockImplementation(async items=>success(items));
+    await MainSyncStore.enqueueEntities([{id:'x'},{id:'x'},{}],[],[],3,'fixture-A');
+    await MainSyncStore.flush(guards());
+    expect(emp).not.toHaveBeenCalled();
+    expect(await db.getAll(OUTBOX)).toMatchObject([{status:'dead',entityReview:{employees:['duplicate-id','duplicate-id','invalid-id']}}]);
+    expect(await MainSyncStore.requeueDeadEntries('fixture-A')).toBe(0);
+    expect(await MainSyncStore.getQueueStatus('fixture-B')).toMatchObject({reviewEntities:0,reviewReasons:{}});
+});
+
+test('F02.4c.3: generic failed-precondition is not misclassified as a known data conflict',async()=>{
+    const catalog=[{id:'p-generic',updatedAt:1000}];
+    PositionRepository.saveMany.mockImplementationOnce(async()=>({written:0,saved:[],failed:[{id:catalog[0].id,code:'failed-precondition',reviewReason:'untrusted-backend-text'}]}))
+        .mockImplementation(async items=>success(items));
+    await MainSyncStore.enqueueEntities([],catalog,[],3,'fixture-A');
+    const g=guards();await MainSyncStore.flush(g);
+    expect(await db.getAll(OUTBOX)).toMatchObject([{status:'dead',entityReview:{positions:null}}]);
+    expect(await MainSyncStore.getQueueStatus('fixture-A')).toMatchObject({reviewEntities:0,reviewReasons:{}});
+    expect(await MainSyncStore.requeueDeadEntries('fixture-A')).toBe(1);
+    await MainSyncStore.flush(g);
+    expect(await db.getAll(OUTBOX)).toEqual([]);
+});
+
+test('F02.4c.3: corrupt review metadata cannot release an ambiguous entity',async()=>{
+    const emp=jest.spyOn(EmployeeRepository,'saveMany').mockImplementation(async items=>success(items));
+    await db.update(OUTBOX,{kind:'entities',ownerUid:'fixture-A',employees:[employees[0]],positions:[],leaders:[],schemaVersion:3,status:'pending',entityReview:{employees:['duplicate-id',null]}});
+    const g=guards();await MainSyncStore.flush(g);
+    expect(emp).not.toHaveBeenCalled();
+    expect(await db.getAll(OUTBOX)).toMatchObject([{employees:[employees[0]],status:'dead'}]);
+    expect(g.onCloudResult.mock.calls.some(([ok])=>ok)).toBe(false);
+});
+
+test('F02.4c.3: local temporal conflict is durable and is not released by bulk retry',async()=>{
+    const emp=jest.spyOn(EmployeeRepository,'saveMany').mockImplementation(async items=>success(items));
+    await FirebaseService.saveEntities([{...employees[0],updatedAt:2000}],[],[],3);
+    await MainSyncStore.enqueueEntities([employees[0]],[],[],3,'fixture-A');
+    await MainSyncStore.flush(guards());
+    expect(await db.getAll(OUTBOX)).toMatchObject([{status:'dead',entityReview:{employees:['local-clock-regressed']}}]);
+    expect(await MainSyncStore.requeueDeadEntries('fixture-A')).toBe(0);
+    expect(await MainSyncStore.getQueueStatus('fixture-A')).toMatchObject({reviewEntities:1,reviewReasons:{'local-clock-regressed':1}});
+    expect(emp).toHaveBeenCalledTimes(1);
+});

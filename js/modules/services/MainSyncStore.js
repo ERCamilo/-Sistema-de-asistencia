@@ -12,7 +12,7 @@
  */
 
 import { indexedDBService } from './IndexedDBService.js';
-import { nextEntryState } from './SyncErrorClassifier.js';
+import { nextEntryState, entityReviewReason } from './SyncErrorClassifier.js';
 import { createCrossTabLock } from './CrossTabLock.js';
 
 const OUTBOX = 'mainSyncOutbox';
@@ -52,6 +52,23 @@ const OUTGOING_CONFLICT_GRACE_MS = 10_000;
 // path es "muerto" — nada lee ese doc todavía — y el borrado debe esperar.
 const DELETE_SCHEMA_MIN = { employee: 2, position: 3, leader: 3 };
 
+// A review marker is meaningful only if its array still aligns with the
+// original retained data. Never expose payload or foreign review details.
+function entityReviewSummary(entry){
+    let total=0,review=0;
+    const reasons={};
+    for(const field of ['employees','positions','leaders']){
+        const items=Array.isArray(entry[field])?entry[field]:[];
+        total+=items.length;
+        const marks=entry.entityReview?.[field];
+        if(!Array.isArray(marks)||marks.length!==items.length)continue;
+        for(const mark of marks){
+            const reason=entityReviewReason(mark);
+            if(reason){review++;reasons[reason]=(reasons[reason]||0)+1;}
+        }
+    }
+    return {total,review,reasons};
+}
 /** Lee todas las entradas del outbox (defensivo ante error). */
 async function _getAll() {
     try { return (await indexedDBService.getAll(OUTBOX)) || []; }
@@ -87,7 +104,7 @@ function _resolveCloudCall(entry, guards) {
     if (entry.kind === 'entities') {
         // Sin gate de watermark: cada saveOne per-entidad hace su propio LWW por
         // updatedAt — el gate grueso del espejo no debe frenar estos writes.
-        return (progress, context) => guards.saveEntities(entry.employees, entry.positions, entry.leaders, entry.schemaVersion, context, progress);
+        return (progress, context) => guards.saveEntities(entry.employees, entry.positions, entry.leaders, entry.schemaVersion, context, progress, entry.entityReview);
     }
     if (entry.kind === 'settings') {
         // Sin gate de watermark: saveSettings() hace su propio read-compare-write
@@ -401,9 +418,11 @@ export const MainSyncStore = {
                     try {
                         if(entityEntry&&!await indexedDBService.commitEntityOutbox(entry.key,{started:true},entry.ownerUid,'pending',lock.lease))continue;
                         if(!await lock.isCurrent()||generationAtStart!==_purgeGeneration||(entityEntry&&!entityContextCurrent()))break;
-                        await cloudCall(entityEntry?async (field,remaining)=>{
+                        const reviewState={...entry.entityReview};
+                        await cloudCall(entityEntry?async (field,remaining,reasons=null)=>{
+                            reviewState[field]=reasons;
                             if(!await lock.isCurrent()||generationAtStart!==_purgeGeneration||!entityContextCurrent()||
-                                !await indexedDBService.commitEntityOutbox(entry.key,{[field]:remaining},entry.ownerUid,'pending',lock.lease)){
+                                !await indexedDBService.commitEntityOutbox(entry.key,{[field]:remaining,entityReview:{...reviewState}},entry.ownerUid,'pending',lock.lease)){
                                 throw Object.assign(new Error('El pendiente cambió durante la sincronización.'),{code:'aborted'});
                             }
                         }:undefined, entityEntry?entityContext:undefined);
@@ -448,17 +467,24 @@ export const MainSyncStore = {
         try {
             const all=await indexedDBService.getAll(OUTBOX);
             if(!Array.isArray(all))throw Error('Outbox read not verified');
-            const result={pending:0,runnable:0,blockedForeign:0,blockedUnowned:0,dead:0,verified:true};
+            const result={pending:0,runnable:0,blockedForeign:0,blockedUnowned:0,dead:0,reviewEntities:0,reviewReasons:{},verified:true};
             for(const row of all){
                 if(!row||!['pending','dead'].includes(row.status))continue;
                 if(row.status==='pending')result.pending++;else result.dead++;
                 if(row.kind==='entities'&&!row.ownerUid)result.blockedUnowned++;
                 else if(row.kind==='entities'&&row.ownerUid!==ownerUid)result.blockedForeign++;
-                else if(row.status==='pending')result.runnable++;
+                else {
+                    if(row.status==='pending')result.runnable++;
+                    if(row.kind==='entities'){
+                        const summary=entityReviewSummary(row);
+                        result.reviewEntities+=summary.review;
+                        for(const [reason,count] of Object.entries(summary.reasons))result.reviewReasons[reason]=(result.reviewReasons[reason]||0)+count;
+                    }
+                }
             }
             return result;
         } catch(_) {
-            return {pending:null,runnable:null,blockedForeign:null,blockedUnowned:null,dead:null,verified:false};
+            return {pending:null,runnable:null,blockedForeign:null,blockedUnowned:null,dead:null,reviewEntities:null,reviewReasons:null,verified:false};
         }
     },
 
@@ -532,6 +558,8 @@ export const MainSyncStore = {
             try {
                 const patch={status:'pending',attempts:0,lastError:null};
                 if(e.kind==='entities'){
+                    const summary=entityReviewSummary(e);
+                    if(summary.review>0&&summary.review===summary.total)continue;
                     if(!ownerUid||e.ownerUid!==ownerUid||
                         !await indexedDBService.commitEntityOutbox(e.key,patch,ownerUid,'dead'))continue;
                 }else await indexedDBService.update(OUTBOX, {...e,...patch});

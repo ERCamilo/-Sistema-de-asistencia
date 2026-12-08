@@ -10,7 +10,7 @@ test.each([['position',PositionRepository],['leader',LeaderRepository]])('F02.4c
     const read=jest.fn().mockResolvedValue({exists:()=>true,data:()=>remote});
     runTransaction.mockImplementationOnce(async(_db,fn)=>fn({get:read,set:write}));
     const result=await repo.saveMany([{id:'x',name:'old local',updatedAt:1000}],{mergeRemote:true,verifiedBatch:true});
-    expect(result).toMatchObject({written:0,saved:[],failed:[{id:'x',code:'failed-precondition'}]});
+    expect(result).toMatchObject({written:0,saved:[],failed:[{id:'x',code:'failed-precondition',reviewReason:'remote-newer'}]});
     expect(write).not.toHaveBeenCalled();expect(setDoc).not.toHaveBeenCalled();
 });
 test.each([['position',PositionRepository],['leader',LeaderRepository]])('F02.4c.2: %s failed remote read cannot fall back to a blind write',async(_,repo)=>{

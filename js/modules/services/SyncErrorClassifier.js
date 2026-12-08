@@ -31,6 +31,15 @@ export function entityFailureCode(error) {
     return SAFE_CODES.has(error?.code) ? error.code : 'unknown';
 }
 
+// Only explicit application-level causes, never inferred from arbitrary
+// Firestore messages or from failed-precondition alone.
+const REVIEW_REASONS=new Set(['invalid-id','duplicate-id','local-clock-regressed','remote-newer']);
+export function entityReviewReason(value){
+    return REVIEW_REASONS.has(value)?value:null;
+}
+export function entityReviewCode(reason){
+    return ['invalid-id','duplicate-id'].includes(reason)?'invalid-argument':'failed-precondition';
+}
 /**
  * @param {*} err - error capturado (puede ser null/undefined/sin `code`)
  * @returns {'permanent'|'transient'}

@@ -14,7 +14,7 @@ import {
 } from '../data/firebase.js';
 import { SyncStatus } from './SyncStatus.js';
 
-import { entityFailureCode } from './SyncErrorClassifier.js';
+import { entityFailureCode, entityReviewReason } from './SyncErrorClassifier.js';
 
 const COLLECTION = 'positions';
 
@@ -79,7 +79,7 @@ export const PositionRepository = {
                     const snap=await tx.get(ref);
                     const remote=snap.exists()?snap.data():null;
                     if(remote&&Number.isFinite(remote.updatedAt)&&remote.updatedAt>payload.updatedAt){
-                        throw Object.assign(Error('La entidad remota tiene una revisión posterior.'),{code:'failed-precondition'});
+                        throw Object.assign(Error('La entidad remota tiene una revisión posterior.'),{code:'failed-precondition',reviewReason:'remote-newer'});
                     }
                     tx.set(ref,payload,{merge:true});
                 });
@@ -108,7 +108,7 @@ export const PositionRepository = {
         const results = await Promise.allSettled(valid.map(p => this.saveOne(p, opts)));
         const saved = valid.filter((_, i) => results[i].status === 'fulfilled');
         const failed = valid.flatMap((item, i) => results[i].status === 'rejected'
-            ? [{ id: String(item.id), code: entityFailureCode(results[i].reason) }] : []);
+            ? [{ id: String(item.id), code: entityFailureCode(results[i].reason), ...(entityReviewReason(results[i].reason?.reviewReason)?{reviewReason:entityReviewReason(results[i].reason.reviewReason)}:{}) }] : []);
         return { written: saved.length, saved, failed };
     },
 

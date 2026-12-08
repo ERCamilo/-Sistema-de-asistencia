@@ -28,20 +28,20 @@ import {
 import { resolveSettingsWrite } from './SettingsWriteGuard.js';
 import { sanitizeExportConfig } from './ExportConfigSanitizer.js';
 
-import { classifySyncError, entityFailureCode } from './SyncErrorClassifier.js';
+import { classifySyncError, entityFailureCode, entityReviewReason, entityReviewCode } from './SyncErrorClassifier.js';
 
 // Compare requested and confirmed IDs. A fulfilled batch promise alone
 // is not a confirmation, including for legacy result shapes.
 function entityBatchFailures(type, requested, result) {
     const savedIds = new Set((result?.saved || []).map(item => String(item?.id)));
-    const codes = new Map((result?.failed || []).map(item => [String(item.id),entityFailureCode(item)]));
+    const codes = new Map((result?.failed || []).map(item => [String(item.id),item]));
     return requested.filter(item => !savedIds.has(String(item.id))).map(item => ({
-        type,id:String(item.id),code:codes.get(String(item.id)) || 'unknown'
+        type,id:String(item.id),code:entityFailureCode(codes.get(String(item.id))),reviewReason:entityReviewReason(codes.get(String(item.id))?.reviewReason)
     }));
 }
 // Validate before watermark filtering: a malformed or ambiguous ID must
 // never disappear merely because it was not a candidate for upload.
-function partitionEntityBatch(type,items,tracker){
+function partitionEntityBatch(type,items,tracker,previousReview){
     const all=Array.isArray(items)?items:[];
     const usable=item=>{
         if(!item||typeof item!=='object'||Array.isArray(item))return false;
@@ -57,16 +57,46 @@ function partitionEntityBatch(type,items,tracker){
     for(const item of all)if(usable(item)){
         const id=String(item.id);counts.set(id,(counts.get(id)||0)+1);
     }
-    const failures=[],valid=[];
-    for(const item of all){
-        if(!usable(item)||counts.get(String(item.id))!==1){
-            failures.push({type,code:'invalid-argument'});
+    if(previousReview!=null&&(!Array.isArray(previousReview)||previousReview.length!==all.length||
+        previousReview.some(reason=>reason!==null&&!entityReviewReason(reason)))){
+        throw Object.assign(Error('No se pudo verificar el registro de conflictos.'),{code:'failed-precondition'});
+    }
+    const failures=[],valid=[],review=new Map();
+    for(let i=0;i<all.length;i++){
+        const item=all[i];
+        const reason=previousReview?.[i]??(!usable(item)?'invalid-id':counts.get(String(item.id))!==1?'duplicate-id':null);
+        if(reason){
+            review.set(i,reason);
+            failures.push({type,code:entityReviewCode(reason)});
         }else valid.push(item);
     }
     const regressed=new Set(tracker.findRegressed(valid));
-    for(const item of regressed)failures.push({type,code:'failed-precondition'});
-    return {valid:valid.filter(item=>!regressed.has(item)),failures};
+    for(let i=0;i<all.length;i++)if(!review.has(i)&&regressed.has(all[i])){
+        review.set(i,'local-clock-regressed');
+        failures.push({type,code:'failed-precondition'});
+    }
+    return {valid:valid.filter(item=>!regressed.has(item)),failures,review};
 }
+
+// Keep review markers aligned to the actual remaining array in the same
+// durable checkpoint. Only IDs actually requested may acknowledge a row.
+function entityCheckpoint(items,batch,requested,result){
+    const all=Array.isArray(items)?items:[];
+    const requestedIds=new Set(requested.map(item=>String(item.id)));
+    const confirmed=new Set((result?.saved||[]).map(item=>String(item?.id)).filter(id=>requestedIds.has(id)));
+    const remoteReview=new Map((result?.failed||[]).filter(item=>requestedIds.has(String(item.id))&&entityReviewReason(item.reviewReason))
+        .map(item=>[String(item.id),entityReviewReason(item.reviewReason)]));
+    const remaining=[],reasons=[];
+    for(let i=0;i<all.length;i++){
+        const item=all[i];
+        const reason=batch.review.get(i)??(item&&remoteReview.get(String(item.id)))??null;
+        if(reason||!confirmed.has(String(item?.id))){
+            remaining.push(item);reasons.push(reason);
+        }
+    }
+    return {remaining,reasons:reasons.some(Boolean)?reasons:null};
+}
+
 function entitySyncError(failures) {
     const err = new Error('Hay entidades pendientes de confirmar en la nube.');
     // Mixed permanent/transient batches remain retryable so one permission
@@ -324,7 +354,7 @@ class FirebaseService {
      * — con mergeRemote:true eso es lectura+escritura por entidad, y agotó
      * la cuota diaria de Firestore en horas con una cuenta de tamaño normal.
      */
-    async saveEntities(employees, positions, leaders, schemaVersion, _capturedFromCaller = null, onProgress = null) {
+    async saveEntities(employees, positions, leaders, schemaVersion, _capturedFromCaller = null, onProgress = null, previousReview = null) {
         const _captured = _capturedFromCaller || _captureAuthIdentity();
         const stillCurrent = () => {
             if (_isCapturedAuthCurrent(_captured)) return true;
@@ -340,7 +370,7 @@ class FirebaseService {
 
         if (isMigratedEmployees) {
             if (!stillCurrent()) return;
-            const employeesBatch=partitionEntityBatch('employee',employees,_employeeUploadTracker);
+            const employeesBatch=partitionEntityBatch('employee',employees,_employeeUploadTracker,previousReview?.employees);
             failures.push(...employeesBatch.failures);
             const emps = await _employeeUploadTracker.filterChangedVerified(employeesBatch.valid,()=>_isCapturedAuthCurrent(_captured));
             if (!stillCurrent()) return;
@@ -349,19 +379,22 @@ class FirebaseService {
                 if (!stillCurrent()) return;
                 failures.push(...entityBatchFailures('employee', emps, res));
                 if (onProgress) {
-                    const confirmed = new Set((res.saved || []).map(item => String(item.id)));
-                    const eligible=new Set(employeesBatch.valid);
-                    await onProgress('employees', (Array.isArray(employees) ? employees : []).filter(item => !eligible.has(item)||!confirmed.has(String(item?.id))));
+                    const checkpoint=entityCheckpoint(employees,employeesBatch,emps,res);
+                    await onProgress('employees',checkpoint.remaining,checkpoint.reasons);
                     if (!stillCurrent()) return;
                 }
                 await _employeeUploadTracker.markUploadedVerified(res.saved,()=>_isCapturedAuthCurrent(_captured));
+                if (!stillCurrent()) return;
+            }else if(onProgress&&employeesBatch.review.size){
+                const checkpoint=entityCheckpoint(employees,employeesBatch,emps,null);
+                await onProgress('employees',checkpoint.remaining,checkpoint.reasons);
                 if (!stillCurrent()) return;
             }
         }
 
         if (isMigratedGranular) {
             if (!stillCurrent()) return;
-            const positionsBatch=partitionEntityBatch('position',positions,_positionUploadTracker);
+            const positionsBatch=partitionEntityBatch('position',positions,_positionUploadTracker,previousReview?.positions);
             failures.push(...positionsBatch.failures);
             const pos = await _positionUploadTracker.filterChangedVerified(positionsBatch.valid,()=>_isCapturedAuthCurrent(_captured));
             if (!stillCurrent()) return;
@@ -370,16 +403,19 @@ class FirebaseService {
                 if (!stillCurrent()) return;
                 failures.push(...entityBatchFailures('position', pos, res));
                 if (onProgress) {
-                    const confirmed = new Set((res.saved || []).map(item => String(item.id)));
-                    const eligible=new Set(positionsBatch.valid);
-                    await onProgress('positions', (Array.isArray(positions) ? positions : []).filter(item => !eligible.has(item)||!confirmed.has(String(item?.id))));
+                    const checkpoint=entityCheckpoint(positions,positionsBatch,pos,res);
+                    await onProgress('positions',checkpoint.remaining,checkpoint.reasons);
                     if (!stillCurrent()) return;
                 }
                 await _positionUploadTracker.markUploadedVerified(res.saved,()=>_isCapturedAuthCurrent(_captured));
                 if (!stillCurrent()) return;
+            }else if(onProgress&&positionsBatch.review.size){
+                const checkpoint=entityCheckpoint(positions,positionsBatch,pos,null);
+                await onProgress('positions',checkpoint.remaining,checkpoint.reasons);
+                if (!stillCurrent()) return;
             }
             if (!stillCurrent()) return;
-            const leadersBatch=partitionEntityBatch('leader',leaders,_leaderUploadTracker);
+            const leadersBatch=partitionEntityBatch('leader',leaders,_leaderUploadTracker,previousReview?.leaders);
             failures.push(...leadersBatch.failures);
             const leads = await _leaderUploadTracker.filterChangedVerified(leadersBatch.valid,()=>_isCapturedAuthCurrent(_captured));
             if (!stillCurrent()) return;
@@ -388,12 +424,15 @@ class FirebaseService {
                 if (!stillCurrent()) return;
                 failures.push(...entityBatchFailures('leader', leads, res));
                 if (onProgress) {
-                    const confirmed = new Set((res.saved || []).map(item => String(item.id)));
-                    const eligible=new Set(leadersBatch.valid);
-                    await onProgress('leaders', (Array.isArray(leaders) ? leaders : []).filter(item => !eligible.has(item)||!confirmed.has(String(item?.id))));
+                    const checkpoint=entityCheckpoint(leaders,leadersBatch,leads,res);
+                    await onProgress('leaders',checkpoint.remaining,checkpoint.reasons);
                     if (!stillCurrent()) return;
                 }
                 await _leaderUploadTracker.markUploadedVerified(res.saved,()=>_isCapturedAuthCurrent(_captured));
+                if (!stillCurrent()) return;
+            }else if(onProgress&&leadersBatch.review.size){
+                const checkpoint=entityCheckpoint(leaders,leadersBatch,leads,null);
+                await onProgress('leaders',checkpoint.remaining,checkpoint.reasons);
                 if (!stillCurrent()) return;
             }
         }
