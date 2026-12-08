@@ -39,6 +39,34 @@ function entityBatchFailures(type, requested, result) {
         type,id:String(item.id),code:codes.get(String(item.id)) || 'unknown'
     }));
 }
+// Validate before watermark filtering: a malformed or ambiguous ID must
+// never disappear merely because it was not a candidate for upload.
+function partitionEntityBatch(type,items,tracker){
+    const all=Array.isArray(items)?items:[];
+    const usable=item=>{
+        if(!item||typeof item!=='object'||Array.isArray(item))return false;
+        const value=item.id;
+        if(typeof value!=='string'&&!(Number.isSafeInteger(value)&&value!==0))return false;
+        const id=String(value);
+        if(!id||id!==id.trim()||id.includes('/')||id==='.'||id==='..'||/^__.*__$/.test(id))return false;
+        // Count UTF-8 bytes without depending on a test/browser TextEncoder.
+        // Malformed surrogate pairs cannot identify a Firestore document.
+        try{return encodeURIComponent(id).replace(/%[0-9A-F]{2}/g,'x').length<=1500;}catch(_){return false;}
+    };
+    const counts=new Map();
+    for(const item of all)if(usable(item)){
+        const id=String(item.id);counts.set(id,(counts.get(id)||0)+1);
+    }
+    const failures=[],valid=[];
+    for(const item of all){
+        if(!usable(item)||counts.get(String(item.id))!==1){
+            failures.push({type,code:'invalid-argument'});
+        }else valid.push(item);
+    }
+    const regressed=new Set(tracker.findRegressed(valid));
+    for(const item of regressed)failures.push({type,code:'failed-precondition'});
+    return {valid:valid.filter(item=>!regressed.has(item)),failures};
+}
 function entitySyncError(failures) {
     const err = new Error('Hay entidades pendientes de confirmar en la nube.');
     // Mixed permanent/transient batches remain retryable so one permission
@@ -312,7 +340,9 @@ class FirebaseService {
 
         if (isMigratedEmployees) {
             if (!stillCurrent()) return;
-            const emps = await _employeeUploadTracker.filterChangedVerified(Array.isArray(employees) ? employees : [],()=>_isCapturedAuthCurrent(_captured));
+            const employeesBatch=partitionEntityBatch('employee',employees,_employeeUploadTracker);
+            failures.push(...employeesBatch.failures);
+            const emps = await _employeeUploadTracker.filterChangedVerified(employeesBatch.valid,()=>_isCapturedAuthCurrent(_captured));
             if (!stillCurrent()) return;
             if (emps.length > 0) {
                 const res = await EmployeeRepository.saveMany(emps, { mergeRemote: true });
@@ -320,7 +350,8 @@ class FirebaseService {
                 failures.push(...entityBatchFailures('employee', emps, res));
                 if (onProgress) {
                     const confirmed = new Set((res.saved || []).map(item => String(item.id)));
-                    await onProgress('employees', (Array.isArray(employees) ? employees : []).filter(item => !confirmed.has(String(item?.id))));
+                    const eligible=new Set(employeesBatch.valid);
+                    await onProgress('employees', (Array.isArray(employees) ? employees : []).filter(item => !eligible.has(item)||!confirmed.has(String(item?.id))));
                     if (!stillCurrent()) return;
                 }
                 await _employeeUploadTracker.markUploadedVerified(res.saved,()=>_isCapturedAuthCurrent(_captured));
@@ -330,7 +361,9 @@ class FirebaseService {
 
         if (isMigratedGranular) {
             if (!stillCurrent()) return;
-            const pos = await _positionUploadTracker.filterChangedVerified(Array.isArray(positions) ? positions : [],()=>_isCapturedAuthCurrent(_captured));
+            const positionsBatch=partitionEntityBatch('position',positions,_positionUploadTracker);
+            failures.push(...positionsBatch.failures);
+            const pos = await _positionUploadTracker.filterChangedVerified(positionsBatch.valid,()=>_isCapturedAuthCurrent(_captured));
             if (!stillCurrent()) return;
             if (pos.length > 0) {
                 const res = await PositionRepository.saveMany(pos, { mergeRemote: true });
@@ -338,14 +371,17 @@ class FirebaseService {
                 failures.push(...entityBatchFailures('position', pos, res));
                 if (onProgress) {
                     const confirmed = new Set((res.saved || []).map(item => String(item.id)));
-                    await onProgress('positions', (Array.isArray(positions) ? positions : []).filter(item => !confirmed.has(String(item?.id))));
+                    const eligible=new Set(positionsBatch.valid);
+                    await onProgress('positions', (Array.isArray(positions) ? positions : []).filter(item => !eligible.has(item)||!confirmed.has(String(item?.id))));
                     if (!stillCurrent()) return;
                 }
                 await _positionUploadTracker.markUploadedVerified(res.saved,()=>_isCapturedAuthCurrent(_captured));
                 if (!stillCurrent()) return;
             }
             if (!stillCurrent()) return;
-            const leads = await _leaderUploadTracker.filterChangedVerified(Array.isArray(leaders) ? leaders : [],()=>_isCapturedAuthCurrent(_captured));
+            const leadersBatch=partitionEntityBatch('leader',leaders,_leaderUploadTracker);
+            failures.push(...leadersBatch.failures);
+            const leads = await _leaderUploadTracker.filterChangedVerified(leadersBatch.valid,()=>_isCapturedAuthCurrent(_captured));
             if (!stillCurrent()) return;
             if (leads.length > 0) {
                 const res = await LeaderRepository.saveMany(leads, { mergeRemote: true });
@@ -353,7 +389,8 @@ class FirebaseService {
                 failures.push(...entityBatchFailures('leader', leads, res));
                 if (onProgress) {
                     const confirmed = new Set((res.saved || []).map(item => String(item.id)));
-                    await onProgress('leaders', (Array.isArray(leaders) ? leaders : []).filter(item => !confirmed.has(String(item?.id))));
+                    const eligible=new Set(leadersBatch.valid);
+                    await onProgress('leaders', (Array.isArray(leaders) ? leaders : []).filter(item => !eligible.has(item)||!confirmed.has(String(item?.id))));
                     if (!stillCurrent()) return;
                 }
                 await _leaderUploadTracker.markUploadedVerified(res.saved,()=>_isCapturedAuthCurrent(_captured));

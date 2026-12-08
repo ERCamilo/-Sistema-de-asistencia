@@ -184,6 +184,16 @@ export function createEntityUploadTracker(storageKey, {getOwner,cryptoProvider=(
             if (touched) {revision++;_persist();}
         },
 
+        // A lower clock value is not evidence that the edit was uploaded.
+        // Keep it out of the automatic write path, but expose it for review.
+        findRegressed(items){
+            if(!getOwner||!selectOwner())return [];
+            return (Array.isArray(items)?items:[]).filter(item=>{
+                const last=lastUploadedById.get(String(item.id));
+                const current=Number.isFinite(item.updatedAt)?item.updatedAt:0;
+                return Number.isFinite(last)&&current<last;
+            });
+        },
         async filterChangedVerified(items,isCurrent=()=>true){
             const candidates=tracker.filterChanged(items);
             if(!getOwner||!loadedOwner||!candidates.length)return candidates;

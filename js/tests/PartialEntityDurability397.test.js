@@ -234,3 +234,35 @@ test('F02.4b: a lease takeover during SDK await prevents stale progress and succ
         expect(g.onCloudResult).not.toHaveBeenCalled();
     }finally{peer.db.close();}
 });
+
+test('F02.4c.2: older changed employee must remain unconfirmed, not disappear from outbox',async()=>{
+    const emp=jest.spyOn(EmployeeRepository,'saveMany').mockImplementation(async items=>success(items));
+    await FirebaseService.saveEntities([{...employees[0],updatedAt:2000,name:'confirmed'}],[],[],3);
+    const stale={...employees[0],updatedAt:1000,name:'edited after clock rollback'};
+    await MainSyncStore.enqueueEntities([stale,employees[1]],[],[],3,'fixture-A');
+    const g=guards();await MainSyncStore.flush(g);
+    expect(emp.mock.calls[1][0]).toEqual([employees[1]]);
+    expect(await db.getAll(OUTBOX)).toMatchObject([{employees:[stale],status:'dead'}]);
+    expect(g.onCloudResult.mock.calls.some(([ok])=>ok)).toBe(false);
+});
+
+test('F02.4c.2: invalid and duplicate IDs stay pending for review while valid peer is confirmed',async()=>{
+    const emp=jest.spyOn(EmployeeRepository,'saveMany').mockImplementation(async items=>success(items));
+    const ambiguous=[{id:'e0',name:'one',updatedAt:1000},{id:'e0',name:'two',updatedAt:1000},{name:'missing ID'},{id:'a/b'},{id:' e1 '}];
+    await MainSyncStore.enqueueEntities([...ambiguous,employees[1]],[],[],3,'fixture-A');
+    const g=guards();await MainSyncStore.flush(g);
+    expect(emp.mock.calls[0][0]).toEqual([employees[1]]);
+    expect(await db.getAll(OUTBOX)).toMatchObject([{employees:ambiguous,status:'dead'}]);
+    expect(g.onCloudResult.mock.calls.some(([ok])=>ok)).toBe(false);
+});
+
+test.each([['positions',PositionRepository],['leaders',LeaderRepository]])('F02.4c.2: %s duplicate numeric/string IDs cannot acknowledge one another',async(field,repo)=>{
+    const ambiguous=[{id:42,updatedAt:1000,name:'first'},{id:'42',updatedAt:1000,name:'second'}];
+    const valid={id:'valid',updatedAt:1000};
+    const catalog=[...ambiguous,valid];
+    await MainSyncStore.enqueueEntities([],field==='positions'?catalog:[],field==='leaders'?catalog:[],3,'fixture-A');
+    const g=guards();await MainSyncStore.flush(g);
+    expect(repo.saveMany.mock.calls[0][0]).toEqual([valid]);
+    expect(await db.getAll(OUTBOX)).toMatchObject([{[field]:ambiguous,status:'dead'}]);
+    expect(g.onCloudResult.mock.calls.some(([ok])=>ok)).toBe(false);
+});

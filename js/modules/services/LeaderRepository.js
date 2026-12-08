@@ -10,7 +10,7 @@
 
 import {
     auth, db,
-    doc, setDoc, deleteDoc, collection, getDocs, onSnapshot, getDoc
+    doc, setDoc, deleteDoc, collection, getDocs, onSnapshot, runTransaction
 } from '../data/firebase.js';
 import { SyncStatus } from './SyncStatus.js';
 
@@ -71,27 +71,19 @@ export const LeaderRepository = {
             payload.updatedAt = Date.now();
         }
 
-        if (opts.mergeRemote) {
-            try {
-                const snap = await getDoc(ref);
-                if (snap && typeof snap.exists === 'function' && snap.exists()) {
-                    const remote = typeof snap.data === 'function' ? snap.data() : null;
-                    if (remote && typeof remote === 'object') {
-                        // LWW simple para líderes planos: gana el updatedAt mayor
-                        const remoteTs = remote.updatedAt || 0;
-                        const localTs = payload.updatedAt || 0;
-                        if (remoteTs > localTs) {
-                            payload = { ...remote, ...payload, updatedAt: remoteTs };
-                        }
-                    }
-                }
-            } catch (e) {
-                console.warn(`⚠️ LeaderRepository.saveOne(${id}): merge remoto falló, escribiendo sin merge:`, e);
-            }
-        }
-
         try {
-            await setDoc(ref, payload, { merge: true });
+            if(opts.mergeRemote){
+                // Read and write in the same transaction; no blind fallback.
+                // A stale edit needs explicit review, not a rewritten timestamp.
+                await runTransaction(db,async tx=>{
+                    const snap=await tx.get(ref);
+                    const remote=snap.exists()?snap.data():null;
+                    if(remote&&Number.isFinite(remote.updatedAt)&&remote.updatedAt>payload.updatedAt){
+                        throw Object.assign(Error('La entidad remota tiene una revisión posterior.'),{code:'failed-precondition'});
+                    }
+                    tx.set(ref,payload,{merge:true});
+                });
+            }else await setDoc(ref,payload,{merge:true});
             SyncStatus.markSynced();
         } catch (e) {
             console.error(`❌ LeaderRepository.saveOne(${id}) error:`, e);
