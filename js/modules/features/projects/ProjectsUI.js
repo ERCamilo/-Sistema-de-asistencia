@@ -13,14 +13,19 @@ import {
 } from './ProjectCreateUI.js';
 import { mountProjectOnboarding } from './ProjectOnboarding.js';
 import { attachProjectDialogA11y } from './ProjectDialogA11y.js';
-import { openProjectReconciliation } from './ProjectReconciliationUI.js';
+import { openProjectReconciliation } from './ProjectReconciliationStatus.js';
 import { isSettingsDraftDirty } from '../../ui/settings/SettingsDraftBar.js';
 import { openProjectNameConflicts } from './ProjectNameConflictUI.js';
 import { prepareStoredProjectNameConflicts, PROJECT_NAME_CONFLICT_EVENT } from './ProjectNameConflicts.js';
 import { isProjectsEnabled, isProjectDuplicatesEnabled } from '../../config/FeatureFlags.js';
 import { buildProjectPairReviews } from './ProjectDuplicateReview.js';
-import { openProjectDuplicatesScreen } from '../../ui/ProjectDuplicatesScreenBoot.js';
+import { createLazyModule, openLazyModule } from '../../utils/LazyModule.js';
 import { state as appState } from '../../core/AppState.js';
+
+const projectDuplicates = createLazyModule(() => import('../../ui/ProjectDuplicatesScreenBoot.js'));
+function openProjectDuplicatesScreen(options) {
+    return openLazyModule(projectDuplicates, ui => ui.openProjectDuplicatesScreen(options), 'Obras repetidas');
+}
 
 const MODAL_ID = 'project-setup-modal';
 let detachSetupDialogA11y = null;
@@ -299,6 +304,7 @@ export function registerProjectSetupGlobals() {
     window.mountProjectCreateForm = mountProjectCreateForm;
     window.switchActiveProject = (id) => projectSetupService.switchActiveProject(id);
     window.openProjectNameConflicts = openProjectNameConflicts;
+    window.openProjectDuplicatesScreen = openProjectDuplicatesScreen;
     // No resolver/crear un default antes de hidratar la app. Aquí solo se
     // distinguen nombres de las obras que ya existen en el dispositivo.
     if (isProjectsEnabled()) {

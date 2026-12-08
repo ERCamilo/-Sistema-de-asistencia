@@ -5,7 +5,6 @@ import { groupIntakeEntries, summarizeIntakeGroups, intakeGroupKey } from './Min
 import { renderIntakeHub } from './MiniEmployeeIntakeHub.js';
 import { requestMiniEmployees } from './MiniEmployeeIntakeBridge.js';
 import { renderEmployeeIntakeReview } from './MiniEmployeeIntakeUI.js';
-import { eventBus } from '../../core/Events.js';
 import { getEntityScope } from '../projects/ProjectContext.js';
 import { p2pPeerAliasStore } from './P2PPeerAliasStore.js';
 import { p2pActivityStore, P2P_ACTIVITY_KINDS, P2P_ACTIVITY_STATUSES, P2P_ACTIVITY_MAX_RECENT, getActivityKindLabel, getActivityStatusLabel } from './P2PActivityStore.js';
@@ -17,6 +16,10 @@ import {
   selectSaMiniRosterEmployees
 } from '../export/SaMiniRosterExport.js';
 
+import { getPendingP2PReviewCount, refreshSaP2PHeaderIndicator, scheduleSaP2PHeaderRefresh, setRosterStatusHooks } from './P2PRosterStatus.js';
+
+export { getPendingP2PReviewCount, refreshSaP2PHeaderIndicator };
+
 const MINI_PAIR_BASE_URL = 'https://miniasist.erlin.do/';
 const MODAL_ID = 'sa-p2p-roster-modal';
 const store = () => window.SaMiniP2P.makeIdentityStore('sa', 'SA - Oficina');
@@ -25,7 +28,6 @@ let activeSession = null;
 let activeChannel = null;
 let activePeer = null;
 let projectSetupListenerAttached = false;
-let headerIndicatorListenerAttached = false;
 let activeMorphCleanup = null;
 
 function esc(value) {
@@ -91,20 +93,6 @@ export function getPendingP2PActivityCount() {
   catch (_) { return 0; }
 }
 
-export async function getPendingP2PReviewCount(peerId = null) {
-  let personal=0;
-  // Every pending proposal is one notification: the groups are inside it.
-  try { personal=groupIntakeEntries(await miniEmployeeIntakeStore.list()).filter(g=>!peerId||g.key===intakeGroupKey({peerId})).length?1:0; } catch (_) {}
-  try {
-    const provider = window.getSaP2PPendingReviewCount;
-    if (typeof provider !== 'function') return personal;
-    const value = await provider(peerId);
-    return personal+(Number.isSafeInteger(value) && value > 0 ? value : 0);
-  } catch (_) {
-    return personal;
-  }
-}
-
 export async function getActionablePendingReviewCountsByPeer() {
   const counts = new Map();
   try {
@@ -123,91 +111,6 @@ export async function getActionablePendingReviewCountsByPeer() {
     for(const group of groupIntakeEntries(await miniEmployeeIntakeStore.list()))if(group.kind==='mini')counts.set(group.key,(counts.get(group.key)||0)+1);
   } catch (_) {}
   return counts;
-}
-
-function saP2PHeaderIndicatorEl() {
-  try { return document.getElementById('header-p2p-indicator'); }
-  catch (_) { return null; }
-}
-
-function isSaP2PChannelLive() {
-  try {
-    if (!activeChannel || activeChannel.readyState !== 'open') return false;
-    return window.SaMiniP2P?.isChannelAuthenticated?.(activeChannel) === true;
-  } catch (_) { return false; }
-}
-
-export async function refreshSaP2PHeaderIndicator() {
-  const button = saP2PHeaderIndicatorEl();
-  if (!button) return 'missing';
-  let peers = [];
-  try { peers = (await store().listPeers()).filter(peer => peer?.peerApp === 'mini'); }
-  catch (_) { peers = []; }
-
-  const presenceMgr = typeof window !== 'undefined' ? (window.p2pPresenceManager || getP2PPresenceManager()) : getP2PPresenceManager();
-  const onlinePeers = presenceMgr ? presenceMgr.getOnlinePeers(peers) : [];
-  const onlineCount = onlinePeers.length;
-  const isTransferring = (presenceMgr && typeof presenceMgr.isAnyTransferring === 'function') ? presenceMgr.isAnyTransferring() : false;
-
-  let stateName = 'unlinked';
-  if (peers.length > 0) {
-    if (isTransferring) {
-      stateName = 'transferring';
-    } else if (onlineCount > 0 || isSaP2PChannelLive()) {
-      stateName = 'connected';
-    } else {
-      stateName = 'disconnected';
-    }
-  }
-
-  const pending = await getPendingP2PReviewCount();
-
-  button.setAttribute('data-p2p-state', stateName);
-
-  // Red badge: actionable pending review count > 0 ONLY (never combine with green)
-  const redBadge = button.querySelector?.('[data-p2p-header-badge]');
-  if (redBadge) {
-    if (pending > 0) {
-      redBadge.hidden = false;
-      redBadge.textContent = pending > 99 ? '99+' : String(pending);
-      redBadge.setAttribute('aria-label', `${pending} revisiones pendientes`);
-    } else {
-      redBadge.hidden = true;
-      redBadge.textContent = '';
-    }
-  }
-
-  // Green badge: online peer count ONLY when onlineCount > 1
-  const greenBadge = button.querySelector?.('[data-p2p-online-badge]');
-  if (greenBadge) {
-    if (onlineCount > 1) {
-      greenBadge.hidden = false;
-      greenBadge.textContent = onlineCount > 99 ? '99+' : String(onlineCount);
-      greenBadge.setAttribute('aria-label', `${onlineCount} dispositivos conectados`);
-    } else {
-      greenBadge.hidden = true;
-      greenBadge.textContent = '';
-    }
-  }
-
-  let stateLabel = 'no vinculado';
-  if (stateName === 'transferring') {
-    stateLabel = 'transfiriendo';
-  } else if (stateName === 'connected') {
-    stateLabel = onlineCount > 1 ? `${onlineCount} dispositivos conectados` : 'conectado';
-  } else if (stateName === 'disconnected') {
-    stateLabel = 'vinculado, sin conexión activa';
-  }
-
-  const pendingLabel = pending > 0 ? `. ${pending} pendiente${pending === 1 ? '' : 's'}` : '';
-  button.setAttribute('aria-label', `Mini ${stateLabel}${pendingLabel}. Abrir Transferencias`);
-  button.setAttribute('title', `Mini ${stateLabel}${pendingLabel}`);
-  return stateName;
-}
-
-function scheduleSaP2PHeaderRefresh() {
-  try { Promise.resolve().then(() => refreshSaP2PHeaderIndicator()).catch(() => {}); }
-  catch (_) {}
 }
 
 export function buildPendingBadgeMarkup(pendingCount) {
@@ -887,6 +790,7 @@ async function sendRosterOnChannel(channel, peer, includeSalary, activityContext
 }
 
 export async function openP2PRosterTransfer() {
+    registerRosterLifecycle();
     ensureCss('projects-p2p');
   try {
     window.closeExportMenu?.();
@@ -894,26 +798,25 @@ export async function openP2PRosterTransfer() {
   } catch (error) { notify(error.message || error,'error'); }
 }
 
-export function registerP2PRosterGlobals() {
-  window.openP2PRosterTransfer = openP2PRosterTransfer;
-  window.closeP2PRosterTransfer = closeP2PRosterTransfer;
-  window.refreshSaP2PHeaderIndicator = refreshSaP2PHeaderIndicator;
-  if (!headerIndicatorListenerAttached) {
-    eventBus.on('mini-employee-intake:received',()=>{scheduleSaP2PHeaderRefresh();notify('Personal recibido de Mini. Puedes revisarlo en Conexiones.','info');if(modal()&&!body()?.querySelector('.sa-mini-intake'))renderHome().catch(()=>{});});
-    eventBus.on('mini-employee-intake:accepted',scheduleSaP2PHeaderRefresh);
-    eventBus.on('render:complete', () => scheduleSaP2PHeaderRefresh());
-    headerIndicatorListenerAttached = true;
-  }
-  const presenceMgr = getP2PPresenceManager();
-  presenceMgr.start();
-  presenceMgr.on('change', () => scheduleSaP2PHeaderRefresh());
-  scheduleSaP2PHeaderRefresh();
-  if (!projectSetupListenerAttached) {
-    window.addEventListener('projects:setup-changed', () => {
-      if (modal()) renderHome().catch(error => notify(error.message || error, 'error'));
-    });
-    projectSetupListenerAttached = true;
-  }
+function registerRosterLifecycle() {
+  if (projectSetupListenerAttached) return;
+  projectSetupListenerAttached = true;
+  setRosterStatusHooks({
+    isSaP2PChannelLive,
+    onIntakeReceived: () => {
+      if (modal() && !body()?.querySelector('.sa-mini-intake')) renderHome().catch(() => {});
+    }
+  });
+  window.addEventListener('projects:setup-changed', () => {
+    if (modal()) renderHome().catch(error => notify(error.message || error, 'error'));
+  });
+}
+
+function isSaP2PChannelLive() {
+  try {
+    if (!activeChannel || activeChannel.readyState !== 'open') return false;
+    return window.SaMiniP2P?.isChannelAuthenticated?.(activeChannel) === true;
+  } catch (_) { return false; }
 }
 
 async function showEmployeeIntake(entry,projectState,{onBack}={}) {

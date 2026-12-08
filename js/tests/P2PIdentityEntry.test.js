@@ -168,7 +168,10 @@ describe('Block B item 9 — Transferencias as first-class header action', () =>
     expect(src).toContain("'open-p2p-transfer': () => window.openP2PRosterTransfer?.()");
     const ui = read('js/modules/features/p2p/P2PRosterUI.js');
     expect(ui).toContain('export async function openP2PRosterTransfer()');
-    expect(ui).toContain('window.openP2PRosterTransfer = openP2PRosterTransfer');
+    const boot = read('js/modules/features/p2p/P2PRosterBoot.js');
+    expect(boot).toContain("import('./P2PRosterUI.js')");
+    expect(boot).toMatch(/window\.openP2PRosterTransfer = .*ui\.openP2PRosterTransfer\(\)/);
+    expect(boot).toContain('window.refreshSaP2PHeaderIndicator = refreshSaP2PHeaderIndicator');
   });
 });
 
