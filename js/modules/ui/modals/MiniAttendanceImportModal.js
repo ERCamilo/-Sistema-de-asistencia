@@ -2115,6 +2115,7 @@ export class MiniAttendanceImportModal {
     }
 
     async stageAndReviewEmployeeProposal(group) {
+        ensureCss('projects-p2p');
         const deps = this.employeeIntakeDeps || await loadEmployeeIntakeDependencies();
         const scope = await deps.resolveScope();
         const entry = await deps.store.stage(group.proposal, { peerId: group.peerId, peerName: group.peerName, scope, local: true });

@@ -1,6 +1,15 @@
 {
-  "version": "1.7.173",
+  "version": "1.7.174",
   "changelog": [
+    {
+      "version": "1.7.174",
+      "date": "2026-12-08",
+      "title": "Estilos al abrir pantallas directamente",
+      "items": [
+        "Duplicados de Personal, el editor y el diálogo NFC, Nueva Obra y la revisión del personal de Mini cargan sus estilos al abrirse, incluso sin conexión.",
+        "El indicador de sincronización mantiene su animación con el registro del ángulo en el nivel raíz de la hoja de estilos."
+      ]
+    },
     {
       "version": "1.7.173",
       "date": "2026-12-07",

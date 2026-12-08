@@ -18,7 +18,6 @@
 .hv-danger:hover   { color: var(--bad) !important; border-color: var(--bad) !important; }
 }
 
-@layer base {
 /* 📡 Ángulo animable del anillo de sync de asistencia (efecto "líquido en el
    tubo"). @property debe registrarse a nivel raíz para que la animación del
    conic-gradient interpole en vez de saltar. */
@@ -28,6 +27,7 @@
     inherits: false;
 }
 
+@layer base {
 
 /* ==========================================================================
    🎬 DESIGN SYSTEM KEYFRAMES (design.md Section 4.2)

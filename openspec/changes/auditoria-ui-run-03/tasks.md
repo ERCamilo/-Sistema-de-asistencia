@@ -48,10 +48,12 @@
 ---
 
 ## 5. Cierre, Día del Juicio y Entrega
-- [ ] 5.1 Ejecutar verificador Script-First en `scratch/` (`ok: true`) + suite Jest completa **`npm test -- --silent`** + **`npm run lint:state`** (`332/336`, sin deuda nueva) + **`npm run sw:precache -- --check`** + **`node scripts/release-manifest.cjs --check --release --base origin/pre-produccion --head HEAD`**.
+- [x] 5.1 Ejecutar verificador Script-First en `scratch/` (`ok: true`) + suite Jest completa **`npm test -- --silent`** + **`npm run lint:state`** (`332/336`, sin deuda nueva) + **`npm run sw:precache -- --check`** + **`node scripts/release-manifest.cjs --check --release --base origin/pre-produccion --head HEAD`**.
 - [x] 5.2 **Pedir confirmación al usuario (`ask-always`)** antes de lanzar el **Día del Juicio consolidado** (2 jueces **GPT Luna** en paralelo con autorización del usuario **limpios sin skills extra ni Caveman**, máx. 2 rondas).
-- [ ] 5.3 Completar `docs/auditoria-ui/run-03-bitacora.md` (tabla comparativa antes/después) y actualizar `docs/auditoria-ui/LIBRO-DE-DESARROLLO.md` tras `JUDGMENT: APPROVED`, pedir confirmación para commit/push (ejecutando post-commit `git checkout -- sw.js js/modules/config/BuildInfo.js && npm run build`) y abrir PR hacia `pre-produccion` para revisión del Coordinador-Verificador.
+- [x] 5.3 Completar `docs/auditoria-ui/run-03-bitacora.md` (tabla comparativa antes/después) y actualizar `docs/auditoria-ui/LIBRO-DE-DESARROLLO.md` tras `JUDGMENT: APPROVED`, pedir confirmación para commit/push (ejecutando post-commit `git checkout -- sw.js js/modules/config/BuildInfo.js && npm run build`) y abrir PR hacia `pre-produccion` para revisión del Coordinador-Verificador.
 
-- Los componentes de 5.1 distintos de la verificación contra el nuevo `HEAD` pasaron sobre el candidato local. El manifiesto de release se verifica sobre el índice antes del commit autorizado y contra `HEAD` tras el commit.
+- El commit `bd6f354b` pasó el control de release contra `HEAD` y se publicó en el [PR #453](https://github.com/ERCamilo/-Sistema-de-asistencia/pull/453) para revisión.
 
 - Seguimiento del Día del Juicio. Se corrigió la carga del CSS de Reconciliación al abrirla directamente y se cubrieron las entradas directas de Voz. La comprobación del modal pasó de rojo a verde offline. Los dos jueces aprobaron el candidato pre-commit en segunda ronda. La repetición final aprobó 16/16 comprobaciones Chromium y 8,047 pruebas Jest. La meta orientativa de ahorro del 55% de CSS total sigue pendiente.
+
+- [ ] 5.4 Publicar las correcciones de revisión tras recibir las autorizaciones de commit y push, ejecutar el control de release contra el nuevo `HEAD` y entregar el resultado al Coordinador-Verificador.

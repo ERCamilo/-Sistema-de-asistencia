@@ -1,6 +1,6 @@
 # Run 3 — Bitácora: Fuentes Offline, `@layer` y Bundle/Split CSS `3-C` (`#426`)
 
-> **Estado actual:** 🚧 **Candidato local verificado y revisado. Publicación pendiente de autorización** sobre rama `feat/auditoria-ui-run-03` (base `pre-produccion` @ `8fb1df03`, `v1.7.172`). Decisión **#3 = `3-C`** bloqueada por el usuario.
+> **Estado actual:** 🚧 **Entregado en [PR #453](https://github.com/ERCamilo/-Sistema-de-asistencia/pull/453). Correcciones de revisión preparadas localmente** sobre rama `feat/auditoria-ui-run-03` (base `pre-produccion` @ `8fb1df03`, `v1.7.172`). Decisión **#3 = `3-C`** bloqueada por el usuario.
 
 | Campo | Valor |
 |---|---|
@@ -128,7 +128,7 @@ La última ejecución de Jest aprobó 775 suites y 8,047 pruebas. Chromium aprob
 | `REQ-R3C-04` Migración 4 suites + 2 scripts Chromium | Tests acoplados + `check-pwa-launch.cjs` + `check-app-updates.cjs` | `npm test`, `test:pwa-launch`, `test:app-updates` | ✅ |
 | `REQ-R3D-01` Suite guard `Run3CssArchitecture.test.js` | `js/tests/Run3CssArchitecture.test.js` | `npm test` | ✅ |
 | `REQ-R3D-02` `0` requests Google Fonts + `0` CSP violations en Chromium | `dist/` + `_headers` | Chromium real + `HeadersFileTests.js` | ✅ |
-| `REQ-R3D-03` Suite completa, `lint:state`, `release` y `16/16` Chromium | `AppVersion.js` (`v1.7.173`), `app-release.json` | Gates locales aprobados. Release de candidato pendiente de commit | ⏳ |
+| `REQ-R3D-03` Suite completa, `lint:state`, `release` y `16/16` Chromium | `AppVersion.js` (`v1.7.173`), `app-release.json` | Release verificado contra `HEAD` en `bd6f354b`. CI y Chromium aprobados para ese commit | ✅ |
 
 ## Día del Juicio
 
@@ -136,4 +136,10 @@ El usuario autorizó dos jueces GPT Luna en paralelo. En la primera ronda los ju
 
 Una comprobación adicional abrió Reconciliación directamente en Chromium y reprodujo que el modal no solicitaba su CSS si el banner no se había renderizado. Se agregó la carga al punto de apertura del modal. La misma prueba en rojo volvió a verde tras recargar la app offline. Se cubrieron también las entradas directas de reproducción y almacenamiento de Voz. Ningún cambio de esta ronda modificó el CSS compilado.
 
-Los dos jueces aprobaron el candidato pre-commit en la segunda ronda. La repetición sobre el candidato final pasó 16/16 comprobaciones de Chromium. La prueba específica de Reconciliación confirmó offline que el modal abre sin enlace previo y que `projects-p2p.css` tiene reglas cargadas. Durante la segunda ronda quedó pendiente comprobar la entrada directa de Voz y terminar cuatro checks del workflow. La batería completa terminó en verde. Al abrir la gestión de grabaciones y activar la entrada de audio de préstamos sin un enlace previo, Chromium cargó `voice-notes.css` offline. La prueba de Préstamos verificó la carga del CSS con una sesión sin autenticar. El usuario autorizó crear el commit. El push y el PR hacia `pre-produccion` esperan sus respectivas autorizaciones.
+Los dos jueces aprobaron el candidato pre-commit en la segunda ronda. La repetición sobre el candidato final pasó 16/16 comprobaciones de Chromium. La prueba específica de Reconciliación confirmó offline que el modal abre sin enlace previo y que `projects-p2p.css` tiene reglas cargadas. Durante la segunda ronda quedó pendiente comprobar la entrada directa de Voz y terminar cuatro checks del workflow. La batería completa terminó en verde. Al abrir la gestión de grabaciones y activar la entrada de audio de préstamos sin un enlace previo, Chromium cargó `voice-notes.css` offline. La prueba de Préstamos verificó la carga del CSS con una sesión sin autenticar. El usuario autorizó el commit y su publicación en el [PR #453](https://github.com/ERCamilo/-Sistema-de-asistencia/pull/453) hacia `pre-produccion`.
+
+## Revisión del Coordinador-Verificador
+
+La revisión de `bd6f354b` detectó cargas de estilos faltantes en Duplicados de Personal, NFC desde el editor, Nueva Obra y la revisión de altas de Mini. Se añadió la solicitud de CSS a los puntos de entrada y se movió `@property --cloud-angle` al nivel raíz. Se agregaron seis pruebas que fallaron antes de las correcciones y pasaron después. Chromium en `dist/` confirmó la carga de las hojas en Duplicados, el editor NFC y Nueva Obra al abrirlos directamente sin conexión. El registro del ángulo aparece al nivel raíz del CSS compilado. Una propuesta sintética de altas de Mini también solicitó y cargó su CSS offline en Chromium. La apertura del diálogo NFC y la entrega de la propuesta al módulo de revisión se verificaron en Jest.
+
+La suite completa de la actualización aprobó 776 suites y 8,053 pruebas. La batería de Chromium aprobó las 16 comprobaciones. El build, el precache y el verificador Script-First pasaron. El guard de estado mantuvo 332/336. El hook exige una versión nueva para el commit correctivo. Se preparó `v1.7.174` con su propia entrada en el changelog y el historial intacto. La publicación requiere autorización y el control de release contra el nuevo `HEAD`.

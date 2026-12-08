@@ -63,3 +63,9 @@ test('REQ-R3C: production keeps one initial stylesheet and reduces its CSS paylo
         fs.rmSync(out, { recursive: true, force: true });
     }
 }, 60000);
+
+test('el registro del ángulo de sincronización precede a la capa base', () => {
+    expect(read('css/styles.css')).toMatch(
+        /\}\s*\}\s*\/\*[^*]*@property[^*]*\*\/\s*@property --cloud-angle\s*\{[^}]*\}\s*@layer base\s*\{/
+    );
+});

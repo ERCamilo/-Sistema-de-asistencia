@@ -78,6 +78,7 @@ export class NfcReadTest {
     }
     node(name) { return this.dialog.querySelector(`[data-nfc-test="${name}"]`); }
     open(options = {}) {
+        ensureCss('settings');
         this.endMode();
         this.onResult = options.onResult; this.onScan = options.onScan; this.onClose = options.onClose;
         this.onAction = options.onAction; this.onSuspend = options.onSuspend;
@@ -196,6 +197,5 @@ export function getNfcReadTest() {
     return test;
 }
 export function openNfcReadTest() {
-    ensureCss('settings');
     getNfcReadTest().open();
 }
