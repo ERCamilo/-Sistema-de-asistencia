@@ -1,6 +1,14 @@
 {
-  "version": "1.7.170",
+  "version": "1.7.171",
   "changelog": [
+    {
+      "version": "1.7.171",
+      "date": "2026-12-08",
+      "title": "Confirmación de sincronización por entidad",
+      "items": [
+        "Los guardados parciales de empleados, puestos y líderes ya no se confirman como completos; las operaciones no confirmadas permanecen pendientes de sincronización."
+      ]
+    },
     {
       "version": "1.7.170",
       "date": "2026-12-04",

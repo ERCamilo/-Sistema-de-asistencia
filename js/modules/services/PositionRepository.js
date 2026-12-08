@@ -14,6 +14,8 @@ import {
 } from '../data/firebase.js';
 import { SyncStatus } from './SyncStatus.js';
 
+import { entityFailureCode } from './SyncErrorClassifier.js';
+
 const COLLECTION = 'positions';
 
 function userPositionsRef() {
@@ -104,16 +106,18 @@ export const PositionRepository = {
      */
     async saveMany(positions, opts = {}) {
         if (!Array.isArray(positions) || positions.length === 0) {
-            return { written: 0, saved: [] };
+            return { written: 0, saved: [], failed: [] };
         }
-        if (!auth.currentUser) return { written: 0, saved: [] };
 
         const valid = positions.filter(p => p && typeof p === 'object' && String(p.id || '').trim());
         // allSettled (no Promise.all): un write fallido no debe descartar el
         // crédito de "subido" de los demás ni forzar la re-subida de todos.
+        if (!auth.currentUser) return { written: 0, saved: [], failed: valid.map(item => ({ id: String(item.id), code: 'unauthenticated' })) };
         const results = await Promise.allSettled(valid.map(p => this.saveOne(p, opts)));
         const saved = valid.filter((_, i) => results[i].status === 'fulfilled');
-        return { written: saved.length, saved };
+        const failed = valid.flatMap((item, i) => results[i].status === 'rejected'
+            ? [{ id: String(item.id), code: entityFailureCode(results[i].reason) }] : []);
+        return { written: saved.length, saved, failed };
     },
 
     /**

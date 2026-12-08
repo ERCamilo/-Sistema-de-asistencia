@@ -28,6 +28,28 @@ import {
 import { resolveSettingsWrite } from './SettingsWriteGuard.js';
 import { sanitizeExportConfig } from './ExportConfigSanitizer.js';
 
+import { classifySyncError, entityFailureCode } from './SyncErrorClassifier.js';
+
+// Compare requested and confirmed IDs. A fulfilled batch promise alone
+// is not a confirmation, including for legacy result shapes.
+function entityBatchFailures(type, requested, result) {
+    const savedIds = new Set((result?.saved || []).map(item => String(item?.id)));
+    const codes = new Map((result?.failed || []).map(item => [String(item.id),entityFailureCode(item)]));
+    return requested.filter(item => !savedIds.has(String(item.id))).map(item => ({
+        type,id:String(item.id),code:codes.get(String(item.id)) || 'unknown'
+    }));
+}
+function entitySyncError(failures) {
+    const err = new Error('Hay entidades pendientes de confirmar en la nube.');
+    // Mixed permanent/transient batches remain retryable so one permission
+    // error does not prematurely dead-letter other retryable entities.
+    err.code = failures.every(item => classifySyncError(item) === 'permanent')
+        ? failures[0].code : failures.find(item => classifySyncError(item) !== 'permanent')?.code || 'unknown';
+    // Keep IDs out of errors consumed by console, toast and durable lastError.
+    err.failedCount = failures.length;
+    return err;
+}
+
 // Fix crítico post-Fase-2-U1 (test de campo, 2026-07-05): saveEntities() subía
 // TODAS las entidades en CADA guardado, aunque el guardado fuera por algo no
 // relacionado (una nota, un día de asistencia). Con mergeRemote:true (lectura
@@ -273,36 +295,51 @@ class FirebaseService {
      */
     async saveEntities(employees, positions, leaders, schemaVersion, _capturedFromCaller = null) {
         const _captured = _capturedFromCaller || _captureAuthIdentity();
-        if (!_captured.expectedUid) return;
-        if (!_isCapturedAuthCurrent(_captured)) return;
+        const stillCurrent = () => {
+            if (_isCapturedAuthCurrent(_captured)) return true;
+            // Preserve saveFullState's established abort contract; direct
+            // outbox calls must reject, otherwise a stale batch is deleted.
+            if (_capturedFromCaller) return false;
+            throw Object.assign(new Error('La sesión cambió antes de confirmar las entidades.'), { code: 'unauthenticated' });
+        };
+        if (!stillCurrent()) return;
+        const failures = [];
         const isMigratedEmployees = typeof schemaVersion === 'number' && schemaVersion >= 2;
         const isMigratedGranular = typeof schemaVersion === 'number' && schemaVersion >= 3;
 
         if (isMigratedEmployees) {
-            if (!_isCapturedAuthCurrent(_captured)) return;
+            if (!stillCurrent()) return;
             const emps = _employeeUploadTracker.filterChanged(Array.isArray(employees) ? employees : []);
             if (emps.length > 0) {
                 const res = await EmployeeRepository.saveMany(emps, { mergeRemote: true });
+                if (!stillCurrent()) return;
                 _employeeUploadTracker.markUploaded(res.saved);
-                if (!_isCapturedAuthCurrent(_captured)) return;
+                failures.push(...entityBatchFailures('employee', emps, res));
             }
         }
 
         if (isMigratedGranular) {
-            if (!_isCapturedAuthCurrent(_captured)) return;
+            if (!stillCurrent()) return;
             const pos = _positionUploadTracker.filterChanged(Array.isArray(positions) ? positions : []);
             if (pos.length > 0) {
                 const res = await PositionRepository.saveMany(pos, { mergeRemote: true });
+                if (!stillCurrent()) return;
                 _positionUploadTracker.markUploaded(res.saved);
-                if (!_isCapturedAuthCurrent(_captured)) return;
+                failures.push(...entityBatchFailures('position', pos, res));
             }
-            if (!_isCapturedAuthCurrent(_captured)) return;
+            if (!stillCurrent()) return;
             const leads = _leaderUploadTracker.filterChanged(Array.isArray(leaders) ? leaders : []);
             if (leads.length > 0) {
                 const res = await LeaderRepository.saveMany(leads, { mergeRemote: true });
+                if (!stillCurrent()) return;
                 _leaderUploadTracker.markUploaded(res.saved);
-                if (!_isCapturedAuthCurrent(_captured)) return;
+                failures.push(...entityBatchFailures('leader', leads, res));
             }
+        }
+        if (failures.length) {
+            const error = entitySyncError(failures);
+            SyncStatus.markError(error);
+            throw error;
         }
     }
 

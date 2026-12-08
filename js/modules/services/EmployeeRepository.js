@@ -20,6 +20,8 @@ import { mergeEmployees } from './EmployeeMerge.js';
 import { SyncStatus } from './SyncStatus.js';
 import { normalizeEmployeePhotoField } from '../features/employees/Employee.js';
 
+import { entityFailureCode } from './SyncErrorClassifier.js';
+
 const COLLECTION = 'employees';
 
 /**
@@ -180,14 +182,16 @@ export const EmployeeRepository = {
      */
     async saveMany(employees, opts = {}) {
         if (!Array.isArray(employees) || employees.length === 0) {
-            return { written: 0, saved: [] };
+            return { written: 0, saved: [], failed: [] };
         }
-        if (!auth.currentUser) return { written: 0, saved: [] };
 
         const valid = employees.filter(e => e && typeof e === 'object' && String(e.id || '').trim());
+        if (!auth.currentUser) return { written: 0, saved: [], failed: valid.map(item => ({ id: String(item.id), code: 'unauthenticated' })) };
         const results = await Promise.allSettled(valid.map(e => this.saveOne(e, opts)));
         const saved = valid.filter((_, i) => results[i].status === 'fulfilled');
-        return { written: saved.length, saved };
+        const failed = valid.flatMap((item, i) => results[i].status === 'rejected'
+            ? [{ id: String(item.id), code: entityFailureCode(results[i].reason) }] : []);
+        return { written: saved.length, saved, failed };
     },
 
     /**

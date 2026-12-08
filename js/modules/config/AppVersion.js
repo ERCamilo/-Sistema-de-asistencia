@@ -1,6 +1,7 @@
 // Release logic: pure data and injected IO, without browser globals.
-const APP_VERSION = '1.7.170';
+const APP_VERSION = '1.7.171';
 const CHANGELOG = [
+    { version: '1.7.171', date: '2026-12-08', title: 'Confirmación de sincronización por entidad', items: ['Los guardados parciales de empleados, puestos y líderes ya no se confirman como completos; las operaciones no confirmadas permanecen pendientes de sincronización.'] },
     { version: '1.7.170', date: '2026-12-04', title: 'Preparación de diagnóstico por cuenta', items: ['Se prepara la separación local de las observaciones de Firestore por contexto de inicio de sesión, sin imponer cuotas ni enviar telemetría adicional.'] },
     { version: '1.7.169', date: '2026-12-04', title: 'Protección de puestos históricos entre obras', items: ['La recuperación de puestos antiguos por nombre comprueba la obra de origen. Si hay varias coincidencias, falta información de propiedad o no existe un candidato de la misma obra, se conservan las referencias y horas originales para revisión.', 'Si existen horas de un puesto histórico sin tarifa verificable, Nómina por obra identifica las asistencias y evita confirmar, exportar o cerrar un cálculo incompleto.'] },
     { version: '1.7.168', date: '2026-12-04', title: 'Horas para todos los días visibles', items: ['En Asistencia semanal, el selector ajusta todos los días que aparecen en la tabla, incluso cuando se muestran varias semanas o una página del período de nómina.'] },

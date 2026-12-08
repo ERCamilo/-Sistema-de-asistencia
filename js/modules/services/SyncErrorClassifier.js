@@ -25,6 +25,12 @@ export const PERMANENT_CODES = [
     'PAYROLL_CLOSURE_CLAIM_UNAVAILABLE'
 ];
 
+// Never propagate arbitrary backend messages or payloads in batch outcomes.
+const SAFE_CODES = new Set([...PERMANENT_CODES,'cancelled','unknown','deadline-exceeded','already-exists','resource-exhausted','aborted','out-of-range','unimplemented','internal','unavailable','data-loss','unauthenticated']);
+export function entityFailureCode(error) {
+    return SAFE_CODES.has(error?.code) ? error.code : 'unknown';
+}
+
 /**
  * @param {*} err - error capturado (puede ser null/undefined/sin `code`)
  * @returns {'permanent'|'transient'}
