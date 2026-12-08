@@ -8,11 +8,11 @@ import FirebaseService,{_testResetAuthGeneration} from 'actual/services/Firebase
 
 const entities=(prefix,n)=>Array.from({length:n},(_,i)=>({id:prefix+i,updatedAt:1000}));
 const employees=entities('e',5),positions=entities('p',2),leaders=entities('l',1);
-const entry={key:1,kind:'entities',employees,positions,leaders,schemaVersion:3,status:'pending',ts:1000};
+const entry={key:1,kind:'entities',employees,positions,leaders,schemaVersion:3,status:'pending',ownerUid:'fixture-A',ts:1000};
 const success=items=>({written:items.length,saved:items});
 const failure=code=>Object.assign(Error('synthetic failure'),{code});
 function guards(){
-    return {hasSession:()=>true,isApplyingRemote:()=>false,isPaused:()=>false,cloudWatermark:()=>0,
+    return {hasSession:()=>true,isApplyingRemote:()=>false,isPaused:()=>false,cloudWatermark:()=>0,captureEntityContext:()=>FirebaseService.captureEntitySyncContext(),isEntityContextCurrent:c=>FirebaseService.isEntitySyncContextCurrent(c),
         saveEntities:(...args)=>FirebaseService.saveEntities(...args),onCloudResult:jest.fn()};
 }
 beforeEach(()=>{

@@ -5,6 +5,8 @@ const FirebaseService = {
     saveFullState: jest.fn().mockResolvedValue(undefined),
     loadFullState: jest.fn().mockResolvedValue(null),
     saveDailyAttendance: jest.fn().mockResolvedValue(undefined),
+    captureEntitySyncContext: jest.fn(()=>({expectedUid:globalThis.currentUser?.uid??null,expectedGeneration:0})),
+    isEntitySyncContextCurrent: jest.fn(context=>context?.expectedUid===globalThis.currentUser?.uid),
     saveEntities: jest.fn().mockResolvedValue(undefined),
     saveSettings: jest.fn().mockResolvedValue(undefined),
     getAttendanceRange: jest.fn().mockResolvedValue({}),

@@ -39,7 +39,7 @@ const mockService = {
     delete: jest.fn().mockResolvedValue(undefined),
     enqueueEntityOutbox: jest.fn().mockImplementation(async entry=>{
         const rows=await mockService.getAll('mainSyncOutbox');
-        for(const row of rows)if(row.kind==='entities'&&row.status==='pending'&&!row.started&&!row.attempts)await mockService.delete('mainSyncOutbox',row.key);
+        for(const row of rows)if(entry.ownerUid&&row.ownerUid===entry.ownerUid&&row.kind==='entities'&&row.status==='pending'&&!row.started&&!row.attempts)await mockService.delete('mainSyncOutbox',row.key);
         return mockService.update('mainSyncOutbox',entry);
     }),
     commitEntityOutbox: jest.fn().mockImplementation(async (key,patch)=>{

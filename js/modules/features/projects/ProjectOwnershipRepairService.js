@@ -56,7 +56,7 @@ import {
     endProjectRepairIsolation,
     isFullImportIsolationInProgress,
     resumeSuspendedSaveOptions,
-    drainMainSyncOutbox
+    drainMainSyncOutbox, captureVerifiedEntityContext, isVerifiedEntityContextCurrent
 } from '../../services/PersistenceService.js';
 import { MainSyncStore } from '../../services/MainSyncStore.js';
 import { peekEntityScope, effectiveProjectId } from './EntityProjectScope.js';
@@ -2607,7 +2607,7 @@ function groupRepairAttendanceByDateAndProject(attendanceChanges) {
  * Devuelve { queued, error } SIN lanzar: un fallo de encolado NO revierte la
  * reparación local ya comprometida.
  */
-async function enqueueRepairCloudPropagation(txOutcome) {
+async function enqueueRepairCloudPropagation(txOutcome, entityContext) {
     try {
         const rawState = stateManager.getState();
         const snapshot = cloneForOutbox(rawState);
@@ -2616,7 +2616,8 @@ async function enqueueRepairCloudPropagation(txOutcome) {
             snapshot.employees || [],
             snapshot.positions || [],
             snapshot.leaders || [],
-            snapshot.settings?.schemaVersion
+            snapshot.settings?.schemaVersion,
+            isVerifiedEntityContextCurrent(entityContext) ? entityContext.expectedUid : null
         );
 
         const groups = groupRepairAttendanceByDateAndProject(txOutcome.repairAttendanceRecords);
@@ -2692,6 +2693,7 @@ export function previewOwnershipRepair(params = {}) {
 }
 
 export async function applyOwnershipRepair(params = {}) {
+    const entityContext = captureVerifiedEntityContext();
     const {
         action,
         employees,
@@ -2833,7 +2835,7 @@ export async function applyOwnershipRepair(params = {}) {
 
             // H2: propagación cloud vía outbox durable — ocurre DESPUÉS del
             // commit local y nunca revierte la reparación si el encolado falla.
-            const cloudOutcome = await enqueueRepairCloudPropagation(txOutcome);
+            const cloudOutcome = await enqueueRepairCloudPropagation(txOutcome, entityContext);
             result.cloudQueued = cloudOutcome.queued;
             if (cloudOutcome.deferredQuarantinePatches > 0) {
                 result.cloudDeferredQuarantine = true;

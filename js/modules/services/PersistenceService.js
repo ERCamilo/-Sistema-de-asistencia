@@ -9,6 +9,7 @@ import { state, stateManager } from '../core/AppState.js';
 import { buildAttendanceIndex, invalidateEmployeeStats, invalidateAllStats } from '../core/AppState.js';
 import FirebaseService from './FirebaseService.js';
 import { auth } from '../data/firebase.js';
+import { getLocalOwnerUid } from './LocalDataOwner.js';
 import { PayrollClosureRepository } from '../features/payroll/PayrollClosureRepository.js';
 import indexedDBService from './IndexedDBService.js';
 import dataService from './DataService.js';
@@ -507,6 +508,18 @@ async function _drainPendingCloudDeletes() {
  * cacheados): sesión/pausa/estado pueden cambiar entre que una entrada se
  * encoló y el momento en que efectivamente se vacía la cola.
  */
+export function captureVerifiedEntityContext() {
+    const context = FirebaseService.captureEntitySyncContext();
+    return context?.expectedUid && context.expectedUid === globalThis.currentUser?.uid &&
+        context.expectedUid === getLocalOwnerUid() ? context : null;
+}
+
+export function isVerifiedEntityContextCurrent(context) {
+    return !!context?.expectedUid && FirebaseService.isEntitySyncContextCurrent(context) &&
+        context.expectedUid === globalThis.currentUser?.uid && context.expectedUid === getLocalOwnerUid() &&
+        !isDetachedRestoreSyncBlocked();
+}
+
 function _mainSyncGuards() {
     const REPO_BY_ENTITY = { employee: EmployeeRepository, position: PositionRepository, leader: LeaderRepository };
     return {
@@ -515,6 +528,8 @@ function _mainSyncGuards() {
         isApplyingRemote: () => !!globalThis._isApplyingRemoteData,
         isPaused: () => SYNC_PAUSE_ENABLED && isSyncPaused(),
         cloudWatermark: () => state._lastKnownCloudUpdatedAt || 0,
+        captureEntityContext: captureVerifiedEntityContext,
+        isEntityContextCurrent: isVerifiedEntityContextCurrent,
         // Fase 2 U1 (fix de regresión): saveFullState vuelve a escribir las
         // entidades por default (ver FirebaseService.saveFullState) — pero acá
         // se saltan con skipEntities:true porque la entrada 'entities' del
@@ -1153,6 +1168,7 @@ async function _persistLocalState(options = {}) {
 }
 
 async function _executeSave(options = {}) {
+    const entityContext = captureVerifiedEntityContext();
     if (isDatasetMutationIsolationInProgress()) {
         return {
             localOk: false,
@@ -1339,7 +1355,8 @@ async function _executeSave(options = {}) {
             _mirrorSnapshot.employees || [],
             _mirrorSnapshot.positions || [],
             _mirrorSnapshot.leaders || [],
-            _mirrorSnapshot.settings?.schemaVersion
+            _mirrorSnapshot.settings?.schemaVersion,
+            isVerifiedEntityContextCurrent(entityContext) ? entityContext.expectedUid : null
         ));
 
         // Fase 2B U2: settings (preferencias del dispositivo) también viaja

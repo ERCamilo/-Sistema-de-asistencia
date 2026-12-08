@@ -594,9 +594,10 @@ testRunner.addSuite("PersistenceService — onCloudResult estampa la marca de en
         const prevApplyingRemote = globalThis._isApplyingRemoteData;
         clearEntitiesSyncStamp();
         globalThis.currentUser = { uid: 'u1' };
+        localStorage.setItem('asistencia_local_owner_uid','u1');
         globalThis._isApplyingRemoteData = false;
         indexedDBService.getAll.mockReset().mockResolvedValue([
-            { key: 1, kind: 'entities', employees: [{ id: 'e1' }], positions: [], leaders: [], schemaVersion: 3, ts: 777001, status: 'pending' }
+            { key: 1, kind: 'entities', ownerUid:'u1', employees: [{ id: 'e1' }], positions: [], leaders: [], schemaVersion: 3, ts: 777001, status: 'pending' }
         ]);
         indexedDBService.delete.mockReset().mockResolvedValue(undefined);
         FirebaseService.saveEntities.mockClear().mockResolvedValue(undefined);
@@ -608,6 +609,7 @@ testRunner.addSuite("PersistenceService — onCloudResult estampa la marca de en
         } finally {
             clearEntitiesSyncStamp();
             globalThis.currentUser = null;
+            localStorage.removeItem('asistencia_local_owner_uid');
             globalThis._isApplyingRemoteData = prevApplyingRemote;
         }
     },
@@ -617,9 +619,10 @@ testRunner.addSuite("PersistenceService — onCloudResult estampa la marca de en
         const prevApplyingRemote = globalThis._isApplyingRemoteData;
         clearEntitiesSyncStamp();
         globalThis.currentUser = { uid: 'u1' };
+        localStorage.setItem('asistencia_local_owner_uid','u1');
         globalThis._isApplyingRemoteData = false;
         indexedDBService.getAll.mockReset().mockResolvedValue([
-            { key: 1, kind: 'entities', employees: [], positions: [], leaders: [], schemaVersion: 3, ts: 888001, status: 'pending' }
+            { key: 1, kind: 'entities', ownerUid:'u1', employees: [], positions: [], leaders: [], schemaVersion: 3, ts: 888001, status: 'pending' }
         ]);
         indexedDBService.update.mockReset().mockResolvedValue(1);
         FirebaseService.saveEntities.mockClear().mockRejectedValue(Object.assign(new Error('quota'), { code: 'resource-exhausted' }));
@@ -631,6 +634,7 @@ testRunner.addSuite("PersistenceService — onCloudResult estampa la marca de en
         } finally {
             clearEntitiesSyncStamp();
             globalThis.currentUser = null;
+            localStorage.removeItem('asistencia_local_owner_uid');
             globalThis._isApplyingRemoteData = prevApplyingRemote;
         }
     }

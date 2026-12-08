@@ -384,7 +384,7 @@ export class IndexedDBService {
             const read=store.getAll();
             read.onsuccess=()=>{
                 try {
-                    for(const row of read.result)if(row.kind==='entities'&&row.status==='pending'&&!row.started&&!row.attempts)store.delete(row.key);
+                    for(const row of read.result)if(entry.ownerUid&&row.ownerUid===entry.ownerUid&&row.kind==='entities'&&row.status==='pending'&&!row.started&&!row.attempts)store.delete(row.key);
                     const put=store.add(this._serializeForIDB(entry));
                     put.onsuccess=()=>{key=put.result;};
                 } catch(error) { failure=error;tx.abort(); }
@@ -394,7 +394,7 @@ export class IndexedDBService {
 
     // Never put a missing row back after purge/replacement. Resolve only
     // after commit, including acknowledgement (delete) of the last result.
-    async commitEntityOutbox(key,patch) {
+    async commitEntityOutbox(key,patch,ownerUid) {
         await this.init();
         return new Promise((resolve,reject)=>{
             const tx=this.db.transaction('mainSyncOutbox','readwrite');
@@ -404,7 +404,7 @@ export class IndexedDBService {
             tx.onabort=tx.onerror=()=>reject(failure||tx.error||new Error('Entity outbox checkpoint failed'));
             const read=store.get(key);
             read.onsuccess=()=>{
-                if(read.result?.kind!=='entities'||read.result.status!=='pending')return;
+                if(!ownerUid||read.result?.ownerUid!==ownerUid||read.result?.kind!=='entities'||read.result.status!=='pending')return;
                 try{
                     if(patch===null)store.delete(key);
                     else store.put(this._serializeForIDB({...read.result,...patch,key}));

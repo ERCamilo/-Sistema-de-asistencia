@@ -28,15 +28,21 @@
  * @param {string} [storageKey] clave de localStorage donde persistir el
  *   watermark. Distinta por tipo de entidad (employees/positions/leaders).
  */
-export function createEntityUploadTracker(storageKey) {
+export function createEntityUploadTracker(storageKey, {getOwner} = {}) {
     let lastUploadedById = new Map();
+    let loadedOwner = null;
 
     function _load() {
         if (!storageKey || typeof localStorage === 'undefined') return;
         try {
             const raw = localStorage.getItem(storageKey);
             if (!raw) return;
-            const parsed = JSON.parse(raw);
+            let parsed = JSON.parse(raw);
+            if (getOwner) {
+                // An unscoped watermark cannot prove a write in this account.
+                if (parsed?.version !== 2 || parsed.ownerUid !== loadedOwner) return;
+                parsed = parsed.entries;
+            }
             if (Array.isArray(parsed)) {
                 // [[id, updatedAt], ...] → sólo pares válidos con updatedAt finito.
                 lastUploadedById = new Map(
@@ -51,13 +57,23 @@ export function createEntityUploadTracker(storageKey) {
     function _persist() {
         if (!storageKey || typeof localStorage === 'undefined') return;
         try {
-            localStorage.setItem(storageKey, JSON.stringify([...lastUploadedById.entries()]));
+            localStorage.setItem(storageKey, JSON.stringify(getOwner ? {version:2,ownerUid:loadedOwner,entries:[...lastUploadedById.entries()]} : [...lastUploadedById.entries()]));
         } catch (e) {
             // Cuota de storage llena / no disponible → seguir en memoria.
         }
     }
 
-    _load();
+    function selectOwner() {
+        if (!getOwner) return true;
+        const owner = getOwner() || null;
+        if (owner !== loadedOwner) {
+            loadedOwner = owner;
+            lastUploadedById = new Map();
+            if (owner) _load();
+        }
+        return !!owner;
+    }
+    if (!getOwner) _load();
 
     return {
         /**
@@ -68,6 +84,7 @@ export function createEntityUploadTracker(storageKey) {
          */
         filterChanged(items) {
             const arr = Array.isArray(items) ? items : [];
+            selectOwner();
             return arr.filter(item => {
                 if (!item || item.id == null) return false;
                 const key = String(item.id);
@@ -79,11 +96,13 @@ export function createEntityUploadTracker(storageKey) {
 
         /** Registrar como subidos con éxito. Llamar SOLO tras un saveMany exitoso. */
         markUploaded(items) {
+            if (!selectOwner()) return;
             let touched = false;
             (Array.isArray(items) ? items : []).forEach(item => {
                 if (!item || item.id == null) return;
                 const current = Number.isFinite(item.updatedAt) ? item.updatedAt : 0;
-                lastUploadedById.set(String(item.id), current);
+                const key=String(item.id), previous=lastUploadedById.get(key);
+                lastUploadedById.set(key, Number.isFinite(previous) ? Math.max(previous,current) : current);
                 touched = true;
             });
             if (touched) _persist();

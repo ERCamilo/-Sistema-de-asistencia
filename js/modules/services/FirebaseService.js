@@ -70,9 +70,9 @@ export function _testGetAuthGeneration(){return _firebaseAuthGeneration;}
 export function _testResetAuthGeneration(){_firebaseAuthGeneration=0;_firebaseLastAuthUid=auth?.currentUser?.uid??null;}
 export function _testBumpAuthGenerationForTest(uid){const n=uid==null?null:String(uid);if(n!==_firebaseLastAuthUid){_firebaseAuthGeneration++;_firebaseLastAuthUid=n;}return _firebaseAuthGeneration;}
 
-const _employeeUploadTracker = createEntityUploadTracker('entityUpload.employees.v1');
-const _positionUploadTracker = createEntityUploadTracker('entityUpload.positions.v1');
-const _leaderUploadTracker = createEntityUploadTracker('entityUpload.leaders.v1');
+const _employeeUploadTracker = createEntityUploadTracker('entityUpload.employees.v1', {getOwner:()=>auth?.currentUser?.uid??null});
+const _positionUploadTracker = createEntityUploadTracker('entityUpload.positions.v1', {getOwner:()=>auth?.currentUser?.uid??null});
+const _leaderUploadTracker = createEntityUploadTracker('entityUpload.leaders.v1', {getOwner:()=>auth?.currentUser?.uid??null});
 
 class FirebaseService {
     constructor() {
@@ -87,6 +87,9 @@ class FirebaseService {
      * filterChanged() filtraría el roster restaurado y la nube conservaría la
      * copia que el usuario justamente quiso reemplazar.
      */
+    captureEntitySyncContext() { return _captureAuthIdentity(); }
+    isEntitySyncContextCurrent(context) { return _isCapturedAuthCurrent(context); }
+
     resetEntityUploadTrackers() {
         _employeeUploadTracker.reset();
         _positionUploadTracker.reset();
@@ -299,7 +302,7 @@ class FirebaseService {
             if (_isCapturedAuthCurrent(_captured)) return true;
             // Preserve saveFullState's established abort contract; direct
             // outbox calls must reject, otherwise a stale batch is deleted.
-            if (_capturedFromCaller) return false;
+            if (_capturedFromCaller && !onProgress) return false;
             throw Object.assign(new Error('La sesión cambió antes de confirmar las entidades.'), { code: 'unauthenticated' });
         };
         if (!stillCurrent()) return;
@@ -501,8 +504,8 @@ class FirebaseService {
      * (p.ej. CloudReconcile): sin esto el watermark queda stale y el próximo
      * saveEntities re-sube todo (cuota). Recibe la lista efectivamente escrita.
      */
-    markEmployeesUploaded(list) {
-        _employeeUploadTracker.markUploaded(list);
+    markEmployeesUploaded(list, context) {
+        if (_isCapturedAuthCurrent(context)) _employeeUploadTracker.markUploaded(list);
     }
 
     /**
@@ -519,7 +522,8 @@ class FirebaseService {
      * local data to win over the cloud — it's destructive to cloud-only data.
      */
     async replaceCloudFull(state) {
-        if (!auth.currentUser) return;
+        const context = _captureAuthIdentity();
+        if (!context.expectedUid) return;
 
         try {
             console.log('🔄 replaceCloudFull: Reemplazando nube con datos locales (overwrite real)...');
@@ -561,6 +565,7 @@ class FirebaseService {
                     // lo que escribió OK. Sin esto, esta subida ocurre por fuera
                     // de saveEntities y el próximo guardado re-subiría el roster
                     // entero (cuota) o filtraría entidades legítimas.
+                    if (!_isCapturedAuthCurrent(context)) throw Object.assign(Error("La sesión cambió."),{code:"unauthenticated"});
                     _employeeUploadTracker.reset();
                     _employeeUploadTracker.markUploaded(res.saved);
                 }
@@ -749,7 +754,8 @@ class FirebaseService {
      * @returns {Promise<{migrated: boolean, count?: number}>}
      */
     async migrateIfNeeded(parentDoc, opts = {}) {
-        if (!auth.currentUser) return { migrated: false };
+        const context = _captureAuthIdentity();
+        if (!context.expectedUid) return { migrated: false };
 
         return await runMigrationIfNeeded({
             parentDoc,
@@ -761,16 +767,19 @@ class FirebaseService {
             // roster entero (cuota).
             saveEmployees: async (employees) => {
                 const res = await EmployeeRepository.saveMany(employees);
+                if (!_isCapturedAuthCurrent(context)) throw Object.assign(Error("La sesión cambió."),{code:"unauthenticated"});
                 _employeeUploadTracker.markUploaded(res.saved);
                 return res;
             },
             savePositions: async (positions) => {
                 const res = await PositionRepository.saveMany(positions);
+                if (!_isCapturedAuthCurrent(context)) throw Object.assign(Error("La sesión cambió."),{code:"unauthenticated"});
                 _positionUploadTracker.markUploaded(res.saved);
                 return res;
             },
             saveLeaders: async (leaders) => {
                 const res = await LeaderRepository.saveMany(leaders);
+                if (!_isCapturedAuthCurrent(context)) throw Object.assign(Error("La sesión cambió."),{code:"unauthenticated"});
                 _leaderUploadTracker.markUploaded(res.saved);
                 return res;
             },

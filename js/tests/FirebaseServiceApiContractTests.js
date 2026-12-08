@@ -367,7 +367,7 @@ testRunner.addSuite("FirebaseService — saveEntities NO re-sube entidades sin c
         // Cada tracker se crea con una storageKey DISTINTA: independientes (no
         // mezclan ids entre employees/positions/leaders) Y persistentes (el
         // watermark sobrevive al reload en vez de re-subir todo el roster).
-        const calls = FIREBASE_SRC.match(/createEntityUploadTracker\s*\(\s*'[^']+'\s*\)/g) || [];
+        const calls = FIREBASE_SRC.match(/createEntityUploadTracker\s*\(\s*'[^']+'\s*,\s*\{getOwner:/g) || [];
         testRunner.assert(calls.length >= 3,
             'deben crearse 3 trackers, cada uno con su storageKey (employees, positions, leaders)');
         const keys = calls.map(c => c.match(/'([^']+)'/)[1]);
@@ -613,7 +613,7 @@ testRunner.addSuite("FirebaseService — deleteCloudData invalida el watermark d
     "migrateIfNeeded marca el watermark de cada tipo tras el saveMany de la migración"() {
         const idx = FIREBASE_SRC.indexOf('async migrateIfNeeded');
         testRunner.assert(idx !== -1, 'debe existir migrateIfNeeded');
-        const block = FIREBASE_SRC.slice(idx, idx + 1400);
+        const block = FIREBASE_SRC.slice(idx, idx + 2400);
         testRunner.assert(/_employeeUploadTracker\.markUploaded\(/.test(block), 'empleados');
         testRunner.assert(/_positionUploadTracker\.markUploaded\(/.test(block), 'puestos');
         testRunner.assert(/_leaderUploadTracker\.markUploaded\(/.test(block), 'líderes');

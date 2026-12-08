@@ -19,7 +19,7 @@ import { MainSyncStore, MAX_FLUSH_ATTEMPTS, initMainSyncLifecycle } from '../mod
 import indexedDBService from '../modules/services/IndexedDBService.js'; // → mock global
 
 function outboxEntry(key, overrides = {}) {
-    return { key, status: 'pending', ts: 1000 + key, ...overrides };
+    return { key, status: 'pending', ts: 1000 + key, ownerUid:'fixture-A', ...overrides };
 }
 
 function resetMocks() {
@@ -36,6 +36,8 @@ function updatesToOutbox() {
 function makeGuards(overrides = {}) {
     return {
         hasSession: () => true,
+        captureEntityContext:()=>({expectedUid:"fixture-A",expectedGeneration:0}),
+        isEntityContextCurrent:()=>true,
         isApplyingRemote: () => false,
         isPaused: () => false,
         cloudWatermark: () => 0,
@@ -164,7 +166,7 @@ testRunner.addSuite("MainSyncStore — enqueue y coalescing", {
         const employees = [{ id: 'e1' }];
         const positions = [{ id: 'p1' }];
         const leaders = [{ id: 'l1' }];
-        await MainSyncStore.enqueueEntities(employees, positions, leaders, 3);
+        await MainSyncStore.enqueueEntities(employees, positions, leaders, 3,"fixture-A");
 
         const updates = updatesToOutbox();
         testRunner.assertEquals(updates.length, 1, 'debe crear exactamente una entrada');
@@ -181,7 +183,7 @@ testRunner.addSuite("MainSyncStore — enqueue y coalescing", {
         indexedDBService.getAll.mockResolvedValue([
             outboxEntry(4, { kind: 'entities', employees: [{ id: 'old' }] })
         ]);
-        await MainSyncStore.enqueueEntities([], [], [], 3);
+        await MainSyncStore.enqueueEntities([], [], [], 3,"fixture-A");
 
         testRunner.assert(
             indexedDBService.delete.mock.calls.some(c => c[0] === 'mainSyncOutbox' && c[1] === 4),
@@ -199,7 +201,7 @@ testRunner.addSuite("MainSyncStore — enqueue y coalescing", {
             outboxEntry(8, { kind: 'daily', dateKey: '2026-07-01' }),
             outboxEntry(9, { kind: 'delete', entity: 'employee', id: 'e1' })
         ]);
-        await MainSyncStore.enqueueEntities([], [], [], 3);
+        await MainSyncStore.enqueueEntities([], [], [], 3,"fixture-A");
 
         testRunner.assert(
             !indexedDBService.delete.mock.calls.some(c => c[1] === 7 || c[1] === 8 || c[1] === 9),

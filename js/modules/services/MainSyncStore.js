@@ -87,7 +87,7 @@ function _resolveCloudCall(entry, guards) {
     if (entry.kind === 'entities') {
         // Sin gate de watermark: cada saveOne per-entidad hace su propio LWW por
         // updatedAt — el gate grueso del espejo no debe frenar estos writes.
-        return progress => guards.saveEntities(entry.employees, entry.positions, entry.leaders, entry.schemaVersion, null, progress);
+        return (progress, context) => guards.saveEntities(entry.employees, entry.positions, entry.leaders, entry.schemaVersion, context, progress);
     }
     if (entry.kind === 'settings') {
         // Sin gate de watermark: saveSettings() hace su propio read-compare-write
@@ -224,8 +224,8 @@ export const MainSyncStore = {
 
     /**
      * Encola las entidades (empleados/puestos/líderes) para su escritura
-     * per-doc, DESACOPLADA del espejo. Coalescing: sólo queda UNA entrada
-     * 'entities' pendiente a la vez (la más reciente reemplaza a la anterior).
+     * per-doc, DESACOPLADA del espejo. Coalescing sólo entre entradas no iniciadas
+     * del mismo propietario verificado. Sin propietario, retener sin subir.
      *
      * A diferencia de 'mirror', esta entrada NO se gatea por el watermark en
      * _resolveCloudCall — cada saveOne/saveMany per-entidad ya hace su propio
@@ -236,9 +236,9 @@ export const MainSyncStore = {
      * `employees`/`positions`/`leaders` deben ser arrays INMUTABLES ya
      * clonados por el caller (mismo contrato que `enqueueMirror`).
      */
-    async enqueueEntities(employees, positions, leaders, schemaVersion) {
+    async enqueueEntities(employees, positions, leaders, schemaVersion, ownerUid = null) {
         await indexedDBService.enqueueEntityOutbox({
-            kind: 'entities', employees, positions, leaders, schemaVersion, ts: Date.now(), status: 'pending'
+            kind: 'entities', employees, positions, leaders, schemaVersion, ownerUid: ownerUid || null, ts: Date.now(), status: 'pending'
         });
     },
 
@@ -341,6 +341,10 @@ export const MainSyncStore = {
         if (_flushing) return; // otro flush ya está en vuelo — evita duplicar subidas
         if (!guards.hasSession() || guards.isApplyingRemote() || guards.isPaused()) return;
 
+        // Capture before waiting for the shared lock; never rebind a flush
+        // initiated by A to B (including A→B→A).
+        const entityContext = guards.captureEntityContext?.() ?? null;
+        const entityContextCurrent = () => !!entityContext?.expectedUid && guards.isEntityContextCurrent?.(entityContext) === true;
         _flushing = true;
         try {
             return await _crossTabLock.run(OUTBOX_LOCK, async () => {
@@ -389,23 +393,28 @@ export const MainSyncStore = {
                     if (!cloudCall) continue; // diferido (watermark/schemaVersion) — no es un fallo
 
                     const entityEntry=entry.kind==='entities';
+                    // Unowned legacy and foreign rows stay local. Do not infer
+                    // provenance from whichever account happens to log in.
+                    if(entityEntry&&(!entityContextCurrent()||entry.ownerUid!==entityContext.expectedUid))continue;
                     try {
-                        if(entityEntry&&!await indexedDBService.commitEntityOutbox(entry.key,{started:true}))continue;
-                        if(generationAtStart!==_purgeGeneration)break;
+                        if(entityEntry&&!await indexedDBService.commitEntityOutbox(entry.key,{started:true},entry.ownerUid))continue;
+                        if(generationAtStart!==_purgeGeneration||(entityEntry&&!entityContextCurrent()))break;
                         await cloudCall(entityEntry?async (field,remaining)=>{
-                            if(generationAtStart!==_purgeGeneration||
-                                !await indexedDBService.commitEntityOutbox(entry.key,{[field]:remaining})){
+                            if(generationAtStart!==_purgeGeneration||!entityContextCurrent()||
+                                !await indexedDBService.commitEntityOutbox(entry.key,{[field]:remaining},entry.ownerUid)){
                                 throw Object.assign(new Error('El pendiente cambió durante la sincronización.'),{code:'aborted'});
                             }
-                        }:undefined);
+                        }:undefined, entityEntry?entityContext:undefined);
                         if(entityEntry){
-                            if(generationAtStart!==_purgeGeneration||!await indexedDBService.commitEntityOutbox(entry.key,null))break;
+                            if(generationAtStart!==_purgeGeneration||!entityContextCurrent()||!await indexedDBService.commitEntityOutbox(entry.key,null,entry.ownerUid))break;
+                            if(!entityContextCurrent())break;
                         }else await _deleteQuiet(entry.key);
                         // El 3er argumento (entry) es sólo CONTEXTO para que el caller
                         // decida qué hacer según el `kind` — MainSyncStore no conoce esa
                         // lógica de negocio (toasts, eventos de UI), sólo la reenvía.
                         guards.onCloudResult(true, null, entry);
                     } catch (err) {
+                        if(entityEntry&&!entityContextCurrent())break;
                         // ☠️ M2 (mismo criterio que PettyCashStore): cada fallo suma un
                         // intento y guarda lastError. Un error PERMANENTE (permisos,
                         // argumento inválido) dead-letterea de inmediato sin gastar los
@@ -418,7 +427,7 @@ export const MainSyncStore = {
                         if (generationAtStart !== _purgeGeneration) break;
                         const next = nextEntryState(entry, err, MAX_FLUSH_ATTEMPTS);
                         if(entityEntry){
-                            if(!await indexedDBService.commitEntityOutbox(entry.key,next))break;
+                            if(!await indexedDBService.commitEntityOutbox(entry.key,next,entry.ownerUid))break;
                         }else await indexedDBService.update(OUTBOX, { ...entry, ...next });
                         if (next.status === 'dead') continue; // envenenada: la cola sigue con la próxima
                         break; // fallo transitorio: cortar el ciclo para no martillar la red
