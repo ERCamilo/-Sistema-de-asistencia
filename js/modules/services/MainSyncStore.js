@@ -87,7 +87,7 @@ function _resolveCloudCall(entry, guards) {
     if (entry.kind === 'entities') {
         // Sin gate de watermark: cada saveOne per-entidad hace su propio LWW por
         // updatedAt — el gate grueso del espejo no debe frenar estos writes.
-        return () => guards.saveEntities(entry.employees, entry.positions, entry.leaders, entry.schemaVersion);
+        return progress => guards.saveEntities(entry.employees, entry.positions, entry.leaders, entry.schemaVersion, null, progress);
     }
     if (entry.kind === 'settings') {
         // Sin gate de watermark: saveSettings() hace su propio read-compare-write
@@ -237,11 +237,7 @@ export const MainSyncStore = {
      * clonados por el caller (mismo contrato que `enqueueMirror`).
      */
     async enqueueEntities(employees, positions, leaders, schemaVersion) {
-        const all = await _getAll();
-        const stalePending = all.filter(e => e && e.kind === 'entities' && e.status === 'pending');
-        for (const e of stalePending) await _deleteQuiet(e.key);
-
-        await indexedDBService.update(OUTBOX, {
+        await indexedDBService.enqueueEntityOutbox({
             kind: 'entities', employees, positions, leaders, schemaVersion, ts: Date.now(), status: 'pending'
         });
     },
@@ -392,9 +388,19 @@ export const MainSyncStore = {
                     const cloudCall = _resolveCloudCall(entry, guards);
                     if (!cloudCall) continue; // diferido (watermark/schemaVersion) — no es un fallo
 
+                    const entityEntry=entry.kind==='entities';
                     try {
-                        await cloudCall();
-                        await _deleteQuiet(entry.key);
+                        if(entityEntry&&!await indexedDBService.commitEntityOutbox(entry.key,{started:true}))continue;
+                        if(generationAtStart!==_purgeGeneration)break;
+                        await cloudCall(entityEntry?async (field,remaining)=>{
+                            if(generationAtStart!==_purgeGeneration||
+                                !await indexedDBService.commitEntityOutbox(entry.key,{[field]:remaining})){
+                                throw Object.assign(new Error('El pendiente cambió durante la sincronización.'),{code:'aborted'});
+                            }
+                        }:undefined);
+                        if(entityEntry){
+                            if(generationAtStart!==_purgeGeneration||!await indexedDBService.commitEntityOutbox(entry.key,null))break;
+                        }else await _deleteQuiet(entry.key);
                         // El 3er argumento (entry) es sólo CONTEXTO para que el caller
                         // decida qué hacer según el `kind` — MainSyncStore no conoce esa
                         // lógica de negocio (toasts, eventos de UI), sólo la reenvía.
@@ -411,7 +417,9 @@ export const MainSyncStore = {
                         // flush subiría exactamente lo que la purga debía impedir.
                         if (generationAtStart !== _purgeGeneration) break;
                         const next = nextEntryState(entry, err, MAX_FLUSH_ATTEMPTS);
-                        await indexedDBService.update(OUTBOX, { ...entry, ...next });
+                        if(entityEntry){
+                            if(!await indexedDBService.commitEntityOutbox(entry.key,next))break;
+                        }else await indexedDBService.update(OUTBOX, { ...entry, ...next });
                         if (next.status === 'dead') continue; // envenenada: la cola sigue con la próxima
                         break; // fallo transitorio: cortar el ciclo para no martillar la red
                     }

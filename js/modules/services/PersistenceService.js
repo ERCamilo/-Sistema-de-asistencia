@@ -523,7 +523,7 @@ function _mainSyncGuards() {
         saveMirror: (snapshot) => FirebaseService.saveFullState(snapshot, { skipEntities: true }),
         saveDaily: (dateKey, records, scope) => FirebaseService.saveDailyAttendance(dateKey, records, { scope }),
         saveDailyBatch: (items) => FirebaseService.saveDailyAttendanceBatch(items),
-        saveEntities: (employees, positions, leaders, schemaVersion) => FirebaseService.saveEntities(employees, positions, leaders, schemaVersion),
+        saveEntities: (employees, positions, leaders, schemaVersion, captured, progress) => FirebaseService.saveEntities(employees, positions, leaders, schemaVersion, captured, progress),
         // Fase 2B U2: settings viaja por su propio kind del outbox
         // (MainSyncStore.enqueueSettings en _executeSave), sin gate de
         // watermark en _resolveCloudCall — mismo motivo que saveEntities:

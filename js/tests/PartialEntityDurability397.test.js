@@ -1,0 +1,118 @@
+import 'fake-indexeddb/auto';
+import { IndexedDBService } from 'actual/services/IndexedDBService.js';
+import { MainSyncStore } from '../modules/services/MainSyncStore.js';
+import indexedDBService from '../modules/services/IndexedDBService.js';
+import { auth } from '../modules/data/firebase.js';
+import { EmployeeRepository } from '../modules/services/EmployeeRepository.js';
+import { PositionRepository } from '../modules/services/PositionRepository.js';
+import { LeaderRepository } from '../modules/services/LeaderRepository.js';
+import FirebaseService, { _testResetAuthGeneration } from 'actual/services/FirebaseService.js';
+if (!globalThis.structuredClone) globalThis.structuredClone = value => JSON.parse(JSON.stringify(value));
+const OUTBOX='mainSyncOutbox';
+const employees=Array.from({length:5},(_,i)=>({id:'e'+i,updatedAt:1000}));
+const success=items=>({written:items.length,saved:items,failed:[]});
+let db,dbName,seq=0;
+function bind(service){
+    for(const method of ['getAll','get','update','delete','clear','atomicMutate','commitEntityOutbox','acquireLease','renewLease','releaseLease']){
+        indexedDBService[method].mockImplementation((...args)=>service[method](...args));
+    }
+    if(indexedDBService.enqueueEntityOutbox)indexedDBService.enqueueEntityOutbox.mockImplementation((...args)=>service.enqueueEntityOutbox(...args));
+}
+function guards(){
+    return {hasSession:()=>true,isApplyingRemote:()=>false,isPaused:()=>false,cloudWatermark:()=>0,
+        saveEntities:(...args)=>FirebaseService.saveEntities(...args),onCloudResult:jest.fn()};
+}
+beforeEach(async()=>{
+    jest.clearAllMocks();localStorage.clear();auth.currentUser={uid:'fixture-A'};_testResetAuthGeneration();FirebaseService.resetEntityUploadTrackers();
+    dbName='partial397-'+(++seq);db=new IndexedDBService(dbName);await db.init();bind(db);
+    jest.spyOn(PositionRepository,'saveMany').mockImplementation(async items=>success(items));
+    jest.spyOn(LeaderRepository,'saveMany').mockImplementation(async items=>success(items));
+});
+afterEach(()=>{db.db?.close();jest.restoreAllMocks();auth.currentUser=null;localStorage.clear();});
+test('F02.2: committed partial result survives DB reopen and loss of upload watermark',async()=>{
+    let fail=true;const emp=jest.spyOn(EmployeeRepository,'saveMany').mockImplementation(async items=>{
+        const saved=fail?items.filter(e=>e.id!=='e2'):items;
+        return {written:saved.length,saved,failed:fail?[{id:'e2',code:'unavailable'}]:[]};
+    });
+    await MainSyncStore.enqueueEntities(employees,[],[],3);
+    const g=guards();await MainSyncStore.flush(g);
+    expect(await db.getAll(OUTBOX)).toMatchObject([{status:'pending',attempts:1,employees:[employees[2]]}]);
+    db.db.close();db=new IndexedDBService(dbName);await db.init();bind(db);
+    FirebaseService.resetEntityUploadTrackers();fail=false;
+    await MainSyncStore.flush(g);
+    expect(emp.mock.calls[1][0]).toEqual([employees[2]]);
+    expect(await db.getAll(OUTBOX)).toEqual([]);
+});
+test('F02.2: new roster enqueue cannot delete an already attempted unresolved entry',async()=>{
+    jest.spyOn(EmployeeRepository,'saveMany').mockImplementation(async items=>({written:0,saved:[],failed:items.map(e=>({id:e.id,code:'unavailable'}))}));
+    await MainSyncStore.enqueueEntities([employees[0]],[],[],3);
+    await MainSyncStore.flush(guards());
+    await MainSyncStore.enqueueEntities([employees[1]],[],[],3);
+    const rows=await db.getAll(OUTBOX);
+    expect(rows).toHaveLength(2);
+    expect(rows.map(r=>r.employees[0].id)).toEqual(['e0','e1']);
+});
+test('F02.2: failure to enqueue a replacement does not destroy the previous durable entry',async()=>{
+    await MainSyncStore.enqueueEntities([employees[0]],[],[],3);
+    // Force a synchronous serialization failure during the replacement transaction.
+    const serialize=jest.spyOn(db,'_serializeForIDB').mockImplementationOnce(()=>{throw Error('fixture serialization failure');});
+    await expect(MainSyncStore.enqueueEntities([employees[1]],[],[],3)).rejects.toThrow('fixture serialization failure');
+    serialize.mockRestore();
+    expect(await db.getAll(OUTBOX)).toMatchObject([{employees:[employees[0]]}]);
+});
+
+test('F02.2: successful employee checkpoint survives subsequent position failure and reopen',async()=>{
+    const emp=jest.spyOn(EmployeeRepository,'saveMany').mockImplementation(async items=>success(items));
+    const positions=[{id:'p0',updatedAt:1000}];
+    PositionRepository.saveMany.mockRejectedValueOnce(Object.assign(Error('fixture offline'),{code:'unavailable'}));
+    await MainSyncStore.enqueueEntities(employees,positions,[],3);
+    await MainSyncStore.flush(guards());
+    expect(await db.getAll(OUTBOX)).toMatchObject([{employees:[],positions,status:'pending'}]);
+    db.db.close();db=new IndexedDBService(dbName);await db.init();bind(db);
+    FirebaseService.resetEntityUploadTrackers();
+    await MainSyncStore.flush(guards());
+    expect(emp).toHaveBeenCalledTimes(1);
+    expect(await db.getAll(OUTBOX)).toEqual([]);
+});
+
+test('F02.2: failed checkpoint never reports full cloud success; original remains retryable',async()=>{
+    jest.spyOn(EmployeeRepository,'saveMany').mockImplementation(async items=>success(items));
+    const commit=db.commitEntityOutbox.bind(db);
+    indexedDBService.commitEntityOutbox.mockImplementation((key,patch)=>{
+        if(patch&&Array.isArray(patch.employees))return Promise.reject(Error('fixture storage failure'));
+        return commit(key,patch);
+    });
+    await MainSyncStore.enqueueEntities(employees,[],[],3);
+    const g=guards();await MainSyncStore.flush(g);
+    expect(g.onCloudResult.mock.calls.some(([ok])=>ok)).toBe(false);
+    expect(await db.getAll(OUTBOX)).toMatchObject([{employees,status:'pending',attempts:1}]);
+});
+
+test('F02.2: purge while SDK write is pending never resurrects its outbox row',async()=>{
+    let release,entered;
+    const started=new Promise(resolve=>{entered=resolve;});
+    const pending=new Promise(resolve=>{release=resolve;});
+    jest.spyOn(EmployeeRepository,'saveMany').mockImplementation(()=>{entered();return pending;});
+    await MainSyncStore.enqueueEntities(employees,[],[],3);
+    const g=guards(),flush=MainSyncStore.flush(g);
+    await started;await MainSyncStore.clearAll();release(success(employees));await flush;
+    expect(await db.getAll(OUTBOX)).toEqual([]);
+    expect(g.onCloudResult.mock.calls.some(([ok])=>ok)).toBe(false);
+});
+
+test('F02.2: replacement in a second DB connection preserves the row already claimed for cloud sync',async()=>{
+    let release,entered;
+    const started=new Promise(resolve=>{entered=resolve;});
+    const pending=new Promise(resolve=>{release=resolve;});
+    jest.spyOn(EmployeeRepository,'saveMany').mockImplementation(()=>{entered();return pending;});
+    await MainSyncStore.enqueueEntities(employees,[],[],3);
+    const g=guards(),flush=MainSyncStore.flush(g);await started;
+    const peer=new IndexedDBService(dbName);await peer.init();
+    try{
+        await peer.enqueueEntityOutbox({kind:'entities',employees:[{id:'new',updatedAt:2000}],positions:[],leaders:[],schemaVersion:3,status:'pending',ts:2000});
+        expect(await peer.getAll(OUTBOX)).toHaveLength(2);
+        release({written:4,saved:employees.filter(e=>e.id!=='e2'),failed:[{id:'e2',code:'unavailable'}]});
+        await flush;
+        expect((await peer.getAll(OUTBOX)).map(row=>row.employees.map(e=>e.id))).toEqual([['e2'],['new']]);
+    }finally{peer.db.close();}
+});

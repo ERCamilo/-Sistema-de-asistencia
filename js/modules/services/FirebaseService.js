@@ -293,7 +293,7 @@ class FirebaseService {
      * — con mergeRemote:true eso es lectura+escritura por entidad, y agotó
      * la cuota diaria de Firestore en horas con una cuenta de tamaño normal.
      */
-    async saveEntities(employees, positions, leaders, schemaVersion, _capturedFromCaller = null) {
+    async saveEntities(employees, positions, leaders, schemaVersion, _capturedFromCaller = null, onProgress = null) {
         const _captured = _capturedFromCaller || _captureAuthIdentity();
         const stillCurrent = () => {
             if (_isCapturedAuthCurrent(_captured)) return true;
@@ -315,6 +315,11 @@ class FirebaseService {
                 if (!stillCurrent()) return;
                 _employeeUploadTracker.markUploaded(res.saved);
                 failures.push(...entityBatchFailures('employee', emps, res));
+                if (onProgress) {
+                    const confirmed = new Set((res.saved || []).map(item => String(item.id)));
+                    await onProgress('employees', (Array.isArray(employees) ? employees : []).filter(item => !confirmed.has(String(item?.id))));
+                    if (!stillCurrent()) return;
+                }
             }
         }
 
@@ -326,6 +331,11 @@ class FirebaseService {
                 if (!stillCurrent()) return;
                 _positionUploadTracker.markUploaded(res.saved);
                 failures.push(...entityBatchFailures('position', pos, res));
+                if (onProgress) {
+                    const confirmed = new Set((res.saved || []).map(item => String(item.id)));
+                    await onProgress('positions', (Array.isArray(positions) ? positions : []).filter(item => !confirmed.has(String(item?.id))));
+                    if (!stillCurrent()) return;
+                }
             }
             if (!stillCurrent()) return;
             const leads = _leaderUploadTracker.filterChanged(Array.isArray(leaders) ? leaders : []);
@@ -334,6 +344,11 @@ class FirebaseService {
                 if (!stillCurrent()) return;
                 _leaderUploadTracker.markUploaded(res.saved);
                 failures.push(...entityBatchFailures('leader', leads, res));
+                if (onProgress) {
+                    const confirmed = new Set((res.saved || []).map(item => String(item.id)));
+                    await onProgress('leaders', (Array.isArray(leaders) ? leaders : []).filter(item => !confirmed.has(String(item?.id))));
+                    if (!stillCurrent()) return;
+                }
             }
         }
         if (failures.length) {

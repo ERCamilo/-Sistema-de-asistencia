@@ -371,6 +371,49 @@ export class IndexedDBService {
         });
     }
 
+    // Entity outbox replacement is atomic: a failed put never removes the
+    // previous pending snapshot. Once attempted, a row is not coalescible.
+    async enqueueEntityOutbox(entry) {
+        await this.init();
+        return new Promise((resolve,reject)=>{
+            const tx=this.db.transaction('mainSyncOutbox','readwrite');
+            const store=tx.objectStore('mainSyncOutbox');
+            let key, failure;
+            tx.oncomplete=()=>resolve(key);
+            tx.onabort=tx.onerror=()=>reject(failure||tx.error||new Error('Entity outbox enqueue failed'));
+            const read=store.getAll();
+            read.onsuccess=()=>{
+                try {
+                    for(const row of read.result)if(row.kind==='entities'&&row.status==='pending'&&!row.started&&!row.attempts)store.delete(row.key);
+                    const put=store.add(this._serializeForIDB(entry));
+                    put.onsuccess=()=>{key=put.result;};
+                } catch(error) { failure=error;tx.abort(); }
+            };
+        });
+    }
+
+    // Never put a missing row back after purge/replacement. Resolve only
+    // after commit, including acknowledgement (delete) of the last result.
+    async commitEntityOutbox(key,patch) {
+        await this.init();
+        return new Promise((resolve,reject)=>{
+            const tx=this.db.transaction('mainSyncOutbox','readwrite');
+            const store=tx.objectStore('mainSyncOutbox');
+            let applied=false,failure;
+            tx.oncomplete=()=>resolve(applied);
+            tx.onabort=tx.onerror=()=>reject(failure||tx.error||new Error('Entity outbox checkpoint failed'));
+            const read=store.get(key);
+            read.onsuccess=()=>{
+                if(read.result?.kind!=='entities'||read.result.status!=='pending')return;
+                try{
+                    if(patch===null)store.delete(key);
+                    else store.put(this._serializeForIDB({...read.result,...patch,key}));
+                    applied=true;
+                }catch(error){failure=error;tx.abort();}
+            };
+        });
+    }
+
     async atomicUpdate(entries) {
         if (!Array.isArray(entries) || entries.length === 0) return true;
         await this.init();

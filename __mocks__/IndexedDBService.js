@@ -37,6 +37,22 @@ const mockService = {
     ),
     update: jest.fn().mockResolvedValue(1),
     delete: jest.fn().mockResolvedValue(undefined),
+    enqueueEntityOutbox: jest.fn().mockImplementation(async entry=>{
+        const rows=await mockService.getAll('mainSyncOutbox');
+        for(const row of rows)if(row.kind==='entities'&&row.status==='pending'&&!row.started&&!row.attempts)await mockService.delete('mainSyncOutbox',row.key);
+        return mockService.update('mainSyncOutbox',entry);
+    }),
+    commitEntityOutbox: jest.fn().mockImplementation(async (key,patch)=>{
+        if(patch===null){await mockService.delete('mainSyncOutbox',key);return true;}
+        // Mock only, not a transactional guarantee. Real-IDB suites delegate
+        // to the real service, including checkpoint and replacement.
+        if(patch.attempts!==undefined){
+            const rows=await mockService.getAll('mainSyncOutbox');
+            const row=rows.find(r=>r.key===key);
+            await mockService.update('mainSyncOutbox',{...row,...patch,key});
+        }
+        return true;
+    }),
     batchUpdate: jest.fn().mockResolvedValue(0),
     reconcilePettyCashSnapshot: jest.fn().mockImplementation(async (store, merge) =>
         merge(await mockService.getAll(store), await mockService.getAll('pettyCashOutbox'))),
