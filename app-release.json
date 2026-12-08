@@ -1,6 +1,14 @@
 {
-  "version": "1.7.169",
+  "version": "1.7.170",
   "changelog": [
+    {
+      "version": "1.7.170",
+      "date": "2026-12-04",
+      "title": "Preparación de diagnóstico por cuenta",
+      "items": [
+        "Se prepara la separación local de las observaciones de Firestore por contexto de inicio de sesión, sin imponer cuotas ni enviar telemetría adicional."
+      ]
+    },
     {
       "version": "1.7.169",
       "date": "2026-12-04",

@@ -1,3 +1,4 @@
+import { createAccountObservationPanel } from './AccountObservationPanel.js';
 import { buildFirebaseDiagnostics } from './FirebaseDiagnosticsModel.js';
 import { createSpendingRing, makeRoller } from './lab/spending-ring.js';
 import { createStackedBars } from './lab/stacked-bars.js';
@@ -17,7 +18,7 @@ const button=(text,fn,cls='fd-btn')=>{const b=el('button',cls,text);b.type='butt
 const title=(s)=>el('h3','fd-section-title',s);
 let activePanel=null;
 
-export function openFirebaseDiagnostics({readReport,exportReport,version='',now=Date.now}={}){
+export function openFirebaseDiagnostics({readReport,readAccountReport,subscribeAccountContext,exportReport,version='',now=Date.now}={}){
     if(activePanel?.dialog.open){activePanel.focus();return activePanel;}
     if(typeof readReport!=='function')throw new TypeError('readReport');
     const previousFocus=document.activeElement;
@@ -46,12 +47,15 @@ export function openFirebaseDiagnostics({readReport,exportReport,version='',now=
         try{await exportReport();status.textContent='Informe preparado para descargar.';}catch(_){status.textContent='No se pudo exportar el informe local.';}finally{exportBtn.disabled=false;}
     });exportBtn.disabled=typeof exportReport!=='function';
     add(tools,period,metrics,add(el('div','fd-actions'),refreshBtn,exportBtn));
-    add(dialog,header,tools,status,body);
+    const accountPanel=typeof readAccountReport==='function'?createAccountObservationPanel(readAccountReport,subscribeAccountContext):null;
+    add(dialog,header,tools,status);
+    if(accountPanel)dialog.append(accountPanel.host,el('p','fd-muted fd-aggregate-label','Historial general de este navegador · todas las sesiones locales'));
+    dialog.append(body);
     document.body.append(dialog);
     const controller={dialog,close:()=>dialog.close(),focus:()=>close.focus(),refresh};
     dialog.addEventListener('keydown',e=>{if(e.key==='Escape')e.stopPropagation();});
-    dialog.addEventListener('close',()=>{alive=false;revision++;dispose();dialog.remove();if(activePanel===controller)activePanel=null;if(previousFocus?.isConnected)previousFocus.focus();},{once:true});
-    try{dialog.showModal();}catch(error){dialog.remove();throw error;}
+    dialog.addEventListener('close',()=>{alive=false;revision++;accountPanel?.dispose();dispose();dialog.remove();if(activePanel===controller)activePanel=null;if(previousFocus?.isConnected)previousFocus.focus();},{once:true});
+    try{dialog.showModal();}catch(error){accountPanel?.dispose();dialog.remove();throw error;}
     activePanel=controller;close.focus();setPressed();
 
     function kpi(label,value,sub){
@@ -171,9 +175,10 @@ export function openFirebaseDiagnostics({readReport,exportReport,version='',now=
     async function refresh(){
         const id=++revision;body.setAttribute('aria-busy','true');refreshBtn.disabled=true;
         status.textContent='Leyendo estadísticas de este navegador…';
+        const accountPending=accountPanel?.refresh();
         try{const next=await readReport();if(alive&&id===revision){if(!next)throw new Error('No report');report=next;render();}}
         catch(_){if(alive&&id===revision){status.textContent=report?'No se pudo actualizar el diagnóstico local. Se conserva la última muestra.':'No se pudo consultar el diagnóstico local.';body.setAttribute('aria-busy','false');}}
-        finally{if(alive&&id===revision)refreshBtn.disabled=false;}
+        finally{await accountPending;if(alive&&id===revision)refreshBtn.disabled=false;}
     }
     void refresh();return controller;
 }

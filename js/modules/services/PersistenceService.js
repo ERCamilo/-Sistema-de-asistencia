@@ -4,10 +4,11 @@ import { createIntegrityRound } from './diagnostics/IntegrityDiagnostics.js';
  * Coordina el guardado de datos entre IndexedDB, LocalStorage y Firebase.
  */
 
-import { recordSaveTracking, recordIntegrityTracking, firestoreTracker } from './diagnostics/FirestoreTracking.js';
+import { recordSaveTracking, recordIntegrityStartTracking, recordIntegrityTracking, firestoreTracker } from './diagnostics/FirestoreTracking.js';
 import { state, stateManager } from '../core/AppState.js';
 import { buildAttendanceIndex, invalidateEmployeeStats, invalidateAllStats } from '../core/AppState.js';
 import FirebaseService from './FirebaseService.js';
+import { auth } from '../data/firebase.js';
 import { PayrollClosureRepository } from '../features/payroll/PayrollClosureRepository.js';
 import indexedDBService from './IndexedDBService.js';
 import dataService from './DataService.js';
@@ -52,6 +53,24 @@ import { announceDatasetReplaced } from './CrossTabDatasetGuard.js';
 // ⚡ Debounce de guardado: colapsa llamadas rápidas en un solo guardado
 let _saveDebounceTimer = null;
 let _pendingSaveOptions = {};
+// Diagnostic-only opaque tokens. Never put them into business options,
+// snapshots or the outbox; a mixed/unknown batch must stay unattributed.
+const saveObservationContexts = new WeakMap();
+const captureLogicalObservation = () => {
+    try { return firestoreTracker.captureAccountContext(auth?.currentUser?.uid ?? null); }
+    catch (_) { return null; }
+};
+const observationFor = options => saveObservationContexts.get(options) ?? null;
+function inheritSaveObservation(target, source) {
+    saveObservationContexts.set(target, observationFor(source));
+    return target;
+}
+function mergeSaveObservation(target, previous, nextContext) {
+    const prior=observationFor(previous);
+    saveObservationContexts.set(target, !saveObservationContexts.has(previous)
+        ? nextContext : firestoreTracker.sameAccountContext(prior,nextContext) ? nextContext : null);
+    return target;
+}
 let _fullImportIsolationDepth = 0;
 let _projectRepairIsolationDepth = 0;
 let _fullImportDeferredPositionDeleteIds = [];
@@ -789,7 +808,7 @@ export function isLocalDataWipeInProgress() { return _localDataWipeInProgress; }
  * debounced previo para poder reanudarlo si el import termina en rollback.
  */
 export function beginFullImportIsolation() {
-    const suspended = _saveDebounceTimer ? { ..._pendingSaveOptions } : null;
+    const suspended = _saveDebounceTimer ? inheritSaveObservation({ ..._pendingSaveOptions }, _pendingSaveOptions) : null;
     if (_fullImportIsolationDepth === 0) _fullImportDeferredPositionDeleteIds = [];
     if (_saveDebounceTimer) clearTimeout(_saveDebounceTimer);
     _saveDebounceTimer = null;
@@ -817,7 +836,7 @@ export function isFullImportIsolationInProgress() { return _fullImportIsolationD
  * pending cloud mirror or use FULL-specific deferred-position-delete state.
  */
 export function beginProjectRepairIsolation() {
-    const suspended = _saveDebounceTimer ? { ..._pendingSaveOptions } : null;
+    const suspended = _saveDebounceTimer ? inheritSaveObservation({ ..._pendingSaveOptions }, _pendingSaveOptions) : null;
     if (_saveDebounceTimer) clearTimeout(_saveDebounceTimer);
     _saveDebounceTimer = null;
     _pendingSaveOptions = {};
@@ -855,7 +874,7 @@ function _mergeSuspendedSaveOptions(base, incoming) {
         ...(Array.isArray(incoming?.dateKeys) ? incoming.dateKeys : []),
         ...(incoming?.dateKey ? [incoming.dateKey] : [])
     ]);
-    const merged = { ...incoming };
+    const merged = mergeSaveObservation({ ...incoming }, base, observationFor(incoming));
     delete merged.clearFirst;
     delete merged.force;
     if (dates.size > 0) {
@@ -875,7 +894,7 @@ function _flushDeferredSuspendedSave() {
         // A suspended save was already stamped when first scheduled; resuming it
         // is not a new user mutation. Avoid a second Proxy write/render while
         // preserving the original durable save exactly once.
-        const pending = saveApplicationData({ ...opts, immediate: true, skipLocalUpdatedAtStamp: true });
+        const pending = saveApplicationData(inheritSaveObservation({ ...opts, immediate: true, skipLocalUpdatedAtStamp: true }, opts));
         if (pending && typeof pending.catch === 'function') {
             pending.catch(e => console.warn('No se pudo reanudar el guardado suspendido diferido:', e));
         }
@@ -943,7 +962,8 @@ export function saveApplicationData(options = {}) {
     // memoria — re-escribiría a IndexedDB/localStorage justo lo que el
     // usuario acaba de borrar.
     if (_localDataWipeInProgress || isDatasetMutationIsolationInProgress()) return;
-    recordSaveTracking('save-request', options);
+    const observationContext = saveObservationContexts.has(options) ? observationFor(options) : captureLogicalObservation();
+    recordSaveTracking('save-request', options, observationContext);
 
     // ⚡ Marcar el estado local como "más reciente" DE INMEDIATO, antes del debounce.
     // Esto impide que Firebase (eco o datos de otro dispositivo) sobrescriba cambios
@@ -974,7 +994,7 @@ export function saveApplicationData(options = {}) {
     // deben arrastrarse: p.ej. un clearFirst previo no debe colarse en un save
     // de asistencia), pero `announce` y las FECHAS sí son pegajosos.
     const _prevAnnounce = _pendingSaveOptions.announce;
-    _pendingSaveOptions = { ...options };
+    _pendingSaveOptions = mergeSaveObservation({ ...options }, _pendingSaveOptions, observationContext);
     if (_pendingDates.size > 0) {
         _pendingSaveOptions.dateKeys = [..._pendingDates];
         delete _pendingSaveOptions.dateKey; // canal unificado: _executeSave lee dateKeys
@@ -1061,7 +1081,7 @@ export function flushPendingSave() {
     // El save aún no ofreció su snapshot a la cadencia. Forzarlo acá garantiza
     // que pagehide/hidden encole el estado más reciente, no sólo el trailing
     // anterior.
-    _executeSave({ ...opts, forceMirror: true });
+    _executeSave(inheritSaveObservation({ ...opts, forceMirror: true }, opts));
     return true;
 }
 
@@ -1146,7 +1166,7 @@ async function _executeSave(options = {}) {
         return { localOk: false, cloudRequested: false };
     }
 
-    recordSaveTracking('save-execute', options);
+    recordSaveTracking('save-execute', options, observationFor(options));
     const _logDates = Array.isArray(options.dateKeys) ? options.dateKeys.join(', ') : options.dateKey;
     console.log('🔵 PersistenceService: _executeSave() iniciado', _logDates ? `para fecha(s): ${_logDates}` : '');
 
@@ -1594,6 +1614,8 @@ export const TOMBSTONE_RETENTION_MS = 60 * 24 * 60 * 60 * 1000; // 60 días
  */
 export async function validateDataIntegrity(source='manual') {
     let fixes = 0;
+    const observationContext=captureLogicalObservation();
+    recordIntegrityStartTracking(observationContext);
     const trace=createIntegrityRound(source,{isActive:firestoreTracker.isActive});
     const scopeForTrace=peekEntityScope();
     const sample=(category,action,owner,ref,entity,date)=>trace.sample(category,action,owner,ref,effectiveProjectId(entity,scopeForTrace),date);
@@ -1884,7 +1906,7 @@ export async function validateDataIntegrity(source='manual') {
     }
 
     if (fixes > 0) {
-        recordIntegrityTracking(fixes);
+        recordIntegrityTracking(fixes, observationContext);
         console.log(`🛡️ PersistenceService: ${fixes} referencia(s) huérfana(s) corregida(s)`);
     }
     // Signing is outside the business critical path; no network or extra await.
