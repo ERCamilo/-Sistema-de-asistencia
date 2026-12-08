@@ -14,7 +14,7 @@ window.onerror = function(message, source, lineno, colno, error) {
             const errorDiv = document.createElement('div');
             errorDiv.id = 'critical-system-error';
             errorDiv.setAttribute('role', 'alert');
-            errorDiv.style.cssText = 'position:fixed;top:20px;left:50%;transform:translateX(-50%);width:90%;max-width:500px;background:#ef4444;color:white;padding:20px;border-radius:12px;z-index:10001;font-family:Inter,sans-serif;box-shadow:0 10px 15px -3px rgba(0,0,0,0.2);display:flex;flex-direction:column;gap:8px;';
+            errorDiv.style.cssText = 'position:fixed;top:20px;left:50%;transform:translateX(-50%);width:90%;max-width:500px;background:#ef4444;color:white;padding:20px;border-radius:12px;z-index:10001;font-family:var(--font-sans,system-ui),sans-serif;box-shadow:0 10px 15px -3px rgba(0,0,0,0.2);display:flex;flex-direction:column;gap:8px;';
 
             const row = document.createElement('div');
             row.style.cssText = 'display:flex;align-items:center;gap:12px;';

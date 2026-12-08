@@ -1,3 +1,4 @@
+@layer features {
 /* Caja chica renovada (Configuración → Tests → «Caja chica renovada»).
    Editor de factura: imagen con el recuadro del dato activo + formulario.
    Solo clases pcn-*; lo escribe PettyCashReceiptEditor.js. */
@@ -335,4 +336,5 @@ textarea.pcn-input { padding: 10px 12px; resize: vertical; }
     .pcn-card-side { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; text-align: left; }
     .pcn-state { margin-top: 0; }
     .pcn-del { width: 44px; height: 44px; top: 2px; right: 2px; }
+}
 }

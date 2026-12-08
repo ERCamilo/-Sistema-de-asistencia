@@ -1,3 +1,4 @@
+@layer features {
 /* ── Tokens → SA (design.md §2) ───────────────────────────
    This component is original, so it asks SA's tokens for what it needs
    instead of mapping someone else's. On its OWN root, so nothing leaks:
@@ -395,7 +396,7 @@
 
 
 /* Firebase 360 panel: local observations only, responsive and independent. */
-.fd-dialog{--bg:#0b1320;--panel:#131d2e;--panel-2:#1b273d;--text:#f4f6fa;--text-dim:#a4b1c7;--text-faint:#9aacc4;--border:#2a3a56;--accent:#22b8cf;color-scheme:dark;width:min(800px,calc(100vw - 16px));max-width:calc(100vw - 16px);max-height:calc(100dvh - 16px);padding:0;border:1px solid var(--border);border-radius:18px;background:var(--bg);color:var(--text);box-sizing:border-box;overflow:auto;font:14px/1.45 system-ui,sans-serif}
+.fd-dialog{--bg:#0b1320;--panel:#131d2e;--panel-2:#1b273d;--text:#f4f6fa;--text-dim:#a4b1c7;--text-faint:#9aacc4;--border:#2a3a56;--accent:#22b8cf;color-scheme:dark;width:min(800px,calc(100vw - 16px));max-width:calc(100vw - 16px);max-height:calc(100dvh - 16px);padding:0;border:1px solid var(--border);border-radius:18px;background:var(--bg);color:var(--text);box-sizing:border-box;overflow:auto;font:14px/1.45 var(--font-sans)}
 .fd-dialog::backdrop{background:rgba(2,6,23,.75)}
 .fd-dialog *{box-sizing:border-box}
 .fd-header{position:sticky;top:0;z-index:5;display:flex;justify-content:space-between;align-items:center;gap:10px;background:var(--panel);border-bottom:1px solid var(--border);padding:12px 14px}
@@ -454,3 +455,4 @@
 @media(max-width:360px){.fd-body{padding-inline:9px}.fd-tools{padding-inline:9px}.fd-card{padding:8px}.fd-kpi{padding:8px}.fd-kpi .fd-number{font-size:18px}.fd-legend-row{gap:5px}}
 @media(prefers-reduced-motion:reduce){.fd-dialog *,.fd-dialog *::before,.fd-dialog *::after{animation-duration:.01ms!important;transition-duration:.01ms!important}}
 .fd-kpi .fd-number.fd-long{font-size:14px;display:block;overflow-wrap:anywhere;height:auto;min-height:30px;line-height:1.35}
+}

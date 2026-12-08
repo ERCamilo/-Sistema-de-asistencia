@@ -1,3 +1,4 @@
+import { ensureCss } from '../../utils/LazyCss.js';
 import './EmployeesDomActions.js';
 import { effectivePositionLeaderId } from './EmployeePositionAssignments.js';
 import icons from '../../ui/IconSystem.js';
@@ -294,6 +295,7 @@ function renderEmployeeMultiFilterChoices({
 
 
 export function EmployeesTab() {
+    ensureCss('personnel');
     const state = getState();
     const subTab = state.employeeViewMode || 'employees'; // 'employees', 'leaders', 'positions'
     const isEmployees = subTab === 'employees';

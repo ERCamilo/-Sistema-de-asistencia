@@ -1,3 +1,4 @@
+import { ensureCss } from '../../utils/LazyCss.js';
 import './LoansDomActions.js';
 /**
  * 💵 LoansLedger — Template for the Cuentas-por-Cobrar view.
@@ -111,6 +112,8 @@ function findScopedLoanEmployee(employeeId) {
 }
 
 export function LoansLedger() {
+    ensureCss('payroll');
+    ensureCss('loans');
     const ledger = state.loansLedger || {};
     const selectedEmployee = ledger.selectedEmployeeId
         ? findScopedLoanEmployee(ledger.selectedEmployeeId)

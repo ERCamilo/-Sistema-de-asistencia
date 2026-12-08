@@ -1,3 +1,4 @@
+@layer features {
 /* Desktop financial workspace: guided payroll and receivables summary. */
 
 .payroll-generator {
@@ -210,7 +211,7 @@
     color: #11171c;
     font-size: 0.66rem;
     font-weight: 850;
-    transition: all 0.2s ease;
+    transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease, opacity 0.2s ease;
 }
 
 .payroll-step-check-icon {
@@ -1004,7 +1005,7 @@
 .payroll-review-secondary-controls .payroll-review-filter-toggle { border: 1px solid #40516b; background: transparent; }
 .payroll-review-secondary-controls .payroll-review-filter-toggle.is-active { color: #67e8f9; border-color: #218a9d; }
 .payroll-review-filter-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: 0 0 auto; }
-.payroll-review-secondary-controls button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; min-width: 0; padding: 8px 10px; border: 0; border-radius: 8px; background: #24334e; color: #f4f6fa; font: 600 13px system-ui, sans-serif; cursor: pointer; }
+.payroll-review-secondary-controls button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; min-width: 0; padding: 8px 10px; border: 0; border-radius: 8px; background: #24334e; color: #f4f6fa; font: 600 13px var(--font-sans); cursor: pointer; }
 .payroll-review-secondary-controls .payroll-review-share { background: #4bc5d5; color: #081317; }
 .payroll-review-secondary-controls button:disabled { opacity: .45; cursor: not-allowed; }
 .payroll-review-extra-filters { display: grid; grid-column: 1 / -1; gap: 2px; padding: 4px 10px; border: 1px solid #334155; border-radius: 9px; background: #151f30; }
@@ -1021,7 +1022,7 @@
 @media (prefers-reduced-motion: reduce) { .payroll-review-extra-filters .payroll-review-employees input::before { transition: none; } }
 .payroll-review-extra-filters[hidden] { display: none !important; }
 .payroll-share-actions { display: grid; gap: 10px; }
-.payroll-share-actions button { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 12px 16px; border: 0; border-radius: 10px; background: #24334e; color: #f4f6fa; font: 600 14px system-ui, sans-serif; text-align: left; cursor: pointer; }
+.payroll-share-actions button { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 12px 16px; border: 0; border-radius: 10px; background: #24334e; color: #f4f6fa; font: 600 14px var(--font-sans); text-align: left; cursor: pointer; }
 .payroll-share-actions button:first-child { background: #4bc5d5; color: #081317; }
 .payroll-share-actions button:disabled { opacity: .45; cursor: not-allowed; }
 .payroll-share-actions svg { flex: 0 0 auto; }
@@ -1051,7 +1052,7 @@
     .payroll-review-table .payroll-review-cell-toggle { min-height: 44px; }
     .payroll-review-table .payroll-review-table__number { width: 44px; max-width: 44px; }
     .payroll-review-table__number > span:first-child { display: block; }
-    .payroll-review-table .payroll-review-table__initials { display: inline-flex; align-items: center; justify-content: center; margin-top: 3px; min-height: 22px; width: 24px; border-radius: 5px; background: #24334e; color: #f4f6fa; font: 700 12px system-ui, sans-serif; }
+    .payroll-review-table .payroll-review-table__initials { display: inline-flex; align-items: center; justify-content: center; margin-top: 3px; min-height: 22px; width: 24px; border-radius: 5px; background: #24334e; color: #f4f6fa; font: 700 12px var(--font-sans); }
     .payroll-review-table :is(th, td).payroll-review-table__employee {
         position: static;
         left: auto;
@@ -1870,7 +1871,7 @@
     width: var(--payroll-number-width);
     min-width: var(--payroll-number-width);
     color: #8fd8e3 !important;
-    font-family: monospace;
+    font-family: var(--font-mono);
     font-weight: 800;
 }
 
@@ -2327,7 +2328,7 @@
     display: inline-flex;
     align-items: center;
     gap: 7px;
-    transition: all 0.15s ease;
+    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease, opacity 0.15s ease;
     white-space: nowrap;
 }
 
@@ -2351,7 +2352,7 @@
     font-weight: 700;
     font-family: inherit;
     font-variant-numeric: tabular-nums;
-    transition: all 0.15s ease;
+    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease, opacity 0.15s ease;
 }
 
 .loan-view-tab.active .loan-tab-badge {
@@ -2371,7 +2372,7 @@
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    transition: all 0.15s ease;
+    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease, opacity 0.15s ease;
     white-space: nowrap;
 }
 
@@ -2387,7 +2388,7 @@
 }
 
 .loan-filter-toggle-btn {
-    transition: all 0.15s ease;
+    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease, opacity 0.15s ease;
 }
 
 .loan-filter-toggle-btn:hover {
@@ -2421,7 +2422,7 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    transition: all 0.15s ease;
+    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease, opacity 0.15s ease;
     white-space: nowrap;
 }
 
@@ -2955,7 +2956,7 @@
     font-size: 0.72rem;
     font-weight: 600;
     cursor: pointer;
-    transition: all 0.18s ease;
+    transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease, opacity 0.18s ease;
     font-family: inherit;
 }
 
@@ -2982,7 +2983,7 @@
     font-size: 0.75rem;
     font-weight: 700;
     cursor: pointer;
-    transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+    transition: background-color 0.2s cubic-bezier(0.4, 0, 0.2, 1), border-color 0.2s cubic-bezier(0.4, 0, 0.2, 1), color 0.2s cubic-bezier(0.4, 0, 0.2, 1), box-shadow 0.2s cubic-bezier(0.4, 0, 0.2, 1), transform 0.2s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.2s cubic-bezier(0.4, 0, 0.2, 1);
     font-family: inherit;
 }
 
@@ -3090,7 +3091,7 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    transition: all 0.15s ease;
+    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease, opacity 0.15s ease;
 }
 
 .loans-settings-modal__close-btn:hover {
@@ -3176,7 +3177,7 @@
     border: 1px solid #334155;
     border-left: 4px solid #64748b;
     border-radius: 8px;
-    transition: all 0.15s ease;
+    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease, opacity 0.15s ease;
 }
 
 .loans-settings-card-item.is-active {
@@ -3270,7 +3271,7 @@
     font-size: 0.7rem;
     font-weight: 800;
     cursor: pointer;
-    transition: all 0.15s ease;
+    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease, opacity 0.15s ease;
 }
 
 .loans-settings-order-btn:hover:not(:disabled) {
@@ -3286,7 +3287,7 @@
     font-weight: 700;
     cursor: pointer;
     border: 1px solid transparent;
-    transition: all 0.15s ease;
+    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease, opacity 0.15s ease;
     font-family: inherit;
 }
 
@@ -3327,7 +3328,7 @@
     border-radius: 10px;
     text-align: left;
     cursor: pointer;
-    transition: all 0.18s ease;
+    transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease, opacity 0.18s ease;
     font-family: inherit;
 }
 
@@ -3384,7 +3385,7 @@
     font-size: 0.75rem;
     font-weight: 600;
     cursor: pointer;
-    transition: all 0.15s ease;
+    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease, opacity 0.15s ease;
     font-family: inherit;
 }
 
@@ -3403,7 +3404,7 @@
     font-size: 0.82rem;
     font-weight: 800;
     cursor: pointer;
-    transition: all 0.15s ease;
+    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease, opacity 0.15s ease;
     font-family: inherit;
 }
 
@@ -3418,7 +3419,7 @@
     border-radius: 14px;
     border: 1px solid var(--border, #2a3a56);
     background: var(--panel-2, #1b273d);
-    transition: all 0.25s ease;
+    transition: background-color 0.25s ease, border-color 0.25s ease, box-shadow 0.25s ease, opacity 0.25s ease;
     box-shadow: 0 4px 20px -6px rgba(0,0,0,0.35);
 }
 
@@ -3491,7 +3492,7 @@
     background: #131d2e;
     color: #94a3b8;
     cursor: pointer;
-    transition: all 0.2s ease;
+    transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease, opacity 0.2s ease;
 }
 
 .loan-capacity-meter__style-toggle:hover {
@@ -3761,7 +3762,7 @@
     cursor: pointer;
     font-family: inherit;
     white-space: nowrap;
-    transition: all 0.18s ease;
+    transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease, opacity 0.18s ease;
 }
 
 .loan-capacity-suggest-btn:hover {
@@ -3835,7 +3836,7 @@
     font-size: 0.78rem;
     font-weight: 600;
     cursor: pointer;
-    transition: all 0.15s ease;
+    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease, opacity 0.15s ease;
 }
 
 .loan-consolidate-form__close-btn:hover {
@@ -3990,7 +3991,7 @@
     font-weight: 600;
     cursor: pointer;
     white-space: nowrap;
-    transition: all 0.18s ease;
+    transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease, opacity 0.18s ease;
 }
 
 .loan-consolidate-form__advanced-toggle-btn:hover {
@@ -4153,7 +4154,7 @@
     align-items: center;
     justify-content: center;
     gap: 8px;
-    transition: all 0.15s ease;
+    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease, opacity 0.15s ease;
 }
 
 .loan-consolidate-form__submit-btn:hover {
@@ -4171,7 +4172,7 @@
     font-weight: 600;
     font-size: 0.85rem;
     cursor: pointer;
-    transition: all 0.15s ease;
+    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease, opacity 0.15s ease;
 }
 
 .loan-consolidate-form__cancel-btn:hover {
@@ -7784,7 +7785,7 @@
 .loan-history-chart svg { display: block; width: 100%; height: auto; }
 .loan-history-chart__grid { stroke: #334155; }
 .loan-history-chart__grid.is-dashed { stroke-dasharray: 3 4; }
-.loan-history-chart__label { fill: #64748b; font-size: 11px; font-family: Inter, sans-serif; }
+.loan-history-chart__label { fill: #64748b; font-size: 11px; font-family: var(--font-sans); }
 .loan-history-chart__total { fill: none; stroke: #06b6d4; stroke-width: 2.2; }
 .loan-history-chart__capital { fill: none; stroke: #94a3b8; stroke-width: 1.2; stroke-dasharray: 4 4; }
 .loan-history-chart__cursor { stroke: #64748b; stroke-dasharray: 2 3; }
@@ -8435,4 +8436,5 @@
 
 .payroll-plan-edit[open] > summary {
     margin-bottom: 8px;
+}
 }

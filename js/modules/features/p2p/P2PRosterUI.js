@@ -1,3 +1,4 @@
+import { ensureCss } from '../../utils/LazyCss.js';
 import { state } from '../../core/AppState.js';
 import { miniEmployeeIntakeStore } from './MiniEmployeeIntakeStore.js';
 import { groupIntakeEntries, summarizeIntakeGroups, intakeGroupKey } from './MiniEmployeeIntakeGroups.js';
@@ -886,6 +887,7 @@ async function sendRosterOnChannel(channel, peer, includeSalary, activityContext
 }
 
 export async function openP2PRosterTransfer() {
+    ensureCss('projects-p2p');
   try {
     window.closeExportMenu?.();
     await renderHome();

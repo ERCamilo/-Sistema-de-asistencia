@@ -1,3 +1,4 @@
+@layer features {
 /* ============================================================
    settings.css — Estilo visual unificado para Ajustes
    Replica el vocabulario visual del SyncCenter modal.
@@ -44,7 +45,7 @@
 .stg-access-address code {
     display: block;
     color: var(--stg-text-primary);
-    font-family: 'IBM Plex Mono', monospace;
+    font-family: var(--font-mono);
     font-size: 0.8rem;
     line-height: 1.5;
     white-space: normal;
@@ -215,7 +216,7 @@
     border-radius: 24px;
     position: relative;
     border: 1.5px solid #334155;
-    transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+    transition: background-color 0.3s cubic-bezier(0.4, 0, 0.2, 1), border-color 0.3s cubic-bezier(0.4, 0, 0.2, 1), box-shadow 0.3s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 .stg-switch-handle {
@@ -226,7 +227,7 @@
     position: absolute;
     top: 1.5px;
     left: 2px;
-    transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+    transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1), background-color 0.3s cubic-bezier(0.4, 0, 0.2, 1), box-shadow 0.3s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 /* Estado activo */
@@ -596,7 +597,7 @@
     border: 1px solid #d1d5db;
     border-radius: var(--stg-radius-sm);
     cursor: pointer;
-    transition: all 0.2s;
+    transition: background-color 0.2s, border-color 0.2s, color 0.2s, box-shadow 0.2s, transform 0.2s, opacity 0.2s;
 }
 
 .stg-login-cta:hover {
@@ -822,3 +823,4 @@
 #settings-screen .settings-device-status > summary { font-size: 0.9rem; }
 #settings-screen .settings-sync-summary.warning,
 #settings-screen .settings-sync-summary.danger { font-weight: 700; }
+}

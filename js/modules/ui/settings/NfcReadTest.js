@@ -1,3 +1,4 @@
+import { ensureCss } from '../../utils/LazyCss.js';
 // Device-only compatibility probe. No employee, persistence, webhook or tag writes.
 import { nfcIcon } from '../../features/nfc/NfcIcon.js';
 const closeIcon = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>';
@@ -77,6 +78,7 @@ export class NfcReadTest {
     }
     node(name) { return this.dialog.querySelector(`[data-nfc-test="${name}"]`); }
     open(options = {}) {
+        ensureCss('settings');
         this.endMode();
         this.onResult = options.onResult; this.onScan = options.onScan; this.onClose = options.onClose;
         this.onAction = options.onAction; this.onSuspend = options.onSuspend;
@@ -194,4 +196,6 @@ export function getNfcReadTest() {
     if (!test?.dialog.isConnected) test = new NfcReadTest().mount();
     return test;
 }
-export function openNfcReadTest() { getNfcReadTest().open(); }
+export function openNfcReadTest() {
+    getNfcReadTest().open();
+}

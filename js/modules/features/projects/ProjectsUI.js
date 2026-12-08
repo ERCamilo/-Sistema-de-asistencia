@@ -1,3 +1,4 @@
+import { ensureCss } from '../../utils/LazyCss.js';
 import { projectSetupService } from './ProjectSetupService.js';
 import {
     mountProjectList,
@@ -277,6 +278,7 @@ export function closeProjectSetupModal() {
     modal()?.remove();
 }
 export async function openProjectSetupModal() {
+    ensureCss('projects-p2p');
     try { shell(); await renderState(); }
     catch (error) { notify(String(error.message || error), 'error'); }
 }
@@ -285,7 +287,10 @@ export function registerProjectSetupGlobals() {
     window.getProjectSetupState = () => projectSetupService.getState();
     window.openProjectSetupModal = openProjectSetupModal;
     window.closeProjectSetupModal = closeProjectSetupModal;
-    window.openProjectListModal = openProjectListModal;
+    window.openProjectListModal = options => {
+        ensureCss('projects-p2p');
+        return openProjectListModal(options);
+    };
     window.closeProjectListModal = closeProjectListModal;
     window.mountProjectList = mountProjectList;
     window.renderProjectList = mountProjectList;

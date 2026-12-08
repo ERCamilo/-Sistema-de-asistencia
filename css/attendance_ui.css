@@ -1,3 +1,4 @@
+@layer features {
 /* 
  * 🎨 attendance_ui.css
  * Estilos específicos para el módulo de Asistencia
@@ -267,7 +268,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    transition: all 0.2s;
+    transition: background-color 0.2s, border-color 0.2s, color 0.2s, box-shadow 0.2s, transform 0.2s, opacity 0.2s;
 }
 
 .pill-btn:hover {
@@ -378,7 +379,7 @@
     font-size: 0.875rem;
     font-weight: 600;
     cursor: pointer;
-    transition: all 200ms ease;
+    transition: background-color 200ms ease, border-color 200ms ease, color 200ms ease, box-shadow 200ms ease, transform 200ms ease, opacity 200ms ease;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -401,7 +402,7 @@
     padding: 2px;
     height: 44px;
     width: 100%;
-    transition: all 0.2s ease;
+    transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease, opacity 0.2s ease;
     box-sizing: border-box;
 }
 
@@ -418,7 +419,7 @@
     font-weight: 700;
     cursor: pointer;
     border-radius: 8px;
-    transition: all 0.2s;
+    transition: background-color 0.2s, border-color 0.2s, color 0.2s, box-shadow 0.2s, transform 0.2s, opacity 0.2s;
 }
 
 .stepper-btn:hover {
@@ -497,7 +498,7 @@
     user-select: none;
     height: 44px;
     width: 100%;
-    transition: all 0.3s;
+    transition: background-color 0.3s, border-color 0.3s, color 0.3s, box-shadow 0.3s, transform 0.3s, opacity 0.3s;
     box-sizing: border-box;
 }
 
@@ -506,7 +507,7 @@
     align-items: center;
     justify-content: center;
     color: #94a3b8;
-    transition: all 0.3s;
+    transition: background-color 0.3s, color 0.3s, transform 0.3s;
 }
 
 .holiday-control.active .holiday-icon-box {
@@ -525,7 +526,7 @@
     border-radius: 20px;
     position: relative;
     border: 1.5px solid #334155;
-    transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+    transition: background-color 0.3s cubic-bezier(0.4, 0, 0.2, 1), box-shadow 0.3s cubic-bezier(0.4, 0, 0.2, 1), border-color 0.3s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 .switch-handle {
@@ -536,7 +537,7 @@
     position: absolute;
     top: 1.5px;
     left: 2px;
-    transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+    transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1), background-color 0.3s cubic-bezier(0.4, 0, 0.2, 1), box-shadow 0.3s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 /* --- ✨ ESTADO DORADO (FERIADO) --- */
@@ -778,7 +779,7 @@
     align-items: center;
     justify-content: center;
     cursor: pointer;
-    transition: all 0.15s ease;
+    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease, opacity 0.15s ease;
     padding: 0;
 }
 
@@ -1079,7 +1080,7 @@
     border-radius: 7px;
     background: rgba(8, 145, 178, 0.09);
     color: #67e8f9;
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-family: var(--font-mono);
     font-size: 0.69rem;
     font-weight: 800;
     line-height: 1;
@@ -2787,7 +2788,7 @@ select[aria-invalid="true"] {
 
 .attendance-watermarks.is-number > span {
     color: color-mix(in srgb, #06b6d4 30%, #7d8798);
-    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-family: var(--font-mono);
     font-size: clamp(4.5rem, 8vw, 7rem);
     font-weight: 900;
     letter-spacing: -0.08em;
@@ -3857,7 +3858,7 @@ select[aria-invalid="true"] {
     padding: 1px 5px !important;
     font-size: 0.62rem !important;
     color: #06b6d4 !important;
-    font-family: 'IBM Plex Mono', monospace, sans-serif !important;
+    font-family: var(--font-mono) !important;
     font-weight: 700 !important;
     letter-spacing: 0.04em !important;
     background: rgba(30, 41, 59, 0.85) !important;
@@ -3895,7 +3896,7 @@ select[aria-invalid="true"] {
     font-size: var(--hours-badge-font, 0.52rem) !important;
     padding: 1px 3px !important;
     border-radius: 3px !important;
-    font-family: 'IBM Plex Mono', monospace;
+    font-family: var(--font-mono);
     font-weight: 700;
 }
 
@@ -4109,7 +4110,7 @@ select[aria-invalid="true"] {
 }
 
 .period-pagination-bar .pill-btn {
-    transition: all 0.2s ease;
+    transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease, opacity 0.2s ease;
 }
 
 .period-pagination-bar .pill-btn:not([disabled]):hover {
@@ -4156,7 +4157,7 @@ select[aria-invalid="true"] {
     background: transparent;
     border: none;
     cursor: pointer;
-    transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+    transition: background-color 0.2s cubic-bezier(0.4, 0, 0.2, 1), border-color 0.2s cubic-bezier(0.4, 0, 0.2, 1), color 0.2s cubic-bezier(0.4, 0, 0.2, 1), box-shadow 0.2s cubic-bezier(0.4, 0, 0.2, 1), transform 0.2s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.2s cubic-bezier(0.4, 0, 0.2, 1);
     white-space: nowrap;
     text-align: center;
 }
@@ -4583,4 +4584,4 @@ select[aria-invalid="true"] {
         max-height: calc(100vh - 120px) !important;
     }
 }
-
+}

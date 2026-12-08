@@ -3,6 +3,7 @@
  * de entrada: Ajustes → Datos, el aviso del encabezado y el centro de
  * sincronización llaman a window.startMaintenanceWizard().
  */
+import { ensureCss } from '../utils/LazyCss.js';
 import { state } from '../core/AppState.js';
 import { DuplicatesScreen } from './DuplicatesScreen.js';
 import { EmployeeRepository } from '../services/EmployeeRepository.js';
@@ -17,6 +18,7 @@ import {
 let openScreen = null;
 
 export async function openDuplicatesScreen() {
+    ensureCss('projects-p2p');
     if (openScreen?.overlay) return openScreen;
     openScreen = new DuplicatesScreen({
         peekScope: () => peekEntityScope(),

@@ -36,7 +36,7 @@ const ENTRY = 'js/app.js';
 const EXCLUDED = new Set([
     '.git', '.github', '.githooks', '.claude', '.vscode', '.legacy-archive',
     '.firebaserc', '.gitignore',
-    'node_modules', 'dist', 'docs', 'openspec', 'supabase', 'infra', 'scripts', '__mocks__',
+    'node_modules', 'dist', 'css', 'docs', 'openspec', 'supabase', 'infra', 'scripts', '__mocks__',
     'package.json', 'package-lock.json', 'pnpm-lock.yaml',
     'jest.config.js', 'jest.emulator.config.cjs', 'jest.setup.js', 'babel.config.json',
     'firebase.json', 'firebase.sync-lab.json', 'firestore.rules', 'firestore.indexes.json', 'storage.rules',
@@ -89,11 +89,74 @@ function bundle(root, out) {
     return result;
 }
 
+// REQ-R3C-01: preserve source order within each bundle.
+const CORE_CSS = ['tokens', 'header', 'styles', 'navigation', 'attendance_ui', 'sidebar-shell', 'app-updates'];
+const FEATURE_CSS = {
+    diagnostics: ['firebase-diagnostics-lab'],
+    profile: ['employee_profile'],
+    onboarding: ['onboarding-v2'],
+    'mini-import': ['mini-attendance-onboarding'],
+    'projects-p2p': ['p2p-transfer', 'project-management', 'maintenance'],
+    personnel: ['personnel'],
+    payroll: ['payroll-redesign'],
+    loans: ['loan-account'],
+    settings: ['settings', 'nfc-test'],
+    'voice-notes': ['voice-mvp', 'notes-center', 'voice-settings'],
+    pettycash: ['pettycash-camera', 'pettycash-screen']
+};
+
+function compileCss(root, outfile, sources) {
+    esbuild.buildSync({
+        stdin: {
+            contents: sources.map(name => '@import "./' + name + '.css";').join('\n'),
+            resolveDir: path.join(root, 'css'),
+            loader: 'css'
+        },
+        outfile,
+        bundle: true,
+        minify: true,
+        external: ['*.woff2'],
+        logLevel: 'warning'
+    });
+}
+
+function rewriteStyles(out) {
+    const index = path.join(out, 'index.html');
+    const source = fs.readFileSync(index, 'utf8');
+    const styles = /<link\b(?=[^>]*\brel=["']stylesheet["'])(?=[^>]*\bhref=["'](?:\.\/)?css\/)[^>]+>/gi;
+    let first = true;
+    const rewritten = source.replace(styles, () => {
+        if (!first) return '';
+        first = false;
+        const preloads = ['sans', 'mono'].map(family =>
+            '<link rel="preload" as="font" type="font/woff2" href="fonts/ibm-plex-' + family + '-400.woff2" crossorigin>'
+        );
+        return [...preloads, '<link rel="stylesheet" href="css/app-core.css">'].join('\n    ');
+    });
+    if (first) throw new Error('Missing source stylesheets in index.html');
+    fs.writeFileSync(index, rewritten);
+}
+
+function buildStyles(root, out) {
+    const listed = [...CORE_CSS, ...Object.values(FEATURE_CSS).flat()].map(name => name + '.css');
+    const sources = fs.readdirSync(path.join(root, 'css')).filter(name => name.endsWith('.css'));
+    if (new Set(listed).size !== listed.length || listed.length !== sources.length ||
+        sources.some(name => !listed.includes(name))) {
+        throw new Error('CSS bundle mapping must contain every source sheet exactly once');
+    }
+    compileCss(root, path.join(out, 'css/app-core.css'), CORE_CSS);
+    for (const [feature, group] of Object.entries(FEATURE_CSS)) {
+        compileCss(root, path.join(out, 'css/features', feature + '.css'), group);
+    }
+    rewriteStyles(out);
+}
+
 function build({ root = ROOT, out = path.join(ROOT, 'dist'), log = console.log } = {}) {
     const started = Date.now();
     fs.rmSync(out, { recursive: true, force: true });
     copySite(root, out);
     const result = bundle(root, out);
+    buildStyles(root, out);
     const assets = collectPrecacheAssets(out);
     fs.writeFileSync(path.join(out, MANIFEST_FILE), renderManifest(assets));
 

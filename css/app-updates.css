@@ -1,3 +1,4 @@
+@layer components {
 .release-modal .modal-body { max-height: 65dvh; overflow-y: auto; }
 .release-notes { color: var(--stg-text-primary, #f8fafc); overflow-wrap: anywhere; }
 .release-notes h3 { font-size: 1.05rem; margin-bottom: .25rem; }
@@ -38,3 +39,4 @@
 @keyframes update-success-enter { from { opacity: 0; transform: scale(.9); } to { opacity: 1; transform: scale(1); } }
 @keyframes update-success-draw { from { stroke-dashoffset: 80; } to { stroke-dashoffset: 0; } }
 @media (prefers-reduced-motion: reduce) { .update-success-card, .update-success-check path, .update-arc, .update-download-arrow { animation: none !important; transition: none !important; } }
+}
