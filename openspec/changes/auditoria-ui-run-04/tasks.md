@@ -45,15 +45,15 @@
 ## 4. Sub-run 4D — Guard Permanente, Chromium Offline/CSP y Métricas (`#458`)
 - [x] 4D.1 (**ROJO → VERDE**) Implementar `js/tests/Run4CodeSplitting.test.js` (`REQ-R4D-01`).
 - [x] 4D.2 (**VERDE**) Medir peso del bundle inicial (`dist/js/app.js`), chunks emitidos (`dist/js/chunks/*.js`) y tiempos de parse/TTI con CPU `4x` en Chromium real sobre `dist/` bajo `_headers`; validar navegación **offline** de chunks tras primera instalación y correr todos los checks Chromium CI (`REQ-R4D-02`, `REQ-R4D-03`).
-- [ ] 4D.3 Actualizar `APP_VERSION` a **`1.7.176`** + `CHANGELOG[0]` en `js/modules/config/AppVersion.js`, regenerar `sw-precache-manifest.js` + `dist/`, y verificar `node scripts/release-manifest.cjs --check --release --base origin/pre-produccion --head HEAD` (`REQ-R4D-03`).
+- [x] 4D.3 Actualizar `APP_VERSION` a **`1.7.176`** + `CHANGELOG[0]` en `js/modules/config/AppVersion.js`, regenerar `sw-precache-manifest.js` + `dist/`, y verificar `node scripts/release-manifest.cjs --check --release --base origin/pre-produccion --head HEAD` (`REQ-R4D-03`).
 
 ---
 
 ## 5. Cierre, Día del Juicio y Entrega (`ask-always`)
 - [x] 5.1 Ejecutar verificador Script-First en `scratch/` + suite Jest completa **`npm test -- --silent`** + **`npm run lint:state`** + **`npm run sw:precache -- --check`** + **`npm run build`** + **16 checks Chromium CI** + `check-firebase-diagnostics.cjs`.
 - [x] 5.2 **Pedir confirmación al usuario (`ask-always`)** antes de invocar el **Día del Juicio consolidado** (2 jueces en paralelo con autorización previa en modelo **`flash`**, subagentes limpios **sin skills extra ni bloque Caveman**, máx. 2 rondas).
-- [ ] 5.3 Completar `docs/auditoria-ui/run-04-bitacora.md` con tabla comparativa antes/después y actualizar `docs/auditoria-ui/LIBRO-DE-DESARROLLO.md` tras `JUDGMENT: APPROVED`; pedir confirmación para commit (`BuildInfo.js`/`sw.js` sincronizados en AST4, validando `--base origin/pre-produccion`), push y apertura de PR hacia `pre-produccion` para revisión del Coordinador-Verificador.
+- [x] 5.3 Completar `docs/auditoria-ui/run-04-bitacora.md` con tabla comparativa antes/después y actualizar `docs/auditoria-ui/LIBRO-DE-DESARROLLO.md` tras `JUDGMENT: APPROVED`; pedir confirmación para commit (`BuildInfo.js`/`sw.js` sincronizados en AST4, validando `--base origin/pre-produccion`), push y apertura de PR hacia `pre-produccion` para revisión del Coordinador-Verificador.
 
-La rama se verificó en `8dedea7b` sobre la base `v1.7.175`. Sigue pendiente confirmar con el usuario la integración del PR #459. La versión `v1.7.176` y sus manifiestos están generados y validados sobre el índice. Falta repetir la validación contra el commit autorizado.
+La base `v1.7.175` quedó integrada mediante #459. El release `v1.7.176` se validó contra `HEAD` en `7c42dc63` y se publicó en el [PR #460](https://github.com/ERCamilo/-Sistema-de-asistencia/pull/460) hacia `pre-produccion`.
 
 El usuario autorizó GPT Luna en paralelo cuando `flash` no estaba disponible. Ambos jueces aprobaron el candidato pre-commit en segunda ronda. La recuperación del chunk de Nómina se reprodujo en Chromium y se verificó de rojo a verde.

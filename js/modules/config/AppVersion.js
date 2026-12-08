@@ -1,6 +1,7 @@
 // Release logic: pure data and injected IO, without browser globals.
-const APP_VERSION = '1.7.176';
+const APP_VERSION = '1.7.177';
 const CHANGELOG = [
+    { version: '1.7.177', date: '2026-12-08', title: 'Botones de reintento más accesibles', items: ['Cuando una pantalla no logra cargar, el botón de reintento tiene un área de interacción de al menos 44 por 44 píxeles en móvil y escritorio.'] },
     { version: '1.7.176', date: '2026-12-08', title: 'Menos JavaScript al abrir Asistencia', items: ['Nómina, Préstamos, Reportes, Voz y las herramientas administrativas cargan su código al usarlas.', 'La app instalada guarda los módulos necesarios para que las pantallas puedan abrir aun sin conexión.'] },
     { version: '1.7.175', date: '2026-12-08', title: 'Diagnóstico Firebase por cuenta integrado en pre-producción', items: ['Incorpora desde main (#421) la separación local de observaciones de Firestore por contexto de inicio de sesión y el panel de diagnóstico por cuenta, conservando la arquitectura CSS y las protecciones de pre-producción.'] },
     { version: '1.7.174', date: '2026-12-08', title: 'Estilos al abrir pantallas directamente', items: ['Duplicados de Personal, el editor y el diálogo NFC, Nueva Obra y la revisión del personal de Mini cargan sus estilos al abrirse, incluso sin conexión.', 'El indicador de sincronización mantiene su animación con el registro del ángulo en el nivel raíz de la hoja de estilos.'] },

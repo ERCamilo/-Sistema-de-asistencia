@@ -1,6 +1,14 @@
 {
-  "version": "1.7.176",
+  "version": "1.7.177",
   "changelog": [
+    {
+      "version": "1.7.177",
+      "date": "2026-12-08",
+      "title": "Botones de reintento más accesibles",
+      "items": [
+        "Cuando una pantalla no logra cargar, el botón de reintento tiene un área de interacción de al menos 44 por 44 píxeles en móvil y escritorio."
+      ]
+    },
     {
       "version": "1.7.176",
       "date": "2026-12-08",

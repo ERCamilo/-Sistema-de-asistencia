@@ -26,7 +26,9 @@ test('REQ-R4B-01: anuncia carga y error con acción permitida y escapada', () =>
     host.innerHTML = String(renderLazyStatus({ title: '<img src=x>', failed: true, retry: 'retryPayrollTab' }));
     expect(host.querySelector('[role="status"][aria-live="polite"]').textContent).toContain('<img src=x>');
     expect(host.querySelector('img')).toBeNull();
-    expect(host.querySelector('[data-ui-click="retryPayrollTab"]').textContent).toContain('Reintentar');
+    const action = host.querySelector('[data-ui-click="retryPayrollTab"]');
+    expect(action.textContent).toContain('Reintentar');
+    expect([...action.classList]).toEqual(expect.arrayContaining(['btn', 'btn-secondary', 'lazy-module-retry']));
 });
 
 test('REQ-R4C-01: una pestaña reintenta por la acción delegada tras un fallo', async () => {

@@ -510,6 +510,12 @@
             background: #334155;
         }
 
+        .lazy-module-retry {
+            min-inline-size: 44px;
+            min-block-size: 44px;
+            margin-block-start: 8px;
+        }
+
         /* --- GLOBAL NAVIGATION TABS --- */
         .nav-tabs {
             display: flex;

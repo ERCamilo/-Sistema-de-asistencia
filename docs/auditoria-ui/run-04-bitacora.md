@@ -57,7 +57,7 @@ Se ejecutaron cinco arranques fríos por versión en Chromium 153.0.8010.36, vie
 
 En `dist/` recién instalado, los 83 chunks estaban en Cache Storage antes de abrir las funciones diferidas. Con la red cortada, Nómina, Préstamos, Reportes, Diagnóstico y Voz cargaron sus chunks desde el Service Worker con HTTP 200. Se registraron cero errores de página, cero violaciones CSP de scripts y fuentes, y cero solicitudes externas durante la navegación offline. El arranque en línea conserva las cuatro solicitudes existentes al SDK de Firebase en `www.gstatic.com`. La comprobación adicional del panel Diagnóstico ejecutó su fixture sin solicitudes externas.
 
-Se añadió `v1.7.176` conservando el historial. El manifiesto se validó sobre el índice con base `origin/pre-produccion`. La comprobación contra el nuevo `HEAD` se ejecutará tras autorizar y crear el commit. GitHub muestra el PR #459 abierto en la última consulta. La apertura del PR del Run 4 requiere confirmar con el usuario que #459 quedó integrado en `pre-produccion`.
+El release `v1.7.176` se verificó contra el commit `7c42dc63` y la base `origin/pre-produccion` tras integrar #459. El candidato se publicó para revisión en el [PR #460](https://github.com/ERCamilo/-Sistema-de-asistencia/pull/460).
 
 ## Día del Juicio
 
@@ -67,4 +67,10 @@ Una prueba independiente en Chromium simuló un 503 al solicitar el chunk de Nó
 
 El comprobador de controles de Nómina perdió una referencia DOM durante un repintado. Ahora localiza el control al momento de hacer el clic, con las mismas comprobaciones de geometría, interacción y accesibilidad. La repetición aislada aprobó.
 
-Los dos jueces aprobaron el candidato pre-commit en la segunda ronda. El control de release contra `HEAD` sigue pendiente de la autorización y creación del commit.
+Los dos jueces aprobaron el candidato pre-commit en la segunda ronda.
+
+## Observaciones de la revisión independiente del PR #460
+
+- El botón de reintento usa el estilo secundario del sistema y garantiza un área mínima de 44 × 44 px. En un fallo simulado de descarga del módulo Nómina, Chromium midió 22 px de alto antes del cambio y 50 px después en escritorio a 1440 px. En móvil a 320 px midió 44 px. El botón se activó con Enter en ambos anchos, recuperó la pantalla y no provocó desbordamiento horizontal.
+- `PettyCashUI.js` aporta al arranque las funciones requeridas para activar la sincronización de Caja Chica y consultar la cobertura del respaldo. Pantalla, cámara y editor de esquinas se mantienen fuera del grafo inicial. El verificador volvió a comprobar los 18 módulos diferidos, 83 chunks y 111 activos precacheados.
+- La corrección prepara el release `v1.7.177` con una entrada de changelog propia.

@@ -33,7 +33,7 @@ function needsNewDocument(error) {
 
 export function renderLazyStatus({ title, failed = false, retry, reloadRequired = false }) {
     const button = failed && retry
-        ? html`<button type="button" data-ui-click="${retry}">${reloadRequired ? 'Recargar y reintentar' : 'Reintentar'}</button>`
+        ? html`<button type="button" class="btn btn-secondary lazy-module-retry" data-ui-click="${retry}">${reloadRequired ? 'Recargar y reintentar' : 'Reintentar'}</button>`
         : '';
     return html`<div role="status" aria-live="polite">
         <p>${failed ? 'No se pudo abrir ' : 'Cargando '}${title}${failed ? '.' : '…'}</p>
