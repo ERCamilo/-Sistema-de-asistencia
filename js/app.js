@@ -5440,7 +5440,18 @@ window.syncCenterOpenBackups = () => {
 
 window.syncCenterOpenFirebaseDiagnostics = () => {
     ensureCss('diagnostics');
-    return openFirebaseDiagnostics({ readReport: () => firestoreTracker.report(), exportReport: downloadFirestoreTracking, version: APP_VERSION });
+    return openFirebaseDiagnostics({
+        readReport: () => firestoreTracker.report(),
+        readAccountReport: async () => {
+            const token = firestoreTracker.captureAccountContext(auth?.currentUser?.uid ?? null);
+            if (!token) return { authenticated: false };
+            const result = await firestoreTracker.accountReport();
+            return firestoreTracker.sameAccountContext(token, firestoreTracker.captureAccountContext(auth?.currentUser?.uid ?? null))
+                ? result : { authenticated: false };
+        },
+        subscribeAccountContext: callback => firestoreTracker.subscribeAccountContext(callback),
+        exportReport: downloadFirestoreTracking, version: APP_VERSION
+    });
 };
 
 window.syncCenterExportFirebaseTracking = async () => {

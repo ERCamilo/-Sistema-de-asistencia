@@ -1,6 +1,14 @@
 {
-  "version": "1.7.174",
+  "version": "1.7.175",
   "changelog": [
+    {
+      "version": "1.7.175",
+      "date": "2026-12-08",
+      "title": "Diagnóstico Firebase por cuenta integrado en pre-producción",
+      "items": [
+        "Incorpora desde main (#421) la separación local de observaciones de Firestore por contexto de inicio de sesión y el panel de diagnóstico por cuenta, conservando la arquitectura CSS y las protecciones de pre-producción."
+      ]
+    },
     {
       "version": "1.7.174",
       "date": "2026-12-08",
