@@ -161,3 +161,10 @@ describe('MainSyncStore multi-tab wiring', () => {
         expect(indexedDBService.getAll).not.toHaveBeenCalled();
     });
 });
+
+test('F02.4: main outbox lock fails closed when lease storage fails',async()=>{
+    const task=jest.fn();
+    const lock=createCrossTabLock({lockManager:null,leaseStore:{acquireLease:async()=>{throw Error('storage unavailable');}},failClosed:true});
+    await expect(lock.run('main-outbox',task)).rejects.toThrow('storage unavailable');
+    expect(task).not.toHaveBeenCalled();
+});

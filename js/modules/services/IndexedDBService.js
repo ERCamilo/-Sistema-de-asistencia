@@ -384,8 +384,17 @@ export class IndexedDBService {
             const read=store.getAll();
             read.onsuccess=()=>{
                 try {
-                    for(const row of read.result)if(entry.ownerUid&&row.ownerUid===entry.ownerUid&&row.kind==='entities'&&row.status==='pending'&&!row.started&&!row.attempts)store.delete(row.key);
-                    const put=store.add(this._serializeForIDB(entry));
+                    const value=this._serializeForIDB(entry);
+                    // Only an identical unstarted tail is redundant. Absence,
+                    // a timestamp, or a newer snapshot alone proves nothing.
+                    // Do not move entries past an intervening delete or bundle.
+                    const tail=read.result.at(-1);
+                    const same=tail&&value.ownerUid&&tail.ownerUid===value.ownerUid&&
+                        tail.kind==='entities'&&tail.status==='pending'&&!tail.started&&!tail.attempts&&
+                        tail.schemaVersion===value.schemaVersion&&
+                        ['employees','positions','leaders'].every(field=>JSON.stringify(tail[field])===JSON.stringify(value[field]));
+                    if(same)store.delete(tail.key);
+                    const put=store.add(value);
                     put.onsuccess=()=>{key=put.result;};
                 } catch(error) { failure=error;tx.abort(); }
             };
@@ -394,7 +403,7 @@ export class IndexedDBService {
 
     // Never put a missing row back after purge/replacement. Resolve only
     // after commit, including acknowledgement (delete) of the last result.
-    async commitEntityOutbox(key,patch,ownerUid) {
+    async commitEntityOutbox(key,patch,ownerUid,expectedStatus='pending') {
         await this.init();
         return new Promise((resolve,reject)=>{
             const tx=this.db.transaction('mainSyncOutbox','readwrite');
@@ -404,12 +413,31 @@ export class IndexedDBService {
             tx.onabort=tx.onerror=()=>reject(failure||tx.error||new Error('Entity outbox checkpoint failed'));
             const read=store.get(key);
             read.onsuccess=()=>{
-                if(!ownerUid||read.result?.ownerUid!==ownerUid||read.result?.kind!=='entities'||read.result.status!=='pending')return;
+                if(!ownerUid||read.result?.ownerUid!==ownerUid||read.result?.kind!=='entities'||read.result.status!==expectedStatus)return;
                 try{
                     if(patch===null)store.delete(key);
                     else store.put(this._serializeForIDB({...read.result,...patch,key}));
                     applied=true;
                 }catch(error){failure=error;tx.abort();}
+            };
+        });
+    }
+
+    // Logout/account transition is not an explicit dataset wipe. Preserve
+    // owner-scoped and unowned entity work; the other legacy kinds keep their
+    // existing purge policy until they have an equivalent ownership contract.
+    async clearOutboxForAuthTransition() {
+        await this.init();
+        return new Promise((resolve,reject)=>{
+            const tx=this.db.transaction('mainSyncOutbox','readwrite');
+            tx.oncomplete=()=>resolve(true);
+            tx.onabort=tx.onerror=()=>reject(tx.error||new Error('Outbox transition failed'));
+            const cursor=tx.objectStore('mainSyncOutbox').openCursor();
+            cursor.onsuccess=()=>{
+                const row=cursor.result;
+                if(!row)return;
+                if(row.value.kind!=='entities')row.delete();
+                row.continue();
             };
         });
     }

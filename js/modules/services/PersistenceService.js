@@ -616,8 +616,8 @@ export function drainMainSyncOutbox() {
  * primero, la llamada explícita resuelve al instante sin subir nada. La
  * restauración necesita la garantía real ("la nube ya tiene el estado
  * restaurado antes de reanudar la descarga"), así que acá se sondea
- * pendingCount entre flushes hasta que el outbox quede en 0 o se agoten los
- * intentos. Devuelve true si quedó vacío; false si quedaron pendientes (el
+ * getQueueStatus entre flushes hasta que el outbox quede en 0 o se agoten los
+ * intentos. Devuelve true si quedó vacío y verificado; false si hay bloqueados o fallidos (el
  * outbox es durable y reintenta solo — el caller debe AVISAR, no mentir).
  */
 export async function drainMainSyncOutboxUntilEmpty({ maxAttempts = 12, delayMs = 500 } = {}) {
@@ -627,14 +627,12 @@ export async function drainMainSyncOutboxUntilEmpty({ maxAttempts = 12, delayMs 
         } catch (e) {
             console.warn('⚠️ drainMainSyncOutboxUntilEmpty: flush falló (reintenta):', e);
         }
-        let pending;
-        try {
-            pending = await MainSyncStore.pendingCount();
-        } catch (e) {
-            console.warn('⚠️ drainMainSyncOutboxUntilEmpty: no se pudo leer pendingCount:', e);
-            return false;
-        }
-        if (pending === 0) return true;
+        const owner=captureVerifiedEntityContext()?.expectedUid??null;
+        const status=await MainSyncStore.getQueueStatus(owner);
+        if(!status.verified)return false;
+        if(status.pending===0)return status.dead===0;
+        // Do not spin on rows that cannot be safely sent under this session.
+        if(status.runnable===0)return false;
         await new Promise(resolve => setTimeout(resolve, delayMs));
     }
     return false;
@@ -658,7 +656,7 @@ export async function drainMainSyncOutboxUntilEmpty({ maxAttempts = 12, delayMs 
  * algo que ya falló varias veces.
  */
 export async function retryFailedCloudSync() {
-    await MainSyncStore.requeueDeadEntries();
+    await MainSyncStore.requeueDeadEntries(captureVerifiedEntityContext()?.expectedUid??null);
     return drainMainSyncOutbox();
 }
 

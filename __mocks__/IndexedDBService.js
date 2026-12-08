@@ -39,9 +39,11 @@ const mockService = {
     delete: jest.fn().mockResolvedValue(undefined),
     enqueueEntityOutbox: jest.fn().mockImplementation(async entry=>{
         const rows=await mockService.getAll('mainSyncOutbox');
-        for(const row of rows)if(entry.ownerUid&&row.ownerUid===entry.ownerUid&&row.kind==='entities'&&row.status==='pending'&&!row.started&&!row.attempts)await mockService.delete('mainSyncOutbox',row.key);
+        const tail=rows.at(-1);
+        if(tail&&entry.ownerUid&&tail.ownerUid===entry.ownerUid&&tail.kind==='entities'&&tail.status==='pending'&&!tail.started&&!tail.attempts&&tail.schemaVersion===entry.schemaVersion&&['employees','positions','leaders'].every(field=>JSON.stringify(tail[field])===JSON.stringify(entry[field])))await mockService.delete('mainSyncOutbox',tail.key);
         return mockService.update('mainSyncOutbox',entry);
     }),
+    clearOutboxForAuthTransition: jest.fn().mockResolvedValue(true),
     commitEntityOutbox: jest.fn().mockImplementation(async (key,patch)=>{
         if(patch===null){await mockService.delete('mainSyncOutbox',key);return true;}
         // Mock only, not a transactional guarantee. Real-IDB suites delegate

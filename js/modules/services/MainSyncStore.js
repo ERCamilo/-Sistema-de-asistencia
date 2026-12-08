@@ -24,7 +24,7 @@ const OUTBOX = 'mainSyncOutbox';
 // `attempts` con su propia copia stale y uno de los dos incrementos se pierde,
 // debilitando el dead-lettering. Mismo patrón que PettyCashStore ya usa.
 let _flushing = false;
-const _crossTabLock = createCrossTabLock({ leaseStore: indexedDBService });
+const _crossTabLock = createCrossTabLock({ leaseStore: indexedDBService, failClosed:true });
 const OUTBOX_LOCK = 'attendance-app-main-sync-outbox';
 
 // JD-F5 (ALTO): flush() lee la lista pending a memoria UNA vez y la itera
@@ -224,8 +224,8 @@ export const MainSyncStore = {
 
     /**
      * Encola las entidades (empleados/puestos/líderes) para su escritura
-     * per-doc, DESACOPLADA del espejo. Coalescing sólo entre entradas no iniciadas
-     * del mismo propietario verificado. Sin propietario, retener sin subir.
+     * per-doc, DESACOPLADA del espejo. Sólo compactar una cola final idéntica,
+     * no iniciada y del mismo dueño. Sin propietario, retener sin subir.
      *
      * A diferencia de 'mirror', esta entrada NO se gatea por el watermark en
      * _resolveCloudCall — cada saveOne/saveMany per-entidad ya hace su propio
@@ -344,6 +344,7 @@ export const MainSyncStore = {
         // Capture before waiting for the shared lock; never rebind a flush
         // initiated by A to B (including A→B→A).
         const entityContext = guards.captureEntityContext?.() ?? null;
+        const generationAtStart = _purgeGeneration;
         const entityContextCurrent = () => !!entityContext?.expectedUid && guards.isEntityContextCurrent?.(entityContext) === true;
         _flushing = true;
         try {
@@ -353,8 +354,8 @@ export const MainSyncStore = {
                 // logout, pausa o una aplicación remota iniciada en la espera.
                 if (!guards.hasSession() || guards.isApplyingRemote() || guards.isPaused()) return false;
 
-                const generationAtStart = _purgeGeneration; // JD-F5: foto de la generación
-                const all = await _getAll();
+                if(generationAtStart!==_purgeGeneration)return false;
+                const all = await indexedDBService.getAll(OUTBOX) || [];
                 const pending = all
                     .filter(e => e && e.status === 'pending')
                     .sort((a, b) => (a.key || 0) - (b.key || 0));
@@ -367,7 +368,7 @@ export const MainSyncStore = {
                 for (let index = 0; index < pending.length; index++) {
                     // JD-F5: si hubo una purga desde que arrancó este flush, la
                     // lista en memoria es stale — cortar sin subir nada más.
-                    if (generationAtStart !== _purgeGeneration) break;
+                    if (generationAtStart !== _purgeGeneration || !guards.hasSession() || guards.isApplyingRemote() || guards.isPaused() || (entityContext && !entityContextCurrent())) break;
                     const group = index > retryOneByOneUntil ? _dailyBatchAt(pending, index, guards) : [];
                     if (group.length >= 2) {
                         try {
@@ -440,6 +441,31 @@ export const MainSyncStore = {
         }
     },
 
+    // Counts only; never return foreign payloads or identifiers in a report.
+    async getQueueStatus(ownerUid=null) {
+        try {
+            const all=await indexedDBService.getAll(OUTBOX);
+            if(!Array.isArray(all))throw Error('Outbox read not verified');
+            const result={pending:0,runnable:0,blockedForeign:0,blockedUnowned:0,dead:0,verified:true};
+            for(const row of all){
+                if(!row||!['pending','dead'].includes(row.status))continue;
+                if(row.status==='pending')result.pending++;else result.dead++;
+                if(row.kind==='entities'&&!row.ownerUid)result.blockedUnowned++;
+                else if(row.kind==='entities'&&row.ownerUid!==ownerUid)result.blockedForeign++;
+                else if(row.status==='pending')result.runnable++;
+            }
+            return result;
+        } catch(_) {
+            return {pending:null,runnable:null,blockedForeign:null,blockedUnowned:null,dead:null,verified:false};
+        }
+    },
+
+    async clearForAuthTransition() {
+        _purgeGeneration++;
+        try { return await indexedDBService.clearOutboxForAuthTransition(); }
+        catch(_) { return false; }
+    },
+
     /** ¿Cuántas escrituras quedan pendientes? (para UI/diagnóstico) */
     async pendingCount() {
         const all = await _getAll();
@@ -496,13 +522,17 @@ export const MainSyncStore = {
      * el caller decide cuándo llamar a flush(guards) después.
      * @returns {Promise<number>} cuántas revivió
      */
-    async requeueDeadEntries() {
+    async requeueDeadEntries(ownerUid=null) {
         const all = await _getAll();
         let revived = 0;
         for (const e of all) {
             if (!e || e.status !== 'dead') continue;
             try {
-                await indexedDBService.update(OUTBOX, { ...e, status: 'pending', attempts: 0, lastError: null });
+                const patch={status:'pending',attempts:0,lastError:null};
+                if(e.kind==='entities'){
+                    if(!ownerUid||e.ownerUid!==ownerUid||
+                        !await indexedDBService.commitEntityOutbox(e.key,patch,ownerUid,'dead'))continue;
+                }else await indexedDBService.update(OUTBOX, {...e,...patch});
                 revived++;
             } catch { /* noop */ }
         }

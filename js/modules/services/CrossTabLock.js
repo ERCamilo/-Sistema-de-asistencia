@@ -20,10 +20,12 @@ export function createCrossTabLock({
     leaseMs = DEFAULT_LEASE_MS,
     renewEveryMs = DEFAULT_RENEW_EVERY_MS,
     retryMs = DEFAULT_RETRY_MS,
-    wait = defaultWait
+    wait = defaultWait,
+    failClosed = false
 } = {}) {
     async function runWithLease(name, task) {
         if (!leaseStore || typeof leaseStore.acquireLease !== 'function') {
+            if(failClosed)throw Error('Exclusive lock unavailable');
             return task();
         }
 
@@ -31,7 +33,8 @@ export function createCrossTabLock({
             while (!(await leaseStore.acquireLease(name, ownerId, leaseMs))) {
                 await wait(retryMs);
             }
-        } catch (_) {
+        } catch (error) {
+            if(failClosed)throw error;
             // A storage failure must not disable cloud synchronization. The
             // in-tab mutex in the caller still protects the legacy behavior.
             return task();

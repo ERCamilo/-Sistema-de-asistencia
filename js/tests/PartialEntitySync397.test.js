@@ -92,7 +92,7 @@ test('F02: permanent partial failure retains the entry as dead; successes are no
     expect(g.onCloudResult.mock.calls[0][1]).toMatchObject({code:'failed-precondition',failedCount:1});
     expect(JSON.stringify(g.onCloudResult.mock.calls[0][1])).not.toContain('e2');
     expect(indexedDBService.delete).not.toHaveBeenCalledWith('mainSyncOutbox',1);
-    indexedDBService.getAll.mockResolvedValue([retained]);await MainSyncStore.requeueDeadEntries();
+    indexedDBService.getAll.mockResolvedValue([retained]);await MainSyncStore.requeueDeadEntries("fixture-A");
     const revived=indexedDBService.update.mock.calls.at(-1)[1];
     fail=false;indexedDBService.getAll.mockResolvedValue([revived]);await MainSyncStore.flush(g);
     expect(emp.mock.calls[1][0]).toEqual([employees[2]]);

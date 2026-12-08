@@ -178,10 +178,10 @@ testRunner.addSuite("MainSyncStore — enqueue y coalescing", {
         testRunner.assertEquals(updates[0][1].schemaVersion, 3);
     },
 
-    async "enqueueEntities coalesce: borra la entrada entities pending anterior y deja una sola"() {
+    async "enqueueEntities coalesce: sólo compacta una entrada final idéntica"() {
         resetMocks();
         indexedDBService.getAll.mockResolvedValue([
-            outboxEntry(4, { kind: 'entities', employees: [{ id: 'old' }] })
+            outboxEntry(4, { kind: 'entities', employees: [], positions: [], leaders: [], schemaVersion:3 })
         ]);
         await MainSyncStore.enqueueEntities([], [], [], 3,"fixture-A");
 
