@@ -9,9 +9,9 @@ import {buildFirebaseDiagnostics} from '../modules/features/diagnostics/Firebase
 import {state} from '../modules/core/AppState.js';
 import {mergeAttendanceRecords} from '../modules/features/attendance/AttendanceMerge.js';
 const crypto=webcrypto;
-const oldEncoder=globalThis.TextEncoder;
-beforeAll(()=>{globalThis.TextEncoder=NodeTextEncoder;});
-afterAll(()=>{globalThis.TextEncoder=oldEncoder;});
+const oldEncoder=globalThis.TextEncoder,originalClone=globalThis.structuredClone;
+beforeAll(()=>{globalThis.TextEncoder=NodeTextEncoder;if(!originalClone)globalThis.structuredClone=value=>JSON.parse(JSON.stringify(value));});
+afterAll(()=>{globalThis.TextEncoder=oldEncoder;globalThis.structuredClone=originalClone;});
 const storage=()=>{const data=new Map();return {getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v),removeItem:k=>data.delete(k)};};
 const sample=(source,store,ref='private-position')=>{
  const r=createIntegrityRound(source,{crypto,storage:()=>store});
@@ -135,8 +135,9 @@ test('guard-only validations cannot evict repair evidence',()=>{
  expect(summarizeIntegrityRounds(rounds)).toMatchObject({fixes:3,recurrent:1,rounds:15});
 });
 
-test('wipe pauses tracker before removing secret even if a validation finishes during cleanup',async()=>{
- const t=createFirestoreTracker({storage:()=>null,schedule:()=>{},now:()=>1000});
+test('verified wipe pauses tracker before removing secret even if a validation finishes during cleanup',async()=>{
+ const idb=new IDBFactory();
+ const t=createFirestoreTracker({storage:()=>idb,schedule:()=>{},now:()=>1000});
  const r=createIntegrityRound('local-save',{crypto,storage:()=>localStorage,isActive:t.isActive});
  r.fix('attendance-hours');r.sample('attendance-hours','remove','fixture','ref');
  localStorage.setItem(INTEGRITY_KEY_STORAGE,'b'.repeat(64));
@@ -146,6 +147,21 @@ test('wipe pauses tracker before removing secret even if a validation finishes d
   clearVoiceStorage:async()=>true,clearOwnership:()=>{}
  });
  expect(result.ok).toBe(true);
+ expect(localStorage.getItem(INTEGRITY_KEY_STORAGE)).toBeNull();
+ expect(t.isActive()).toBe(false);
+});
+test('unverifiable diagnostic wipe still removes integrity secret and pauses tracker',async()=>{
+ const t=createFirestoreTracker({storage:()=>null,schedule:()=>{},now:()=>1000});
+ const r=createIntegrityRound('local-save',{crypto,storage:()=>localStorage,isActive:t.isActive});
+ r.fix('attendance-hours');r.sample('attendance-hours','remove','fixture','ref');
+ localStorage.setItem(INTEGRITY_KEY_STORAGE,'b'.repeat(64));
+ const result=await wipeAllLocalTraces({
+  beginWipe:()=>{},purgePendingCloudWrites:async()=>true,clearFirestoreTracking:t.clear,
+  clearMainStorage:()=>true,clearIndexedDB:async()=>{await r.finish(1);return true;},
+  clearVoiceStorage:async()=>true,clearOwnership:()=>{}
+ });
+ expect(result.ok).toBe(false);
+ expect(result.errors).toContainEqual({step:'clear-firestore-tracking',error:'reported-false'});
  expect(localStorage.getItem(INTEGRITY_KEY_STORAGE)).toBeNull();
  expect(t.isActive()).toBe(false);
 });

@@ -58,7 +58,7 @@ function makeRepo(COLLECTION, metricCollection) {
             operation: 'read', collection: metricCollection, stage: 'cloud-attempt', source
         });
         try {
-            const snap = await getDocs(ref);
+            const snap = await (typeof getDocs.withPurpose==='function'?getDocs.withPurpose('petty-cash-load',ref):getDocs(ref));
             const result = snapshotToList(snap);
             const hasMeta = Boolean(snap?.metadata && typeof snap.metadata.fromCache === 'boolean');
             const meta = hasMeta

@@ -811,7 +811,7 @@ class FirebaseService {
         try {
             const snapshotsRef = collection(db, 'users', auth.currentUser.uid, 'snapshots');
             const q = query(snapshotsRef, orderBy('metadata.createdAt', 'desc'), limit(limitCount));
-            const querySnapshot = await getDocs(q);
+            const querySnapshot = await (typeof getDocs.withPurpose==='function'?getDocs.withPurpose('snapshot-catalog',q):getDocs(q));
             
             return querySnapshot.docs.map(doc => ({
                 id: doc.id,
@@ -1240,7 +1240,7 @@ class FirebaseService {
             if (startDate) constraints.push(where(documentId(), '>=', startDate));
             if (endDate) constraints.push(where(documentId(), '<=', endDate));
             if (constraints.length > 0) attendanceRef = query(attendanceRef, ...constraints);
-            const querySnapshot = await getDocs(attendanceRef);
+            const querySnapshot = await (typeof getDocs.withPurpose==='function'?getDocs.withPurpose('attendance-range',attendanceRef):getDocs(attendanceRef));
 
             const allAttendance = {};
             querySnapshot.forEach(doc => {
