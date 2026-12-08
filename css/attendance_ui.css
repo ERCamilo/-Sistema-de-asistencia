@@ -475,9 +475,9 @@
     text-transform: uppercase;
     letter-spacing: 0.08em;
     user-select: none;
-    height: 12px !important;
-    line-height: 12px !important;
-    white-space: nowrap !important;
+    min-height: 12px;
+    line-height: 1.2;
+    text-align: center;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -4584,4 +4584,393 @@ select[aria-invalid="true"] {
         max-height: calc(100vh - 120px) !important;
     }
 }
+}
+
+/* REQ-5B: estilos de los controles de Asistencia */
+.att-mode-center {
+    margin-bottom: 16px;
+    display: flex;
+    justify-content: center;
+}
+.att-mode-segment {
+    width: 200px;
+}
+.att-date-nav {
+    margin-bottom: 20px;
+}
+.att-attendance-toolbar {
+    position: relative;
+    z-index: 10;
+    padding: 16px;
+    border-radius: 20px;
+    margin-bottom: 2px;
+    box-shadow: 0 10px 25px rgba(0,0,0,0.25);
+}
+.att-mode-stack {
+    margin-bottom: 16px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+}
+.att-span-selector {
+    width: 100%;
+    max-width: 320px;
+}
+.att-filter-status-text {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+.att-reset-filter {
+    padding: 4px 12px;
+    font-size: 0.75rem;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+.att-clear-search {
+    position: absolute;
+    right: 8px;
+    top: 50%;
+    transform: translateY(-50%);
+    background: none;
+    border: none;
+    color: var(--text-dim, oklch(0.740 0.010 245));
+    cursor: pointer;
+    padding: 4px;
+}
+.att-position-toggles {
+    margin-top: 2px;
+}
+.att-multi-breakdown {
+    margin-top: 8px;
+    padding: 8px;
+    background: var(--panel-2, oklch(0.268 0.014 245));
+    border-radius: 6px;
+    border: 1px solid var(--border, oklch(0.330 0.014 245));
+}
+.att-breakdown-title {
+    font-size: 0.75rem;
+    color: var(--accent, oklch(0.760 0.110 205));
+    margin-bottom: 4px;
+    font-weight: 600;
+}
+.att-rest-badge {
+    font-size: 0.65rem;
+    padding: 2px 6px;
+    margin-left: 6px;
+}
+.att-breakdown-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.875rem;
+    margin-bottom: 4px;
+}
+.att-breakdown-name {
+    flex: 1;
+    color: var(--text, oklch(0.960 0.004 245));
+}
+.att-breakdown-metrics {
+    display: flex;
+    align-items: center;
+}
+.att-breakdown-hours {
+    color: var(--good, oklch(0.740 0.120 158));
+    font-weight: 600;
+}
+.att-check-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    align-items: center;
+    justify-content: center;
+    min-width: 60px;
+    flex-shrink: 0;
+}
+.att-check-label {
+    position: relative;
+}
+.att-position-picker {
+    width: 40px;
+    height: 40px;
+    border-radius: 8px;
+    background: var(--panel-2, oklch(0.268 0.014 245));
+    border: 2px solid var(--border, oklch(0.330 0.014 245));
+    color: var(--accent, oklch(0.760 0.110 205));
+    font-size: 1.25rem;
+    font-weight: 700;
+    cursor: pointer;
+    transition: background-color 0.2s, border-color 0.2s, color 0.2s;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+.att-position-placeholder {
+    width: 40px;
+    height: 40px;
+}
+.att-compact-meta {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+.att-compact-positions {
+    font-size: 0.7rem;
+    color: var(--text-dim, oklch(0.740 0.010 245));
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.att-compact-actions {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+.att-compact-hours {
+    color: var(--good, oklch(0.740 0.120 158));
+    font-weight: 700;
+    font-size: 0.875rem;
+}
+.att-compact-check {
+    margin: 0;
+}
+.att-compact-box {
+    width: 32px;
+    height: 32px;
+    font-size: 0.875rem;
+}
+.att-flow-spacing {
+    margin-top: 12px;
+    margin-bottom: 0;
+}
+.att-list-parent {
+    position: relative;
+    margin-top: 16px;
+}
+.att-pagination {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    background: var(--panel-2, oklch(0.268 0.014 245));
+    padding: 8px 14px;
+    border-radius: 10px;
+    margin-bottom: 12px;
+    border: 1px solid var(--border, oklch(0.330 0.014 245));
+}
+.att-pagination-label {
+    font-size: 0.8rem;
+    color: var(--text-dim, oklch(0.740 0.010 245));
+}
+.att-pagination-accent {
+    color: var(--accent, oklch(0.760 0.110 205));
+}
+.att-pagination-buttons {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+}
+.att-pagination-button {
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+}
+.att-pagination-count {
+    font-size: 0.8rem;
+    color: var(--text, oklch(0.960 0.004 245));
+    font-weight: 700;
+    padding: 0 4px;
+}
+.att-pagination-wide {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    background: var(--panel-2, oklch(0.268 0.014 245));
+    padding: 10px 16px;
+    border-radius: 10px;
+    margin-bottom: 12px;
+    border: 1px solid var(--border, oklch(0.330 0.014 245));
+}
+.att-pagination-label-wide {
+    font-size: 0.82rem;
+    color: var(--text-dim, oklch(0.740 0.010 245));
+}
+.att-pagination-buttons-wide {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+}
+.att-pagination-button-wide {
+    width: 34px;
+    height: 34px;
+    border-radius: 8px;
+}
+.att-pagination-count-wide {
+    font-size: 0.82rem;
+    color: var(--text, oklch(0.960 0.004 245));
+    font-weight: 700;
+    padding: 0 4px;
+}
+.att-sticky-controls {
+    margin: 8px 0 16px 0;
+}
+.att-employee-name {
+    cursor: pointer;
+}
+.att-weekly-positions {
+    font-size: 0.65rem;
+    color: var(--text-dim, oklch(0.740 0.010 245));
+    margin-top: 2px;
+}
+.att-week-totals {
+    background: linear-gradient(135deg, rgba(6, 182, 212, 0.1), rgba(16, 185, 129, 0.1));
+    border-top: 2px solid var(--accent, oklch(0.760 0.110 205));
+}
+.att-totals-label {
+    padding: 12px 16px;
+    background: var(--panel, oklch(0.228 0.013 245));
+    z-index: 5;
+}
+.att-totals-title {
+    font-weight: 700;
+    color: var(--accent, oklch(0.760 0.110 205));
+    font-size: 0.875rem;
+}
+.att-totals-cell {
+    text-align: center;
+    padding: 12px 8px;
+}
+.att-totals-number {
+    color: var(--accent, oklch(0.760 0.110 205));
+    font-weight: 700;
+    font-size: 1rem;
+    margin-bottom: 4px;
+}
+.att-totals-hours {
+    font-size: 0.7rem;
+    color: var(--text-dim, oklch(0.740 0.010 245));
+}
+
+.att-pill-display { position: relative; }
+.att-pill-display.is-today { border-color: color-mix(in oklch, var(--accent) 50%, transparent); }
+.att-date-value.is-today,
+.att-today-label.is-today { color: var(--accent); }
+.att-stepper-value.is-base { color: var(--good); }
+.att-stepper-value.is-above { color: var(--accent); }
+.att-stepper-value.is-below { color: var(--bad); }
+.att-today-button.is-today {
+    color: var(--accent);
+    background: color-mix(in oklch, var(--accent) 15%, transparent);
+    border-color: color-mix(in oklch, var(--accent) 50%, transparent);
+}
+.att-filter-accent { --filter-accent: attr(data-position-color type(<color>), var(--accent)); }
+.att-watermark { --watermark-color: attr(data-position-color type(<color>), var(--accent)); }
+.att-pos-dot, .att-breakdown-dot {
+    background-color: attr(data-position-color type(<color>), var(--accent));
+}
+.att-breakdown-dot { width: 8px; height: 8px; border-radius: 50%; }
+.att-position-active { border-color: var(--accent); color: var(--text); }
+.att-pagination-button:disabled, .att-pagination-button-wide:disabled { opacity: 0.3; cursor: not-allowed; }
+.att-week-table { --day-count: 7; margin-bottom: 100px; width: 100%; }
+.att-week-table.view-span-2w { --day-count: 14; }
+.att-week-table.view-span-3w { --day-count: 21; }
+@supports (width: attr(data-day-count type(<length>), 0px)) {
+    .att-week-table[data-day-count] { --day-count: attr(data-day-count type(<integer>), 7); }
+}
+
+button:is(.pill-display, .holiday-control, .stat-item, .employee-name, .employee-compact-name,
+          .week-employee-name, .week-check-wrapper) {
+    font-family: inherit;
+    cursor: pointer;
+}
+button:is(.employee-name, .employee-compact-name, .week-employee-name, .week-check-wrapper) {
+    background: transparent;
+    border: 0;
+    padding: 0;
+    text-align: start;
+}
+button:is(.pill-display, .holiday-control, .stat-item, .employee-name, .employee-compact-name,
+          .week-employee-name, .week-check-wrapper):focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+.employee-row { content-visibility: auto; contain-intrinsic-size: auto 108px; }
+.employee-row-compact { content-visibility: auto; contain-intrinsic-size: auto 60px; }
+.week-view-table tbody > tr { content-visibility: auto; contain-intrinsic-size: auto 50px; }
+
+.att-date-picker-anchor {
+    position: relative;
+    display: flex;
+    min-width: 0;
+}
+.att-date-picker-anchor > .pill-display { width: 100%; }
+
+/* REQ-5B: controles nativos con contraste y texto adaptable. */
+button.att-pill-display {
+    background: var(--panel-2);
+    color: var(--text);
+    border: 1px solid var(--border);
+}
+button.att-pill-display.is-today { border-color: var(--accent); }
+button:is(.employee-name, .employee-compact-name, .week-employee-name, .week-check-wrapper) {
+    color: var(--text);
+}
+.attendance-toolbar .control-section-label,
+.att-compact-positions {
+    color: var(--text-dim);
+}
+.attendance-bulk-btn-present {
+    color: oklch(0.18 0.025 158);
+}
+.attendance-card-note {
+    cursor: pointer;
+    text-align: start;
+    font-family: inherit;
+}
+
+@media (max-width: 480px) {
+    .attendance-toolbar,
+    .att-date-picker-anchor,
+    .week-span-selector {
+        min-width: 0;
+    }
+    .att-date-value {
+        overflow-wrap: anywhere;
+        white-space: normal;
+    }
+    .attendance-toolbar .control-section-label {
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+    .attendance-period-summary {
+        flex-wrap: wrap;
+        white-space: normal;
+    }
+}
+
+@media (max-width: 340px) {
+    .attendance-main { min-width: 0; overflow-x: clip; }
+    .attendance-toolbar .view-controls-row {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .attendance-toolbar .center-control {
+        grid-column: 1 / -1;
+        grid-row: 1;
+        justify-self: center;
+    }
+    .stats-combined .stats-row {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .stats-combined .stat-item {
+        min-width: 0;
+        width: 100%;
+    }
+    .stats-combined .stat-label {
+        overflow-wrap: anywhere;
+        white-space: normal;
+    }
 }

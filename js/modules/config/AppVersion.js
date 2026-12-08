@@ -1,6 +1,7 @@
 // Release logic: pure data and injected IO, without browser globals.
-const APP_VERSION = '1.7.177';
+const APP_VERSION = '1.7.178';
 const CHANGELOG = [
+    { version: '1.7.178', date: '2026-12-08', title: 'Navegación y controles de Asistencia', items: ['El menú actual se activa automáticamente en instalaciones que usaban la navegación clásica.', 'Los controles diarios y semanales de Asistencia admiten navegación por teclado y actualizan la fila marcada.'] },
     { version: '1.7.177', date: '2026-12-08', title: 'Botones de reintento más accesibles', items: ['Cuando una pantalla no logra cargar, el botón de reintento tiene un área de interacción de al menos 44 por 44 píxeles en móvil y escritorio.'] },
     { version: '1.7.176', date: '2026-12-08', title: 'Menos JavaScript al abrir Asistencia', items: ['Nómina, Préstamos, Reportes, Voz y las herramientas administrativas cargan su código al usarlas.', 'La app instalada guarda los módulos necesarios para que las pantallas puedan abrir aun sin conexión.'] },
     { version: '1.7.175', date: '2026-12-08', title: 'Diagnóstico Firebase por cuenta integrado en pre-producción', items: ['Incorpora desde main (#421) la separación local de observaciones de Firestore por contexto de inicio de sesión y el panel de diagnóstico por cuenta, conservando la arquitectura CSS y las protecciones de pre-producción.'] },

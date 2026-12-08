@@ -17,7 +17,7 @@ import path from 'path';
 import { formatBuild } from '../modules/utils/BuildVersion.js';
 
 const read = (rel) => fs.readFileSync(path.resolve(__dirname, rel), 'utf8');
-const APP_SRC = read('../app.js');
+const APP_SRC = read('../modules/ui/navigation/SidebarNav.js');
 const HOOK_SRC = (() => {
     try { return read('../../.githooks/pre-commit'); } catch (_) { return ''; }
 })();
@@ -82,10 +82,10 @@ testRunner.addSuite('BuildVersion — cableado del footer (contrato de fuente)',
             'el build debe salir del formateador, no de un literal');
     },
 
-    'app.js importa BUILD y formatBuild'() {
-        testRunner.assert(/from '\.\/modules\/config\/BuildInfo\.js'/.test(APP_SRC),
+    'SidebarNav importa BUILD y formatBuild'() {
+        testRunner.assert(/from '\.\.\/\.\.\/config\/BuildInfo\.js'/.test(APP_SRC),
             'debe importar el BUILD generado');
-        testRunner.assert(/from '\.\/modules\/utils\/BuildVersion\.js'/.test(APP_SRC),
+        testRunner.assert(/from '\.\.\/\.\.\/utils\/BuildVersion\.js'/.test(APP_SRC),
             'debe importar el formateador');
     },
 

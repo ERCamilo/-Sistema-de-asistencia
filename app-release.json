@@ -1,6 +1,15 @@
 {
-  "version": "1.7.177",
+  "version": "1.7.178",
   "changelog": [
+    {
+      "version": "1.7.178",
+      "date": "2026-12-08",
+      "title": "Navegación y controles de Asistencia",
+      "items": [
+        "El menú actual se activa automáticamente en instalaciones que usaban la navegación clásica.",
+        "Los controles diarios y semanales de Asistencia admiten navegación por teclado y actualizan la fila marcada."
+      ]
+    },
     {
       "version": "1.7.177",
       "date": "2026-12-08",

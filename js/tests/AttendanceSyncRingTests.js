@@ -123,7 +123,7 @@ testRunner.addSuite("AttendanceSyncTracker — anillo por check + contador agreg
 testRunner.addSuite("Anillo de sync — cableado real (fuente + CSS)", {
 
     "toggleAttendance usa el tracker (y ya no el toast announce)"() {
-        testRunner.assert(/attendanceSyncTracker\.markPending\(empId\)/.test(APP_SRC),
+        testRunner.assert(/attendanceSyncTracker\.markPending\(emp\.id\)/.test(APP_SRC),
             'toggleAttendance debe registrar el empleado en el tracker');
         testRunner.assert(!/_attendanceAnnounce/.test(APP_SRC),
             'el announce de asistencia (toast por marca) debe eliminarse');

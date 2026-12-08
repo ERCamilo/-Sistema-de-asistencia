@@ -95,18 +95,6 @@ function renderSettingsNavigation(state) {
                         </div>
                     </div>
                     
-                    <label class="stg-switch-row ${state.settings.legacyNavigation ? 'is-active' : ''}" 
-                           role="switch" aria-checked="${!!state.settings.legacyNavigation}">
-                        <input type="checkbox" id="legacyNavigation" ${state.settings.legacyNavigation ? 'checked' : ''}>
-                        <span class="stg-switch-copy">
-                            <strong>Usar Menú Superior Clásico</strong>
-                            <small>Si se activa, el menú se mostrará como pestañas en la parte superior en lugar de la barra flotante inferior.</small>
-                        </span>
-                        <span class="stg-switch-track" aria-hidden="true">
-                            <span class="stg-switch-handle"></span>
-                        </span>
-                    </label>
-
                     <label class="stg-switch-row ${state.settings.hideDuplicateAlerts ? 'is-active' : ''}"
                            role="switch" aria-checked="${!!state.settings.hideDuplicateAlerts}">
                         <input type="checkbox" id="hideDuplicateAlerts" ${state.settings.hideDuplicateAlerts ? 'checked' : ''}>

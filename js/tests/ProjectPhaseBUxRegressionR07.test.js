@@ -22,8 +22,9 @@ describe('R07 Phase B UX regression guard', () => {
 
     test('app wires scoped sidebar counts, scoped attendance detail and active-project header', () => {
         const app = read('app.js');
-        expect(app).toMatch(/getScopedSidebarCounters\(state, peekEntityScope\(\)\)/);
-        expect(app).toMatch(/const scopedDetailEmployees = state\.employees\.filter\(emp => entityInScope\(emp\)\)/);
+        expect(app).toMatch(/SidebarNavigation\(state, peekEntityScope\(\)\)/);
+        expect(read('modules/ui/navigation/SidebarNav.js')).toMatch(/getScopedSidebarCounters\(state, scope\)/);
+        expect(read('modules/ui/AttendanceDetailPanel.js')).toMatch(/const scopedDetailEmployees = state\.employees\.filter\(emp => entityInScope\(emp\)\)/);
         expect(app).toMatch(/existingRaw && !entityInScope\(existingRaw\)/);
         expect(app).toMatch(/activeProjectName: getHeaderActiveProjectName\(\)/);
         expect(app).toMatch(/refreshHeaderActiveProjectName\(\)/);

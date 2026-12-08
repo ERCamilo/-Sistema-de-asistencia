@@ -211,7 +211,7 @@ testRunner.addSuite("AttendanceUI - DateControls y Adaptabilidad", {
         window.state.dayHoursConfig = {};
         try {
             const html = DateControlsCompact();
-            testRunner.assert(html.includes('color: #10b981'), '6h debe ser jornada regular verde cuando Ajustes define 6h');
+            testRunner.assert(html.includes('att-stepper-value is-base'), '6h debe ser jornada regular verde cuando Ajustes define 6h');
         } finally {
             window.state.viewMode = originalViewMode;
             window.state.settings = originalSettings;
@@ -608,8 +608,8 @@ testRunner.addSuite("AttendanceUI - DateControls y Adaptabilidad", {
             testRunner.assertEquals(positions.length, 1, 'debe resolver una sola labor trabajada');
             testRunner.assertEquals(positions[0].id, 'pos-worked', 'debe usar el puesto registrado, no el puesto principal');
             testRunner.assert(html.includes('attendance-watermarks is-position has-1'), 'debe renderizar la marca de agua');
-            testRunner.assert(html.includes('--watermark-color: #f59e0b'), 'debe conservar el color del puesto trabajado');
-            testRunner.assert(!html.includes('--watermark-color: #8b5cf6'), 'no debe mostrar el puesto principal que no se trabajó');
+            testRunner.assert(html.includes('data-position-color="#f59e0b"'), 'debe conservar el color del puesto trabajado');
+            testRunner.assert(!html.match(/class="att-watermark" data-position-color="#8b5cf6"/), 'no debe mostrar el puesto principal que no se trabajó');
         } finally {
             window.state.selectedDate = originalDate;
             window.state.attendance = originalAttendance;
@@ -724,7 +724,7 @@ testRunner.addSuite("AttendanceUI - DateControls y Adaptabilidad", {
             const fallbackPositionHTML = EmployeeRow(employee);
             testRunner.assert(fallbackPositionHTML.includes('attendance-watermarks is-position has-1'),
                 'el icono siempre visible debe usar el puesto principal antes de marcar asistencia');
-            testRunner.assert(fallbackPositionHTML.includes('--watermark-color: #f59e0b'),
+            testRunner.assert(fallbackPositionHTML.includes('data-position-color="#f59e0b"'),
                 'el puesto de respaldo debe conservar su color');
         } finally {
             window.state.selectedDate = originalDate;
@@ -1001,7 +1001,7 @@ testRunner.addSuite("AttendanceUI - DateControls y Adaptabilidad", {
             };
             window.state.selectedDate = new Date('2026-08-05T12:00:00');
             const html = WeekView();
-            testRunner.assert(html.includes('class="period-pagination-bar"'), 'Debe incluir period-pagination-bar');
+            testRunner.assert(html.includes('period-pagination-bar'), 'Debe incluir period-pagination-bar');
             testRunner.assert(html.includes('change-period-page'), 'Debe incluir botones de cambio de página');
             testRunner.assert(html.includes('Pág. 1 de 2'), 'Debe indicar página 1 de 2');
         } finally {

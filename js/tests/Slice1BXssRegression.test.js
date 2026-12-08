@@ -191,7 +191,7 @@ describe('Slice 1B — Cierre XSS en Vistas Principales y Fallback (REQ-R1B-01 .
         expect(miniMap?.classList.contains('mode-on-scroll')).toBe(true);
         const posBtn = host.querySelector('.position-toggle');
         expect(posBtn?.getAttribute('style') || '').not.toContain('url(');
-        expect(posBtn?.querySelector('.pos-dot')?.getAttribute('style')).toContain('#64748b');
+        expect(posBtn?.querySelector('.pos-dot')?.getAttribute('data-position-color')).toBe('#64748b');
         expect(host.querySelector('.hours-badge')?.textContent).not.toContain('<img');
         expect(host.querySelector('.week-position-toggle')?.textContent?.trim()).toBe(XSS_NAME.substring(0, 3));
         const dot = host.querySelector('.scroll-indicator');

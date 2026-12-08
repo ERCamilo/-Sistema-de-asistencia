@@ -111,12 +111,17 @@ test('marking and unmarking attendance preserve versioned notes and voice proven
     upsertNote(state, 'a', day, 'Observación', {voiceSource:{voiceRequestId:'r',voiceActorUid:'u'}});
     const source = fs.readFileSync('js/app.js','utf8');
     const start = source.indexOf('window.toggleAttendance =');
-    const end = source.indexOf('function updateCheckboxOnly',start);
+    const end = source.indexOf('function refreshAttendanceCheck',start);
     const noop = () => {};
     const api = {};
-    new Function('window','state','attendanceNoteFields','getDateKey','getDayHours','getActivePayrollSettings','isDayHoliday','stampAttendanceWrite','tombstoneAttendanceWrite','UndoManager','invalidateEmployeeStats','buildAttendanceIndex','saveApplicationData','perfMonitor','render',source.slice(start,end))(
-        api,state,attendanceNoteFields,getDateKey,()=>8,()=>({}),()=>false,stampAttendanceWrite,tombstoneAttendanceWrite,{push:noop},noop,noop,noop,{start:noop,end:noop},noop
-    );
+    const deps = {
+        window: api, state, attendanceNoteFields, getDateKey, parseDate: date => date, getDayHours: () => 8,
+        getActivePayrollSettings: () => ({}), isDayHoliday: () => false,
+        stampAttendanceWrite, tombstoneAttendanceWrite, UndoManager: { push: noop },
+        invalidateEmployeeStats: noop, buildAttendanceIndex: noop, saveApplicationData: noop,
+        refreshAttendanceCheck: noop, stateManager: { batchSetState: callback => callback() }
+    };
+    new Function(...Object.keys(deps), source.slice(start, end))(...Object.values(deps));
     state.viewMode = 'compact';
     api.toggleAttendance('a',day);
     expect(state.attendance[key]).toMatchObject({present:true,hoursWorked:8,notes:'Observación',voiceNoteRequests:[{voiceRequestId:'r',voiceActorUid:'u'}]});

@@ -597,3 +597,6 @@ body.bnav-sub-tucked .bnav-sub {
     transform: scale(0.4);
 }
 }
+
+/* REQ-5A: el botón circular conserva un objetivo independiente de las pestañas. */
+.bnav-center { flex: 0 0 48px; width: 48px; height: 48px; margin-top: -12px; }

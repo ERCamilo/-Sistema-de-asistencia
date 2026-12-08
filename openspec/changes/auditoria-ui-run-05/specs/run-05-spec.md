@@ -1,0 +1,10 @@
+# Requisitos del Run 5
+
+MUST indica un requisito obligatorio.
+
+- **REQ-5A** El shell MUST usar el módulo SidebarNav y SVG de IconSystem. Personal y Financiero MUST exponer su expansión y su destino por ARIA. El shell MUST respetar movimiento reducido.
+- **REQ-5A-MIG** El arranque y la restauración/importación MUST enrutar configuraciones antiguas a la navegación actual y conservar los demás ajustes. La vista, el control de selección y el módulo legacy MUST retirarse.
+- **REQ-5B** AttendanceDetailPanel MUST vivir junto a AttendanceUI. Los controles MUST ser operables por teclado y usar SVG y clases con tokens. La extracción MUST conservar las acciones, permisos y cálculos del panel.
+- **REQ-5C** Los checks diarios y semanales MUST actualizar el estado de forma optimista, parchear la fila y los contadores y persistir tras paint, incluyendo clics rápidos y datos separados por fecha, empleado y proyecto. Las listas MUST omitir layout fuera de pantalla mediante content-visibility e intrinsic size. Los filtros y totales MUST seguir reflejando los datos visibles.
+- **REQ-5D** Chromium MUST verificar los checks y el scroll con más de cien empleados y CPU 4×. La meta de latencia del check es menor de 16 ms. axe-core MUST arrojar cero violaciones AA en Shell y Asistencia a 320, 390 y 1440px y con texto al 200%. MUST pasar la suite, code splitting, lint de estado, precache, build, checks Chromium de CI y el manifiesto de release contra origin/pre-produccion.
+- **REQ-5-GUARD** Los cambios MUST respetar SafeHtml, CSP, propiedades explícitas de transición, deuda de estado sin incremento y el límite de 60 líneas por función nueva o modificada. Los hooks y el historial de versiones MUST conservarse.

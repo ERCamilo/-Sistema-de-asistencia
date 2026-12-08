@@ -975,6 +975,24 @@ export function saveApplicationData(options = {}) {
         state.settings.localUpdatedAt = Date.now();
     }
 
+    collectPendingSaveOptions(options, observationContext);
+
+    // ⚡ Immediate-save mode: bypass the 300ms debounce for critical operations
+    // (e.g., creating a loan, recording a payment) where data loss on a fast F5
+    // would be unacceptable. Without this, a refresh within ~300ms can discard
+    // the pending save entirely.
+    if (options.immediate) {
+        clearTimeout(_saveDebounceTimer);
+        _saveDebounceTimer = null;
+        const opts = _pendingSaveOptions;
+        _pendingSaveOptions = {};
+        return _executeSave(opts);
+    }
+
+    schedulePendingSave(options.afterPaint === true);
+}
+
+function collectPendingSaveOptions(options, observationContext) {
     // Acumular opciones. Las FECHAS pendientes (dateKey/dateKeys) se UNEN, no
     // se pisan: una llamada nueva dentro de la ventana de debounce — o un save
     // inmediato que la corta — no debe cancelar la subida diaria de otra fecha
@@ -1018,23 +1036,30 @@ export function saveApplicationData(options = {}) {
         _pendingSaveOptions.announce = _prevAnnounce;
     }
 
-    // ⚡ Immediate-save mode: bypass the 300ms debounce for critical operations
-    // (e.g., creating a loan, recording a payment) where data loss on a fast F5
-    // would be unacceptable. Without this, a refresh within ~300ms can discard
-    // the pending save entirely.
-    if (options.immediate) {
-        clearTimeout(_saveDebounceTimer);
-        const opts = _pendingSaveOptions;
-        _pendingSaveOptions = {};
-        return _executeSave(opts);
-    }
+}
 
+function schedulePendingSave(afterPaint) {
     clearTimeout(_saveDebounceTimer);
-    _saveDebounceTimer = setTimeout(() => {
+
+    const flush = () => {
+        if (_saveDebounceTimer !== timer) return;
+        clearTimeout(timer);
+        _saveDebounceTimer = null;
         const opts = _pendingSaveOptions;
         _pendingSaveOptions = {};
         _executeSave(opts);
-    }, 300);
+    };
+    const timer = setTimeout(flush, 300);
+    _saveDebounceTimer = timer;
+
+    if (afterPaint && typeof requestAnimationFrame === 'function' && typeof requestIdleCallback === 'function') {
+        // La tarea en idle llega después de paint; el debounce agrupa varias marcas.
+        requestAnimationFrame(() => {
+            if (_saveDebounceTimer === timer) requestIdleCallback(deadline => {
+                if (deadline.timeRemaining() >= 12) flush();
+            });
+        });
+    }
 }
 
 /**

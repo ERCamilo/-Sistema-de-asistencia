@@ -25,10 +25,9 @@ const NAV_STYLES = [
 
 // Prueba de la barra inferior de 5 posiciones (js/modules/ui/navigation/BottomNav.js).
 function newBottomNavCard(settings = {}) {
-    const on = settings.newBottomNav === true;
     const current = NAV_CENTER_MODES.some(([value]) => value === settings.navCenterMode) ? settings.navCenterMode : 'auto';
     const style = NAV_STYLES.some(([value]) => value === settings.navStyle) ? settings.navStyle : 'subbar';
-    const centerChoice = !on ? '' : `
+    const centerChoice = `
                 <strong style="display:block;font-size:.88rem;color:#e2e8f0;margin:14px 0 8px;">Cómo navegar entre secciones</strong>
                 <div class="stg-choice-group">
                     ${NAV_STYLES.map(([value, label, hint]) => `
@@ -55,14 +54,7 @@ function newBottomNavCard(settings = {}) {
     return `
             <section class="stg-card" aria-labelledby="new-bottom-nav-test-title" style="margin-bottom:20px;">
                 <h3 id="new-bottom-nav-test-title">Barra inferior nueva</h3>
-                <label class="stg-switch-row ${on ? 'is-active' : ''}" role="switch" aria-checked="${on}">
-                    <input type="checkbox" id="newBottomNav" ${on ? 'checked' : ''}>
-                    <span class="stg-switch-copy">
-                        <strong>Usar la barra de 5 posiciones</strong>
-                        <small>Asistencia · Personal · botón de captura · Finanzas · Más, con menús por sección. Solo en el teléfono.</small>
-                    </span>
-                    <span class="stg-switch-track" aria-hidden="true"><span class="stg-switch-handle"></span></span>
-                </label>${centerChoice}
+                ${centerChoice}
             </section>`;
 }
 
