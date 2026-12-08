@@ -1,3 +1,4 @@
+import './LoansDomActions.js';
 /**
  * 🕰️ LoanHistoryPanel — sección desplegable «Historial del saldo».
  *
@@ -214,30 +215,11 @@ export function renderLoanHistoryPanel({ scope, mode = 'general', employees = []
                 <span class="lp-hist-s__bar"><i class="is-capital" style="width:${capitalShare}%"></i><i class="is-interest" style="width:${100 - capitalShare}%"></i></span>
                 <span class="lp-hist-s__lg"><span><i class="is-capital"></i>Capital <b>${formatCurrency(totals.capital)}</b></span><span><i class="is-interest"></i>Interés <b>${formatCurrency(totals.interest)}</b></span></span>
             </span>
-        </button>` : `
-        <button type="button" class="loan-history__summary" data-app-fn="toggleLoanHistory" data-arg="${scopeArg}" aria-expanded="${panel.open}">
-            <span class="loan-history__heading">
-                <small><span aria-hidden="true">💵</span> ${mode === 'general' ? 'Saldo total de la obra' : 'Saldo del empleado'}</small>
-                <strong>${formatCurrency(totals.balance)}</strong>
-            </span>
-            <span class="loan-history__toggle"><span class="loan-history__chevron" aria-hidden="true">▶</span> ${panel.open ? 'Ocultar historial' : `Ver historial (${all.length})`}</span>
-            <span class="loan-history__split">
-                <span class="loan-history__bar"><span class="is-capital" style="width:${capitalShare}%"></span><span class="is-interest" style="width:${100 - capitalShare}%"></span></span>
-                <span class="loan-history__legend">
-                    <span><i class="is-capital"></i>Capital <b>${formatCurrency(totals.capital)}</b> <em>${capitalShare.toFixed(0)}%</em></span>
-                    <span><i class="is-interest"></i>Interés <b>${formatCurrency(totals.interest)}</b> <em>${(100 - capitalShare).toFixed(0)}%</em></span>
-                </span>
-            </span>
-        </button>`;
+        </button>` : renderLoanHistorySummary({ scopeArg, panel, mode, totals, all, capitalShare });
     // embedded: dentro de la tarjeta principal de la cuenta (que ya muestra el saldo); solo el cuerpo abierto.
     if (!panel.open) return embedded ? '' : `<section class="loan-history${portfolio ? ' is-portfolio-hist' : ''}" data-loan-history="${scopeArg}">${summary}</section>`;
 
-    const viewTabs = `
-                <div class="loan-history__views">
-                    <div class="lf-tabs" role="tablist" aria-label="Vista del historial">
-                        ${[['saldo', 'Saldo'], ['month', 'Por mes'], ['period', 'Por periodo']].map(([key, label]) => `<button type="button" role="tab" aria-selected="${panel.view === key}" data-app-fn="setLoanHistoryView" data-arg="${scopeArg}" data-arg2="${key}">${label}</button>`).join('')}
-                    </div>
-                </div>`;
+    const viewTabs = renderLoanHistoryViewOptions(panel, scopeArg);
     if (panel.view !== 'saldo') {
         return `
         <section class="loan-history is-open${embedded ? ' is-embedded' : ''}${portfolio ? ' is-portfolio-hist' : ''}" data-loan-history="${scopeArg}">
@@ -254,13 +236,7 @@ export function renderLoanHistoryPanel({ scope, mode = 'general', employees = []
 
     const days = daysInRange(all, panel.range);
     if (!days.length) return `<section class="loan-history is-open" data-loan-history="${scopeArg}">${embedded ? '' : summary}<div class="loan-history__body">${warning}${viewTabs}<p class="lf-note">Sin movimientos en este rango. <button type="button" data-app-fn="setLoanHistoryRange" data-arg="${scopeArg}" data-arg2="Todo">Ver todo el historial</button></p></div></section>`;
-    let selected = days.find(day => day.date === panel.date) || days.at(-1);
-    if (panel.step) {
-        const index = Math.min(days.length - 1, Math.max(0, days.indexOf(selected) + panel.step));
-        selected = days[index];
-        panel.step = 0;
-    }
-    panel.date = selected.date;
+    const selected = selectLoanHistoryDay(days, panel);
     const position = days.indexOf(selected);
     const previousDay = all[all.indexOf(selected) - 1] || null;
     const nameById = new Map(employees.map(emp => [String(emp.id), emp.name || '']));
@@ -270,6 +246,58 @@ export function renderLoanHistoryPanel({ scope, mode = 'general', employees = []
     const neighbors = days.slice(Math.max(0, position - reach), position + reach + 1);
     const capitalAfter = selected.result > 0 ? selected.capital / selected.result * 100 : 0;
 
+    return (renderLoanHistoryNavigation({
+        embedded, portfolio, scopeArg, summary, warning, viewTabs, panel, days, selected, scope, position,
+        neighbors, reach, previousDay, changes, excess
+    }) +
+        renderLoanHistoryBalanceDetails(capitalAfter, selected));
+}
+
+function renderLoanHistoryViewOptions(panel, scopeArg) {
+    const viewTabs = `
+                <div class="loan-history__views">
+                    <div class="lf-tabs" role="tablist" aria-label="Vista del historial">
+                        ${[['saldo', 'Saldo'], ['month', 'Por mes'], ['period', 'Por periodo']].map(([key, label]) => `<button type="button" role="tab" aria-selected="${panel.view === key}" data-app-fn="setLoanHistoryView" data-arg="${scopeArg}" data-arg2="${key}">${label}</button>`).join('')}
+                    </div>
+                </div>`;
+    return viewTabs;
+}
+
+function selectLoanHistoryDay(days, panel) {
+    let selected = days.find(day => day.date === panel.date) || days.at(-1);
+    if (panel.step) {
+        const index = Math.min(days.length - 1, Math.max(0, days.indexOf(selected) + panel.step));
+        selected = days[index];
+        panel.step = 0;
+    }
+    panel.date = selected.date;
+    return selected;
+}
+
+function renderLoanHistorySummary({
+    scopeArg, panel, mode, totals, all, capitalShare
+}) {
+    return `
+        <button type="button" class="loan-history__summary" data-app-fn="toggleLoanHistory" data-arg="${scopeArg}" aria-expanded="${panel.open}">
+            <span class="loan-history__heading">
+                <small><span aria-hidden="true">💵</span> ${mode === 'general' ? 'Saldo total de la obra' : 'Saldo del empleado'}</small>
+                <strong>${formatCurrency(totals.balance)}</strong>
+            </span>
+            <span class="loan-history__toggle"><span class="loan-history__chevron" aria-hidden="true">▶</span> ${panel.open ? 'Ocultar historial' : `Ver historial (${all.length})`}</span>
+            <span class="loan-history__split">
+                <span class="loan-history__bar"><span class="is-capital" style="width:${capitalShare}%"></span><span class="is-interest" style="width:${100 - capitalShare}%"></span></span>
+                <span class="loan-history__legend">
+                    <span><i class="is-capital"></i>Capital <b>${formatCurrency(totals.capital)}</b> <em>${capitalShare.toFixed(0)}%</em></span>
+                    <span><i class="is-interest"></i>Interés <b>${formatCurrency(totals.interest)}</b> <em>${(100 - capitalShare).toFixed(0)}%</em></span>
+                </span>
+            </span>
+        </button>`;
+}
+
+function renderLoanHistoryNavigation({
+    embedded, portfolio, scopeArg, summary, warning, viewTabs, panel, days, selected, scope, position,
+    neighbors, reach, previousDay, changes, excess
+}) {
     return `
         <section class="loan-history is-open${embedded ? ' is-embedded' : ''}${portfolio ? ' is-portfolio-hist' : ''}" data-loan-history="${scopeArg}">
             ${embedded ? '' : summary}
@@ -291,7 +319,7 @@ export function renderLoanHistoryPanel({ scope, mode = 'general', employees = []
                 <div class="loan-history__nav">
                     <button type="button" data-app-fn="stepLoanHistory" data-arg="${scopeArg}" data-arg2="-1" ${position <= 0 ? 'disabled' : ''} aria-label="Fecha anterior"><span aria-hidden="true">◀</span><span class="loan-history__nav-label">Fecha anterior</span></button>
                     <label class="loan-history__picker"><span aria-hidden="true">📅</span>
-                        <select aria-label="Elegir fecha" onchange="selectLoanHistoryDate('${scopeArg}', this.value)">
+                        <select aria-label="Elegir fecha" data-ui-change="selectLoanHistoryDate" data-ui-arg="${scopeArg}">
                             ${[...days].reverse().map(day => `<option value="${day.date}" ${day === selected ? 'selected' : ''}>${shortDate(day.date)}</option>`).join('')}
                         </select>
                     </label>
@@ -303,7 +331,7 @@ export function renderLoanHistoryPanel({ scope, mode = 'general', employees = []
                         return `<button type="button" class="${offset === 0 ? 'is-current' : ''}" style="left:${50 + offset * (reach === 2 ? 22 : 36)}%" data-app-fn="selectLoanHistoryDate" data-arg="${scopeArg}" data-arg2="${day.date}"><i></i><span>${shortDate(day.date)}</span></button>`;
                     }).join('')}
                 </div>
-                <section class="loan-history__snapshot" tabindex="0" onkeydown="loanHistoryKey(event, '${scopeArg}')" aria-label="Movimientos del ${longDate(selected.date)}">
+                <section class="loan-history__snapshot" tabindex="0" data-ui-keydown="loanHistoryKey" data-ui-arg="${scopeArg}" aria-label="Movimientos del ${longDate(selected.date)}">
                     <div class="loan-history__snapshot-head"><h4><span aria-hidden="true">🗓️</span> Movimientos del día</h4><small>${longDate(selected.date)} · ${position + 1} de ${days.length}</small></div>
                     <div class="loan-history__flow">
                         <div class="loan-history__col"><h5>Antes</h5><small>${previousDay ? shortDate(previousDay.date) : 'Sin saldo previo'}</small><div class="loan-history__amount">${formatCurrency(selected.previous)}</div></div>
@@ -318,7 +346,11 @@ export function renderLoanHistoryPanel({ scope, mode = 'general', employees = []
                         </div>
                         <div class="loan-history__arrow" aria-hidden="true">›</div>
                         <div class="loan-history__col is-after"><h5>Después</h5><small>${shortDate(selected.date)}</small><div class="loan-history__amount">${formatCurrency(selected.result)}</div>
-                            <div class="loan-history__after-split">
+`;
+}
+
+function renderLoanHistoryBalanceDetails(capitalAfter, selected) {
+    return `                            <div class="loan-history__after-split">
                                 <span class="loan-history__bar"><span class="is-capital" style="width:${capitalAfter}%"></span><span class="is-interest" style="width:${100 - capitalAfter}%"></span></span>
                                 <span><em><i class="is-capital"></i>Capital</em><b>${formatCurrency(selected.capital)}</b></span>
                                 <span><em><i class="is-interest"></i>Interés</em><b>${formatCurrency(selected.interest)}</b></span>
@@ -356,7 +388,7 @@ function renderFlowSection(panel, scope, employees, allDays, portfolio = false) 
     const options = kind === 'period' ? [...periodBuckets, totalBucket] : periodBuckets;
     const navigation = `<div class="loan-history__nav${totalSelected ? ' is-total' : ''}">
         ${totalSelected ? '' : `<button type="button" data-app-fn="selectLoanHistoryBucket" data-arg="${escapeAttr(scope)}" data-arg2="${escapeAttr(buckets[index-1]?.key || '')}" ${index===0?'disabled':''}>Anterior</button>`}
-        <select aria-label="Elegir mes, periodo o acumulado" onchange="selectLoanHistoryBucket('${escapeAttr(scope)}',this.value)">${options.map(b=>`<option value="${escapeAttr(b.key)}" ${b.key===selected?'selected':''}>${escapeHTML(b.long)}</option>`).join('')}</select>
+        <select aria-label="Elegir mes, periodo o acumulado" data-ui-change="selectLoanHistoryBucket" data-ui-arg="${escapeAttr(scope)}">${options.map(b=>`<option value="${escapeAttr(b.key)}" ${b.key===selected?'selected':''}>${escapeHTML(b.long)}</option>`).join('')}</select>
         ${totalSelected ? '' : `<button type="button" data-app-fn="selectLoanHistoryBucket" data-arg="${escapeAttr(scope)}" data-arg2="${escapeAttr(buckets[index+1]?.key || '')}" ${index===buckets.length-1?'disabled':''}>Siguiente</button>`}
     </div>`;
     const what = kind === 'period' ? 'periodo' : 'mes';

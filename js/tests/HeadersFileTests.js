@@ -61,64 +61,89 @@ testRunner.addSuite("Security headers — _headers en Cloudflare Pages", {
 
 });
 
-/**
- * Content-Security-Policy (hardening 2026-06-14).
- *
- * Shipped Report-Only first so it cannot break Google sign-in / weather / the
- * OCR webhook / CDN assets in production. These assertions accept BOTH header
- * names — `Content-Security-Policy-Report-Only` (today) and
- * `Content-Security-Policy` (after promotion) — so flipping to enforcement
- * keeps the suite green. The allowlist is grounded in the external hosts the
- * app actually calls (Firebase, Google auth, weatherapi, n8n, the Supabase
- * petty-cash mirror, the Cloudflare Web Analytics beacon, the icon/Excel
- * CDNs and avatar service).
- */
-// Pulls the CSP directive string from _headers regardless of whether it is
-// shipped Report-Only (today) or enforcing (after promotion).
-const readCsp = () => {
-    const src = read('_headers') || '';
-    const m = src.match(/Content-Security-Policy(?:-Report-Only)?:\s*(.+)/i);
-    return m ? m[1] : '';
-};
+// REQ-R2D-02 / REQ-R2D-03: ambas políticas deben existir bajo el bloque global.
+function readGlobalHeaders() {
+    return (read('_headers') || '').match(/^\/\*[ \t]*\r?$\n((?:[ \t]+[^\n]+\n?)+)/m)?.[1] ?? '';
+}
+
+function readEnforcingCsp() {
+    return readGlobalHeaders().match(/^[ \t]+Content-Security-Policy:[ \t]*(.+)$/im)?.[1] ?? '';
+}
+
+function readReportOnlyCsp() {
+    return readGlobalHeaders().match(/^[ \t]+Content-Security-Policy-Report-Only:[ \t]*(.+)$/im)?.[1] ?? '';
+}
+
+function readDirectives(policy) {
+    return Object.fromEntries(policy.split(';').filter(part => part.trim()).map(part => {
+        const [key, ...values] = part.trim().split(/\s+/);
+        return [key, values];
+    }));
+}
 
 testRunner.addSuite("Security headers — Content-Security-Policy", {
 
-    "declara una CSP (report-only o enforcing)"() {
-        testRunner.assert(!!readCsp(), 'debe existir una cabecera Content-Security-Policy[-Report-Only]');
+    "declara exactamente una cabecera de cada tipo bajo /*"() {
+        const entries = readGlobalHeaders().match(/^[ \t]+Content-Security-Policy(?:-Report-Only)?:/gim) || [];
+        expect(entries).toHaveLength(2);
+        expect(readEnforcingCsp()).not.toBe('');
+        expect(readReportOnlyCsp()).not.toBe('');
+    },
+
+    "enforcing exige scripts externos y conserva los estilos actuales"() {
+        const policy = readDirectives(readEnforcingCsp());
+        expect(policy['script-src']).toContain("'self'");
+        expect(policy['script-src']).not.toContain("'unsafe-inline'");
+        expect(policy['script-src']).not.toContain("'unsafe-eval'");
+        expect(policy['style-src']).toContain("'unsafe-inline'");
+        expect(policy['connect-src'].some(source => source.startsWith('http://'))).toBe(false);
+        expect(read('_headers')).not.toContain('100.91.16.14');
+    },
+
+    "report-only replica enforcing con una restricción adicional de estilos"() {
+        const enforcing = readDirectives(readEnforcingCsp());
+        const report = readDirectives(readReportOnlyCsp());
+        expect(report['script-src']).not.toContain("'unsafe-inline'");
+        expect(report['script-src']).not.toContain("'unsafe-eval'");
+        expect(report['style-src']).not.toContain("'unsafe-inline'");
+        expect(report).toEqual({
+            ...enforcing,
+            'style-src': enforcing['style-src'].filter(source => source !== "'unsafe-inline'"),
+        });
     },
 
     "fija un default-src restrictivo a 'self'"() {
-        testRunner.assert(/default-src\s+'self'/i.test(readCsp()),
+        testRunner.assert(/default-src\s+'self'/i.test(readEnforcingCsp()),
             "default-src 'self' como base por defecto");
     },
 
     "bloquea plugins, base-uri y framing externo"() {
-        const csp = readCsp();
+        const csp = readEnforcingCsp();
         testRunner.assert(/object-src\s+'none'/i.test(csp), "object-src 'none' (sin Flash/applets)");
         testRunner.assert(/base-uri\s+'self'/i.test(csp), "base-uri 'self' (anti base-tag hijack)");
         testRunner.assert(/frame-ancestors\s+'none'/i.test(csp), "frame-ancestors 'none' (anti-clickjacking)");
     },
 
     "permite los orígenes de Firebase y los CDNs de scripts"() {
-        const csp = readCsp();
+        const csp = readEnforcingCsp();
         testRunner.assert(/script-src[^;]*gstatic\.com/i.test(csp), 'script-src debe permitir el SDK de Firebase (gstatic)');
         testRunner.assert(/script-src[^;]*cdn\.jsdelivr\.net/i.test(csp), 'script-src debe permitir jsdelivr (iconos)');
     },
 
     "permite conectar a Firebase, clima y el webhook de OCR"() {
-        const csp = readCsp();
+        const csp = readEnforcingCsp();
         testRunner.assert(/connect-src[^;]*googleapis\.com/i.test(csp), 'connect-src debe permitir Firestore/Storage/Auth (googleapis)');
         testRunner.assert(/connect-src[^;]*api\.weatherapi\.com/i.test(csp), 'connect-src debe permitir weatherapi');
         testRunner.assert(/connect-src[^;]*n8n\.erlin\.do/i.test(csp), 'connect-src debe permitir el webhook de caja chica (n8n)');
     },
 
     "permite la señalización WebRTC P2P"() {
-        testRunner.assert(/connect-src[^;]*wss:\/\/p2p\.erlin\.do/i.test(readCsp()),
+        testRunner.assert(/connect-src[^;]*wss:\/\/p2p\.erlin\.do/i.test(readEnforcingCsp()),
             'connect-src debe permitir wss://p2p.erlin.do');
     },
 
     "permite la foto de Google en imágenes y en fetch del Service Worker"() {
-        const directives = readCsp().split(';').map(value => value.trim().split(/\s+/));
+        const directives = readEnforcingCsp().split(';').map(value => value.trim().split(/\s+/));
         for (const name of ['img-src', 'connect-src']) {
             const directive = directives.find(parts => parts[0] === name) || [];
             testRunner.assert(directive.includes('https://lh3.googleusercontent.com'),
@@ -127,7 +152,7 @@ testRunner.addSuite("Security headers — Content-Security-Policy", {
     },
 
     "permite el espejo de caja chica en Supabase y el beacon de analytics"() {
-        const csp = readCsp();
+        const csp = readEnforcingCsp();
         testRunner.assert(/connect-src[^;]*supabase\.co/i.test(csp),
             'connect-src debe permitir el mirror de caja chica (*.supabase.co)');
         testRunner.assert(/script-src[^;]*static\.cloudflareinsights\.com/i.test(csp),
@@ -137,7 +162,7 @@ testRunner.addSuite("Security headers — Content-Security-Policy", {
     },
 
     "permite el popup de inicio de sesión de Google"() {
-        const csp = readCsp();
+        const csp = readEnforcingCsp();
         testRunner.assert(/frame-src[^;]*accounts\.google\.com/i.test(csp), 'frame-src debe permitir accounts.google.com (signInWithPopup)');
         testRunner.assert(/frame-src[^;]*firebaseapp\.com/i.test(csp), 'frame-src debe permitir el authDomain (*.firebaseapp.com)');
     }

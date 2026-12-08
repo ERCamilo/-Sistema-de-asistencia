@@ -1,3 +1,4 @@
+import './SettingsDomActions.js';
 /**
  * SettingsCalendarTab.js - Componente de la pestaña Calendario
  * Estilo visual: SyncCenter (stg-* classes)
@@ -12,6 +13,13 @@ export function SettingsTabCalendar(context) {
     }
     const settings = context.payrollSettings || state.settings;
     const icons = context.icons;
+    return (renderSettingsPayCalendar(icons, settings) +
+        renderSettingsPayCalendarHelp(settings, context) +
+        renderSettingsPayrollFactors(state, icons) +
+        renderSettingsDeductionPercentage(settings));
+}
+
+function renderSettingsPayCalendar(icons, settings) {
     return `
                 <!-- Panel Integrado de Calendario y Fechas -->
                 <div class="stg-panel">
@@ -40,7 +48,7 @@ export function SettingsTabCalendar(context) {
                                     <input type="date" id="settingsPeriodStart"
                                            value="${settings.payPeriod?.periodStart || ''}"${' '}
                                            class="form-input"
-                                           onchange="updatePayPeriod('periodStart', this.value)">
+                                           data-ui-change="updatePayPeriod" data-ui-arg="periodStart">
                                 </div>
                                 <div class="form-group" style="margin-bottom: 12px;">
                                     <label class="form-label" for="settingsPeriodLength" style="font-size: 0.8rem;">Duración (Días)</label>
@@ -48,18 +56,22 @@ export function SettingsTabCalendar(context) {
                                            value="${settings.payPeriod?.periodLength || 21}"${' '}
                                            min="1" max="60"
                                            class="form-input"
-                                           onchange="updatePayPeriod('periodLength', this.value)">
+                                           data-ui-change="updatePayPeriod" data-ui-arg="periodLength">
                                 </div>
                                 <div class="form-group" style="margin: 0;">
                                     <label class="form-label" for="settingsPayDay" style="font-size: 0.8rem;">Día de Pago (Opcional)</label>
                                     <input type="date" id="settingsPayDay"
                                            value="${settings.payPeriod?.payDay || ''}"${' '}
                                            class="form-input"
-                                           onchange="updatePayPeriod('payDay', this.value)">
+                                           data-ui-change="updatePayPeriod" data-ui-arg="payDay">
                                 </div>
                             </div>
                             
-                            <div class="stg-callout">
+`;
+}
+
+function renderSettingsPayCalendarHelp(settings, context) {
+    return `                            <div class="stg-callout">
                                 <strong>Sincronización Interactiva:</strong> Usa los botones del calendario a la derecha para seleccionar fechas directamente de forma gráfica sin usar estos campos.
                             </div>
                             <div style="margin-top: auto; font-size: 0.75rem; color: var(--stg-text-secondary); text-align: center; background: var(--stg-card-bg); padding: 8px; border-radius: 6px;">
@@ -111,7 +123,11 @@ export function SettingsTabCalendar(context) {
                                        style="flex: 1;">
                                 <span style="color: #94a3b8; font-size: 0.875rem;">×</span>
                             </div>
-                            <div style="font-size: 0.73rem; color: var(--stg-text-secondary); margin-top: 8px;">
+`;
+}
+
+function renderSettingsPayrollFactors(state, icons) {
+    return `                            <div style="font-size: 0.73rem; color: var(--stg-text-secondary); margin-top: 8px;">
                                 Ejemplo: Factor 2 = doble pago, Factor 1.5 = pago y medio
                             </div>
                         </div>
@@ -158,7 +174,11 @@ export function SettingsTabCalendar(context) {
                                   title="Este porcentaje se aplicará automáticamente al agregar deducciones">i</span>
                         </label>
                         <div style="display: flex; align-items: center; gap: 12px;">
-                            <input type="number" inputmode="decimal" 
+`;
+}
+
+function renderSettingsDeductionPercentage(settings) {
+    return `                            <input type="number" inputmode="decimal"
                                    id="defaultDeductionPercentage" 
                                        value="${settings.defaultDeductionPercentage ?? 2}"${' '}
                                    min="0" 

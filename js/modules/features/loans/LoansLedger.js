@@ -1,3 +1,4 @@
+import './LoansDomActions.js';
 /**
  * 💵 LoansLedger — Template for the Cuentas-por-Cobrar view.
  *
@@ -187,6 +188,39 @@ function renderLedgerOverview() {
         totalActiveInterest, totalHistoricalInterest, totalHistoricalDue, totalHistoricalPaid, closedLoansCount
     } = data;
 
+    const baseList = selectLedgerBaseList({ displayMode, filterView, data, scopedState, allWithDebt, allInactive, inactiveWithDebt });
+
+    const filtered = filterEmployeeLoans(baseList, { search, amountFilter, dateFilter });
+    const sorted = sortEmployeeLoans(filtered, sortBy, sortOrder);
+
+    const hasActiveFilters = Boolean(amountFilter !== 'all' || dateFilter !== 'all');
+    const activeFilterCount = (amountFilter !== 'all' ? 1 : 0) + (dateFilter !== 'all' ? 1 : 0);
+
+    const filteredInactive = search
+        ? allInactive.filter(e =>
+            (e.name || '').toLowerCase().includes(search) ||
+            (e.number || '').toLowerCase().includes(search))
+        : allInactive;
+
+    // Pantalla principal nueva (maqueta): línea del mes, avisos y resumen de cartera.
+    // «Vista anterior» (por dispositivo) vuelve a las tarjetas de siempre.
+    const portfolio = useAccountView() ? buildPortfolioModel(scopedState.employees || []) : null;
+
+    return (renderLedgerMainContent({
+        portfolio, totalExposure, totalHistoricalDue, totalPaid, totalHistoricalPaid, totalActiveInterest,
+        totalHistoricalInterest, allWithDebt, inactiveWithDebt, totalLoans, closedLoansCount, scopedState,
+        ledger, filterView, displayMode, sortBy, sortOrder, amountFilter, dateFilter, showFilterMenu,
+        activeFilterCount, sorted, baseList, activeLoanCount, totalLoanCount, inactiveEmpLoanCount,
+        settledLoanCount, allInactive, search, hasActiveFilters, filteredInactive
+    }) +
+        renderLedgerSidebarAndOverlays({
+            portfolio, totalHistoricalDue, totalExposure, totalHistoricalPaid, totalPaid,
+            totalHistoricalInterest, totalActiveInterest, inactiveWithDebt, allInactive, allWithDebt,
+            closedLoansCount, totalLoans
+        }));
+}
+
+function selectLedgerBaseList({ displayMode, filterView, data, scopedState, allWithDebt, allInactive, inactiveWithDebt }) {
     // Seleccionar lista según displayMode y filterView
     let baseList = [];
     if (displayMode === 'individual') {
@@ -209,23 +243,16 @@ function renderLedgerOverview() {
             baseList = allWithDebt;
         }
     }
+    return baseList;
+}
 
-    const filtered = filterEmployeeLoans(baseList, { search, amountFilter, dateFilter });
-    const sorted = sortEmployeeLoans(filtered, sortBy, sortOrder);
-
-    const hasActiveFilters = Boolean(amountFilter !== 'all' || dateFilter !== 'all');
-    const activeFilterCount = (amountFilter !== 'all' ? 1 : 0) + (dateFilter !== 'all' ? 1 : 0);
-
-    const filteredInactive = search
-        ? allInactive.filter(e =>
-            (e.name || '').toLowerCase().includes(search) ||
-            (e.number || '').toLowerCase().includes(search))
-        : allInactive;
-
-    // Pantalla principal nueva (maqueta): línea del mes, avisos y resumen de cartera.
-    // «Vista anterior» (por dispositivo) vuelve a las tarjetas de siempre.
-    const portfolio = useAccountView() ? buildPortfolioModel(scopedState.employees || []) : null;
-
+function renderLedgerMainContent({
+    portfolio, totalExposure, totalHistoricalDue, totalPaid, totalHistoricalPaid, totalActiveInterest,
+    totalHistoricalInterest, allWithDebt, inactiveWithDebt, totalLoans, closedLoansCount, scopedState,
+    ledger, filterView, displayMode, sortBy, sortOrder, amountFilter, dateFilter, showFilterMenu,
+    activeFilterCount, sorted, baseList, activeLoanCount, totalLoanCount, inactiveEmpLoanCount,
+    settledLoanCount, allInactive, search, hasActiveFilters, filteredInactive
+}) {
     return `
         <div class="loans-overview${portfolio ? ' is-portfolio' : ''}">
             <main class="loans-overview__main">
@@ -234,7 +261,99 @@ function renderLedgerOverview() {
                 ${PortfolioMonthLine(portfolio)}
                 ${PortfolioAlerts(portfolio)}
                 ${renderLoanHistoryPanel({ scope: 'general', mode: 'general', employees: portfolio.employees, timeline: portfolio.timeline, defaults: { open: readLoanUiMemory().historyOpen ?? false, view: readLoanUiMemory().historyView ?? 'period' }, variant: 'portfolio' })}
-                ` : `
+                ` : (renderLedgerMobileSummary({
+                    totalExposure, totalHistoricalDue, totalPaid, totalHistoricalPaid, totalActiveInterest,
+                    totalHistoricalInterest, allWithDebt, inactiveWithDebt, totalLoans, closedLoansCount,
+                    scopedState
+                }) +
+                    renderLedgerPortfolioIntroduction(scopedState, inactiveWithDebt))}
+
+                ${portfolio ? `
+                ${PortfolioToolbar({
+                    ledger, filterView, displayMode, sortBy, sortOrder, amountFilter, dateFilter, showFilterMenu, activeFilterCount,
+                    shown: sorted.length, total: baseList.length,
+                    counts: displayMode === 'individual'
+                        ? { active: activeLoanCount, all: totalLoanCount, 'inactive-emp': inactiveEmpLoanCount, settled: settledLoanCount }
+                        : { active: allWithDebt.length, all: allWithDebt.length + allInactive.length, 'inactive-emp': inactiveWithDebt.length, settled: allInactive.length }
+                })}
+                ${PortfolioList(sorted, { employees: scopedState.employees || [], filterView, search, hasFilters: hasActiveFilters })}
+                ${filterView === 'active' ? PortfolioSettled({ total: allInactive.length, items: filteredInactive }, { open: Boolean(ledger.showInactiveHistory), employees: scopedState.employees || [] }) : ''}
+                ` : (renderLedgerToolbar({
+                    filterView, displayMode, activeLoanCount, allWithDebt, totalLoanCount, allInactive,
+                    inactiveEmpLoanCount, inactiveWithDebt, settledLoanCount
+                }) +
+                    renderLedgerPickerActions(ledger, sortBy, sortOrder) +
+                    renderLedgerAdvancedFilters({
+                        hasActiveFilters, showFilterMenu, activeFilterCount, sorted, baseList, displayMode,
+                        amountFilter, dateFilter
+                    }) +
+                    renderLedgerResults(sorted, search, hasActiveFilters, sortBy, displayMode) +
+                    renderLedgerInactiveAccounts(filterView, allInactive, ledger, filteredInactive))}
+            </main>
+
+`;
+}
+
+function renderLedgerSidebarAndOverlays({
+    portfolio, totalHistoricalDue, totalExposure, totalHistoricalPaid, totalPaid, totalHistoricalInterest,
+    totalActiveInterest, inactiveWithDebt, allInactive, allWithDebt, closedLoansCount, totalLoans
+}) {
+    return `            ${portfolio ? `<aside class="loans-overview__summary lp-aside" aria-label="Resumen de cartera">${PortfolioSummary(portfolio)}</aside>` : `
+            <aside class="loans-overview__summary" aria-label="Resumen de préstamos / adelantos">
+                <div class="loans-overview__summary-header">
+                    <span>Resumen de cartera</span>
+                    <strong>Actualizado al período vigente</strong>
+                </div>
+                <table>
+                    <tbody>
+                        <tr title="Saldo pendiente:&#10;Dinero total que los empleados todavía deben a la empresa hoy.&#10;&#10;Fórmula:&#10;Saldo pendiente = (Capital prestado + Intereses) − Total pagado&#10;&#10;* Total facturado = Todo el dinero prestado más intereses generados desde el primer día.">
+                            <th scope="row">
+                                Saldo pendiente
+                                <small>Total facturado ${formatCurrency(totalHistoricalDue)}</small>
+                            </th>
+                            <td>${formatCurrency(totalExposure)}</td>
+                        </tr>
+                        <tr title="Total pagado:&#10;Dinero real que ya fue cobrado o descontado de nómina en los préstamos activos.&#10;&#10;Fórmula:&#10;Total pagado = Suma de todos los abonos registrados.&#10;&#10;* Total histórico = Incluye también préstamos pasados ya saldados.">
+                            <th scope="row">
+                                Total pagado
+                                <small>Histórico ${formatCurrency(totalHistoricalPaid)}</small>
+                            </th>
+                            <td>${formatCurrency(totalPaid)}</td>
+                        </tr>
+                        <tr title="Interés activo:&#10;Ganancia o recargo financiero total sobre los préstamos vigentes.&#10;&#10;Fórmula:&#10;Interés activo = Interés pactado original + Intereses por refinanciamiento.&#10;&#10;* Histórico = Todos los intereses generados a lo largo del tiempo.">
+                            <th scope="row">
+                                Interés activo
+                                <small>Histórico ${formatCurrency(totalHistoricalInterest)}</small>
+                            </th>
+                            <td>${formatCurrency(totalActiveInterest)}</td>
+                        </tr>
+                        <tr title="Empleados con deuda:&#10;Cantidad de personas con préstamos pendientes de cobro (activos y exempleados inactivos).&#10;&#10;* Inactivos = Exempleados que aún deben dinero a la empresa.">
+                            <th scope="row">
+                                Empleados con deuda
+                                <small>${inactiveWithDebt.length} inactivos · ${allInactive.length} cuentas saldadas</small>
+                            </th>
+                            <td>${allWithDebt.length}</td>
+                        </tr>
+                        <tr title="Préstamos activos:&#10;Préstamos abiertos en este momento en proceso de pago.&#10;&#10;* Cerrados = Préstamos ya saldados al 100% o anulados.">
+                            <th scope="row">
+                                Préstamos activos
+                                <small>${closedLoansCount} cerrados</small>
+                            </th>
+                            <td>${totalLoans}</td>
+                        </tr>
+                    </tbody>
+                </table>
+                <p>Pasa el cursor sobre cualquier métrica para ver su explicación y fórmula de cálculo.</p>
+            </aside>`}
+        </div>
+    `;
+}
+
+function renderLedgerMobileSummary({
+    totalExposure, totalHistoricalDue, totalPaid, totalHistoricalPaid, totalActiveInterest,
+    totalHistoricalInterest, allWithDebt, inactiveWithDebt, totalLoans, closedLoansCount, scopedState
+}) {
+    return `
                 <div class="loans-overview__mobile-kpis">
                     ${kpiCard(
                         'Saldo pendiente',
@@ -285,7 +404,11 @@ function renderLedgerOverview() {
 
                 ${renderLoanDuplicateReview({ scope: 'general', employees: scopedState.employees || [] })}
 
-                ${ConsolidationsBanner(scopedState.employees || [])}
+`;
+}
+
+function renderLedgerPortfolioIntroduction(scopedState, inactiveWithDebt) {
+    return `                ${ConsolidationsBanner(scopedState.employees || [])}
                 ${BackfillBanner(scopedState.employees || [])}
                 ${ReviewPaymentsPanel(scopedState.employees || [])}
 
@@ -301,19 +424,14 @@ function renderLedgerOverview() {
                     </div>
                 ` : ''}
 
-                `}
+                `;
+}
 
-                ${portfolio ? `
-                ${PortfolioToolbar({
-                    ledger, filterView, displayMode, sortBy, sortOrder, amountFilter, dateFilter, showFilterMenu, activeFilterCount,
-                    shown: sorted.length, total: baseList.length,
-                    counts: displayMode === 'individual'
-                        ? { active: activeLoanCount, all: totalLoanCount, 'inactive-emp': inactiveEmpLoanCount, settled: settledLoanCount }
-                        : { active: allWithDebt.length, all: allWithDebt.length + allInactive.length, 'inactive-emp': inactiveWithDebt.length, settled: allInactive.length }
-                })}
-                ${PortfolioList(sorted, { employees: scopedState.employees || [], filterView, search, hasFilters: hasActiveFilters })}
-                ${filterView === 'active' ? PortfolioSettled({ total: allInactive.length, items: filteredInactive }, { open: Boolean(ledger.showInactiveHistory), employees: scopedState.employees || [] }) : ''}
-                ` : `
+function renderLedgerToolbar({
+    filterView, displayMode, activeLoanCount, allWithDebt, totalLoanCount, allInactive, inactiveEmpLoanCount,
+    inactiveWithDebt, settledLoanCount
+}) {
+    return `
                 <!-- Toolbar de Vistas, Búsqueda, Filtros y Orden -->
                 <div class="loans-toolbar-card" style="background: #1e293b; border-radius: 12px; padding: 14px 16px; margin-bottom: 20px; border: 1px solid #334155; display: flex; flex-direction: column; gap: 12px;">
                     <!-- Fila 1: Pestañas de Vistas de Cartera + Selector de Modo + Agregar nuevo -->
@@ -365,7 +483,11 @@ function renderLedgerOverview() {
                             </button>
                         </div>
 
-                        <button type="button" data-app-fn="openLoansEmployeePicker"
+`;
+}
+
+function renderLedgerPickerActions(ledger, sortBy, sortOrder) {
+    return `                        <button type="button" data-app-fn="openLoansEmployeePicker"
                                 style="padding: 8px 16px; background: #f59e0b; color: #000; border: none; border-radius: 8px; font-weight: 800; font-size: 0.85rem; cursor: pointer; display: inline-flex; align-items: center; gap: 8px; transition: filter 0.15s; margin-left: auto;">
                             ${icons.get('add', { size: 16 })} Agregar nuevo
                         </button>
@@ -377,10 +499,10 @@ function renderLedgerOverview() {
                             <input type="text" autocomplete="off"
                                     placeholder="🔍 Buscar empleado por nombre o número..."
                                     value="${escapeAttr(ledger.search || '')}"
-                                    oninput="setLoansSearch(this.value)"
+                                    data-ui-input="setLoansSearch"
                                     style="width: 100%; padding: 9px 34px 9px 12px; background: #0f172a; border: 1px solid #334155; border-radius: 8px; color: #f1f5f9; font-size: 0.88rem;">
                             ${ledger.search ? `
-                                <button type="button" onclick="setLoansSearch('')" title="Limpiar búsqueda"
+                                <button type="button" data-ui-click="clearLoansSearch" title="Limpiar búsqueda"
                                         style="position: absolute; right: 8px; top: 50%; transform: translateY(-50%); background: transparent; border: none; color: #94a3b8; font-size: 0.95rem; cursor: pointer; padding: 2px 4px;">
                                     ✕
                                 </button>
@@ -411,7 +533,14 @@ function renderLedgerOverview() {
                             </button>`).join('')}
                         </div>
 
-                        <!-- Botón Toggle de Filtros Avanzados -->
+`;
+}
+
+function renderLedgerAdvancedFilters({
+    hasActiveFilters, showFilterMenu, activeFilterCount, sorted, baseList, displayMode, amountFilter,
+    dateFilter
+}) {
+    return `                        <!-- Botón Toggle de Filtros Avanzados -->
                         <button type="button" data-app-fn="toggleLoansFilterMenu"
                                 class="loan-filter-toggle-btn ${hasActiveFilters || showFilterMenu ? 'active' : ''}"
                                 style="padding: 8px 12px; background: ${showFilterMenu ? 'rgba(6, 182, 212, 0.15)' : '#0f172a'}; border: 1px solid ${showFilterMenu ? '#06b6d4' : '#334155'}; border-radius: 8px; color: ${showFilterMenu ? '#06b6d4' : '#f1f5f9'}; font-size: 0.82rem; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;">
@@ -431,7 +560,7 @@ function renderLedgerOverview() {
                         <!-- Filtro por Monto -->
                         <div style="display: flex; align-items: center; gap: 8px;">
                             <label style="font-size: 0.75rem; color: #94a3b8; font-weight: 600;">Filtrar Monto:</label>
-                            <select onchange="setLoansAmountFilter(this.value)"
+                            <select data-ui-change="setLoansAmountFilter"
                                     style="background: #1e293b; color: #f1f5f9; border: 1px solid #334155; border-radius: 6px; padding: 5px 8px; font-size: 0.8rem;">
                                 <option value="all" ${amountFilter === 'all' ? 'selected' : ''}>Todos los montos</option>
                                 <option value="under5k" ${amountFilter === 'under5k' ? 'selected' : ''}>Menor a $5,000</option>
@@ -443,7 +572,7 @@ function renderLedgerOverview() {
                         <!-- Filtro por Fecha de Último Préstamo -->
                         <div style="display: flex; align-items: center; gap: 8px;">
                             <label style="font-size: 0.75rem; color: #94a3b8; font-weight: 600;">Filtrar Fecha:</label>
-                            <select onchange="setLoansDateFilter(this.value)"
+                            <select data-ui-change="setLoansDateFilter"
                                     style="background: #1e293b; color: #f1f5f9; border: 1px solid #334155; border-radius: 6px; padding: 5px 8px; font-size: 0.8rem;">
                                 <option value="all" ${dateFilter === 'all' ? 'selected' : ''}>Cualquier fecha</option>
                                 <option value="30d" ${dateFilter === '30d' ? 'selected' : ''}>Últimos 30 días</option>
@@ -462,7 +591,11 @@ function renderLedgerOverview() {
                     ` : ''}
                 </div>
 
-                <!-- Employee list / Loans list -->
+`;
+}
+
+function renderLedgerResults(sorted, search, hasActiveFilters, sortBy, displayMode) {
+    return `                <!-- Employee list / Loans list -->
                 ${sorted.length === 0 ? `
                 <div style="text-align: center; padding: 60px 20px; background: #1e293b; border-radius: 12px; border: 1px solid #334155;">
                     <div style="font-size: 3rem; margin-bottom: 12px; opacity: 0.4;">${icons.get('payroll')}</div>
@@ -477,12 +610,104 @@ function renderLedgerOverview() {
 
                     if (displayMode === 'individual') {
                         // Tarjeta individual por préstamo (desglosada por unidad)
-                        return `
+                        return renderLedgerLoanRecord(item, isNumberSorted, loanDates, isAmountSorted);
+                    }
+
+                    // Tarjeta agrupada por empleado
+                    return `
+                    <div role="button" tabindex="0"
+                         data-app-fn="selectLoansEmployee" data-arg="${item.employeeId}"
+                         style="background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; cursor: pointer; transition: all 0.15s; display: flex; align-items: center; gap: 10px;"
+                         class="hover-accent-border">
+                        <!-- Number avatar -->
+                        <div style="width: 36px; height: 36px; background: ${isNumberSorted ? 'rgba(6, 182, 212, 0.18)' : 'rgba(245,158,11,0.12)'}; border: ${isNumberSorted ? '1px solid rgba(6, 182, 212, 0.4)' : 'none'}; border-radius: 8px; display: flex; align-items: center; justify-content: center; color: ${isNumberSorted ? '#06b6d4' : '#f59e0b'}; font-weight: 800; font-size: 0.8rem; flex-shrink: 0;">
+                            ${item.number || '?'}
+                        </div>
+                        <!-- Name + sub-line, takes whatever space is left -->
+                        <div style="flex: 1; min-width: 0;">
+                            <div style="display: flex; align-items: center; gap: 7px; min-width: 0;">
+                                <span style="color: #f1f5f9; font-weight: 700; font-size: 0.9rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${escapeHTML(item.name)}</span>
+                                ${item.active === false ? '<span class="loan-employee-status loan-employee-status--inactive">Inactivo</span>' : ''}
+                            </div>
+                            <div style="color: #94a3b8; font-size: 0.72rem; margin-top: 2px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center;">
+                                <span>${item.loanCount} préstamo${item.loanCount === 1 ? '' : 's'}</span>
+                                <span>·</span>
+                                <span>Pagado ${formatCurrency(item.totalPaid)}</span>
+                                ${loanDates}
+                            </div>
+                        </div>
+                        <!-- Balance pinned to the right -->
+                        <div style="text-align: right; flex-shrink: 0;"
+                             title="Saldo pendiente: ${formatCurrency(item.totalBalance)} (Falta por pagar)&#10;Total a devolver: ${formatCurrency(item.totalDue)} (Capital + Intereses)&#10;Total pagado: ${formatCurrency(item.totalPaid)}">
+                            <div style="font-size: 1.05rem; font-weight: 900; color: ${isAmountSorted ? '#f59e0b' : '#f1f5f9'}; line-height: 1.1;">${formatCurrency(item.totalBalance)}</div>
+                            <div style="font-size: 0.65rem; color: #64748b; text-transform: uppercase; letter-spacing: 0.04em;">de ${formatCurrency(item.totalDue)}</div>
+                        </div>
+                    </div>
+                    `;
+                }).join('')}
+
+`;
+}
+
+function renderLedgerInactiveAccounts(filterView, allInactive, ledger, filteredInactive) {
+    return `                <!-- Apartado colapsable: Cuentas Saldadas (Inactivas) -->
+                ${filterView === 'active' && allInactive.length > 0 ? `
+                <div style="margin-top: 30px; margin-bottom: 20px;">
+                    <button type="button" data-app-fn="toggleInactiveHistory"
+                            style="width: 100%; display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; background: #1e293b; border: 1px solid #334155; border-radius: 10px; color: #e2e8f0; font-weight: 700; font-size: 0.85rem; cursor: pointer; text-align: left; outline: none; transition: border-color 0.15s;"
+                            class="hover-muted-border">
+                        <div style="display: flex; align-items: center; gap: 8px;">
+                            <span style="color: rgb(16, 185, 115); display: inline-flex; align-items: center;">${icons.get('check', { size: 16 })}</span>
+                            <span>Historial de cuentas saldadas (${allInactive.length})</span>
+                        </div>
+                        <span style="font-size: 0.75rem; color: #64748b;">
+                            ${ledger.showInactiveHistory ? 'Ocultar ▲' : 'Mostrar ▼'}
+                        </span>
+                    </button>
+                    
+                    ${ledger.showInactiveHistory ? `
+                        <div style="margin-top: 8px;">
+                            ${filteredInactive.length === 0 ? `
+                                <div style="text-align: center; padding: 20px; color: #64748b; font-size: 0.85rem;">
+                                    No se encontraron cuentas saldadas que coincidan
+                                </div>
+                            ` : filteredInactive.map(emp => `
+                                <div role="button" tabindex="0"
+                                     data-app-fn="selectLoansEmployee" data-arg="${emp.employeeId}"
+                                     style="background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; cursor: pointer; transition: all 0.15s; display: flex; align-items: center; gap: 10px; opacity: 0.8;"
+                                     class="hover-loan-highlight">
+                                    <!-- Number avatar -->
+                                    <div style="width: 36px; height: 36px; background: rgba(16,185,115,0.12); border-radius: 8px; display: flex; align-items: center; justify-content: center; color: rgb(16, 185, 115); font-weight: 800; font-size: 0.8rem; flex-shrink: 0;">
+                                        ${emp.number || '?'}
+                                    </div>
+                                    <!-- Name + sub-line -->
+                                    <div style="flex: 1; min-width: 0;">
+                                        <div style="color: #e2e8f0; font-weight: 700; font-size: 0.9rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${escapeHTML(emp.name)}</div>
+                                        <div style="color: #94a3b8; font-size: 0.7rem; margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
+                                            ${emp.loanCount} préstamo${emp.loanCount === 1 ? '' : 's'} · Totalmente pagado
+                                        </div>
+                                    </div>
+                                    <!-- Total paid/due pinned to the right -->
+                                    <div style="text-align: right; flex-shrink: 0;"
+                                         title="Cuenta saldada:&#10;Total prestado y recuperado: ${formatCurrency(emp.totalPaid)}&#10;Saldo pendiente: $0.00">
+                                        <div style="font-size: 0.95rem; font-weight: 800; color: rgb(16, 185, 115); line-height: 1.1;">${formatCurrency(emp.totalPaid)}</div>
+                                        <div style="font-size: 0.6rem; color: #64748b; text-transform: uppercase;">recuperado</div>
+                                    </div>
+                                </div>
+                            `).join('')}
+                        </div>
+                    ` : ''}
+                </div>
+                ` : ''}
+                `;
+}
+
+function renderLedgerLoanRecord(item, isNumberSorted, loanDates, isAmountSorted) {
+    return `
                         <div role="button" tabindex="0"
                              data-app-fn="selectLoansEmployee" data-arg="${item.employeeId}"
                              style="background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; cursor: pointer; transition: all 0.15s; display: flex; align-items: center; gap: 10px;"
-                             onmouseover="this.style.borderColor='#06b6d4'"
-                             onmouseout="this.style.borderColor='#334155'">
+                             class="hover-accent-border">
                             <!-- Number avatar -->
                             <div style="width: 36px; height: 36px; background: ${isNumberSorted ? 'rgba(6, 182, 212, 0.18)' : 'rgba(245,158,11,0.12)'}; border: ${isNumberSorted ? '1px solid rgba(6, 182, 212, 0.4)' : 'none'}; border-radius: 8px; display: flex; align-items: center; justify-content: center; color: ${isNumberSorted ? '#06b6d4' : '#f59e0b'}; font-weight: 800; font-size: 0.8rem; flex-shrink: 0;">
                                 ${item.number || '?'}
@@ -512,145 +737,6 @@ function renderLedgerOverview() {
                             </div>
                         </div>
                         `;
-                    }
-
-                    // Tarjeta agrupada por empleado
-                    return `
-                    <div role="button" tabindex="0"
-                         data-app-fn="selectLoansEmployee" data-arg="${item.employeeId}"
-                         style="background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; cursor: pointer; transition: all 0.15s; display: flex; align-items: center; gap: 10px;"
-                         onmouseover="this.style.borderColor='#06b6d4'"
-                         onmouseout="this.style.borderColor='#334155'">
-                        <!-- Number avatar -->
-                        <div style="width: 36px; height: 36px; background: ${isNumberSorted ? 'rgba(6, 182, 212, 0.18)' : 'rgba(245,158,11,0.12)'}; border: ${isNumberSorted ? '1px solid rgba(6, 182, 212, 0.4)' : 'none'}; border-radius: 8px; display: flex; align-items: center; justify-content: center; color: ${isNumberSorted ? '#06b6d4' : '#f59e0b'}; font-weight: 800; font-size: 0.8rem; flex-shrink: 0;">
-                            ${item.number || '?'}
-                        </div>
-                        <!-- Name + sub-line, takes whatever space is left -->
-                        <div style="flex: 1; min-width: 0;">
-                            <div style="display: flex; align-items: center; gap: 7px; min-width: 0;">
-                                <span style="color: #f1f5f9; font-weight: 700; font-size: 0.9rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${escapeHTML(item.name)}</span>
-                                ${item.active === false ? '<span class="loan-employee-status loan-employee-status--inactive">Inactivo</span>' : ''}
-                            </div>
-                            <div style="color: #94a3b8; font-size: 0.72rem; margin-top: 2px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center;">
-                                <span>${item.loanCount} préstamo${item.loanCount === 1 ? '' : 's'}</span>
-                                <span>·</span>
-                                <span>Pagado ${formatCurrency(item.totalPaid)}</span>
-                                ${loanDates}
-                            </div>
-                        </div>
-                        <!-- Balance pinned to the right -->
-                        <div style="text-align: right; flex-shrink: 0;"
-                             title="Saldo pendiente: ${formatCurrency(item.totalBalance)} (Falta por pagar)&#10;Total a devolver: ${formatCurrency(item.totalDue)} (Capital + Intereses)&#10;Total pagado: ${formatCurrency(item.totalPaid)}">
-                            <div style="font-size: 1.05rem; font-weight: 900; color: ${isAmountSorted ? '#f59e0b' : '#f1f5f9'}; line-height: 1.1;">${formatCurrency(item.totalBalance)}</div>
-                            <div style="font-size: 0.65rem; color: #64748b; text-transform: uppercase; letter-spacing: 0.04em;">de ${formatCurrency(item.totalDue)}</div>
-                        </div>
-                    </div>
-                    `;
-                }).join('')}
-
-                <!-- Apartado colapsable: Cuentas Saldadas (Inactivas) -->
-                ${filterView === 'active' && allInactive.length > 0 ? `
-                <div style="margin-top: 30px; margin-bottom: 20px;">
-                    <button type="button" data-app-fn="toggleInactiveHistory"
-                            style="width: 100%; display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; background: #1e293b; border: 1px solid #334155; border-radius: 10px; color: #e2e8f0; font-weight: 700; font-size: 0.85rem; cursor: pointer; text-align: left; outline: none; transition: border-color 0.15s;"
-                            onmouseover="this.style.borderColor='#94a3b8'"
-                            onmouseout="this.style.borderColor='#334155'">
-                        <div style="display: flex; align-items: center; gap: 8px;">
-                            <span style="color: rgb(16, 185, 115); display: inline-flex; align-items: center;">${icons.get('check', { size: 16 })}</span>
-                            <span>Historial de cuentas saldadas (${allInactive.length})</span>
-                        </div>
-                        <span style="font-size: 0.75rem; color: #64748b;">
-                            ${ledger.showInactiveHistory ? 'Ocultar ▲' : 'Mostrar ▼'}
-                        </span>
-                    </button>
-                    
-                    ${ledger.showInactiveHistory ? `
-                        <div style="margin-top: 8px;">
-                            ${filteredInactive.length === 0 ? `
-                                <div style="text-align: center; padding: 20px; color: #64748b; font-size: 0.85rem;">
-                                    No se encontraron cuentas saldadas que coincidan
-                                </div>
-                            ` : filteredInactive.map(emp => `
-                                <div role="button" tabindex="0"
-                                     data-app-fn="selectLoansEmployee" data-arg="${emp.employeeId}"
-                                     style="background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; cursor: pointer; transition: all 0.15s; display: flex; align-items: center; gap: 10px; opacity: 0.8;"
-                                     onmouseover="this.style.borderColor='rgb(16, 185, 115)'; this.style.opacity='1'"
-                                     onmouseout="this.style.borderColor='#334155'; this.style.opacity='0.8'">
-                                    <!-- Number avatar -->
-                                    <div style="width: 36px; height: 36px; background: rgba(16,185,115,0.12); border-radius: 8px; display: flex; align-items: center; justify-content: center; color: rgb(16, 185, 115); font-weight: 800; font-size: 0.8rem; flex-shrink: 0;">
-                                        ${emp.number || '?'}
-                                    </div>
-                                    <!-- Name + sub-line -->
-                                    <div style="flex: 1; min-width: 0;">
-                                        <div style="color: #e2e8f0; font-weight: 700; font-size: 0.9rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${escapeHTML(emp.name)}</div>
-                                        <div style="color: #94a3b8; font-size: 0.7rem; margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
-                                            ${emp.loanCount} préstamo${emp.loanCount === 1 ? '' : 's'} · Totalmente pagado
-                                        </div>
-                                    </div>
-                                    <!-- Total paid/due pinned to the right -->
-                                    <div style="text-align: right; flex-shrink: 0;"
-                                         title="Cuenta saldada:&#10;Total prestado y recuperado: ${formatCurrency(emp.totalPaid)}&#10;Saldo pendiente: $0.00">
-                                        <div style="font-size: 0.95rem; font-weight: 800; color: rgb(16, 185, 115); line-height: 1.1;">${formatCurrency(emp.totalPaid)}</div>
-                                        <div style="font-size: 0.6rem; color: #64748b; text-transform: uppercase;">recuperado</div>
-                                    </div>
-                                </div>
-                            `).join('')}
-                        </div>
-                    ` : ''}
-                </div>
-                ` : ''}
-                `}
-            </main>
-
-            ${portfolio ? `<aside class="loans-overview__summary lp-aside" aria-label="Resumen de cartera">${PortfolioSummary(portfolio)}</aside>` : `
-            <aside class="loans-overview__summary" aria-label="Resumen de préstamos / adelantos">
-                <div class="loans-overview__summary-header">
-                    <span>Resumen de cartera</span>
-                    <strong>Actualizado al período vigente</strong>
-                </div>
-                <table>
-                    <tbody>
-                        <tr title="Saldo pendiente:&#10;Dinero total que los empleados todavía deben a la empresa hoy.&#10;&#10;Fórmula:&#10;Saldo pendiente = (Capital prestado + Intereses) − Total pagado&#10;&#10;* Total facturado = Todo el dinero prestado más intereses generados desde el primer día.">
-                            <th scope="row">
-                                Saldo pendiente
-                                <small>Total facturado ${formatCurrency(totalHistoricalDue)}</small>
-                            </th>
-                            <td>${formatCurrency(totalExposure)}</td>
-                        </tr>
-                        <tr title="Total pagado:&#10;Dinero real que ya fue cobrado o descontado de nómina en los préstamos activos.&#10;&#10;Fórmula:&#10;Total pagado = Suma de todos los abonos registrados.&#10;&#10;* Total histórico = Incluye también préstamos pasados ya saldados.">
-                            <th scope="row">
-                                Total pagado
-                                <small>Histórico ${formatCurrency(totalHistoricalPaid)}</small>
-                            </th>
-                            <td>${formatCurrency(totalPaid)}</td>
-                        </tr>
-                        <tr title="Interés activo:&#10;Ganancia o recargo financiero total sobre los préstamos vigentes.&#10;&#10;Fórmula:&#10;Interés activo = Interés pactado original + Intereses por refinanciamiento.&#10;&#10;* Histórico = Todos los intereses generados a lo largo del tiempo.">
-                            <th scope="row">
-                                Interés activo
-                                <small>Histórico ${formatCurrency(totalHistoricalInterest)}</small>
-                            </th>
-                            <td>${formatCurrency(totalActiveInterest)}</td>
-                        </tr>
-                        <tr title="Empleados con deuda:&#10;Cantidad de personas con préstamos pendientes de cobro (activos y exempleados inactivos).&#10;&#10;* Inactivos = Exempleados que aún deben dinero a la empresa.">
-                            <th scope="row">
-                                Empleados con deuda
-                                <small>${inactiveWithDebt.length} inactivos · ${allInactive.length} cuentas saldadas</small>
-                            </th>
-                            <td>${allWithDebt.length}</td>
-                        </tr>
-                        <tr title="Préstamos activos:&#10;Préstamos abiertos en este momento en proceso de pago.&#10;&#10;* Cerrados = Préstamos ya saldados al 100% o anulados.">
-                            <th scope="row">
-                                Préstamos activos
-                                <small>${closedLoansCount} cerrados</small>
-                            </th>
-                            <td>${totalLoans}</td>
-                        </tr>
-                    </tbody>
-                </table>
-                <p>Pasa el cursor sobre cualquier métrica para ver su explicación y fórmula de cálculo.</p>
-            </aside>`}
-        </div>
-    `;
 }
 
 /** Aviso «Completar datos» (fase D): número fijo, nómina de cobro y origen de abonos. */
@@ -1443,11 +1529,89 @@ function PaymentForm(loan, balance) {
             ? `Pagar ${formatCurrency(resolvedDraft.amount)}`
             : 'Guardar pago';
 
+    return (renderLoanPaymentFields({
+        isInstallmentLoan, charges, balance, resolvedDraft, nextPendingCuota, installmentDetail
+    }) +
+        renderLoanPaymentActions(loan, resolvedDraft, saveActionLabel, isInstallmentLoan));
+}
+
+function renderLoanPaymentFields({
+    isInstallmentLoan, charges, balance, resolvedDraft, nextPendingCuota, installmentDetail
+}) {
     return `
         <div class="loan-operation-form loan-operation-form--payment">
             <div class="loan-operation-form__title">Realizar pago</div>
 
-            ${isInstallmentLoan ? `
+            ${isInstallmentLoan ? (renderLoanPaymentInstallmentPicker(charges, balance, resolvedDraft) +
+                renderLoanPaymentInstallmentChecklist(charges, resolvedDraft) +
+                renderLoanPaymentPartialAmount(nextPendingCuota, resolvedDraft, installmentDetail)) : ''}
+
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-bottom: 10px;">
+                <div>
+                    <label style="font-size: 0.7rem; color: #94a3b8; display: block; margin-bottom: 4px;">Monto a pagar</label>
+                    <input type="number" inputmode="decimal" autocomplete="off"
+                           value="${resolvedDraft.amount || ''}" max="${balance}" min="0" step="0.01"
+                           data-ui-input="setPaymentDraftField" data-ui-arg="amount"
+                           placeholder="0.00"
+                           class="loan-payment-plan__amount"
+                           style="width: 100%; padding: 8px; background: #0f172a; border: 1px solid #334155; border-radius: 6px; color: #f1f5f9; font-size: 0.9rem;">
+                </div>
+                <div>
+                    <label style="font-size: 0.7rem; color: #94a3b8; display: block; margin-bottom: 4px;">Fecha</label>
+                    <input type="date" value="${resolvedDraft.date}"
+                           data-ui-change="setPaymentDraftField" data-ui-arg="date"
+                           style="width: 100%; padding: 8px; background: #0f172a; border: 1px solid #334155; border-radius: 6px; color: #f1f5f9; font-size: 0.9rem;">
+                </div>
+                <div>
+                    <label style="font-size: 0.7rem; color: #94a3b8; display: block; margin-bottom: 4px;">Concepto</label>
+                    <input type="text" value="${escapeAttr(resolvedDraft.note || '')}"
+                           data-ui-input="setPaymentDraftField" data-ui-arg="note"
+                           placeholder="opcional"
+                           style="width: 100%; padding: 8px; background: #0f172a; border: 1px solid #334155; border-radius: 6px; color: #f1f5f9; font-size: 0.9rem;">
+                </div>
+            </div>
+
+            <div style="margin: -2px 0 10px; color: #7f8b98; font-size: 0.68rem;">
+                ${resolvedDraft.amount >= balance
+                    ? 'El préstamo quedará saldado al registrar este pago.'
+                    : isInstallmentLoan
+                        ? 'Los pagos se aplican a las cuotas en orden cronológico de vencimiento.'
+                        : 'Si ingresas el saldo pendiente completo, el préstamo se saldará automáticamente.'}
+            </div>
+
+`;
+}
+
+function renderLoanPaymentActions(loan, resolvedDraft, saveActionLabel, isInstallmentLoan) {
+    return `            <div class="loan-payment-form__actions">
+                <button type="button"
+                        class="loan-payment-form__action loan-payment-form__action--save"
+                        data-app-fn="submitPayment"
+                        data-arg="${loan.id}"
+                        ${resolvedDraft.amount <= 0 ? 'disabled' : ''}>
+                    ${saveActionLabel}
+                </button>
+                ${isInstallmentLoan ? '' : `
+                    <button type="button"
+                            class="loan-payment-form__action loan-payment-form__action--total"
+                            data-app-fn="settleLoanByFullPayment"
+                            data-arg="${loan.id}">
+                        Pago total
+                    </button>
+                `}
+                <button type="button"
+                        class="loan-payment-form__action loan-payment-form__action--cancel"
+                        data-app-fn="togglePaymentForm"
+                        data-arg="${loan.id}">
+                    Cancelar
+                </button>
+            </div>
+        </div>
+    `;
+}
+
+function renderLoanPaymentInstallmentPicker(charges, balance, resolvedDraft) {
+    return `
                 <div style="margin-bottom: 14px;">
                     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
                         <span style="font-size: 0.72rem; color: #34d399; font-weight: 800; text-transform: uppercase; letter-spacing: 0.05em;">
@@ -1469,7 +1633,11 @@ function PaymentForm(loan, balance) {
                         </div>
                     </div>
 
-                    <!-- Checklist de cuotas -->
+`;
+}
+
+function renderLoanPaymentInstallmentChecklist(charges, resolvedDraft) {
+    return `                    <!-- Checklist de cuotas -->
                     <div class="loan-installments-checklist" style="display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow-y: auto; padding-right: 2px;">
                         ${charges.map((charge, idx) => {
                             const isChecked = idx < resolvedDraft.installmentCount;
@@ -1508,7 +1676,11 @@ function PaymentForm(loan, balance) {
                         }).join('')}
                     </div>
 
-                    <!-- Abono parcial / Monto diferente a la siguiente cuota -->
+`;
+}
+
+function renderLoanPaymentPartialAmount(nextPendingCuota, resolvedDraft, installmentDetail) {
+    return `                    <!-- Abono parcial / Monto diferente a la siguiente cuota -->
                     ${nextPendingCuota ? `
                         <div style="margin-top: 10px; padding: 10px 12px; background: #0f172a; border: 1px dashed #334155; border-radius: 8px;">
                             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
@@ -1524,7 +1696,7 @@ function PaymentForm(loan, balance) {
                                    value="${resolvedDraft.partialAmount || ''}"
                                    min="0" max="${nextPendingCuota.amount - 0.01}" step="0.01"
                                    placeholder="0.00 (menor a una cuota)"
-                                   oninput="setPaymentDraftField('partialAmount', this.value)"
+                                   data-ui-input="setPaymentDraftField" data-ui-arg="partialAmount"
                                    style="width: 100%; padding: 8px 10px; background: #1e293b; border: 1px solid #334155; border-radius: 6px; color: #f1f5f9; font-size: 0.88rem;">
                             <div style="margin-top: 4px; font-size: 0.68rem; color: #64748b;">
                                 Si el monto cubre la cuota completa (${formatCurrency(nextPendingCuota.amount)}), se seleccionará automáticamente la cuota.
@@ -1537,66 +1709,7 @@ function PaymentForm(loan, balance) {
                         <span style="color: #cbd5e1;">Monto total: <strong style="color: #34d399; font-size: 0.95rem;">${formatCurrency(resolvedDraft.amount)}</strong></span>
                     </div>
                 </div>
-            ` : ''}
-
-            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-bottom: 10px;">
-                <div>
-                    <label style="font-size: 0.7rem; color: #94a3b8; display: block; margin-bottom: 4px;">Monto a pagar</label>
-                    <input type="number" inputmode="decimal" autocomplete="off"
-                           value="${resolvedDraft.amount || ''}" max="${balance}" min="0" step="0.01"
-                           oninput="setPaymentDraftField('amount', this.value)"
-                           placeholder="0.00"
-                           class="loan-payment-plan__amount"
-                           style="width: 100%; padding: 8px; background: #0f172a; border: 1px solid #334155; border-radius: 6px; color: #f1f5f9; font-size: 0.9rem;">
-                </div>
-                <div>
-                    <label style="font-size: 0.7rem; color: #94a3b8; display: block; margin-bottom: 4px;">Fecha</label>
-                    <input type="date" value="${resolvedDraft.date}"
-                           onchange="setPaymentDraftField('date', this.value)"
-                           style="width: 100%; padding: 8px; background: #0f172a; border: 1px solid #334155; border-radius: 6px; color: #f1f5f9; font-size: 0.9rem;">
-                </div>
-                <div>
-                    <label style="font-size: 0.7rem; color: #94a3b8; display: block; margin-bottom: 4px;">Concepto</label>
-                    <input type="text" value="${escapeAttr(resolvedDraft.note || '')}"
-                           oninput="setPaymentDraftField('note', this.value)"
-                           placeholder="opcional"
-                           style="width: 100%; padding: 8px; background: #0f172a; border: 1px solid #334155; border-radius: 6px; color: #f1f5f9; font-size: 0.9rem;">
-                </div>
-            </div>
-
-            <div style="margin: -2px 0 10px; color: #7f8b98; font-size: 0.68rem;">
-                ${resolvedDraft.amount >= balance
-                    ? 'El préstamo quedará saldado al registrar este pago.'
-                    : isInstallmentLoan
-                        ? 'Los pagos se aplican a las cuotas en orden cronológico de vencimiento.'
-                        : 'Si ingresas el saldo pendiente completo, el préstamo se saldará automáticamente.'}
-            </div>
-
-            <div class="loan-payment-form__actions">
-                <button type="button"
-                        class="loan-payment-form__action loan-payment-form__action--save"
-                        data-app-fn="submitPayment"
-                        data-arg="${loan.id}"
-                        ${resolvedDraft.amount <= 0 ? 'disabled' : ''}>
-                    ${saveActionLabel}
-                </button>
-                ${isInstallmentLoan ? '' : `
-                    <button type="button"
-                            class="loan-payment-form__action loan-payment-form__action--total"
-                            data-app-fn="settleLoanByFullPayment"
-                            data-arg="${loan.id}">
-                        Pago total
-                    </button>
-                `}
-                <button type="button"
-                        class="loan-payment-form__action loan-payment-form__action--cancel"
-                        data-app-fn="togglePaymentForm"
-                        data-arg="${loan.id}">
-                    Cancelar
-                </button>
-            </div>
-        </div>
-    `;
+            `;
 }
 
 // ─── REPAYMENT CAPACITY METER (Fase 3: Alerta de Capacidad en Nómina) ─────────
@@ -1855,6 +1968,14 @@ function RefinanceForm(loan, balance, emp = null) {
         stateObj: state
     });
 
+    return (renderRefinanceTerms(remainingCapital, balance, basis, pendingInterest, isInstallments) +
+        renderRefinanceDetails({
+            basis, draft, isInstallments, baseAmount, interestToAdd, rate, newBalance, count,
+            approxInstallment, capacity, loan
+        }));
+}
+
+function renderRefinanceTerms(remainingCapital, balance, basis, pendingInterest, isInstallments) {
     return `
         <div class="loan-operation-form loan-operation-form--refinance">
             <div class="loan-operation-form__title">Refinanciar préstamo</div>
@@ -1902,18 +2023,25 @@ function RefinanceForm(loan, balance, emp = null) {
                 </div>
             </div>
 
-            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-bottom: 12px;">
+`;
+}
+
+function renderRefinanceDetails({
+    basis, draft, isInstallments, baseAmount, interestToAdd, rate, newBalance, count, approxInstallment,
+    capacity, loan
+}) {
+    return `            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-bottom: 12px;">
                 ${basis === 'pending' ? '' : `<div>
                     <label style="font-size: 0.72rem; color: #94a3b8; display: block; margin-bottom: 4px; font-weight: 600;">Tasa de interés (%)</label>
                     <input type="number" inputmode="decimal" autocomplete="off" value="${draft.interestRate || ''}"
                            min="0" max="${VALIDATION.MAX_INTEREST_PERCENT}" step="0.1"
-                           oninput="setRefinanceDraftField('interestRate', this.value)" placeholder="0"
+                           data-ui-input="setRefinanceDraftField" data-ui-arg="interestRate" placeholder="0"
                            style="width: 100%; padding: 8px; background: #0f172a; border: 1px solid #334155; border-radius: 6px; color: #f1f5f9; font-size: 0.9rem;">
                 </div>`}
                 ${isInstallments ? `
                 <div>
                     <label style="font-size: 0.72rem; color: #94a3b8; display: block; margin-bottom: 4px; font-weight: 600;">Frecuencia</label>
-                    <select onchange="setRefinanceDraftField('installmentFrequencyWeeks', this.value)"
+                    <select data-ui-change="setRefinanceDraftField" data-ui-arg="installmentFrequencyWeeks"
                             style="width: 100%; padding: 8px; background: #0f172a; border: 1px solid #334155; border-radius: 6px; color: #f1f5f9; font-size: 0.88rem;">
                         ${[1, 2, 3, 4].map(weeks => `<option value="${weeks}" ${Number(draft.installmentFrequencyWeeks || 2) === weeks ? 'selected' : ''}>Cada ${weeks} semana${weeks === 1 ? '' : 's'}</option>`).join('')}
                     </select>
@@ -1921,13 +2049,13 @@ function RefinanceForm(loan, balance, emp = null) {
                 <div>
                     <label style="font-size: 0.72rem; color: #94a3b8; display: block; margin-bottom: 4px; font-weight: 600;">Nuevas cuotas</label>
                     <input type="number" inputmode="numeric" value="${draft.installmentCount || 2}" min="1" max="${VALIDATION.MAX_INSTALLMENTS}" step="1"
-                           oninput="setRefinanceDraftField('installmentCount', this.value)"
+                           data-ui-input="setRefinanceDraftField" data-ui-arg="installmentCount"
                            style="width: 100%; padding: 8px; background: #0f172a; border: 1px solid #334155; border-radius: 6px; color: #f1f5f9; font-size: 0.9rem;">
                 </div>` : ''}
                 <div>
                     <label style="font-size: 0.72rem; color: #94a3b8; display: block; margin-bottom: 4px; font-weight: 600;">Nota (opcional)</label>
                     <input type="text" value="${escapeAttr(draft.note || '')}"
-                           oninput="setRefinanceDraftField('note', this.value)" placeholder="motivo"
+                           data-ui-input="setRefinanceDraftField" data-ui-arg="note" placeholder="motivo"
                            style="width: 100%; padding: 8px; background: #0f172a; border: 1px solid #334155; border-radius: 6px; color: #f1f5f9; font-size: 0.9rem;">
                 </div>
             </div>
@@ -1979,10 +2107,14 @@ function EmployeePickerOverlay() {
             (e.number || '').toLowerCase().includes(search))
         : all;
 
+    return renderLoanEmployeePickerDialog(ledger, filtered, search);
+}
+
+function renderLoanEmployeePickerDialog(ledger, filtered, search) {
     return `
         <div role="dialog" aria-modal="true"
              style="position: fixed; inset: 0; background: rgba(0,0,0,0.65); z-index: 9000; display: flex; align-items: center; justify-content: center; padding: 16px;"
-             onclick="if(event.target===this) closeLoansEmployeePicker()">
+             data-ui-click="closeLoansEmployeePicker">
             <div style="background: #1e293b; border: 1px solid #334155; border-radius: 14px; width: 100%; max-width: 520px; max-height: 80vh; display: flex; flex-direction: column; overflow: hidden;">
                 <div style="padding: 16px 18px; border-bottom: 1px solid #334155; display: flex; justify-content: space-between; align-items: center; gap: 12px;">
                     <div>
@@ -1996,7 +2128,7 @@ function EmployeePickerOverlay() {
                     <input type="text" autocomplete="off"
                            placeholder="🔍 Buscar empleado..."
                            value="${escapeAttr(ledger.pickerSearch || '')}"
-                           oninput="setLoansPickerSearch(this.value)"
+                           data-ui-input="setLoansPickerSearch"
                            style="width: 100%; padding: 10px 12px; background: #0f172a; border: 1px solid #334155; border-radius: 8px; color: #f1f5f9; font-size: 0.9rem;">
                 </div>
                 <div style="overflow-y: auto; padding: 8px;">
@@ -2008,8 +2140,7 @@ function EmployeePickerOverlay() {
                         <div role="button" tabindex="0"
                              data-app-fn="pickEmployeeForNewLoan" data-arg="${emp.id}"
                              style="display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 8px; cursor: pointer; transition: background 0.12s;"
-                             onmouseover="this.style.background='#0f172a'"
-                             onmouseout="this.style.background='transparent'">
+                             class="hover-loan-picker">
                             <div style="width: 36px; height: 36px; background: rgba(6,182,212,0.12); border-radius: 8px; display: flex; align-items: center; justify-content: center; color: #06b6d4; font-weight: 800; font-size: 0.85rem;">
                                 ${emp.number || '?'}
                             </div>
@@ -2062,6 +2193,13 @@ function NewLoanForm(emp = null) {
         stateObj: state
     });
 
+    const schedulePreview = renderInstallmentSchedulePreview(draft, isInstallments);
+
+    return (renderNewLoanInputs(draft, isInstallments) +
+        renderNewLoanScheduleAndActions(isInstallments, draft, schedulePreview, capacity));
+}
+
+function renderInstallmentSchedulePreview(draft, isInstallments) {
     // Preview installment schedule live as the user types
     let schedulePreview = '';
     if (isInstallments && draft.principal > 0 && draft.installmentCount >= 2 && draft.startDate) {
@@ -2087,7 +2225,10 @@ function NewLoanForm(emp = null) {
             `;
         } catch { /* draft invalid, no preview */ }
     }
+    return schedulePreview;
+}
 
+function renderNewLoanInputs(draft, isInstallments) {
     return `
         <div style="background: #1e293b; border: 1px solid #06b6d4; border-radius: 12px; padding: 18px; margin-bottom: 16px;">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px;">
@@ -2101,7 +2242,7 @@ function NewLoanForm(emp = null) {
                     <label style="font-size: 0.7rem; color: #94a3b8; display: block; margin-bottom: 4px;">Monto del capital</label>
                     <input type="number" inputmode="decimal" autocomplete="off"
                            value="${draft.principal || ''}" min="0" step="0.01"
-                           oninput="setLoanDraftField('principal', this.value)"
+                           data-ui-input="setLoanDraftField" data-ui-arg="principal"
                            placeholder="0.00"
                            style="width: 100%; padding: 8px; background: #0f172a; border: 1px solid #334155; border-radius: 6px; color: #f1f5f9; font-size: 0.9rem;">
                 </div>
@@ -2109,20 +2250,20 @@ function NewLoanForm(emp = null) {
                     <label style="font-size: 0.7rem; color: #94a3b8; display: block; margin-bottom: 4px;">Interés (%) <small style="color:#64748b;">max ${VALIDATION.MAX_INTEREST_PERCENT}</small></label>
                     <input type="number" inputmode="decimal" autocomplete="off"
                            value="${draft.interestRate || 0}" min="0" max="${VALIDATION.MAX_INTEREST_PERCENT}" step="0.1"
-                           oninput="setLoanDraftField('interestRate', this.value)"
+                           data-ui-input="setLoanDraftField" data-ui-arg="interestRate"
                            style="width: 100%; padding: 8px; background: #0f172a; border: 1px solid #334155; border-radius: 6px; color: #f1f5f9; font-size: 0.9rem;">
                 </div>
                 <div>
                     <label style="font-size: 0.7rem; color: #94a3b8; display: block; margin-bottom: 4px;">Fecha</label>
                     <input type="date" value="${draft.startDate}"
-                           onchange="setLoanDraftField('startDate', this.value)"
+                           data-ui-change="setLoanDraftField" data-ui-arg="startDate"
                            style="width: 100%; padding: 8px; background: #0f172a; border: 1px solid #334155; border-radius: 6px; color: #f1f5f9; font-size: 0.9rem;">
                 </div>
                 <div style="grid-column: 1 / -1;">
                     <label style="font-size: 0.7rem; color: #94a3b8; display: block; margin-bottom: 4px;">Concepto</label>
                     <input type="text" autocomplete="off"
                            value="${escapeAttr(draft.concept || '')}"
-                           oninput="setLoanDraftField('concept', this.value)"
+                           data-ui-input="setLoanDraftField" data-ui-arg="concept"
                            placeholder="Ej: Adelanto de quincena, préstamo médico, etc."
                            style="width: 100%; padding: 8px; background: #0f172a; border: 1px solid #334155; border-radius: 6px; color: #f1f5f9; font-size: 0.9rem;">
                 </div>
@@ -2140,18 +2281,22 @@ function NewLoanForm(emp = null) {
                 </button>
             </div>
 
-            ${isInstallments ? `
+`;
+}
+
+function renderNewLoanScheduleAndActions(isInstallments, draft, schedulePreview, capacity) {
+    return `            ${isInstallments ? `
                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 12px;">
                     <div>
                         <label style="font-size: 0.7rem; color: #94a3b8; display: block; margin-bottom: 4px;">Número de cuotas</label>
                         <input type="number" inputmode="numeric" autocomplete="off"
                                value="${draft.installmentCount || 4}" min="2" max="${VALIDATION.MAX_INSTALLMENTS}" step="1"
-                               oninput="setLoanDraftField('installmentCount', this.value)"
+                               data-ui-input="setLoanDraftField" data-ui-arg="installmentCount"
                                style="width: 100%; padding: 8px; background: #0f172a; border: 1px solid #334155; border-radius: 6px; color: #f1f5f9; font-size: 0.9rem;">
                     </div>
                     <div>
                         <label style="font-size: 0.7rem; color: #94a3b8; display: block; margin-bottom: 4px;">Cada cuántas semanas</label>
-                        <select onchange="setLoanDraftField('installmentFrequencyWeeks', this.value)"
+                        <select data-ui-change="setLoanDraftField" data-ui-arg="installmentFrequencyWeeks"
                                 style="width: 100%; padding: 8px; background: #0f172a; border: 1px solid #334155; border-radius: 6px; color: #f1f5f9; font-size: 0.9rem;">
                             ${VALIDATION.ALLOWED_FREQUENCY_WEEKS.map(w =>
                                 `<option value="${w}" ${Number(draft.installmentFrequencyWeeks) === w ? 'selected' : ''}>${w} semana${w === 1 ? '' : 's'}</option>`

@@ -1,3 +1,4 @@
+import './PayrollDomActions.js';
 import { buildPayrollLeaderAdjustments, renderPayrollLeaderAdjustments, rememberPayrollLeaderAdjustmentExpansion } from './PayrollLeaderAdjustments.js';
 import icons from '../../ui/IconSystem.js';
 import { stateManager } from '../../core/AppState.js';
@@ -569,11 +570,11 @@ function renderPayrollLeaderFilters(leaders, leaderId, hoursScope, selectId) {
     if (!leaders.length) return '';
     const active = leaders.find(leader => String(leader.id) === String(leaderId));
     return `<div class="payroll-review-filter-fields">
-        <label><span>Líder</span><select id="${selectId}" name="leaderFilter" aria-label="Filtrar por líder" onchange="PayrollUI.setLeaderFilter(this.value)">
+        <label><span>Líder</span><select id="${selectId}" name="leaderFilter" aria-label="Filtrar por líder" data-ui-change="setLeaderFilter">
             <option value="all" ${!active ? 'selected' : ''}>Todos</option>
             ${leaders.map(leader => `<option value="${escapeHTML(String(leader.id))}" ${String(leader.id) === String(leaderId) ? 'selected' : ''}>${escapeHTML(leader.name || 'Líder')}</option>`).join('')}
         </select></label>
-        ${active ? `<label><span>Incluir</span><select data-payroll-hours-scope name="leaderHoursScope" aria-label="Trabajo incluido en la nómina" onchange="PayrollUI.setLeaderHoursScope(this.value)">
+        ${active ? `<label><span>Incluir</span><select data-payroll-hours-scope name="leaderHoursScope" aria-label="Trabajo incluido en la nómina" data-ui-change="setLeaderHoursScope">
             ${[['payroll', 'En nómina'], ['all', 'Todos sus puestos'], ['leader', `Solo puestos de ${active.name || 'este líder'}`]].map(([value, label]) => `<option value="${value}" ${normalizeLeaderHoursScope(hoursScope) === value ? 'selected' : ''}>${escapeHTML(label)}</option>`).join('')}
         </select></label>` : ''}
     </div>`;
@@ -1041,6 +1042,108 @@ function ScopedPayrollPendingTab() {
 
 let scopedPreviewRefreshKey = null;
 function ScopedPayrollTab(view) {
+    const statusMarkup = renderScopedPayrollStatus(view);
+    if (statusMarkup !== null) return statusMarkup;
+
+    const state = getState();
+    const exportConfig = state?.exportConfig || {};
+    const mobileSummaryExpanded = Boolean(exportConfig.payrollMobileSummaryExpanded);
+    const { guideStep, guideStepIndex, previousGuideStep, nextGuideStep } = getScopedPayrollGuideStep(exportConfig);
+
+    const period = view.period || resolvePayrollPeriod(view.config.payPeriod, new Date());
+    const configuredPeriod = resolvePayrollPeriod(view.config.payPeriod, new Date());
+    const activePreset = view.preset || (period.periodStart === configuredPeriod.periodStart && period.periodEnd === configuredPeriod.periodEnd ? 'payPeriod' : (exportConfig.activePreset || null));
+    const {
+        rows, sourceRows, allRowsCount, leaderAdjustments, leaders, leaderFilter, activeLeader,
+        leaderHoursScope, previewInclusion, reviewEmployeeSelection, displayRows
+    } = getScopedPayrollReviewData(view, state, exportConfig);
+    const { totalAmount, grossAmount, bonusAmount, deductionAmount, loanAmount, dayHours, totalDays, getReviewNet, invalidNetRows, hasInvalidNetRows } = summarizeScopedPayrollRows(rows, view);
+    const isStepCollapsed = (id) => (exportConfig.collapsedSteps || []).includes(id);
+
+    const scopedEmployees = getScopedProjectEmployees(view.projectId, state);
+    const loanSummary = summarizePayrollLoans(
+        scopedEmployees,
+        exportConfig.payrollLoanSelection || [],
+        period.periodEnd
+    );
+    const closureState = currentPayrollClosureState();
+    const historicalPositionProblems = scopedHistoricalPositionProblems(view);
+    const registrationView = payrollRegistrationView(
+        state,
+        period.periodStart,
+        period.periodEnd,
+        scopedEmployees,
+        getScopedReviewRows(view, state, { byLeader: false })
+    );
+    const activeRegistration = registrationView?.active ? registrationView : null;
+
+    const guideItems = buildScopedPayrollGuideItems({
+        period, deductionAmount, bonusAmount, activeRegistration, loanSummary, rows
+    });
+
+    return (renderScopedPayrollHeader({
+        view, registrationView, guideItems, guideStep, guideStepIndex, historicalPositionProblems
+    }) +
+        renderScopedPayrollPeriod(guideStep, view, isStepCollapsed, period, activePreset) +
+        renderScopedPayrollAdjustmentsAndLoans({
+            guideStep, state, rows, period, activeRegistration, scopedEmployees, view, leaderFilter,
+            exportConfig, previewInclusion
+        }) +
+        renderScopedPayrollReview({
+            guideStep, rows, leaders, leaderFilter, leaderHoursScope, reviewEmployeeSelection, allRowsCount,
+            hasInvalidNetRows, invalidNetRows, displayRows, dayHours, view, sourceRows, state,
+            previewInclusion, activeLeader, leaderAdjustments, activeRegistration, closureState
+        }) +
+        renderScopedPayrollNavigationAndSummary({
+            previousGuideStep, guideStep, nextGuideStep, mobileSummaryExpanded, period, rows, totalAmount,
+            hasInvalidNetRows, historicalPositionProblems, invalidNetRows, getReviewNet, activeLeader,
+            totalDays, grossAmount, deductionAmount, bonusAmount, activeRegistration, loanAmount, view
+        }) +
+        renderScopedPayrollClosingActions(activeRegistration, closureState, hasInvalidNetRows, historicalPositionProblems));
+}
+
+function getScopedPayrollReviewData(view, state, exportConfig) {
+    const rows = getScopedReviewRows(view, state);
+    const sourceRows = getScopedReviewRows(view, state, { withInclusion: false, withEmployeeSelection: false });
+    const allRowsCount = getScopedReviewRows(view, state, { byLeader: false }).length;
+    const leaderAdjustments = payrollLeaderAdjustmentView(view, state);
+    const leaders = getScopedPayrollLeaders(view, state);
+    const leaderFilter = getScopedLeaderFilter(view, state);
+    const activeLeader = leaders.find(leader => String(leader.id) === leaderFilter) || null;
+    const leaderHoursScope = normalizeLeaderHoursScope(exportConfig.leaderHoursScope);
+    const previewInclusion = getPayrollPreviewInclusion(exportConfig.payrollPreviewInclusion);
+    const reviewEmployeeSelection = payrollReviewEmployeeSelection(view, state);
+    const displayRows = filterPayrollReviewEmployees(getScopedReviewRows(view, state, { withEmployeeSelection: false }),
+        { ...reviewEmployeeSelection, excludedIds: [] });
+    return {
+        rows, sourceRows, allRowsCount, leaderAdjustments, leaders, leaderFilter, activeLeader,
+        leaderHoursScope, previewInclusion, reviewEmployeeSelection, displayRows
+    };
+}
+
+function getScopedPayrollGuideStep(exportConfig) {
+    const guideSteps = ['period', 'deductions', 'bonuses', 'loans', 'review'];
+    const guideStep = guideSteps.includes(exportConfig.payrollGuideStep)
+        ? exportConfig.payrollGuideStep
+        : 'period';
+    const guideStepIndex = guideSteps.indexOf(guideStep);
+    const previousGuideStep = guideSteps[Math.max(guideStepIndex - 1, 0)];
+    const nextGuideStep = guideSteps[Math.min(guideStepIndex + 1, guideSteps.length - 1)];
+    return { guideStep, guideStepIndex, previousGuideStep, nextGuideStep };
+}
+
+function buildScopedPayrollGuideItems({ period, deductionAmount, bonusAmount, activeRegistration, loanSummary, rows }) {
+    const guideItems = [
+        ['period', '1', 'Período', `${formatDateShort(period.periodStart)} – ${formatDateShort(period.periodEnd)}`, 'Período'],
+        ['deductions', '2', 'Deducciones', deductionAmount > 0 ? `${formatCurrency(deductionAmount)} aplicado` : '$0.00', 'Deducc.'],
+        ['bonuses', '3', 'Bonificaciones', bonusAmount > 0 ? `${formatCurrency(bonusAmount)} agregado` : '$0.00', 'Bonos'],
+        ['loans', '4', 'Préstamos', activeRegistration ? registrationStepDetail(activeRegistration) : `${loanSummary.selectedCount} seleccionados`, 'Préstamos'],
+        ['review', '5', 'Vista previa', `${rows.length} empleados`, 'Vista']
+    ];
+    return guideItems;
+}
+
+function renderScopedPayrollStatus(view) {
     // Sin período vigente (primera carga o la configuración de la obra cambió):
     // se genera una vez por configuración, sin reintentos en cada render.
     const refreshKey = `${view.projectId}:${view.config?.updatedAt || ''}`;
@@ -1084,33 +1187,10 @@ function ScopedPayrollTab(view) {
             </section>
         `;
     }
+    return null;
+}
 
-    const state = getState();
-    const exportConfig = state?.exportConfig || {};
-    const mobileSummaryExpanded = Boolean(exportConfig.payrollMobileSummaryExpanded);
-    const guideSteps = ['period', 'deductions', 'bonuses', 'loans', 'review'];
-    const guideStep = guideSteps.includes(exportConfig.payrollGuideStep)
-        ? exportConfig.payrollGuideStep
-        : 'period';
-    const guideStepIndex = guideSteps.indexOf(guideStep);
-    const previousGuideStep = guideSteps[Math.max(guideStepIndex - 1, 0)];
-    const nextGuideStep = guideSteps[Math.min(guideStepIndex + 1, guideSteps.length - 1)];
-
-    const period = view.period || resolvePayrollPeriod(view.config.payPeriod, new Date());
-    const configuredPeriod = resolvePayrollPeriod(view.config.payPeriod, new Date());
-    const activePreset = view.preset || (period.periodStart === configuredPeriod.periodStart && period.periodEnd === configuredPeriod.periodEnd ? 'payPeriod' : (exportConfig.activePreset || null));
-    const rows = getScopedReviewRows(view, state);
-    const sourceRows = getScopedReviewRows(view, state, { withInclusion: false, withEmployeeSelection: false });
-    const allRowsCount = getScopedReviewRows(view, state, { byLeader: false }).length;
-    const leaderAdjustments = payrollLeaderAdjustmentView(view, state);
-    const leaders = getScopedPayrollLeaders(view, state);
-    const leaderFilter = getScopedLeaderFilter(view, state);
-    const activeLeader = leaders.find(leader => String(leader.id) === leaderFilter) || null;
-    const leaderHoursScope = normalizeLeaderHoursScope(exportConfig.leaderHoursScope);
-    const previewInclusion = getPayrollPreviewInclusion(exportConfig.payrollPreviewInclusion);
-    const reviewEmployeeSelection = payrollReviewEmployeeSelection(view, state);
-    const displayRows = filterPayrollReviewEmployees(getScopedReviewRows(view, state, { withEmployeeSelection: false }),
-        { ...reviewEmployeeSelection, excludedIds: [] });
+function summarizeScopedPayrollRows(rows, view) {
     const totalAmount = rows.reduce((sum, row) => sum + (Number(row.monto) || 0), 0);
     const grossAmount = rows.reduce((sum, row) => sum + (Number(row._brutoOriginal) || 0), 0);
     const bonusAmount = rows.reduce((sum, row) => sum + (Number(row._bonuses) || 0), 0);
@@ -1118,37 +1198,15 @@ function ScopedPayrollTab(view) {
     const loanAmount = rows.reduce((sum, row) => sum + (Number(row._loans) || 0), 0);
     const dayHours = view.config?.regularHoursPerDay || 8;
     const totalDays = rows.reduce((sum, row) => sum + payrollWorkedDays(row, dayHours), 0);
-    const isStepCollapsed = (id) => (exportConfig.collapsedSteps || []).includes(id);
-
     const getReviewNet = (row) => Math.round((((Number(row?.monto) || 0) + Number.EPSILON) * 100)) / 100;
     const invalidNetRows = rows.filter(row => getReviewNet(row) < 0 || row._invalidLoanNet);
     const hasInvalidNetRows = invalidNetRows.length > 0;
+    return { totalAmount, grossAmount, bonusAmount, deductionAmount, loanAmount, dayHours, totalDays, getReviewNet, invalidNetRows, hasInvalidNetRows };
+}
 
-    const scopedEmployees = getScopedProjectEmployees(view.projectId, state);
-    const loanSummary = summarizePayrollLoans(
-        scopedEmployees,
-        exportConfig.payrollLoanSelection || [],
-        period.periodEnd
-    );
-    const closureState = currentPayrollClosureState();
-    const historicalPositionProblems = scopedHistoricalPositionProblems(view);
-    const registrationView = payrollRegistrationView(
-        state,
-        period.periodStart,
-        period.periodEnd,
-        scopedEmployees,
-        getScopedReviewRows(view, state, { byLeader: false })
-    );
-    const activeRegistration = registrationView?.active ? registrationView : null;
-
-    const guideItems = [
-        ['period', '1', 'Período', `${formatDateShort(period.periodStart)} – ${formatDateShort(period.periodEnd)}`, 'Período'],
-        ['deductions', '2', 'Deducciones', deductionAmount > 0 ? `${formatCurrency(deductionAmount)} aplicado` : '$0.00', 'Deducc.'],
-        ['bonuses', '3', 'Bonificaciones', bonusAmount > 0 ? `${formatCurrency(bonusAmount)} agregado` : '$0.00', 'Bonos'],
-        ['loans', '4', 'Préstamos', activeRegistration ? registrationStepDetail(activeRegistration) : `${loanSummary.selectedCount} seleccionados`, 'Préstamos'],
-        ['review', '5', 'Vista previa', `${rows.length} empleados`, 'Vista']
-    ];
-
+function renderScopedPayrollHeader({
+    view, registrationView, guideItems, guideStep, guideStepIndex, historicalPositionProblems
+}) {
     return `
         <div class="payroll-generator payroll-project-preview" data-project-id="${escapeHTML(view.projectId)}">
             <!-- Header -->
@@ -1190,7 +1248,11 @@ function ScopedPayrollTab(view) {
                         ${historicalPositionProblems.length > 5 ? `<p>Y ${historicalPositionProblems.length - 5} incidencia(s) más.</p>` : ''}
                     </section>` : ''}
 
-                    <!-- Paso 1: Período -->
+`;
+}
+
+function renderScopedPayrollPeriod(guideStep, view, isStepCollapsed, period, activePreset) {
+    return `                    <!-- Paso 1: Período -->
                     <section class="payroll-guide-panel payroll-guide-panel--period" ${guideStep === 'period' ? '' : 'hidden'}>
                         <div class="payroll-guide-panel__intro">
                             <h3>Período de pago</h3>
@@ -1213,7 +1275,7 @@ function ScopedPayrollTab(view) {
                                                name="scopedPeriodStart"
                                                autocomplete="off"
                                                value="${escapeHTML(period.periodStart)}"
-                                               onchange="PayrollUI.updateScopedPeriod('start', this.value)"
+                                               data-ui-change="updateScopedPeriod" data-ui-arg="start"
                                                class="form-input">
                                     </div>
                                     <div class="form-group">
@@ -1223,7 +1285,7 @@ function ScopedPayrollTab(view) {
                                                name="scopedPeriodEnd"
                                                autocomplete="off"
                                                value="${escapeHTML(period.periodEnd)}"
-                                               onchange="PayrollUI.updateScopedPeriod('end', this.value)"
+                                               data-ui-change="updateScopedPeriod" data-ui-arg="end"
                                                class="form-input">
                                     </div>
                                 </div>
@@ -1240,7 +1302,14 @@ function ScopedPayrollTab(view) {
                                             style="padding: 6px 12px; background: ${activePreset === 'payPeriod' ? '#8b5cf6' : '#0f172a'}; border: 1px solid ${activePreset === 'payPeriod' ? '#8b5cf6' : '#334155'}; border-radius: 6px; color: ${activePreset === 'payPeriod' ? '#fff' : '#a78bfa'}; cursor: pointer; font-size: 0.75rem; font-weight: 700;">
                                         Período Configurado
                                     </button>
-                                    <button type="button" class="payroll-btn-secondary" data-payroll-action="refresh-scoped-payroll-preview"
+`;
+}
+
+function renderScopedPayrollAdjustmentsAndLoans({
+    guideStep, state, rows, period, activeRegistration, scopedEmployees, view, leaderFilter, exportConfig,
+    previewInclusion
+}) {
+    return `                                    <button type="button" class="payroll-btn-secondary" data-payroll-action="refresh-scoped-payroll-preview"
                                             style="margin-left: auto; padding: 6px 14px; background: #1e293b; border: 1px solid #334155; color: #e2e8f0; border-radius: 6px; font-size: 0.8rem; font-weight: 600; cursor: pointer;">
                                         Actualizar vista previa
                                     </button>
@@ -1292,7 +1361,15 @@ function ScopedPayrollTab(view) {
                         }) : ''}
                     </section>
 
-                    <!-- Paso 5: Vista previa / Revisión -->
+`;
+}
+
+function renderScopedPayrollReview({
+    guideStep, rows, leaders, leaderFilter, leaderHoursScope, reviewEmployeeSelection, allRowsCount,
+    hasInvalidNetRows, invalidNetRows, displayRows, dayHours, view, sourceRows, state, previewInclusion,
+    activeLeader, leaderAdjustments, activeRegistration, closureState
+}) {
+    return `                    <!-- Paso 5: Vista previa / Revisión -->
                     <section class="payroll-guide-panel payroll-guide-panel--review" ${guideStep === 'review' ? '' : 'hidden'}>
                         <div class="payroll-guide-panel__intro">
                             <h3>Vista previa · ${rows.length} empleados</h3>
@@ -1344,7 +1421,15 @@ function ScopedPayrollTab(view) {
                         </div>
                     </section>
 
-                    <!-- Navegación entre pasos -->
+`;
+}
+
+function renderScopedPayrollNavigationAndSummary({
+    previousGuideStep, guideStep, nextGuideStep, mobileSummaryExpanded, period, rows, totalAmount,
+    hasInvalidNetRows, historicalPositionProblems, invalidNetRows, getReviewNet, activeLeader, totalDays,
+    grossAmount, deductionAmount, bonusAmount, activeRegistration, loanAmount, view
+}) {
+    return `                    <!-- Navegación entre pasos -->
                     <div class="payroll-guide-navigation">
                         <button type="button"
                                 class="payroll-guide-navigation__back"
@@ -1385,7 +1470,11 @@ function ScopedPayrollTab(view) {
                         <div class="payroll-guide-summary__validation ${historicalPositionProblems.length ? 'is-invalid' : 'is-valid'}">
                             ${historicalPositionProblems.length ? 'Cálculo incompleto: revisa los puestos históricos.' : `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="margin-right: 6px; vertical-align: -2px;"><polyline points="20 6 9 17 4 12"></polyline></svg>Obra: ${escapeHTML(view.projectId)} · Cálculo listo`}
                         </div>
-                        ${activeRegistration ? renderPayrollRegistrationActions({
+`;
+}
+
+function renderScopedPayrollClosingActions(activeRegistration, closureState, hasInvalidNetRows, historicalPositionProblems) {
+    return `                        ${activeRegistration ? renderPayrollRegistrationActions({
                             registration: activeRegistration.registration,
                             gate: closureState.gate,
                             excess: activeRegistration.excess,
@@ -1546,6 +1635,63 @@ function PayrollGeneratorTab() {
     const state = getState();
     const guideSteps = ['period', 'deductions', 'bonuses', 'loans', 'review'];
 
+    initializePayrollGenerator(state, guideSteps);
+    const isStepCollapsed = (id) => (state.exportConfig.collapsedSteps || []).includes(id);
+
+    const exportData = generateExportData();
+    const leaderAdjustments = payrollLeaderAdjustmentView(null, state);
+    latestPayrollPreviewRows = exportData;
+    const { invalidNetRows, zeroNetRows, hasInvalidNetRows, hasZeroNetRows, invalidPaymentMessage, zeroPaymentMessage, payrollClosureGate } = preparePayrollGeneratorReview(state, exportData, leaderAdjustments);
+    const totalAmount = exportData.reduce((sum, item) => sum + item.monto, 0);
+    const filteredPayrollEmployees = getLeaderFilteredEmployees(state);
+    const loanSummary = summarizePayrollLoans(
+        filteredPayrollEmployees,
+        state.exportConfig.payrollLoanSelection || [],
+        state.exportConfig.periodEnd
+    );
+    const registrationView = payrollRegistrationView(
+        state,
+        state.exportConfig.periodStart,
+        state.exportConfig.periodEnd,
+        state.employees || [],
+        exportData
+    );
+    const activeRegistration = registrationView?.active ? registrationView : null;
+    const { deductionSummary, bonusSummary, employeesWithDeductions, hasEmployeeDeductions, employeeDeductionsAdded, employeesWithBonuses, hasEmployeeBonuses, employeeBonusesAdded, employeeOptions } = preparePayrollAdjustmentControls(state);
+    const { leaderFilter, leaders, guideStep, guideStepIndex, previousGuideStep, nextGuideStep, grossAmount, bonusAmount, deductionAmount, loanAmount, previewInclusion, previewCategoryCounts, deductionDetails, bonusDetails, expandedSummary, mobileSummaryExpanded, guideItems } = preparePayrollGeneratorSummary({ state, exportData, loanSummary, activeRegistration, guideSteps });
+
+    return (renderPayrollGeneratorHeader(registrationView, guideItems, guideStep, guideStepIndex) +
+        renderPayrollGeneratorPeriod(isStepCollapsed, state) +
+        renderPayrollGeneratorDeductions({
+            guideStep, state, exportData, isStepCollapsed, deductionSummary, hasEmployeeDeductions,
+            employeeDeductionsAdded, employeesWithDeductions
+        }) +
+        renderPayrollGeneratorBonusInputs({ employeeOptions, guideStep, state, exportData, isStepCollapsed, bonusSummary }) +
+        renderPayrollGeneratorBonusOptions({
+            hasEmployeeBonuses, employeeBonusesAdded, employeesWithBonuses, employeeOptions, guideStep,
+            activeRegistration
+        }) +
+        renderPayrollGeneratorLoansAndReviewTotals({
+            activeRegistration, filteredPayrollEmployees, state, exportData, previewInclusion, guideStep,
+            isStepCollapsed, hasInvalidNetRows, hasZeroNetRows, invalidNetRows, zeroNetRows, totalAmount,
+            leaders, leaderFilter, invalidPaymentMessage, zeroPaymentMessage
+        }) +
+        renderPayrollGeneratorReviewAndNavigation({
+            exportData, state, previewInclusion, previewCategoryCounts, leaderAdjustments, leaderFilter,
+            activeRegistration, payrollClosureGate, previousGuideStep, guideStep, nextGuideStep
+        }) +
+        renderPayrollGeneratorSummaryAmounts({
+            mobileSummaryExpanded, state, exportData, totalAmount, hasInvalidNetRows, hasZeroNetRows,
+            grossAmount, expandedSummary, bonusAmount, bonusDetails, deductionAmount, deductionDetails,
+            activeRegistration, loanSummary, loanAmount
+        }) +
+        renderPayrollGeneratorSummaryActions({
+            hasInvalidNetRows, hasZeroNetRows, invalidNetRows, zeroNetRows, activeRegistration,
+            payrollClosureGate
+        }));
+}
+
+function initializePayrollGenerator(state, guideSteps) {
     // Inicializar secciones colapsadas y defaults recordados una sola vez por sesión.
     // Guard first: this runs during render, and batchSetState schedules a render
     // when it closes — entering it unconditionally would re-render on every pass.
@@ -1581,11 +1727,9 @@ function PayrollGeneratorTab() {
             );
         });
     }
-    const isStepCollapsed = (id) => (state.exportConfig.collapsedSteps || []).includes(id);
+}
 
-    const exportData = generateExportData();
-    const leaderAdjustments = payrollLeaderAdjustmentView(null, state);
-    latestPayrollPreviewRows = exportData;
+function preparePayrollGeneratorReview(state, exportData, leaderAdjustments) {
     const getReviewNet = (row) => Math.round((((Number(row?.monto) || 0) + Number.EPSILON) * 100)) / 100;
     const invalidLoanRows = getInvalidPayrollLoanRows(exportData);
     const invalidNetRows = exportData.filter(row => getReviewNet(row) < 0);
@@ -1619,21 +1763,10 @@ function PayrollGeneratorTab() {
     if (closureCache.error) {
         payrollClosureGate = { ...payrollClosureGate, enabled: false, reason: 'history-error' };
     }
-    const totalAmount = exportData.reduce((sum, item) => sum + item.monto, 0);
-    const filteredPayrollEmployees = getLeaderFilteredEmployees(state);
-    const loanSummary = summarizePayrollLoans(
-        filteredPayrollEmployees,
-        state.exportConfig.payrollLoanSelection || [],
-        state.exportConfig.periodEnd
-    );
-    const registrationView = payrollRegistrationView(
-        state,
-        state.exportConfig.periodStart,
-        state.exportConfig.periodEnd,
-        state.employees || [],
-        exportData
-    );
-    const activeRegistration = registrationView?.active ? registrationView : null;
+    return { invalidNetRows, zeroNetRows, hasInvalidNetRows, hasZeroNetRows, invalidPaymentMessage, zeroPaymentMessage, payrollClosureGate };
+}
+
+function preparePayrollAdjustmentControls(state) {
     const deductionSummary = summarizeGlobalAdjustments(state.exportConfig.deductions, '-', formatCurrency);
     const bonusSummary = summarizeGlobalAdjustments(state.exportConfig.bonuses, '+', formatCurrency);
     const employeesWithDeductions = getEmployeesWithDeductions();
@@ -1643,12 +1776,15 @@ function PayrollGeneratorTab() {
     const employeesWithBonuses = getEmployeesWithBonuses();
     const hasEmployeeBonuses = employeesWithBonuses.length > 0;
     const employeeBonusesAdded = !!state.exportConfig.employeeBonusesAdded;
-    
+
     const employeeOptions = [...state.employees]
         .sort((a, b) => String(a.number || '').localeCompare(String(b.number || ''), 'es', { numeric: true }))
         .map(e => `<option value="${e.id}">${e.number} - ${e.name}${e.active === false ? ' (Inactivo)' : ''}</option>`)
         .join('');
-        
+    return { deductionSummary, bonusSummary, employeesWithDeductions, hasEmployeeDeductions, employeeDeductionsAdded, employeesWithBonuses, hasEmployeeBonuses, employeeBonusesAdded, employeeOptions };
+}
+
+function preparePayrollGeneratorSummary({ state, exportData, loanSummary, activeRegistration, guideSteps }) {
     const leaderFilter = state.exportConfig.leaderFilter || 'all';
     const leaders = state.leaders.filter(l => l.active);
     const guideStep = guideSteps.includes(state.exportConfig.payrollGuideStep)
@@ -1687,7 +1823,10 @@ function PayrollGeneratorTab() {
         ['loans', '4', 'Préstamos', activeRegistration ? registrationStepDetail(activeRegistration) : `${loanSummary.selectedCount} seleccionados`, 'Préstamos'],
         ['review', '5', 'Vista previa', `${exportData.length} empleados`, 'Vista']
     ];
+    return { leaderFilter, leaders, guideStep, guideStepIndex, previousGuideStep, nextGuideStep, grossAmount, bonusAmount, deductionAmount, loanAmount, previewInclusion, previewCategoryCounts, deductionDetails, bonusDetails, expandedSummary, mobileSummaryExpanded, guideItems };
+}
 
+function renderPayrollGeneratorHeader(registrationView, guideItems, guideStep, guideStepIndex) {
     return `
         <div class="payroll-generator">
             <!-- Header -->
@@ -1729,7 +1868,11 @@ function PayrollGeneratorTab() {
                             <p>Seleccioná el rango de fechas a liquidar.</p>
                         </div>
             
-            <!-- Paso 1: Período -->
+`;
+}
+
+function renderPayrollGeneratorPeriod(isStepCollapsed, state) {
+    return `            <!-- Paso 1: Período -->
             <div style="background: #1e293b; border-radius: 12px; padding: ${isStepCollapsed('step1') ? '14px 20px' : '20px'}; margin-bottom: 20px; border: 1px solid #334155; transition: all 0.2s;">
                 <div role="button" tabindex="0" data-payroll-action="toggle-step" data-value="step1" style="display: flex; justify-content: space-between; align-items: center; cursor: pointer; user-select: none;">
                     <h3 style="margin: 0; font-size: 1.125rem; color: #06b6d4; font-weight: 700; display: flex; align-items: center; gap: 8px;">
@@ -1748,7 +1891,7 @@ function PayrollGeneratorTab() {
                                    name="payrollPeriodStart"
                                    autocomplete="off"
                                    value="${state.exportConfig.periodStart}" 
-                                   onchange="PayrollUI.updateExportPeriod('start', this.value)"
+                                   data-ui-change="updateExportPeriod" data-ui-arg="start"
                                    class="form-input">
                         </div>
                         <div class="form-group">
@@ -1758,7 +1901,7 @@ function PayrollGeneratorTab() {
                                    name="payrollPeriodEnd"
                                    autocomplete="off"
                                    value="${state.exportConfig.periodEnd}" 
-                                   onchange="PayrollUI.updateExportPeriod('end', this.value)"
+                                   data-ui-change="updateExportPeriod" data-ui-arg="end"
                                    class="form-input">
                         </div>
                     </div>
@@ -1781,7 +1924,14 @@ function PayrollGeneratorTab() {
             </div>
                     </section>
 
-                    <section class="payroll-guide-panel" ${guideStep === 'deductions' ? '' : 'hidden'}>
+`;
+}
+
+function renderPayrollGeneratorDeductions({
+    guideStep, state, exportData, isStepCollapsed, deductionSummary, hasEmployeeDeductions,
+    employeeDeductionsAdded, employeesWithDeductions
+}) {
+    return `                    <section class="payroll-guide-panel" ${guideStep === 'deductions' ? '' : 'hidden'}>
                         <div class="payroll-guide-panel__intro">
                             <h3>Deducciones</h3>
                             <p>Aplicá descuentos generales, individuales y préstamos activos.</p>
@@ -1803,8 +1953,7 @@ function PayrollGeneratorTab() {
                     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
                         <button type="button" data-payroll-action="add-export-deduction" 
                                 style="background: linear-gradient(135deg, #10b981, #059669); color: white; border: none; min-width: 44px; min-height: 44px; padding: 10px 16px; border-radius: 6px; font-size: 1.25rem; font-weight: 700; cursor: pointer; transition: all 0.2s;"
-                                onmouseover="this.style.transform='scale(1.05)'"
-                                onmouseout="this.style.transform='scale(1)'">
+                                class="hover-scale-up">
                             +
                         </button>
                     </div>
@@ -1828,7 +1977,13 @@ function PayrollGeneratorTab() {
                     </div>
                 ` : ''}
 
-                <div style="margin-bottom: 16px; padding: 12px; border: 1px solid #334155; border-radius: 8px; background: #0f172a;">
+`;
+}
+
+function renderPayrollGeneratorBonusInputs({
+    employeeOptions, guideStep, state, exportData, isStepCollapsed, bonusSummary
+}) {
+    return `                <div style="margin-bottom: 16px; padding: 12px; border: 1px solid #334155; border-radius: 8px; background: #0f172a;">
                     <p style="font-size: 0.75rem; color: #94a3b8; margin-bottom: 8px;">Cargo individual por empleado</p>
                     <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px;">
                         <select id="payroll-emp-deduction-employee" name="deductionEmployee" aria-label="Seleccionar empleado para cargo individual" class="form-input">
@@ -1875,13 +2030,19 @@ function PayrollGeneratorTab() {
                     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
                         <button type="button" data-payroll-action="add-export-bonus" 
                                 style="background: linear-gradient(135deg, #10b981, #059669); color: white; border: none; min-width: 44px; min-height: 44px; padding: 10px 16px; border-radius: 6px; font-size: 1.25rem; font-weight: 700; cursor: pointer; transition: all 0.2s;"
-                                onmouseover="this.style.transform='scale(1.05)'"
-                                onmouseout="this.style.transform='scale(1)'">
+                                class="hover-scale-up">
                             +
                         </button>
                     </div>
                 
-                <p style="font-size: 0.75rem; color: #94a3b8; margin-bottom: 16px;">
+`;
+}
+
+function renderPayrollGeneratorBonusOptions({
+    hasEmployeeBonuses, employeeBonusesAdded, employeesWithBonuses, employeeOptions, guideStep,
+    activeRegistration
+}) {
+    return `                <p style="font-size: 0.75rem; color: #94a3b8; margin-bottom: 16px;">
                     Estos bonos se sumarán a todos los empleados de forma general o por empleado
                 </p>
 
@@ -1933,7 +2094,15 @@ function PayrollGeneratorTab() {
                                 : 'Esta selección es temporal y no registra abonos en préstamos / adelantos.'}</p>
                         </div>
 
-                        ${activeRegistration ? renderPayrollRegistrationLoans(activeRegistration) : `${renderPayrollLoansDesktop({
+`;
+}
+
+function renderPayrollGeneratorLoansAndReviewTotals({
+    activeRegistration, filteredPayrollEmployees, state, exportData, previewInclusion, guideStep,
+    isStepCollapsed, hasInvalidNetRows, hasZeroNetRows, invalidNetRows, zeroNetRows, totalAmount, leaders,
+    leaderFilter, invalidPaymentMessage, zeroPaymentMessage
+}) {
+    return `                        ${activeRegistration ? renderPayrollRegistrationLoans(activeRegistration) : `${renderPayrollLoansDesktop({
                             employees: filteredPayrollEmployees,
                             positions: state.positions || [],
                             leaders: state.leaders || [],
@@ -1981,7 +2150,14 @@ function PayrollGeneratorTab() {
                     </div>
                 ` : ''}
 
-                ${renderPayrollReviewTable({
+`;
+}
+
+function renderPayrollGeneratorReviewAndNavigation({
+    exportData, state, previewInclusion, previewCategoryCounts, leaderAdjustments, leaderFilter,
+    activeRegistration, payrollClosureGate, previousGuideStep, guideStep, nextGuideStep
+}) {
+    return `                ${renderPayrollReviewTable({
                     rows: exportData, displayRows: generateExportData({ withEmployeeSelection: false }),
                     sourceRows: generateExportData({ withEmployeeSelection: false, withInclusion: false }),
                     excludedIds: payrollReviewEmployeeSelection(null, state).excludedIds,
@@ -2028,7 +2204,15 @@ function PayrollGeneratorTab() {
                     </div>
                 </main>
 
-                <aside class="payroll-guide-summary ${mobileSummaryExpanded ? 'is-mobile-expanded' : ''}" aria-label="Resumen de nómina">
+`;
+}
+
+function renderPayrollGeneratorSummaryAmounts({
+    mobileSummaryExpanded, state, exportData, totalAmount, hasInvalidNetRows, hasZeroNetRows, grossAmount,
+    expandedSummary, bonusAmount, bonusDetails, deductionAmount, deductionDetails, activeRegistration,
+    loanSummary, loanAmount
+}) {
+    return `                <aside class="payroll-guide-summary ${mobileSummaryExpanded ? 'is-mobile-expanded' : ''}" aria-label="Resumen de nómina">
                     ${renderPayrollMobileSummary({ expanded: mobileSummaryExpanded, periodStart: state.exportConfig.periodStart,
                         periodEnd: state.exportConfig.periodEnd, employeeCount: exportData.length, total: totalAmount,
                         invalid: hasInvalidNetRows, zero: hasZeroNetRows })}
@@ -2078,7 +2262,13 @@ function PayrollGeneratorTab() {
                             <dd class="${getSummaryAmountClass(loanAmount, 'is-loan')}">−${formatCurrency(loanAmount)}</dd>
                         </div>
                         <div class="is-total"><dt>Total neto</dt><dd>${formatCurrency(totalAmount)}</dd></div>
-                        </dl>
+`;
+}
+
+function renderPayrollGeneratorSummaryActions({
+    hasInvalidNetRows, hasZeroNetRows, invalidNetRows, zeroNetRows, activeRegistration, payrollClosureGate
+}) {
+    return `                        </dl>
                         <div class="payroll-guide-summary__validation ${hasInvalidNetRows ? 'is-invalid' : hasZeroNetRows ? 'is-warning' : 'is-valid'}">
                         ${hasInvalidNetRows
                             ? `${icons.get('alert', { size: 16 })} ${invalidNetRows.length} pago(s) negativos requieren revisión`
@@ -3110,48 +3300,7 @@ function generateExportDeductionsHTML() {
     const renderDeductionRow = (item, allItems) => {
         const ded = item.data;
         const index = item.index;
-        return `
-        <div style="background: #0f172a; padding: 12px; border-radius: 8px; border: 1px solid #334155; margin-bottom: 12px;">
-            <div style="display: flex; gap: 12px; align-items: start;">
-                <div style="flex: 0 0 auto; display: flex; flex-direction: column; gap: 8px;">
-                    <label style="display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 0.75rem;">
-                        <input type="radio" name="exportDeductionType_${index}" value="fixed" ${ded.type === 'fixed' ? 'checked' : ''} onchange="PayrollUI.updateExportDeductionType(${index}, 'fixed')" style="accent-color: #06b6d4;">
-                        <span style="color: #f1f5f9;">Monto</span>
-                    </label>
-                    <label style="display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 0.75rem;">
-                        <input type="radio" name="exportDeductionType_${index}" value="percentage" ${ded.type === 'percentage' ? 'checked' : ''} onchange="PayrollUI.updateExportDeductionType(${index}, 'percentage')" style="accent-color: #06b6d4;">
-                        <span style="color: #f1f5f9;">Porcentaje%</span>
-                    </label>
-                </div>
-                <div style="flex: 1;">
-                    <input type="number" inputmode="decimal" class="form-input" 
-                        id="export-deduction-value-${index}"
-                        name="exportDeductionValue_${index}"
-                        aria-label="Valor de deducción ${index + 1}"
-                        autocomplete="off"
-                        value="${ded.value || 0}" 
-                        oninput="PayrollUI.updateExportDeductionValue(${index}, this.value)" 
-                        placeholder="0.00" min="0" step="${ded.type === 'fixed' ? '0.01' : '0.1'}" 
-                        style="width: 100%; font-size: 0.875rem; padding: 8px; margin-bottom: 8px;">
-                    <input type="text" class="form-input" 
-                        id="export-deduction-name-${index}"
-                        name="exportDeductionName_${index}"
-                        aria-label="Nombre de deducción ${index + 1}"
-                        autocomplete="off"
-                        value="${ded.name || ''}" 
-                        oninput="PayrollUI.updateExportDeductionName(${index}, this.value)" 
-                        placeholder="Nombre (ej: AFP, SFS...)" 
-                        style="width: 100%; font-size: 0.75rem; padding: 6px;">
-                    ${ded.employeeId ? `<div style="font-size: 0.7rem; color: #94a3b8; margin-top: 6px;">Empleado: ${ded.employeeName || (state.employees.find(e => e.id === ded.employeeId)?.name || 'N/A')}</div>` : ''}
-                    ${!ded.employeeId ? `<label style="display: flex; align-items: center; gap: 6px; margin-top: 8px; cursor: pointer; font-size: 0.75rem; color: #cbd5e1;">
-                        <input type="checkbox" data-payroll-action="toggle-remember-adjustment" data-kind="deductions" data-id="${index}" ${ded.remembered ? 'checked' : ''} style="accent-color: #06b6d4;">
-                        Recordar
-                    </label>` : ''}
-                </div>
-                ${allItems.length > 0 ? `<button type="button" data-payroll-action="remove-export-deduction" data-value="${index}" aria-label="Eliminar deducción" style="background: #ef4444; color: white; border: none; padding: 8px 12px; border-radius: 6px; cursor: pointer; font-size: 0.75rem; transition: all 0.2s;">${icons.get('delete')}</button>` : ''}
-            </div>
-        </div>
-    `;
+        return renderExportDeductionInputRow(index, ded, state, allItems);
     };
 
     const globalHTML = globalDeductions.length > 0
@@ -3167,6 +3316,51 @@ function generateExportDeductionsHTML() {
     `).join('');
 
     return `${globalHTML}${employeeHTML}`;
+}
+
+function renderExportDeductionInputRow(index, ded, state, allItems) {
+    return `
+        <div style="background: #0f172a; padding: 12px; border-radius: 8px; border: 1px solid #334155; margin-bottom: 12px;">
+            <div style="display: flex; gap: 12px; align-items: start;">
+                <div style="flex: 0 0 auto; display: flex; flex-direction: column; gap: 8px;">
+                    <label style="display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 0.75rem;">
+                        <input type="radio" name="exportDeductionType_${index}" value="fixed" ${ded.type === 'fixed' ? 'checked' : ''} data-ui-change="updateExportDeductionType" data-ui-index="${index}" data-ui-arg="fixed" style="accent-color: #06b6d4;">
+                        <span style="color: #f1f5f9;">Monto</span>
+                    </label>
+                    <label style="display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 0.75rem;">
+                        <input type="radio" name="exportDeductionType_${index}" value="percentage" ${ded.type === 'percentage' ? 'checked' : ''} data-ui-change="updateExportDeductionType" data-ui-index="${index}" data-ui-arg="percentage" style="accent-color: #06b6d4;">
+                        <span style="color: #f1f5f9;">Porcentaje%</span>
+                    </label>
+                </div>
+                <div style="flex: 1;">
+                    <input type="number" inputmode="decimal" class="form-input" 
+                        id="export-deduction-value-${index}"
+                        name="exportDeductionValue_${index}"
+                        aria-label="Valor de deducción ${index + 1}"
+                        autocomplete="off"
+                        value="${ded.value || 0}" 
+                        data-ui-input="updateExportDeductionValue" data-ui-index="${index}"
+                        placeholder="0.00" min="0" step="${ded.type === 'fixed' ? '0.01' : '0.1'}" 
+                        style="width: 100%; font-size: 0.875rem; padding: 8px; margin-bottom: 8px;">
+                    <input type="text" class="form-input" 
+                        id="export-deduction-name-${index}"
+                        name="exportDeductionName_${index}"
+                        aria-label="Nombre de deducción ${index + 1}"
+                        autocomplete="off"
+                        value="${ded.name || ''}" 
+                        data-ui-input="updateExportDeductionName" data-ui-index="${index}"
+                        placeholder="Nombre (ej: AFP, SFS...)" 
+                        style="width: 100%; font-size: 0.75rem; padding: 6px;">
+                    ${ded.employeeId ? `<div style="font-size: 0.7rem; color: #94a3b8; margin-top: 6px;">Empleado: ${ded.employeeName || (state.employees.find(e => e.id === ded.employeeId)?.name || 'N/A')}</div>` : ''}
+                    ${!ded.employeeId ? `<label style="display: flex; align-items: center; gap: 6px; margin-top: 8px; cursor: pointer; font-size: 0.75rem; color: #cbd5e1;">
+                        <input type="checkbox" data-payroll-action="toggle-remember-adjustment" data-kind="deductions" data-id="${index}" ${ded.remembered ? 'checked' : ''} style="accent-color: #06b6d4;">
+                        Recordar
+                    </label>` : ''}
+                </div>
+                ${allItems.length > 0 ? `<button type="button" data-payroll-action="remove-export-deduction" data-value="${index}" aria-label="Eliminar deducción" style="background: #ef4444; color: white; border: none; padding: 8px 12px; border-radius: 6px; cursor: pointer; font-size: 0.75rem; transition: all 0.2s;">${icons.get('delete')}</button>` : ''}
+            </div>
+        </div>
+    `;
 }
 
 export function addExportDeduction() {
@@ -3364,48 +3558,7 @@ function generateExportBonusesHTML() {
     const renderBonusRow = (item, allItems) => {
         const bon = item.data;
         const index = item.index;
-        return `
-        <div style="background: rgba(16, 185, 129, 0.05); padding: 12px; border-radius: 8px; border: 1px solid #10b981; margin-bottom: 12px;">
-            <div style="display: flex; gap: 12px; align-items: start;">
-                <div style="flex: 0 0 auto; display: flex; flex-direction: column; gap: 8px;">
-                    <label style="display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 0.75rem;">
-                        <input type="radio" name="exportBonusType_${index}" value="fixed" ${bon.type === 'fixed' ? 'checked' : ''} onchange="PayrollUI.updateExportBonusType(${index}, 'fixed')" style="accent-color: #10b981;">
-                        <span style="color: #f1f5f9;">Monto</span>
-                    </label>
-                    <label style="display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 0.75rem;">
-                        <input type="radio" name="exportBonusType_${index}" value="percentage" ${bon.type === 'percentage' ? 'checked' : ''} onchange="PayrollUI.updateExportBonusType(${index}, 'percentage')" style="accent-color: #10b981;">
-                        <span style="color: #f1f5f9;">Porcentaje%</span>
-                    </label>
-                </div>
-                <div style="flex: 1;">
-                    <input type="number" inputmode="decimal" class="form-input" 
-                        id="export-bonus-value-${index}"
-                        name="exportBonusValue_${index}"
-                        aria-label="Valor de bono ${index + 1}"
-                        autocomplete="off"
-                        value="${bon.value || 0}" 
-                        oninput="PayrollUI.updateExportBonusValue(${index}, this.value)" 
-                        placeholder="0.00" min="0" step="${bon.type === 'fixed' ? '0.01' : '0.1'}" 
-                        style="width: 100%; font-size: 0.875rem; padding: 8px; margin-bottom: 8px; border-color: rgba(16, 185, 129, 0.3);">
-                    <input type="text" class="form-input" 
-                        id="export-bonus-name-${index}"
-                        name="exportBonusName_${index}"
-                        aria-label="Nombre de bono ${index + 1}"
-                        autocomplete="off"
-                        value="${bon.name || ''}" 
-                        oninput="PayrollUI.updateExportBonusName(${index}, this.value)" 
-                        placeholder="Nombre (ej: Bono mensual...)" 
-                        style="width: 100%; font-size: 0.75rem; padding: 6px; border-color: rgba(16, 185, 129, 0.3);">
-                    ${bon.employeeId ? `<div style="font-size: 0.7rem; color: #10b981; margin-top: 6px;">Empleado: ${bon.employeeName || (state.employees.find(e => e.id === bon.employeeId)?.name || 'N/A')}</div>` : ''}
-                    ${!bon.employeeId ? `<label style="display: flex; align-items: center; gap: 6px; margin-top: 8px; cursor: pointer; font-size: 0.75rem; color: #cbd5e1;">
-                        <input type="checkbox" data-payroll-action="toggle-remember-adjustment" data-kind="bonuses" data-id="${index}" ${bon.remembered ? 'checked' : ''} style="accent-color: #10b981;">
-                        Recordar
-                    </label>` : ''}
-                </div>
-                ${allItems.length > 0 ? `<button type="button" data-payroll-action="remove-export-bonus" data-value="${index}" aria-label="Eliminar bono" style="background: #ef4444; color: white; border: none; padding: 8px 12px; border-radius: 6px; cursor: pointer; font-size: 0.75rem; transition: all 0.2s;">${icons.get('delete')}</button>` : ''}
-            </div>
-        </div>
-    `;
+        return renderExportBonusInputRow(index, bon, state, allItems);
     };
 
     const globalHTML = globalBonuses.length > 0
@@ -3421,6 +3574,51 @@ function generateExportBonusesHTML() {
     `).join('');
 
     return `${globalHTML}${employeeHTML}`;
+}
+
+function renderExportBonusInputRow(index, bon, state, allItems) {
+    return `
+        <div style="background: rgba(16, 185, 129, 0.05); padding: 12px; border-radius: 8px; border: 1px solid #10b981; margin-bottom: 12px;">
+            <div style="display: flex; gap: 12px; align-items: start;">
+                <div style="flex: 0 0 auto; display: flex; flex-direction: column; gap: 8px;">
+                    <label style="display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 0.75rem;">
+                        <input type="radio" name="exportBonusType_${index}" value="fixed" ${bon.type === 'fixed' ? 'checked' : ''} data-ui-change="updateExportBonusType" data-ui-index="${index}" data-ui-arg="fixed" style="accent-color: #10b981;">
+                        <span style="color: #f1f5f9;">Monto</span>
+                    </label>
+                    <label style="display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 0.75rem;">
+                        <input type="radio" name="exportBonusType_${index}" value="percentage" ${bon.type === 'percentage' ? 'checked' : ''} data-ui-change="updateExportBonusType" data-ui-index="${index}" data-ui-arg="percentage" style="accent-color: #10b981;">
+                        <span style="color: #f1f5f9;">Porcentaje%</span>
+                    </label>
+                </div>
+                <div style="flex: 1;">
+                    <input type="number" inputmode="decimal" class="form-input" 
+                        id="export-bonus-value-${index}"
+                        name="exportBonusValue_${index}"
+                        aria-label="Valor de bono ${index + 1}"
+                        autocomplete="off"
+                        value="${bon.value || 0}" 
+                        data-ui-input="updateExportBonusValue" data-ui-index="${index}"
+                        placeholder="0.00" min="0" step="${bon.type === 'fixed' ? '0.01' : '0.1'}" 
+                        style="width: 100%; font-size: 0.875rem; padding: 8px; margin-bottom: 8px; border-color: rgba(16, 185, 129, 0.3);">
+                    <input type="text" class="form-input" 
+                        id="export-bonus-name-${index}"
+                        name="exportBonusName_${index}"
+                        aria-label="Nombre de bono ${index + 1}"
+                        autocomplete="off"
+                        value="${bon.name || ''}" 
+                        data-ui-input="updateExportBonusName" data-ui-index="${index}"
+                        placeholder="Nombre (ej: Bono mensual...)" 
+                        style="width: 100%; font-size: 0.75rem; padding: 6px; border-color: rgba(16, 185, 129, 0.3);">
+                    ${bon.employeeId ? `<div style="font-size: 0.7rem; color: #10b981; margin-top: 6px;">Empleado: ${bon.employeeName || (state.employees.find(e => e.id === bon.employeeId)?.name || 'N/A')}</div>` : ''}
+                    ${!bon.employeeId ? `<label style="display: flex; align-items: center; gap: 6px; margin-top: 8px; cursor: pointer; font-size: 0.75rem; color: #cbd5e1;">
+                        <input type="checkbox" data-payroll-action="toggle-remember-adjustment" data-kind="bonuses" data-id="${index}" ${bon.remembered ? 'checked' : ''} style="accent-color: #10b981;">
+                        Recordar
+                    </label>` : ''}
+                </div>
+                ${allItems.length > 0 ? `<button type="button" data-payroll-action="remove-export-bonus" data-value="${index}" aria-label="Eliminar bono" style="background: #ef4444; color: white; border: none; padding: 8px 12px; border-radius: 6px; cursor: pointer; font-size: 0.75rem; transition: all 0.2s;">${icons.get('delete')}</button>` : ''}
+            </div>
+        </div>
+    `;
 }
 
 export function addExportBonus() {

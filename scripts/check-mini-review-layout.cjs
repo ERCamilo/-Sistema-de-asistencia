@@ -100,14 +100,27 @@ window.draw();window.ready=true;
     console.log('PASS '+width+'px, perfil '+profile+': selector, botones, panel y selección sin solapamiento');
    }
   }
-  for(const width of [1440,390,320]) {
-   phase = `editor individual ${width}px`;
-   await page.setViewport({width,height:900});await page.evaluate(()=>window.draw('paste'));
+  for(const [width, height, dialogWidth] of [[1440,900], [1024,600,480], [800,500], [640,600], [390,844], [320,640]]) {
+   phase = `editor individual ${width}×${height}${dialogWidth ? ` (modal ${dialogWidth}px)` : ''}`;
+   await page.setViewport({width,height});await page.evaluate(()=>window.draw('paste'));
    await page.waitForFunction(()=>document.querySelectorAll('.mini-attendance-review-overlay').length===1);
    await page.waitForSelector('.mini-import-connected-view-sa-comparison');
+   if (dialogWidth) await page.$eval('[data-modal-container]', (el, size) => {
+    el.style.setProperty('width', `${size}px`, 'important');
+   }, dialogWidth);
+   await assertReadableReviewChrome(page);
+   const screenshotDir = process.env.MINI_REVIEW_SCREENSHOT_DIR;
+   if (screenshotDir) await page.screenshot({path:path.join(screenshotDir, `mini-comparison-${width}.png`)});
+   if (width === 320) {
+    const stats = await page.$$eval('[data-mini-executive-status] .mini-summary-tile', tiles =>
+     tiles.map(tile => tile.getBoundingClientRect().top));
+    assert.ok(stats.length >= 2 && Math.abs(stats[0] - stats[1]) < 1, 'Los indicadores de comparación comparten fila');
+   }
    await page.locator('[data-mini-action="review-text-detail"]').click();
    await page.waitForSelector('.mini-import-individual-review');
    assert.equal(await page.$('.mini-import-connected-view-sa-comparison'),null);
+   await assertReadableReviewChrome(page);
+   if (screenshotDir) await page.screenshot({path:path.join(screenshotDir, `mini-individual-${width}.png`)});
    await page.$eval('[data-mini-position-normal]',el=>{el.value='9';el.dispatchEvent(new Event('input',{bubbles:true}));});
    assert.equal(await page.$eval('[data-mini-action="confirm-unit"]',el=>el.disabled),false);
    await page.locator('[data-mini-action="confirm-unit"]').click();
@@ -124,7 +137,7 @@ window.draw();window.ready=true;
     return result.violations.map(v=>({id:v.id,nodes:v.nodes.map(n=>n.target)}));
    });
    assert.deepEqual(accessibility,[],'Etiquetas y atributos accesibles');
-   console.log('PASS '+width+'px: texto → comparación compartida → revisión individual → comparación');
+   console.log('PASS '+phase+': texto → comparación compartida → revisión individual → comparación');
   }
   assert.deepEqual(errors,[],'Errores de ejecución');
  } finally {await browser?.close();await new Promise(resolve=>server.close(resolve));}
@@ -134,3 +147,23 @@ window.draw();window.ready=true;
  console.error('::error title=Mini review layout::'+detail);
  process.exitCode=1;
 });
+
+async function assertReadableReviewChrome(page) {
+ const clipped = await page.$eval('[data-modal-container]', dialog => {
+  const bounds = dialog.getBoundingClientRect();
+  const issues = [];
+  if (bounds.left < -1 || bounds.right > innerWidth + 1 ||
+      bounds.top < -1 || bounds.bottom > innerHeight + 1) issues.push('modal fuera de la pantalla');
+  for (const el of dialog.querySelectorAll(
+   '.mini-import-topbar-title, .mini-import-topbar-step, .mini-import-review-summary-line, .mini-import-identity-source p, [data-mini-review-navigation] button'
+  )) {
+   if (!el.getClientRects().length) continue;
+   const rect = el.getBoundingClientRect();
+   if (rect.left < bounds.left - 1 || rect.right > bounds.right + 1 || el.scrollWidth > el.clientWidth + 1) {
+    issues.push(el.textContent.trim());
+   }
+  }
+  return issues;
+ });
+ assert.deepEqual(clipped, [], 'El encabezado, el resumen y la navegación deben caber en el modal');
+}

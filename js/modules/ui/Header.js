@@ -1,3 +1,4 @@
+import '../utils/DelegatedEvents.js';
 import icons from './IconSystem.js';
 import { escapeHTML, escapeAttr, safeUrl } from '../utils/Sanitize.js'; // REQ-R1B-01
 import { isProjectsEnabled } from '../config/FeatureFlags.js';
@@ -76,7 +77,7 @@ function _renderUserPill() {
             <span class="header-user-initials">${escapeHTML(initials)}</span>
             ${safePhotoURL
                 ? `<img src="${escapeAttr(safePhotoURL)}" alt="" class="header-user-avatar-img"
-                        referrerpolicy="no-referrer" decoding="async" onerror="this.remove()">`
+                        referrerpolicy="no-referrer" decoding="async" data-img-fallback="remove">`
                 : ''}
         </span>
     `;

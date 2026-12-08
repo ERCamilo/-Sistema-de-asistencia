@@ -1,3 +1,4 @@
+import './LoansDomActions.js';
 /**
  * 📋 LoanPortfolioList — barra de filtros y lista de la pantalla principal de
  * Préstamos con el diseño de la maqueta (paleta «Neón»).
@@ -81,17 +82,17 @@ export function PortfolioToolbar(ctx) {
             <button type="button" class="lp-add" data-app-fn="openLoansEmployeePicker">+ Agregar nuevo</button>
         </div>
         <div class="lp-tb__row">
-            <span class="lp-search"><input type="search" autocomplete="off" placeholder="Buscar empleado por nombre o número…" aria-label="Buscar empleado" value="${escapeAttr(ledger.search || '')}" oninput="setLoansSearch(this.value)"></span>
+            <span class="lp-search"><input type="search" autocomplete="off" placeholder="Buscar empleado por nombre o número…" aria-label="Buscar empleado" value="${escapeAttr(ledger.search || '')}" data-ui-input="setLoansSearch"></span>
             <span class="lp-sort" role="group" aria-label="Ordenar"><span>Ordenar</span>${SORTS.map(sortBtn).join('')}${more ? sortBtn(more) : ''}</span>
             <button type="button" class="lp-fbtn" data-app-fn="toggleLoansFilterMenu" aria-expanded="${showFilterMenu}">Filtros avanzados${activeFilterCount ? `<em>${activeFilterCount}</em>` : ''}</button>
         </div>
         ${showFilterMenu ? `<div class="lp-adv">
             <div><h5>Saldo</h5>
-                <select aria-label="Filtrar por saldo" onchange="setLoansAmountFilter(this.value)">
+                <select aria-label="Filtrar por saldo" data-ui-change="setLoansAmountFilter">
                     ${[['all', 'Todos los montos'], ['under5k', 'Menor a $5,000'], ['5k-15k', '$5,000 a $15,000'], ['over15k', 'Mayor a $15,000']].map(([v, l]) => `<option value="${v}" ${amountFilter === v ? 'selected' : ''}>${l}</option>`).join('')}
                 </select></div>
             <div><h5>Fecha del último préstamo</h5>
-                <select aria-label="Filtrar por fecha" onchange="setLoansDateFilter(this.value)">
+                <select aria-label="Filtrar por fecha" data-ui-change="setLoansDateFilter">
                     ${[['all', 'Cualquier fecha'], ['30d', 'Últimos 30 días'], ['90d', 'Últimos 90 días'], ['year', `Este año (${new Date().getFullYear()})`]].map(([v, l]) => `<option value="${v}" ${dateFilter === v ? 'selected' : ''}>${l}</option>`).join('')}
                 </select></div>
             <div><h5>Ordenar por</h5><span class="lp-sort">${MORE_SORTS.map(sortBtn).join('')}</span></div>

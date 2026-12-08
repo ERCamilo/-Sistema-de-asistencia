@@ -56,7 +56,7 @@ Este documento actúa como índice vivo del proceso de mejora continua sobre **C
 | Run | Issues | Rama | Estado | Bitácora |
 | :---: | :--- | :--- | :---: | :--- |
 | **Run 1** | [#423](https://github.com/ERCamilo/-Sistema-de-asistencia/issues/423), [#425](https://github.com/ERCamilo/-Sistema-de-asistencia/issues/425) | `feat/auditoria-ui-run-01` | ✅ Completado ([PR #440](https://github.com/ERCamilo/-Sistema-de-asistencia/pull/440) → `pre-produccion`, `v1.7.170`, `JUDGMENT: APPROVED`, `770/770` suites, `8,008` tests) | [run-01-bitacora.md](run-01-bitacora.md) |
-| **Run 2** | [#424](https://github.com/ERCamilo/-Sistema-de-asistencia/issues/424) | — | ⏳ Pendiente | — |
+| **Run 2** | [#424](https://github.com/ERCamilo/-Sistema-de-asistencia/issues/424) | `feat/auditoria-ui-run-02` | 🚧 `v1.7.172` preparada localmente (CSP `2-C`, 180 manejadores migrados, 8,041 pruebas Jest); Mini a 320 px verificado tras su corrección. Refactorización de 33 funciones verificada. Segunda ronda GPT Luna: **JUDGMENT: APPROVED**. Publicación pendiente | [run-02-bitacora.md](run-02-bitacora.md) |
 | **Run 3** | [#426](https://github.com/ERCamilo/-Sistema-de-asistencia/issues/426) | — | ⏳ Pendiente | — |
 | **Run 4** | [#427](https://github.com/ERCamilo/-Sistema-de-asistencia/issues/427) | — | ⏳ Pendiente | — |
 | **Run 5** | [#428](https://github.com/ERCamilo/-Sistema-de-asistencia/issues/428), [#429](https://github.com/ERCamilo/-Sistema-de-asistencia/issues/429) | — | ⏳ Pendiente | — |

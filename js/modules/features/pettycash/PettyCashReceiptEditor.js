@@ -1,3 +1,4 @@
+import './PettyCashDomActions.js';
 /**
  * Editor de factura de la pantalla nueva de Caja chica (HTML puro).
  *
@@ -94,9 +95,9 @@ const closeButtonHTML = () => `<button type="button" class="pcn-icon-btn" data-a
 function fileInputs(disabled) {
     if (disabled) return '';
     return `<label class="pcn-tool"><span>Cámara</span>
-            <input type="file" accept="image/*" capture="environment" onchange="window.pcPhotoEdit(this)" style="display:none;"></label>
+            <input type="file" accept="image/*" capture="environment" data-ui-change="pcPhotoEdit" style="display:none;"></label>
         <label class="pcn-tool"><span>Imagen o PDF</span>
-            <input type="file" accept="image/*,application/pdf" onchange="window.pcPhotoEdit(this)" style="display:none;"></label>`;
+            <input type="file" accept="image/*,application/pdf" data-ui-change="pcPhotoEdit" style="display:none;"></label>`;
 }
 
 function viewerHTML(mov, { cerrada, ui, source, rescan = {} }) {
@@ -357,6 +358,17 @@ export function receiptEditorHTML(movement, { cerrada = false, context = {}, ui 
     const extraCount = ['descuento', 'propina', 'exento'].filter((k) => num(mov[k]) > 0).length
         + (mov.itbisIncluido === true ? 1 : 0) + (mov.notas ? 1 : 0) + (mov.rncCliente ? 1 : 0);
 
+    return (renderReceiptEditorMainFields({
+        mov, state, review, backup, queue, view, cerrada, source, rescan, movement, notes, hasPhoto, f,
+        amountDiff, catOptions, moreOpen, extraCount, warn
+    }) +
+        renderReceiptEditorDetailsAndActions(mov, view, showConfidence, cerrada));
+}
+
+function renderReceiptEditorMainFields({
+    mov, state, review, backup, queue, view, cerrada, source, rescan, movement, notes, hasPhoto, f,
+    amountDiff, catOptions, moreOpen, extraCount, warn
+}) {
     return `<section class="pcn-editor" data-pcn-editor>
         <header class="pcn-head">
             <div class="pcn-head-main">
@@ -367,7 +379,7 @@ export function receiptEditorHTML(movement, { cerrada = false, context = {}, ui 
             ${queueNavHTML(queue)}
             ${closeButtonHTML()}
         </header>
-        <div class="pcn-body"${Number.isFinite(Number(view.split)) && view.split ? ` style="--pcn-split:${pct(view.split)}%"` : ''} onchange="window.pcEditorTouch?.()" onfocusin="window.pcEditorFocusIn?.(event)">
+        <div class="pcn-body"${Number.isFinite(Number(view.split)) && view.split ? ` style="--pcn-split:${pct(view.split)}%"` : ''} data-ui-change="pcEditorTouch" data-ui-focusin="pcEditorFocusIn">
             ${viewerHTML(mov, { cerrada, ui: view, source, rescan })}
             <div class="pcn-form">
                 ${datesNoticeHTML(movement, view.draft, cerrada)}
@@ -409,7 +421,11 @@ export function receiptEditorHTML(movement, { cerrada = false, context = {}, ui 
                             <label class="pcn-label" for="pce-notas">Notas</label>
                             <textarea id="pce-notas" class="pcn-input" rows="2" ${cerrada ? 'disabled' : ''}>${esc(mov.notas || '')}</textarea>
                         </div>
-                    </div>
+`;
+}
+
+function renderReceiptEditorDetailsAndActions(mov, view, showConfidence, cerrada) {
+    return `                    </div>
                 </section>
                 ${itemsHTML(mov, view)}${showConfidence ? confidenceHTML(mov, view) : ''}
                 ${footerHTML(mov, cerrada)}

@@ -1,3 +1,4 @@
+import './SettingsDomActions.js';
 /**
  * SettingsGeneralTab.js - Componente de la pestaña General
  * Estilo visual: SyncCenter (stg-* classes)
@@ -27,6 +28,18 @@ export function SettingsGeneralTab(context) {
         .map(set => `<option value="${set}" ${state.settings.iconSet === set ? 'selected' : ''}>${set}</option>`)
         .join('');
 
+    return (renderSettingsCompanyAndProjects(state, currentAddress, currentOrigin) +
+        renderSettingsNavigation(state) +
+        renderSettingsAttendanceDisplay(state) +
+        renderSettingsHeaderOptions(state) +
+        renderSettingsWeather(state) +
+        renderSettingsWeatherSearchAndFilters(state, icons) +
+        renderSettingsLoanMetrics(icons, state) +
+        renderSettingsIconOptions(iconSetOptions, context, helpMode) +
+        renderSettingsInteractionControls(state));
+}
+
+function renderSettingsCompanyAndProjects(state, currentAddress, currentOrigin) {
     return `
                 <!-- Información de la Empresa -->
                 <div class="stg-panel">
@@ -70,7 +83,11 @@ export function SettingsGeneralTab(context) {
                     </button>
                 </div>
 
-                <!-- Interfaz -->
+`;
+}
+
+function renderSettingsNavigation(state) {
+    return `                <!-- Interfaz -->
                 <div class="stg-panel">
                     <div class="stg-header" style="margin-bottom: 14px;">
                         <div>
@@ -114,7 +131,11 @@ export function SettingsGeneralTab(context) {
                         </span>
                     </label>
 
-                    <label class="stg-switch-row ${state.settings.scrollTopButton === true ? 'is-active' : ''}"
+`;
+}
+
+function renderSettingsAttendanceDisplay(state) {
+    return `                    <label class="stg-switch-row ${state.settings.scrollTopButton === true ? 'is-active' : ''}"
                            role="switch" aria-checked="${state.settings.scrollTopButton === true}">
                         <input type="checkbox" id="scrollTopButton" ${state.settings.scrollTopButton === true ? 'checked' : ''}>
                         <span class="stg-switch-copy">
@@ -163,7 +184,11 @@ export function SettingsGeneralTab(context) {
                             </div>
                         </fieldset>
 
-                        <fieldset class="stg-choice-fieldset">
+`;
+}
+
+function renderSettingsHeaderOptions(state) {
+    return `                        <fieldset class="stg-choice-fieldset">
                             <legend>Qué mostrar</legend>
                             <div class="stg-choice-group">
                                 <label class="stg-choice-option ${state.settings.attendanceWatermarkContent === 'number' ? 'is-selected' : ''}">
@@ -209,7 +234,11 @@ export function SettingsGeneralTab(context) {
                         </div>
                     </div>
 
-                    <div id="weatherConfigPanel" class="stg-card" style="margin-top: 4px; margin-left: 0; display: ${state.settings.weatherEnabled === true ? 'block' : 'none'};">
+`;
+}
+
+function renderSettingsWeather(state) {
+    return `                    <div id="weatherConfigPanel" class="stg-card" style="margin-top: 4px; margin-left: 0; display: ${state.settings.weatherEnabled === true ? 'block' : 'none'};">
                         <div class="stg-card-title">Configuración del Clima</div>
                         <div class="form-group" style="margin-bottom: 16px;">
                             <label class="form-label" for="weatherApiKey" style="font-size: 0.85rem; color: #94a3b8;">
@@ -224,7 +253,7 @@ export function SettingsGeneralTab(context) {
                                        style="flex: 1; font-family: monospace; font-size: 0.85rem;"
                                        autocomplete="off">
                                 <button type="button"
-                                        onclick="const inp = document.getElementById('weatherApiKey'); inp.type = inp.type === 'password' ? 'text' : 'password';"
+                                        data-ui-click="toggleWeatherApiKey"
                                         style="background: var(--stg-card-bg); border: 1px solid var(--stg-border-card); color: var(--stg-text-primary); padding: 8px 10px; border-radius: 6px; cursor: pointer; font-size: 0.8rem; white-space: nowrap;">
                                     Ver/Ocultar
                                 </button>
@@ -260,7 +289,11 @@ export function SettingsGeneralTab(context) {
                         ` : ''}
                     </div>
 
-                    <hr class="stg-divider">
+`;
+}
+
+function renderSettingsWeatherSearchAndFilters(state, icons) {
+    return `                    <hr class="stg-divider">
 
                     <div class="form-group" style="margin-bottom: 0;">
                         <label class="form-label" for="scrollbarMode" style="margin-bottom: 8px; display: block;">Visibilidad del Mini-mapa (Barra Lateral)</label>
@@ -312,7 +345,11 @@ export function SettingsGeneralTab(context) {
                     </div>
                 </div>
 
-                <!-- Métricas Rápidas de Préstamos -->
+`;
+}
+
+function renderSettingsLoanMetrics(icons, state) {
+    return `                <!-- Métricas Rápidas de Préstamos -->
                 <div class="stg-panel">
                     <div class="stg-header">
                         <div>
@@ -359,9 +396,13 @@ export function SettingsGeneralTab(context) {
                             </h3>
                         </div>
                     </div>
-                    <div class="form-group" style="margin-bottom: 0;">
+`;
+}
+
+function renderSettingsIconOptions(iconSetOptions, context, helpMode) {
+    return `                    <div class="form-group" style="margin-bottom: 0;">
                         <label class="form-label" for="iconSet">Estilo de iconos</label>
-                        <select id="iconSet" class="form-input" onchange="commitIconSet(this.value)">
+                        <select id="iconSet" class="form-input" data-ui-change="commitIconSet">
                             ${iconSetOptions}
                         </select>
                         <div style="font-size: 0.73rem; color: var(--stg-text-secondary); margin-top: 8px; line-height: 1.6;">
@@ -406,7 +447,11 @@ export function SettingsGeneralTab(context) {
                             <h3>Mantenimiento</h3>
                         </div>
                     </div>
-                    <div class="settings-inline-action" style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
+`;
+}
+
+function renderSettingsInteractionControls(state) {
+    return `                    <div class="settings-inline-action" style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
                         <span style="font-size: 0.8rem; color: #94a3b8; flex: 1; min-width: 200px; line-height: 1.5;">
                             ¿La interfaz se ve incompleta? Renueva los archivos de la aplicación.
                             <strong style="color: #cbd5e1;">Conserva tus datos, fotos y comprobantes.</strong>

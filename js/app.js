@@ -1,3 +1,6 @@
+import { escapeAttr } from './modules/utils/Sanitize.js';
+import './modules/ui/AppDomActions.js';
+import './modules/utils/DelegatedEvents.js'; // REQ-R2A-03
 import { APP_VERSION } from './modules/config/AppVersion.js';
 import { openFirebaseDiagnostics } from './modules/features/diagnostics/FirebaseDiagnosticsPanel.js';
 import { downloadFirestoreTracking, firestoreTracker } from './modules/services/diagnostics/FirestoreTracking.js';
@@ -2713,6 +2716,10 @@ function updateCheckboxOnly(empId) {
         }
     }
 
+    updateAttendancePositionButton(checkboxContainer, empId, isChecked, hasMultiplePositions);
+}
+
+function updateAttendancePositionButton(checkboxContainer, empId, isChecked, hasMultiplePositions) {
     // Actualizar botón [+] si es necesario
     const buttonContainer = checkboxContainer.parentElement;
     let addButton = buttonContainer.querySelector('button');
@@ -2725,8 +2732,7 @@ function updateCheckboxOnly(empId) {
             spacer.outerHTML = `
                         <button type="button" data-app-fn="openAdvancedAttendance" data-arg="${empId}" data-app-stop="1"
                                 style="width: 40px; height: 40px; border-radius: 8px; background: #1e293b; border: 2px solid #334155; color: #06b6d4; font-size: 1.25rem; font-weight: 700; cursor: pointer; transition: all 0.2s; display: flex; align-items: center; justify-content: center;"
-                                onmouseover="this.style.borderColor='#06b6d4'; this.style.background='rgba(6, 182, 212, 0.1)'"
-                                onmouseout="this.style.borderColor='#334155'; this.style.background='#1e293b'"
+                                class="hover-accent-panel"
                                 aria-label="Agregar otra posición o modificar horas">
                             +
                         </button>
@@ -3209,13 +3215,26 @@ function generateDeductionsHTML(payroll) {
                     </div>
                     <button type="button" data-app-fn="addDeduction" 
                             style="background: linear-gradient(135deg, #10b981, #059669); color: white; border: none; padding: 6px 14px; border-radius: 6px; font-size: 1.25rem; font-weight: 700; cursor: pointer; transition: all 0.2s;"
-                            onmouseover="this.style.transform='scale(1.05)'"
-                            onmouseout="this.style.transform='scale(1)'">
+                            class="hover-scale-up">
                         +
                     </button>
                 </div>
                 
-                ${payroll.deductionBreakdown && payroll.deductionBreakdown.length > 0 ? payroll.deductionBreakdown.map((ded, index) => `
+                ${payroll.deductionBreakdown && payroll.deductionBreakdown.length > 0 ? payroll.deductionBreakdown.map((ded, index) => (renderDeductionInputs(index, ded) +
+                    renderDeductionPreview(ded))).join('') : '<div style="text-align: center; color: #64748b; padding: 20px;">No hay deducciones</div>'}
+
+                <!-- Total de deducciones -->
+                <div style="background: #0f172a; padding: 12px; border-radius: 8px; border: 1px solid #334155; margin-top: 12px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center;">
+                        <span style="font-size: 0.875rem; color: #94a3b8;">Total deducciones:</span>
+                        <span style="font-size: 1.125rem; font-weight: 700; color: #ec4899;">-${formatCurrency(payroll.deductions)}</span>
+                    </div>
+                </div>
+            `;
+}
+
+function renderDeductionInputs(index, ded) {
+    return `
                     <div style="background: #0f172a; padding: 12px; border-radius: 8px; border: 1px solid #334155; margin-bottom: 12px;">
                         <div style="display: flex; gap: 12px; align-items: start;">
                             <!-- Radio buttons de tipo -->
@@ -3225,7 +3244,7 @@ function generateDeductionsHTML(payroll) {
                                            name="deductionType_${index}" 
                                            value="fixed" 
                                            ${ded.type === 'fixed' ? 'checked' : ''} 
-                                           onchange="updateDeductionType(${index}, 'fixed')" 
+                                           data-ui-change="updateDeductionType" data-ui-index="${index}" data-ui-arg="fixed"
                                            style="accent-color: #06b6d4;">
                                     <span style="color: #f1f5f9;">Monto</span>
                                 </label>
@@ -3234,7 +3253,7 @@ function generateDeductionsHTML(payroll) {
                                            name="deductionType_${index}" 
                                            value="percentage" 
                                            ${ded.type === 'percentage' ? 'checked' : ''} 
-                                           onchange="updateDeductionType(${index}, 'percentage')" 
+                                           data-ui-change="updateDeductionType" data-ui-index="${index}" data-ui-arg="percentage"
                                            style="accent-color: #06b6d4;">
                                     <span style="color: #f1f5f9;">Porcentaje%</span>
                                 </label>
@@ -3245,7 +3264,7 @@ function generateDeductionsHTML(payroll) {
                                 <input type="number" inputmode="decimal" autocomplete="off" 
                                        class="form-input" 
                                        value="${ded.value.toFixed(2)}" 
-                                       onchange="updateDeductionValue(${index}, this.value)"
+                                       data-ui-change="updateDeductionValue" data-ui-index="${index}"
                                        placeholder="0.00"
                                        min="0"
                                        step="${ded.type === 'fixed' ? '0.01' : '0.1'}"
@@ -3255,13 +3274,16 @@ function generateDeductionsHTML(payroll) {
                             <!-- Botón eliminar (siempre visible ahora) -->
                             <button type="button" data-app-fn="removeDeduction" data-arg="${index}" aria-label="Eliminar deducción"
                                     style="background: #ef4444; color: white; border: none; padding: 8px 12px; border-radius: 6px; cursor: pointer; font-size: 0.75rem; transition: all 0.2s;"
-                                    onmouseover="this.style.background='#dc2626'"
-                                    onmouseout="this.style.background='#ef4444'">
+                                    class="hover-danger-solid">
                                 🗑️
                             </button>
                         </div>
                         
-                        <!-- Preview de esta deducción -->
+`;
+}
+
+function renderDeductionPreview(ded) {
+    return `                        <!-- Preview de esta deducción -->
                         <div style="margin-top: 8px; padding-top: 8px; border-top: 1px solid #334155; font-size: 0.75rem; color: #94a3b8;">
                             Descuento: <span style="color: #ec4899; font-weight: 600;">
                                 ${ded.type === 'fixed'
@@ -3273,16 +3295,7 @@ function generateDeductionsHTML(payroll) {
                             Restante: <span style="color: #10b981; font-weight: 600;">${formatCurrency(ded.appliedTo - ded.amount)}</span>
                         </div>
                     </div>
-                `).join('') : '<div style="text-align: center; color: #64748b; padding: 20px;">No hay deducciones</div>'}
-                
-                <!-- Total de deducciones -->
-                <div style="background: #0f172a; padding: 12px; border-radius: 8px; border: 1px solid #334155; margin-top: 12px;">
-                    <div style="display: flex; justify-content: space-between; align-items: center;">
-                        <span style="font-size: 0.875rem; color: #94a3b8;">Total deducciones:</span>
-                        <span style="font-size: 1.125rem; font-weight: 700; color: #ec4899;">-${formatCurrency(payroll.deductions)}</span>
-                    </div>
-                </div>
-            `;
+                `;
 }
 
 // 🎁 SISTEMA DE BONIFICACIONES / PAGOS (AUX)
@@ -3294,8 +3307,7 @@ function generateBonusesHTML(payroll) {
                     </div>
                     <button type="button" data-app-fn="addBonus"
                             style="background: linear-gradient(135deg, #10b981, #059669); color: white; border: none; padding: 6px 14px; border-radius: 6px; font-size: 1.25rem; font-weight: 700; cursor: pointer; transition: all 0.2s;"
-                            onmouseover="this.style.transform='scale(1.05)'"
-                            onmouseout="this.style.transform='scale(1)'">
+                            class="hover-scale-up">
                         +
                     </button>
                 </div>
@@ -3305,16 +3317,16 @@ function generateBonusesHTML(payroll) {
                         <div style="display: flex; gap: 12px; align-items: start;">
                             <div style="flex: 0 0 auto; display: flex; flex-direction: column; gap: 8px;">
                                 <label style="display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 0.75rem;">
-                                    <input type="radio" name="bonusType_${index}" value="fixed" ${bon.type === 'fixed' ? 'checked' : ''} onchange="updateBonusType(${index}, 'fixed')" style="accent-color: #10b981;">
+                                    <input type="radio" name="bonusType_${index}" value="fixed" ${bon.type === 'fixed' ? 'checked' : ''} data-ui-change="updateBonusType" data-ui-index="${index}" data-ui-arg="fixed" style="accent-color: #10b981;">
                                     <span style="color: #f1f5f9;">Monto</span>
                                 </label>
                                 <label style="display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 0.75rem;">
-                                    <input type="radio" name="bonusType_${index}" value="percentage" ${bon.type === 'percentage' ? 'checked' : ''} onchange="updateBonusType(${index}, 'percentage')" style="accent-color: #10b981;">
+                                    <input type="radio" name="bonusType_${index}" value="percentage" ${bon.type === 'percentage' ? 'checked' : ''} data-ui-change="updateBonusType" data-ui-index="${index}" data-ui-arg="percentage" style="accent-color: #10b981;">
                                     <span style="color: #f1f5f9;">%</span>
                                 </label>
                             </div>
                             <div style="flex: 1;">
-                                <input type="number" inputmode="decimal" autocomplete="off" class="form-input" value="${parseFloat(bon.value).toFixed(2)}" onchange="updateBonusValue(${index}, this.value)" style="width: 100%; font-size: 0.875rem; padding: 8px;">
+                                <input type="number" inputmode="decimal" autocomplete="off" class="form-input" value="${parseFloat(bon.value).toFixed(2)}" data-ui-change="updateBonusValue" data-ui-index="${index}" style="width: 100%; font-size: 0.875rem; padding: 8px;">
                             </div>
                             <button type="button" data-app-fn="removeBonus" data-arg="${index}" aria-label="Eliminar bono" style="background: #ef4444; color: white; border: none; padding: 8px 12px; border-radius: 6px; cursor: pointer;">${icons.get('delete', { size: 14 })}</button>
                         </div>
@@ -3350,6 +3362,12 @@ function _legacyGenerateAdvancesHTML_REMOVED(payroll) {
         return sum + (amount + (amount * interest / 100));
     }, 0);
 
+    return (renderLegacyAdvancesHeader(advances) +
+        renderLegacyAdvanceCards(advances) +
+        renderLegacyAdvancesSummary(totalAdvancesAccumulated));
+}
+
+function renderLegacyAdvancesHeader(advances) {
     return `
         <div class="advances-section-wrapper" style="background: #1e293b; padding: 24px; border-radius: 16px; border: 1px solid #334155;">
             <!-- Header Refinado -->
@@ -3368,15 +3386,18 @@ function _legacyGenerateAdvancesHTML_REMOVED(payroll) {
                     </div>
                 </div>
                 <button type="button" data-app-fn="addAdvance"
-                        class="btn-add-advance"
+                        class="hover-amber-lift btn-add-advance"
                         style="background: #f59e0b; color: #0f172a; border: none; padding: 10px 18px; border-radius: 10px; font-weight: 900; font-size: 0.85rem; cursor: pointer; display: flex; align-items: center; gap: 8px; transition: all 0.2s;"
-                        onmouseover="this.style.transform='translateY(-2px)'; this.style.boxShadow='0 4px 12px rgba(245, 158, 11, 0.3)'"
-                        onmouseout="this.style.transform='translateY(0)'; this.style.boxShadow='none'">
+                        >
                     ${icons.get('add', { size: 16 })} Nuevo Registro
                 </button>
             </div>
             
-            <div class="advances-container">
+`;
+}
+
+function renderLegacyAdvanceCards(advances) {
+    return `            <div class="advances-container">
                 ${advances.length > 0 ? advances.map((adv, index) => {
                     const isEditing = state.employeeProfile.editingAdvances && state.employeeProfile.editingAdvances[index];
                     const amount = parseFloat(adv.amount) || 0;
@@ -3417,26 +3438,58 @@ function _legacyGenerateAdvancesHTML_REMOVED(payroll) {
                         `;
                     }
                     
-                    return `
+                    return (renderLegacyAdvanceControls({
+                        adv, index, amount, interestAmount, interest, total
+                    }) +
+                        renderLegacyAdvanceCardEnd())}).join('') : `
+                    <div style="text-align: center; padding: 40px 20px; background: rgba(15, 23, 42, 0.3); border: 1px dashed #334155; border-radius: 14px;">
+                        <div style="font-size: 2rem; margin-bottom: 12px; opacity: 0.5;">🏦</div>
+                        <div style="color: #64748b; font-size: 0.9rem; font-weight: 500;">No hay adelantos o préstamos registrados</div>
+                        <div style="color: #475569; font-size: 0.75rem; margin-top: 4px;">Usa el botón superior para crear uno nuevo</div>
+                    </div>
+                `}
+            </div>
+
+`;
+}
+
+function renderLegacyAdvancesSummary(totalAdvancesAccumulated) {
+    return `            <!-- Resumen de Sección -->
+            <div style="margin-top: 24px; padding-top: 20px; border-top: 2px solid #334155; display: flex; justify-content: space-between; align-items: center;">
+                <span style="font-size: 0.85rem; color: #94a3b8; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em;">
+                    Total Acumulado
+                </span>
+                <span style="font-size: 1.4rem; font-weight: 950; color: #f59e0b;">
+                    ${formatCurrency(totalAdvancesAccumulated)}
+                </span>
+            </div>
+        </div>
+    `;
+}
+
+function renderLegacyAdvanceControls({
+    adv, index, amount, interestAmount, interest, total
+}) {
+    return `
                     <div class="advance-card">
                         <!-- Fila 1: Inputs Principales -->
                         <div class="advance-row-inputs">
                             <div class="advance-input-group">
                                 <label>Monto Capital</label>
                                 <input type="number" inputmode="decimal" autocomplete="off" value="${adv.amount}" 
-                                       onchange="updateAdvanceValue(${index}, this.value)" 
+                                       data-ui-change="updateAdvanceValue" data-ui-index="${index}"
                                        placeholder="0.00">
                             </div>
                             <div class="advance-input-group">
                                 <label>Interés (%)</label>
                                 <input type="number" inputmode="decimal" autocomplete="off" value="${adv.interest || 0}" 
-                                       onchange="updateAdvanceInterest(${index}, this.value)" 
+                                       data-ui-change="updateAdvanceInterest" data-ui-index="${index}"
                                        placeholder="0%">
                             </div>
                             <div class="advance-input-group">
                                 <label>Fecha</label>
                                 <input type="date" value="${adv.date}" 
-                                       onchange="updateAdvanceDate(${index}, this.value)">
+                                       data-ui-change="updateAdvanceDate" data-ui-index="${index}">
                             </div>
                         </div>
 
@@ -3444,7 +3497,7 @@ function _legacyGenerateAdvancesHTML_REMOVED(payroll) {
                         <div class="advance-row-note">
                             <input type="text" value="${adv.note || ''}" 
                                    placeholder="Añadir una nota o concepto del préstamo..." 
-                                   onchange="updateAdvanceNote(${index}, this.value)">
+                                   data-ui-change="updateAdvanceNote" data-ui-index="${index}">
                         </div>
 
                         <!-- Fila 3: Matemática Visual y Acción -->
@@ -3469,27 +3522,12 @@ function _legacyGenerateAdvancesHTML_REMOVED(payroll) {
                                 </button>
                             </div>
                         </div>
-                    </div>
-                `}).join('') : `
-                    <div style="text-align: center; padding: 40px 20px; background: rgba(15, 23, 42, 0.3); border: 1px dashed #334155; border-radius: 14px;">
-                        <div style="font-size: 2rem; margin-bottom: 12px; opacity: 0.5;">🏦</div>
-                        <div style="color: #64748b; font-size: 0.9rem; font-weight: 500;">No hay adelantos o préstamos registrados</div>
-                        <div style="color: #475569; font-size: 0.75rem; margin-top: 4px;">Usa el botón superior para crear uno nuevo</div>
-                    </div>
-                `}
-            </div>
+`;
+}
 
-            <!-- Resumen de Sección -->
-            <div style="margin-top: 24px; padding-top: 20px; border-top: 2px solid #334155; display: flex; justify-content: space-between; align-items: center;">
-                <span style="font-size: 0.85rem; color: #94a3b8; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em;">
-                    Total Acumulado
-                </span>
-                <span style="font-size: 1.4rem; font-weight: 950; color: #f59e0b;">
-                    ${formatCurrency(totalAdvancesAccumulated)}
-                </span>
-            </div>
-        </div>
-    `;
+function renderLegacyAdvanceCardEnd() {
+    return `                    </div>
+                `;
 }
 
 // ⚠️ DEPRECATED: Mantener para compatibilidad
@@ -3591,8 +3629,7 @@ function updateExportDeductionsSection() {
                     </h3>
                     <button type="button" data-app-fn="addExportDeduction"
                             style="background: linear-gradient(135deg, #10b981, #059669); color: white; border: none; padding: 6px 14px; border-radius: 6px; font-size: 1.25rem; font-weight: 700; cursor: pointer; transition: all 0.2s;"
-                            onmouseover="this.style.transform='scale(1.05)'"
-                            onmouseout="this.style.transform='scale(1)'">
+                            class="hover-scale-up">
                         +
                     </button>
                 </div>
@@ -4847,7 +4884,24 @@ function renderAttendanceDetailWorkPanel(emp, selectedDate) {
         payPeriod: getActivePayrollSettings(state).payPeriod
     });
 
-    const hoursContent = `
+    const hoursContent = (renderAttendanceHoursInputs(emp, selectedLabel, att, positionHours) +
+        renderAttendanceHoursSummary(emp, totalHours, totalOvertime));
+
+    return `
+        <div class="detail-tabbed-panel">
+            <div class="detail-panel-tabs" role="tablist" aria-label="Detalle de asistencia">
+                ${tabButton('calendar', 'Calendario')}
+                ${tabButton('hours', 'Horas del día')}
+            </div>
+            <div class="detail-panel-body ${activeTab === 'calendar' ? 'is-calendar' : 'is-hours'}">
+                ${activeTab === 'calendar' ? calendarContent : hoursContent}
+            </div>
+        </div>
+    `;
+}
+
+function renderAttendanceHoursInputs(emp, selectedLabel, att, positionHours) {
+    return `
         <div class="detail-hours-editor" data-emp-id="${emp.id}">
             <div class="detail-hours-editor-head">
                 <div>
@@ -4881,7 +4935,7 @@ function renderAttendanceDetailWorkPanel(emp, selectedDate) {
                                            data-detail-hours-input="hours"
                                            data-position-id="${ph.positionId}"
                                            value="${Number(ph.hours || 0)}"
-                                           oninput="updateAttendanceDetailHoursTotal('${emp.id}')">
+                                           data-ui-input="updateAttendanceDetailHoursTotal" data-ui-arg="${escapeAttr(emp.id)}">
                                 </label>
                                 <label>
                                     <span>Extras</span>
@@ -4889,7 +4943,7 @@ function renderAttendanceDetailWorkPanel(emp, selectedDate) {
                                            data-detail-hours-input="overtime"
                                            data-position-id="${ph.positionId}"
                                            value="${Number(ph.overtimeHours || 0)}"
-                                           oninput="updateAttendanceDetailHoursTotal('${emp.id}')">
+                                           data-ui-input="updateAttendanceDetailHoursTotal" data-ui-arg="${escapeAttr(emp.id)}">
                                 </label>
                             </div>
                         </div>
@@ -4899,7 +4953,11 @@ function renderAttendanceDetailWorkPanel(emp, selectedDate) {
                         Este empleado no tiene posiciones asignadas.
                     </div>
                 `}
-            </div>
+`;
+}
+
+function renderAttendanceHoursSummary(emp, totalHours, totalOvertime) {
+    return `            </div>
 
             <div class="detail-hours-total-card">
                 <div>
@@ -4917,18 +4975,6 @@ function renderAttendanceDetailWorkPanel(emp, selectedDate) {
                     data-arg="${emp.id}">
                 Guardar horas del día
             </button>
-        </div>
-    `;
-
-    return `
-        <div class="detail-tabbed-panel">
-            <div class="detail-panel-tabs" role="tablist" aria-label="Detalle de asistencia">
-                ${tabButton('calendar', 'Calendario')}
-                ${tabButton('hours', 'Horas del día')}
-            </div>
-            <div class="detail-panel-body ${activeTab === 'calendar' ? 'is-calendar' : 'is-hours'}">
-                ${activeTab === 'calendar' ? calendarContent : hoursContent}
-            </div>
         </div>
     `;
 }
@@ -6928,6 +6974,11 @@ function MultiPositionModal() {
     const usedPositions = att.positionHours.map(ph => ph.positionId);
     const availablePositions = emp.positions.filter(pid => !usedPositions.includes(pid));
 
+    return (renderMultiPositionHeader(emp, att, availablePositions) +
+        renderMultiPositionTotals(totalHours, totalOvertime, att));
+}
+
+function renderMultiPositionHeader(emp, att, availablePositions) {
     return `<div class="modal-overlay" data-app-close-on-self="close-modal">
                 <div class="modal-content" style="max-width: 600px;">
                     <div class="modal-header">
@@ -6948,63 +6999,8 @@ function MultiPositionModal() {
                         </div>
                         
                         <!-- Distribución de horas por posición -->
-                        ${emp.positions.length > 1 ? `
-                            <div style="margin-bottom: 20px;">
-                                <div style="font-size: 0.875rem; font-weight: 600; color: #f1f5f9; margin-bottom: 12px; display: flex; align-items: center; gap: 8px;">
-                                    <span>🔄 Distribución por Posición</span>
-                                    <span style="font-size: 0.75rem; color: #64748b; font-weight: 400;">(Opcional para empleados con múltiples posiciones)</span>
-                                </div>
-                                
-                                <div style="display: flex; flex-direction: column; gap: 12px;">
-                                    ${att.positionHours.length === 0 ? `
-                                        <div style="text-align: center; padding: 30px 20px; background: #1e293b; border-radius: 8px; border: 2px dashed #334155;">
-                                            <div style="font-size: 2rem; margin-bottom: 8px; opacity: 0.3;">🎯</div>
-                                            <div style="font-size: 0.875rem; color: #94a3b8;">Sin distribución específica</div>
-                                            <div style="font-size: 0.75rem; color: #64748b; margin-top: 4px;">Las horas se registrarán en la posición principal</div>
-                                        </div>
-                                    ` : att.positionHours.map((ph, idx) => {
-        const pos = state.positions.find(p => p.id === ph.positionId);
-        return `
-                                            <div style="background: #1e293b; padding: 12px; border-radius: 8px; border: 2px solid ${pos?.color || '#334155'};">
-                                                <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 12px;">
-                                                    <div style="width: 16px; height: 16px; border-radius: 50%; background: ${pos?.color || '#64748b'};"></div>
-                                                    <div style="flex: 1; font-weight: 600; color: #f1f5f9;">${pos?.name || 'Posición desconocida'}</div>
-                                                    <button type="button" data-app-fn="removePositionHours" data-arg="${idx}" aria-label="Quitar posición"
-                                                            style="background: transparent; border: 1px solid #ef4444; color: #ef4444; padding: 4px 8px; border-radius: 6px; font-size: 0.75rem; cursor: pointer; transition: all 0.2s;"
-                                                            onmouseover="this.style.background='#ef4444'; this.style.color='#fff'"
-                                                            onmouseout="this.style.background='transparent'; this.style.color='#ef4444'">
-                                                        🗑️
-                                                    </button>
-                                                </div>
-                                                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
-                                                    <div>
-                                                        <label style="font-size: 0.75rem; color: #94a3b8; display: block; margin-bottom: 4px;">⏱️ Horas Regulares</label>
-                                                        <input type="number" inputmode="decimal" autocomplete="off" value="${ph.hours}" min="0" max="24" step="0.5"
-                                                               oninput="updatePositionHours(${idx}, 'hours', this.value)"
-                                                               style="width: 100%; background: #0f172a; border: 1px solid #334155; color: #f1f5f9; padding: 8px; border-radius: 6px; font-size: 1rem;">
-                                                    </div>
-                                                    <div>
-                                                        <label style="font-size: 0.75rem; color: #94a3b8; display: block; margin-bottom: 4px;">⚡ Horas Extras</label>
-                                                        <input type="number" inputmode="decimal" autocomplete="off" value="${ph.overtimeHours}" min="0" max="12" step="0.5"
-                                                               oninput="updatePositionHours(${idx}, 'overtimeHours', this.value)"
-                                                               style="width: 100%; background: #0f172a; border: 1px solid #334155; color: #f1f5f9; padding: 8px; border-radius: 6px; font-size: 1rem;">
-                                                    </div>
-                                                </div>
-                                            </div>
-                                        `;
-    }).join('')}
-                                </div>
-                                
-                                ${availablePositions.length > 0 ? `
-                                    <button type="button" data-app-fn="addPositionHours"
-                                            style="width: 100%; background: #1e293b; border: 2px dashed #334155; color: #06b6d4; padding: 12px; border-radius: 8px; font-weight: 600; cursor: pointer; transition: all 0.2s;"
-                                            onmouseover="this.style.borderColor='#06b6d4'; this.style.background='rgba(6, 182, 212, 0.1)'" 
-                                            onmouseout="this.style.borderColor='#334155'; this.style.background='#1e293b'">
-                                        ➕ Agregar Otra Posición
-                                    </button>
-                                ` : ''}
-                            </div>
-                        ` : ''}
+                        ${emp.positions.length > 1 ? (renderPositionHoursRows(att) +
+                            renderPositionHoursEmptyActions(availablePositions)) : ''}
                         
                         <!-- Campos de horas (si no usa distribución) -->
                         ${att.positionHours.length === 0 ? `
@@ -7026,7 +7022,11 @@ function MultiPositionModal() {
                             </div>
                         ` : ''}
                         
-                        <!-- Resumen de totales -->
+`;
+}
+
+function renderMultiPositionTotals(totalHours, totalOvertime, att) {
+    return `                        <!-- Resumen de totales -->
                         <div style="background: linear-gradient(135deg, #0f172a, #1e293b); padding: 16px; border-radius: 8px; border: 1px solid #334155; margin-bottom: 20px;">
                             <div style="font-size: 0.875rem; color: #94a3b8; margin-bottom: 12px;">📊 Total del Día:</div>
                             <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px;">
@@ -7056,14 +7056,75 @@ function MultiPositionModal() {
                         <button type="button" class="btn btn-secondary" data-app-fn="close-modal">Cancelar</button>
                         <button type="button" data-app-fn="deleteCurrentAttendance"
                                 style="background: transparent; border: 2px solid #ef4444; color: #ef4444; padding: 10px 20px; border-radius: 8px; font-weight: 600; cursor: pointer; transition: all 0.2s;"
-                                onmouseover="this.style.background='#ef4444'; this.style.color='#fff'"
-                                onmouseout="this.style.background='transparent'; this.style.color='#ef4444'">
+                                class="hover-danger-fill">
                             🗑️ Eliminar Asistencia
                         </button>
                         <button type="button" class="btn btn-primary" data-app-fn="saveMultiPosition">${icons.get('save', { size: 14 }) || ''} Guardar</button>
                     </div>
                 </div>
             </div>`;
+}
+
+function renderPositionHoursRows(att) {
+    return `
+                            <div style="margin-bottom: 20px;">
+                                <div style="font-size: 0.875rem; font-weight: 600; color: #f1f5f9; margin-bottom: 12px; display: flex; align-items: center; gap: 8px;">
+                                    <span>🔄 Distribución por Posición</span>
+                                    <span style="font-size: 0.75rem; color: #64748b; font-weight: 400;">(Opcional para empleados con múltiples posiciones)</span>
+                                </div>
+
+                                <div style="display: flex; flex-direction: column; gap: 12px;">
+                                    ${att.positionHours.length === 0 ? `
+                                        <div style="text-align: center; padding: 30px 20px; background: #1e293b; border-radius: 8px; border: 2px dashed #334155;">
+                                            <div style="font-size: 2rem; margin-bottom: 8px; opacity: 0.3;">🎯</div>
+                                            <div style="font-size: 0.875rem; color: #94a3b8;">Sin distribución específica</div>
+                                            <div style="font-size: 0.75rem; color: #64748b; margin-top: 4px;">Las horas se registrarán en la posición principal</div>
+                                        </div>
+                                    ` : att.positionHours.map((ph, idx) => {
+        const pos = state.positions.find(p => p.id === ph.positionId);
+        return `
+                                            <div style="background: #1e293b; padding: 12px; border-radius: 8px; border: 2px solid ${pos?.color || '#334155'};">
+                                                <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 12px;">
+                                                    <div style="width: 16px; height: 16px; border-radius: 50%; background: ${pos?.color || '#64748b'};"></div>
+                                                    <div style="flex: 1; font-weight: 600; color: #f1f5f9;">${pos?.name || 'Posición desconocida'}</div>
+                                                    <button type="button" data-app-fn="removePositionHours" data-arg="${idx}" aria-label="Quitar posición"
+                                                            style="background: transparent; border: 1px solid #ef4444; color: #ef4444; padding: 4px 8px; border-radius: 6px; font-size: 0.75rem; cursor: pointer; transition: all 0.2s;"
+                                                            class="hover-danger-fill">
+                                                        🗑️
+                                                    </button>
+                                                </div>
+                                                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+                                                    <div>
+                                                        <label style="font-size: 0.75rem; color: #94a3b8; display: block; margin-bottom: 4px;">⏱️ Horas Regulares</label>
+                                                        <input type="number" inputmode="decimal" autocomplete="off" value="${ph.hours}" min="0" max="24" step="0.5"
+                                                               data-ui-input="updatePositionHours" data-ui-index="${idx}" data-ui-arg="hours"
+                                                               style="width: 100%; background: #0f172a; border: 1px solid #334155; color: #f1f5f9; padding: 8px; border-radius: 6px; font-size: 1rem;">
+                                                    </div>
+                                                    <div>
+                                                        <label style="font-size: 0.75rem; color: #94a3b8; display: block; margin-bottom: 4px;">⚡ Horas Extras</label>
+                                                        <input type="number" inputmode="decimal" autocomplete="off" value="${ph.overtimeHours}" min="0" max="12" step="0.5"
+                                                               data-ui-input="updatePositionHours" data-ui-index="${idx}" data-ui-arg="overtimeHours"
+                                                               style="width: 100%; background: #0f172a; border: 1px solid #334155; color: #f1f5f9; padding: 8px; border-radius: 6px; font-size: 1rem;">
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        `;
+    }).join('')}
+                                </div>
+
+`;
+}
+
+function renderPositionHoursEmptyActions(availablePositions) {
+    return `                                ${availablePositions.length > 0 ? `
+                                    <button type="button" data-app-fn="addPositionHours"
+                                            style="width: 100%; background: #1e293b; border: 2px dashed #334155; color: #06b6d4; padding: 12px; border-radius: 8px; font-weight: 600; cursor: pointer; transition: all 0.2s;"
+                                            class="hover-accent-panel">
+                                        ➕ Agregar Otra Posición
+                                    </button>
+                                ` : ''}
+                            </div>
+                        `;
 }
 
 function ContextMenu() {
@@ -7615,42 +7676,13 @@ function App() {
                 <div style="background: linear-gradient(90deg, #f59e0b, #fbbf24); color: #000; padding: 12px 20px; text-align: center; font-weight: 700; font-size: 0.875rem; position: sticky; top: 0; z-index: 999; display: flex; align-items: center; justify-content: center; gap: 12px; box-shadow: 0 4px 6px rgba(0,0,0,0.1);">
                     <span>⚠️ MODO DEMO ACTIVO</span>
                     <span style="opacity: 0.8;">Los cambios NO se guardarán</span>
-                    <button type="button" data-app-fn="demo-reset" style="background: rgba(0,0,0,0.2); border: none; padding: 6px 16px; border-radius: 6px; color: white; cursor: pointer; font-weight: 700; transition: all 0.2s;" onmouseover="this.style.background='rgba(0,0,0,0.4)'" onmouseout="this.style.background='rgba(0,0,0,0.2)'">
+                    <button type="button" data-app-fn="demo-reset" style="background: rgba(0,0,0,0.2); border: none; padding: 6px 16px; border-radius: 6px; color: white; cursor: pointer; font-weight: 700; transition: all 0.2s;" class="hover-dark-overlay">
                         🔄 Reiniciar
                     </button>
                 </div>
             ` : '';
 
-    // ⚡ OPTIMIZACIÓN: Lazy loading con mapeo de tabs
-    // ⚡ OPTIMIZACIÓN: Lazy loading con mapeo de tabs
-    const tabMap = {
-        'attendance': () => {
-            // Split view (day view only — week view already uses full width).
-            // CSS in sidebar-shell.css makes this a 6fr/4fr grid at ≥1024px
-            // and stacks vertically (with the detail panel hidden) below.
-            const pageHeader = AttendancePageTitle();
-            if (state.viewMode === 'week') return `${pageHeader}${AttendanceTab()}`;
-            return `${pageHeader}<div class="attendance-split"><div class="attendance-main">${AttendanceTab()}</div>${usesAttendanceDetailPanel(window.innerWidth) ? AttendanceDetailPanel() : ''}</div>`;
-        },
-        'employees': () => EmployeesUI.EmployeesTab(),
-        'positions': () => {
-            state.employeeViewMode = 'positions';
-            return EmployeesUI.EmployeesTab();
-        },
-        'employee-report': () => AnalyticsUI.ReportsTab(),
-        'dashboard': () => {
-            state.reportViewMode = 'dashboard';
-            return AnalyticsUI.ReportsTab();
-        },
-        'export': () => PayrollUI.PayrollTab(),  // ⚡ NUEVO
-        'pettycash': () => PettyCashTab(),
-        'settings': () => SettingsTab()
-    };
-
-    // ✅ Solo renderiza el tab activo
-    const content = tabMap[state.activeTab]
-        ? tabMap[state.activeTab]()
-        : '<div style="text-align:center;padding:60px 20px;color:#64748b;"><div style="font-size:4rem;margin-bottom:16px;opacity:0.3;">🚧</div><div style="font-size:1.125rem;">En desarrollo</div></div>';
+    const content = renderActiveTab();
 
     // ⚡ OPTIMIZACIÓN: Lazy loading de modales (Vía DOM, no inyectados en HTML)
     const modalMap = {
@@ -7678,6 +7710,38 @@ function App() {
         changeTab: (tab) => window.changeTab(tab),
         legacyNavigation: state.settings.legacyNavigation
     })}${state.settings.legacyNavigation ? '' : SidebarNavigation()}<main class="main-content" ${state.settings.legacyNavigation ? 'style="padding-bottom: 24px;"' : ''}>${renderProjectReconciliationBanner()}<div class="container">${content}</div></main>${state.settings.legacyNavigation ? '' : BottomNavigation()}${!state.settings.legacyNavigation ? '<button type="button" class="landscape-toggle-btn" data-app-fn="toggleBottomNav" aria-label="Mostrar/Ocultar Menú">☰</button>' : ''}${employeeFloatingCard.render()}${EmployeeProfileModal()}${modal}${ContextMenu()}${ExportMenu()}${ImportFullModal()}${NotesCenter()}${NoteEditorModal()}`;
+}
+
+function renderActiveTab() {
+    // ⚡ OPTIMIZACIÓN: Lazy loading con mapeo de tabs
+    const tabMap = {
+        'attendance': () => {
+            // Split view (day view only — week view already uses full width).
+            // CSS in sidebar-shell.css makes this a 6fr/4fr grid at ≥1024px
+            // and stacks vertically (with the detail panel hidden) below.
+            const pageHeader = AttendancePageTitle();
+            if (state.viewMode === 'week') return `${pageHeader}${AttendanceTab()}`;
+            return `${pageHeader}<div class="attendance-split"><div class="attendance-main">${AttendanceTab()}</div>${usesAttendanceDetailPanel(window.innerWidth) ? AttendanceDetailPanel() : ''}</div>`;
+        },
+        'employees': () => EmployeesUI.EmployeesTab(),
+        'positions': () => {
+            state.employeeViewMode = 'positions';
+            return EmployeesUI.EmployeesTab();
+        },
+        'employee-report': () => AnalyticsUI.ReportsTab(),
+        'dashboard': () => {
+            state.reportViewMode = 'dashboard';
+            return AnalyticsUI.ReportsTab();
+        },
+        'export': () => PayrollUI.PayrollTab(),  // ⚡ NUEVO
+        'pettycash': () => PettyCashTab(),
+        'settings': () => SettingsTab()
+    };
+
+    // ✅ Solo renderiza el tab activo
+    return tabMap[state.activeTab]
+        ? tabMap[state.activeTab]()
+        : '<div style="text-align:center;padding:60px 20px;color:#64748b;"><div style="font-size:4rem;margin-bottom:16px;opacity:0.3;">🚧</div><div style="font-size:1.125rem;">En desarrollo</div></div>';
 }
 
 // 🎯 Registrar el componente raíz para el motor modular

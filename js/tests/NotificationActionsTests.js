@@ -283,9 +283,13 @@ testRunner.addSuite("Notification — update() acepta options.actions (U11)", {
 
 testRunner.addSuite("Registro del Service Worker", {
     "el documento registra el worker sin crear un segundo aviso de actualización"() {
-        testRunner.assert(INDEX_SRC.includes("updateViaCache: 'none'"), 'comprueba el worker sin caché HTTP');
-        testRunner.assert(!INDEX_SRC.includes("variant: 'update'"), 'AppUpdates ofrece un único diálogo con las novedades');
-        testRunner.assert(!INDEX_SRC.includes('queryWorkerVersion(newWorker)'), 'el registro no compite con AppUpdates');
+        testRunner.assert(INDEX_SRC.includes('src="js/sw-register.js"'), 'carga el registro externo');
+        const registration = fs.readFileSync(path.resolve(__dirname, '../sw-register.js'), 'utf8');
+        testRunner.assert(registration.includes("updateViaCache: 'none'"), 'comprueba el worker sin caché HTTP');
+        for (const source of [INDEX_SRC, registration]) {
+            testRunner.assert(!source.includes("variant: 'update'"), 'AppUpdates ofrece un único diálogo con las novedades');
+            testRunner.assert(!source.includes('queryWorkerVersion(newWorker)'), 'el registro no compite con AppUpdates');
+        }
     }
 });
 

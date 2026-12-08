@@ -3127,6 +3127,26 @@ export class MiniAttendanceImportModal {
         return wrap;
     }
 
+    renderTextComparisonHours(item, reportedHours) {
+        const hours = element('div', null, { className: 'mini-text-row-hours' });
+        const reported = element('div', null, { className: 'mini-text-row-hour' });
+        reported.append(element('span', 'Horas de Mini'), reportedHours);
+        hours.append(reported);
+        if (item.adjustedAllocation) {
+            const { normalHours, overtimeHours } = item.adjustedAllocation;
+            const adjusted = element('div', null, {
+                className: 'mini-text-row-hour is-adjusted',
+                dataset: { miniAdjustedAllocation: '' }
+            });
+            adjusted.append(
+                element('span', 'Horas para SA'),
+                element('strong', this.formatConnectedHours(normalHours, overtimeHours), { className: 'mini-row-hours' })
+            );
+            hours.append(adjusted);
+        }
+        return hours;
+    }
+
     renderConsolidationSkeleton() {
         const container = element('div', null, {
             className: 'mini-import-consolidation-skeleton',
@@ -3286,6 +3306,8 @@ export class MiniAttendanceImportModal {
                         className: `mini-consolidation-row is-${item.status}${singleMiniReview ? ' is-single-mini-review' : ''}`,
                         dataset: { miniConsolidationItem: item.id }
                     });
+                    const textActions = this.textComparison ? element('div', null, { className: 'mini-text-row-actions' }) : null;
+                    const secondaryActions = textActions && element('div', null, { className: 'mini-text-row-secondary' });
                     const statusLabel = this.connectedConflictLabel(item);
                     const humanSources = Array.isArray(item.sources)
                         ? [...new Set(item.sources.map(humanSourceLabel).filter(Boolean))]
@@ -3321,9 +3343,10 @@ export class MiniAttendanceImportModal {
                     }
                     rowHead.append(
                         element('span', personInitials(item.displayName), { className: 'mini-row-avatar', 'aria-hidden': 'true' }),
-                        rowIdentity,
-                        rowTrail
+                        rowIdentity
                     );
+                    if (textActions) rowEl.classList.add('is-text-comparison');
+                    else rowHead.append(rowTrail);
                     rowEl.append(rowHead);
                     if (singleMiniReview && this.isConsolidationRowPending(item, dayState, isMiniStage)) {
                         const pendingIndex = __partition.pending.findIndex(candidate => candidate.id === item.id);
@@ -3335,10 +3358,11 @@ export class MiniAttendanceImportModal {
                         }
                     }
                     if (sourcesText) {
-                        rowMeta.append(element('span', `Mini: ${sourcesText}`, { className: 'mini-row-provenance', dataset: { miniSourceProvenance: '' } }));
+                        const sourceLabel = textActions && sourcesText === 'Mini' ? sourcesText : `Mini: ${sourcesText}`;
+                        rowMeta.append(element('span', sourceLabel, { className: 'mini-row-provenance', dataset: { miniSourceProvenance: '' } }));
                     }
                     const itemTechnical = technicalDetailsDisclosure(consolidationTechnicalLines(item));
-                    if (itemTechnical) rowMeta.append(itemTechnical);
+                    if (itemTechnical) (secondaryActions || rowMeta).append(itemTechnical);
 
                     // Multi-day Resolver interactive controls
                     if (this.multiDayResolver) {
@@ -3392,16 +3416,12 @@ export class MiniAttendanceImportModal {
                         }
 
                         // 3. Existing SA conflict
-                        if (this.textComparison) {
+                        if (textActions) {
                             const detail = actionButton(item.confirmed ? 'Modificar selección' : item.needsDetailedReview ? 'Resolver en detalle' : 'Revisar en detalle', 'review-text-detail', dayState?.status === 'applied');
                             detail.classList.add('mini-import-action-secondary');
                             detail.addEventListener('click', () => this.openIndividualReview([item.textReviewKey]));
-                            rowEl.append(detail);
-                            if (item.adjustedAllocation) {
-                                rowEl.append(element('p', `Se aplicará en SA: ${this.formatConnectedHours(
-                                    item.adjustedAllocation.normalHours, item.adjustedAllocation.overtimeHours
-                                )}`, { className: 'mini-import-help', dataset: { miniAdjustedAllocation: '' } }));
-                            }
+                            rowEl.append(this.renderTextComparisonHours(item, rowTrail));
+                            textActions.append(detail);
                         }
 
                         if (dayState && dayState.conflictPlan && !item.needsDetailedReview) {
@@ -3527,18 +3547,22 @@ export class MiniAttendanceImportModal {
                         this.multiDayResolver &&
                         !(item.status === 'identity_conflict' || !item.saEmployeeId)) {
                         const ignoreActions = element('div', null, {
-                            className: 'mini-import-unit-actions',
-                            dataset: { miniIgnoreAttendance: item.id }
+                            dataset: { miniIgnoreAttendance: item.id },
+                            className: textActions ? 'mini-text-row-ignore' : 'mini-import-unit-actions'
                         });
-                        const ignoreBtn = actionButton('Ignorar esta asistencia', 'ignore-consolidated-attendance');
+                        const ignoreBtn = actionButton(textActions ? 'Ignorar asistencia' : 'Ignorar esta asistencia', 'ignore-consolidated-attendance');
                         ignoreBtn.classList.add('mini-import-action-secondary');
                         ignoreBtn.dataset.miniItemId = item.id;
                         ignoreBtn.dataset.miniDate = group.workDate;
                         ignoreBtn.addEventListener('click', () => this.requestIgnoreConsolidatedItem(item));
                         ignoreActions.append(ignoreBtn);
-                        rowEl.append(ignoreActions);
+                        (secondaryActions || rowEl).append(ignoreActions);
                     }
 
+                    if (textActions) {
+                        if (secondaryActions.childElementCount) textActions.append(secondaryActions);
+                        rowEl.append(textActions);
+                    }
                     itemsList.append(rowEl);
                 });
                 groupEl.append(itemsList);
