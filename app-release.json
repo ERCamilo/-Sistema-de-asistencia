@@ -1,6 +1,15 @@
 {
-  "version": "1.7.175",
+  "version": "1.7.176",
   "changelog": [
+    {
+      "version": "1.7.176",
+      "date": "2026-12-08",
+      "title": "Menos JavaScript al abrir Asistencia",
+      "items": [
+        "Nómina, Préstamos, Reportes, Voz y las herramientas administrativas cargan su código al usarlas.",
+        "La app instalada guarda los módulos necesarios para que las pantallas puedan abrir aun sin conexión."
+      ]
+    },
     {
       "version": "1.7.175",
       "date": "2026-12-08",

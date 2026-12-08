@@ -6,7 +6,7 @@ import './SettingsDomActions.js';
 import { escapeHTML, escapeAttr } from '../../utils/Sanitize.js';
 import { DateUtils } from '../../utils/DateUtils.js';
 import { getReasonInfo } from '../../services/SnapshotReasons.js';
-import { renderProjectReconciliationSettingsAction } from '../../features/projects/ProjectReconciliationUI.js';
+import { renderProjectReconciliationSettingsAction } from '../../features/projects/ProjectReconciliationStatus.js';
 import { StorageCard, StorageRecords } from './SettingsDiagnostics.js';
 
 export function SettingsDataTab(context) {

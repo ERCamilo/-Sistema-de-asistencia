@@ -49,7 +49,7 @@ describe('Mini attendance day-view integration', () => {
 
     test('app bridge opens the modal with current attendance dependencies', () => {
         expect(appSource).toMatch(
-            /import\s+\{\s*MiniAttendanceImportModal\s*\}\s+from\s+['"]\.\/modules\/ui\/modals\/MiniAttendanceImportModal\.js['"]/
+            /import\(\s*['"]\.\/modules\/ui\/modals\/MiniAttendanceImportModal\.js['"]\s*\)/
         );
         expect(appSource).toMatch(/window\.openMiniAttendanceImport\s*=\s*async\s*\(\)\s*=>/);
         expect(appSource).toMatch(/employees:\s*state\.employees/);

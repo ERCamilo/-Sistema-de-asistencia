@@ -6,21 +6,18 @@ import { escapeHTML, escapeAttr } from '../../utils/Sanitize.js';
 import { voiceAudioNeedsReview, voiceAudioQualityNotice } from './VoiceAudioQuality.js';
 
 const projectKey = scope => scope?.enabled ? String(scope.projectId || 'pending') : 'legacy';
-export function VoiceNameEntry(employee, enabled) {
-    if (!enabled) return '';
-    return `<section class="employee-voice-name"><button type="button" data-voice-name-employee="${escapeAttr(employee?.id || '')}" ${employee ? '' : 'disabled'}>${voiceIcon('mic')} Enseñar nombre por voz</button>${employee ? '<span>Variantes locales de cómo lo llamamos</span>' : '<span>Guarda el empleado para enseñarle el nombre.</span>'}</section>`;
-}
+export { VoiceNameEntry } from './VoiceNameEntry.js';
 
 // Names/aliases stay device-local; this panel never invokes business operations.
 export class VoiceNameEnrollmentUI {
-    constructor(adapter, {store, recorderFactory = options => new VoiceRecorder(options)} = {}) {
-        this.adapter=adapter;this.store=store;this.recorderFactory=recorderFactory;this.generation=0;
+    constructor(adapter, {store, recorderFactory = options => new VoiceRecorder(options), listenForEntry = true } = {}) {
+        this.listenForEntry=listenForEntry;this.adapter=adapter;this.store=store;this.recorderFactory=recorderFactory;this.generation=0;
     }
     mount() {
         this.dialog=document.createElement('dialog');this.dialog.className='voice-dialog voice-name-dialog';
         this.dialog.setAttribute('aria-label','Enseñar nombre por voz');document.body.append(this.dialog);
         this.onEntry=event=>{const button=event.target.closest('[data-voice-name-employee]');if(button && !button.disabled) this.open(button.dataset.voiceNameEmployee).catch(error=>this.adapter.notify?.(error.message,'warning'));};
-        document.addEventListener('click',this.onEntry);
+        if (this.listenForEntry) document.addEventListener('click',this.onEntry);
         this.dialog.addEventListener('click',event=>{const button=event.target.closest('[data-name-action]');if(button && !button.disabled) this.run(()=>this.action(button.dataset.nameAction,button.dataset.id));});
         this.dialog.addEventListener('input',event=>{
             if(event.target.hasAttribute('data-name-variant')) {this.variant=event.target.value;this.variantDirty=true;this.updateVariantState();}

@@ -1,6 +1,6 @@
 # Run 4 — Bitácora: Code-Splitting en `build.cjs` y Carga Diferida `import()` (`#427`)
 
-> **Estado actual:** 🚧 **Preparado y delegado sobre rama `feat/auditoria-ui-run-04`** (base `v1.7.175` @ `c557518a`, Sync PR [#459](https://github.com/ERCamilo/-Sistema-de-asistencia/pull/459) → `pre-produccion`).
+> **Estado actual:** 🚧 **Implementado y verificado localmente sobre rama `feat/auditoria-ui-run-04`** (base `v1.7.175` @ `c557518a`, Sync PR [#459](https://github.com/ERCamilo/-Sistema-de-asistencia/pull/459) → `pre-produccion`).
 
 | Campo | Valor |
 |---|---|
@@ -30,19 +30,41 @@
 
 ---
 
-## Comparativa Antes y Después *(completar en Run 4D)*
+## Comparativa antes y después
 
 | Métrica | Antes (`v1.7.175`) | Después (`v1.7.176`) | Delta |
 |---|---:|---:|---:|
-| Peso de `dist/js/app.js` (chunk inicial) | `3,648,582 B` (`3,563 KB`) | — | — |
-| Cantidad de chunks en `dist/js/chunks/*.js` | `0` | — | — |
-| Peso combinado de `dist/js/chunks/*.js` | `0 B` | — | — |
-| `import()` dinámicos en `js/app.js` | `0` | — | — |
-| Activos precacheados en `dist/` (`sw-precache-manifest.js`) | `28` | — | — |
-| Parse/TTI móvil simulado (`CPU 4x` Chromium sobre `dist/`) | — ms | — ms | — |
+| Peso de `dist/js/app.js` | 3,648,582 B | 1,034,283 B | -71.7% |
+| Grafo estático de arranque, incluidos los compartidos | 3,648,582 B | 2,388,532 B | -34.5% |
+| Cantidad de chunks emitidos | 0 | 83 | +83 |
+| Peso combinado de `dist/js/chunks/*.js` | 0 B | 2,649,059 B | +2,649,059 B |
+| Peso total de entrada y chunks | 3,648,582 B | 3,683,342 B | +1.0% |
+| `import()` literales en `js/app.js` | 0 | 3 | +3 |
+| Activos precacheados en `dist/` | 28 | 111 | +83 |
+| Parseo y compilación V8 en el hilo principal | 554.7 ms | 134.3 ms | -75.8% |
+| Evaluación de scripts y módulos en el hilo principal | 877.0 ms | 268.2 ms | -69.4% |
+| Parseo V8 acumulado en hilos de fondo | 229.8 ms | 834.7 ms | +263.2% |
+| Tiempo hasta Asistencia operativa | 1,884.3 ms | 1,467.9 ms | -22.1% |
 
----
+Se ejecutaron cinco arranques fríos por versión en Chromium 153.0.8010.36, viewport móvil de 390 × 844, CPU 4× vía CDP y archivos servidos con las cabeceras reales de `_headers`. Se reporta la mediana. El tiempo hasta Asistencia operativa se mide desde la navegación hasta que aparece su contenido, está disponible la acción de navegación y pasan dos frames. El tiempo acumulado en hilos de fondo puede incluir trabajo en paralelo. Las mediciones corresponden al entorno local de prueba.
 
-## Registro de Ejecución y Hallazgos *(completar durante Run 4)*
+## Registro de ejecución y hallazgos
 
-*(Pendiente de ejecución en `feat/auditoria-ui-run-04`.)*
+- **4A** (`REQ-R4A-01` a `REQ-R4A-03`). El build mantiene `js/app.js` y reporta cantidad y tamaño de chunks. El manifiesto recoge el 100% de los 83 chunks, incluidos los compartidos y transitivos, y excluye mapas. El contrato de build pasó de verde a rojo al exigir chunks y regresó a verde con la nueva configuración.
+- **4B** (`REQ-R4B-01` a `REQ-R4B-03`). `LazyModule` deduplica cargas, limpia los fallos y anuncia el estado de carga de forma accesible. Mini, Diagnóstico, Transferencias, Duplicados y el modal de Reconciliación se cargan al abrirse. El indicador P2P y el estado de Reconciliación siguen disponibles al arrancar. Las suites acopladas conservaron sus comprobaciones de apertura e integración.
+- **4C** (`REQ-R4C-01` a `REQ-R4C-04`). Reportes, Nómina, Préstamos, la pantalla de Caja Chica, cámara, editor de esquinas y Voz se cargan bajo demanda. Se conservaron los puntos de entrada, la migración de adelantos y las funciones de sincronización y cobertura. Soltar el botón antes de que cargue Voz cancela la grabación pendiente.
+- **4D** (`REQ-R4D-01` a `REQ-R4D-03`). Se guardaron las mediciones y se añadió la prueba que inspecciona los mapas de código y el grafo estático completo de arranque. Las suites aprobaron 795 archivos y 8,189 pruebas. Chromium aprobó las 16 comprobaciones del workflow y la prueba adicional de Diagnóstico Firebase. El entorno de A2 usa Chrome de la caché de Puppeteer. Build, precache, funciones modificadas de hasta 60 líneas y guard de estado (332/336) en verde.
+
+En `dist/` recién instalado, los 83 chunks estaban en Cache Storage antes de abrir las funciones diferidas. Con la red cortada, Nómina, Préstamos, Reportes, Diagnóstico y Voz cargaron sus chunks desde el Service Worker con HTTP 200. Se registraron cero errores de página, cero violaciones CSP de scripts y fuentes, y cero solicitudes externas durante la navegación offline. El arranque en línea conserva las cuatro solicitudes existentes al SDK de Firebase en `www.gstatic.com`. La comprobación adicional del panel Diagnóstico ejecutó su fixture sin solicitudes externas.
+
+Se añadió `v1.7.176` conservando el historial. El manifiesto se validó sobre el índice con base `origin/pre-produccion`. La comprobación contra el nuevo `HEAD` se ejecutará tras autorizar y crear el commit. GitHub muestra el PR #459 abierto en la última consulta. La apertura del PR del Run 4 requiere confirmar con el usuario que #459 quedó integrado en `pre-produccion`.
+
+## Día del Juicio
+
+Dos jueces GPT Luna revisaron el Run en paralelo con autorización del usuario. La primera ronda dejó pendiente la comprobación contra el commit y detectó una cobertura incompleta de los métodos de Nómina que pueden invocarse antes de que cargue el módulo. Se amplió la lista permitida y se añadió una prueba que llama a Nómina antes de cargar y desde una referencia conservada. Tras cargar, la interfaz usa el módulo real.
+
+Una prueba independiente en Chromium simuló un 503 al solicitar el chunk de Nómina. El navegador retuvo el fallo y el reintento no volvió a solicitar el archivo. Para estos errores, la interfaz ofrece «Recargar y reintentar» y recupera la vista registrada en el historial. La misma prueba pasó con dos solicitudes, Nómina visible y cero errores de página.
+
+El comprobador de controles de Nómina perdió una referencia DOM durante un repintado. Ahora localiza el control al momento de hacer el clic, con las mismas comprobaciones de geometría, interacción y accesibilidad. La repetición aislada aprobó.
+
+Los dos jueces aprobaron el candidato pre-commit en la segunda ronda. El control de release contra `HEAD` sigue pendiente de la autorización y creación del commit.

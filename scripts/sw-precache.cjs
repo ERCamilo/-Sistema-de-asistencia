@@ -118,6 +118,16 @@ function collectPrecacheAssets(root) {
         }
     }
 
+    // REQ-R4A-02: precache every emitted chunk, including shared/transitive chunks.
+    const chunks = path.join(root, 'js/chunks');
+    if (fs.existsSync(chunks)) {
+        for (const entry of fs.readdirSync(chunks, { withFileTypes: true })) {
+            if (entry.isFile() && entry.name.endsWith('.js')) {
+                walkModule(addFromRoot('js/chunks/' + entry.name));
+            }
+        }
+    }
+
     if (fs.existsSync(path.join(root, 'app-release.json'))) assets.add('./app-release.json');
     return [...assets].sort();
 }

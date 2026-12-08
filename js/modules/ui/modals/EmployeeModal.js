@@ -1,7 +1,7 @@
 import { prepareEmployeePositionAssignments, assignmentConfigurationChanged, changedAssignmentPositions } from '../../features/employees/EmployeePositionAssignments.js';
 import { askLeaderChangeStart, leaderChangeDateRange } from '../../features/employees/LeaderChangeDateDialog.js';
 import { countLeaderChangeDays, planEmployeeLeaderChange, leaderChangeEffectiveAt } from '../../features/employees/LeaderChangeFromDate.js';
-import { VoiceNameEntry } from '../../features/voice/VoiceNameEnrollmentUI.js';
+import { VoiceNameEntry } from '../../features/voice/VoiceNameEntry.js';
 import { NfcEmployeeEntry } from '../../features/nfc/NfcViews.js';
 import { getActivePayrollSettings } from '../../features/payroll/ActivePayrollSettings.js';
 import { Modal } from '../../components/Modal.js';

@@ -16,6 +16,12 @@
  *   }
  */
 
+import { migrateAllAdvances } from './LoanAdvanceMigration.js';
+import {
+    ensureLedgerState, createEmptyLoanDraft, createEmptyRefinanceDraft,
+    findScopedLoanEmployee, rejectForeignLoanEmployee, selectLoansEmployee,
+    clearLoansEmployee, openLoansLedgerFor
+} from './LoansSelection.js';
 import { registerLoanHistoryGlobals } from './LoanHistoryPanel.js';
 import { registerLoanDuplicateReviewGlobals } from './LoanDuplicateReview.js';
 import { registerLoanAccountGlobals } from './LoanAccountController.js';
@@ -35,7 +41,6 @@ import {
     refinanceLoan,
     voidRefinancing,
     getCalendarPeriodWeeks,
-    migrateAdvancesToLoans,
     getBalance,
     LOAN_STATUS,
     INSTALLMENT_MODE,
@@ -44,8 +49,6 @@ import {
 import { findSimilarExistingLoan } from './LoanDuplicateDetector.js';
 import { resolveDuplicateAsDistinct, resolveDuplicateByDeleting } from './LoanDuplicateResolver.js';
 import { escapeHTML } from '../../utils/Sanitize.js';
-import { assertTandaBBlockedWhenScoped } from '../../config/TandaBGate.js';
-import { entityInScope, peekEntityScope } from '../projects/ProjectContext.js';
 import { captureEntityProjectScope } from '../projects/EntityProjectScope.js';
 import {
     createLoanPaymentDraft,
@@ -55,103 +58,6 @@ import {
 } from './LoanPaymentPlan.js';
 
 // ─── State scaffolding ───────────────────────────────────────────────────────
-
-function ensureLedgerState() {
-    stateManager.batchSetState(() => {
-        if (!state.loansLedger) {
-            state.loansLedger = {
-                selectedEmployeeId: null,
-                search: '',
-                showAddForm: false,
-                newLoanDraft: createEmptyLoanDraft(),
-                showPaymentFormForLoan: null,
-                paymentDraft: {
-                    amount: 0,
-                    date: getDateKey(new Date()),
-                    note: '',
-                    mode: PAYMENT_PLAN_MODE.CUSTOM,
-                    installmentCount: 1
-                },
-                showEmployeePicker: false,
-                pickerSearch: '',
-                showInactiveHistory: false,
-                showRefinanceFormForLoan: null,
-                refinanceDraft: createEmptyRefinanceDraft(),
-                filterView: 'active',
-                sortBy: 'balance',
-                sortOrder: 'desc',
-                amountFilter: 'all',
-                dateFilter: 'all',
-                showFilterMenu: false,
-                displayMode: 'grouped'
-            };
-        } else {
-            // Backfill new fields on pre-existing ledger objects (older sessions)
-            if (typeof state.loansLedger.showEmployeePicker === 'undefined') {
-                state.loansLedger.showEmployeePicker = false;
-            }
-            if (typeof state.loansLedger.pickerSearch === 'undefined') {
-                state.loansLedger.pickerSearch = '';
-            }
-            if (typeof state.loansLedger.showInactiveHistory === 'undefined') {
-                state.loansLedger.showInactiveHistory = false;
-            }
-            if (typeof state.loansLedger.showRefinanceFormForLoan === 'undefined') {
-                state.loansLedger.showRefinanceFormForLoan = null;
-            }
-            if (typeof state.loansLedger.refinanceDraft === 'undefined') {
-                state.loansLedger.refinanceDraft = createEmptyRefinanceDraft();
-            }
-            if (typeof state.loansLedger.filterView === 'undefined') {
-                state.loansLedger.filterView = 'active';
-            }
-            if (typeof state.loansLedger.sortBy === 'undefined') {
-                state.loansLedger.sortBy = 'balance';
-            }
-            if (typeof state.loansLedger.sortOrder === 'undefined') {
-                state.loansLedger.sortOrder = 'desc';
-            }
-            if (typeof state.loansLedger.amountFilter === 'undefined') {
-                state.loansLedger.amountFilter = 'all';
-            }
-            if (typeof state.loansLedger.dateFilter === 'undefined') {
-                state.loansLedger.dateFilter = 'all';
-            }
-            if (typeof state.loansLedger.showFilterMenu === 'undefined') {
-                state.loansLedger.showFilterMenu = false;
-            }
-            if (typeof state.loansLedger.displayMode === 'undefined') {
-                state.loansLedger.displayMode = 'grouped';
-            }
-            if (typeof state.loansLedger.showConsolidateForm === 'undefined') {
-                state.loansLedger.showConsolidateForm = false;
-            }
-            if (typeof state.loansLedger.consolidateDraft === 'undefined') {
-                state.loansLedger.consolidateDraft = null;
-            }
-            if (typeof state.loansLedger.showSettingsModal === 'undefined') {
-                state.loansLedger.showSettingsModal = false;
-            }
-        }
-    });
-}
-
-function createEmptyRefinanceDraft() {
-    return { basis: 'capital', mode: 'lump', interestRate: 0, installmentCount: 2, installmentFrequencyWeeks: 2, note: '' };
-}
-
-function createEmptyLoanDraft() {
-    return {
-        principal: 0,
-        interestRate: 0,
-        interestIncluded: false,
-        startDate: getDateKey(new Date()),
-        concept: '',
-        installmentMode: INSTALLMENT_MODE.LUMP,
-        installmentCount: 4,
-        installmentFrequencyWeeks: 2
-    };
-}
 
 function notify(msg, type = 'info') {
     if (typeof window !== 'undefined' && window.showNotification) {
@@ -167,63 +73,7 @@ function alertMsg(msg, type = 'error') {
     }
 }
 
-function findScopedLoanEmployee(employeeId) {
-    if (!employeeId) return null;
-    const projectScope = peekEntityScope();
-    const employee = (state.employees || []).find(item => String(item.id) === String(employeeId));
-    return employee && entityInScope(employee, projectScope) ? employee : null;
-}
-
-function rejectForeignLoanEmployee(employeeId) {
-    const projectScope = peekEntityScope();
-    if (!projectScope.enabled || !projectScope.projectId) return true;
-    const employee = findScopedLoanEmployee(employeeId);
-    if (employee) return employee;
-    alertMsg('Empleado no disponible en el proyecto activo');
-    return null;
-}
-
-// ─── One-time migration on app boot ──────────────────────────────────────────
-
-/**
- * Migrate the legacy emp.advances[] arrays to emp.loans[] for every employee.
- * Idempotent — safe to run on every boot. Called from app.js after data load.
- */
-export function migrateAllAdvances() {
-    assertTandaBBlockedWhenScoped('LoansController.migrateAllAdvances');
-    if (!state.employees) return 0;
-    let total = 0;
-    for (const emp of state.employees) {
-        total += migrateAdvancesToLoans(emp);
-    }
-    if (total > 0) {
-        if (window.debug) window.debug.log(`💵 Migrated ${total} legacy advances to loans across all employees`);
-        saveApplicationData({ immediate: true });
-    }
-    return total;
-}
-
 // ─── Selection / navigation ──────────────────────────────────────────────────
-
-export function selectLoansEmployee(employeeId) {
-    ensureLedgerState();
-    if (!rejectForeignLoanEmployee(employeeId)) return false;
-    stateManager.batchSetState(() => {
-        state.loansLedger.selectedEmployeeId = employeeId;
-        state.loansLedger.showAddForm = false;
-        state.loansLedger.showPaymentFormForLoan = null;
-    });
-}
-
-export function clearLoansEmployee() {
-    ensureLedgerState();
-    stateManager.batchSetState(() => {
-        state.loansLedger.selectedEmployeeId = null;
-        state.loansLedger.showAddForm = false;
-        state.loansLedger.showPaymentFormForLoan = null;
-        state.loansLedger.showSettingsModal = false;
-    });
-}
 
 /**
  * Espera tras la última tecla antes de redibujar la cartera. Dibujarla en cada
@@ -352,46 +202,6 @@ export function setLoansPickerSearch(value) {
     stateManager.batchSetState(() => {
         state.loansLedger.pickerSearch = String(value || '');
     });
-}
-
-/**
- * 📊 Sentido inverso: del PERFIL al LEDGER.
- * Cierra el modal del perfil del empleado, preselecciona al empleado en
- * el ledger de Cuentas por Cobrar, navega a esa vista y abre el form
- * de "Nuevo préstamo" (el usuario vino aquí justamente a registrar).
- *
- * Reemplaza el flujo dual viejo donde se podía registrar tanto desde el
- * perfil (via emp.advances[]) como desde el ledger. Ahora el perfil es
- * solo-lectura; este handler es el puente.
- *
- * Defensivo si window.openCuentasPorCobrar no está disponible: prepara
- * el state del ledger igual para que la próxima navegación manual lo
- * encuentre listo.
- */
-export function openLoansLedgerFor(employeeId) {
-    if (!employeeId) return false;
-    ensureLedgerState();
-    if (!rejectForeignLoanEmployee(employeeId)) return false;
-
-    stateManager.batchSetState(() => {
-        // 1. Cerrar el modal del perfil si estaba abierto.
-        if (typeof state !== 'undefined') {
-            state.showEmployeeProfile = false;
-        }
-
-        // 2. Preseleccionar al empleado en el ledger.
-        state.loansLedger.selectedEmployeeId = employeeId;
-        state.loansLedger.showPaymentFormForLoan = null;
-
-        // 3. Abrir el formulario de nuevo préstamo (el usuario vino a registrar).
-        state.loansLedger.showAddForm = true;
-        state.loansLedger.newLoanDraft = createEmptyLoanDraft();
-    });
-
-    // 4. Navegar a la vista de Cuentas por Cobrar (defensivo).
-    if (typeof window !== 'undefined' && typeof window.openCuentasPorCobrar === 'function') {
-        window.openCuentasPorCobrar();
-    }
 }
 
 /**
@@ -1187,3 +997,14 @@ export function registerLegacyGlobals() {
     registerLoanHistoryGlobals();
     registerLoanDuplicateReviewGlobals();
 }
+
+export { migrateAllAdvances, selectLoansEmployee, clearLoansEmployee, openLoansLedgerFor };
+
+export {
+    toggleLoanHistory, setLoanHistoryView, selectLoanHistoryBucket, setLoanHistoryRange,
+    selectLoanHistoryDate, stepLoanHistory, loanHistoryKey
+} from './LoanHistoryPanel.js';
+export {
+    toggleLoanDuplicateReview, toggleLoanDuplicateRecord, dismissLoanDuplicateGroup,
+    voidSelectedLoanDuplicates, deleteDuplicateLoanFromReview
+} from './LoanDuplicateReview.js';

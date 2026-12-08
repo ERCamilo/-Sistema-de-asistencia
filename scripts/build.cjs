@@ -72,7 +72,11 @@ function copySite(root, out) {
 function bundle(root, out) {
     const result = esbuild.buildSync({
         entryPoints: [path.join(root, ENTRY)],
-        outfile: path.join(out, ENTRY),
+        // REQ-R4A-01: preserve js/app.js and emit same-origin chunks.
+        outdir: path.join(out, 'js'),
+        entryNames: 'app',
+        chunkNames: 'chunks/[name]-[hash]',
+        splitting: true,
         bundle: true,
         format: 'esm',
         target: 'es2020',
@@ -162,8 +166,11 @@ function build({ root = ROOT, out = path.join(ROOT, 'dist'), log = console.log }
 
     const bundled = Object.keys(result.metafile.inputs).length;
     const bytes = fs.statSync(path.join(out, ENTRY)).size;
-    log(`✓ dist ready in ${Date.now() - started} ms — ${bundled} modules → ${ENTRY} (${(bytes / 1024).toFixed(0)} KB), ${assets.length} precached assets`);
-    return { out, bundledModules: bundled, bundleBytes: bytes, precache: assets, warnings: result.warnings };
+    const chunksDir = path.join(out, 'js/chunks');
+    const files = fs.readdirSync(chunksDir).filter(name => name.endsWith('.js'));
+    const chunkBytes = files.reduce((sum, name) => sum + fs.statSync(path.join(chunksDir, name)).size, 0);
+    log(`✓ dist ready in ${Date.now() - started} ms — ${bundled} modules → ${ENTRY} (${(bytes / 1024).toFixed(0)} KB), ${files.length} chunks (${(chunkBytes / 1024).toFixed(0)} KB), ${assets.length} precached assets`);
+    return { out, bundledModules: bundled, bundleBytes: bytes, chunks: files.length, chunkBytes, precache: assets, warnings: result.warnings };
 }
 
 module.exports = { build, EXCLUDED, EXCLUDED_NESTED };
@@ -175,8 +182,8 @@ if (require.main === module) {
     try {
         const result = build({ ...(out ? { out } : {}), log: json ? () => {} : console.log });
         if (json) {
-            const { bundledModules, bundleBytes, precache } = result;
-            console.log(JSON.stringify({ out: result.out, bundledModules, bundleBytes, precache }));
+            const { bundledModules, bundleBytes, chunks, chunkBytes, precache } = result;
+            console.log(JSON.stringify({ out: result.out, bundledModules, bundleBytes, chunks, chunkBytes, precache }));
         }
     } catch (error) {
         console.error(`✗ build failed: ${error.message}`);

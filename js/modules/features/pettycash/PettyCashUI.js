@@ -1,6 +1,7 @@
 import { ensureCss } from '../../utils/LazyCss.js';
+import { createLazyModule, createLazyView, openLazyModule } from '../../utils/LazyModule.js';
 import './PettyCashDomActions.js';
-import { getProjectReconciliationSnapshot } from '../projects/ProjectReconciliationUI.js';
+import { getProjectReconciliationSnapshot } from '../projects/ProjectReconciliationStatus.js';
 /**
  * PettyCashUI — pantalla de Caja Chica (Fase 1, integración Paso 4 · opción C).
  *
@@ -52,11 +53,9 @@ import {
     receiptRetryState
 } from './PettyCashReceiptOCR.js';
 import { createReceiptQueueProcessor } from './PettyCashReceiptProcessor.js';
-import { createReceiptCamera } from './PettyCashCamera.js';
 import { createCameraDiagnostics } from './PettyCashCameraDiagnostics.js';
 import { receiptReviewState, checkReceipt, fixesFor } from './PettyCashReceiptChecks.js';
 import { isMissingReceipt, movementReviewState, reviewFilterCounts, needsAttention } from './PettyCashReceiptReview.js';
-import { screenHTML } from './PettyCashScreen.js';
 import { receiptFileName, downloadReceipt, shareReceipt } from './PettyCashReceiptShare.js';
 import { isValidBox } from './PettyCashBoxMath.js';
 import { resolveReceiptOriginal } from './PettyCashReceiptSource.js';
@@ -122,6 +121,16 @@ import {
 import { projectContext, peekEntityScope } from '../projects/ProjectContext.js';
 import { filterCajasByObra, pickCajaForObra, cajaObraRelation } from './PettyCashObraFilter.js';
 import { defaultProjectService } from '../projects/DefaultProject.js';
+
+// REQ-R4C-03: sync and coverage are independent of the full-screen renderer and camera.
+const receiptCameraModule = createLazyModule(() => import('./PettyCashCamera.js'));
+const pettyCashScreen = createLazyModule(() => import('./PettyCashScreen.js'));
+export const loadPettyCashScreen = () => pettyCashScreen.load();
+const renderPettyCashScreen = createLazyView({
+    lazy: pettyCashScreen,
+    view: (module, options) => module.screenHTML(options),
+    rerender: () => window.render?.(), title: 'Caja Chica', retry: 'retryPettyCashScreen'
+});
 
 const SEL_KEY = '_pettycash_sel_v1'; // solo la selección de UI (los datos van a IndexedDB)
 const CATEGORIAS = ['Materiales', 'Transporte', 'Comida', 'Herramientas', 'Mano de obra', 'Combustible', 'Otros'];
@@ -695,7 +704,7 @@ export async function copyCameraDiagnostics({ clipboard = globalThis.navigator?.
     }
 }
 
-function receiptCamera() {
+function receiptCamera(createReceiptCamera) {
     if (_receiptCamera) return _receiptCamera;
     _receiptCamera = createReceiptCamera({
         capture: async (file) => {
@@ -743,7 +752,9 @@ export function openReceiptCamera() {
         window.showNotification?.('Abre o elige un periodo de caja chica para agregar facturas.', 'info');
         return;
     }
-    receiptCamera().open();
+    return openLazyModule(receiptCameraModule, ({ createReceiptCamera }) => {
+        if (canCapturePettyCashReceipt()) return receiptCamera(createReceiptCamera).open();
+    }, 'Cámara de facturas');
 }
 
 // ══ carga local (IndexedDB) — corre al arrancar, con o sin sesión ═════════
@@ -1756,7 +1767,7 @@ function _periodPanelNew(period, { movs, visibleMovs, duplicatesByMovement, acti
         cerrada && period.efectivoContado !== undefined && period.efectivoContado !== null ? _conciliacionBlock(period) : '',
         d.form && !cerrada ? _movementForm(d.form) : ''
     ].join('');
-    return screenHTML({
+    return renderPettyCashScreen({
         period: { label: period.label, cerrada },
         summary: { ...summary, projectTotal: periodsOfProject(d.periods, period.projectId).length > 1 ? saldoProyectoFlat(d.movements, period.projectId) : null },
         cameraMode: receiptCameraEnabled(state.settings) ? 'camera' : 'native',

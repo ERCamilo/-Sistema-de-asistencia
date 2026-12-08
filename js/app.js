@@ -3,7 +3,7 @@ import { escapeAttr } from './modules/utils/Sanitize.js';
 import './modules/ui/AppDomActions.js';
 import './modules/utils/DelegatedEvents.js'; // REQ-R2A-03
 import { APP_VERSION } from './modules/config/AppVersion.js';
-import { openFirebaseDiagnostics } from './modules/features/diagnostics/FirebaseDiagnosticsPanel.js';
+import { createLazyModule, openLazyModule } from './modules/utils/LazyModule.js';
 import { downloadFirestoreTracking, firestoreTracker } from './modules/services/diagnostics/FirestoreTracking.js';
 import { startAppUpdates } from './modules/ui/AppUpdates.js';
 import { readPayrollClosuresForBackup, payrollClosureRestoreOptions } from './modules/features/payroll/PayrollClosureBackup.js';
@@ -66,16 +66,14 @@ import { projectContext, peekEntityScope } from './modules/features/projects/Pro
 import { projectStore } from './modules/features/projects/ProjectStore.js';
 import { auth, onAuthStateChanged as subscribeVoiceSession } from './modules/data/firebase.js';
 import { installSaProductionTurn } from './modules/features/p2p/SaProductionTurn.js';
-import { VoiceNameEnrollmentUI } from './modules/features/voice/VoiceNameEnrollmentUI.js';
+import { createVoiceBridge } from './modules/features/voice/VoiceBootBridge.js';
 import { NfcIntegration } from './modules/features/nfc/NfcIntegration.js';
-import { VoiceMvpUI } from './modules/features/voice/VoiceUI.js';
-import { VoiceSettingsUI } from './modules/features/voice/VoiceSettingsUI.js';
 import { captureVoiceRetentionUpgradeContext, createVoiceRetentionUpgradePrompt, defaultCanShowVoiceRetentionPrompt } from './modules/features/voice/VoiceRetentionUpgradePrompt.js';
 import { isDeveloperMode } from './modules/ui/settings/DeveloperMode.js';
 import { openVoiceAttendanceEmployee } from './modules/features/voice/VoiceAttendanceNavigation.js';
 import { getTotalDue as voiceLoanTotal, generateInstallmentSchedule as voiceLoanSchedule, validateLoanInput as validateVoiceLoan, round2 as roundVoiceMoney } from './modules/features/loans/LoansService.js';
 import { getAccountSummary as voiceAccountSummary } from './modules/features/loans/LoanAccount.js';
-import { selectLoansEmployee as selectVoiceLoansEmployee } from './modules/features/loans/LoansController.js';
+import { selectLoansEmployee as selectVoiceLoansEmployee } from './modules/features/loans/LoansSelection.js';
 import { openVoiceAccountPaymentDraft, registerNewAccountLoan, laUseClassicView, laSetTab } from './modules/features/loans/LoanAccountController.js';
 import { getAccountPayPeriods } from './modules/features/loans/LoanAccountView.js';
 import { previousVoiceInterest } from './modules/features/voice/VoiceLoanDraft.js';
@@ -125,7 +123,6 @@ import { debounce, renderInChunks, perfMonitor } from './modules/utils/Performan
 // ============================================
 import { Notification, NotificationSystem } from './modules/components/Notification.js';
 import { Modal } from './modules/components/Modal.js';
-import { MiniAttendanceImportModal } from './modules/ui/modals/MiniAttendanceImportModal.js';
 import {
     buildDefaultMiniAttendanceAliasScope,
     miniAttendanceAliasStore
@@ -208,15 +205,13 @@ import workerPool from './modules/utils/WebWorkerPool.js';
 import { firebaseConfig, APP_CONFIG } from './modules/config/Config.js';
 import { BUILD } from './modules/config/BuildInfo.js';
 import { formatBuild } from './modules/utils/BuildVersion.js';
-import * as AnalyticsUI from './modules/features/analytics/AnalyticsUI.js';
-import * as PayrollUI from './modules/features/payroll/PayrollUI.js';
+import { AnalyticsUI, PayrollUI } from './modules/features/ApplicationTabs.js';
 import {
     PettyCashTab, registerPettyCashGlobals, canCapturePettyCashReceipt,
     openReceiptCamera, pettyCashVoiceContext, prepareReceiptCapture,
     scanPettyCashDraftReceipt, savePettyCashMovementDraft,
     openPettyCashVoiceMovement, discardPettyCashVoiceDraft
 } from './modules/features/pettycash/PettyCashUI.js';
-import { VoicePettyCashUI } from './modules/features/voice/VoicePettyCashUI.js';
 import { initBottomNav, watchMicPermission } from './modules/ui/navigation/BottomNav.js';
 import { chooseBottomNav } from './modules/ui/navigation/LegacyBottomNav.js';
 import * as SyncUI from './modules/ui/SyncUI.js';
@@ -228,11 +223,12 @@ import {
     commitRestoredProjectSurface,
     handleRestoreProjectChoiceRequired
 } from './modules/features/export/ExportController.js';
-import { registerP2PRosterGlobals } from './modules/features/p2p/P2PRosterUI.js';
+import { registerP2PRosterGlobals } from './modules/features/p2p/P2PRosterBoot.js';
 import { registerProjectSetupGlobals } from './modules/features/projects/ProjectsUI.js';
-import { registerProjectReconciliationGlobals, renderProjectReconciliationBanner, refreshProjectReconciliationSnapshot, getProjectReconciliationSnapshot } from './modules/features/projects/ProjectReconciliationUI.js';
+import { registerProjectReconciliationGlobals, renderProjectReconciliationBanner, refreshProjectReconciliationSnapshot, getProjectReconciliationSnapshot } from './modules/features/projects/ProjectReconciliationStatus.js';
 import { EmployeeProfileModal, syncProfileToMaster, registerLegacyGlobals as registerProfileGlobals } from './modules/features/profile/index.js';
-import { migrateAllAdvances, registerLegacyGlobals as registerLoansGlobals } from './modules/features/loans/index.js';
+import { migrateAllAdvances } from './modules/features/loans/LoanAdvanceMigration.js';
+import { registerLoansGlobals } from './modules/features/loans/LoansRuntime.js';
 import {
     WeatherChip,
     WeatherChipWithPanel,
@@ -409,7 +405,11 @@ import { EmployeeStatsService } from './modules/features/stats/EmployeeStatsServ
 import { EmployeeFloatingCard } from './modules/ui/components/EmployeeFloatingCard.js';
 import { InstallPromptManager } from './modules/services/InstallPromptManager.js';
 // REQ-R1D-02: import duplicado legacy retirado (#425)
-import './modules/ui/DuplicatesScreenBoot.js';
+// REQ-R4B-02: keep the opening entry points available at boot.
+const duplicatesScreen = createLazyModule(() => import('./modules/ui/DuplicatesScreenBoot.js'));
+const miniImport = createLazyModule(() => import('./modules/ui/modals/MiniAttendanceImportModal.js'));
+const firebaseDiagnostics = createLazyModule(() => import('./modules/features/diagnostics/FirebaseDiagnosticsPanel.js'));
+window.startMaintenanceWizard = () => openLazyModule(duplicatesScreen, module => module.openDuplicatesScreen(), 'Duplicados de Personal');
 
 
 const ICON_SET_STORAGE_KEY = 'icon-set';
@@ -1260,7 +1260,6 @@ new NfcIntegration({
 }).mount();
 // Device-local voice MVP. Transports audio only; confirmed loans use the
 // same registration path as the current account form.
-let voicePettyCash;
 let voiceReturnEpoch = 0, voiceReturnScope = '';
 function invalidateVoiceReturns() {
     const key = JSON.stringify([auth.currentUser?.uid || null, peekEntityScope()]);
@@ -1269,24 +1268,23 @@ function invalidateVoiceReturns() {
 function reserveVoiceReturn(kind, summary = {}, restore = null) {
     invalidateVoiceReturns(); const epoch = voiceReturnEpoch;
     const uid = auth.currentUser?.uid, scope = JSON.stringify(peekEntityScope());
+    const liveVoice = voiceMvp.current()?.main;
     const valid = () => epoch === voiceReturnEpoch && !!uid && auth.currentUser?.uid === uid && JSON.stringify(peekEntityScope()) === scope
-        && !voiceMvp.wiped && !voiceMvp.recording && state.settings?.voiceMvpEnabled === true
-        && (restore || !voiceMvp.record?.audio || voiceMvp.record.completedLoanId || voiceMvp.record.requestId === summary.requestId);
+        && !!liveVoice && !liveVoice.wiped && !liveVoice.recording && state.settings?.voiceMvpEnabled === true
+        && (restore || !liveVoice.record?.audio || liveVoice.record.completedLoanId || liveVoice.record.requestId === summary.requestId);
     return window.appHistory?.beginReturn({
         view: kind === 'cash' ? { tab: 'pettycash', sub: null } : { tab: 'export', sub: 'ledger' },
         isValid: valid,
         restore: async () => {
             if (!valid()) return;
-            try { if (restore) await restore(); else voiceMvp.openReturnMenu({ ...summary, kind }); }
+            try { if (restore) await restore(); else liveVoice.openReturnMenu({ ...summary, kind }); }
             catch (error) { if (valid()) window.showNotification?.(error.message, 'warning'); }
         }
     });
 }
 let voiceRetentionUpgradePrompt = null;
-const voiceMvp = new VoiceMvpUI({
+const voiceAdapter = {
     beginReturn: reserveVoiceReturn,
-    onSettings: initial => window.openVoiceSettings(initial),
-    onPettyCash: (record, bridge) => { window.activatePettyCashSync?.(); return voicePettyCash.open(record, bridge); },
     getUser: () => auth.currentUser,
     isEnabled: () => state.settings?.voiceMvpEnabled === true,
     subscribeEnabled: callback => eventBus.on('render:complete', callback),
@@ -1349,58 +1347,40 @@ const voiceMvp = new VoiceMvpUI({
         }
         return loan;
     }
-}).mount();
-const voiceNameEnrollment = new VoiceNameEnrollmentUI({ ...voiceMvp.adapter, getEndpoint: () => voiceMvp.endpoint() }, { store: voiceMvp.store }).mount();
-const voiceSettings = new VoiceSettingsUI({
-    ...voiceMvp.adapter,
-    getProjectName: () => getHeaderActiveProjectName() || 'Obra actual',
-    isDeveloper: () => isDeveloperMode(),
-    setPreference: (key, value) => {
-        const result = typeof value === 'boolean' ? commitAutoSaveSwitch({ id: key, checked: value }) : commitAutoSaveOption({ name: key, value });
-        if (!result.committed) throw Error('La opción de voz no es válida.');
+};
+const voiceMvp = createVoiceBridge({
+    adapter: voiceAdapter,
+    settingsOptions: {
+        getProjectName: () => getHeaderActiveProjectName() || 'Obra actual',
+        isDeveloper: () => isDeveloperMode(),
+        setPreference: (key, value) => {
+            const result = typeof value === 'boolean' ? commitAutoSaveSwitch({ id: key, checked: value }) : commitAutoSaveOption({ name: key, value });
+            if (!result.committed) throw Error('La opción de voz no es válida.');
+        },
     },
-    onTeachName: employeeId => voiceNameEnrollment.open(employeeId),
-    onLocalDataChanged: () => voiceMvp.refreshStorageStatus({ force: true }),
-    isProcessing: () => !!voiceMvp.processingFlight || !!voiceMvp.queueFlight,
-    onResumePending: () => voiceMvp.resumePending(),
-    onProcessRecording: async requestId => {
-        const identity = voiceMvp.identity();
-        const record = await voiceMvp.store.get(identity.uid, requestId);
-        voiceMvp.guard(record);
-        await voiceMvp.process({ record, background: true });
+    pettyCashOptions: {
+        getContext: pettyCashVoiceContext,
+        preparePhoto: prepareReceiptCapture,
+        scan: scanPettyCashDraftReceipt,
+        discard: discardPettyCashVoiceDraft,
+        save: (draft, context) => savePettyCashMovementDraft(draft, {
+            amount: draft.amount, date: draft.date,
+            description: [draft.concept, draft.note ? `Nota: ${draft.note}` : ''].filter(Boolean).join('\n'),
+            paidTo: draft.paidTo, category: draft.category, hasReceipt: draft.hasReceipt
+        }, { periodId: draft.periodId, voiceRequestId: context.requestId, canProceed: context.guard }),
+        onSaved: openPettyCashVoiceMovement,
+        onClose: () => { if (state.activeTab !== 'pettycash') window.schedulePettyCashIdleStop?.(); }
     },
-    onReviewRecording: requestId => { voiceSettings.close(); return voiceMvp.openSaved(requestId); },
-    onOpenLoan: employeeId => guardSettingsDraftOnLeave({
-        showConfirm: options => voiceSettings.confirm(options.title, options.message, async generation => {
-            voiceSettings.guard(generation); options.onConfirm();
-        }, options.confirmText),
-        onProceed: () => {
-            const snapshot = { recordId: voiceSettings.recordId, recordFilter: voiceSettings.recordFilter };
-            const navigation = reserveVoiceReturn('loans', {}, () => voiceSettings.resumeNavigation(snapshot));
-            try { voiceSettings.close(); voiceMvp.adapter.onLoans(employeeId); navigation?.commit(); }
-            catch (error) { navigation?.cancel(); throw error; }
-        }
-    })
-}, { store: voiceMvp.store }).mount();
-voiceNameEnrollment.dialog.addEventListener('close', () => { if (voiceSettings.dialog.open) voiceSettings.run(() => voiceSettings.refresh()); });
-voicePettyCash = new VoicePettyCashUI({
-    ...voiceMvp.adapter,
-    getContext: pettyCashVoiceContext,
-    preparePhoto: prepareReceiptCapture,
-    scan: scanPettyCashDraftReceipt,
-    discard: discardPettyCashVoiceDraft,
-    save: (draft, context) => savePettyCashMovementDraft(draft, {
-        amount: draft.amount, date: draft.date,
-        description: [draft.concept, draft.note ? `Nota: ${draft.note}` : ''].filter(Boolean).join('\n'),
-        paidTo: draft.paidTo, category: draft.category, hasReceipt: draft.hasReceipt
-    }, { periodId: draft.periodId, voiceRequestId: context.requestId, canProceed: context.guard }),
-    onSaved: openPettyCashVoiceMovement,
-    onClose: () => { if (state.activeTab !== 'pettycash') window.schedulePettyCashIdleStop?.(); }
-}).mount();
-
-window.playVoiceLoanAudio = (employeeId, requestId) => voiceMvp.run(() => voiceMvp.playLoanAudio(employeeId, requestId));
-window.openVoiceSettings = (initial = 'home') => voiceSettings.run(() => voiceSettings.open(typeof initial === 'string' ? initial : 'home'));
-window.openVoiceAudioStorage = () => voiceSettings.run(() => voiceSettings.open('recordings'));
+    reserveVoiceReturn, guardSettingsDraftOnLeave
+});
+window.playVoiceLoanAudio = voiceMvp.playLoanAudio;
+window.openVoiceSettings = voiceMvp.openSettings;
+window.openVoiceAudioStorage = voiceMvp.openAudioStorage;
+eventBus.on('render:complete', voiceMvp.preloadIfEnabled);
+document.addEventListener('click', event => {
+    const button = event.target.closest?.('[data-voice-name-employee]');
+    if (button && !button.disabled) voiceMvp.openNameEnrollment(button.dataset.voiceNameEmployee);
+});
 
 // Barra inferior de 5 posiciones (prueba): su botón central dicta con la misma Voz
 // (mantener pulsado) y abre la captura rápida (foto de factura, buscar).
@@ -3685,7 +3665,7 @@ window.openAdvancedAttendance = (empId) => {
     modalManager.openAdvanced(empId, false);
 };
 
-window.openMiniAttendanceImport = async () => {
+async function miniAttendanceContext() {
     const actorUid = window.currentUser?.uid || getLocalOwnerUid() || 'local-device';
     const aliasScope = buildDefaultMiniAttendanceAliasScope(actorUid);
     let aliases = [];
@@ -3704,6 +3684,18 @@ window.openMiniAttendanceImport = async () => {
         console.warn('⚠️ No se pudieron listar los Minis vinculados:', error);
     }
 
+    return { actorUid, aliasScope, aliases, entityScope, saProjectId, linkedMinis };
+}
+
+window.openMiniAttendanceImport = async () => {
+    ensureCss('mini-import');
+    const [module, context] = await Promise.all([
+        openLazyModule(miniImport, value => value, 'Importar asistencia desde Mini'),
+        miniAttendanceContext()
+    ]);
+    if (!module) return null;
+    const { MiniAttendanceImportModal } = module;
+    const { actorUid, aliasScope, aliases, entityScope, saProjectId, linkedMinis } = context;
     const inboxStore = new AttendanceSubmissionInboxStore({ db: indexedDBService });
 
     return new MiniAttendanceImportModal({
@@ -5440,7 +5432,7 @@ window.syncCenterOpenBackups = () => {
 
 window.syncCenterOpenFirebaseDiagnostics = () => {
     ensureCss('diagnostics');
-    return openFirebaseDiagnostics({
+    return openLazyModule(firebaseDiagnostics, ({ openFirebaseDiagnostics }) => openFirebaseDiagnostics({
         readReport: () => firestoreTracker.report(),
         readAccountReport: async () => {
             const token = firestoreTracker.captureAccountContext(auth?.currentUser?.uid ?? null);
@@ -5451,7 +5443,7 @@ window.syncCenterOpenFirebaseDiagnostics = () => {
         },
         subscribeAccountContext: callback => firestoreTracker.subscribeAccountContext(callback),
         exportReport: downloadFirestoreTracking, version: APP_VERSION
-    });
+    }), 'Diagnóstico Firebase');
 };
 
 window.syncCenterExportFirebaseTracking = async () => {

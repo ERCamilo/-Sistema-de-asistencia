@@ -7,8 +7,8 @@ import { Modal } from '../../components/Modal.js';
 import { formatCurrency } from '../../utils/Formatters.js';
 import { getDateKey, formatDateShort } from '../../utils/DateUtils.js';
 import { ensureJsPDFLoaded } from '../../utils/LazyCDN.js';
-import { LoansLedger } from '../loans/LoansLedger.js';
-import { migrateAllAdvances } from '../loans/LoansController.js';
+import { renderLoansLedger } from '../loans/LoansRuntime.js';
+import { migrateAllAdvances } from '../loans/LoanAdvanceMigration.js';
 import { escapeHTML } from '../../utils/Sanitize.js';
 import { editPayrollAdjustmentPlan, archivePayrollAdjustmentPlan } from './PayrollAdjustmentPlanEdit.js';
 import {
@@ -1005,7 +1005,7 @@ export function PayrollTab() {
     const mode = state.payrollViewMode || 'generator';
     // F1 R02 / F1.8 frozen gate: loans must remain reachable even when
     // project payroll configuration is unavailable. Resolve ledger first.
-    if (mode === 'ledger') return LoansLedger();
+    if (mode === 'ledger') return renderLoansLedger();
     const scopedView = payrollRuntime?.getCurrentView?.();
     if (scopedView?.enabled) {
         const body = mode === 'history' ? PayrollHistoryTab() : ScopedPayrollTab(scopedView);
@@ -1022,9 +1022,7 @@ export function PayrollTab() {
     return `
         <div>
             ${PayrollViewSwitcher(mode)}
-            ${mode === 'ledger'
-                ? LoansLedger()
-                : (mode === 'history' ? PayrollHistoryTab() : PayrollGeneratorTab())}
+            ${mode === 'history' ? PayrollHistoryTab() : PayrollGeneratorTab()}
         </div>
     `;
 }

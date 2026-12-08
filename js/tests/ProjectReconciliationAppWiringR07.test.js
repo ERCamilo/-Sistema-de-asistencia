@@ -14,7 +14,7 @@ const CSS_SRC = fs.readFileSync(path.resolve(__dirname, '../../css/project-manag
 
 describe('ProjectReconciliationAppWiringR07', () => {
     test('app.js imports and registers the reconciliation UI', () => {
-        expect(APP_SRC).toContain("from './modules/features/projects/ProjectReconciliationUI.js'");
+        expect(APP_SRC).toContain("from './modules/features/projects/ProjectReconciliationStatus.js'");
         expect(APP_SRC).toContain('registerProjectReconciliationGlobals()');
     });
 

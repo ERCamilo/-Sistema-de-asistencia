@@ -73,15 +73,25 @@ describe('scripts/build.cjs', () => {
         }
     });
 
-    test('js/app.js es un solo paquete minificado: sin imports relativos y Firebase externo', () => {
+    test('REQ-R4A-03: app.js y los chunks solo importan módulos emitidos o externos', () => {
         const bundle = read('js/app.js');
-        expect(bundle).not.toMatch(/\bfrom\s*["']\.{1,2}\//);
-        expect(bundle).not.toMatch(/\bimport\s*\(?\s*["']\.{1,2}\//);
-        expect(bundle).toContain('https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js');
+        const chunks = fs.readdirSync(path.join(out, 'js/chunks')).filter(file => file.endsWith('.js'));
+        expect(chunks.length).toBeGreaterThan(0);
+        const imports = /(?:\bfrom\s*|\bimport\s*\(?\s*)["'](\.{1,2}\/[^"']+)["']/g;
+        for (const file of ['js/app.js', ...chunks.map(name => 'js/chunks/' + name)]) {
+            for (const [, spec] of read(file).matchAll(imports)) {
+                const target = path.posix.normalize(path.posix.join(path.posix.dirname(file), spec));
+                expect(spec).not.toMatch(/^\.\.\//);
+                expect(target).toMatch(/^js\/chunks\/[^/]+\.js$/);
+                expect(exists(target)).toBe(true);
+                expect(result.precache).toContain('./' + target);
+            }
+        }
+        expect([bundle, ...chunks.map(name => read('js/chunks/' + name))]
+            .some(source => source.includes('https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js'))).toBe(true);
         expect(bundle).toMatch(/\/\/# sourceMappingURL=app\.js\.map\s*$/);
         expect(exists('js/app.js.map')).toBe(true);
         expect(result.bundledModules).toBeGreaterThan(300);
-        // Mucho más chico que el código fuente que reemplaza (~5.6 MB).
         expect(result.bundleBytes).toBeLessThan(4 * 1024 * 1024);
     });
 
@@ -98,7 +108,12 @@ describe('scripts/build.cjs', () => {
         expect(JSON.parse(read('app-release.json')).version).toBe(JSON.parse(fs.readFileSync(path.join(projectRoot, 'app-release.json'), 'utf8')).version);
         expect(manifest).not.toContain('"./js/modules/services/PersistenceService.js"');
         expect(manifest).not.toContain('"./js/modules/features/payroll/PayrollUI.js"');
-        expect(result.precache.length).toBeLessThan(60);
+        const chunks = fs.readdirSync(path.join(out, 'js/chunks')).filter(file => file.endsWith('.js'));
+        expect(chunks.length).toBe(result.chunks);
+        expect(result.chunkBytes).toBeGreaterThan(0);
+        for (const name of chunks) expect(manifest).toContain(JSON.stringify('./js/chunks/' + name));
+        expect(result.precache.some(asset => asset.endsWith('.map'))).toBe(false);
+        expect(result.precache.length).toBeLessThan(60 + chunks.length);
     });
 
     test('compilar hacia otra carpeta no modifica el repositorio', () => {
