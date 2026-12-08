@@ -31,6 +31,33 @@
 export function createEntityUploadTracker(storageKey, {getOwner} = {}) {
     let lastUploadedById = new Map();
     let loadedOwner = null;
+    // Exact payload comparison in memory only. Never duplicate personnel
+    // content in localStorage; after reload equal timestamps are unverified.
+    let confirmedContent=new Map(), contentBytes=0;
+    const CONTENT_BUDGET=2*1024*1024; // estimated UTF-16 bytes per tracker, not heap size
+    function content(item){
+        try {
+            // Reject values JSON would silently erase or coerce. An
+            // unverifiable payload must remain a candidate for upload.
+            const value=JSON.stringify(item,(_key,v)=>{
+                if(v===undefined||typeof v==='function'||typeof v==='symbol'||(typeof v==='number'&&!Number.isFinite(v)))throw Error('unverifiable-content');
+                return v;
+            });
+            return typeof value==='string'?value:null;
+        }catch(_){return null;}
+    }
+    function clearContent(){confirmedContent=new Map();contentBytes=0;}
+    function rememberContent(key,item){
+        const previous=confirmedContent.get(key);
+        if(previous!==undefined){contentBytes-=2*previous.length;confirmedContent.delete(key);}
+        const value=content(item);
+        if(value===null||2*value.length>CONTENT_BUDGET)return;
+        while(contentBytes+2*value.length>CONTENT_BUDGET&&confirmedContent.size){
+            const oldest=confirmedContent.keys().next().value;
+            contentBytes-=2*confirmedContent.get(oldest).length;confirmedContent.delete(oldest);
+        }
+        confirmedContent.set(key,value);contentBytes+=2*value.length;
+    }
 
     function _load() {
         if (!storageKey || typeof localStorage === 'undefined') return;
@@ -69,6 +96,7 @@ export function createEntityUploadTracker(storageKey, {getOwner} = {}) {
         if (owner !== loadedOwner) {
             loadedOwner = owner;
             lastUploadedById = new Map();
+            clearContent();
             if (owner) _load();
         }
         return !!owner;
@@ -90,7 +118,12 @@ export function createEntityUploadTracker(storageKey, {getOwner} = {}) {
                 const key = String(item.id);
                 const last = lastUploadedById.get(key);
                 const current = Number.isFinite(item.updatedAt) ? item.updatedAt : 0;
-                return !Number.isFinite(last) || current > last;
+                if(!Number.isFinite(last)||current>last)return true;
+                if(getOwner&&current===last){
+                    const value=content(item);
+                    return value===null||confirmedContent.get(key)!==value;
+                }
+                return false;
             });
         },
 
@@ -103,6 +136,7 @@ export function createEntityUploadTracker(storageKey, {getOwner} = {}) {
                 const current = Number.isFinite(item.updatedAt) ? item.updatedAt : 0;
                 const key=String(item.id), previous=lastUploadedById.get(key);
                 lastUploadedById.set(key, Number.isFinite(previous) ? Math.max(previous,current) : current);
+                if(getOwner&&(!Number.isFinite(previous)||current>=previous))rememberContent(key,item);
                 touched = true;
             });
             if (touched) _persist();
@@ -111,6 +145,7 @@ export function createEntityUploadTracker(storageKey, {getOwner} = {}) {
         /** Utilidad de test / logout: olvida todo lo rastreado (memoria + storage). */
         reset() {
             lastUploadedById = new Map();
+            clearContent();
             if (storageKey && typeof localStorage !== 'undefined') {
                 try { localStorage.removeItem(storageKey); } catch (e) { /* noop */ }
             }

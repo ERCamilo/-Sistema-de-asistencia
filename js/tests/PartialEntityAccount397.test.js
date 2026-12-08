@@ -96,3 +96,27 @@ test('F02.3: no verified context means no entity upload, even if local owner mar
     expect(g.saveEntities).not.toHaveBeenCalled();
     expect(g.onCloudResult).not.toHaveBeenCalled();
 });
+
+test('F02.4b: equal timestamp does not hide changed entity content',async()=>{
+    const emp=jest.spyOn(EmployeeRepository,'saveMany').mockImplementation(async items=>success(items));
+    await FirebaseService.saveEntities([{...employee,name:'first'}],[],[],3);
+    await FirebaseService.saveEntities([{...employee,name:'changed'}],[],[],3);
+    await FirebaseService.saveEntities([{...employee,name:'changed'}],[],[],3);
+    expect(emp.mock.calls.map(call=>call[0][0].name)).toEqual(['first','changed']);
+});
+
+test('F02.4b: after reload a timestamp alone is not proof of equal content',()=>{
+    const key='fixture-content-watermark';
+    const a=createEntityUploadTracker(key,{getOwner:()=>owner});
+    a.markUploaded([{...employee,name:'first'}]);
+    const reload=createEntityUploadTracker(key,{getOwner:()=>owner});
+    expect(reload.filterChanged([{...employee,name:'changed'}])).toEqual([{...employee,name:'changed'}]);
+});
+
+test('F02.4b: unverifiable or oversized content cannot suppress an equal-timestamp change',()=>{
+    const a=createEntityUploadTracker(null,{getOwner:()=>owner});
+    const large={...employee,name:'x'.repeat(1100000)};
+    a.markUploaded([large]);expect(a.filterChanged([large])).toEqual([large]);
+    const unverifiable={...employee,extra:undefined};
+    a.markUploaded([unverifiable]);expect(a.filterChanged([unverifiable])).toEqual([unverifiable]);
+});

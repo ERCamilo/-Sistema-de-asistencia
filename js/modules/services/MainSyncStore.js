@@ -348,13 +348,13 @@ export const MainSyncStore = {
         const entityContextCurrent = () => !!entityContext?.expectedUid && guards.isEntityContextCurrent?.(entityContext) === true;
         _flushing = true;
         try {
-            return await _crossTabLock.run(OUTBOX_LOCK, async () => {
+            return await _crossTabLock.run(OUTBOX_LOCK, async lock => {
                 // Los guards pudieron cambiar mientras esta pestaña esperaba el
                 // turno de otra. Revalidarlos dentro del lock evita subir tras
                 // logout, pausa o una aplicación remota iniciada en la espera.
                 if (!guards.hasSession() || guards.isApplyingRemote() || guards.isPaused()) return false;
 
-                if(generationAtStart!==_purgeGeneration)return false;
+                if(generationAtStart!==_purgeGeneration||!await lock.isCurrent())return false;
                 const all = await indexedDBService.getAll(OUTBOX) || [];
                 const pending = all
                     .filter(e => e && e.status === 'pending')
@@ -368,7 +368,7 @@ export const MainSyncStore = {
                 for (let index = 0; index < pending.length; index++) {
                     // JD-F5: si hubo una purga desde que arrancó este flush, la
                     // lista en memoria es stale — cortar sin subir nada más.
-                    if (generationAtStart !== _purgeGeneration || !guards.hasSession() || guards.isApplyingRemote() || guards.isPaused() || (entityContext && !entityContextCurrent())) break;
+                    if (!await lock.isCurrent() || generationAtStart !== _purgeGeneration || !guards.hasSession() || guards.isApplyingRemote() || guards.isPaused() || (entityContext && !entityContextCurrent())) break;
                     const group = index > retryOneByOneUntil ? _dailyBatchAt(pending, index, guards) : [];
                     if (group.length >= 2) {
                         try {
@@ -379,6 +379,7 @@ export const MainSyncStore = {
                             console.warn(`⚠️ Subida agrupada de ${group.length} fecha(s) falló; se reintenta fecha por fecha:`, err);
                             retryOneByOneUntil = index + group.length - 1;
                         }
+                        if(!await lock.isCurrent())break;
                         if (retryOneByOneUntil < index) {
                             for (const e of group) {
                                 await _deleteQuiet(e.key);
@@ -398,16 +399,17 @@ export const MainSyncStore = {
                     // provenance from whichever account happens to log in.
                     if(entityEntry&&(!entityContextCurrent()||entry.ownerUid!==entityContext.expectedUid))continue;
                     try {
-                        if(entityEntry&&!await indexedDBService.commitEntityOutbox(entry.key,{started:true},entry.ownerUid))continue;
-                        if(generationAtStart!==_purgeGeneration||(entityEntry&&!entityContextCurrent()))break;
+                        if(entityEntry&&!await indexedDBService.commitEntityOutbox(entry.key,{started:true},entry.ownerUid,'pending',lock.lease))continue;
+                        if(!await lock.isCurrent()||generationAtStart!==_purgeGeneration||(entityEntry&&!entityContextCurrent()))break;
                         await cloudCall(entityEntry?async (field,remaining)=>{
-                            if(generationAtStart!==_purgeGeneration||!entityContextCurrent()||
-                                !await indexedDBService.commitEntityOutbox(entry.key,{[field]:remaining},entry.ownerUid)){
+                            if(!await lock.isCurrent()||generationAtStart!==_purgeGeneration||!entityContextCurrent()||
+                                !await indexedDBService.commitEntityOutbox(entry.key,{[field]:remaining},entry.ownerUid,'pending',lock.lease)){
                                 throw Object.assign(new Error('El pendiente cambió durante la sincronización.'),{code:'aborted'});
                             }
                         }:undefined, entityEntry?entityContext:undefined);
+                        if(!await lock.isCurrent())break;
                         if(entityEntry){
-                            if(generationAtStart!==_purgeGeneration||!entityContextCurrent()||!await indexedDBService.commitEntityOutbox(entry.key,null,entry.ownerUid))break;
+                            if(generationAtStart!==_purgeGeneration||!entityContextCurrent()||!await indexedDBService.commitEntityOutbox(entry.key,null,entry.ownerUid,'pending',lock.lease))break;
                             if(!entityContextCurrent())break;
                         }else await _deleteQuiet(entry.key);
                         // El 3er argumento (entry) es sólo CONTEXTO para que el caller
@@ -415,7 +417,7 @@ export const MainSyncStore = {
                         // lógica de negocio (toasts, eventos de UI), sólo la reenvía.
                         guards.onCloudResult(true, null, entry);
                     } catch (err) {
-                        if(entityEntry&&!entityContextCurrent())break;
+                        if(!await lock.isCurrent()||(entityEntry&&!entityContextCurrent()))break;
                         // ☠️ M2 (mismo criterio que PettyCashStore): cada fallo suma un
                         // intento y guarda lastError. Un error PERMANENTE (permisos,
                         // argumento inválido) dead-letterea de inmediato sin gastar los
@@ -428,7 +430,7 @@ export const MainSyncStore = {
                         if (generationAtStart !== _purgeGeneration) break;
                         const next = nextEntryState(entry, err, MAX_FLUSH_ATTEMPTS);
                         if(entityEntry){
-                            if(!await indexedDBService.commitEntityOutbox(entry.key,next,entry.ownerUid))break;
+                            if(!await indexedDBService.commitEntityOutbox(entry.key,next,entry.ownerUid,'pending',lock.lease))break;
                         }else await indexedDBService.update(OUTBOX, { ...entry, ...next });
                         if (next.status === 'dead') continue; // envenenada: la cola sigue con la próxima
                         break; // fallo transitorio: cortar el ciclo para no martillar la red

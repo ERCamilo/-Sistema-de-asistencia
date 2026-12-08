@@ -79,9 +79,9 @@ test('F02.2: successful employee checkpoint survives subsequent position failure
 test('F02.2: failed checkpoint never reports full cloud success; original remains retryable',async()=>{
     jest.spyOn(EmployeeRepository,'saveMany').mockImplementation(async items=>success(items));
     const commit=db.commitEntityOutbox.bind(db);
-    indexedDBService.commitEntityOutbox.mockImplementation((key,patch,ownerUid,expectedStatus)=>{
+    indexedDBService.commitEntityOutbox.mockImplementation((key,patch,ownerUid,expectedStatus,lease)=>{
         if(patch&&Array.isArray(patch.employees))return Promise.reject(Error('fixture storage failure'));
-        return commit(key,patch,ownerUid,expectedStatus);
+        return commit(key,patch,ownerUid,expectedStatus,lease);
     });
     await MainSyncStore.enqueueEntities(employees,[],[],3,"fixture-A");
     const g=guards();await MainSyncStore.flush(g);
@@ -201,4 +201,36 @@ test('F02.4: retry only revives dead entity work of the verified account',async(
     }
     expect(await MainSyncStore.requeueDeadEntries('fixture-A')).toBe(1);
     expect((await db.getAll(OUTBOX)).map(r=>[r.ownerUid,r.status])).toEqual([['fixture-A','pending'],['fixture-B','dead'],[null,'dead']]);
+});
+
+test('F02.4b: expired lease cannot renew and stale checkpoint cannot remove an entity row',async()=>{
+    await MainSyncStore.enqueueEntities(employees,[],[],3,'fixture-A');
+    const [row]=await db.getAll(OUTBOX);
+    const name='fixture-expiry',now=Date.now();
+    await db.acquireLease(name,'old',1,now-100);
+    expect(await db.renewLease(name,'old',120000,now)).toBe(false);
+    const peer=new IndexedDBService(dbName);await peer.init();
+    try{
+        expect(await peer.acquireLease(name,'new',120000,now)).toBe(true);
+        expect(await db.commitEntityOutbox(row.key,null,'fixture-A','pending',{name,ownerId:'old'})).toBe(false);
+        expect(await peer.getAll(OUTBOX)).toHaveLength(1);
+        expect(await peer.commitEntityOutbox(row.key,null,'fixture-A','pending',{name,ownerId:'new'})).toBe(true);
+    }finally{peer.db.close();}
+});
+
+test('F02.4b: a lease takeover during SDK await prevents stale progress and success',async()=>{
+    let release,entered;
+    const started=new Promise(resolve=>{entered=resolve;});
+    const pending=new Promise(resolve=>{release=resolve;});
+    jest.spyOn(EmployeeRepository,'saveMany').mockImplementation(()=>{entered();return pending;});
+    await MainSyncStore.enqueueEntities(employees,[],[],3,'fixture-A');
+    const g=guards(),flush=MainSyncStore.flush(g);
+    await started;
+    const peer=new IndexedDBService(dbName);await peer.init();
+    try{
+        expect(await peer.acquireLease('attendance-app-main-sync-outbox','other-tab',120000,Date.now()+240000)).toBe(true);
+        release(success(employees));await flush;
+        expect(await peer.getAll(OUTBOX)).toMatchObject([{employees,status:'pending'}]);
+        expect(g.onCloudResult).not.toHaveBeenCalled();
+    }finally{peer.db.close();}
 });

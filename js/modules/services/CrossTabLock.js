@@ -29,8 +29,9 @@ export function createCrossTabLock({
             return task();
         }
 
+        const runOwner=failClosed?ownerId+':'+createOwnerId():ownerId;
         try {
-            while (!(await leaseStore.acquireLease(name, ownerId, leaseMs))) {
+            while (!(await leaseStore.acquireLease(name, runOwner, leaseMs))) {
                 await wait(retryMs);
             }
         } catch (error) {
@@ -40,24 +41,34 @@ export function createCrossTabLock({
             return task();
         }
 
+        let lost=false,finished=false;
+        const isCurrent=async()=>{
+            if(lost||finished)return false;
+            try{
+                if(!await leaseStore.renewLease(name,runOwner,leaseMs))lost=true;
+            }catch(_){lost=true;}
+            return !lost&&!finished;
+        };
         const renewTimer = typeof setInterval === 'function'
             ? setInterval(() => {
-                leaseStore.renewLease?.(name, ownerId, leaseMs).catch(() => undefined);
+                if(failClosed)void isCurrent();
+                else leaseStore.renewLease?.(name, runOwner, leaseMs).catch(() => undefined);
             }, renewEveryMs)
             : null;
 
         try {
-            return await task();
+            return await task(failClosed?{lease:{name,ownerId:runOwner},isCurrent}:undefined);
         } finally {
+            finished=true;
             if (renewTimer !== null) clearInterval(renewTimer);
-            try { await leaseStore.releaseLease(name, ownerId); } catch (_) { /* expires naturally */ }
+            try { await leaseStore.releaseLease(name, runOwner); } catch (_) { /* expires naturally */ }
         }
     }
 
     return {
         run(name, task) {
             if (lockManager && typeof lockManager.request === 'function') {
-                return lockManager.request(name, { mode: 'exclusive' }, () => task());
+                return lockManager.request(name, { mode: 'exclusive' }, () => task(failClosed?{lease:null,isCurrent:async()=>true}:undefined));
             }
             return runWithLease(name, task);
         }

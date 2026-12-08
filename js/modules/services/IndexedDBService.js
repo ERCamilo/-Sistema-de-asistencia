@@ -381,14 +381,14 @@ export class IndexedDBService {
             let key, failure;
             tx.oncomplete=()=>resolve(key);
             tx.onabort=tx.onerror=()=>reject(failure||tx.error||new Error('Entity outbox enqueue failed'));
-            const read=store.getAll();
+            const read=store.openCursor(null,'prev');
             read.onsuccess=()=>{
                 try {
                     const value=this._serializeForIDB(entry);
                     // Only an identical unstarted tail is redundant. Absence,
                     // a timestamp, or a newer snapshot alone proves nothing.
                     // Do not move entries past an intervening delete or bundle.
-                    const tail=read.result.at(-1);
+                    const tail=read.result?.value;
                     const same=tail&&value.ownerUid&&tail.ownerUid===value.ownerUid&&
                         tail.kind==='entities'&&tail.status==='pending'&&!tail.started&&!tail.attempts&&
                         tail.schemaVersion===value.schemaVersion&&
@@ -403,23 +403,32 @@ export class IndexedDBService {
 
     // Never put a missing row back after purge/replacement. Resolve only
     // after commit, including acknowledgement (delete) of the last result.
-    async commitEntityOutbox(key,patch,ownerUid,expectedStatus='pending') {
+    async commitEntityOutbox(key,patch,ownerUid,expectedStatus='pending',lease=null) {
         await this.init();
         return new Promise((resolve,reject)=>{
-            const tx=this.db.transaction('mainSyncOutbox','readwrite');
+            const tx=this.db.transaction(lease?['mainSyncOutbox','syncLocks']:['mainSyncOutbox'],'readwrite');
             const store=tx.objectStore('mainSyncOutbox');
             let applied=false,failure;
             tx.oncomplete=()=>resolve(applied);
             tx.onabort=tx.onerror=()=>reject(failure||tx.error||new Error('Entity outbox checkpoint failed'));
-            const read=store.get(key);
-            read.onsuccess=()=>{
-                if(!ownerUid||read.result?.ownerUid!==ownerUid||read.result?.kind!=='entities'||read.result.status!==expectedStatus)return;
-                try{
-                    if(patch===null)store.delete(key);
-                    else store.put(this._serializeForIDB({...read.result,...patch,key}));
-                    applied=true;
-                }catch(error){failure=error;tx.abort();}
+            const apply=()=>{
+                const read=store.get(key);
+                read.onsuccess=()=>{
+                    if(!ownerUid||read.result?.ownerUid!==ownerUid||read.result?.kind!=='entities'||read.result.status!==expectedStatus)return;
+                    try{
+                        if(patch===null)store.delete(key);
+                        else store.put(this._serializeForIDB({...read.result,...patch,key}));
+                        applied=true;
+                    }catch(error){failure=error;tx.abort();}
+                };
             };
+            if(lease){
+                const lock=tx.objectStore('syncLocks').get(lease.name);
+                lock.onsuccess=()=>{
+                    const row=lock.result;
+                    if(row?.ownerId===lease.ownerId&&row.expiresAt>Date.now())apply();
+                };
+            }else apply();
         });
     }
 
@@ -970,7 +979,7 @@ export class IndexedDBService {
     }
 
     /** Adquiere o renueva un lease atómico compartido por todas las pestañas. */
-    async acquireLease(name, ownerId, leaseMs, now = Date.now()) {
+    async acquireLease(name, ownerId, leaseMs, now = undefined) {
         await this.init();
         return new Promise((resolve, reject) => {
             const tx = this.db.transaction(['syncLocks'], 'readwrite');
@@ -980,8 +989,9 @@ export class IndexedDBService {
 
             request.onsuccess = () => {
                 const current = request.result;
-                if (!current || current.ownerId === ownerId || current.expiresAt <= now) {
-                    store.put({ name, ownerId, expiresAt: now + leaseMs });
+                const at = now ?? Date.now();
+                if (!current || current.ownerId === ownerId || current.expiresAt <= at) {
+                    store.put({ name, ownerId, expiresAt: at + leaseMs });
                     acquired = true;
                 }
             };
@@ -993,7 +1003,7 @@ export class IndexedDBService {
     }
 
     /** Extiende un lease sólo si esta pestaña todavía es su propietaria. */
-    async renewLease(name, ownerId, leaseMs, now = Date.now()) {
+    async renewLease(name, ownerId, leaseMs, now = undefined) {
         await this.init();
         return new Promise((resolve, reject) => {
             const tx = this.db.transaction(['syncLocks'], 'readwrite');
@@ -1003,8 +1013,9 @@ export class IndexedDBService {
 
             request.onsuccess = () => {
                 const current = request.result;
-                if (current?.ownerId === ownerId) {
-                    store.put({ name, ownerId, expiresAt: now + leaseMs });
+                const at = now ?? Date.now();
+                if (current?.ownerId === ownerId && current.expiresAt > at) {
+                    store.put({ name, ownerId, expiresAt: at + leaseMs });
                     renewed = true;
                 }
             };

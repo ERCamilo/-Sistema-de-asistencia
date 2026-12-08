@@ -168,3 +168,15 @@ test('F02.4: main outbox lock fails closed when lease storage fails',async()=>{
     await expect(lock.run('main-outbox',task)).rejects.toThrow('storage unavailable');
     expect(task).not.toHaveBeenCalled();
 });
+
+test('F02.4b: a failed renewal permanently invalidates the current strict lock run',async()=>{
+    const leaseStore=mockLeaseStore();
+    leaseStore.renewLease.mockResolvedValueOnce(false).mockResolvedValue(true);
+    const lock=createCrossTabLock({lockManager:null,leaseStore,ownerId:'old',failClosed:true});
+    await lock.run('main-sync-outbox',async scope=>{
+        expect(scope.lease.name).toBe('main-sync-outbox');
+        expect(await scope.isCurrent()).toBe(false);
+        expect(await scope.isCurrent()).toBe(false);
+        expect(leaseStore.renewLease).toHaveBeenCalledTimes(1);
+    });
+});
