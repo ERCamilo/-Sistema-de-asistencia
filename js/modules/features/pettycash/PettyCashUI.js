@@ -1,3 +1,4 @@
+import { ensureCss } from '../../utils/LazyCss.js';
 import './PettyCashDomActions.js';
 import { getProjectReconciliationSnapshot } from '../projects/ProjectReconciliationUI.js';
 /**
@@ -737,6 +738,7 @@ function receiptCamera() {
 
 /** Abre la cámara nueva (prueba en Configuración → Tests). */
 export function openReceiptCamera() {
+    ensureCss('pettycash');
     if (!canCapturePettyCashReceipt()) {
         window.showNotification?.('Abre o elige un periodo de caja chica para agregar facturas.', 'info');
         return;

@@ -1,3 +1,4 @@
+@layer features {
 /* ═══════════════════════════════════════════════════════════════════════
    Cámara de facturas a pantalla completa (js/modules/features/pettycash/PettyCashCamera.js)
    Visor en vivo · pila de fotos junto al disparador · bandeja · vista previa
@@ -10,7 +11,7 @@ body.pcam-open { overflow: hidden; }
     z-index: 3000;
     background: #000;
     color: #f8fafc;
-    font-family: 'Inter', system-ui, sans-serif;
+    font-family: var(--font-sans);
     overflow: hidden;
     -webkit-tap-highlight-color: transparent;
 }
@@ -117,7 +118,7 @@ body.pcam-open { overflow: hidden; }
     border-radius: 999px;
     background: rgba(15, 23, 42, 0.85);
     color: #fde68a;
-    font: 700 10.5px 'Inter', system-ui, sans-serif;
+    font: 700 10.5px var(--font-sans);
     font-style: normal;
 }
 
@@ -271,7 +272,7 @@ body.pcam-open { overflow: hidden; }
     border: 1px solid #475569;
     background: rgba(15, 23, 42, 0.85);
     color: #e2e8f0;
-    font: 700 13px 'Inter', system-ui, sans-serif;
+    font: 700 13px var(--font-sans);
     cursor: pointer;
 }
 
@@ -381,7 +382,7 @@ body.pcam-open { overflow: hidden; }
     border-radius: 10px;
     background: #06b6d4;
     color: #06202a;
-    font: 800 14px 'Inter', system-ui, sans-serif;
+    font: 800 14px var(--font-sans);
     cursor: pointer;
 }
 
@@ -639,7 +640,7 @@ body.pcam-open { overflow: hidden; }
     border: 1px solid #334155;
     background: rgba(15, 23, 42, 0.85);
     color: #fff;
-    font: 800 18px 'Inter', system-ui, sans-serif;
+    font: 800 18px var(--font-sans);
     display: grid;
     place-items: center;
     cursor: pointer;
@@ -836,7 +837,7 @@ body.pcam-open { overflow: hidden; }
     border: 1px solid #7c2d12;
     background: #1a1208;
     color: #e2e8f0;
-    font: 500 12.5px 'Inter', system-ui, sans-serif;
+    font: 500 12.5px var(--font-sans);
     text-align: left;
 }
 
@@ -859,7 +860,7 @@ button.pcam-issue[aria-pressed="true"] { border-color: #fb923c; background: #2a1
     border: 1px solid #475569;
     background: #263244;
     color: #f8fafc;
-    font: 700 12.5px 'Inter', system-ui, sans-serif;
+    font: 700 12.5px var(--font-sans);
     cursor: pointer;
 }
 
@@ -910,7 +911,7 @@ button.pcam-issue[aria-pressed="true"] { border-color: #fb923c; background: #2a1
     border: 1px solid #475569;
     background: rgba(15, 23, 42, 0.85);
     color: #e2e8f0;
-    font: 700 13px 'Inter', system-ui, sans-serif;
+    font: 700 13px var(--font-sans);
     cursor: pointer;
 }
 
@@ -964,7 +965,7 @@ button.pcam-issue[aria-pressed="true"] { border-color: #fb923c; background: #2a1
     border-radius: 999px;
     background: transparent;
     color: #67e8f9;
-    font: 700 13px 'Inter', system-ui, sans-serif;
+    font: 700 13px var(--font-sans);
     cursor: pointer;
 }
 
@@ -977,7 +978,7 @@ button.pcam-issue[aria-pressed="true"] { border-color: #fb923c; background: #2a1
     border: 1px solid #475569;
     background: #263244;
     color: #f8fafc;
-    font: 800 14px 'Inter', system-ui, sans-serif;
+    font: 800 14px var(--font-sans);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -1000,4 +1001,5 @@ button.pcam-issue[aria-pressed="true"] { border-color: #fb923c; background: #2a1
     .pcam-seal-ring,
     .pcam-seal-glyph { stroke-dashoffset: 0; }
     .pcam-wait.is-leaving { opacity: 0; }
+}
 }

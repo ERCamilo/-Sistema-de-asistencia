@@ -1,3 +1,4 @@
+import { ensureCss } from '../../utils/LazyCss.js';
 import { escapeHTML } from '../../utils/Sanitize.js';
 import { voiceCanProcess, voiceHasPendingWork } from './VoicePending.js';
 import { DOMDiff } from '../../utils/DOMDiff.js';
@@ -80,6 +81,7 @@ export class VoiceSettingsUI {
         catch (error) { if (generation === this.generation && this.dialog.open && this.sameContext()) { this.error = error.message || 'No se pudo completar la acción.'; this.render(); } }
     }
     async open(initial = 'home') {
+        ensureCss('voice-notes');
         this.close(); this.context = this.captureContext(); this.returnFocus = document.activeElement;
         this.view = initial; this.stack = initial === 'home' ? [] : ['home']; this.search = ''; this.error = ''; this.feedbackMessage = ''; this.confirmation = null;
         this.records = this.aliases = this.storage = null; this.errors = {}; this.busy = false;

@@ -1,3 +1,4 @@
+import { ensureCss } from '../../utils/LazyCss.js';
 import '../../utils/DelegatedEvents.js';
 import { projectSetupService } from './ProjectSetupService.js';
 import { mountProjectOnboarding } from './ProjectOnboarding.js';
@@ -169,6 +170,7 @@ export function closeProjectCreateModal() {
 }
 
 export async function openProjectCreateModal({ setupService = projectSetupService, onSuccess = null, onCancel = null } = {}) {
+    ensureCss('projects-p2p');
     closeProjectCreateModal();
     const state = await setupService.getState();
     if (!state.enabled) {

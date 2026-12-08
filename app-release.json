@@ -1,6 +1,15 @@
 {
-  "version": "1.7.172",
+  "version": "1.7.173",
   "changelog": [
+    {
+      "version": "1.7.173",
+      "date": "2026-12-07",
+      "title": "Tipografía offline y carga inicial más ligera",
+      "items": [
+        "IBM Plex Sans e IBM Plex Mono se cargan desde la app, incluso sin conexión.",
+        "La app carga primero los estilos de la pantalla principal y solicita los de cada sección cuando se abre. Los estilos diferidos quedan disponibles sin conexión."
+      ]
+    },
     {
       "version": "1.7.172",
       "date": "2026-12-07",

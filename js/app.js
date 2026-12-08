@@ -1,3 +1,4 @@
+import { ensureCss } from './modules/utils/LazyCss.js';
 import { escapeAttr } from './modules/utils/Sanitize.js';
 import './modules/ui/AppDomActions.js';
 import './modules/utils/DelegatedEvents.js'; // REQ-R2A-03
@@ -5437,7 +5438,10 @@ window.syncCenterOpenBackups = () => {
     window.openDatosAjustes?.();
 };
 
-window.syncCenterOpenFirebaseDiagnostics = () => openFirebaseDiagnostics({ readReport: () => firestoreTracker.report(), exportReport: downloadFirestoreTracking, version: APP_VERSION });
+window.syncCenterOpenFirebaseDiagnostics = () => {
+    ensureCss('diagnostics');
+    return openFirebaseDiagnostics({ readReport: () => firestoreTracker.report(), exportReport: downloadFirestoreTracking, version: APP_VERSION });
+};
 
 window.syncCenterExportFirebaseTracking = async () => {
     try { await downloadFirestoreTracking(); }
@@ -7670,6 +7674,12 @@ try {
     });
 } catch (_) {}
 
+// REQ-R3C-01: global overlays rendered alongside the active tab.
+function withFeatureCss(feature, markup) {
+    if (markup) ensureCss(feature);
+    return markup;
+}
+
 function App() {
     // Banner de modo demo si está activo
     const demoBanner = state.usingDemoData ? `
@@ -7709,7 +7719,7 @@ function App() {
         activeTab: state.activeTab,
         changeTab: (tab) => window.changeTab(tab),
         legacyNavigation: state.settings.legacyNavigation
-    })}${state.settings.legacyNavigation ? '' : SidebarNavigation()}<main class="main-content" ${state.settings.legacyNavigation ? 'style="padding-bottom: 24px;"' : ''}>${renderProjectReconciliationBanner()}<div class="container">${content}</div></main>${state.settings.legacyNavigation ? '' : BottomNavigation()}${!state.settings.legacyNavigation ? '<button type="button" class="landscape-toggle-btn" data-app-fn="toggleBottomNav" aria-label="Mostrar/Ocultar Menú">☰</button>' : ''}${employeeFloatingCard.render()}${EmployeeProfileModal()}${modal}${ContextMenu()}${ExportMenu()}${ImportFullModal()}${NotesCenter()}${NoteEditorModal()}`;
+    })}${state.settings.legacyNavigation ? '' : SidebarNavigation()}<main class="main-content" ${state.settings.legacyNavigation ? 'style="padding-bottom: 24px;"' : ''}>${renderProjectReconciliationBanner()}<div class="container">${content}</div></main>${state.settings.legacyNavigation ? '' : BottomNavigation()}${!state.settings.legacyNavigation ? '<button type="button" class="landscape-toggle-btn" data-app-fn="toggleBottomNav" aria-label="Mostrar/Ocultar Menú">☰</button>' : ''}${employeeFloatingCard.render()}${withFeatureCss('profile', EmployeeProfileModal())}${modal}${ContextMenu()}${ExportMenu()}${ImportFullModal()}${withFeatureCss('voice-notes', NotesCenter() + NoteEditorModal())}`;
 }
 
 function renderActiveTab() {
@@ -7734,8 +7744,8 @@ function renderActiveTab() {
             return AnalyticsUI.ReportsTab();
         },
         'export': () => PayrollUI.PayrollTab(),  // ⚡ NUEVO
-        'pettycash': () => PettyCashTab(),
-        'settings': () => SettingsTab()
+        'pettycash': () => withFeatureCss('pettycash', PettyCashTab()),
+        'settings': () => withFeatureCss('settings', SettingsTab())
     };
 
     // ✅ Solo renderiza el tab activo

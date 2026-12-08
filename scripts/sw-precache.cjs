@@ -51,6 +51,29 @@ function importSpecifiers(source) {
     return specs.filter((s) => s.startsWith('./') || s.startsWith('../'));
 }
 
+// REQ-R3C-03: an eventual offline navigation needs the deferred CSS too.
+function collectStyleAssets(root, html, addFromRoot) {
+    const styles = [...html.matchAll(STYLESHEET_RE)].map(match => match[1]);
+    const features = path.join(root, 'css/features');
+    if (fs.existsSync(features)) {
+        for (const entry of fs.readdirSync(features, { withFileTypes: true })) {
+            if (entry.isFile() && entry.name.endsWith('.css')) styles.push('css/features/' + entry.name);
+        }
+    }
+
+    for (const url of styles) {
+        if (!isRelative(url)) continue;
+        const file = addFromRoot(url);
+        if (!file) throw new Error('Missing stylesheet: ' + url);
+        const css = fs.readFileSync(file, 'utf8');
+        for (const match of css.matchAll(/url\(\s*(['"]?)([^'"()\s]+\.woff2)\1\s*\)/gi)) {
+            if (!isRelative(match[2])) continue;
+            const relative = path.relative(root, path.resolve(path.dirname(file), match[2]));
+            if (!addFromRoot(relative)) throw new Error('Missing font: ' + match[2]);
+        }
+    }
+}
+
 /**
  * @param {string} root project root
  * @returns {string[]} sorted './'-prefixed URLs relative to root
@@ -83,7 +106,7 @@ function collectPrecacheAssets(root) {
         }
     };
 
-    for (const m of html.matchAll(STYLESHEET_RE)) addFromRoot(m[1]);
+    collectStyleAssets(root, html, addFromRoot);
     for (const m of html.matchAll(SCRIPT_SRC_RE)) {
         const abs = addFromRoot(m[1]);
         if (abs && abs.endsWith('.js')) walkModule(abs);

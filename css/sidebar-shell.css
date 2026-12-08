@@ -1,3 +1,4 @@
+@layer layout {
 /* =================================================================
    🏠 SIDEBAR SHELL (Desktop ≥1024px)
    -----------------------------------------------------------------
@@ -219,7 +220,7 @@ body.has-sidebar {
     border-radius: 999px;
     font-size: 11px;
     font-weight: 700;
-    font-family: 'IBM Plex Mono', monospace, sans-serif;
+    font-family: var(--font-mono);
     animation: popIn 0.28s cubic-bezier(0.175, 0.885, 0.32, 1.275);
     transition: background 0.18s, color 0.18s;
 }
@@ -1638,7 +1639,7 @@ body.has-sidebar {
     border: 1px solid #747775;
     border-radius: 8px;
     color: #1f1f1f;
-    font-family: 'Roboto', 'Inter', sans-serif;
+    font-family: var(--font-sans);
     font-size: 14px;
     font-weight: 600;
     letter-spacing: 0.15px;
@@ -1760,4 +1761,5 @@ body.has-sidebar {
 .attendance-detail.empty .detail-empty-sub {
     font-size: 12px;
     margin-top: 4px;
+}
 }

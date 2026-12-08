@@ -1,3 +1,4 @@
+import { ensureCss } from '../../utils/LazyCss.js';
 import { isVoiceFormIntent, voiceActionDraft } from './VoiceActionDrafts.js';
 import { processVoiceRecording, resumeVoicePending, pauseVoiceProcessing } from './VoiceProcessing.js';
 import { voiceKeepPending, voiceProcessingStatus } from './VoicePending.js';
@@ -188,6 +189,7 @@ export class VoiceMvpUI {
     }
     refreshVisibility() {
         this.launcher.hidden = this.wiped || this.adapter.isEnabled?.() === false || !this.adapter.getUser();
+        if (!this.launcher.hidden) ensureCss('voice-notes');
         if (this.launcher.hidden) pauseVoiceProcessing(this);
         if (this.launcher.hidden && ((this.dialog.open && this.view !== 'playback' && this.view !== 'storage') || this.recording)) this.close();
     }
@@ -214,6 +216,7 @@ export class VoiceMvpUI {
         return (saved === VOICE_TEST_ENDPOINT || saved === VOICE_DEV_ENDPOINT && location.protocol === 'https:' ? this.adapter.getEndpoint() : saved) || this.adapter.getEndpoint() || '';
     }
     async open(requestId = null) {
+        ensureCss('voice-notes');
         this.actionFormOpen = false;
         const identity = this.identity(), epoch = this.processingEpoch || 0;
         if (this.record && (this.record.uid !== identity.uid || this.record.projectKey !== identity.projectKey)) this.record = null;
@@ -235,6 +238,7 @@ export class VoiceMvpUI {
         if (this.record?.result && !this.record.pendingResult && (isVoiceFormIntent(this.effectiveResult()?.intent) || this.effectiveResult()?.intent === 'registrar_gasto_caja_chica' || isVoiceIntentUnclear(this.record.result))) { await this.routeResult(); if (this.dialog.open) this.render(); }
     }
     openReturnMenu(summary) {
+        ensureCss('voice-notes');
         const identity = this.identity(); this.close(); this.record = null; this.returnIdentity = identity;
         this.returnSummary = summary; this.view = 'done'; this.message = '';
         this.render(); this.dialog.showModal();
@@ -390,6 +394,7 @@ export class VoiceMvpUI {
         }
     }
     async playLoanAudio(employeeId, requestId) {
+        ensureCss('voice-notes');
         const identity = this.identity(true); await this.maintenance();
         const employee = this.adapter.getEmployees().find(e => String(e.id) === String(employeeId));
         const loan = employee?.loans?.find(l => l.voiceRequestId === requestId);
@@ -400,6 +405,7 @@ export class VoiceMvpUI {
         this.record = record; this.view = 'playback'; this.message = ''; this.render(); this.dialog.showModal();
     }
     async openStorage() {
+        ensureCss('voice-notes');
         this.identity(true); await this.maintenance(); this.view = 'storage'; this.message = ''; this.render(); this.dialog.showModal();
     }
     effectiveResult() { return this.record?.result ? { ...this.record.result, intent: this.record.manualIntent || this.record.result.intent } : null; }

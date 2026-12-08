@@ -6,7 +6,7 @@
  * Formato: YYYY.MMDD.HHmm — NO editar manualmente.
  */
 
-const CACHE_VERSION = '2026.1207.205250'
+const CACHE_VERSION = '2026.1207.222959'
 const CACHE_NAME = `asistencia-v${CACHE_VERSION}`;
 
 // Grafo completo de módulos de arranque, generado por scripts/sw-precache.cjs
@@ -44,21 +44,6 @@ const APP_SHELL = [
     './icon-512.png',
 
     // CSS
-    './css/styles.css',
-    './css/header.css',
-    './css/navigation.css',
-    './css/attendance_ui.css',
-    './css/employee_profile.css',
-    './css/onboarding-v2.css',
-    './css/mini-attendance-onboarding.css',
-    './css/p2p-transfer.css',
-    './css/project-management.css',
-    './css/maintenance.css',
-    './css/sidebar-shell.css',
-    './css/personnel.css',
-    './css/payroll-redesign.css',
-    './css/loan-account.css',
-    './css/settings.css',
 
     // JS principal
     './js/boot-loader.js',
@@ -213,14 +198,14 @@ const APP_SHELL = [
     './js/modules/data/firebase.js'
 ];
 
-// APP_SHELL aporta íconos, estilos y páginas; el JavaScript sale SOLO
+// REQ-R3C-03: APP_SHELL aporta íconos y páginas. JS, CSS y fuentes salen
 // del manifiesto generado, que es el grafo exacto que carga este despliegue:
 // los módulos sueltos en desarrollo, o el paquete js/app.js en producción
 // (npm run build). Sin el grafo completo, tras cada deploy la app no podía
 // arrancar offline hasta una segunda visita; con la lista fija de módulos, el
 // paquete obligaría a descargar ~130 archivos que ya no se usan.
 const PRECACHE_URLS = [...new Set([
-    ...APP_SHELL.filter((url) => !url.endsWith('.js')),
+    ...APP_SHELL.filter((url) => !url.endsWith('.js') && !url.endsWith('.css')),
     ...(self.SW_PRECACHE_MANIFEST || [])
 ])];
 

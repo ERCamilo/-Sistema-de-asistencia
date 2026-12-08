@@ -1,3 +1,4 @@
+import { ensureCss } from '../../utils/LazyCss.js';
 import { Modal } from '../../components/Modal.js';
 import { eventBus } from '../../core/Events.js';
 import { parseMiniAttendanceReport } from '../../features/attendance/MiniAttendanceParser.js';
@@ -654,6 +655,7 @@ export class MiniAttendanceImportModal {
     }
 
     mount(host) {
+        ensureCss('mini-import');
         if (!(host instanceof HTMLElement)) throw new TypeError('Modal host must be an element');
         this.host = host;
         this.render();

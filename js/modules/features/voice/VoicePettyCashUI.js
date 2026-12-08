@@ -1,3 +1,4 @@
+import { ensureCss } from '../../utils/LazyCss.js';
 import { escapeHTML, escapeAttr } from '../../utils/Sanitize.js';
 import { voiceIcon } from './VoiceVisuals.js';
 import { voiceBlocked } from './VoiceCore.js';
@@ -50,6 +51,7 @@ export class VoicePettyCashUI {
         }
     }
     async open(record, bridge) {
+        ensureCss('voice-notes');
         this.close({ silent: true }); this.record = record; this.bridge = bridge; this.message = isVoiceIntentUnclear(record.result) ? 'Acción propuesta. Revisa los datos o cambia el tipo.' : ''; this.busy = false;
         this.guard();
         const context = this.adapter.getContext();

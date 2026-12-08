@@ -1,3 +1,4 @@
+import { ensureCss } from '../../utils/LazyCss.js';
 /**
  * OnboardingPreview.js — arnés/host del onboarding v2. Monta un overlay fijo con
  * renderOnboarding/handleAction sobre un estado restaurado de localStorage
@@ -406,6 +407,7 @@ function focusInitial() {
 }
 
 export function showOnboardingPreview({ mode = 'preview' } = {}) {
+    ensureCss('onboarding');
     if (overlayEl) { renderPreview(); return; }
     hostMode = mode === 'live' ? 'live' : 'preview';
     completedSnapshot = readCompletedFlag();

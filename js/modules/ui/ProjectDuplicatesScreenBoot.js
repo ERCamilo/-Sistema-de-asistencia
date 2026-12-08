@@ -1,3 +1,4 @@
+import { ensureCss } from '../utils/LazyCss.js';
 /**
  * Abre la pantalla «Obras repetidas» con sus dependencias reales. Se llama desde
  * Ajustes → Proyectos (con la bandera `project_duplicates` encendida).
@@ -13,6 +14,7 @@ import { mergeProjects, checkProjectMerge } from '../features/projects/ProjectMe
 let openScreen = null;
 
 export async function openProjectDuplicatesScreen({ onClose } = {}) {
+    ensureCss('projects-p2p');
     if (openScreen?.overlay) return openScreen;
     openScreen = new ProjectDuplicatesScreen({
         peekScope: () => peekEntityScope(),

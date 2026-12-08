@@ -1,3 +1,4 @@
+import { ensureCss } from '../../utils/LazyCss.js';
 import { reviewFinancialPlanRepair } from './ProjectFinancialPlanRepair.js';
 import { diagnoseExtendedProjectData } from './ProjectExtendedDiagnostics.js';
 import { recoveredClosureSources } from './ProjectFinancialRecovery.js';
@@ -236,6 +237,7 @@ export function getProjectReconciliationSnapshot() {
 
 export function renderProjectReconciliationBanner() {
     if (!snapshot.enabled || snapshot.totalPendingCount <= 0 && !snapshot.diagnosticReadErrors.length) return '';
+    ensureCss('projects-p2p');
     if (snapshot.diagnosticReadErrors.length && !snapshot.totalPendingCount) {
         return '<section class="r07-recon-banner" role="status"><span>No se pudo completar la revisión de datos.</span>'
             + '<button type="button" data-app-fn="openProjectReconciliation">Reintentar</button></section>';
@@ -1917,6 +1919,7 @@ function rerenderModal() {
 }
 
 export async function openProjectReconciliation({ onClose } = {}) {
+    ensureCss('projects-p2p');
     resetPositionAuditCache();
     // Primero se traen las obras creadas en otros dispositivos: sus datos no
     // son huérfanos y no deben ofrecerse para reasignar.

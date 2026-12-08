@@ -68,13 +68,13 @@ describe('Mini attendance day-view integration', () => {
             './js/modules/features/attendance/MiniAttendanceDraft.js',
             './js/modules/features/attendance/MiniAttendanceImportService.js',
             './js/modules/ui/modals/MiniAttendanceImportModal.js',
-            './js/modules/services/MiniAttendanceAliasStore.js',
-            './css/mini-attendance-onboarding.css'
+            './js/modules/services/MiniAttendanceAliasStore.js'
         ];
 
         requiredModules.forEach(modulePath => {
             expect(serviceWorkerSource).toContain(`'${modulePath}'`);
         });
+        expect(readSource('../sw-precache-manifest.js')).toContain('"./css/mini-attendance-onboarding.css"');
     });
 
     test('keeps the Mini review and remembered matches available without Google login', () => {

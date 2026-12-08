@@ -38,6 +38,10 @@ describe('Service Worker — manifiesto de precache del grafo de arranque', () =
         expect(hrefs.length).toBeGreaterThan(0);
         expect(assets).toEqual(expect.arrayContaining(hrefs));
         expect(assets).toContain('./css/employee_profile.css?v=2');
+        expect(assets).toEqual(expect.arrayContaining([
+            ...[400, 500, 600, 700].map(weight => './fonts/ibm-plex-sans-' + weight + '.woff2'),
+            ...[400, 600, 700].map(weight => './fonts/ibm-plex-mono-' + weight + '.woff2')
+        ]));
     });
 
     test('no incluye URLs externas, archivos de test ni módulos retirados/excluidos', () => {
@@ -56,7 +60,7 @@ describe('Service Worker — manifiesto de precache del grafo de arranque', () =
     });
 
     test('sw.js carga el manifiesto versionado y lo precachea completo al instalar', async () => {
-        const manifest = ['./js/app.js', './js/modules/deep/OnlyInGraph.js', './css/employee_profile.css?v=2'];
+        const manifest = ['./js/app.js', './js/modules/deep/OnlyInGraph.js', './css/app-core.css', './css/features/personnel.css', './fonts/ibm-plex-sans-400.woff2'];
         const sw = loadServiceWorker({ manifest });
         expect(sw.imported).toHaveLength(1);
         expect(sw.imported[0]).toMatch(/^\.\/sw-precache-manifest\.js\?v=/);
@@ -70,7 +74,7 @@ describe('Service Worker — manifiesto de precache del grafo de arranque', () =
         expect(sw.store.has('https://app.test/manifest.json')).toBe(true);
     });
 
-    test('los módulos JS salen solo del manifiesto (el paquete en producción, no la lista fija)', async () => {
+    test('REQ-R3C-03: JS y CSS salen del manifiesto de precache', async () => {
         // En dist/ el manifiesto lista js/app.js empaquetado: precachear además
         // los ~130 módulos que nombra APP_SHELL sería descargar MB que no se usan.
         const sw = loadServiceWorker({ manifest: ['./js/app.js', './js/boot-loader.js'] });
@@ -78,8 +82,7 @@ describe('Service Worker — manifiesto de precache del grafo de arranque', () =
         expect(sw.store.has('https://app.test/js/app.js')).toBe(true);
         expect(sw.store.has('https://app.test/js/modules/core/AppState.js')).toBe(false);
         expect(sw.store.has('https://app.test/js/modules/features/payroll/PayrollUI.js')).toBe(false);
-        // Lo que no es JS en APP_SHELL (estilos, íconos, manifest) se sigue precacheando.
-        expect(sw.store.has('https://app.test/css/styles.css')).toBe(true);
+        expect(sw.store.has('https://app.test/css/styles.css')).toBe(false);
         expect(sw.store.has('https://app.test/icon-192.png')).toBe(true);
         expect(sw.store.has('https://app.test/manifest.json')).toBe(true);
     });

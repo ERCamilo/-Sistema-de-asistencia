@@ -44,7 +44,7 @@ describe('scripts/build.cjs', () => {
 
     test('publica el sitio: páginas, PWA, estilos, cabeceras de Cloudflare y .well-known', () => {
         for (const rel of ['index.html', 'sw.js', 'manifest.json', '_headers', 'privacy.html', 'delete-account.html',
-            'icon-192.png', 'css/styles.css', 'css/employee_profile.css', 'js/boot-loader.js', 'js/p2p/P2PCore.js']) {
+            'icon-192.png', 'css/app-core.css', 'css/features/profile.css', 'fonts/ibm-plex-sans-400.woff2', 'js/boot-loader.js', 'js/p2p/P2PCore.js']) {
             expect(exists(rel)).toBe(true);
         }
         const wellKnown = fs.readdirSync(path.join(projectRoot, '.well-known'));
@@ -52,8 +52,14 @@ describe('scripts/build.cjs', () => {
         for (const name of wellKnown) expect(exists(`.well-known/${name}`)).toBe(true);
     });
 
-    test('index.html y sw.js se publican sin cambios (el paquete conserva la ruta js/app.js)', () => {
-        expect(read('index.html')).toBe(fs.readFileSync(path.join(projectRoot, 'index.html'), 'utf8'));
+    test('REQ-R3C-02: el HTML de producción carga el núcleo y precarga las fuentes', () => {
+        const index = read('index.html');
+        expect(index.match(/<link rel="stylesheet"[^>]+>/g)).toEqual(['<link rel="stylesheet" href="css/app-core.css">']);
+        expect(index).toContain('<link rel="preload" as="font" type="font/woff2" href="fonts/ibm-plex-sans-400.woff2" crossorigin>');
+        expect(index).not.toMatch(/fonts\.(googleapis|gstatic)\.com/);
+        expect(fs.readdirSync(path.join(out, 'css')).sort()).toEqual(['app-core.css', 'features']);
+        expect(fs.readdirSync(path.join(out, 'css/features'))).toHaveLength(11);
+        expect(fs.readdirSync(path.join(out, 'fonts')).filter(file => file.endsWith('.woff2'))).toHaveLength(7);
         expect(read('sw.js')).toBe(fs.readFileSync(path.join(projectRoot, 'sw.js'), 'utf8'));
         expect(read('index.html')).toContain('<script type="module" src="js/app.js"></script>');
     });
@@ -83,7 +89,10 @@ describe('scripts/build.cjs', () => {
         const manifest = read('sw-precache-manifest.js');
         expect(manifest).toContain('"./js/app.js"');
         expect(manifest).toContain('"./js/boot-loader.js"');
-        expect(manifest).toContain('"./css/employee_profile.css?v=2"');
+        expect(manifest).toContain('"./css/app-core.css"');
+        expect(manifest).toContain('"./css/features/profile.css"');
+        expect(manifest).toContain('"./fonts/ibm-plex-mono-400.woff2"');
+        expect(manifest).not.toContain('"./css/employee_profile.css?v=2"');
         // El catálogo declarativo se publica/cachea; la política vive dentro del paquete.
         expect(manifest).toContain('"./app-release.json"');
         expect(JSON.parse(read('app-release.json')).version).toBe(JSON.parse(fs.readFileSync(path.join(projectRoot, 'app-release.json'), 'utf8')).version);
@@ -105,7 +114,7 @@ describe('scripts/build.cjs', () => {
         const shellMatch = swSrc.match(/const\s+APP_SHELL\s*=\s*\[([\s\S]*?)\];/);
         expect(shellMatch).not.toBeNull();
         const shellEntries = [...shellMatch[1].matchAll(/['"]([^'"]+)['"]/g)].map((m) => m[1]);
-        expect(shellEntries.some((entry) => entry.startsWith('./screenshots/'))).toBe(false);
+        expect(shellEntries.some((entry) => entry.startsWith('./screenshots/') || entry.endsWith('.css'))).toBe(false);
 
         for (const entry of shellEntries) {
             if (entry === './' || entry.endsWith('.js')) continue;

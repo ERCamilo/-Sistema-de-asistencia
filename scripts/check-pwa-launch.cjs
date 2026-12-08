@@ -17,7 +17,7 @@ const server = http.createServer((req,res)=>{
   if(rel==='') bytes='<!doctype html><title>SA shell</title><link rel="manifest" href="manifest.json"><script>navigator.serviceWorker.register("sw.js",{scope:"./",updateViaCache:"none"})</script><main id="shell">SA shell</main>';
   else if(rel==='sw.js'&&legacy)bytes=oldWorker;
   else {const f=path.resolve(DIST,rel);if(!f.startsWith(DIST+path.sep)){res.writeHead(403);return res.end();}try{bytes=fs.readFileSync(f);}catch{res.writeHead(404);return res.end();}}
-  res.setHeader('Content-Type',rel===''?'text/html':({'.js':'text/javascript','.json':'application/json','.css':'text/css','.png':'image/png','.svg':'image/svg+xml'}[path.extname(rel)]||'application/octet-stream'));
+  res.setHeader('Content-Type',rel===''?'text/html':({'.js':'text/javascript','.json':'application/json','.css':'text/css','.woff2':'font/woff2','.png':'image/png','.svg':'image/svg+xml'}[path.extname(rel)]||'application/octet-stream'));
   res.setHeader('Cache-Control','no-store');res.end(bytes);
 });
 server.on('connection',s=>{sockets.add(s);s.once('close',()=>sockets.delete(s));});

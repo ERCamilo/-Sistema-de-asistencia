@@ -1,3 +1,4 @@
+import { ensureCss } from '../../utils/LazyCss.js';
 import './PayrollDomActions.js';
 import { buildPayrollLeaderAdjustments, renderPayrollLeaderAdjustments, rememberPayrollLeaderAdjustmentExpansion } from './PayrollLeaderAdjustments.js';
 import icons from '../../ui/IconSystem.js';
@@ -999,6 +1000,7 @@ function PayrollViewSwitcher(mode) {
 }
 
 export function PayrollTab() {
+    ensureCss('payroll');
     const state = getState();
     const mode = state.payrollViewMode || 'generator';
     // F1 R02 / F1.8 frozen gate: loans must remain reachable even when

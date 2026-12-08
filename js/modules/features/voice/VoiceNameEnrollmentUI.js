@@ -1,3 +1,4 @@
+import { ensureCss } from '../../utils/LazyCss.js';
 import { VoiceRecorder } from './VoiceRecorder.js';
 import { createVoiceContext, normalizeVoiceName, resolveVoiceEmployees, sendVoiceRecording } from './VoiceCore.js';
 import { voiceEmployeeCard, voiceIcon } from './VoiceVisuals.js';
@@ -50,6 +51,7 @@ export class VoiceNameEnrollmentUI {
         }
     }
     async open(employeeId) {
+        ensureCss('voice-notes');
         this.close();
         const employee=this.adapter.getEmployees().find(e=>e.id===employeeId),user=this.adapter.getUser(),scope=this.adapter.getScope();
         if(this.wiped || this.adapter.isEnabled?.()===false || !user || !employee || (scope?.enabled && !scope.projectId)) throw Error('Activa Voz e inicia sesión en el proyecto del empleado.');
