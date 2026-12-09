@@ -28,6 +28,7 @@ const mockService = {
     deleteEmployeePhoto: jest.fn().mockResolvedValue(true),
     // Métodos genéricos usados por PettyCashStore (caja chica v10)
     getAll: jest.fn().mockResolvedValue([]),
+    readSnapshotFinancialSurface:jest.fn().mockResolvedValue({payrollClosures:[],pettyCash:{projects:[],periods:[],movements:[]}}),
     get: jest.fn().mockResolvedValue(null),
     query: jest.fn().mockResolvedValue([]),
     getPageByIndex: jest.fn().mockResolvedValue([]),

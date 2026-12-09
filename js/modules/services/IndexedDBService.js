@@ -1758,6 +1758,26 @@ export class IndexedDBService {
         }
     }
 
+    // One read-only transaction provides a coherent local financial surface.
+    // A read failure is never treated as an empty ledger.
+    async readSnapshotFinancialSurface(){
+        await this.init();
+        const mapping={projects:'pettyCashProjects',periods:'pettyCashPeriods',movements:'pettyCashMovements',payrollClosures:'payrollClosures'};
+        return new Promise((resolve,reject)=>{
+            const tx=this.db.transaction(Object.values(mapping),'readonly');
+            const result={pettyCash:{}};
+            tx.oncomplete=()=>resolve(result);
+            tx.onabort=tx.onerror=()=>reject(tx.error||Error('No se pudo leer el respaldo financiero local.'));
+            for(const [field,store] of Object.entries(mapping)){
+                const request=tx.objectStore(store).getAll();
+                request.onsuccess=()=>{
+                    if(field==='payrollClosures')result.payrollClosures=request.result;
+                    else result.pettyCash[field]=request.result;
+                };
+            }
+        });
+    }
+
     // Exportar toda la DB
     async exportDB() {
         const data = {

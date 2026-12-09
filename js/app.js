@@ -677,7 +677,7 @@ window.App.Sync = {
     createSnapshot: async (type = 'manual', reason = null) => {
         try {
             showNotification('📸 Creando snapshot...', 'info');
-            await FirebaseService.createSnapshot(state, type, reason);
+            await FirebaseService.createSnapshot(state, type, {...(reason&&typeof reason==='object'?reason:{reason}),collectLocalFinancial:true});
             if (state.settingsActiveTab === 'data') {
                 state.isLoadingSnapshots = true; render();
                 state.snapshots = await FirebaseService.listSnapshots();
@@ -1863,7 +1863,7 @@ async function saveApplicationData(options = {}) {
             };
 
             if (now - lastBackup > (intervals[freq] || Infinity)) {
-                FirebaseService.createSnapshot(state, 'auto', 'daily-auto').then(() => {
+                FirebaseService.createSnapshot(state, 'auto', {reason:'daily-auto',collectLocalFinancial:true}).then(() => {
                     state.settings.lastSnapshotTimestamp = now;
                     // No llamamos a saveApplicationData aquí para evitar bucles,
                     // se guardará en el siguiente paso de IndexedDB.
@@ -2192,7 +2192,7 @@ window.restoreSnapshot = async (snapshotId) => {
 
                 // 1. Snapshot de seguridad ANTES de aplicar el cambio.
                 try {
-                    const backupId=await FirebaseService.createSnapshot(state,'pre-restore',{reason:'pre-restore',ensureCurrent:()=>isVerifiedEntityContextCurrent(_restoreContext)});
+                    const backupId=await FirebaseService.createSnapshot(state,'pre-restore',{reason:'pre-restore',collectLocalFinancial:true,ensureCurrent:()=>isVerifiedEntityContextCurrent(_restoreContext)});
                     if(typeof backupId!=='string'||!backupId.trim())throw Error('No se confirmó el respaldo de seguridad.');
                     if(!isVerifiedEntityContextCurrent(_restoreContext))return;
                 } catch (snapErr) {
@@ -6441,7 +6441,7 @@ window.exportData = async function () {
 window.createFirebaseSnapshot = async function (type = 'auto', reason = null) {
     if (!window.currentUser) return null;
     try {
-        const id = await FirebaseService.createSnapshot(state, type, reason);
+        const id = await FirebaseService.createSnapshot(state, type, {...(reason&&typeof reason==='object'?reason:{reason}),collectLocalFinancial:true});
         return id;
     } catch (error) {
         console.error('Error creando snapshot:', error);

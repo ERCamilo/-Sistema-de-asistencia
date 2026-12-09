@@ -8,6 +8,9 @@ import {
 import { isProjectsEnabled } from '../config/FeatureFlags.js';
 import { getDeviceId } from '../config/Config.js';
 import { sanitizePettyCashForSnapshot } from './SnapshotSanitizer.js';
+import { indexedDBService } from './IndexedDBService.js';
+import { getLocalOwnerUid } from './LocalDataOwner.js';
+import { isDetachedRestoreSyncBlocked } from './DetachedRestoreGuard.js';
 import { selectSnapshotsToPrune } from './SnapshotRetention.js';
 import { SNAPSHOT_REASONS, defaultReasonForType } from './SnapshotReasons.js';
 import { notifySnapshotCreated } from './SnapshotNotifier.js';
@@ -712,10 +715,24 @@ class FirebaseService {
      *   con comentario libre del usuario.
      */
     async createSnapshot(state, type = 'auto', reasonOrOpts = null) {
-        if (!auth.currentUser) return;
+        const collectLocalFinancial=reasonOrOpts?.collectLocalFinancial===true;
+        if(!auth.currentUser){
+            if(collectLocalFinancial)throw Object.assign(Error('No se verificó la cuenta del respaldo.'),{code:'unauthenticated'});
+            return;
+        }
         const context=_captureAuthIdentity();
         const fence=typeof reasonOrOpts==='object'?reasonOrOpts?.ensureCurrent:null;
-        const check=()=>assertWriterCurrent(context,fence);
+        const assertLocalOwner=()=>{
+            if(collectLocalFinancial&&(getLocalOwnerUid()!==context.expectedUid||
+                globalThis.currentUser?.uid!==context.expectedUid||isDetachedRestoreSyncBlocked())){
+                throw Object.assign(Error('No se verificó el dueño de los datos financieros del respaldo.'),{code:'unauthenticated'});
+            }
+        };
+        const check=async()=>{
+            assertLocalOwner();
+            await assertWriterCurrent(context,fence);
+            assertLocalOwner();
+        };
 
         // Permitir tanto string (reason) como objeto { reason, userNote }
         let reason = null;
@@ -733,20 +750,39 @@ class FirebaseService {
         const reasonLabel = reasonInfo?.label || null;
 
         try {
-            await check();
+            assertLocalOwner();
             const snapshotContext = { ...state };
             delete snapshotContext.snapshots;
             delete snapshotContext.isLoadingSnapshots;
             delete snapshotContext.currentUser;
             // 🧼 C3: el snapshot SÍ conserva los datos de caja chica (es un
-            // backup completo), pero saneados: sin form/fotos base64/estado UI.
-            snapshotContext.pettyCash = sanitizePettyCashForSnapshot(snapshotContext.pettyCash);
+            // respaldo de los datos suministrados), pero saneados: sin form/fotos base64/estado UI.
+            snapshotContext.pettyCash = collectLocalFinancial?null:sanitizePettyCashForSnapshot(snapshotContext.pettyCash);
             if (snapshotContext.pettyCash === null) delete snapshotContext.pettyCash;
 
             // H-05 A5: snapshots no persisten estado transitorio de exportConfig
             sanitizeExportConfig(snapshotContext);
 
             const cleanState = JSON.parse(JSON.stringify(snapshotContext));
+            await check();
+            let financialCoverage=null;
+            if(collectLocalFinancial){
+                const durable=await indexedDBService.readSnapshotFinancialSurface();
+                await check();
+                if(!Array.isArray(durable?.payrollClosures)||
+                    ['projects','periods','movements'].some(key=>!Array.isArray(durable?.pettyCash?.[key]))){
+                    throw Object.assign(Error('No se confirmó la lectura financiera del respaldo.'),{code:'failed-precondition'});
+                }
+                cleanState.payrollClosures=JSON.parse(JSON.stringify(durable.payrollClosures));
+                cleanState.pettyCash=sanitizePettyCashForSnapshot(durable.pettyCash);
+                // These are local stores, not a census of all remote periods.
+                cleanState.pettyCashCoverage={mode:'local-only',remoteSynced:false};
+                financialCoverage={
+                    mode:'local-only',payrollClosures:cleanState.payrollClosures.length,
+                    cashProjects:cleanState.pettyCash.projects.length,cashPeriods:cleanState.pettyCash.periods.length,
+                    cashMovements:cleanState.pettyCash.movements.length,receiptBlobsIncluded:false
+                };
+            }
 
             const timestamp = Date.now();
             if(!globalThis.crypto?.getRandomValues)throw Error('No se pudo generar un ID de respaldo seguro.');
@@ -814,6 +850,7 @@ class FirebaseService {
                     userNote,
                     isProtected: type === 'pre-restore' || !!reasonInfo?.protected,
                     size: stateBytes,
+                    ...(financialCoverage?{financialCoverage}:{}),
                     employeeCount: state.employees?.length || 0,
                     attendanceCount: Object.keys(state.attendance || {}).length,
                     createdAt: serverTimestamp(),

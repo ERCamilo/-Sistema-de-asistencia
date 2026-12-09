@@ -1409,7 +1409,7 @@ async function _executeSave(options = {}) {
                 // fallo no dispara un reintento inmediato en el próximo save.
                 try { localStorage.setItem(_SNAPSHOT_ATTEMPT_LS_KEY, String(now)); } catch (_) { /* noop */ }
                 const rawState = stateManager.getState();
-                FirebaseService.createSnapshot(rawState, 'auto', 'daily-auto').then(() => {
+                FirebaseService.createSnapshot(rawState, 'auto', {reason:'daily-auto',collectLocalFinancial:true}).then(() => {
                     state.settings.lastSnapshotTimestamp = now;
                 }).catch(e => console.error('Error en backup automático:', e));
             }
