@@ -753,7 +753,8 @@ class FirebaseService {
             
             const stateString = JSON.stringify(cleanState);
             const FIRESTORE_SAFE_BYTES = 800000; // margen bajo el límite de ~1MB por doc
-            const tooBigInline = stateString.length > FIRESTORE_SAFE_BYTES;
+            const stateBytes=typeof TextEncoder==='function'?new TextEncoder().encode(stateString).byteLength:new Blob([stateString]).size;
+            const tooBigInline = stateBytes > FIRESTORE_SAFE_BYTES;
             let compressedState = null;
             let encoding = null;
             let chunkCount = 0;
@@ -804,7 +805,7 @@ class FirebaseService {
                     reasonLabel,
                     userNote,
                     isProtected: type === 'pre-restore' || !!reasonInfo?.protected,
-                    size: stateString.length,
+                    size: stateBytes,
                     employeeCount: state.employees?.length || 0,
                     attendanceCount: Object.keys(state.attendance || {}).length,
                     createdAt: serverTimestamp(),
@@ -1010,53 +1011,58 @@ class FirebaseService {
      * Recupera un snapshot específico
      */
     async getSnapshot(snapshotId) {
-        if (!auth.currentUser) return null;
-
+        const context=_captureAuthIdentity();
+        if (!context.expectedUid) return null;
+        const check=()=>assertWriterAuth(context);
+        const invalid=()=>Object.assign(Error('El respaldo está incompleto o su formato no es verificable.'),{code:'failed-precondition'});
         try {
-            const docRef = doc(db, 'users', auth.currentUser.uid, 'snapshots', snapshotId);
+            const docRef = doc(db, 'users', context.expectedUid, 'snapshots', snapshotId);
             const docSnap = await getDoc(docRef);
-            
+            check();
             if (!docSnap.exists()) return null;
-            
             const data = docSnap.data();
+            if(!data||typeof data!=='object')throw invalid();
             let state = data.state;
-
-            // 📦 Snapshot comprimido inline (encoding gzip-base64): la vía
-            // nueva para estados grandes — sin Storage de por medio.
-            if (!state && data.compressedState && data.encoding === 'gzip-base64') {
-                console.log('📦 Descomprimiendo snapshot inline (gzip-base64)...');
-                state = JSON.parse(await gunzipFromBase64(data.compressedState));
-            } else if (!state && data.encoding === 'gzip-base64-chunked') {
-                const count = Number(data.chunkCount) || 0;
-                console.log(`📦 Reuniendo snapshot troceado (${count} trozos)...`);
-                const parts = await Promise.all(Array.from({ length: count }, async (_, i) => {
-                    const snap = await getDoc(doc(db, 'users', auth.currentUser.uid, 'snapshots', chunkDocId(snapshotId, i)));
-                    return snap.exists() ? snap.data()?.data : undefined;
-                }));
-                state = JSON.parse(await gunzipFromBase64(joinChunks(parts)));
-            } else if (data.isExternal) {
-                // ⚡ Legado: snapshots externos en Storage (getBlob del SDK,
-                // más robusto contra Tracking Prevention)
-                console.log('📦 Recuperando snapshot grande vía Firebase SDK...');
-                // Construir referencia interna para evitar bloqueos por URL de fetch
-                const timestamp = data.metadata?.timestamp || snapshotId.replace('snapshot_', '');
-                const storageRef = ref(storage, `users/${auth.currentUser.uid}/snapshots/snapshot_${timestamp}.json`);
-                
-                const blob = await getBlob(storageRef);
-                const text = await blob.text();
-                state = JSON.parse(text);
+            if(data.encoding==='gzip-base64'){
+                if(state!=null||data.isExternal||typeof data.compressedState!=='string'||!data.compressedState)throw invalid();
+                state=JSON.parse(await gunzipFromBase64(data.compressedState));
+            }else if(data.encoding==='gzip-base64-chunked'){
+                const count=data.chunkCount;
+                // Bound fan-out for malformed metadata and avoid flooding the SDK.
+                if(state!=null||data.isExternal||!Number.isSafeInteger(count)||count<1||count>1000)throw invalid();
+                const parts=[];
+                for(let start=0;start<count;start+=8){
+                    check();
+                    const group=await Promise.all(Array.from({length:Math.min(8,count-start)},async(_,offset)=>{
+                        check();
+                        const i=start+offset;
+                        const snap=await getDoc(doc(db,'users',context.expectedUid,'snapshots',chunkDocId(snapshotId,i)));
+                        check();
+                        const part=snap.exists()?snap.data():null;
+                        if(!part||part.snapshotId!==snapshotId||part.index!==i||typeof part.data!=='string'||!part.data)throw invalid();
+                        return part.data;
+                    }));
+                    check();
+                    parts.push(...group);
+                }
+                state=JSON.parse(await gunzipFromBase64(joinChunks(parts)));
+            }else if(data.encoding!=null){
+                throw invalid();
+            }else if(data.isExternal){
+                const timestamp=data.metadata?.timestamp||snapshotId.replace('snapshot_','');
+                check();
+                const storageRef=ref(storage,`users/${context.expectedUid}/snapshots/snapshot_${timestamp}.json`);
+                const blob=await getBlob(storageRef);
+                check();
+                state=JSON.parse(await blob.text());
             }
-            
-            // H-05 A5: ingress legacy — snapshot puede traer exportConfig viejo, sanear antes de entregar
-            if (state && typeof state === 'object') sanitizeExportConfig(state);
-
-            return {
-                state: state,
-                metadata: data.metadata || {}
-            };
-        } catch (error) {
-            console.error(`❌ Error recuperando snapshot ${snapshotId}:`, error);
-            throw error; // Lanzar para que app.js lo maneje
+            check();
+            if(!state||typeof state!=='object'||Array.isArray(state))throw invalid();
+            sanitizeExportConfig(state);
+            return {state,metadata:data.metadata||{}};
+        }catch(error){
+            console.error('❌ No se pudo verificar el respaldo:',error);
+            throw error;
         }
     }
 

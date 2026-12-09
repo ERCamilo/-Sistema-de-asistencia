@@ -182,6 +182,38 @@ suite('F02.4d: real Firestore transaction fence and account rules',()=>{
         expect(attempts).toBeGreaterThan(1);
         expect((await sdk.getDocFromServer(target)).data()).toEqual(peer);
     });
+    test('snapshot actual SDK roundtrip preserves main data and compressed unicode',async()=>{
+        const a=client();
+        const original={employees:[{id:'e1',name:'Ñandú',notes:'漢'.repeat(420000)}],positions:[],leaders:[],attendance:{'e1-2026-12-01':{employeeId:'e1',date:'2026-12-01',hoursWorked:8}},settings:{schemaVersion:4}};
+        const id=await a.service.createSnapshot(original,'pre-restore','pre-restore');
+        const result=await a.service.getSnapshot(id);
+        expect(result.state).toEqual(original);
+        expect(result.metadata.isProtected).toBe(true);
+    });
+    test('chunked snapshot actual SDK preserves data; missing or mislabelled chunk rejects restore',async()=>{
+        const a=client();
+        const {randomBytes}=require('node:crypto');
+        const original={employees:[{id:'e1',name:'Fixture'}],positions:[],leaders:[],attendance:{},settings:{schemaVersion:4}};
+        // Individually small fields; enough incompressible data to force chunks.
+        for(let i=0;i<12;i++)original.employees[0]['fixture'+i]=randomBytes(90000).toString('base64');
+        const id=await a.service.createSnapshot(original,'pre-restore','pre-restore');
+        const manifest=sdk.doc(a.firestore,'users',OWNER,'snapshots',id);
+        const info=(await sdk.getDocFromServer(manifest)).data();
+        expect(info.encoding).toBe('gzip-base64-chunked');expect(info.chunkCount).toBeGreaterThan(1);
+        expect((await a.service.getSnapshot(id)).state).toEqual(original);
+        const chunk=sdk.doc(a.firestore,'users',OWNER,'snapshots',id+'__chunk_0');
+        const part=(await sdk.getDocFromServer(chunk)).data();
+        await sdk.setDoc(chunk,{...part,snapshotId:'wrong'});
+        await expect(a.service.getSnapshot(id)).rejects.toMatchObject({code:'failed-precondition'});
+        await sdk.deleteDoc(chunk);
+        await expect(a.service.getSnapshot(id)).rejects.toMatchObject({code:'failed-precondition'});
+    });
+    test('snapshot manifest read under ABA never returns old data',async()=>{
+        const a=client(),b=client(OTHER);
+        const id=await a.service.createSnapshot({employees:[],positions:[],leaders:[],attendance:{}},'pre-restore','pre-restore');
+        a.fb.__hooks.afterGetDoc=async()=>{a.fb.__useDevice({firestore:b.firestore,uid:OTHER});a.fb.__useDevice({firestore:a.firestore,uid:OWNER});};
+        await expect(a.service.getSnapshot(id)).rejects.toMatchObject({code:'unauthenticated'});
+    });
     test('cross-account write denied by real rules',async()=>{
         const a=client(),b=client(OTHER);
         await sdk.setDoc(ref(a,'employees'),value('protected'));

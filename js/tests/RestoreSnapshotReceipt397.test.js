@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { drainMainSyncOutboxUntilEmpty } from '../modules/services/PersistenceService.js';
+import {validateRestorableState} from '../modules/services/RestorePrepare.js';
 import { MainSyncStore } from '../modules/services/MainSyncStore.js';
 
 const source=fs.readFileSync(path.resolve(__dirname,'../app.js'),'utf8');
@@ -14,14 +15,14 @@ function fixture(receipt={localOk:true,cloudRequested:true,cloudEnqueueOk:true},
     const deps={
         window:{currentUser:{uid:'fixture-A'}},
         state, stateManager:{batchSetState:fn=>fn()},
-        FirebaseService:{getSnapshot:jest.fn(async()=>({state:prepared})),createSnapshot:jest.fn(async()=>{}),resetEntityUploadTrackers:jest.fn()},
+        FirebaseService:{getSnapshot:jest.fn(async()=>({state:prepared})),createSnapshot:jest.fn(async()=>'snapshot-backup'),resetEntityUploadTrackers:jest.fn()},
         Notification:Object.fromEntries(['info','warning','error','success','clearAll'].map(k=>[k,jest.fn()])),
         captureVerifiedEntityContext:()=>context,isVerifiedEntityContextCurrent:c=>current&&c===context,
         SnapshotDiffModal:{show:jest.fn()},
         Modal:{confirm:jest.fn(async()=>true)},render:jest.fn(),logError:jest.fn(),translateError:e=>e.message,
         isDownloadPaused:()=>paused, pauseCloudDownload:jest.fn(()=>{paused=true;}),resumeCloudDownload:jest.fn(()=>{paused=false;}),
         markRestoreDownloadPause:jest.fn(),clearRestoreDownloadPause:jest.fn(),
-        prepareRestoredState:()=>prepared, sanitizeExportConfig:jest.fn(),invalidateAllStats:jest.fn(),buildAttendanceIndex:jest.fn(),
+        prepareRestoredState:()=>prepared,validateRestorableState, sanitizeExportConfig:jest.fn(),invalidateAllStats:jest.fn(),buildAttendanceIndex:jest.fn(),
         Employee:class{constructor(e){Object.assign(this,e);}},Position:class{},Leader:class{},
         saveApplicationData:jest.fn(async()=>receipt),
         drainMainSyncOutboxUntilEmpty:jest.fn(async()=>drained),
@@ -97,4 +98,29 @@ test('F02.5a empty queue after switching accounts is not confirmation of origina
     });
     try{expect(await drainMainSyncOutboxUntilEmpty({requiredContext:{expectedUid:'fixture-A'},maxAttempts:1})).toBe(false);}
     finally{flush.mockRestore();status.mockRestore();globalThis.currentUser=null;localStorage.removeItem('asistencia_local_owner_uid');}
+});
+
+test('F02.5d absent backup receipt requires explicit confirmation before mutation',async()=>{
+    const f=fixture();
+    f.FirebaseService.createSnapshot.mockResolvedValue(undefined);
+    f.Modal.confirm.mockResolvedValue(false);
+    await f.restore();
+    expect(f.Modal.confirm).toHaveBeenCalledTimes(1);
+    expect(f.saveApplicationData).not.toHaveBeenCalled();
+    expect(f.Notification.success).not.toHaveBeenCalled();
+});
+test('F02.5d invalid payload must not modify state or create backup',async()=>{
+    const f=fixture();
+    f.FirebaseService.getSnapshot.mockResolvedValue({state:{employees:[]}});
+    await f.restore();
+    expect(f.SnapshotDiffModal.show).not.toHaveBeenCalled();
+    expect(f.saveApplicationData).not.toHaveBeenCalled();
+});
+
+test('F02.5d obsolete restore completion cannot announce success or resume another session',async()=>{
+    const f=fixture();
+    f.drainMainSyncOutboxUntilEmpty.mockImplementationOnce(async()=>{f.changeSession();return true;});
+    await f.restore();
+    expect(f.Notification.success).not.toHaveBeenCalled();
+    expect(f.resumeCloudDownload).not.toHaveBeenCalled();
 });

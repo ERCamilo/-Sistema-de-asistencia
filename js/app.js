@@ -91,7 +91,7 @@ import { detectIncomingChanges } from './modules/services/IncomingChangeDetector
 import { IncomingChangeModal } from './modules/ui/IncomingChangeModal.js';
 import { OutgoingConflictModal } from './modules/ui/OutgoingConflictModal.js';
 import { pauseCloudUpload, resumeCloudUpload, isSyncPaused, SYNC_PAUSE_ENABLED, isDownloadPaused, pauseCloudDownload, resumeCloudDownload, markRestoreDownloadPause, clearRestoreDownloadPause, healOrphanedRestorePause } from './modules/services/SyncPauseService.js';
-import { prepareRestoredState } from './modules/services/RestorePrepare.js';
+import { prepareRestoredState, validateRestorableState } from './modules/services/RestorePrepare.js';
 import { mergeIncomingPositions, mergeIncomingLeaders } from './modules/services/CatalogIncomingMerge.js';
 import { mergeMainDataFromCloud } from './modules/services/MainDataCloudMerge.js';
 import { EmployeeRepository } from './modules/services/EmployeeRepository.js';
@@ -2162,6 +2162,8 @@ window.restoreSnapshot = async (snapshotId) => {
         return;
     }
 
+    try{validateRestorableState(snapshot.state);}
+    catch(error){Notification.error('No se puede restaurar este respaldo: '+error.message);return;}
     // Mostrar modal de comparación. La restauración real ocurre en onRestore.
     SnapshotDiffModal.show(snapshot.state, state, {
         snapshotMeta: snapshot.metadata || {},
@@ -2186,7 +2188,9 @@ window.restoreSnapshot = async (snapshotId) => {
 
                 // 1. Snapshot de seguridad ANTES de aplicar el cambio.
                 try {
-                    await FirebaseService.createSnapshot(state, 'pre-restore', 'pre-restore');
+                    const backupId=await FirebaseService.createSnapshot(state,'pre-restore',{reason:'pre-restore',ensureCurrent:()=>isVerifiedEntityContextCurrent(_restoreContext)});
+                    if(typeof backupId!=='string'||!backupId.trim())throw Error('No se confirmó el respaldo de seguridad.');
+                    if(!isVerifiedEntityContextCurrent(_restoreContext))return;
                 } catch (snapErr) {
                     // Honestidad (incidente 2026-07-11): esto fallaba en
                     // silencio mientras la UI decía "Creando red de
@@ -2194,6 +2198,7 @@ window.restoreSnapshot = async (snapshotId) => {
                     // tenía un punto de retorno que nunca existió (los
                     // estados >800KB van a Storage, que puede fallar por
                     // CORS/bucket). Se pregunta; abortar no pierde nada.
+                    if(!isVerifiedEntityContextCurrent(_restoreContext))return;
                     console.warn('⚠️ No se pudo crear el snapshot pre-restore:', snapErr);
                     Notification.clearAll();
                     const proceedWithoutNet = await Modal.confirm({
@@ -2231,11 +2236,11 @@ window.restoreSnapshot = async (snapshotId) => {
                 // H-05 A5: sanitize legacy snapshot ingress before prepare
                 if (snapshot.state && typeof snapshot.state === 'object') sanitizeExportConfig(snapshot.state);
                 if(!isVerifiedEntityContextCurrent(_restoreContext))throw Error('La sesión cambió durante la restauración.');
+                const prepared = prepareRestoredState(snapshot.state,{strict:true});
                 _keepDownloadPaused=true;
                 // Once we start changing the dataset, a crash must not let
                 // startup auto-resume incoming cloud data on a partial restore.
                 if(!_wasDownloadPaused)clearRestoreDownloadPause();
-                const prepared = prepareRestoredState(snapshot.state);
                 state.employees = prepared.employees.map(e => new Employee(e));
                 state.positions = prepared.positions.map(p => new Position(p));
                 state.leaders = prepared.leaders.map(l => new Leader(l));
@@ -2279,11 +2284,12 @@ window.restoreSnapshot = async (snapshotId) => {
                 // AVISA en vez de mentir con un éxito pleno.
                 const _drained = _restoreSave?.localOk===true && _restoreSave.cloudEnqueueOk===true &&
                     await drainMainSyncOutboxUntilEmpty({ maxAttempts: 24, delayMs: 500, requiredContext: _restoreContext });
+                if(!isVerifiedEntityContextCurrent(_restoreContext))return;
                 _keepDownloadPaused=!_drained;
 
                 Notification.clearAll();
                 if (_drained) {
-                    Notification.success('✅ Sistema restaurado con éxito', 5000);
+                    Notification.success('Datos principales restaurados y cola de subida procesada. Revisa la recuperación de los demás módulos.', 5000);
                 } else if (_restoreSave?.localOk!==true) {
                     Notification.error('No se pudo confirmar el guardado local de la restauración. Conserva el respaldo y no cierres la aplicación.');
                 } else if (_restoreSave.cloudEnqueueOk!==true && _restoreSave.cloudRequested) {
@@ -2305,6 +2311,7 @@ window.restoreSnapshot = async (snapshotId) => {
                 state.isLoadingSnapshots = false;
                 render();
             } catch (e) {
+                if(!isVerifiedEntityContextCurrent(_restoreContext))return;
                 console.error('Error fatal en restauración:', e);
                 logError(e, 'restaurar el sistema');
                 Notification.clearAll();
@@ -2312,7 +2319,7 @@ window.restoreSnapshot = async (snapshotId) => {
                 state.isLoadingSnapshots = false;
                 render();
             } finally {
-                if (!_wasDownloadPaused) {
+                if (isVerifiedEntityContextCurrent(_restoreContext) && !_wasDownloadPaused) {
                     // Failed/incomplete restore becomes an explicit pause, not
                     // an orphaned temporary pause that startup will auto-heal.
                     if (!_keepDownloadPaused) resumeCloudDownload();
