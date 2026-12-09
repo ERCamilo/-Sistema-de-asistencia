@@ -7,7 +7,7 @@ import { MainSyncStore } from '../modules/services/MainSyncStore.js';
 const source=fs.readFileSync(path.resolve(__dirname,'../app.js'),'utf8');
 const restoreSource=source.slice(source.indexOf('window.restoreSnapshot = async'),source.indexOf('async function _ensureSelectedAttendanceRange'));
 const detachedSource=source.match(/async function uploadDetachedRestoreToAccount\(\) \{[\s\S]*?\n\}/)[0];
-function fixture(receipt={localOk:true,cloudRequested:true,cloudEnqueueOk:true},{drained=true,manualPause=false}={}){
+function fixture(receipt={localOk:true,cloudRequested:true,cloudEnqueueOk:true,operationId:"restore-fixture"},{drained=true,manualPause=false}={}){
     let paused=manualPause,current=true;
     const context={expectedUid:'fixture-A',expectedGeneration:1};
     const state={employees:[],positions:[],leaders:[],attendance:{},settings:{schemaVersion:4}};
@@ -81,7 +81,7 @@ test('F02.5a session changes while comparison is open: no backup or local mutati
 });
 test.each([
     [{localOk:true,cloudRequested:true,cloudEnqueueOk:false},true],
-    [{localOk:true,cloudRequested:true,cloudEnqueueOk:true},false]
+    [{localOk:true,cloudRequested:true,cloudEnqueueOk:true,operationId:"restore-fixture"},false]
 ])('F02.5a detached restore does not proceed to petty cash on incomplete main receipt/drain',async(receipt,drained)=>{
     const f=fixture(receipt,{drained});
     expect(await f.uploadDetached()).toEqual({ok:false});

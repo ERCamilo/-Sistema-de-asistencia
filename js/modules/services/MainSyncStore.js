@@ -73,7 +73,7 @@ function entityReviewSummary(entry){
 // but never discard an attempted row or a row explicitly owned by another
 // account. Missing owner metadata does not establish account provenance.
 function replaceablePending(old,next){
-    return !!old&&old.kind===next.kind&&old.status==='pending'&&!old.started&&!old.attempts&&
+    return !!old&&!old.restoreId&&old.kind===next.kind&&old.status==='pending'&&!old.started&&!old.attempts&&
         (old.ownerUid??null)===(next.ownerUid??null)&&!!old.ownershipUnverified===!!next.ownershipUnverified;
 }
 
@@ -98,6 +98,12 @@ async function _getAll() {
  *   diferir esta entrada (dejarla pending sin tocarla ni contarla como fallo).
  */
 function _resolveCloudCall(entry, guards) {
+    if(entry.restoreId&&guards.requireVerifiedOwner){
+        if(entry.kind==='daily')return (_p,_c,fence)=>guards.saveRestoreDaily(entry.dateKey,entry.records,entry.scope,fence);
+        if(entry.kind==='settings')return (_p,_c,fence)=>guards.saveRestoreSettings(entry.settings,fence,false);
+        if(entry.kind==='mirror')return (_p,_c,fence)=>guards.saveRestoreSettings(entry.snapshot.settings,fence,true);
+        if(entry.kind==='entities')return (progress,context,fence)=>guards.saveRestoreEntities(entry.employees,entry.positions,entry.leaders,entry.schemaVersion,context,progress,entry.entityReview,fence);
+    }
     if (entry.kind === 'mirror') {
         const localTs = entry.snapshot?.settings?.localUpdatedAt || 0;
         // Diferir, NO es un fallo: la nube ya tiene algo más nuevo que este
@@ -173,7 +179,7 @@ function _dailyBatchAt(pending, start, guards, allowed=()=>true) {
     const dates = new Set();
     for (let i = start; i < pending.length && group.length < MAX_DAILY_BATCH; i++) {
         const entry = pending[i];
-        if (!entry || !allowed(entry) || entry.kind !== 'daily' || !entry.dateKey || dates.has(entry.dateKey) || (entry.ownerUid??null)!==(pending[start].ownerUid??null)) break;
+        if (!entry || entry.restoreId || !allowed(entry) || entry.kind !== 'daily' || !entry.dateKey || dates.has(entry.dateKey) || (entry.ownerUid??null)!==(pending[start].ownerUid??null)) break;
         dates.add(entry.dateKey);
         group.push(entry);
     }
@@ -191,6 +197,48 @@ export const MainSyncStore = {
      * `stateManager.getState()`, el estado raw sin proxy) — este módulo no
      * lee `state` directamente.
      */
+    // Explicit restore only: never coalesce or infer success from absence.
+    async enqueueRestoreBatch(snapshot,scope,ownerUid){
+        if(!ownerUid)throw Object.assign(Error('No se verificó el propietario de la restauración.'),{code:'failed-precondition'});
+        const groups=new Map();
+        const ts=Date.now(),schemaVersion=snapshot?.settings?.schemaVersion;
+        if(!Number.isFinite(schemaVersion)||schemaVersion<3)throw Object.assign(Error('Completa la migración antes de restaurar en la nube.'),{code:'failed-precondition'});
+        for(const [key,record] of Object.entries(snapshot.attendance||{})){
+            const dateKey=record.date;
+            const projectId=scope?.enabled?(record.projectId??scope.defaultProjectId):null;
+            if(!dateKey||(scope?.enabled&&(!projectId||typeof projectId!=='string'||!projectId.trim()))){
+                throw Object.assign(Error('Asistencia sin fecha u obra verificable.'),{code:'failed-precondition'});
+            }
+            const groupKey=JSON.stringify([dateKey,projectId]);
+            if(!groups.has(groupKey))groups.set(groupKey,{kind:'daily',dateKey,scope:{...scope,projectId},records:{},ts});
+            groups.get(groupKey).records[key]=record;
+        }
+        const rows=[...groups.values(),{kind:'entities',employees:snapshot.employees||[],positions:snapshot.positions||[],leaders:snapshot.leaders||[],schemaVersion,ts},
+            {kind:'settings',settings:snapshot.settings||{},ts},{kind:'mirror',snapshot:{settings:snapshot.settings||{}},schemaVersion,ts}];
+        const random=globalThis.crypto;
+        if(!random?.getRandomValues)throw Error('No se pudo generar identidad de restauración.');
+        const restoreId=Array.from(random.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
+        return indexedDBService.replacePendingOutbox(rows,null,{ownerUid,restoreId});
+    },
+
+    async confirmRestoreOperation(operationId,ownerUid){
+        if(typeof operationId!=='string'||!operationId||!ownerUid)return false;
+        try{
+            const all=await indexedDBService.getAll(OUTBOX);
+            if(!Array.isArray(all))return false;
+            const rows=all.filter(row=>row?.restoreId===operationId&&row.ownerUid===ownerUid);
+            if(!rows.length||rows.some(row=>row.kind!=='restoreReceipt'||row.status!=='confirmed'||row.restoreCount!==rows.length))return false;
+            rows.sort((a,b)=>a.restoreIndex-b.restoreIndex);
+            if(rows.some((row,index)=>row.restoreIndex!==index))return false;
+            return await this.consumeRestoreReceipt({restoreId:operationId,keys:rows.map(row=>row.key)},ownerUid);
+        }catch(_){return false;}
+    },
+
+    async consumeRestoreReceipt(receipt,ownerUid){
+        try{return await indexedDBService.consumeRestoreReceipt(receipt,ownerUid);}
+        catch(_){return false;}
+    },
+
     async enqueueMirror(snapshot, ownerUid=undefined) {
         const schemaVersion = snapshot?.settings?.schemaVersion;
         await indexedDBService.replacePendingOutbox({

@@ -2173,6 +2173,10 @@ window.restoreSnapshot = async (snapshotId) => {
             // lista de la nube, y un eco a mitad de aplicación pisaría lo
             // restaurado. Se respeta una pausa manual previa del usuario.
             if(!isVerifiedEntityContextCurrent(_restoreContext)){Notification.error("No se pudo verificar la cuenta de restauración.");return;}
+            // Only the active callback may release its loading state.
+            if(window._snapshotRestoreRun&&isVerifiedEntityContextCurrent(window._snapshotRestoreRun.context))return;
+            const restoreRun={context:_restoreContext};
+            window._snapshotRestoreRun=restoreRun;
             let _keepDownloadPaused = false;
             const _wasDownloadPaused = isDownloadPaused();
             if (!_wasDownloadPaused) {
@@ -2273,7 +2277,7 @@ window.restoreSnapshot = async (snapshotId) => {
                 // awaitOutboxEnqueue: sin esto las encoladas son fire-and-forget
                 // y el sondeo de abajo puede ver el outbox "vacío" antes de que
                 // se escriban (Judgment Day: drenado en falso).
-                const _restoreSave = await saveApplicationData({ immediate: true, dateKeys: prepared.dateKeys, awaitOutboxEnqueue: true });
+                const _restoreSave = await saveApplicationData({ immediate: true, dateKeys: prepared.dateKeys, awaitOutboxEnqueue: true, restoreAllProjects:true });
 
                 // 4. Drenar el outbox HASTA VACIARLO antes de reanudar la
                 // descarga, para que la nube ya tenga el estado restaurado
@@ -2282,14 +2286,14 @@ window.restoreSnapshot = async (snapshotId) => {
                 // drenado interno del guardado está en vuelo. Si no se vacía
                 // (offline/cuota), el outbox es durable y reintenta solo — se
                 // AVISA en vez de mentir con un éxito pleno.
-                const _drained = _restoreSave?.localOk===true && _restoreSave.cloudEnqueueOk===true &&
-                    await drainMainSyncOutboxUntilEmpty({ maxAttempts: 24, delayMs: 500, requiredContext: _restoreContext });
+                const _drained = _restoreSave?.localOk===true && _restoreSave.cloudEnqueueOk===true && !!_restoreSave.operationId &&
+                    await drainMainSyncOutboxUntilEmpty({ maxAttempts: 24, delayMs: 500, requiredContext: _restoreContext, requiredOperationId:_restoreSave.operationId });
                 if(!isVerifiedEntityContextCurrent(_restoreContext))return;
                 _keepDownloadPaused=!_drained;
 
                 Notification.clearAll();
                 if (_drained) {
-                    Notification.success('Datos principales restaurados y cola de subida procesada. Revisa la recuperación de los demás módulos.', 5000);
+                    Notification.success('Datos principales incluidos en el respaldo restaurados y confirmados. No se eliminaron automáticamente registros ausentes; revisa los demás módulos.', 5000);
                 } else if (_restoreSave?.localOk!==true) {
                     Notification.error('No se pudo confirmar el guardado local de la restauración. Conserva el respaldo y no cierres la aplicación.');
                 } else if (_restoreSave.cloudEnqueueOk!==true && _restoreSave.cloudRequested) {
@@ -2308,6 +2312,9 @@ window.restoreSnapshot = async (snapshotId) => {
                         10000
                     );
                 }
+                if(snapshot.state.pettyCash||snapshot.state.payrollClosures){
+                    Notification.warning('Caja Chica y los cierres históricos de nómina no se restauraron mediante este flujo. Se conservan los datos actuales de esos módulos.',10000);
+                }
                 state.isLoadingSnapshots = false;
                 render();
             } catch (e) {
@@ -2319,7 +2326,12 @@ window.restoreSnapshot = async (snapshotId) => {
                 state.isLoadingSnapshots = false;
                 render();
             } finally {
-                if (isVerifiedEntityContextCurrent(_restoreContext) && !_wasDownloadPaused) {
+                if(window._snapshotRestoreRun===restoreRun){
+                    delete window._snapshotRestoreRun;
+                    state.isLoadingSnapshots=false;
+                    render();
+                }
+                if (!window._snapshotRestoreRun && isVerifiedEntityContextCurrent(_restoreContext) && !_wasDownloadPaused) {
                     // Failed/incomplete restore becomes an explicit pause, not
                     // an orphaned temporary pause that startup will auto-heal.
                     if (!_keepDownloadPaused) resumeCloudDownload();

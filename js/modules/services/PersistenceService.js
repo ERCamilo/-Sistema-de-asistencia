@@ -40,6 +40,7 @@ import { attendanceRetentionStart } from './AttendanceRetentionPolicy.js';
 import { peekEntityScope, entityInScope, sameEffectiveProject, effectiveProjectId } from '../features/projects/ProjectContext.js';
 import { employeeNumberIdentityKey, sameEmployeeNumber } from '../features/employees/EmployeeNumberIdentity.js';
 import { sanitizeExportConfig } from './ExportConfigSanitizer.js';
+import {validateRestorableState} from './RestorePrepare.js';
 import { isDetachedRestoreSyncBlocked } from './DetachedRestoreGuard.js';
 
 // Importar clases de entidad para inflar datos
@@ -490,6 +491,9 @@ function _mainSyncGuards() {
         isPaused: () => SYNC_PAUSE_ENABLED && isSyncPaused(),
         cloudWatermark: () => state._lastKnownCloudUpdatedAt || 0,
         requireVerifiedOwner:true,
+        saveRestoreDaily:(date,records,scope,fence)=>FirebaseService.saveRestoreDaily(date,records,scope,fence),
+        saveRestoreSettings:(settings,fence,mirror)=>FirebaseService.saveRestoreSettings(settings,fence,mirror),
+        saveRestoreEntities:(employees,positions,leaders,schemaVersion,context,progress,review,fence)=>FirebaseService.saveEntities(employees,positions,leaders,schemaVersion,context,progress,review,fence,true),
         captureEntityContext: captureVerifiedEntityContext,
         isEntityContextCurrent: isVerifiedEntityContextCurrent,
         // Fase 2 U1 (fix de regresión): saveFullState vuelve a escribir las
@@ -576,7 +580,7 @@ export function drainMainSyncOutbox() {
  * intentos. Devuelve true si quedó vacío y verificado; false si hay bloqueados o fallidos (el
  * outbox es durable y reintenta solo — el caller debe AVISAR, no mentir).
  */
-export async function drainMainSyncOutboxUntilEmpty({ maxAttempts = 12, delayMs = 500, requiredContext = null } = {}) {
+export async function drainMainSyncOutboxUntilEmpty({ maxAttempts = 12, delayMs = 500, requiredContext = null, requiredOperationId = null } = {}) {
     const current=()=>!requiredContext||isVerifiedEntityContextCurrent(requiredContext);
     for (let i = 0; i < maxAttempts; i++) {
         if(!current())return false;
@@ -586,9 +590,14 @@ export async function drainMainSyncOutboxUntilEmpty({ maxAttempts = 12, delayMs 
             console.warn('⚠️ drainMainSyncOutboxUntilEmpty: flush falló (reintenta):', e);
         }
         const owner=captureVerifiedEntityContext()?.expectedUid??null;
+        if(requiredOperationId){
+            const confirmed=await MainSyncStore.confirmRestoreOperation(requiredOperationId,owner);
+            if(!current())return false;
+            if(confirmed)return true;
+        }
         const status=await MainSyncStore.getQueueStatus(owner);
         if(!current()||!status.verified)return false;
-        if(status.pending===0)return status.dead===0;
+        if(status.pending===0)return !requiredOperationId&&status.dead===0;
         // Do not spin on rows that cannot be safely sent under this session.
         if(status.runnable===0)return false;
         await new Promise(resolve => setTimeout(resolve, delayMs));
@@ -1061,7 +1070,7 @@ export function flushPendingSave() {
 
 // Some writes must be durable on this device before they are eligible for
 // cloud synchronization. This helper exposes the real local fallback result.
-async function _persistLocalState(options = {}) {
+async function _persistLocalState(options = {}, restoreSnapshot=null) {
     if (globalThis._isApplyingRemoteData || isDatasetMutationIsolationInProgress()) return false;
 
     let localOk = false;
@@ -1071,12 +1080,12 @@ async function _persistLocalState(options = {}) {
             // persist a bounded attendance slice.
             const isGranularSave = !!options.dateKey ||
                 (Array.isArray(options.dateKeys) && options.dateKeys.length > 0);
-            if (!isGranularSave && !options.skipValidation) {
+            if (!restoreSnapshot && !isGranularSave && !options.skipValidation) {
                 await validateDataIntegrity('local-save');
             }
 
             if (isDatasetMutationIsolationInProgress()) return false;
-            const rawState = stateManager.getState();
+            const rawState = restoreSnapshot||stateManager.getState();
             _stampDatasetEpoch(options);
             _notifyOrphanWritesSkipped(await indexedDBService.saveState(rawState, options));
             // C01-NEW-1 (b): saveState es awaited — durante esa ventana un
@@ -1100,6 +1109,7 @@ async function _persistLocalState(options = {}) {
             // ese estado provisional a localStorage ('asistencia-data') vía
             // dataService.saveAll() corrompería el respaldo local legítimo.
             if (isDatasetMutationIsolationInProgress()) return false;
+            if(restoreSnapshot)return false; // no false ACK via an unrelated localStorage fallback
             const errorName = error?.name || '';
             const errorMessage = error?.message || 'Error desconocido';
 
@@ -1120,6 +1130,7 @@ async function _persistLocalState(options = {}) {
             }
         }
     } else {
+        if(restoreSnapshot)return false;
         const fallbackOk = dataService ? dataService.saveAll() : false;
         localOk = fallbackOk === true;
     }
@@ -1194,10 +1205,20 @@ async function _executeSave(options = {}) {
 
     let _localOk = true;
     let _localConfirmed = false;
-    let _cloudEnqueueOk = false;
-    const _requireLocal = options.requireLocalSuccess || options.awaitOutboxEnqueue;
+    let _cloudEnqueueOk = false, _restoreOperationId=null;
+    const _requireLocal = options.requireLocalSuccess || options.awaitOutboxEnqueue || options.restoreAllProjects;
+    let restoreSnapshot=null, restoreScope=null;
+    if(options.restoreAllProjects===true){
+        try{restoreSnapshot=JSON.parse(JSON.stringify(stateManager.getState()));sanitizeExportConfig(restoreSnapshot);validateRestorableState(restoreSnapshot);restoreScope={...peekEntityScope()};}
+        catch(_){return {localOk:false,cloudRequested:false,cloudEnqueueOk:false};}
+    }
     if (_requireLocal) {
-        _localOk = await _persistLocalState(options);
+        if(restoreSnapshot){
+            // Freeze the scope and the identity before the local transaction.
+            options.entityScope={...restoreScope,projectId:null};
+            options.ensureRestoreCurrent=()=>isVerifiedEntityContextCurrent(entityContext);
+        }
+        _localOk = await _persistLocalState(options,restoreSnapshot);
         _localConfirmed = true;
         if (!_localOk && !globalThis._isApplyingRemoteData) {
             stateManager.batchSetState(() => {
@@ -1230,7 +1251,17 @@ async function _executeSave(options = {}) {
         !isDatasetMutationIsolationInProgress() &&
         (!_requireLocal || _localOk) &&
         (!options.awaitOutboxEnqueue || isVerifiedEntityContextCurrent(entityContext));
-    if (_cloudAttempted) {
+    if (_cloudAttempted && options.restoreAllProjects===true) {
+        try{
+            if(!isVerifiedEntityContextCurrent(entityContext))throw Error('No se verificó el dueño.');
+            const admission=await MainSyncStore.enqueueRestoreBatch(restoreSnapshot,restoreScope,entityContext.expectedUid);
+            _cloudEnqueueOk=!!admission?.restoreId&&isVerifiedEntityContextCurrent(entityContext);
+            if(_cloudEnqueueOk){
+                _restoreOperationId=admission.restoreId;
+                void MainSyncStore.flush(_mainSyncGuards()).catch(e=>console.warn('No se pudo procesar la restauración.',e));
+            }
+        }catch(_){_notifySyncError(Error('No se pudo confirmar la admisión completa de la restauración.'));}
+    } else if (_cloudAttempted) {
         // 1+2. U7 — Bandeja de pendientes hacia la nube (MainSyncStore) en vez
         // de llamar a Firestore directo. Si la pestaña se cierra antes de que
         // la subida termine, la entrada sigue en IndexedDB y se reintenta sola
@@ -1406,7 +1437,7 @@ async function _executeSave(options = {}) {
         globalThis.eventBus.emit('data:saved', { timestamp: Date.now() });
     }
 
-    return { localOk: _localOk, cloudRequested: _cloudAttempted, ...(options.awaitOutboxEnqueue?{cloudEnqueueOk:_cloudEnqueueOk}:{}) };
+    return { localOk: _localOk, cloudRequested: _cloudAttempted, ...(options.awaitOutboxEnqueue?{cloudEnqueueOk:_cloudEnqueueOk}:{}), ...(options.restoreAllProjects?{operationId:_restoreOperationId}:{}) };
 }
 
 /**

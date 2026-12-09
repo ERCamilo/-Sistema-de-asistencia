@@ -14,7 +14,7 @@ const employees=Array.from({length:5},(_,i)=>({id:'e'+i,updatedAt:1000}));
 const success=items=>({written:items.length,saved:items,failed:[]});
 let db,dbName,seq=0;
 function bind(service){
-    for(const method of ['getAll','get','update','delete','clear','atomicMutate','replacePendingOutbox','commitEntityOutbox','clearOutboxForAuthTransition','acquireLease','renewLease','releaseLease']){
+    for(const method of ['getAll','get','update','delete','clear','atomicMutate','replacePendingOutbox','enqueueRestoreBatch','consumeRestoreReceipt','commitEntityOutbox','clearOutboxForAuthTransition','acquireLease','renewLease','releaseLease']){
         indexedDBService[method].mockImplementation((...args)=>service[method](...args));
     }
     if(indexedDBService.enqueueEntityOutbox)indexedDBService.enqueueEntityOutbox.mockImplementation((...args)=>service.enqueueEntityOutbox(...args));
@@ -502,4 +502,92 @@ test('F02.5b.3: production strict guard blocks historical rows even without owne
     expect(g.saveSettings).not.toHaveBeenCalled();
     expect(await MainSyncStore.getQueueStatus('fixture-A')).toMatchObject({runnable:0,blockedUnowned:1});
     expect(await db.getAll(OUTBOX)).toHaveLength(1);
+});
+
+describe('F02.5d.2 — durable restore operation receipts',()=>{
+    const snapshot={employees:[],positions:[],leaders:[],attendance:{
+        'e1-2026-12-01':{employeeId:'e1',date:'2026-12-01',projectId:'A',hoursWorked:8},
+        'e2-2026-12-01':{employeeId:'e2',date:'2026-12-01',projectId:'B',hoursWorked:9}
+    },settings:{schemaVersion:4,localUpdatedAt:1000}};
+    const scope={enabled:true,projectId:'A',defaultProjectId:'A'};
+    const setup=()=>MainSyncStore.enqueueRestoreBatch(snapshot,scope,'fixture-A');
+    const writers=()=>({...guards(),saveDaily:jest.fn().mockResolvedValue(),saveMirror:jest.fn().mockResolvedValue(),saveSettings:jest.fn().mockResolvedValue(),saveEntities:jest.fn().mockResolvedValue()});
+    test('restore registers both projects and confirms every durable operation after reopen',async()=>{
+        const receipt=await setup();
+        const rows=await db.getAll(OUTBOX);
+        expect(rows.filter(r=>r.kind==='daily').map(r=>[r.scope.projectId,Object.keys(r.records)])).toEqual([['A',['e1-2026-12-01']],['B',['e2-2026-12-01']]]);
+        expect(receipt.keys).toHaveLength(5);
+        const g=writers();await MainSyncStore.flush(g);
+        db.db.close();db=new IndexedDBService(dbName);await db.init();bind(db);
+        expect(await MainSyncStore.consumeRestoreReceipt(receipt,'fixture-B')).toBe(false);
+        expect(await MainSyncStore.consumeRestoreReceipt(receipt,'fixture-A')).toBe(true);
+        expect(await db.getAll(OUTBOX)).toEqual([]);
+        expect(g.saveDaily).toHaveBeenCalledTimes(2);
+    });
+    test('empty queue after peer purge is not proof of processed restore',async()=>{
+        const receipt=await setup();
+        const peer=new IndexedDBService(dbName);await peer.init();
+        try{await peer.clear(OUTBOX);expect(await MainSyncStore.consumeRestoreReceipt(receipt,'fixture-A')).toBe(false);}
+        finally{peer.db.close();}
+    });
+    test('ordinary edits cannot compact an admitted restore operation',async()=>{
+        const receipt=await setup();
+        await MainSyncStore.enqueueDaily('2026-12-01',{},scope,'fixture-A');
+        await MainSyncStore.enqueueSettings({theme:'new'},'fixture-A');
+        await MainSyncStore.enqueueMirror({settings:{}},'fixture-A');
+        const rows=await db.getAll(OUTBOX);
+        expect(receipt.keys.every(key=>rows.some(r=>r.key===key))).toBe(true);
+    });
+    test('partial completion and wrong key list cannot consume receipts',async()=>{
+        const receipt=await setup();
+        const g=writers();g.saveSettings.mockRejectedValueOnce(Object.assign(Error('offline'),{code:'unavailable'}));
+        await MainSyncStore.flush(g);
+        expect(await MainSyncStore.consumeRestoreReceipt(receipt,'fixture-A')).toBe(false);
+        expect(await MainSyncStore.consumeRestoreReceipt({...receipt,keys:receipt.keys.slice(0,1)},'fixture-A')).toBe(false);
+        expect((await db.getAll(OUTBOX)).some(r=>r.status==='confirmed')).toBe(true);
+        await MainSyncStore.flush(g);
+        expect(await MainSyncStore.consumeRestoreReceipt(receipt,'fixture-A')).toBe(true);
+    });
+    test('atomic admission abort cannot leave partial restore rows',async()=>{
+        const add=IDBObjectStore.prototype.add;let calls=0;
+        const spy=jest.spyOn(IDBObjectStore.prototype,'add').mockImplementation(function(...args){
+            if(++calls===2)throw new DOMException('synthetic quota','QuotaExceededError');
+            return add.apply(this,args);
+        });
+        try{await expect(setup()).rejects.toMatchObject({name:'QuotaExceededError'});}
+        finally{spy.mockRestore();}
+        expect(await db.getAll(OUTBOX)).toEqual([]);
+    });
+    test('legacy attendance without resolved default cannot be silently assigned to active project',async()=>{
+        const p={...snapshot,attendance:{'e1-2026-12-01':{employeeId:'e1',date:'2026-12-01',hoursWorked:8}}};
+        await expect(MainSyncStore.enqueueRestoreBatch(p,{...scope,defaultProjectId:null},'fixture-A')).rejects.toMatchObject({code:'failed-precondition'});
+        expect(await db.getAll(OUTBOX)).toEqual([]);
+    });
+});
+
+test('restore operation verifier requires complete exact-owner receipts after reload, never mere absence',async()=>{
+    const snapshot={employees:[],positions:[],leaders:[],attendance:{},settings:{schemaVersion:4}};
+    const receipt=await MainSyncStore.enqueueRestoreBatch(snapshot,{enabled:false},'fixture-A');
+    const g={...guards(),saveSettings:jest.fn().mockResolvedValue(),saveMirror:jest.fn().mockResolvedValue(),saveEntities:jest.fn().mockResolvedValue()};
+    expect(await MainSyncStore.confirmRestoreOperation(receipt.restoreId,'fixture-A')).toBe(false);
+    await MainSyncStore.flush(g);
+    db.db.close();db=new IndexedDBService(dbName);await db.init();bind(db);
+    expect(await MainSyncStore.confirmRestoreOperation(receipt.restoreId,'fixture-B')).toBe(false);
+    expect(await MainSyncStore.confirmRestoreOperation(receipt.restoreId,'fixture-A')).toBe(true);
+    expect(await MainSyncStore.confirmRestoreOperation(receipt.restoreId,'fixture-A')).toBe(false);
+});
+
+test('restore local commit includes roster and all dates even when dateKeys were supplied; rollback on unknown project',async()=>{
+    const dataset={employees:[{id:'e1',projectId:'A',name:'first'},{id:'e2',projectId:'B',name:'second'}],
+        positions:[],leaders:[{id:'l1',projectId:'B'}],attendance:{'e1-2026-12-01':{employeeId:'e1',date:'2026-12-01',projectId:'A',hoursWorked:8},
+            'e2-2026-12-01':{employeeId:'e2',date:'2026-12-01',projectId:'B',hoursWorked:9}},settings:{schemaVersion:4}};
+    await db.update('projects',{id:'A'});await db.update('projects',{id:'B'});
+    const opts={restoreAllProjects:true,dateKeys:['2026-12-01'],entityScope:{enabled:true,projectId:null,defaultProjectId:'A'},ensureRestoreCurrent:()=>true};
+    await db.saveState(dataset,opts);
+    expect(await db.getAll('employees')).toEqual(expect.arrayContaining(dataset.employees));
+    expect(await db.getAll('leaders')).toEqual(dataset.leaders);
+    expect(await db.getAll('attendance')).toHaveLength(2);
+    const invalid={...dataset,employees:[{...dataset.employees[0],name:'changed'}, {...dataset.employees[1],projectId:'unknown'}]};
+    await expect(db.saveState(invalid,opts)).rejects.toThrow();
+    expect(await db.getAll('employees')).toEqual(expect.arrayContaining(dataset.employees));
 });

@@ -376,7 +376,8 @@ export class IndexedDBService {
 
     // The previous rows and their replacement are one local transaction.
     // A serialization, cursor, quota or commit failure rolls everything back.
-    async replacePendingOutbox(entry, canReplace) {
+    async replacePendingOutbox(entry, canReplace, batch=null) {
+        if(batch)return this.enqueueRestoreBatch(entry,batch.ownerUid,batch.restoreId);
         await this.init();
         return new Promise((resolve,reject)=>{
             const tx=this.db.transaction('mainSyncOutbox','readwrite');
@@ -403,6 +404,59 @@ export class IndexedDBService {
         });
     }
 
+    // Restore admission is atomic across all its planned outbox rows.
+    // ACKs replace the row with a small receipt in the same transaction.
+    async enqueueRestoreBatch(rows,ownerUid,restoreId){
+        if(!ownerUid||!restoreId||!Array.isArray(rows)||!rows.length)throw new TypeError('Invalid restore batch');
+        await this.init();
+        return new Promise((resolve,reject)=>{
+            const tx=this.db.transaction('mainSyncOutbox','readwrite');
+            const store=tx.objectStore('mainSyncOutbox');
+            const keys=new Array(rows.length);
+            let failure;
+            tx.oncomplete=()=>resolve({restoreId,keys});
+            tx.onabort=tx.onerror=()=>reject(failure||tx.error||Error('Restore admission failed'));
+            try{
+                rows.forEach((row,index)=>{
+                    const req=store.add(this._serializeForIDB({...row,ownerUid,restoreId,restoreIndex:index,restoreCount:rows.length,status:'pending'}));
+                    req.onsuccess=()=>{keys[index]=req.result;};
+                });
+            }catch(error){failure=error;tx.abort();}
+        });
+    }
+
+    async consumeRestoreReceipt(receipt,ownerUid){
+        const keys=receipt?.keys;
+        if(!ownerUid||!receipt?.restoreId||!Array.isArray(keys)||!keys.length||new Set(keys).size!==keys.length)return false;
+        await this.init();
+        return new Promise((resolve,reject)=>{
+            const tx=this.db.transaction('mainSyncOutbox','readwrite');
+            const store=tx.objectStore('mainSyncOutbox');
+            let verified=0,applied=false;
+            tx.oncomplete=()=>resolve(applied);
+            tx.onabort=tx.onerror=()=>reject(tx.error||Error('Restore receipt check failed'));
+            for(const [index,key] of keys.entries()){
+                const req=store.get(key);
+                req.onsuccess=()=>{
+                    const row=req.result;
+                    if(row?.kind!=='restoreReceipt'||row.status!=='confirmed'||row.ownerUid!==ownerUid||
+                        row.restoreId!==receipt.restoreId||row.restoreIndex!==index||row.restoreCount!==keys.length)return;
+                    if(++verified===keys.length){
+                        for(const confirmedKey of keys)store.delete(confirmedKey);
+                        applied=true;
+                    }
+                };
+            }
+        });
+    }
+
+    _ackOutboxRow(store,row){
+        if(row.restoreId){
+            store.put({key:row.key,kind:'restoreReceipt',status:'confirmed',ownerUid:row.ownerUid,
+                restoreId:row.restoreId,restoreIndex:row.restoreIndex,restoreCount:row.restoreCount});
+        }else store.delete(row.key);
+    }
+
     // Entity outbox replacement is atomic: a failed put never removes the
     // previous pending snapshot. Once attempted, a row is not coalescible.
     async enqueueEntityOutbox(entry) {
@@ -422,7 +476,7 @@ export class IndexedDBService {
                     // Do not move entries past an intervening delete or bundle.
                     const tail=read.result?.value;
                     const same=tail&&value.ownerUid&&tail.ownerUid===value.ownerUid&&
-                        tail.kind==='entities'&&tail.status==='pending'&&!tail.started&&!tail.attempts&&
+                        !tail.restoreId&&tail.kind==='entities'&&tail.status==='pending'&&!tail.started&&!tail.attempts&&
                         tail.schemaVersion===value.schemaVersion&&
                         ['employees','positions','leaders'].every(field=>JSON.stringify(tail[field])===JSON.stringify(value[field]));
                     if(same)store.delete(tail.key);
@@ -467,7 +521,7 @@ export class IndexedDBService {
                         if(verified.length===expectedRows.length){
                             try{
                                 for(const row of verified){
-                                    if(patch===null)store.delete(row.key);
+                                    if(patch===null)this._ackOutboxRow(store,row);
                                     else if(patch!==undefined)store.put(this._serializeForIDB({...row,...patch,key:row.key}));
                                 }
                                 applied=true;
@@ -491,7 +545,7 @@ export class IndexedDBService {
                 read.onsuccess=()=>{
                     if(!ownerUid||read.result?.ownerUid!==ownerUid||read.result?.kind!=='entities'||read.result.status!==expectedStatus)return;
                     try{
-                        if(patch===null)store.delete(key);
+                        if(patch===null)this._ackOutboxRow(store,read.result);
                         else store.put(this._serializeForIDB({...read.result,...patch,key}));
                         applied=true;
                     }catch(error){failure=error;tx.abort();}
@@ -1364,7 +1418,57 @@ export class IndexedDBService {
      * @param {Object} state - El estado global de la aplicación
      * @param {Object} options - Opciones (ej. { clearFirst: false })
      */
+    // A snapshot restore is not a granular attendance edit. Commit all
+    // included main records together; no clear() and no silent deduplication.
+    async saveRestoreMainState(state,options){
+        const scope=options.entityScope||captureEntityProjectScope();
+        await this.init();
+        const fields=['employees','positions','leaders','attendance','settings'];
+        const stores=scope.enabled?[...fields,'projects']:fields;
+        return new Promise((resolve,reject)=>{
+            const tx=this.db.transaction(stores,'readwrite');
+            let failure;
+            const result={employees:state.employees.length,positions:state.positions.length,leaders:state.leaders.length,
+                attendance:Object.keys(state.attendance).length,deduplicated:0,orphanWritesSkipped:0};
+            const fail=error=>{failure=error;try{tx.abort();}catch(_){}};
+            tx.oncomplete=()=>resolve(result);
+            tx.onabort=tx.onerror=()=>reject(failure||tx.error||Error('Restauración local incompleta.'));
+            const verifyContext=()=>{
+                if(options.ensureRestoreCurrent&&!options.ensureRestoreCurrent())throw Error('La sesión cambió durante la restauración local.');
+                if(options.__datasetEpochRef&&options.__datasetEpoch<options.__datasetEpochRef.value)throw Error('La restauración local quedó obsoleta.');
+            };
+            const apply=validProjects=>{
+                try{
+                    verifyContext();
+                    const verifyProject=row=>{
+                        if(scope.enabled&&!validProjects.has(String(effectiveProjectId(row,scope)??'')))throw Error('La obra del respaldo no está disponible localmente.');
+                    };
+                    for(const field of ['employees','positions','leaders']){
+                        for(const row of state[field]){verifyProject(row);tx.objectStore(field).put(this._serializeForIDB(row));}
+                    }
+                    const protectedRead=tx.objectStore('settings').get(ATTENDANCE_RECOVERY_PROTECTION_KEY);
+                    protectedRead.onsuccess=()=>{
+                        try{
+                            verifyContext();
+                            const keys=new Set(protectedRead.result?.recordKeys||[]);
+                            for(const [key,row] of Object.entries(state.attendance)){
+                                verifyProject(row);
+                                tx.objectStore('attendance').put(this._serializeForIDB({...row,key,...(keys.has(key)||row.recoveryProtected?{recoveryProtected:true}:{})}));
+                            }
+                            tx.objectStore('settings').put(this._serializeForIDB({...state.settings,key:'app'}));
+                        }catch(error){fail(error);}
+                    };
+                }catch(error){fail(error);}
+            };
+            if(scope.enabled){
+                const req=tx.objectStore('projects').getAll();
+                req.onsuccess=()=>apply(new Set((req.result||[]).map(row=>String(row.id))));
+            }else apply(new Set());
+        });
+    }
+
     async saveState(state, options = {}) {
+        if(options.restoreAllProjects===true)return this.saveRestoreMainState(state,options);
         const stats = { employees: 0, positions: 0, leaders: 0, attendance: 0, deduplicated: 0, orphanWritesSkipped: 0 };
         const orphanWriteExclusions = { employees: new Set(), positions: new Set(), leaders: new Set(), attendance: new Set() };
         const writable = (storeName, keyOf) => record => !orphanWriteExclusions[storeName].has(keyOf(record));

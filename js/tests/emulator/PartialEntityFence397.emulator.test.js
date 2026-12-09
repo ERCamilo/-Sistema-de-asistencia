@@ -12,6 +12,7 @@ if(HOST){
 }
 // Browser-only UI modules attach their singleton here; no DOM is rendered.
 if(!globalThis.window)globalThis.window={location:{host:HOST}};
+if(!globalThis.crypto?.subtle)globalThis.crypto=require('node:crypto').webcrypto;
 if(!globalThis.localStorage){
     const values=new Map();
     globalThis.localStorage={getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,String(v)),removeItem:k=>values.delete(k),clear:()=>values.clear()};
@@ -213,6 +214,33 @@ suite('F02.4d: real Firestore transaction fence and account rules',()=>{
         const id=await a.service.createSnapshot({employees:[],positions:[],leaders:[],attendance:{}},'pre-restore','pre-restore');
         a.fb.__hooks.afterGetDoc=async()=>{a.fb.__useDevice({firestore:b.firestore,uid:OTHER});a.fb.__useDevice({firestore:a.firestore,uid:OWNER});};
         await expect(a.service.getSnapshot(id)).rejects.toMatchObject({code:'unauthenticated'});
+    });
+    test('strict multi-project recovery preserves remote-only records and rejects a newer conflicting record',async()=>{
+        const a=client(),b=client();
+        const target=sdk.doc(b.firestore,'users',OWNER,'attendance','2026-12-01');
+        const record=(employeeId,projectId,hoursWorked,updatedAt)=>({employeeId,projectId,hoursWorked,updatedAt,date:'2026-12-01'});
+        const one=record('e1','p1',8,2000),two=record('e2','p2',9,2000),extra=record('e3','p3',7,3000);
+        const scope=projectId=>({enabled:true,projectId,defaultProjectId:'p1'});
+        await sdk.setDoc(target,{date:'2026-12-01',records:{e3:extra}});
+        await a.service.saveRestoreDaily('2026-12-01',{e1:one},scope('p1'),()=>true);
+        await a.service.saveRestoreDaily('2026-12-01',{e2:two},scope('p2'),()=>true);
+        expect((await sdk.getDocFromServer(target)).data().records).toEqual({e1:one,e2:two,e3:extra});
+        await sdk.updateDoc(target,{'records.e2':{...two,hoursWorked:10,updatedAt:4000}});
+        await expect(a.service.saveRestoreDaily('2026-12-01',{e2:two},scope('p2'),()=>true)).rejects.toMatchObject({code:'failed-precondition'});
+        expect((await sdk.getDocFromServer(target)).data().records.e2.hoursWorked).toBe(10);
+    });
+    test('strict restore settings and mirror reject newer remote values, preserving unrelated data',async()=>{
+        const a=client(),b=client();
+        const parent=sdk.doc(b.firestore,'users',OWNER,'data','current'),settings=sdk.doc(b.firestore,'users',OWNER,'data','settings');
+        const old={schemaVersion:4,localUpdatedAt:1000,theme:'old'},restored={...old,localUpdatedAt:2000,theme:'restored'};
+        await sdk.setDoc(parent,{schemaVersion:4,settings:old,untouched:{fixture:true}});
+        await sdk.setDoc(settings,{settings:old});
+        await a.service.saveRestoreSettings(restored,()=>true,false);
+        await a.service.saveRestoreSettings(restored,()=>true,true);
+        expect((await sdk.getDocFromServer(parent)).data()).toMatchObject({settings:restored,untouched:{fixture:true}});
+        await sdk.setDoc(settings,{settings:{...restored,localUpdatedAt:3000,theme:'peer'}});
+        await expect(a.service.saveRestoreSettings(restored,()=>true,false)).rejects.toMatchObject({code:'failed-precondition'});
+        expect((await sdk.getDocFromServer(settings)).data().settings.theme).toBe('peer');
     });
     test('cross-account write denied by real rules',async()=>{
         const a=client(),b=client(OTHER);

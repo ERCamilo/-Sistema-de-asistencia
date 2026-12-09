@@ -1,4 +1,4 @@
-import {verifyMigrationCopy} from './SchemaMigration.js';
+import {verifyMigrationCopy,verifyRestoreRevision,verifyRestoreFields,sameMigrationCopy} from './SchemaMigration.js';
 /**
  * 👥 LeaderRepository.js
  * Capa de acceso a la colección de líderes (Fase 4.1 / Schema v3):
@@ -91,6 +91,14 @@ export const LeaderRepository = {
                     if(opts.migrationCopy){
                         if(remote)verifyMigrationCopy(remote,payload);
                         else tx.set(ref,payload);
+                        return;
+                    }
+                    if(opts.restoreExact){
+                        verifyRestoreRevision(remote,payload);
+                        if(remote&&sameMigrationCopy(remote,payload))return;
+                        const merged={...remote,...payload};
+                        verifyRestoreFields(merged,payload);
+                        tx.set(ref,merged);
                         return;
                     }
                     if(remote&&Number.isFinite(remote.updatedAt)&&remote.updatedAt>payload.updatedAt){

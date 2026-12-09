@@ -159,3 +159,16 @@ export function sameMigrationCopy(a,b){
 export function verifyMigrationCopy(remote,payload){
     if(!sameMigrationCopy(remote,payload))throw Object.assign(Error('La migración encontró una copia granular diferente; requiere revisión.'),{code:'failed-precondition'});
 }
+
+export function verifyRestoreRevision(remote,payload){
+    if(!remote||sameMigrationCopy(remote,payload))return;
+    if((Number.isFinite(remote.updatedAt)?remote.updatedAt:0)>=(Number.isFinite(payload.updatedAt)?payload.updatedAt:0)||
+        (remote.projectId!=null&&payload.projectId!=null&&remote.projectId!==payload.projectId)){
+        throw Object.assign(Error('La revisión remota requiere reconciliación.'),{code:'failed-precondition',reviewReason:'remote-newer'});
+    }
+}
+export function verifyRestoreFields(result,payload){
+    if(Object.keys(payload).some(key=>!sameMigrationCopy(result[key],payload[key]))){
+        throw Object.assign(Error('Los datos remotos no permiten restaurar todos los campos sin reconciliación.'),{code:'failed-precondition'});
+    }
+}

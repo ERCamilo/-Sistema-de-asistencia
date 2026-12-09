@@ -1,4 +1,4 @@
-import {verifyMigrationCopy} from './SchemaMigration.js';
+import {verifyMigrationCopy,verifyRestoreRevision,verifyRestoreFields,sameMigrationCopy} from './SchemaMigration.js';
 /**
  * 👤 EmployeeRepository.js
  * Capa de acceso a la nueva colección de empleados (Fase 4.1):
@@ -156,6 +156,11 @@ export const EmployeeRepository = {
                         else transaction.set(ref,copy);
                         return;
                     }
+                    const normalized=normalizeEmployeePhotoField(payload);
+                    if(opts.restoreExact){
+                        verifyRestoreRevision(remote,normalized);
+                        if(remote&&sameMigrationCopy(remote,normalized))return;
+                    }
                     const merged = normalizeEmployeePhotoField(remote ? mergeEmployees(remote, payload) : payload);
                     // Explicitly clear an old deletion marker when the merge
                     // selected a newer recovery.
@@ -169,6 +174,7 @@ export const EmployeeRepository = {
                     // duplicado en positionSalaries) nunca se borraba en la nube,
                     // volvía en el siguiente snapshot, la validación la quitaba otra
                     // vez y los dispositivos entraban en un bucle de re-subidas.
+                    if(opts.restoreExact)verifyRestoreFields(merged,normalized);
                     transaction.set(ref, merged);
                 });
             } else {
