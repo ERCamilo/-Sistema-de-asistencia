@@ -14,7 +14,7 @@ const employees=Array.from({length:5},(_,i)=>({id:'e'+i,updatedAt:1000}));
 const success=items=>({written:items.length,saved:items,failed:[]});
 let db,dbName,seq=0;
 function bind(service){
-    for(const method of ['getAll','get','update','delete','clear','atomicMutate','commitEntityOutbox','clearOutboxForAuthTransition','acquireLease','renewLease','releaseLease']){
+    for(const method of ['getAll','get','update','delete','clear','atomicMutate','replacePendingOutbox','commitEntityOutbox','clearOutboxForAuthTransition','acquireLease','renewLease','releaseLease']){
         indexedDBService[method].mockImplementation((...args)=>service[method](...args));
     }
     if(indexedDBService.enqueueEntityOutbox)indexedDBService.enqueueEntityOutbox.mockImplementation((...args)=>service.enqueueEntityOutbox(...args));
@@ -352,4 +352,81 @@ test('F02.5a: outbox put request success is not durable if the transaction abort
         await expect(db.update(OUTBOX,{kind:'settings',settings:{fixture:1},status:'pending'})).rejects.toBeDefined();
     }finally{put.mockRestore();}
     expect(await db.getAll(OUTBOX)).toEqual([]);
+});
+
+describe('F02.5b — reemplazos durables de pendientes',()=>{
+    const cases=[
+        ['mirror',()=>MainSyncStore.enqueueMirror({settings:{localUpdatedAt:1000},fixture:'first'}),()=>MainSyncStore.enqueueMirror({settings:{localUpdatedAt:2000},fixture:'second'})],
+        ['daily',()=>MainSyncStore.enqueueDaily('2026-01-01',{e1:{hours:8}}),()=>MainSyncStore.enqueueDaily('2026-01-01',{e1:{hours:9}})],
+        ['settings',()=>MainSyncStore.enqueueSettings({theme:'first'}),()=>MainSyncStore.enqueueSettings({theme:'second'})],
+        ['payrollClosure',()=>MainSyncStore.enqueuePayrollClosure({id:'fixture',status:'closed'}),()=>MainSyncStore.enqueuePayrollClosure({id:'fixture',status:'voided'})]
+    ];
+    test.each(cases)('%s: failed replacement preserves durable previous entry after reopen',async(_,first,second)=>{
+        await first();
+        const original=await db.getAll(OUTBOX);
+        const serialize=jest.spyOn(db,'_serializeForIDB').mockImplementationOnce(()=>{throw Error('synthetic admission failure');});
+        try{await expect(second()).rejects.toThrow('synthetic admission failure');}
+        finally{serialize.mockRestore();}
+        db.db.close();db=new IndexedDBService(dbName);await db.init();bind(db);
+        expect(await db.getAll(OUTBOX)).toEqual(original);
+    });
+    test('same date in two works retains both scoped attendance snapshots',async()=>{
+        const date='2026-01-01';
+        const a={enabled:true,projectId:'A',defaultProjectId:'A'},b={enabled:true,projectId:'B',defaultProjectId:'A'};
+        await MainSyncStore.enqueueDaily(date,{e1:{hours:8}},a);
+        await MainSyncStore.enqueueDaily(date,{e2:{hours:9}},b);
+        await MainSyncStore.enqueueDaily(date,{e1:{hours:10}},a);
+        const rows=await db.getAll(OUTBOX);
+        expect(rows).toHaveLength(2);
+        expect(rows).toEqual(expect.arrayContaining([expect.objectContaining({scope:a,records:{e1:{hours:10}}}),expect.objectContaining({scope:b,records:{e2:{hours:9}}})]));
+    });
+    test('attempted daily entry and ownership-repair patch are not replaced by a fresh daily snapshot',async()=>{
+        const date='2026-01-01';
+        await db.update(OUTBOX,{kind:'daily',dateKey:date,status:'pending',attempts:1,records:{e1:{hours:8}}});
+        await MainSyncStore.enqueueDailyRepairPatch(date,{e2:{hours:9}});
+        await MainSyncStore.enqueueDaily(date,{e3:{hours:10}});
+        expect(await db.getAll(OUTBOX)).toHaveLength(3);
+    });
+});
+
+test('F02.5b: quota failure after scheduling cursor deletes rolls back the replacement',async()=>{
+    await MainSyncStore.enqueueSettings({theme:'first'});
+    const original=await db.getAll(OUTBOX);
+    const add=jest.spyOn(IDBObjectStore.prototype,'add').mockImplementationOnce(()=>{
+        throw new DOMException('Synthetic exhausted quota','QuotaExceededError');
+    });
+    try{await expect(MainSyncStore.enqueueSettings({theme:'second'})).rejects.toMatchObject({name:'QuotaExceededError'});}
+    finally{add.mockRestore();}
+    db.db.close();db=new IndexedDBService(dbName);await db.init();bind(db);
+    expect(await db.getAll(OUTBOX)).toEqual(original);
+});
+
+test('F02.5b: two DB connections serialize replacements without losing the newer committed row',async()=>{
+    const peer=new IndexedDBService(dbName);await peer.init();
+    const entry=theme=>({kind:'settings',settings:{theme},status:'pending',ts:1000});
+    const replace=(old,next)=>old.kind===next.kind&&old.status==='pending'&&!old.attempts;
+    try{
+        await MainSyncStore.enqueueSettings({theme:'initial'});
+        const first=db.replacePendingOutbox(entry('first'),replace);
+        const second=peer.replacePendingOutbox(entry('second'),replace);
+        const keys=await Promise.all([first,second]);
+        expect(new Set(keys).size).toBe(2);
+        const rows=await db.getAll(OUTBOX);
+        expect(rows).toHaveLength(1);
+        expect(rows[0].key).toBe(Math.max(...keys));
+        expect(rows[0].settings.theme).toBe(keys[0]>keys[1]?'first':'second');
+    }finally{peer.db.close();}
+});
+
+test('F02.5b: explicit foreign owner, dead closure and different project cannot be replaced',async()=>{
+    const original=[
+        {kind:'settings',ownerUid:'fixture-B',settings:{theme:'foreign'},status:'pending'},
+        {kind:'payrollClosure',closureId:'same',closure:{id:'same',projectId:'A',status:'closed'},status:'dead',attempts:5},
+        {kind:'payrollClosure',closureId:'same',closure:{id:'same',projectId:'B',status:'closed'},status:'pending'}
+    ];
+    for(const row of original)await db.update(OUTBOX,row);
+    await MainSyncStore.enqueueSettings({theme:'local'});
+    await MainSyncStore.enqueuePayrollClosure({id:'same',projectId:'A',status:'voided'});
+    expect(await db.getAll(OUTBOX)).toHaveLength(5);
+    expect(await db.getAll(OUTBOX)).toEqual(expect.arrayContaining(original.map(row=>expect.objectContaining(row))));
 });

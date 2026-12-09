@@ -374,6 +374,35 @@ export class IndexedDBService {
         });
     }
 
+    // The previous rows and their replacement are one local transaction.
+    // A serialization, cursor, quota or commit failure rolls everything back.
+    async replacePendingOutbox(entry, canReplace) {
+        await this.init();
+        return new Promise((resolve,reject)=>{
+            const tx=this.db.transaction('mainSyncOutbox','readwrite');
+            const store=tx.objectStore('mainSyncOutbox');
+            let key,failure;
+            tx.oncomplete=()=>resolve(key);
+            tx.onabort=tx.onerror=()=>reject(failure||tx.error||new Error('Outbox replacement failed'));
+            let value;
+            try{value=this._serializeForIDB(entry);}
+            catch(error){failure=error;tx.abort();return;}
+            const scan=store.openCursor();
+            scan.onsuccess=()=>{
+                try{
+                    const cursor=scan.result;
+                    if(cursor){
+                        if(canReplace(cursor.value,value))cursor.delete();
+                        cursor.continue();
+                    }else{
+                        const write=store.add(value);
+                        write.onsuccess=()=>{key=write.result;};
+                    }
+                }catch(error){failure=error;tx.abort();}
+            };
+        });
+    }
+
     // Entity outbox replacement is atomic: a failed put never removes the
     // previous pending snapshot. Once attempted, a row is not coalescible.
     async enqueueEntityOutbox(entry) {

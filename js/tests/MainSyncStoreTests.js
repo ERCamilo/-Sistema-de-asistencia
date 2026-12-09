@@ -68,7 +68,7 @@ testRunner.addSuite("MainSyncStore — enqueue y coalescing", {
     async "enqueueMirror coalesce: borra el mirror pending anterior y deja uno solo"() {
         resetMocks();
         indexedDBService.getAll.mockResolvedValue([
-            outboxEntry(3, { kind: 'mirror', snapshot: { old: true } })
+            outboxEntry(3, { kind: 'mirror', ownerUid:null, snapshot: { old: true } })
         ]);
         await MainSyncStore.enqueueMirror({ employees: [], settings: {} });
 
@@ -108,7 +108,7 @@ testRunner.addSuite("MainSyncStore — enqueue y coalescing", {
     async "enqueueDaily coalesce por dateKey (mismo día reemplaza, otro día no se toca)"() {
         resetMocks();
         indexedDBService.getAll.mockResolvedValue([
-            outboxEntry(5, { kind: 'daily', dateKey: '2026-07-01' }),
+            outboxEntry(5, { kind: 'daily', ownerUid:null, dateKey: '2026-07-01' }),
             outboxEntry(6, { kind: 'daily', dateKey: '2026-06-30' })
         ]);
         await MainSyncStore.enqueueDaily('2026-07-01', { 'e1-2026-07-01': {} });
@@ -229,7 +229,7 @@ testRunner.addSuite("MainSyncStore — enqueue y coalescing", {
     async "enqueueSettings coalesce: borra la entrada settings pending anterior y deja una sola"() {
         resetMocks();
         indexedDBService.getAll.mockResolvedValue([
-            outboxEntry(4, { kind: 'settings', settings: { theme: 'old' } })
+            outboxEntry(4, { kind: 'settings', ownerUid:null, settings: { theme: 'old' } })
         ]);
         await MainSyncStore.enqueueSettings({ theme: 'new' });
 

@@ -69,6 +69,19 @@ function entityReviewSummary(entry){
     }
     return {total,review,reasons};
 }
+// Keep the existing full-snapshot replacement policy for legacy channels,
+// but never discard an attempted row or a row explicitly owned by another
+// account. Missing owner metadata does not establish account provenance.
+function replaceablePending(old,next){
+    return !!old&&old.kind===next.kind&&old.status==='pending'&&!old.started&&!old.attempts&&
+        (old.ownerUid??null)===(next.ownerUid??null);
+}
+
+function sameDailyScope(a,b){
+    if(a==null||b==null)return a==null&&b==null;
+    return a.enabled===b.enabled&&a.projectId===b.projectId&&a.defaultProjectId===b.defaultProjectId;
+}
+
 /** Lee todas las entradas del outbox (defensivo ante error). */
 async function _getAll() {
     try { return (await indexedDBService.getAll(OUTBOX)) || []; }
@@ -178,14 +191,10 @@ export const MainSyncStore = {
      * lee `state` directamente.
      */
     async enqueueMirror(snapshot) {
-        const all = await _getAll();
-        const stalePending = all.filter(e => e && e.kind === 'mirror' && e.status === 'pending');
-        for (const e of stalePending) await _deleteQuiet(e.key);
-
         const schemaVersion = snapshot?.settings?.schemaVersion;
-        await indexedDBService.update(OUTBOX, {
+        await indexedDBService.replacePendingOutbox({
             kind: 'mirror', snapshot, schemaVersion, ts: Date.now(), status: 'pending'
-        });
+        },replaceablePending);
     },
 
     /**
@@ -203,17 +212,12 @@ export const MainSyncStore = {
      * entre ambas — filtrar con el vivo perdería ediciones del anterior).
      */
     async enqueueDaily(dateKey, records, scope = null) {
-        const all = await _getAll();
-        // R07 A2c-2: nunca coalescer un patch de ownership-repair pendiente de la
-        // misma fecha — es un canal distinto (registros reparados + scope del
-        // proyecto reparado) y pisarlo perdería la propagación del repair.
-        const stalePending = all.filter(e => e && e.kind === 'daily' && e.status === 'pending'
-            && e.dateKey === dateKey && e.source !== 'ownership-repair');
-        for (const e of stalePending) await _deleteQuiet(e.key);
-
-        await indexedDBService.update(OUTBOX, {
+        // Only replace a same-day snapshot in the same captured scope.
+        // Ownership-repair patches and already attempted rows are independent.
+        await indexedDBService.replacePendingOutbox({
             kind: 'daily', dateKey, records, scope: scope || null, ts: Date.now(), status: 'pending'
-        });
+        },(old,next)=>replaceablePending(old,next)&&old.dateKey===next.dateKey&&
+            old.source!=='ownership-repair'&&sameDailyScope(old.scope,next.scope));
     },
 
     /**
@@ -273,36 +277,24 @@ export const MainSyncStore = {
      * (mismo contrato que `enqueueMirror`/`enqueueEntities`).
      */
     async enqueueSettings(settingsMap) {
-        const all = await _getAll();
-        const stalePending = all.filter(e => e && e.kind === 'settings' && e.status === 'pending');
-        for (const e of stalePending) await _deleteQuiet(e.key);
-
-        await indexedDBService.update(OUTBOX, {
+        await indexedDBService.replacePendingOutbox({
             kind: 'settings', settings: settingsMap, ts: Date.now(), status: 'pending'
-        });
+        },replaceablePending);
     },
 
     /**
      * Encola un cierre histórico en su documento independiente. La identidad
      * determinista vuelve cada reintento idempotente; el estado más reciente
-     * reemplaza cualquier intento pendiente o muerto del mismo cierre.
+     * reemplaza únicamente pendientes no intentados del mismo cierre y obra.
+     * Los intentos fallidos se conservan para revisión.
      */
     async enqueuePayrollClosure(closure) {
         const closureId = String(closure?.id || '').trim();
         if (!closureId) throw new TypeError('Payroll closure id is required');
-        const all = await _getAll();
-        const stale = all.filter(entry => entry &&
-            entry.kind === 'payrollClosure' &&
-            entry.closureId === closureId &&
-            (entry.status === 'pending' || entry.status === 'dead'));
-        for (const entry of stale) await _deleteQuiet(entry.key);
-        await indexedDBService.update(OUTBOX, {
-            kind: 'payrollClosure',
-            closureId,
-            closure,
-            ts: Date.now(),
-            status: 'pending'
-        });
+        await indexedDBService.replacePendingOutbox({
+            kind: 'payrollClosure', closureId, closure, ts: Date.now(), status: 'pending'
+        },(old,next)=>replaceablePending(old,next)&&old.closureId===next.closureId&&
+            (old.closure?.projectId??null)===(next.closure?.projectId??null));
     },
 
     /**

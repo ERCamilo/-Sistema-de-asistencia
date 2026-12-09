@@ -37,6 +37,12 @@ const mockService = {
     ),
     update: jest.fn().mockResolvedValue(1),
     delete: jest.fn().mockResolvedValue(undefined),
+    replacePendingOutbox: jest.fn().mockImplementation(async (entry,canReplace)=>{
+        // Mock models replacement decisions only, not transaction durability.
+        const rows=await mockService.getAll('mainSyncOutbox');
+        for(const row of rows)if(canReplace(row,entry))await mockService.delete('mainSyncOutbox',row.key);
+        return mockService.update('mainSyncOutbox',entry);
+    }),
     enqueueEntityOutbox: jest.fn().mockImplementation(async entry=>{
         const rows=await mockService.getAll('mainSyncOutbox');
         const tail=rows.at(-1);
