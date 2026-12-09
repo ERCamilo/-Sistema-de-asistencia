@@ -127,6 +127,12 @@ export const EmployeeRepository = {
 
         const ref = employeeDocRef(id);
         if (!ref) return;
+        const uid = auth.currentUser?.uid;
+        const assertCurrent = async () => {
+            if (auth.currentUser?.uid !== uid) throw Object.assign(Error('La sesión cambió.'), {code:'unauthenticated'});
+            if (opts.ensureCurrent && !await opts.ensureCurrent()) throw Object.assign(Error('Se perdió el permiso de sincronización.'), {code:'aborted'});
+            if (auth.currentUser?.uid !== uid) throw Object.assign(Error('La sesión cambió.'), {code:'unauthenticated'});
+        };
 
         // Garantizar updatedAt. Si el caller ya pasó uno (ej. en migración),
         // respetarlo.
@@ -136,9 +142,12 @@ export const EmployeeRepository = {
         }
 
         try {
+            if(opts.ensureCurrent)await assertCurrent();
             if (opts.mergeRemote) {
                 await runTransaction(db, async transaction => {
+                    await assertCurrent();
                     const snap = await transaction.get(ref);
+                    await assertCurrent();
                     const remote = snap.exists() ? snap.data() : null;
                     const merged = normalizeEmployeePhotoField(remote ? mergeEmployees(remote, payload) : payload);
                     // Explicitly clear an old deletion marker when the merge
@@ -158,7 +167,8 @@ export const EmployeeRepository = {
             } else {
                 await setDoc(ref, normalizeEmployeePhotoField(payload), { merge: true });
             }
-            if(!opts.suppressSyncStatus)SyncStatus.markSynced();
+            if(opts.ensureCurrent)await assertCurrent();
+            if(!opts.suppressSyncStatus&&auth.currentUser?.uid===uid)SyncStatus.markSynced();
         } catch (e) {
             console.error(`❌ EmployeeRepository.saveOne(${id}) error:`, e);
             throw e;
@@ -187,11 +197,12 @@ export const EmployeeRepository = {
 
         const valid = employees.filter(e => e && typeof e === 'object' && String(e.id || '').trim());
         if (!auth.currentUser) return { written: 0, saved: [], failed: valid.map(item => ({ id: String(item.id), code: 'unauthenticated' })) };
+        const batchUid=auth.currentUser.uid;
         const results = await Promise.allSettled(valid.map(e => this.saveOne(e, {...opts,suppressSyncStatus:true})));
         const saved = valid.filter((_, i) => results[i].status === 'fulfilled');
         const failed = valid.flatMap((item, i) => results[i].status === 'rejected'
             ? [{ id: String(item.id), code: entityFailureCode(results[i].reason) }] : []);
-        if(!opts.suppressSyncStatus){
+        if(!opts.suppressSyncStatus&&auth.currentUser?.uid===batchUid){
             if(failed.length)SyncStatus.markError(Object.assign(Error('Hay entidades sin confirmar.'),{code:failed[0].code}));
             else if(saved.length)SyncStatus.markSynced();
         }

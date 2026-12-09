@@ -65,6 +65,12 @@ export const PositionRepository = {
 
         const ref = positionDocRef(id);
         if (!ref) return;
+        const uid = auth.currentUser?.uid;
+        const assertCurrent = async () => {
+            if (auth.currentUser?.uid !== uid) throw Object.assign(Error('La sesión cambió.'), {code:'unauthenticated'});
+            if (opts.ensureCurrent && !await opts.ensureCurrent()) throw Object.assign(Error('Se perdió el permiso de sincronización.'), {code:'aborted'});
+            if (auth.currentUser?.uid !== uid) throw Object.assign(Error('La sesión cambió.'), {code:'unauthenticated'});
+        };
 
         let payload = { ...position };
         if (typeof payload.updatedAt !== 'number') {
@@ -72,11 +78,14 @@ export const PositionRepository = {
         }
 
         try {
+            if(opts.ensureCurrent)await assertCurrent();
             if(opts.mergeRemote){
                 // Read and write in the same transaction; no blind fallback.
                 // A stale edit needs explicit review, not a rewritten timestamp.
                 await runTransaction(db,async tx=>{
+                    await assertCurrent();
                     const snap=await tx.get(ref);
+                    await assertCurrent();
                     const remote=snap.exists()?snap.data():null;
                     if(remote&&Number.isFinite(remote.updatedAt)&&remote.updatedAt>payload.updatedAt){
                         throw Object.assign(Error('La entidad remota tiene una revisión posterior.'),{code:'failed-precondition',reviewReason:'remote-newer'});
@@ -84,7 +93,8 @@ export const PositionRepository = {
                     tx.set(ref,payload,{merge:true});
                 });
             }else await setDoc(ref,payload,{merge:true});
-            if(!opts.suppressSyncStatus)SyncStatus.markSynced();
+            if(opts.ensureCurrent)await assertCurrent();
+            if(!opts.suppressSyncStatus&&auth.currentUser?.uid===uid)SyncStatus.markSynced();
         } catch (e) {
             console.error(`❌ PositionRepository.saveOne(${id}) error:`, e);
             throw e;
@@ -105,11 +115,12 @@ export const PositionRepository = {
         // allSettled (no Promise.all): un write fallido no debe descartar el
         // crédito de "subido" de los demás ni forzar la re-subida de todos.
         if (!auth.currentUser) return { written: 0, saved: [], failed: valid.map(item => ({ id: String(item.id), code: 'unauthenticated' })) };
+        const batchUid=auth.currentUser.uid;
         const results = await Promise.allSettled(valid.map(p => this.saveOne(p, {...opts,suppressSyncStatus:true})));
         const saved = valid.filter((_, i) => results[i].status === 'fulfilled');
         const failed = valid.flatMap((item, i) => results[i].status === 'rejected'
             ? [{ id: String(item.id), code: entityFailureCode(results[i].reason), ...(entityReviewReason(results[i].reason?.reviewReason)?{reviewReason:entityReviewReason(results[i].reason.reviewReason)}:{}) }] : []);
-        if(!opts.suppressSyncStatus){
+        if(!opts.suppressSyncStatus&&auth.currentUser?.uid===batchUid){
             if(failed.length)SyncStatus.markError(Object.assign(Error('Hay entidades sin confirmar.'),{code:failed[0].code}));
             else if(saved.length)SyncStatus.markSynced();
         }

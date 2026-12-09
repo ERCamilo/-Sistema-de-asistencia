@@ -386,7 +386,7 @@ class FirebaseService {
             const emps = await _employeeUploadTracker.filterChangedVerified(employeesBatch.valid,()=>_isCapturedAuthCurrent(_captured));
             if (!await check()) return;
             if (emps.length > 0) {
-                const res = await EmployeeRepository.saveMany(emps, { mergeRemote: true, suppressSyncStatus:true });
+                const res = await EmployeeRepository.saveMany(emps, { mergeRemote: true, suppressSyncStatus:true, ensureCurrent:check });
                 if (!await check()) return;
                 failures.push(...entityBatchFailures('employee', emps, res));
                 if (onProgress) {
@@ -410,7 +410,7 @@ class FirebaseService {
             const pos = await _positionUploadTracker.filterChangedVerified(positionsBatch.valid,()=>_isCapturedAuthCurrent(_captured));
             if (!await check()) return;
             if (pos.length > 0) {
-                const res = await PositionRepository.saveMany(pos, { mergeRemote: true, suppressSyncStatus:true });
+                const res = await PositionRepository.saveMany(pos, { mergeRemote: true, suppressSyncStatus:true, ensureCurrent:check });
                 if (!await check()) return;
                 failures.push(...entityBatchFailures('position', pos, res));
                 if (onProgress) {
@@ -431,7 +431,7 @@ class FirebaseService {
             const leads = await _leaderUploadTracker.filterChangedVerified(leadersBatch.valid,()=>_isCapturedAuthCurrent(_captured));
             if (!await check()) return;
             if (leads.length > 0) {
-                const res = await LeaderRepository.saveMany(leads, { mergeRemote: true, suppressSyncStatus:true });
+                const res = await LeaderRepository.saveMany(leads, { mergeRemote: true, suppressSyncStatus:true, ensureCurrent:check });
                 if (!await check()) return;
                 failures.push(...entityBatchFailures('leader', leads, res));
                 if (onProgress) {
@@ -637,7 +637,7 @@ class FirebaseService {
                 const orphanIds=cloudEmps.map(e=>String(e.id)).filter(id=>!ids.has(id));
                 // Upload first: a partial upload must not trigger orphan deletion.
                 if(emps.length){
-                    const res=await EmployeeRepository.saveMany(emps,{mergeRemote:false,suppressSyncStatus:true});
+                    const res=await EmployeeRepository.saveMany(emps,{mergeRemote:false,suppressSyncStatus:true,ensureCurrent:()=>{assertCurrent();return true;}});
                     assertCurrent();
                     const failures=entityBatchFailures('employee',emps,res);
                     if(failures.length)throw entitySyncError(failures);
