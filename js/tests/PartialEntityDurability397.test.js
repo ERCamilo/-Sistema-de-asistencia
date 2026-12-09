@@ -180,12 +180,12 @@ test('F02.4: requeue after purge cannot resurrect a dead entity entry',async()=>
     expect(await MainSyncStore.requeueDeadEntries('fixture-A')).toBe(0);
     expect(await db.getAll(OUTBOX)).toEqual([]);
 });
-test('F02.4: auth transition preserves entity rows, explicit wipe still clears all',async()=>{
+test('F02.4: auth transition preserves all pending rows, explicit wipe still clears all',async()=>{
     await MainSyncStore.enqueueEntities([employees[0]],[],[],3,'fixture-A');
     await MainSyncStore.enqueueEntities([employees[1]],[],[],3);
     await db.update(OUTBOX,{kind:'mirror',snapshot:{},status:'pending'});
     expect(await MainSyncStore.clearForAuthTransition()).toBe(true);
-    expect((await db.getAll(OUTBOX)).map(r=>r.kind)).toEqual(['entities','entities']);
+    expect((await db.getAll(OUTBOX)).map(r=>r.kind)).toEqual(['entities','entities','mirror']);
     expect(await MainSyncStore.clearAll()).toBe(true);
     expect(await db.getAll(OUTBOX)).toEqual([]);
 });
@@ -476,4 +476,30 @@ describe('F02.5b.2 — exact payroll bundle confirmation',()=>{
         expect(await db.getAll(OUTBOX)).toEqual(original);
         expect(await MainSyncStore.getQueueStatus('fixture-A')).toMatchObject({runnable:2,blockedForeign:1,blockedUnowned:2});
     });
+});
+
+test('F02.5b.3: real producer stages owned delete and only outbox executes it',async()=>{
+    const {enqueueCloudEmployeeDelete,clearPendingCloudDeletes,getPendingCloudDeletes}=await import('../modules/services/PersistenceService.js');
+    const {state}=await import('../modules/core/AppState.js');
+    const previousSettings=state.settings;state.settings={...state.settings,schemaVersion:3};
+    globalThis.currentUser={uid:'fixture-A'};
+    clearPendingCloudDeletes();
+    try{
+        await enqueueCloudEmployeeDelete('owned-fixture-delete');
+        expect(await db.getAll(OUTBOX)).toMatchObject([{kind:'delete',ownerUid:'fixture-A',id:'owned-fixture-delete'}]);
+        expect(getPendingCloudDeletes()).not.toContain('owned-fixture-delete');
+        const g={...guards(),deleteEntity:jest.fn().mockResolvedValue(),requireVerifiedOwner:true};
+        await MainSyncStore.flush(g);
+        expect(g.deleteEntity.mock.calls.map(c=>c.slice(0,2))).toEqual([['employee','owned-fixture-delete']]);
+        expect(await db.getAll(OUTBOX)).toEqual([]);
+    }finally{clearPendingCloudDeletes();globalThis.currentUser=null;state.settings=previousSettings;}
+});
+
+test('F02.5b.3: production strict guard blocks historical rows even without owner field',async()=>{
+    await db.update(OUTBOX,{kind:'settings',settings:{theme:'historical'},status:'pending'});
+    const g={...guards(),saveSettings:jest.fn(),requireVerifiedOwner:true};
+    await MainSyncStore.flush(g);
+    expect(g.saveSettings).not.toHaveBeenCalled();
+    expect(await MainSyncStore.getQueueStatus('fixture-A')).toMatchObject({runnable:0,blockedUnowned:1});
+    expect(await db.getAll(OUTBOX)).toHaveLength(1);
 });

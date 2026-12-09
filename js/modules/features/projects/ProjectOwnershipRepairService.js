@@ -2388,7 +2388,7 @@ function computeWholeFinancialRecovery(action, reads, tx, p) {
     for (const config of financial.configs) txPut(tx, 'projectPayrollConfigs', config);
     for (const closure of financial.closures) {
         txPut(tx, 'payrollClosures', closure);
-        txPut(tx, 'mainSyncOutbox', { kind: 'payrollRecoveredClosure', closureId: closure.id, closure, ts: p.repairTimestamp, status: 'pending' });
+        txPut(tx, 'mainSyncOutbox', { kind: 'payrollRecoveredClosure',ownerUid:p.verifiedOwnerUid??null,ownershipUnverified:!p.verifiedOwnerUid, closureId: closure.id, closure, ts: p.repairTimestamp, status: 'pending' });
     }
     const changed = financial.employees.length + financial.closures.length + financial.configs.length;
     return { ...base,
@@ -2817,7 +2817,7 @@ export async function applyOwnershipRepair(params = {}) {
                 settings: reads.settings || null
             };
             adoptMemoryOnlyOrphans(durable, stateManager._state);
-            txOutcome = computeRepair(action, durable, tx, computeParams);
+            txOutcome = computeRepair(action, durable, tx, {...computeParams,verifiedOwnerUid:isVerifiedEntityContextCurrent(entityContext)?entityContext.expectedUid:null});
             return txOutcome.result;
         }, { fullRead: isMerge ? ['settings'] : [] });
 

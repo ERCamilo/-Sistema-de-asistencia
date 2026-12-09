@@ -103,13 +103,13 @@ function _resolveCloudCall(entry, guards) {
         // Diferir, NO es un fallo: la nube ya tiene algo más nuevo que este
         // snapshot. No incrementar attempts ni tocar la entrada.
         if (guards.cloudWatermark() > localTs + OUTGOING_CONFLICT_GRACE_MS) return null;
-        return () => guards.saveMirror(entry.snapshot);
+        return (_p,_c,fence) => guards.saveMirrorGuarded?guards.saveMirrorGuarded(entry.snapshot,fence):guards.saveMirror(entry.snapshot);
     }
     if (entry.kind === 'daily') {
         // Sin gate de watermark: es un merge granular por día, no un
         // overwrite wholesale que el watermark tenga que proteger.
         // F1.5: tercer argumento = scope del remitente estampado al encolar.
-        return () => guards.saveDaily(entry.dateKey, entry.records, entry.scope);
+        return (_p,_c,fence) => guards.saveDailyGuarded?guards.saveDailyGuarded(entry.dateKey,entry.records,entry.scope,fence):guards.saveDaily(entry.dateKey, entry.records, entry.scope);
     }
     if (entry.kind === 'entities') {
         // Sin gate de watermark: cada saveOne per-entidad hace su propio LWW por
@@ -122,11 +122,11 @@ function _resolveCloudCall(entry, guards) {
         // SettingsWriteGuard.shouldWriteSettings) — igual que 'entities', el gate
         // grueso del espejo no debe frenar este write; la comparación fina ya
         // vive dentro del propio writer.
-        return () => guards.saveSettings(entry.settings);
+        return (_p,_c,fence) => guards.saveSettingsGuarded?guards.saveSettingsGuarded(entry.settings,fence):guards.saveSettings(entry.settings);
     }
-    if (entry.kind === 'payrollRecoveredClosure') return () => guards.savePayrollRecoveredClosure(entry.closure);
+    if (entry.kind === 'payrollRecoveredClosure') return (_p,_c,fence) => guards.savePayrollRecoveredClosureGuarded?guards.savePayrollRecoveredClosureGuarded(entry.closure,fence):guards.savePayrollRecoveredClosure(entry.closure);
     if (entry.kind === 'payrollClosure') {
-        return () => guards.savePayrollClosure(entry.closure);
+        return (_p,_c,fence) => guards.savePayrollClosureGuarded?guards.savePayrollClosureGuarded(entry.closure,fence):guards.savePayrollClosure(entry.closure);
     }
     if (entry.kind === 'payrollClosureBundle') {
         return async (_progress,_context,fence) => {
@@ -141,7 +141,8 @@ function _resolveCloudCall(entry, guards) {
             if(guards.savePayrollEmployeesGuarded)await guards.savePayrollEmployeesGuarded(entry.employees || [],schemaVersion,fence);
             else await guards.savePayrollEmployees(entry.employees || [], schemaVersion);
             if(fence&&!await fence())throw Object.assign(Error('Payroll context changed'),{code:'aborted'});
-            await guards.savePayrollClosure(entry.closure);
+            if(guards.savePayrollClosureGuarded)await guards.savePayrollClosureGuarded(entry.closure,fence);
+            else await guards.savePayrollClosure(entry.closure);
         };
     }
     if (entry.kind === 'delete') {
@@ -357,7 +358,7 @@ export const MainSyncStore = {
         const generationAtStart = _purgeGeneration;
         const entityContextCurrent = () => !!entityContext?.expectedUid && guards.isEntityContextCurrent?.(entityContext) === true;
         const allowed=entry=>entry.ownerUid?entityContextCurrent()&&entry.ownerUid===entityContext.expectedUid:
-            !entry.ownershipUnverified&&!['entities','delete'].includes(entry.kind);
+            !guards.requireVerifiedOwner&&!Object.prototype.hasOwnProperty.call(entry,'ownerUid')&&!entry.ownershipUnverified&&!['entities','delete'].includes(entry.kind);
         _flushing = true;
         try {
             return await _crossTabLock.run(OUTBOX_LOCK, async lock => {
@@ -392,7 +393,9 @@ export const MainSyncStore = {
                             for(let j=0;j<claimed.length;j++)pending[index+j]=claimed[j];
                             if(!await current())break;
                             try {
-                                await guards.saveDailyBatch(claimed.map(e=>({dateKey:e.dateKey,records:e.records,scope:e.scope||null})));
+                                const items=claimed.map(e=>({dateKey:e.dateKey,records:e.records,scope:e.scope||null}));
+                                if(guards.saveDailyBatchGuarded)await guards.saveDailyBatchGuarded(items,async()=>await current()&&await cas(claimed,undefined));
+                                else await guards.saveDailyBatch(items);
                             } catch(err){
                                 console.warn('⚠️ Subida agrupada falló; se reintenta fecha por fecha:',err);
                                 retryOneByOneUntil=index+group.length-1;
@@ -478,7 +481,7 @@ export const MainSyncStore = {
             for(const row of all){
                 if(!row||!['pending','dead'].includes(row.status))continue;
                 if(row.status==='pending')result.pending++;else result.dead++;
-                if((row.ownershipUnverified||['entities','delete'].includes(row.kind))&&!row.ownerUid)result.blockedUnowned++;
+                if(!row.ownerUid)result.blockedUnowned++;
                 else if(row.ownerUid&&row.ownerUid!==ownerUid)result.blockedForeign++;
                 else {
                     if(row.status==='pending')result.runnable++;
@@ -570,7 +573,7 @@ export const MainSyncStore = {
                     if(!ownerUid||e.ownerUid!==ownerUid||
                         !await indexedDBService.commitEntityOutbox(e.key,patch,ownerUid,'dead'))continue;
                 }else{
-                    if((e.ownerUid&&e.ownerUid!==ownerUid)||((e.kind==='delete'||e.ownershipUnverified)&&!e.ownerUid))continue;
+                    if(!ownerUid||e.ownerUid!==ownerUid)continue;
                     if(!await indexedDBService.commitEntityOutbox(null,patch,null,'dead',null,[e]))continue;
                 }
                 revived++;

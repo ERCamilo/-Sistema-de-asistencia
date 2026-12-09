@@ -511,19 +511,9 @@ export class IndexedDBService {
     // owner-scoped and unowned entity work; the other legacy kinds keep their
     // existing purge policy until they have an equivalent ownership contract.
     async clearOutboxForAuthTransition() {
+        // Logout is not consent to delete or adopt durable pending work.
         await this.init();
-        return new Promise((resolve,reject)=>{
-            const tx=this.db.transaction('mainSyncOutbox','readwrite');
-            tx.oncomplete=()=>resolve(true);
-            tx.onabort=tx.onerror=()=>reject(tx.error||new Error('Outbox transition failed'));
-            const cursor=tx.objectStore('mainSyncOutbox').openCursor();
-            cursor.onsuccess=()=>{
-                const row=cursor.result;
-                if(!row)return;
-                if(row.value.kind!=='entities'&&row.value.kind!=='delete'&&!row.value.ownerUid&&!row.value.ownershipUnverified)row.delete();
-                row.continue();
-            };
-        });
+        return true;
     }
 
     async atomicUpdate(entries) {
@@ -895,13 +885,29 @@ export class IndexedDBService {
                         throw new TypeError('atomicMutateWithBatches mutator must return { write, value }');
                     }
                     if (result.write) {
-                        primaryStore.put(this._serializeForIDB(result.value));
-                        for (const batch of validBatches) {
-                            const relatedStore = transaction.objectStore(batch.storeName);
-                            for (const record of batch.records) {
-                                relatedStore.put(this._serializeForIDB(record));
+                        const bundles=validBatches.filter(batch=>batch.storeName==='mainSyncOutbox').flatMap(batch=>batch.records).filter(row=>row.kind==='payrollClosureBundle');
+                        const writeAll=()=>{
+                            primaryStore.put(this._serializeForIDB(result.value));
+                            for (const batch of validBatches) {
+                                const relatedStore = transaction.objectStore(batch.storeName);
+                                for (const record of batch.records) relatedStore.put(this._serializeForIDB(record));
                             }
-                        }
+                        };
+                        const checkNext=index=>{
+                            if(index===bundles.length){writeAll();return;}
+                            const incoming=bundles[index];
+                            const read=transaction.objectStore('mainSyncOutbox').get(incoming.key);
+                            read.onsuccess=()=>{
+                                try{
+                                    const old=read.result;
+                                    if(old&&(!incoming.ownerUid||old.ownerUid!==incoming.ownerUid)){
+                                        throw Object.assign(Error('El cierre tiene un pendiente de propietario no verificable o diferente. Conserva ambos datos para revisión.'),{code:'failed-precondition'});
+                                    }
+                                    checkNext(index+1);
+                                }catch(error){mutationError=error;transaction.abort();}
+                            };
+                        };
+                        checkNext(0);
                     }
                 } catch (error) {
                     mutationError = error;

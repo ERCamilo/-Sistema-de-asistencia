@@ -338,18 +338,31 @@ export function initSyncPersistence() {
  * Encolar un id de empleado para borrar del cloud en el próximo save.
  * Defensivo: ignora ids falsy.
  */
+function stageHardDelete(entity,key,set){
+    const ownerUid=captureVerifiedEntityContext()?.expectedUid??null;
+    // Include already persisted ambiguous IDs before adding a new backup.
+    if(ownerUid)loadDeleteQueuesFromStorage();
+    const wasRetained=set.has(key);
+    set.add(key);
+    _persistDeleteQueues();
+    let fallbackSnapshot=null;
+    try{fallbackSnapshot=localStorage.getItem(_PENDING_DELETES_LS_KEY);}catch(_){}
+    const admission=MainSyncStore.enqueueDelete(entity,key,state?.settings?.schemaVersion,{ownerUid});
+    // Do not remove an older ambiguous ID even if a new, owned operation
+    // with the same ID is successfully admitted. Unowned fallbacks remain.
+    admission.then(()=>{
+        if(ownerUid&&!wasRetained&&getLocalOwnerUid()===ownerUid&&fallbackSnapshot!==null&&localStorage.getItem(_PENDING_DELETES_LS_KEY)===fallbackSnapshot){
+            set.delete(key);_persistDeleteQueues();
+        }
+    }).catch(()=>_notifySyncError(Error('No se pudo guardar un borrado pendiente. Conserva los datos locales.')));
+    return admission;
+}
+
 export function enqueueCloudEmployeeDelete(id) {
     if (!id) return;
     const key = String(id).trim();
     if (!key) return;
-    _pendingCloudDeletes.add(key);
-    _persistDeleteQueues();
-    // U9: TAMBIÉN encolar en el outbox durable — misma id, misma garantía
-    // extra que el resto (retry en 'online' + dead-lettering). La cola
-    // Set+localStorage sigue siendo el camino primario (drenado en cada
-    // save); esto sólo agrega la red de seguridad del outbox en paralelo.
-    MainSyncStore.enqueueDelete('employee', key, state?.settings?.schemaVersion, {ownerUid:captureVerifiedEntityContext()?.expectedUid??null})
-        .catch(e => console.warn('⚠️ Error encolando borrado de empleado en el outbox:', e));
+    return stageHardDelete('employee',key,_pendingCloudDeletes);
 }
 
 /**
@@ -370,24 +383,10 @@ export function enqueueEmployeeTombstone(id, deletedAt, { mergedIntoId = null } 
         .catch(e => console.warn('⚠️ Error encolando tombstone de empleado en el outbox:', e));
 }
 
-/** Encola varios ids de empleados con una sola escritura a localStorage. */
+/** Encola varios ids de empleados por la misma ruta durable. */
 export function enqueueCloudEmployeeDeleteBatch(ids) {
     if (!Array.isArray(ids) || ids.length === 0) return;
-    const schemaVersion = state?.settings?.schemaVersion;
-    ids.forEach(id => {
-        if (!id) return;
-        const key = String(id).trim();
-        if (!key) return;
-        _pendingCloudDeletes.add(key);
-        // Judgment Day #2: el wizard de duplicados fusiona varios ids a la vez
-        // con este batch (no con el singular) — sin esto, esos ids sólo tenían
-        // la durabilidad extra del outbox si sobrevivían hasta el próximo
-        // loadApplicationData (que los siembra desde la cola legacy). Misma
-        // paridad que enqueueCloudEmployeeDelete.
-        MainSyncStore.enqueueDelete('employee', key, schemaVersion, {ownerUid:captureVerifiedEntityContext()?.expectedUid??null})
-            .catch(e => console.warn('⚠️ Error encolando borrado de empleado (batch) en el outbox:', e));
-    });
-    _persistDeleteQueues();
+    for(const id of ids)enqueueCloudEmployeeDelete(id);
 }
 
 /** Snapshot de la cola actual (copia). */
@@ -405,11 +404,7 @@ export function enqueueCloudPositionDelete(id) {
     if (!id) return;
     const key = String(id).trim();
     if (!key) return;
-    _pendingCloudPositionDeletes.add(key);
-    _persistDeleteQueues();
-    // U9: ver comentario en enqueueCloudEmployeeDelete.
-    MainSyncStore.enqueueDelete('position', key, state?.settings?.schemaVersion, {ownerUid:captureVerifiedEntityContext()?.expectedUid??null})
-        .catch(e => console.warn('⚠️ Error encolando borrado de cargo en el outbox:', e));
+    return stageHardDelete('position',key,_pendingCloudPositionDeletes);
 }
 export function getPendingCloudPositionDeletes() {
     return [..._pendingCloudPositionDeletes];
@@ -446,11 +441,7 @@ export function enqueueCloudLeaderDelete(id) {
     if (!id) return;
     const key = String(id).trim();
     if (!key) return;
-    _pendingCloudLeaderDeletes.add(key);
-    _persistDeleteQueues();
-    // U9: ver comentario en enqueueCloudEmployeeDelete.
-    MainSyncStore.enqueueDelete('leader', key, state?.settings?.schemaVersion, {ownerUid:captureVerifiedEntityContext()?.expectedUid??null})
-        .catch(e => console.warn('⚠️ Error encolando borrado de líder en el outbox:', e));
+    return stageHardDelete('leader',key,_pendingCloudLeaderDeletes);
 }
 export function getPendingCloudLeaderDeletes() {
     return [..._pendingCloudLeaderDeletes];
@@ -459,49 +450,8 @@ export function clearPendingCloudLeaderDeletes() {
     _pendingCloudLeaderDeletes.clear();
 }
 
-/**
- * Drena un Set de ids borrando su doc remoto vía repo.deleteOne(id).
- * Reintentable: los ids que fallen quedan re-encolados en el mismo Set.
- */
-async function _drainDeleteSet(set, repo) {
-    if (set.size === 0) return;
-    const ids = [...set];
-    set.clear();
-    const failed = [];
-    for (const id of ids) {
-        try {
-            await repo.deleteOne(id);
-        } catch (e) {
-            console.error(`⚠️ Error borrando doc cloud ${id}, re-encolando:`, e);
-            failed.push(id);
-        }
-    }
-    failed.forEach(id => set.add(id));
-    // Sync storage: remove drained ids, keep only failed ones.
-    _persistDeleteQueues();
-}
-
-/**
- * Drena las colas de borrado contra sus subcolecciones remotas.
- *   - Empleados: requiere schemaVersion >= 2.
- *   - Cargos y líderes: requieren schemaVersion >= 3 (granular desde v3).
- * En cuentas por debajo del umbral es noop y los ids quedan encolados
- * para cuando la cuenta migre. Sin sesión, noop total.
- */
-async function _drainPendingCloudDeletes() {
-    if (!globalThis.currentUser) return;
-    const v = state?.settings?.schemaVersion;
-    const vNum = typeof v === 'number' ? v : 0;
-
-    if (vNum >= 2) {
-        await _drainDeleteSet(_pendingCloudDeletes, EmployeeRepository);
-    }
-    if (vNum >= 3) {
-        await _drainDeleteSet(_pendingCloudPositionDeletes, PositionRepository);
-        await _drainDeleteSet(_pendingCloudLeaderDeletes, LeaderRepository);
-    }
-}
-
+// Historical IDs have no recorded owner. Never send them directly.
+// The existing localStorage backup is retained until explicit recovery.
 /**
  * 🚚 Guards inyectados para MainSyncStore.flush() (U7 — bandeja de pendientes
  * hacia la nube). Se construyen FRESCOS en cada llamada (no una vez y
@@ -539,6 +489,7 @@ function _mainSyncGuards() {
         isApplyingRemote: () => !!globalThis._isApplyingRemoteData,
         isPaused: () => SYNC_PAUSE_ENABLED && isSyncPaused(),
         cloudWatermark: () => state._lastKnownCloudUpdatedAt || 0,
+        requireVerifiedOwner:true,
         captureEntityContext: captureVerifiedEntityContext,
         isEntityContextCurrent: isVerifiedEntityContextCurrent,
         // Fase 2 U1 (fix de regresión): saveFullState vuelve a escribir las
@@ -547,8 +498,11 @@ function _mainSyncGuards() {
         // outbox (encolada aparte en _executeSave, sin gate de watermark) YA
         // las escribe por su cuenta; sin este flag se subirían dos veces.
         saveMirror: (snapshot) => FirebaseService.saveFullState(snapshot, { skipEntities: true }),
+        saveMirrorGuarded:(snapshot,ensureCurrent)=>FirebaseService.saveFullState(snapshot,{skipEntities:true,ensureCurrent}),
         saveDaily: (dateKey, records, scope) => FirebaseService.saveDailyAttendance(dateKey, records, { scope }),
         saveDailyBatch: (items) => FirebaseService.saveDailyAttendanceBatch(items),
+        saveDailyGuarded:(dateKey,records,scope,ensureCurrent)=>FirebaseService.saveDailyAttendance(dateKey,records,{scope,ensureCurrent}),
+        saveDailyBatchGuarded:(items,ensureCurrent)=>FirebaseService.saveDailyAttendanceBatch(items,{ensureCurrent}),
         saveEntities: (employees, positions, leaders, schemaVersion, captured, progress, review, fence) => FirebaseService.saveEntities(employees, positions, leaders, schemaVersion, captured, progress, review, fence),
         // Fase 2B U2: settings viaja por su propio kind del outbox
         // (MainSyncStore.enqueueSettings en _executeSave), sin gate de
@@ -556,10 +510,13 @@ function _mainSyncGuards() {
         // FirebaseService.saveSettings ya es un full-replace LWW por
         // dispositivo.
         saveSettings: (settingsMap) => FirebaseService.saveSettings(settingsMap),
+        saveSettingsGuarded:(settings,ensureCurrent)=>FirebaseService.saveSettings(settings,{ensureCurrent}),
         savePayrollEmployees: savePayrollEmployeesVerified,
         savePayrollEmployeesGuarded: savePayrollEmployeesVerified,
         savePayrollClosure: (closure) => PayrollClosureRepository.saveOne(closure),
+        savePayrollClosureGuarded:(closure,ensureCurrent)=>PayrollClosureRepository.saveOne(closure,{ensureCurrent}),
         savePayrollRecoveredClosure: (closure) => PayrollClosureRepository.saveRecoveredClosure(closure),
+        savePayrollRecoveredClosureGuarded:(closure,ensureCurrent)=>PayrollClosureRepository.saveRecoveredClosure(closure,{ensureCurrent}),
         deleteEntity: (entity, id, deletedAt, mergedIntoId) => {
             const repo = REPO_BY_ENTITY[entity];
             if (!repo) return Promise.resolve();
@@ -720,7 +677,7 @@ export const syncFirebaseMirrorDebounced = (function() {
         // El guard de DataOps va ANTES del gate: una operación destructiva no
         // puede dejar un trailing que repueble el outbox después de la purga.
         if (isDataOperationInProgress()) return Promise.resolve(false);
-        return cadence.offer({snapshot:state,enqueueOnly:options.enqueueOnly===true,ownerUid:options.ownerUid}, options).catch(e => {
+        return cadence.offer({snapshot:state,enqueueOnly:options.enqueueOnly===true,ownerUid:Object.prototype.hasOwnProperty.call(options,"ownerUid")?options.ownerUid:captureVerifiedEntityContext()?.expectedUid??null}, options).catch(e => {
             console.warn('⚠️ Error encolando el mirror:', e);
             return false;
         });
@@ -1402,14 +1359,7 @@ async function _executeSave(options = {}) {
             if(!_cloudEnqueueOk)_notifySyncError(Error('No se pudo confirmar el encolado completo.'));
         }
 
-        // 2.b Drenar la cola de borrados pendientes en la nube.
-        // Ocurre solo si schemaVersion >= 2 (cuentas migradas). Es seguro
-        // hacerlo en paralelo con el mirror debounced — operan sobre rutas
-        // distintas (data/current vs employees/{id}).
-        _drainPendingCloudDeletes().catch(e =>
-            console.warn('⚠️ Error drenando cola de cloud deletes (no crítico):', e)
-        );
-
+        // No parallel remote delete path. Only the verified outbox sends deletes.
         // 3. Backup Automático (Snapshots)
         const freq = state.settings?.backupFrequency || 'none';
         if (freq !== 'none') {

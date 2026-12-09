@@ -118,15 +118,8 @@ function entitySyncError(failures) {
 // storageKey por tipo: el watermark se persiste y sobrevive al reload (sin
 // esto, el primer guardado tras recargar re-subía el roster entero).
 // DIR-U3-001: generation+UID guard (reuses AuthStartupGuard concept)
-let _firebaseAuthGeneration=0,_firebaseLastAuthUid=auth?.currentUser?.uid??null;
-function _syncFirebaseAuthGeneration(){const u=auth?.currentUser?.uid??null;if(u!==_firebaseLastAuthUid){_firebaseAuthGeneration++;_firebaseLastAuthUid=u;}}
-function _captureAuthIdentity(){_syncFirebaseAuthGeneration();return{expectedUid:auth?.currentUser?.uid??null,expectedGeneration:_firebaseAuthGeneration};}
-function _isCapturedAuthCurrent(c){_syncFirebaseAuthGeneration();return!!c&&c.expectedUid!=null&&c.expectedUid===(auth?.currentUser?.uid??null)&&c.expectedGeneration===_firebaseAuthGeneration;}
-try{if(typeof onAuthStateChanged==='function'&&auth)onAuthStateChanged(auth,u=>{const uid=u?.uid??null;if(uid!==_firebaseLastAuthUid){_firebaseAuthGeneration++;_firebaseLastAuthUid=uid;}});}catch(_){}
-try{if(auth&&typeof auth==='object'){let _a=auth.currentUser;_firebaseLastAuthUid=_a?.uid??null;Object.defineProperty(auth,'currentUser',{get(){return _a;},set(v){const n=v?.uid??null,o=_a?.uid??null;if(n!==o){_firebaseAuthGeneration++;_firebaseLastAuthUid=n;}_a=v;},configurable:true,enumerable:true});}}catch(_){}
-export function _testGetAuthGeneration(){return _firebaseAuthGeneration;}
-export function _testResetAuthGeneration(){_firebaseAuthGeneration=0;_firebaseLastAuthUid=auth?.currentUser?.uid??null;}
-export function _testBumpAuthGenerationForTest(uid){const n=uid==null?null:String(uid);if(n!==_firebaseLastAuthUid){_firebaseAuthGeneration++;_firebaseLastAuthUid=n;}return _firebaseAuthGeneration;}
+import {_captureAuthIdentity,_isCapturedAuthCurrent,assertWriterCurrent} from './WriterAuthContext.js';
+export {_testGetAuthGeneration,_testResetAuthGeneration,_testBumpAuthGenerationForTest} from './WriterAuthContext.js';
 
 const _employeeUploadTracker = createEntityUploadTracker('entityUpload.employees.v1', {getOwner:()=>auth?.currentUser?.uid??null});
 const _positionUploadTracker = createEntityUploadTracker('entityUpload.positions.v1', {getOwner:()=>auth?.currentUser?.uid??null});
@@ -215,6 +208,7 @@ class FirebaseService {
         const _capturedAuth = _captureAuthIdentity();
         if (!_capturedAuth.expectedUid) return;
         if (!_isCapturedAuthCurrent(_capturedAuth)) return;
+        const check=async()=>{if(opts.ensureCurrent)await assertWriterCurrent(_capturedAuth,opts.ensureCurrent);};
 
         try {
             // Firestore no acepta instancias de clases personalizadas ni valores undefined.
@@ -291,6 +285,7 @@ class FirebaseService {
                     if (settingsMap && typeof settingsMap === 'object') {
                         try {
                             if (!_isCapturedAuthCurrent(_capturedAuth)) return;
+                            await check();
                             await setDoc(docRef, { settings: settingsMap }, { merge: true });
                         } catch (e) {
                             console.warn('⚠️ R4: no se pudo sincronizar settings aparte:', e?.message);
@@ -305,6 +300,7 @@ class FirebaseService {
                         console.warn('⚠️ subscriber de sync:mirror-too-large lanzó:', e?.message);
                     }
                     SyncStatus.markError(new Error('mirror-too-large'));
+                    if(opts.ensureCurrent)throw Object.assign(Error("El espejo necesita migración antes de sincronizar."),{code:"failed-precondition"});
                     return; // no escribir el doc inline que excede 1 MiB ni recortar entidades
                 }
             }
@@ -319,6 +315,7 @@ class FirebaseService {
             // el otro dispositivo vería un snapshot con settings/localUpdatedAt
             // viejos y el watermark dispararía un re-sync innecesario).
             if (!_isCapturedAuthCurrent(_capturedAuth)) return;
+            await check();
             await setDoc(docRef, {
                 ...cleanState,
                 updatedAt: serverTimestamp(),
@@ -328,8 +325,10 @@ class FirebaseService {
 
             if (settingsMap && typeof settingsMap === 'object') {
                 if (!_isCapturedAuthCurrent(_capturedAuth)) return;
+                await check();
                 await updateDoc(docRef, { settings: settingsMap });
             }
+            await check();
             console.log(`☁️ Estado sincronizado en Firebase (schemaVersion=${schemaVersion || 'legacy'})`);
             SyncStatus.markSynced();
         } catch (error) {
@@ -476,13 +475,15 @@ class FirebaseService {
      *   path normal (drenaje del outbox 'settings' vía MainSyncStore) sigue
      *   usando force=false, o sea sigue LWW-protegido.
      */
-    async saveSettings(settingsMap, { force = false } = {}) {
+    async saveSettings(settingsMap, { force = false, ensureCurrent=null } = {}) {
         if (!auth.currentUser) return;
+        const context=_captureAuthIdentity();
 
         try {
             const cleanSettings = JSON.parse(JSON.stringify(settingsMap || {}));
-            const docRef = doc(db, 'users', auth.currentUser.uid, 'data', 'settings');
+            const docRef = doc(db, 'users', context.expectedUid, 'data', 'settings');
 
+            await assertWriterCurrent(context,ensureCurrent);
             if (!force) {
                 // Fase 2B JD-B1: read-compare-write LWW antes de reemplazar el doc
                 // entero, mismo espíritu que EmployeeRepository.saveOne con
@@ -506,6 +507,7 @@ class FirebaseService {
                     console.warn('⚠️ saveSettings: read remoto para comparar LWW falló, escribiendo sin comparar:', e);
                 }
 
+                await assertWriterCurrent(context,ensureCurrent);
                 const payloadUpdatedAt = cleanSettings?.localUpdatedAt || 0;
                 if (!resolveSettingsWrite({ force, remoteExists, payloadUpdatedAt, remoteUpdatedAt })) {
                     console.log('☁️ saveSettings: doc remoto más nuevo que el payload — se omite el write (LWW)');
@@ -513,11 +515,13 @@ class FirebaseService {
                 }
             }
 
+            await assertWriterCurrent(context,ensureCurrent);
             await setDoc(docRef, {
                 settings: cleanSettings,
                 updatedAt: serverTimestamp(),
                 lastChangedBy: getDeviceId()
             }); // sin { merge: true } — reemplazo TOTAL del mapa de settings
+            await assertWriterCurrent(context,ensureCurrent);
             console.log(force
                 ? '☁️ Settings sincronizados en Firebase (doc per-registro) [force: override explícito, sin guard LWW]'
                 : '☁️ Settings sincronizados en Firebase (doc per-registro)');
@@ -1152,6 +1156,8 @@ class FirebaseService {
      */
     async saveDailyAttendance(dateKey, dayAttendance, opts = {}) {
         if (!auth.currentUser) return;
+        const context=_captureAuthIdentity();
+        const check=()=>assertWriterCurrent(context,opts.ensureCurrent);
 
         try {
             // F1.5 (ADR-008 slice 2) — DUEÑO DEL PAYLOAD SALIENTE: sólo viajan
@@ -1169,7 +1175,7 @@ class FirebaseService {
                 if (entityInScope(record, _scope)) ownScopeRecords[key] = record;
             });
             let cleanAttendance = JSON.parse(JSON.stringify(ownScopeRecords));
-            const docRef = doc(db, 'users', auth.currentUser.uid, 'attendance', dateKey);
+            const docRef = doc(db, 'users', context.expectedUid, 'attendance', dateKey);
 
             // Fase 1 (U4): read-merge-write por-registro (mismo patrón que
             // EmployeeRepository.saveOne con mergeRemote). setDoc({merge:true})
@@ -1209,8 +1215,10 @@ class FirebaseService {
             // ante conflicto. Sólo la vía CONECTADA con flag ON lo usa:
             // offline/enqueue/local quedan igual y flag OFF conserva la ruta
             // legacy byte-exacta (paridad).
+            await check();
             if (isProjectsEnabled()) {
                 await runTransaction(db, async (tx) => {
+                    await check();
                     let latestRecords = {};
                     try {
                         const snap = await tx.get(docRef);
@@ -1223,6 +1231,7 @@ class FirebaseService {
                         // que el fallback histórico, se escribe sin merge.
                         console.warn(`⚠️ saveDailyAttendance(${dateKey}): lectura transaccional falló, escribiendo sin merge:`, e);
                     }
+                    await check();
                     tx.set(docRef, buildScopedPayload(latestRecords), { merge: true });
                 });
             } else {
@@ -1238,9 +1247,11 @@ class FirebaseService {
                     // Mejor un save sin merge que perder el save del usuario.
                     console.warn(`⚠️ saveDailyAttendance(${dateKey}): read remoto falló, escribiendo sin merge:`, e);
                 }
+                await check();
                 await setDoc(docRef, buildScopedPayload(latestRecords), { merge: true });
             }
             
+            await check();
             console.log(`☁️ Asistencia sincronizada: ${dateKey}`);
         } catch (error) {
             console.error(`❌ Error sincronizando asistencia del ${dateKey}:`, error);
@@ -1260,7 +1271,7 @@ class FirebaseService {
      * para aislar la que falla.
      * @param {{dateKey: string, records: Object, scope?: Object}[]} items fechas distintas
      */
-    async saveDailyAttendanceBatch(items) {
+    async saveDailyAttendanceBatch(items,{ensureCurrent=null}={}) {
         if (!auth.currentUser) return;
         const list = (items || []).filter(item => item && item.dateKey);
         if (list.length === 0) return;
@@ -1268,7 +1279,9 @@ class FirebaseService {
         if (new Set(dateKeys).size !== dateKeys.length) {
             throw new TypeError('saveDailyAttendanceBatch: fechas repetidas en el mismo lote');
         }
-        const uid = auth.currentUser.uid;
+        const context=_captureAuthIdentity();
+        const check=()=>assertWriterCurrent(context,ensureCurrent);
+        const uid = context.expectedUid;
         const prepared = list.map(item => {
             const scope = item.scope || peekEntityScope();
             const own = {};
@@ -1283,9 +1296,12 @@ class FirebaseService {
             };
         });
         const deviceId = getDeviceId();
+        await check();
         await runTransaction(db, async (tx) => {
+            await check();
             // Firestore exige todas las lecturas antes de la primera escritura.
             const snaps = await Promise.all(prepared.map(item => tx.get(item.ref)));
+            await check();
             prepared.forEach((item, index) => {
                 const snap = snaps[index];
                 const remote = snap && typeof snap.exists === 'function' && snap.exists()
@@ -1304,6 +1320,7 @@ class FirebaseService {
                 }, { merge: true });
             });
         });
+        await check();
         console.log(`☁️ Asistencia sincronizada en lote: ${dateKeys.length} fecha(s) (${dateKeys[0]} … ${dateKeys[dateKeys.length - 1]})`);
     }
 

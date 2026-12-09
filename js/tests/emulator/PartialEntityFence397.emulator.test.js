@@ -10,6 +10,12 @@ if(HOST){
     sdk=require('firebase/firestore');apps=require('firebase/app');
     globalThis.__SA_FIRESTORE_SDK__=sdk;sdk.setLogLevel('silent');
 }
+// Browser-only UI modules attach their singleton here; no DOM is rendered.
+if(!globalThis.window)globalThis.window={location:{host:HOST}};
+if(!globalThis.localStorage){
+    const values=new Map();
+    globalThis.localStorage={getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,String(v)),removeItem:k=>values.delete(k),clear:()=>values.clear()};
+}
 const deferred=()=>{let resolve;const promise=new Promise(r=>{resolve=r;});return {promise,resolve};};
 let serial=0;
 suite('F02.4d: real Firestore transaction fence and account rules',()=>{
@@ -28,9 +34,14 @@ suite('F02.4d: real Firestore transaction fence and account rules',()=>{
             m={fb:require('../../modules/data/firebase.js'),
                 employees:require('../../modules/services/EmployeeRepository.js').EmployeeRepository,
                 positions:require('../../modules/services/PositionRepository.js').PositionRepository,
-                leaders:require('../../modules/services/LeaderRepository.js').LeaderRepository};
+                leaders:require('../../modules/services/LeaderRepository.js').LeaderRepository,
+                service:require('../../modules/services/FirebaseService.js').default,
+                payroll:require('../../modules/features/payroll/PayrollClosureRepository.js').PayrollClosureRepository,
+                buildClosure:require('../../modules/features/payroll/PayrollClosure.js').buildPayrollClosure,
+                flags:require('../../modules/config/FeatureFlags.js')};
         });
         m.fb.__useDevice({firestore,uid});
+        m.flags.setProjectsEnabled(false);
         const c={app,firestore,...m};clients.push(c);return c;
     }
     const ref=(c,kind,uid=OWNER)=>sdk.doc(c.firestore,'users',uid,kind,'e1');
@@ -90,6 +101,48 @@ suite('F02.4d: real Firestore transaction fence and account rules',()=>{
         expect(await pending).toMatchObject({written:0,failed:[{id:'e1',code:'aborted'}]});
         expect(attempts).toBeGreaterThan(1);
         expect((await sdk.getDocFromServer(ref(b,'positions'))).data().name).toBe('peer');
+    });
+    test.each(['settings','daily'])('%s: losing verified fence during real read leaves server document untouched',async kind=>{
+        const a=client(),b=client();
+        const target=kind==='settings'?sdk.doc(b.firestore,'users',OWNER,'data','settings'):sdk.doc(b.firestore,'users',OWNER,'attendance','2026-12-01');
+        const original=kind==='settings'?{settings:{localUpdatedAt:1000,theme:'old'}}:{date:'2026-12-01',records:{e1:{employeeId:'e1',hoursWorked:8,updatedAt:1000}}};
+        await sdk.setDoc(target,original);
+        let current=true;
+        a.fb.__hooks.afterGetDoc=async()=>{current=false;};
+        const attempt=kind==='settings'?a.service.saveSettings({localUpdatedAt:2000,theme:'new'},{ensureCurrent:async()=>current}):
+            a.service.saveDailyAttendance('2026-12-01',{e1:{employeeId:'e1',hoursWorked:9,updatedAt:2000}},{ensureCurrent:async()=>current});
+        await expect(attempt).rejects.toMatchObject({code:'aborted'});
+        expect((await sdk.getDocFromServer(target)).data()).toEqual(original);
+    });
+    test('daily batch SDK retry rejects lost fence and retains concurrent peer attendance',async()=>{
+        const a=client(),b=client();
+        const target=sdk.doc(b.firestore,'users',OWNER,'attendance','2026-12-01');
+        await sdk.setDoc(target,{date:'2026-12-01',records:{e1:{employeeId:'e1',hoursWorked:8,updatedAt:1000}}});
+        const reached=deferred(),release=deferred();
+        let current=true,attempts=0;
+        a.fb.__hooks.afterTransactionGet=async({attempt})=>{
+            attempts=attempt;
+            if(attempt===1){reached.resolve();await release.promise;}else current=false;
+        };
+        const pending=a.service.saveDailyAttendanceBatch([{dateKey:'2026-12-01',records:{e1:{employeeId:'e1',hoursWorked:10,updatedAt:3000}}}],{ensureCurrent:async()=>current});
+        try{
+            await Promise.race([reached.promise,pending]);
+            await sdk.setDoc(target,{date:'2026-12-01',records:{e1:{employeeId:'e1',hoursWorked:9,updatedAt:2000}}});
+        }finally{release.resolve();}
+        await expect(pending).rejects.toMatchObject({code:'aborted'});
+        expect(attempts).toBeGreaterThan(1);
+        expect((await sdk.getDocFromServer(target)).data().records.e1.hoursWorked).toBe(9);
+    });
+    test('payroll real transaction rejects ABA session change after read',async()=>{
+        const a=client(),b=client(),other=client(OTHER);
+        const closure=a.buildClosure({periodStart:'2026-08-01',periodEnd:'2026-08-15',rows:[{id:1,_employeeId:'e1',_employeeName:'Synthetic',_number:'1',_brutoOriginal:1000,_bonuses:0,_deductions:0,_loans:0,monto:1000}],fingerprint:'fence-payroll',closedAt:100,closedBy:'fixture'});
+        const target=sdk.doc(b.firestore,'users',OWNER,'payrollClosures',closure.id);
+        a.fb.__hooks.afterTransactionGet=async()=>{a.fb.__useDevice({firestore:other.firestore,uid:OTHER});a.fb.__useDevice({firestore:a.firestore,uid:OWNER});};
+        await expect(a.payroll.saveOne(closure)).rejects.toMatchObject({code:'unauthenticated'});
+        expect((await sdk.getDocFromServer(target)).exists()).toBe(false);
+        a.fb.__hooks.afterTransactionGet=null;
+        expect(await a.payroll.saveOne(closure)).toMatchObject({written:true});
+        expect((await sdk.getDocFromServer(target)).exists()).toBe(true);
     });
     test('cross-account write denied by real rules',async()=>{
         const a=client(),b=client(OTHER);

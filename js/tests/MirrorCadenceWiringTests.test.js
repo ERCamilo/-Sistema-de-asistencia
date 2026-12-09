@@ -61,7 +61,7 @@ describe('PersistenceService — cableado de cadencia del mirror (Change B / 4b)
 
         await syncFirebaseMirrorDebounced.flush();
         expect(enqueue).toHaveBeenCalledTimes(2);
-        expect(enqueue).toHaveBeenLastCalledWith({ revision: 3 });
+        expect(enqueue).toHaveBeenLastCalledWith({ revision: 3 }, "cadence-user");
     });
 
     test('beginDataOperation descarta el trailing para que una purga no reviva datos', async () => {
