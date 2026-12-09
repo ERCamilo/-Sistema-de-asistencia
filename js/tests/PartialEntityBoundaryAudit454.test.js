@@ -19,8 +19,7 @@ import { state } from '../modules/core/AppState.js';
 import dataService from '../modules/services/DataService.js';
 import {
     loadDeleteQueuesFromStorage, clearPendingCloudDeletes, clearPendingCloudPositionDeletes,
-    clearPendingCloudLeaderDeletes, saveApplicationData, syncFirebaseMirrorDebounced,
-    getPendingCloudDeletes, getPendingCloudPositionDeletes, getPendingCloudLeaderDeletes
+    clearPendingCloudLeaderDeletes, saveApplicationData, syncFirebaseMirrorDebounced
 } from '../modules/services/PersistenceService.js';
 
 if (!globalThis.structuredClone) globalThis.structuredClone=value=>JSON.parse(JSON.stringify(value));
@@ -33,7 +32,7 @@ const closure=(fingerprint='audit454-boundary')=>buildPayrollClosure({
         _number:'1',_brutoOriginal:1000,_bonuses:0,_deductions:0,_loans:0,monto:1000}],
     fingerprint,closedAt:100,closedBy:'fixture'
 });
-let db,seq=0,prior;
+let db,dbName,seq=0,prior;
 function bind(service){
     for(const method of ['getAll','get','update','delete','clear','atomicMutate','replacePendingOutbox',
         'commitEntityOutbox','clearOutboxForAuthTransition','acquireLease','renewLease','releaseLease','enqueueEntityOutbox']){
@@ -70,7 +69,7 @@ beforeEach(async()=>{
     dataService.saveAll.mockReturnValue(false);
     getDoc.mockReset().mockResolvedValue(emptySnap());
     setDoc.mockReset().mockResolvedValue(undefined);
-    db=new IndexedDBService('audit454-boundary-'+(++seq));await db.init();bind(db);
+    dbName='audit454-boundary-'+(++seq);db=new IndexedDBService(dbName);await db.init();bind(db);
 });
 afterEach(()=>{
     syncFirebaseMirrorDebounced.discard?.();clearLegacy();db?.db?.close();
@@ -115,9 +114,7 @@ describe('H12: old destructive queue must not bypass verified outbox',()=>{
         for(const spy of spies)expect(spy).not.toHaveBeenCalled();
         // Preserve IDs for explicit recovery in either legacy storage or durable quarantine.
         const stored=localStorage.getItem(LEGACY)||'';
-        const retained=JSON.stringify(await rows())+stored+JSON.stringify([
-            getPendingCloudDeletes(),getPendingCloudPositionDeletes(),getPendingCloudLeaderDeletes()
-        ]);
+        const retained=JSON.stringify(await rows())+stored;
         for(const id of [...ids.employees,...ids.positions,...ids.leaders])expect(retained).toContain(id);
     });
     test('EB20 H12: switching accounts after loading legacy IDs does not assign or send those deletes',async()=>{
@@ -130,7 +127,7 @@ describe('H12: old destructive queue must not bypass verified outbox',()=>{
         expect(receipt?.localOk).toBe(true);expect(del).not.toHaveBeenCalled();
         const queued=(await rows()).filter(row=>row.kind==='delete'&&row.id==='old-account-e');
         expect(queued.every(row=>!row.ownerUid)).toBe(true);
-        expect(JSON.stringify(queued)+String(localStorage.getItem(LEGACY))+JSON.stringify(getPendingCloudDeletes())).toContain('old-account-e');
+        expect(JSON.stringify(queued)+String(localStorage.getItem(LEGACY))).toContain('old-account-e');
     });
 });
 
@@ -197,6 +194,7 @@ describe('H14: ownerless historical work must be retained without silent adoptio
     });
     test('EB25 H14: an explicitly unverified producer stays blocked after login and reload',async()=>{
         await MainSyncStore.enqueueSettings({theme:'unknown'},null);
+        db.db.close();db=new IndexedDBService(dbName);await db.init();bind(db);
         const g=guards();account(B);await MainSyncStore.flush(g);
         expect(g.saveSettings).not.toHaveBeenCalled();
         expect(await rows()).toMatchObject([{kind:'settings',ownerUid:null,ownershipUnverified:true}]);
