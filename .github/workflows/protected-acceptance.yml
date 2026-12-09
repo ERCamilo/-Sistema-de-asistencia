@@ -1,0 +1,100 @@
+name: Protected acceptance
+on:
+  pull_request:
+  push:
+    branches: [main, pre-produccion]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  acceptance:
+    name: Protected acceptance (${{ matrix.suite }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [jest, chromium, firestore]
+    steps:
+      - name: Checkout immutable acceptance pack
+        uses: actions/checkout@v4
+        with:
+          ref: c7e11174f8231664c250a13f9113faa1e6e506ce
+          path: trusted
+          persist-credentials: false
+      - name: Verify trusted commit and SHA-256
+        run: |
+          test "$(git -C trusted rev-parse HEAD)" = c7e11174f8231664c250a13f9113faa1e6e506ce
+          python3 trusted/qa/protected-acceptance/guard.py verify
+      - name: Checkout candidate (no credentials persisted)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: candidate
+          persist-credentials: false
+      - name: Install trusted overlay
+        run: python3 trusted/qa/protected-acceptance/guard.py prepare --candidate candidate
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install locked trusted dependencies (no lifecycle scripts)
+        working-directory: trusted
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Link dependencies in disposable checkout
+        run: |
+          test ! -e candidate/node_modules && test ! -L candidate/node_modules
+          ln -s "$PWD/trusted/node_modules" candidate/node_modules
+      - name: Run immutable Jest suites
+        if: matrix.suite == 'jest'
+        working-directory: candidate
+        run: |
+          node ../trusted/node_modules/jest/bin/jest.js --config jest.config.js --runInBand --runTestsByPath js/tests/CloudReconcilePost440.test.js js/tests/MainSyncDailyBatch.test.js --json --outputFile="$RUNNER_TEMP/protected-jest.json"
+      - name: Verify exact Jest test counts and no skips
+        if: matrix.suite == 'jest'
+        run: python3 trusted/qa/protected-acceptance/guard.py result --suite jest --candidate candidate --report "$RUNNER_TEMP/protected-jest.json"
+      - name: Run immutable Chromium fixture
+        if: matrix.suite == 'chromium'
+        working-directory: candidate
+        env:
+          CHROMIUM_PATH: /usr/bin/google-chrome
+        run: node scripts/check-mini-review-layout.cjs
+      - uses: actions/setup-java@v4
+        if: matrix.suite == 'firestore'
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install locked emulator SDK
+        if: matrix.suite == 'firestore'
+        working-directory: trusted/qa/protected-acceptance/sdk
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Run immutable Firestore acceptance with candidate rules
+        if: matrix.suite == 'firestore'
+        env:
+          FIRESTORE_EMULATOR_HOST: 127.0.0.1:8847
+        run: |
+          curl --fail --silent --show-error --location --retry 3 https://storage.googleapis.com/firebase-preview-drop/emulator/cloud-firestore-emulator-v1.22.0.jar -o "$RUNNER_TEMP/firestore.jar"
+          printf '9b6498b7f62714d67f48f59b3818883cd682dbcd46b9f59511de81c97bb5166c  %s\n' "$RUNNER_TEMP/firestore.jar" | sha256sum --check
+          java -jar "$RUNNER_TEMP/firestore.jar" --host 127.0.0.1 --port 8847 --project_id demo-sa-payroll-config-origin --rules candidate/firestore.rules > "$RUNNER_TEMP/firestore.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 30); do
+            if curl --silent --fail http://127.0.0.1:8847/ >/dev/null; then break; fi
+            kill -0 "$pid"
+            sleep 1
+          done
+          export SA_EMULATOR_NODE_MODULES="$PWD/trusted/qa/protected-acceptance/sdk/node_modules"
+          (cd candidate && node ../trusted/node_modules/jest/bin/jest.js --config jest.emulator.config.cjs --runInBand --runTestsByPath js/tests/emulator/ProjectPayrollConfigOrigin.emulator.test.js --json --outputFile="$RUNNER_TEMP/protected-emulator.json")
+          python3 trusted/qa/protected-acceptance/guard.py result --suite emulator --candidate candidate --report "$RUNNER_TEMP/protected-emulator.json"
+      - name: Reverify trusted pack
+        if: always()
+        run: python3 trusted/qa/protected-acceptance/guard.py verify
+      - name: Preserve reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: protected-acceptance-${{ matrix.suite }}-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/protected-*.json
+            ${{ runner.temp }}/firestore.log
+          if-no-files-found: ignore
+          retention-days: 14
