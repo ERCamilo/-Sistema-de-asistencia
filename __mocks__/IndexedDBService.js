@@ -50,7 +50,14 @@ const mockService = {
         return mockService.update('mainSyncOutbox',entry);
     }),
     clearOutboxForAuthTransition: jest.fn().mockResolvedValue(true),
-    commitEntityOutbox: jest.fn().mockImplementation(async (key,patch)=>{
+    commitEntityOutbox: jest.fn().mockImplementation(async (key,patch,_owner,_status,_lease,expectedRows)=>{
+        if(expectedRows){
+            for(const row of expectedRows){
+                if(patch===null)await mockService.delete("mainSyncOutbox",row.key);
+                else if(patch&&patch.attempts!==undefined)await mockService.update("mainSyncOutbox",{...row,...patch});
+            }
+            return true;
+        }
         if(patch===null){await mockService.delete('mainSyncOutbox',key);return true;}
         // Mock only, not a transactional guarantee. Real-IDB suites delegate
         // to the real service, including checkpoint and replacement.

@@ -2634,7 +2634,8 @@ async function enqueueRepairCloudPropagation(txOutcome, entityContext) {
             await MainSyncStore.enqueueDailyRepairPatch(
                 group.dateKey,
                 group.records,
-                buildRepairPatchScope(group.projectId)
+                buildRepairPatchScope(group.projectId),
+                isVerifiedEntityContextCurrent(entityContext)?entityContext.expectedUid:null
             );
         }
 

@@ -140,7 +140,7 @@ testRunner.addSuite("MainSyncStore — enqueue y coalescing", {
         indexedDBService.getAll.mockResolvedValue([
             outboxEntry(9, { kind: 'delete', entity: 'employee', id: 'e1' })
         ]);
-        await MainSyncStore.enqueueDelete('employee', 'e1', 2);
+        await MainSyncStore.enqueueDelete('employee', 'e1', 2, {ownerUid:'fixture-A'});
 
         testRunner.assertEquals(updatesToOutbox().length, 0,
             'un delete pendiente para el mismo empleado no debe generar una segunda entrada');
@@ -572,7 +572,7 @@ testRunner.addSuite("MainSyncStore — pendingCount/deadCount/requeueDeadEntries
             outboxEntry(1, { status: 'dead', attempts: 7, lastError: 'x' })
         ]);
 
-        const n = await MainSyncStore.requeueDeadEntries();
+        const n = await MainSyncStore.requeueDeadEntries("fixture-A");
 
         testRunner.assertEquals(n, 1);
         const updates = updatesToOutbox();
@@ -587,7 +587,7 @@ testRunner.addSuite("MainSyncStore — pendingCount/deadCount/requeueDeadEntries
         // Sin guards inyectados acá — si requeueDeadEntries intentara auto-flushear
         // necesitando guards, esto explotaría o requeriría un guards por defecto.
         // No debe pasar: sólo debe re-encolar y devolver el conteo.
-        const n = await MainSyncStore.requeueDeadEntries();
+        const n = await MainSyncStore.requeueDeadEntries("fixture-A");
         testRunner.assertEquals(n, 1);
     },
 

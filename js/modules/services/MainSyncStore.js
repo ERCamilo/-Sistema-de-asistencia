@@ -74,8 +74,10 @@ function entityReviewSummary(entry){
 // account. Missing owner metadata does not establish account provenance.
 function replaceablePending(old,next){
     return !!old&&old.kind===next.kind&&old.status==='pending'&&!old.started&&!old.attempts&&
-        (old.ownerUid??null)===(next.ownerUid??null);
+        (old.ownerUid??null)===(next.ownerUid??null)&&!!old.ownershipUnverified===!!next.ownershipUnverified;
 }
+
+function ownerFields(ownerUid){return ownerUid===undefined?{}:{ownerUid:ownerUid||null,ownershipUnverified:!ownerUid};}
 
 function sameDailyScope(a,b){
     if(a==null||b==null)return a==null&&b==null;
@@ -86,11 +88,6 @@ function sameDailyScope(a,b){
 async function _getAll() {
     try { return (await indexedDBService.getAll(OUTBOX)) || []; }
     catch { return []; }
-}
-
-/** Borra por key, sin propagar error (best-effort, igual que PettyCashStore). */
-async function _deleteQuiet(key) {
-    try { await indexedDBService.delete(OUTBOX, key); } catch { /* noop */ }
 }
 
 /**
@@ -132,7 +129,7 @@ function _resolveCloudCall(entry, guards) {
         return () => guards.savePayrollClosure(entry.closure);
     }
     if (entry.kind === 'payrollClosureBundle') {
-        return async () => {
+        return async (_progress,_context,fence) => {
             const schemaVersion = Number(entry.schemaVersion) || 0;
             if (schemaVersion < 2) {
                 throw new TypeError('Unsupported payroll employee schema in sync bundle');
@@ -140,7 +137,10 @@ function _resolveCloudCall(entry, guards) {
             if (typeof guards.savePayrollEmployees !== 'function') {
                 throw new TypeError('Payroll employee sync guard is required');
             }
-            await guards.savePayrollEmployees(entry.employees || [], schemaVersion);
+            if(fence&&!await fence())throw Object.assign(Error('Payroll context changed'),{code:'aborted'});
+            if(guards.savePayrollEmployeesGuarded)await guards.savePayrollEmployeesGuarded(entry.employees || [],schemaVersion,fence);
+            else await guards.savePayrollEmployees(entry.employees || [], schemaVersion);
+            if(fence&&!await fence())throw Object.assign(Error('Payroll context changed'),{code:'aborted'});
             await guards.savePayrollClosure(entry.closure);
         };
     }
@@ -166,13 +166,13 @@ export const MAX_DAILY_BATCH = 20;
  * otras entradas de la cola (p.ej. un empleado que debe subir antes que su
  * asistencia). Sin guard de lote ⇒ grupo vacío (camino de a una).
  */
-function _dailyBatchAt(pending, start, guards) {
+function _dailyBatchAt(pending, start, guards, allowed=()=>true) {
     if (typeof guards.saveDailyBatch !== 'function') return [];
     const group = [];
     const dates = new Set();
     for (let i = start; i < pending.length && group.length < MAX_DAILY_BATCH; i++) {
         const entry = pending[i];
-        if (!entry || entry.kind !== 'daily' || !entry.dateKey || dates.has(entry.dateKey)) break;
+        if (!entry || !allowed(entry) || entry.kind !== 'daily' || !entry.dateKey || dates.has(entry.dateKey) || (entry.ownerUid??null)!==(pending[start].ownerUid??null)) break;
         dates.add(entry.dateKey);
         group.push(entry);
     }
@@ -190,10 +190,10 @@ export const MainSyncStore = {
      * `stateManager.getState()`, el estado raw sin proxy) — este módulo no
      * lee `state` directamente.
      */
-    async enqueueMirror(snapshot) {
+    async enqueueMirror(snapshot, ownerUid=undefined) {
         const schemaVersion = snapshot?.settings?.schemaVersion;
         await indexedDBService.replacePendingOutbox({
-            kind: 'mirror', snapshot, schemaVersion, ts: Date.now(), status: 'pending'
+            kind: 'mirror', snapshot, schemaVersion, ...ownerFields(ownerUid), ts: Date.now(), status: 'pending'
         },replaceablePending);
     },
 
@@ -211,11 +211,11 @@ export const MainSyncStore = {
      * no con el scope vivo del flush (el usuario pudo cambiar de proyecto
      * entre ambas — filtrar con el vivo perdería ediciones del anterior).
      */
-    async enqueueDaily(dateKey, records, scope = null) {
+    async enqueueDaily(dateKey, records, scope = null, ownerUid=undefined) {
         // Only replace a same-day snapshot in the same captured scope.
         // Ownership-repair patches and already attempted rows are independent.
         await indexedDBService.replacePendingOutbox({
-            kind: 'daily', dateKey, records, scope: scope || null, ts: Date.now(), status: 'pending'
+            kind: 'daily', dateKey, records, scope: scope || null, ...ownerFields(ownerUid), ts: Date.now(), status: 'pending'
         },(old,next)=>replaceablePending(old,next)&&old.dateKey===next.dateKey&&
             old.source!=='ownership-repair'&&sameDailyScope(old.scope,next.scope));
     },
@@ -231,10 +231,11 @@ export const MainSyncStore = {
      * `records` = mapa congelado {claveCanonica: registro} SOLO de los registros
      * reparados de ese día (nunca el día completo).
      */
-    async enqueueDailyRepairPatch(dateKey, records, scope = null) {
+    async enqueueDailyRepairPatch(dateKey, records, scope = null, ownerUid=undefined) {
         await indexedDBService.update(OUTBOX, {
             kind: 'daily',
             source: 'ownership-repair',
+            ...ownerFields(ownerUid),
             dateKey,
             records,
             scope: scope || null,
@@ -276,9 +277,9 @@ export const MainSyncStore = {
      * `settingsMap` debe ser un objeto INMUTABLE ya clonado por el caller
      * (mismo contrato que `enqueueMirror`/`enqueueEntities`).
      */
-    async enqueueSettings(settingsMap) {
+    async enqueueSettings(settingsMap, ownerUid=undefined) {
         await indexedDBService.replacePendingOutbox({
-            kind: 'settings', settings: settingsMap, ts: Date.now(), status: 'pending'
+            kind: 'settings', settings: settingsMap, ...ownerFields(ownerUid), ts: Date.now(), status: 'pending'
         },replaceablePending);
     },
 
@@ -288,11 +289,11 @@ export const MainSyncStore = {
      * reemplaza únicamente pendientes no intentados del mismo cierre y obra.
      * Los intentos fallidos se conservan para revisión.
      */
-    async enqueuePayrollClosure(closure) {
+    async enqueuePayrollClosure(closure, ownerUid=undefined) {
         const closureId = String(closure?.id || '').trim();
         if (!closureId) throw new TypeError('Payroll closure id is required');
         await indexedDBService.replacePendingOutbox({
-            kind: 'payrollClosure', closureId, closure, ts: Date.now(), status: 'pending'
+            kind: 'payrollClosure', closureId, closure, ...ownerFields(ownerUid), ts: Date.now(), status: 'pending'
         },(old,next)=>replaceablePending(old,next)&&old.closureId===next.closureId&&
             (old.closure?.projectId??null)===(next.closure?.projectId??null));
     },
@@ -306,7 +307,7 @@ export const MainSyncStore = {
      */
     async enqueueDelete(entity, id, schemaVersion, opts = {}) {
         const all = await _getAll();
-        const dup = all.some(e => e && e.kind === 'delete' && e.status === 'pending' && e.entity === entity && e.id === id);
+        const dup = all.some(e => e && e.kind === 'delete' && e.status === 'pending' && e.entity === entity && e.id === id && (e.ownerUid??null)===(opts.ownerUid??null) && e.deletedAt===opts.deletedAt && (e.mergedIntoId??null)===(opts.mergedIntoId??null));
         if (dup) return;
 
         // deletedAt (opcional): marca el borrado como tombstone durable (soft).
@@ -314,7 +315,7 @@ export const MainSyncStore = {
         // el ts del BORRADO (no el del flush) — el LWW necesita el momento real
         // para que una edición posterior pueda revivir al empleado.
         const entry = {
-            kind: 'delete', entity, id, schemaVersion, ts: Date.now(), status: 'pending'
+            kind: 'delete', entity, id, schemaVersion, ...ownerFields(opts.ownerUid), ts: Date.now(), status: 'pending'
         };
         if (Number.isFinite(opts.deletedAt)) entry.deletedAt = opts.deletedAt;
         // Fusión de duplicados: la lápida dice en quién se fusionó (por id).
@@ -355,6 +356,8 @@ export const MainSyncStore = {
         const entityContext = guards.captureEntityContext?.() ?? null;
         const generationAtStart = _purgeGeneration;
         const entityContextCurrent = () => !!entityContext?.expectedUid && guards.isEntityContextCurrent?.(entityContext) === true;
+        const allowed=entry=>entry.ownerUid?entityContextCurrent()&&entry.ownerUid===entityContext.expectedUid:
+            !entry.ownershipUnverified&&!['entities','delete'].includes(entry.kind);
         _flushing = true;
         try {
             return await _crossTabLock.run(OUTBOX_LOCK, async lock => {
@@ -378,25 +381,30 @@ export const MainSyncStore = {
                     // JD-F5: si hubo una purga desde que arrancó este flush, la
                     // lista en memoria es stale — cortar sin subir nada más.
                     if (!await lock.isCurrent() || generationAtStart !== _purgeGeneration || !guards.hasSession() || guards.isApplyingRemote() || guards.isPaused() || (entityContext && !entityContextCurrent())) break;
-                    const group = index > retryOneByOneUntil ? _dailyBatchAt(pending, index, guards) : [];
+                    const contextCurrent=()=>generationAtStart===_purgeGeneration&&guards.hasSession()&&!guards.isApplyingRemote()&&!guards.isPaused()&&(!entityContext||entityContextCurrent());
+                    const current=async()=>contextCurrent()&&await lock.isCurrent()&&contextCurrent();
+                    const cas=(rows,patch,status='pending')=>indexedDBService.commitEntityOutbox(null,patch,null,status,lock.lease,rows);
+                    const group = index > retryOneByOneUntil ? _dailyBatchAt(pending, index, guards, allowed) : [];
                     if (group.length >= 2) {
-                        try {
-                            await guards.saveDailyBatch(group.map(e => ({
-                                dateKey: e.dateKey, records: e.records, scope: e.scope || null
-                            })));
-                        } catch (err) {
-                            console.warn(`⚠️ Subida agrupada de ${group.length} fecha(s) falló; se reintenta fecha por fecha:`, err);
-                            retryOneByOneUntil = index + group.length - 1;
-                        }
-                        if(!await lock.isCurrent())break;
-                        if (retryOneByOneUntil < index) {
-                            for (const e of group) {
-                                await _deleteQuiet(e.key);
-                                guards.onCloudResult(true, null, e);
+                        const claim={started:true};
+                        if(await cas(group,claim)){
+                            const claimed=group.map(row=>({...row,...claim}));
+                            for(let j=0;j<claimed.length;j++)pending[index+j]=claimed[j];
+                            if(!await current())break;
+                            try {
+                                await guards.saveDailyBatch(claimed.map(e=>({dateKey:e.dateKey,records:e.records,scope:e.scope||null})));
+                            } catch(err){
+                                console.warn('⚠️ Subida agrupada falló; se reintenta fecha por fecha:',err);
+                                retryOneByOneUntil=index+group.length-1;
                             }
-                            index += group.length - 1;
-                            continue;
-                        }
+                            if(!await current())break;
+                            if(retryOneByOneUntil<index){
+                                if(!await cas(claimed,null)||!await current())break;
+                                for(const e of claimed)guards.onCloudResult(true,null,e);
+                                index+=group.length-1;
+                                continue;
+                            }
+                        }else retryOneByOneUntil=index+group.length-1;
                     }
 
                     const entry = pending[index];
@@ -404,12 +412,18 @@ export const MainSyncStore = {
                     if (!cloudCall) continue; // diferido (watermark/schemaVersion) — no es un fallo
 
                     const entityEntry=entry.kind==='entities';
-                    // Unowned legacy and foreign rows stay local. Do not infer
-                    // provenance from whichever account happens to log in.
-                    if(entityEntry&&(!entityContextCurrent()||entry.ownerUid!==entityContext.expectedUid))continue;
+                    // Foreign rows and explicitly unverified rows stay local.
+                    // Historical non-destructive rows retain their legacy policy.
+                    if(!allowed(entry))continue;
+                    let claimed=entry;
                     try {
-                        if(entityEntry&&!await indexedDBService.commitEntityOutbox(entry.key,{started:true},entry.ownerUid,'pending',lock.lease))continue;
-                        if(!await lock.isCurrent()||generationAtStart!==_purgeGeneration||(entityEntry&&!entityContextCurrent()))break;
+                        if(entityEntry){
+                            if(!await indexedDBService.commitEntityOutbox(entry.key,{started:true},entry.ownerUid,'pending',lock.lease))continue;
+                        }else{
+                            if(!await cas([entry],{started:true}))continue;
+                            claimed={...entry,started:true};
+                        }
+                        if(!await current())break;
                         const reviewState={...entry.entityReview};
                         await cloudCall(entityEntry?async (field,remaining,reasons=null)=>{
                             reviewState[field]=reasons;
@@ -417,23 +431,22 @@ export const MainSyncStore = {
                                 !await indexedDBService.commitEntityOutbox(entry.key,{[field]:remaining,entityReview:{...reviewState}},entry.ownerUid,'pending',lock.lease)){
                                 throw Object.assign(new Error('El pendiente cambió durante la sincronización.'),{code:'aborted'});
                             }
-                        }:undefined, entityEntry?entityContext:undefined, entityEntry?async()=>generationAtStart===_purgeGeneration&&entityContextCurrent()&&await lock.isCurrent():undefined);
-                        if(!await lock.isCurrent())break;
+                        }:undefined, entityEntry?entityContext:undefined, entityEntry?async()=>await current()&&entityContextCurrent():async()=>await current()&&allowed(claimed)&&await cas([claimed],undefined));
+                        if(!await current())break;
                         if(entityEntry){
                             if(generationAtStart!==_purgeGeneration||!entityContextCurrent()||!await indexedDBService.commitEntityOutbox(entry.key,null,entry.ownerUid,'pending',lock.lease))break;
                             if(!entityContextCurrent())break;
-                        }else await _deleteQuiet(entry.key);
+                        }else if(!await cas([claimed],null)||!await current())break;
                         // El 3er argumento (entry) es sólo CONTEXTO para que el caller
                         // decida qué hacer según el `kind` — MainSyncStore no conoce esa
                         // lógica de negocio (toasts, eventos de UI), sólo la reenvía.
                         guards.onCloudResult(true, null, entry);
                     } catch (err) {
-                        if(!await lock.isCurrent()||(entityEntry&&!entityContextCurrent()))break;
+                        if(!await current())break;
                         // ☠️ M2 (mismo criterio que PettyCashStore): cada fallo suma un
                         // intento y guarda lastError. Un error PERMANENTE (permisos,
                         // argumento inválido) dead-letterea de inmediato sin gastar los
                         // MAX_FLUSH_ATTEMPTS — nunca se va a resolver reintentando.
-                        guards.onCloudResult(false, err, entry);
                         // R2-5 (ronda 2): si hubo una purga mientras esta entrada
                         // estaba en vuelo, NO re-escribirla — el update la
                         // resucitaría en el store recién vaciado y el próximo
@@ -442,7 +455,9 @@ export const MainSyncStore = {
                         const next = nextEntryState(entry, err, MAX_FLUSH_ATTEMPTS);
                         if(entityEntry){
                             if(!await indexedDBService.commitEntityOutbox(entry.key,next,entry.ownerUid,'pending',lock.lease))break;
-                        }else await indexedDBService.update(OUTBOX, { ...entry, ...next });
+                        }else if(!await cas([claimed],next))break;
+                        if(!await current())break;
+                        guards.onCloudResult(false,err,entry);
                         if (next.status === 'dead') continue; // envenenada: la cola sigue con la próxima
                         break; // fallo transitorio: cortar el ciclo para no martillar la red
                     }
@@ -463,8 +478,8 @@ export const MainSyncStore = {
             for(const row of all){
                 if(!row||!['pending','dead'].includes(row.status))continue;
                 if(row.status==='pending')result.pending++;else result.dead++;
-                if(row.kind==='entities'&&!row.ownerUid)result.blockedUnowned++;
-                else if(row.kind==='entities'&&row.ownerUid!==ownerUid)result.blockedForeign++;
+                if((row.ownershipUnverified||['entities','delete'].includes(row.kind))&&!row.ownerUid)result.blockedUnowned++;
+                else if(row.ownerUid&&row.ownerUid!==ownerUid)result.blockedForeign++;
                 else {
                     if(row.status==='pending')result.runnable++;
                     if(row.kind==='entities'){
@@ -554,7 +569,10 @@ export const MainSyncStore = {
                     if(summary.review>0&&summary.review===summary.total)continue;
                     if(!ownerUid||e.ownerUid!==ownerUid||
                         !await indexedDBService.commitEntityOutbox(e.key,patch,ownerUid,'dead'))continue;
-                }else await indexedDBService.update(OUTBOX, {...e,...patch});
+                }else{
+                    if((e.ownerUid&&e.ownerUid!==ownerUid)||((e.kind==='delete'||e.ownershipUnverified)&&!e.ownerUid))continue;
+                    if(!await indexedDBService.commitEntityOutbox(null,patch,null,'dead',null,[e]))continue;
+                }
                 revived++;
             } catch { /* noop */ }
         }

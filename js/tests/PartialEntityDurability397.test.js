@@ -430,3 +430,50 @@ test('F02.5b: explicit foreign owner, dead closure and different project cannot 
     expect(await db.getAll(OUTBOX)).toHaveLength(5);
     expect(await db.getAll(OUTBOX)).toEqual(expect.arrayContaining(original.map(row=>expect.objectContaining(row))));
 });
+
+describe('F02.5b.2 — exact payroll bundle confirmation',()=>{
+    const bundle=(revision)=>({key:'payroll:fixture',kind:'payrollClosureBundle',ownerUid:'fixture-A',closureId:'fixture',
+        closure:{id:'fixture',status:revision===1?'closed':'voided'},employees:[{id:'e1',updatedAt:revision}],schemaVersion:3,ts:1000,status:'pending'});
+    test.each(['success','failure'])('late %s of older closure cannot delete or overwrite replacement at identical key and timestamp',async mode=>{
+        const peer=new IndexedDBService(dbName);await peer.init();
+        await db.update(OUTBOX,bundle(1));
+        let enter,release,reject;
+        const started=new Promise(r=>{enter=r;});
+        const wait=new Promise((r,j)=>{release=r;reject=j;});
+        const g={...guards(),savePayrollEmployees:jest.fn().mockResolvedValue(),savePayrollClosure:jest.fn().mockImplementationOnce(()=>{enter();return wait;}).mockResolvedValue()};
+        const running=MainSyncStore.flush(g);
+        try{
+            await started;
+            await peer.update(OUTBOX,bundle(2));
+            if(mode==='success')release();else reject(Object.assign(Error('synthetic offline'),{code:'unavailable'}));
+            await running;
+            expect(await db.getAll(OUTBOX)).toEqual([bundle(2)]);
+            expect(g.onCloudResult).not.toHaveBeenCalled();
+            await MainSyncStore.flush(g);
+            expect(g.savePayrollClosure.mock.calls.map(c=>c[0].status)).toEqual(['closed','voided']);
+            expect(await db.getAll(OUTBOX)).toEqual([]);
+        }finally{release();await running.catch(()=>{});peer.db.close();}
+    });
+    test('new bundle during employee write prevents sending obsolete closure',async()=>{
+        await db.update(OUTBOX,bundle(1));
+        const g={...guards(),savePayrollEmployees:jest.fn().mockImplementationOnce(()=>db.update(OUTBOX,bundle(2))).mockResolvedValue(),
+            savePayrollClosure:jest.fn().mockResolvedValue()};
+        await MainSyncStore.flush(g);
+        expect(g.savePayrollClosure).not.toHaveBeenCalled();
+        expect(await db.getAll(OUTBOX)).toEqual([bundle(2)]);
+        await MainSyncStore.flush(g);
+        expect(g.savePayrollClosure).toHaveBeenCalledWith(bundle(2).closure);
+        expect(await db.getAll(OUTBOX)).toEqual([]);
+    });
+    test('account transition retains verified and explicitly unverified work without adopting',async()=>{
+        await MainSyncStore.enqueueMirror({settings:{}},'fixture-A');
+        await MainSyncStore.enqueueDaily('2026-01-01',{e1:{hours:8}},null,'fixture-B');
+        await MainSyncStore.enqueueSettings({theme:'dark'},null);
+        await MainSyncStore.enqueueDelete('employee','e1',3);
+        await db.update(OUTBOX,bundle(1));
+        const original=await db.getAll(OUTBOX);
+        await MainSyncStore.clearForAuthTransition();
+        expect(await db.getAll(OUTBOX)).toEqual(original);
+        expect(await MainSyncStore.getQueueStatus('fixture-A')).toMatchObject({runnable:2,blockedForeign:1,blockedUnowned:2});
+    });
+});

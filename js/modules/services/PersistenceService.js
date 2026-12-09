@@ -348,7 +348,7 @@ export function enqueueCloudEmployeeDelete(id) {
     // extra que el resto (retry en 'online' + dead-lettering). La cola
     // Set+localStorage sigue siendo el camino primario (drenado en cada
     // save); esto sólo agrega la red de seguridad del outbox en paralelo.
-    MainSyncStore.enqueueDelete('employee', key, state?.settings?.schemaVersion)
+    MainSyncStore.enqueueDelete('employee', key, state?.settings?.schemaVersion, {ownerUid:captureVerifiedEntityContext()?.expectedUid??null})
         .catch(e => console.warn('⚠️ Error encolando borrado de empleado en el outbox:', e));
 }
 
@@ -366,7 +366,7 @@ export function enqueueEmployeeTombstone(id, deletedAt, { mergedIntoId = null } 
     const key = String(id).trim();
     if (!key) return;
     const ts = Number.isFinite(deletedAt) ? deletedAt : Date.now();
-    MainSyncStore.enqueueDelete('employee', key, state?.settings?.schemaVersion, { deletedAt: ts, mergedIntoId })
+    MainSyncStore.enqueueDelete('employee', key, state?.settings?.schemaVersion, { deletedAt: ts, mergedIntoId, ownerUid:captureVerifiedEntityContext()?.expectedUid??null })
         .catch(e => console.warn('⚠️ Error encolando tombstone de empleado en el outbox:', e));
 }
 
@@ -384,7 +384,7 @@ export function enqueueCloudEmployeeDeleteBatch(ids) {
         // la durabilidad extra del outbox si sobrevivían hasta el próximo
         // loadApplicationData (que los siembra desde la cola legacy). Misma
         // paridad que enqueueCloudEmployeeDelete.
-        MainSyncStore.enqueueDelete('employee', key, schemaVersion)
+        MainSyncStore.enqueueDelete('employee', key, schemaVersion, {ownerUid:captureVerifiedEntityContext()?.expectedUid??null})
             .catch(e => console.warn('⚠️ Error encolando borrado de empleado (batch) en el outbox:', e));
     });
     _persistDeleteQueues();
@@ -408,7 +408,7 @@ export function enqueueCloudPositionDelete(id) {
     _pendingCloudPositionDeletes.add(key);
     _persistDeleteQueues();
     // U9: ver comentario en enqueueCloudEmployeeDelete.
-    MainSyncStore.enqueueDelete('position', key, state?.settings?.schemaVersion)
+    MainSyncStore.enqueueDelete('position', key, state?.settings?.schemaVersion, {ownerUid:captureVerifiedEntityContext()?.expectedUid??null})
         .catch(e => console.warn('⚠️ Error encolando borrado de cargo en el outbox:', e));
 }
 export function getPendingCloudPositionDeletes() {
@@ -449,7 +449,7 @@ export function enqueueCloudLeaderDelete(id) {
     _pendingCloudLeaderDeletes.add(key);
     _persistDeleteQueues();
     // U9: ver comentario en enqueueCloudEmployeeDelete.
-    MainSyncStore.enqueueDelete('leader', key, state?.settings?.schemaVersion)
+    MainSyncStore.enqueueDelete('leader', key, state?.settings?.schemaVersion, {ownerUid:captureVerifiedEntityContext()?.expectedUid??null})
         .catch(e => console.warn('⚠️ Error encolando borrado de líder en el outbox:', e));
 }
 export function getPendingCloudLeaderDeletes() {
@@ -520,6 +520,17 @@ export function isVerifiedEntityContextCurrent(context) {
         !isDetachedRestoreSyncBlocked();
 }
 
+async function savePayrollEmployeesVerified(employees,schemaVersion,ensureCurrent=null){
+    if(Number(schemaVersion)<2)throw new TypeError('Unsupported payroll employee schema');
+    if(!Array.isArray(employees))throw new TypeError('Invalid payroll employees');
+    const ids=employees.map(employee=>String(employee?.id||'').trim());
+    if(ids.some(id=>!id)||new Set(ids).size!==ids.length)throw Object.assign(Error('Identificadores de nómina inválidos.'),{code:'invalid-argument'});
+    if(!ids.length)return;
+    if(ensureCurrent&&!await ensureCurrent())throw Object.assign(Error('Payroll context changed'),{code:'aborted'});
+    const result=await EmployeeRepository.saveMany(employees,{mergeRemote:true,suppressSyncStatus:true,...(ensureCurrent?{ensureCurrent}:{})});
+    const savedIds=new Set((result?.saved||[]).map(employee=>String(employee?.id||'')));
+    if(result?.failed?.length||ids.some(id=>!savedIds.has(id)))throw Error('No se pudo sincronizar el estado de pagos de la nómina');
+}
 function _mainSyncGuards() {
     const REPO_BY_ENTITY = { employee: EmployeeRepository, position: PositionRepository, leader: LeaderRepository };
     return {
@@ -545,20 +556,8 @@ function _mainSyncGuards() {
         // FirebaseService.saveSettings ya es un full-replace LWW por
         // dispositivo.
         saveSettings: (settingsMap) => FirebaseService.saveSettings(settingsMap),
-        savePayrollEmployees: async (employees, schemaVersion) => {
-            if (Number(schemaVersion) < 2) {
-                throw new TypeError('Unsupported payroll employee schema');
-            }
-            const expectedIds = [...new Set(
-                (employees || []).map(employee => String(employee?.id || '')).filter(Boolean)
-            )];
-            if (expectedIds.length === 0) return;
-            const result = await EmployeeRepository.saveMany(employees, { mergeRemote: true });
-            const savedIds = new Set((result?.saved || []).map(employee => String(employee?.id || '')));
-            if (expectedIds.some(id => !savedIds.has(id))) {
-                throw new Error('No se pudo sincronizar el estado de pagos de la nómina');
-            }
-        },
+        savePayrollEmployees: savePayrollEmployeesVerified,
+        savePayrollEmployeesGuarded: savePayrollEmployeesVerified,
         savePayrollClosure: (closure) => PayrollClosureRepository.saveOne(closure),
         savePayrollRecoveredClosure: (closure) => PayrollClosureRepository.saveRecoveredClosure(closure),
         deleteEntity: (entity, id, deletedAt, mergedIntoId) => {
@@ -710,7 +709,7 @@ export const syncFirebaseMirrorDebounced = (function() {
     });
     const cadence = createMirrorCadence({
         intervalMs: () => getMirrorCadenceMs(state?.settings?.mirrorCadence),
-        emit: ({snapshot,enqueueOnly}) => MainSyncStore.enqueueMirror(snapshot).then(() => {
+        emit: ({snapshot,enqueueOnly,ownerUid}) => MainSyncStore.enqueueMirror(snapshot,...(ownerUid===undefined?[]:[ownerUid])).then(() => {
             // Cadence acknowledges durable admission, not completion of network I/O.
             if(!enqueueOnly)void flushOutbox();
         }),
@@ -721,7 +720,7 @@ export const syncFirebaseMirrorDebounced = (function() {
         // El guard de DataOps va ANTES del gate: una operación destructiva no
         // puede dejar un trailing que repueble el outbox después de la purga.
         if (isDataOperationInProgress()) return Promise.resolve(false);
-        return cadence.offer({snapshot:state,enqueueOnly:options.enqueueOnly===true}, options).catch(e => {
+        return cadence.offer({snapshot:state,enqueueOnly:options.enqueueOnly===true,ownerUid:options.ownerUid}, options).catch(e => {
             console.warn('⚠️ Error encolando el mirror:', e);
             return false;
         });
@@ -732,7 +731,7 @@ export const syncFirebaseMirrorDebounced = (function() {
         // Mantener el drenado inmediato histórico aunque no haya trailing. Si
         // sí lo hay, su emit vuelve a drenar DESPUÉS de encolarlo.
         const draining = flushOutbox();
-        const pending = arguments.length > 0 ? cadence.flush({snapshot:state,enqueueOnly:false}) : cadence.flush();
+        const pending = arguments.length > 0 ? cadence.flush({snapshot:state,enqueueOnly:false,ownerUid:captureVerifiedEntityContext()?.expectedUid??null}) : cadence.flush();
         return Promise.all([pending, draining]).then(([emitted]) => emitted).catch(e => {
             console.warn('⚠️ Error vaciando el mirror pendiente:', e);
             return false;
@@ -1318,7 +1317,7 @@ async function _executeSave(options = {}) {
             } catch (e) {
                 console.warn('⚠️ No se pudo clonar la asistencia diaria para la nube; se sube la referencia viva:', e);
             }
-            _outboxEnqueues.push(MainSyncStore.enqueueDaily(dk, _dayRecords, _dailyScope));
+            _outboxEnqueues.push(MainSyncStore.enqueueDaily(dk, _dayRecords, _dailyScope, isVerifiedEntityContextCurrent(entityContext)?entityContext.expectedUid:null));
         }
         // Foto INMUTABLE capturada AHORA — MainSyncStore coalesce a una sola
         // entrada 'mirror' pendiente (la última gana). Judgment Day #6:
@@ -1349,7 +1348,8 @@ async function _executeSave(options = {}) {
         }
         _outboxEnqueues.push(syncFirebaseMirrorDebounced(_mirrorSnapshot, {
             force: options.forceMirror || options.awaitOutboxEnqueue,
-            enqueueOnly: options.awaitOutboxEnqueue===true
+            enqueueOnly: options.awaitOutboxEnqueue===true,
+            ownerUid: isVerifiedEntityContextCurrent(entityContext)?entityContext.expectedUid:null
         }).then(emitted=>{
             if(options.awaitOutboxEnqueue&&emitted!==true)throw Error('No se pudo encolar el espejo.');
         }));
@@ -1373,7 +1373,7 @@ async function _executeSave(options = {}) {
         // kind del outbox, sin gate de watermark (FirebaseService.saveSettings
         // ya es un full-replace LWW por dispositivo). Reusa el mismo
         // _mirrorSnapshot ya clonado, sin re-serializar.
-        _outboxEnqueues.push(MainSyncStore.enqueueSettings(_mirrorSnapshot.settings || {}));
+        _outboxEnqueues.push(MainSyncStore.enqueueSettings(_mirrorSnapshot.settings || {}, isVerifiedEntityContextCurrent(entityContext)?entityContext.expectedUid:null));
 
         // Disparar el drenado recién DESPUÉS de que las entradas terminen de
         // encolarse (evita la carrera de que flush() lea el outbox antes de

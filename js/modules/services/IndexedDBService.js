@@ -433,9 +433,22 @@ export class IndexedDBService {
         });
     }
 
+    // Values in this store are recursively serialized plain data (plus Date).
+    // Refuse an unsupported shape rather than equate different revisions.
+    _sameOutboxRevision(a,b){
+        if(Object.is(a,b))return true;
+        if(!a||!b||typeof a!=='object'||typeof b!=='object')return false;
+        if(a instanceof Date||b instanceof Date)return a instanceof Date&&b instanceof Date&&Object.is(a.getTime(),b.getTime());
+        if(Array.isArray(a)!==Array.isArray(b))return false;
+        if(Array.isArray(a)&&a.length!==b.length)return false;
+        if(!Array.isArray(a)&&([a,b].some(x=>Object.prototype.toString.call(x)!=='[object Object]')))return false;
+        const keys=Object.keys(a);
+        return keys.length===Object.keys(b).length&&keys.every(key=>Object.prototype.hasOwnProperty.call(b,key)&&this._sameOutboxRevision(a[key],b[key]));
+    }
+
     // Never put a missing row back after purge/replacement. Resolve only
     // after commit, including acknowledgement (delete) of the last result.
-    async commitEntityOutbox(key,patch,ownerUid,expectedStatus='pending',lease=null) {
+    async commitEntityOutbox(key,patch,ownerUid,expectedStatus='pending',lease=null,expectedRows=null) {
         await this.init();
         return new Promise((resolve,reject)=>{
             const tx=this.db.transaction(lease?['mainSyncOutbox','syncLocks']:['mainSyncOutbox'],'readwrite');
@@ -444,6 +457,36 @@ export class IndexedDBService {
             tx.oncomplete=()=>resolve(applied);
             tx.onabort=tx.onerror=()=>reject(failure||tx.error||new Error('Entity outbox checkpoint failed'));
             const apply=()=>{
+                // Legacy channels (including deterministic payroll keys) need
+                // compare-and-swap on the exact captured row, not just its key.
+                // For daily batches verify every row before modifying any.
+                if(expectedRows){
+                    if(!expectedRows.length)return;
+                    const verified=[];
+                    const next=()=>{
+                        if(verified.length===expectedRows.length){
+                            try{
+                                for(const row of verified){
+                                    if(patch===null)store.delete(row.key);
+                                    else if(patch!==undefined)store.put(this._serializeForIDB({...row,...patch,key:row.key}));
+                                }
+                                applied=true;
+                            }catch(error){failure=error;tx.abort();}
+                            return;
+                        }
+                        const expected=expectedRows[verified.length];
+                        const request=store.get(expected.key);
+                        request.onsuccess=()=>{
+                            try{
+                                const row=request.result;
+                                if(!row||row.kind==='entities'||row.status!==expectedStatus||
+                                    !this._sameOutboxRevision(row,expected))return;
+                                verified.push(row);next();
+                            }catch(error){failure=error;tx.abort();}
+                        };
+                    };
+                    next();return;
+                }
                 const read=store.get(key);
                 read.onsuccess=()=>{
                     if(!ownerUid||read.result?.ownerUid!==ownerUid||read.result?.kind!=='entities'||read.result.status!==expectedStatus)return;
@@ -477,7 +520,7 @@ export class IndexedDBService {
             cursor.onsuccess=()=>{
                 const row=cursor.result;
                 if(!row)return;
-                if(row.value.kind!=='entities')row.delete();
+                if(row.value.kind!=='entities'&&row.value.kind!=='delete'&&!row.value.ownerUid&&!row.value.ownershipUnverified)row.delete();
                 row.continue();
             };
         });
