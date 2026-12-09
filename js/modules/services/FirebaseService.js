@@ -12,6 +12,7 @@ import { selectSnapshotsToPrune } from './SnapshotRetention.js';
 import { SNAPSHOT_REASONS, defaultReasonForType } from './SnapshotReasons.js';
 import { notifySnapshotCreated } from './SnapshotNotifier.js';
 import { runMigrationIfNeeded } from './SchemaMigrationRunner.js';
+import { needsMigration, sameMigrationCopy } from './SchemaMigration.js';
 import { EmployeeRepository } from './EmployeeRepository.js';
 import { mergeAttendanceRecords } from '../features/attendance/AttendanceMerge.js';
 import { entityInScope, peekEntityScope } from '../features/projects/ProjectContext.js';
@@ -41,9 +42,7 @@ function entityBatchFailures(type, requested, result) {
 }
 // Validate before watermark filtering: a malformed or ambiguous ID must
 // never disappear merely because it was not a candidate for upload.
-function partitionEntityBatch(type,items,tracker,previousReview){
-    const all=Array.isArray(items)?items:[];
-    const usable=item=>{
+function usableEntityId(item){
         if(!item||typeof item!=='object'||Array.isArray(item))return false;
         const value=item.id;
         if(typeof value!=='string'&&!(Number.isSafeInteger(value)&&value!==0))return false;
@@ -52,7 +51,10 @@ function partitionEntityBatch(type,items,tracker,previousReview){
         // Count UTF-8 bytes without depending on a test/browser TextEncoder.
         // Malformed surrogate pairs cannot identify a Firestore document.
         try{return encodeURIComponent(id).replace(/%[0-9A-F]{2}/g,'x').length<=1500;}catch(_){return false;}
-    };
+    }
+function partitionEntityBatch(type,items,tracker,previousReview){
+    const all=Array.isArray(items)?items:[];
+    const usable=usableEntityId;
     const counts=new Map();
     for(const item of all)if(usable(item)){
         const id=String(item.id);counts.set(id,(counts.get(id)||0)+1);
@@ -118,7 +120,7 @@ function entitySyncError(failures) {
 // storageKey por tipo: el watermark se persiste y sobrevive al reload (sin
 // esto, el primer guardado tras recargar re-subía el roster entero).
 // DIR-U3-001: generation+UID guard (reuses AuthStartupGuard concept)
-import {_captureAuthIdentity,_isCapturedAuthCurrent,assertWriterCurrent} from './WriterAuthContext.js';
+import {_captureAuthIdentity,_isCapturedAuthCurrent,assertWriterAuth,assertWriterCurrent} from './WriterAuthContext.js';
 export {_testGetAuthGeneration,_testResetAuthGeneration,_testBumpAuthGenerationForTest} from './WriterAuthContext.js';
 
 const _employeeUploadTracker = createEntityUploadTracker('entityUpload.employees.v1', {getOwner:()=>auth?.currentUser?.uid??null});
@@ -475,7 +477,7 @@ class FirebaseService {
      *   path normal (drenaje del outbox 'settings' vía MainSyncStore) sigue
      *   usando force=false, o sea sigue LWW-protegido.
      */
-    async saveSettings(settingsMap, { force = false, ensureCurrent=null } = {}) {
+    async saveSettings(settingsMap, { force = false, ensureCurrent=null, requireRemoteRead=false } = {}) {
         if (!auth.currentUser) return;
         const context=_captureAuthIdentity();
 
@@ -504,6 +506,7 @@ class FirebaseService {
                         remoteUpdatedAt = remoteData?.settings?.localUpdatedAt || 0;
                     }
                 } catch (e) {
+                    if(requireRemoteRead)throw e;
                     console.warn('⚠️ saveSettings: read remoto para comparar LWW falló, escribiendo sin comparar:', e);
                 }
 
@@ -710,6 +713,9 @@ class FirebaseService {
      */
     async createSnapshot(state, type = 'auto', reasonOrOpts = null) {
         if (!auth.currentUser) return;
+        const context=_captureAuthIdentity();
+        const fence=typeof reasonOrOpts==='object'?reasonOrOpts?.ensureCurrent:null;
+        const check=()=>assertWriterCurrent(context,fence);
 
         // Permitir tanto string (reason) como objeto { reason, userNote }
         let reason = null;
@@ -727,6 +733,7 @@ class FirebaseService {
         const reasonLabel = reasonInfo?.label || null;
 
         try {
+            await check();
             const snapshotContext = { ...state };
             delete snapshotContext.snapshots;
             delete snapshotContext.isLoadingSnapshots;
@@ -742,7 +749,7 @@ class FirebaseService {
             const cleanState = JSON.parse(JSON.stringify(snapshotContext));
 
             const timestamp = Date.now();
-            const docRef = doc(db, 'users', auth.currentUser.uid, 'snapshots', `snapshot_${timestamp}`);
+            const docRef = doc(db, 'users', context.expectedUid, 'snapshots', `snapshot_${timestamp}`);
             
             const stateString = JSON.stringify(cleanState);
             const FIRESTORE_SAFE_BYTES = 800000; // margen bajo el límite de ~1MB por doc
@@ -763,6 +770,7 @@ class FirebaseService {
                     throw new Error('Snapshot demasiado grande y el navegador no soporta compresión gzip');
                 }
                 const b64 = await gzipToBase64(stateString);
+                await check();
                 if (b64.length <= FIRESTORE_SAFE_BYTES) {
                     compressedState = b64;
                     encoding = 'gzip-base64';
@@ -771,7 +779,8 @@ class FirebaseService {
                     const parts = splitIntoChunks(b64, FIRESTORE_SAFE_BYTES);
                     // Trozos PRIMERO: si el doc principal existe, sus trozos también.
                     for (let i = 0; i < parts.length; i++) {
-                        const chunkRef = doc(db, 'users', auth.currentUser.uid, 'snapshots', chunkDocId(docRef.id, i));
+                        const chunkRef = doc(db, 'users', context.expectedUid, 'snapshots', chunkDocId(docRef.id, i));
+                        await check();
                         await setDoc(chunkRef, { snapshotId: docRef.id, index: i, data: parts[i] });
                     }
                     chunkCount = parts.length;
@@ -780,6 +789,7 @@ class FirebaseService {
                 }
             }
 
+            await check();
             await setDoc(docRef, {
                 state: tooBigInline ? null : cleanState,
                 compressedState: compressedState,
@@ -801,6 +811,7 @@ class FirebaseService {
                     lastChangedBy: getDeviceId()
                 }
             });
+            await check();
             console.log(`📸 Snapshot (${type}/${resolvedReason}) creado en Firebase${chunkCount ? ` (${chunkCount} trozos)` : ''}`);
 
             // 📣 Notificar al usuario (solo snapshots automáticos/del sistema;
@@ -843,61 +854,91 @@ class FirebaseService {
      */
     async migrateIfNeeded(parentDoc, opts = {}) {
         const context = _captureAuthIdentity();
-        if (!context.expectedUid) return { migrated: false };
+        if (!context.expectedUid || !needsMigration(parentDoc,opts)) return { migrated: false };
+        const assertCurrent=()=>{assertWriterAuth(context);return true;};
+        const original=JSON.parse(JSON.stringify(parentDoc));
+        const input=JSON.parse(JSON.stringify(original));
+        // Preflight every catalog involved before any migration write. The
+        // historical planner may deduplicate/drop invalid records; that is
+        // unsafe when changing the authoritative storage schema.
+        const version=input.schemaVersion||0;
+        for(const key of [...(version<2?['employees']:[]),...(version<3?['positions','leaders']:[])]){
+            const list=input[key];
+            if(list==null)continue;
+            if(!Array.isArray(list)||list.some(item=>!usableEntityId(item))||
+                new Set(list.map(item=>String(item.id))).size!==list.length){
+                throw Object.assign(Error('La migración requiere revisar identificadores del catálogo.'),{code:'invalid-argument'});
+            }
+            // Missing timestamps are not evidence of a new edit. Use a
+            // deterministic baseline for safe retries, never Date.now().
+            for(const item of list)if(!Number.isFinite(item.updatedAt))item.updatedAt=0;
+        }
+        const confirmedCatalogs=new Map();
+        const migrateCatalog=async(type,repo,items)=>{
+            assertCurrent();
+            if(!items.length)return;
+            const result=await repo.saveMany(items,{mergeRemote:true,migrationCopy:true,suppressSyncStatus:true,ensureCurrent:assertCurrent});
+            assertCurrent();
+            const failures=entityBatchFailures(type,items,result);
+            if(failures.length)throw entitySyncError(failures);
+            if(result?.failed?.length||result?.written!==items.length||result?.saved?.length!==items.length){
+                throw Object.assign(Error('No se pudo comprobar la confirmación completa de la migración.'),{code:'failed-precondition'});
+            }
+            // Every copy has been created or verified identical in a
+            // transaction. Defer watermark until the schema commit succeeds.
+            confirmedCatalogs.set(type,items);
+        };
 
-        return await runMigrationIfNeeded({
-            parentDoc,
+        const result=await runMigrationIfNeeded({
+            parentDoc:input,
             isDemo: !!opts.isDemo,
-            createSnapshot: () =>
-                this.createSnapshot(parentDoc, 'pre-restore', 'pre-migration-v4'),
-            // Tras el saveMany de la migración (por fuera de saveEntities), se
-            // marca el watermark para que el próximo saveEntities no re-suba el
-            // roster entero (cuota).
-            saveEmployees: async (employees) => {
-                const res = await EmployeeRepository.saveMany(employees);
-                if (!_isCapturedAuthCurrent(context)) throw Object.assign(Error("La sesión cambió."),{code:"unauthenticated"});
-                _employeeUploadTracker.markUploaded(res.saved);
-                return res;
+            createSnapshot: async () => {
+                assertCurrent();
+                const id=await this.createSnapshot(original,'pre-restore',{reason:'pre-migration-v4',ensureCurrent:assertCurrent});
+                assertCurrent();
+                if(typeof id!=='string'||!id.trim())throw Error('No se confirmó el respaldo previo a la migración.');
             },
-            savePositions: async (positions) => {
-                const res = await PositionRepository.saveMany(positions);
-                if (!_isCapturedAuthCurrent(context)) throw Object.assign(Error("La sesión cambió."),{code:"unauthenticated"});
-                _positionUploadTracker.markUploaded(res.saved);
-                return res;
-            },
-            saveLeaders: async (leaders) => {
-                const res = await LeaderRepository.saveMany(leaders);
-                if (!_isCapturedAuthCurrent(context)) throw Object.assign(Error("La sesión cambió."),{code:"unauthenticated"});
-                _leaderUploadTracker.markUploaded(res.saved);
-                return res;
-            },
-            // Fase 2B U3: siembra el doc per-registro de settings (Fase 2B U1)
-            // desde la copia inline que trae el espejo. Reutiliza el mismo
-            // writer que usa el guardado normal — no es infra nueva.
-            saveSettings: (settings) => this.saveSettings(settings),
+            saveEmployees: employees=>migrateCatalog('employee',EmployeeRepository,employees),
+            savePositions: positions=>migrateCatalog('position',PositionRepository,positions),
+            saveLeaders: leaders=>migrateCatalog('leader',LeaderRepository,leaders),
+            saveSettings: (settings) => this.saveSettings(settings,{ensureCurrent:assertCurrent,requireRemoteRead:true}),
             markSchemaVersion: async (version) => {
-                const docRef = doc(db, 'users', auth.currentUser.uid, 'data', 'current');
-                // lastChangedBy garantiza que el listener filtre este eco.
-                await setDoc(docRef, {
-                    schemaVersion: version,
-                    lastChangedBy: getDeviceId(),
-                    updatedAt: serverTimestamp()
-                }, { merge: true });
+                assertCurrent();
+                const docRef = doc(db, 'users', context.expectedUid, 'data', 'current');
+                // Do not switch the authoritative source if another device
+                // changed the legacy data while this migration was running.
+                await runTransaction(db,async tx=>{
+                    assertCurrent();
+                    const snapshot=await tx.get(docRef);
+                    assertCurrent();
+                    const latest=snapshot.exists()?snapshot.data():null;
+                    const keys=['schemaVersion','settings',...(input.schemaVersion<2||!input.schemaVersion?['employees']:[]),
+                        ...(input.schemaVersion<3||!input.schemaVersion?['positions','leaders']:[])];
+                    if(!latest||keys.some(key=>!sameMigrationCopy(latest[key],original[key]))){
+                        throw Object.assign(Error('El origen de la migración cambió; vuelve a cargar antes de reintentar.'),{code:'failed-precondition'});
+                    }
+                    tx.set(docRef,{
+                        schemaVersion:version,lastChangedBy:getDeviceId(),updatedAt:serverTimestamp()
+                    },{merge:true});
+                });
+                assertCurrent();
             },
-            // Fase 2B U3: spinner de migración — mismo patrón defensivo que
-            // sync:mirror-too-large (un subscriber que lance no debe romper
-            // la migración).
             notifyMigrationStart: () => {
                 try {
-                    if (globalThis.eventBus) {
-                        globalThis.eventBus.emit('sync:migration-start', {});
-                    }
+                    if (globalThis.eventBus) globalThis.eventBus.emit('sync:migration-start', {});
                 } catch (e) {
                     console.warn('⚠️ subscriber de sync:migration-start lanzó:', e?.message);
                 }
             },
-            notify: (msg) => Notification.success(msg, 5000)
+            notify: (msg) => {assertCurrent();Notification.success(msg, 5000);}
         });
+        assertCurrent();
+        if(result.migrated){
+            if(confirmedCatalogs.has('employee'))_employeeUploadTracker.markUploaded(confirmedCatalogs.get('employee'));
+            if(confirmedCatalogs.has('position'))_positionUploadTracker.markUploaded(confirmedCatalogs.get('position'));
+            if(confirmedCatalogs.has('leader'))_leaderUploadTracker.markUploaded(confirmedCatalogs.get('leader'));
+        }
+        return result;
     }
 
     /**

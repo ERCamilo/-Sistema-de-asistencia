@@ -1,3 +1,4 @@
+import {verifyMigrationCopy} from './SchemaMigration.js';
 /**
  * 👥 LeaderRepository.js
  * Capa de acceso a la colección de líderes (Fase 4.1 / Schema v3):
@@ -87,6 +88,11 @@ export const LeaderRepository = {
                     const snap=await tx.get(ref);
                     await assertCurrent();
                     const remote=snap.exists()?snap.data():null;
+                    if(opts.migrationCopy){
+                        if(remote)verifyMigrationCopy(remote,payload);
+                        else tx.set(ref,payload);
+                        return;
+                    }
                     if(remote&&Number.isFinite(remote.updatedAt)&&remote.updatedAt>payload.updatedAt){
                         throw Object.assign(Error('La entidad remota tiene una revisión posterior.'),{code:'failed-precondition',reviewReason:'remote-newer'});
                     }

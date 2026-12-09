@@ -1,3 +1,4 @@
+import {verifyMigrationCopy} from './SchemaMigration.js';
 /**
  * 👤 EmployeeRepository.js
  * Capa de acceso a la nueva colección de empleados (Fase 4.1):
@@ -149,6 +150,12 @@ export const EmployeeRepository = {
                     const snap = await transaction.get(ref);
                     await assertCurrent();
                     const remote = snap.exists() ? snap.data() : null;
+                    if(opts.migrationCopy){
+                        const copy=normalizeEmployeePhotoField(payload);
+                        if(remote)verifyMigrationCopy(remote,copy);
+                        else transaction.set(ref,copy);
+                        return;
+                    }
                     const merged = normalizeEmployeePhotoField(remote ? mergeEmployees(remote, payload) : payload);
                     // Explicitly clear an old deletion marker when the merge
                     // selected a newer recovery.

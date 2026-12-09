@@ -610,10 +610,11 @@ testRunner.addSuite("FirebaseService — deleteCloudData invalida el watermark d
     // roster por fuera de saveEntities en la migración de esquema, sin tocar el
     // tracker → el próximo saveEntities re-subía todo una vez. Los callbacks
     // deben marcar el watermark de cada tipo.
-    "migrateIfNeeded marca el watermark de cada tipo tras el saveMany de la migración"() {
+    "migrateIfNeeded marca watermarks sólo después de confirmar el esquema completo"() {
         const idx = FIREBASE_SRC.indexOf('async migrateIfNeeded');
         testRunner.assert(idx !== -1, 'debe existir migrateIfNeeded');
-        const block = FIREBASE_SRC.slice(idx, idx + 2400);
+        const block = FIREBASE_SRC.slice(idx, FIREBASE_SRC.indexOf("async loadEmployeesIfMigrated",idx));
+        testRunner.assert(block.indexOf("if(result.migrated)")>block.indexOf("markSchemaVersion:"),"marca sólo después del recibo final");
         testRunner.assert(/_employeeUploadTracker\.markUploaded\(/.test(block), 'empleados');
         testRunner.assert(/_positionUploadTracker\.markUploaded\(/.test(block), 'puestos');
         testRunner.assert(/_leaderUploadTracker\.markUploaded\(/.test(block), 'líderes');

@@ -38,10 +38,12 @@ suite('F02.4d: real Firestore transaction fence and account rules',()=>{
                 service:require('../../modules/services/FirebaseService.js').default,
                 payroll:require('../../modules/features/payroll/PayrollClosureRepository.js').PayrollClosureRepository,
                 buildClosure:require('../../modules/features/payroll/PayrollClosure.js').buildPayrollClosure,
-                flags:require('../../modules/config/FeatureFlags.js')};
+                flags:require('../../modules/config/FeatureFlags.js'),notification:require('../../modules/components/Notification.js').Notification};
         });
         m.fb.__useDevice({firestore,uid});
         m.flags.setProjectsEnabled(false);
+        // The remote writers are real; toast rendering is outside this Node fixture.
+        m.notification.success=()=>{};m.notification.info=()=>{};
         const c={app,firestore,...m};clients.push(c);return c;
     }
     const ref=(c,kind,uid=OWNER)=>sdk.doc(c.firestore,'users',uid,kind,'e1');
@@ -143,6 +145,42 @@ suite('F02.4d: real Firestore transaction fence and account rules',()=>{
         a.fb.__hooks.afterTransactionGet=null;
         expect(await a.payroll.saveOne(closure)).toMatchObject({written:true});
         expect((await sdk.getDocFromServer(target)).exists()).toBe(true);
+    });
+    test('migration conflict retains legacy authority and confirmed copies; exact retry completes',async()=>{
+        const a=client(),b=client();
+        const parent=sdk.doc(b.firestore,'users',OWNER,'data','current');
+        const e1={id:'e1',name:'first',updatedAt:100},e2={id:'e2',name:'legacy',updatedAt:100},newer={id:'e2',name:'newer',updatedAt:200};
+        const old={schemaVersion:1,employees:[e1,e2],positions:[],leaders:[],settings:{localUpdatedAt:100,theme:'dark'}};
+        await sdk.setDoc(parent,old);
+        const other=sdk.doc(b.firestore,'users',OWNER,'employees','e2');
+        await sdk.setDoc(other,newer);
+        await expect(a.service.migrateIfNeeded(old)).rejects.toMatchObject({code:'failed-precondition'});
+        expect((await sdk.getDocFromServer(parent)).data()).toEqual(old);
+        expect((await sdk.getDocFromServer(ref(b,'employees'))).data()).toEqual(e1);
+        expect((await sdk.getDocFromServer(other)).data()).toEqual(newer);
+        const backups=await sdk.getDocsFromServer(sdk.collection(b.firestore,'users',OWNER,'snapshots'));
+        expect(backups.docs.some(d=>d.data().metadata?.reason==='pre-migration-v4'&&d.data().state?.schemaVersion===1)).toBe(true);
+        const reviewed={...old,employees:[e1,newer]};
+        await sdk.setDoc(parent,reviewed);
+        expect(await a.service.migrateIfNeeded(reviewed)).toEqual({migrated:true,count:2});
+        expect((await sdk.getDocFromServer(parent)).data()).toMatchObject({schemaVersion:4,employees:[e1,newer]});
+        expect((await sdk.getDocFromServer(other)).data()).toEqual(newer);
+    });
+    test('concurrent legacy edit during schema-marker transaction forces a safe retry rejection',async()=>{
+        const a=client(),b=client();
+        const target=sdk.doc(b.firestore,'users',OWNER,'data','current');
+        const original={schemaVersion:1,employees:[{id:'e1',name:'first',updatedAt:100}],positions:[],leaders:[],settings:{localUpdatedAt:100,theme:'dark'}};
+        const peer={...original,employees:[...original.employees,{id:'e2',name:'peer',updatedAt:200}]};
+        await sdk.setDoc(target,original);
+        let attempts=0;
+        a.fb.__hooks.afterTransactionGet=async({path,attempt})=>{
+            if(path!==target.path)return;
+            attempts=attempt;
+            if(attempt===1)await sdk.setDoc(target,peer);
+        };
+        await expect(a.service.migrateIfNeeded(original)).rejects.toMatchObject({code:'failed-precondition'});
+        expect(attempts).toBeGreaterThan(1);
+        expect((await sdk.getDocFromServer(target)).data()).toEqual(peer);
     });
     test('cross-account write denied by real rules',async()=>{
         const a=client(),b=client(OTHER);
