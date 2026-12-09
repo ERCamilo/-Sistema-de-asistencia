@@ -1,6 +1,14 @@
 {
-  "version": "1.7.178",
+  "version": "1.7.179",
   "changelog": [
+    {
+      "version": "1.7.179",
+      "date": "2026-12-09",
+      "title": "Deshacer conserva la obra original",
+      "items": [
+        "Al deshacer una marca o eliminación de asistencia se conserva la obra de origen y sus datos históricos, incluso si cambiaste de obra o el registro es antiguo."
+      ]
+    },
     {
       "version": "1.7.178",
       "date": "2026-12-08",

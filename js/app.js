@@ -133,7 +133,7 @@ import { Employee } from './modules/features/employees/Employee.js';
 import { Position } from './modules/features/employees/Position.js';
 import { Leader } from './modules/features/employees/Leader.js';
 import { Attendance } from './modules/features/attendance/Attendance.js';
-import { stampAttendanceWrite as stampBaseAttendanceWrite, attendanceNoteFields, tombstoneAttendanceWrite } from './modules/features/attendance/AttendanceRecordWriter.js';
+import { stampAttendanceWrite as stampBaseAttendanceWrite, attendanceNoteFields, tombstoneAttendanceWrite, restoreAttendanceWrite } from './modules/features/attendance/AttendanceRecordWriter.js';
 import {
     buildBulkUndoPlan,
     buildClearVisibleAttendancePlan,
@@ -2577,7 +2577,7 @@ function commitAttendanceCheck(emp, dateKey, key, record, previousAtt) {
     UndoManager.push(previousAtt, `Asistencia de ${emp.name} (${dateKey})`, () => {
         stateManager.batchSetState(() => {
             if (previousAtt) {
-                state.attendance[key] = stampAttendanceWrite(previousAtt);
+                state.attendance[key] = restoreAttendanceWrite(previousAtt, saveOptions.attendanceScope);
             } else {
                 state.attendance[key] = tombstoneAttendanceWrite(state.attendance[key]);
             }
@@ -3757,7 +3757,7 @@ window.removeAttendance = (empId, dateStr) => {
         prevRemoveAtt,
         `Eliminación de ${emp?.name || empId} (${dateStr})`,
         () => {
-            if (prevRemoveAtt) state.attendance[key] = stampAttendanceWrite(prevRemoveAtt); // U1b
+            if (prevRemoveAtt) state.attendance[key] = restoreAttendanceWrite(prevRemoveAtt, saveOptions.attendanceScope); // U1b
             invalidateEmployeeStats(empId);
             buildAttendanceIndex(dateStr);
         },

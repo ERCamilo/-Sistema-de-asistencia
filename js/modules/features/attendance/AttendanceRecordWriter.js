@@ -17,7 +17,7 @@
  * con `now` destruiría la frescura que el merge LWW (U3) necesita comparar.
  */
 
-import { entityInScope, peekEntityScope } from '../projects/ProjectContext.js';
+import { entityInScope, peekEntityScope, effectiveProjectId } from '../projects/ProjectContext.js';
 
 /**
  * F1.5 (ADR-008) — NACIMIENTO: estampa el proyecto activo en un registro
@@ -57,6 +57,21 @@ export function stampAttendanceWrite(record, now = Date.now()) {
     const stamped = stampBirthProject({ ...record, updatedAt: now });
     if (record.present === true) stamped.deletedAt = null; // revivir: presente ⇒ sin tombstone
     return stamped;
+}
+
+/**
+ * Undo is a restoration, not a birth. Preserve the effective ownership and
+ * the historical position assignments captured in the original snapshot.
+ * The current worksite/payroll settings must not relabel that snapshot.
+ */
+export function restoreAttendanceWrite(record, originalScope, now = Date.now()) {
+    const restored = { ...record, updatedAt: now };
+    if (originalScope?.enabled) {
+        const owner = effectiveProjectId(record, originalScope);
+        if (owner != null) restored.projectId = owner;
+    }
+    if (record.present === true) restored.deletedAt = null;
+    return restored;
 }
 
 /**

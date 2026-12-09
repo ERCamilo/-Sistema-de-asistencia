@@ -1,6 +1,7 @@
 // Release logic: pure data and injected IO, without browser globals.
-const APP_VERSION = '1.7.178';
+const APP_VERSION = '1.7.179';
 const CHANGELOG = [
+    { version: '1.7.179', date: '2026-12-09', title: 'Deshacer conserva la obra original', items: ['Al deshacer una marca o eliminación de asistencia se conserva la obra de origen y sus datos históricos, incluso si cambiaste de obra o el registro es antiguo.'] },
     { version: '1.7.178', date: '2026-12-08', title: 'Navegación y controles de Asistencia', items: ['El menú actual se activa automáticamente en instalaciones que usaban la navegación clásica.', 'Los controles diarios y semanales de Asistencia admiten navegación por teclado y actualizan la fila marcada.'] },
     { version: '1.7.177', date: '2026-12-08', title: 'Botones de reintento más accesibles', items: ['Cuando una pantalla no logra cargar, el botón de reintento tiene un área de interacción de al menos 44 por 44 píxeles en móvil y escritorio.'] },
     { version: '1.7.176', date: '2026-12-08', title: 'Menos JavaScript al abrir Asistencia', items: ['Nómina, Préstamos, Reportes, Voz y las herramientas administrativas cargan su código al usarlas.', 'La app instalada guarda los módulos necesarios para que las pantallas puedan abrir aun sin conexión.'] },
