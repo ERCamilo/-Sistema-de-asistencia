@@ -84,7 +84,7 @@ export const PositionRepository = {
                     tx.set(ref,payload,{merge:true});
                 });
             }else await setDoc(ref,payload,{merge:true});
-            SyncStatus.markSynced();
+            if(!opts.suppressSyncStatus)SyncStatus.markSynced();
         } catch (e) {
             console.error(`❌ PositionRepository.saveOne(${id}) error:`, e);
             throw e;
@@ -105,10 +105,14 @@ export const PositionRepository = {
         // allSettled (no Promise.all): un write fallido no debe descartar el
         // crédito de "subido" de los demás ni forzar la re-subida de todos.
         if (!auth.currentUser) return { written: 0, saved: [], failed: valid.map(item => ({ id: String(item.id), code: 'unauthenticated' })) };
-        const results = await Promise.allSettled(valid.map(p => this.saveOne(p, opts)));
+        const results = await Promise.allSettled(valid.map(p => this.saveOne(p, {...opts,suppressSyncStatus:true})));
         const saved = valid.filter((_, i) => results[i].status === 'fulfilled');
         const failed = valid.flatMap((item, i) => results[i].status === 'rejected'
             ? [{ id: String(item.id), code: entityFailureCode(results[i].reason), ...(entityReviewReason(results[i].reason?.reviewReason)?{reviewReason:entityReviewReason(results[i].reason.reviewReason)}:{}) }] : []);
+        if(!opts.suppressSyncStatus){
+            if(failed.length)SyncStatus.markError(Object.assign(Error('Hay entidades sin confirmar.'),{code:failed[0].code}));
+            else if(saved.length)SyncStatus.markSynced();
+        }
         return { written: saved.length, saved, failed };
     },
 

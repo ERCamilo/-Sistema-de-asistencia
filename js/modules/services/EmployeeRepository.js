@@ -158,7 +158,7 @@ export const EmployeeRepository = {
             } else {
                 await setDoc(ref, normalizeEmployeePhotoField(payload), { merge: true });
             }
-            SyncStatus.markSynced();
+            if(!opts.suppressSyncStatus)SyncStatus.markSynced();
         } catch (e) {
             console.error(`❌ EmployeeRepository.saveOne(${id}) error:`, e);
             throw e;
@@ -187,10 +187,14 @@ export const EmployeeRepository = {
 
         const valid = employees.filter(e => e && typeof e === 'object' && String(e.id || '').trim());
         if (!auth.currentUser) return { written: 0, saved: [], failed: valid.map(item => ({ id: String(item.id), code: 'unauthenticated' })) };
-        const results = await Promise.allSettled(valid.map(e => this.saveOne(e, opts)));
+        const results = await Promise.allSettled(valid.map(e => this.saveOne(e, {...opts,suppressSyncStatus:true})));
         const saved = valid.filter((_, i) => results[i].status === 'fulfilled');
         const failed = valid.flatMap((item, i) => results[i].status === 'rejected'
             ? [{ id: String(item.id), code: entityFailureCode(results[i].reason) }] : []);
+        if(!opts.suppressSyncStatus){
+            if(failed.length)SyncStatus.markError(Object.assign(Error('Hay entidades sin confirmar.'),{code:failed[0].code}));
+            else if(saved.length)SyncStatus.markSynced();
+        }
         return { written: saved.length, saved, failed };
     },
 

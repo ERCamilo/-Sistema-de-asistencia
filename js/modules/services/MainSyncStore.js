@@ -104,7 +104,7 @@ function _resolveCloudCall(entry, guards) {
     if (entry.kind === 'entities') {
         // Sin gate de watermark: cada saveOne per-entidad hace su propio LWW por
         // updatedAt — el gate grueso del espejo no debe frenar estos writes.
-        return (progress, context) => guards.saveEntities(entry.employees, entry.positions, entry.leaders, entry.schemaVersion, context, progress, entry.entityReview);
+        return (progress, context, fence) => guards.saveEntities(entry.employees, entry.positions, entry.leaders, entry.schemaVersion, context, progress, entry.entityReview, fence);
     }
     if (entry.kind === 'settings') {
         // Sin gate de watermark: saveSettings() hace su propio read-compare-write
@@ -425,7 +425,7 @@ export const MainSyncStore = {
                                 !await indexedDBService.commitEntityOutbox(entry.key,{[field]:remaining,entityReview:{...reviewState}},entry.ownerUid,'pending',lock.lease)){
                                 throw Object.assign(new Error('El pendiente cambió durante la sincronización.'),{code:'aborted'});
                             }
-                        }:undefined, entityEntry?entityContext:undefined);
+                        }:undefined, entityEntry?entityContext:undefined, entityEntry?async()=>generationAtStart===_purgeGeneration&&entityContextCurrent()&&await lock.isCurrent():undefined);
                         if(!await lock.isCurrent())break;
                         if(entityEntry){
                             if(generationAtStart!==_purgeGeneration||!entityContextCurrent()||!await indexedDBService.commitEntityOutbox(entry.key,null,entry.ownerUid,'pending',lock.lease))break;

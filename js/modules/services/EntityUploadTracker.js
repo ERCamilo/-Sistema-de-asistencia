@@ -122,6 +122,24 @@ export function createEntityUploadTracker(storageKey, {getOwner,cryptoProvider=(
         }
     }
 
+    function mergeStored(){
+        if(!getOwner||!storageKey||!loadedOwner)return;
+        try{
+            const parsed=JSON.parse(localStorage.getItem(storageKey));
+            if(![2,3].includes(parsed?.version)||parsed.ownerUid!==loadedOwner||!Array.isArray(parsed.entries))return;
+            for(const [id,ts,hash] of parsed.entries){
+                if(!Number.isFinite(ts))continue;
+                const prior=lastUploadedById.get(id);
+                if(!Number.isFinite(prior)||ts>prior||(ts===prior&&confirmedDigests.get(id)!==hash)){
+                    lastUploadedById.set(id,ts);
+                    const value=confirmedContent.get(id);
+                    if(value!==undefined){contentBytes-=2*value.length;confirmedContent.delete(id);}
+                    if(validDigest(hash))confirmedDigests.set(id,hash);else confirmedDigests.delete(id);
+                }
+            }
+        }catch(_){}
+    }
+
     function _persist() {
         if (!storageKey || typeof localStorage === 'undefined') return;
         try {
@@ -170,8 +188,9 @@ export function createEntityUploadTracker(storageKey, {getOwner,cryptoProvider=(
         },
 
         /** Registrar como subidos con éxito. Llamar SOLO tras un saveMany exitoso. */
-        markUploaded(items) {
+        markUploaded(items, {persist=true}={}) {
             if (!selectOwner()) return;
+            mergeStored();
             let touched = false;
             (Array.isArray(items) ? items : []).forEach(item => {
                 if (!item || item.id == null) return;
@@ -181,7 +200,7 @@ export function createEntityUploadTracker(storageKey, {getOwner,cryptoProvider=(
                 if(getOwner&&(!Number.isFinite(previous)||current>=previous)){rememberContent(key,item);confirmedDigests.delete(key);}
                 touched = true;
             });
-            if (touched) {revision++;_persist();}
+            if (touched) {revision++;if(persist)_persist();}
         },
 
         // A lower clock value is not evidence that the edit was uploaded.
@@ -204,21 +223,35 @@ export function createEntityUploadTracker(storageKey, {getOwner,cryptoProvider=(
             const exact=new Set(equal.filter((item,i)=>proofs[i].hash!==null&&content(item)===proofs[i].value&&confirmedDigests.get(String(item.id))===proofs[i].hash));
             return candidates.filter(item=>!exact.has(item));
         },
-        async markUploadedVerified(items,isCurrent=()=>true){
+        async markUploadedVerified(items,isCurrent=()=>true,verifyFence=null){
             if(!isCurrent()||!selectOwner())return;
             const valid=(Array.isArray(items)?items:[]).filter(item=>item&&item.id!=null);
             if(!getOwner){tracker.markUploaded(valid);return;}
             const owner=loadedOwner,epoch=revision;
             const proofs=await digestBatch(valid,owner);
             if(!isCurrent()||getOwner()!==owner||revision!==epoch)return;
-            // Sync update and persistence occur without another await.
-            const unchanged=valid.filter((item,i)=>proofs[i].value!==null&&content(item)===proofs[i].value);
-            tracker.markUploaded(unchanged);
-            for(let i=0;i<valid.length;i++){
-                const item=valid[i],key=String(item.id),ts=Number.isFinite(item.updatedAt)?item.updatedAt:0;
-                if(lastUploadedById.get(key)===ts&&proofs[i].hash!==null&&content(item)===proofs[i].value)confirmedDigests.set(key,proofs[i].hash);
-            }
-            if(unchanged.length)_persist();
+            const commit=async()=>{
+                // Check after waiting for a peer and after digest calculation.
+                if(!isCurrent()||getOwner()!==owner||revision!==epoch)return;
+                if(verifyFence&&!await verifyFence())return;
+                if(!isCurrent()||getOwner()!==owner||revision!==epoch)return;
+                mergeStored();
+                const unchanged=valid.filter((item,i)=>proofs[i].value!==null&&content(item)===proofs[i].value);
+                tracker.markUploaded(unchanged,{persist:false});
+                for(let i=0;i<valid.length;i++){
+                    const item=valid[i],key=String(item.id),ts=Number.isFinite(item.updatedAt)?item.updatedAt:0;
+                    if(lastUploadedById.get(key)===ts&&proofs[i].hash!==null&&content(item)===proofs[i].value)confirmedDigests.set(key,proofs[i].hash);
+                }
+                if(unchanged.length)_persist();
+            };
+            // Serialize verified read/merge/write across supporting tabs.
+            // Legacy sync callers and browsers without Web Locks still have
+            // best-effort reconciliation, not cross-process atomicity.
+            const locks=globalThis.navigator?.locks;
+            if(storageKey&&typeof locks?.request==='function'){
+                await locks.request('sa-entity-confirmation:'+storageKey,{mode:'exclusive'},commit);
+            }else await commit();
+
         },
 
         /** Utilidad de test / logout: olvida todo lo rastreado (memoria + storage). */

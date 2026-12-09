@@ -90,7 +90,7 @@ function entityCheckpoint(items,batch,requested,result){
     for(let i=0;i<all.length;i++){
         const item=all[i];
         const reason=batch.review.get(i)??(item&&remoteReview.get(String(item.id)))??null;
-        if(reason||!confirmed.has(String(item?.id))){
+        if(reason||(requestedIds.has(String(item?.id))&&!confirmed.has(String(item?.id)))){
             remaining.push(item);reasons.push(reason);
         }
     }
@@ -354,7 +354,7 @@ class FirebaseService {
      * — con mergeRemote:true eso es lectura+escritura por entidad, y agotó
      * la cuota diaria de Firestore en horas con una cuenta de tamaño normal.
      */
-    async saveEntities(employees, positions, leaders, schemaVersion, _capturedFromCaller = null, onProgress = null, previousReview = null) {
+    async saveEntities(employees, positions, leaders, schemaVersion, _capturedFromCaller = null, onProgress = null, previousReview = null, fence = null) {
         const _captured = _capturedFromCaller || _captureAuthIdentity();
         const stillCurrent = () => {
             if (_isCapturedAuthCurrent(_captured)) return true;
@@ -363,77 +363,88 @@ class FirebaseService {
             if (_capturedFromCaller && !onProgress) return false;
             throw Object.assign(new Error('La sesión cambió antes de confirmar las entidades.'), { code: 'unauthenticated' });
         };
-        if (!stillCurrent()) return;
+        const check=async()=>{
+            if(!stillCurrent())return false;
+            if(fence&&!await fence())throw Object.assign(Error('Se perdió el permiso de sincronización.'),{code:'aborted'});
+            return stillCurrent();
+        };
+        // Clone synchronously before first await; SDK result references must
+        // never acquire a later edit from the caller.
+        const copy=items=>typeof structuredClone==='function'?structuredClone(items):JSON.parse(JSON.stringify(items));
+        employees=copy(Array.isArray(employees)?employees:[]);
+        positions=copy(Array.isArray(positions)?positions:[]);
+        leaders=copy(Array.isArray(leaders)?leaders:[]);
+        if (!await check()) return;
         const failures = [];
         const isMigratedEmployees = typeof schemaVersion === 'number' && schemaVersion >= 2;
         const isMigratedGranular = typeof schemaVersion === 'number' && schemaVersion >= 3;
 
         if (isMigratedEmployees) {
-            if (!stillCurrent()) return;
+            if (!await check()) return;
             const employeesBatch=partitionEntityBatch('employee',employees,_employeeUploadTracker,previousReview?.employees);
             failures.push(...employeesBatch.failures);
             const emps = await _employeeUploadTracker.filterChangedVerified(employeesBatch.valid,()=>_isCapturedAuthCurrent(_captured));
-            if (!stillCurrent()) return;
+            if (!await check()) return;
             if (emps.length > 0) {
-                const res = await EmployeeRepository.saveMany(emps, { mergeRemote: true });
-                if (!stillCurrent()) return;
+                const res = await EmployeeRepository.saveMany(emps, { mergeRemote: true, suppressSyncStatus:true });
+                if (!await check()) return;
                 failures.push(...entityBatchFailures('employee', emps, res));
                 if (onProgress) {
                     const checkpoint=entityCheckpoint(employees,employeesBatch,emps,res);
                     await onProgress('employees',checkpoint.remaining,checkpoint.reasons);
-                    if (!stillCurrent()) return;
+                    if (!await check()) return;
                 }
-                await _employeeUploadTracker.markUploadedVerified(res.saved,()=>_isCapturedAuthCurrent(_captured));
-                if (!stillCurrent()) return;
+                await _employeeUploadTracker.markUploadedVerified(res.saved,()=>_isCapturedAuthCurrent(_captured),check);
+                if (!await check()) return;
             }else if(onProgress&&employeesBatch.review.size){
                 const checkpoint=entityCheckpoint(employees,employeesBatch,emps,null);
                 await onProgress('employees',checkpoint.remaining,checkpoint.reasons);
-                if (!stillCurrent()) return;
+                if (!await check()) return;
             }
         }
 
         if (isMigratedGranular) {
-            if (!stillCurrent()) return;
+            if (!await check()) return;
             const positionsBatch=partitionEntityBatch('position',positions,_positionUploadTracker,previousReview?.positions);
             failures.push(...positionsBatch.failures);
             const pos = await _positionUploadTracker.filterChangedVerified(positionsBatch.valid,()=>_isCapturedAuthCurrent(_captured));
-            if (!stillCurrent()) return;
+            if (!await check()) return;
             if (pos.length > 0) {
-                const res = await PositionRepository.saveMany(pos, { mergeRemote: true });
-                if (!stillCurrent()) return;
+                const res = await PositionRepository.saveMany(pos, { mergeRemote: true, suppressSyncStatus:true });
+                if (!await check()) return;
                 failures.push(...entityBatchFailures('position', pos, res));
                 if (onProgress) {
                     const checkpoint=entityCheckpoint(positions,positionsBatch,pos,res);
                     await onProgress('positions',checkpoint.remaining,checkpoint.reasons);
-                    if (!stillCurrent()) return;
+                    if (!await check()) return;
                 }
-                await _positionUploadTracker.markUploadedVerified(res.saved,()=>_isCapturedAuthCurrent(_captured));
-                if (!stillCurrent()) return;
+                await _positionUploadTracker.markUploadedVerified(res.saved,()=>_isCapturedAuthCurrent(_captured),check);
+                if (!await check()) return;
             }else if(onProgress&&positionsBatch.review.size){
                 const checkpoint=entityCheckpoint(positions,positionsBatch,pos,null);
                 await onProgress('positions',checkpoint.remaining,checkpoint.reasons);
-                if (!stillCurrent()) return;
+                if (!await check()) return;
             }
-            if (!stillCurrent()) return;
+            if (!await check()) return;
             const leadersBatch=partitionEntityBatch('leader',leaders,_leaderUploadTracker,previousReview?.leaders);
             failures.push(...leadersBatch.failures);
             const leads = await _leaderUploadTracker.filterChangedVerified(leadersBatch.valid,()=>_isCapturedAuthCurrent(_captured));
-            if (!stillCurrent()) return;
+            if (!await check()) return;
             if (leads.length > 0) {
-                const res = await LeaderRepository.saveMany(leads, { mergeRemote: true });
-                if (!stillCurrent()) return;
+                const res = await LeaderRepository.saveMany(leads, { mergeRemote: true, suppressSyncStatus:true });
+                if (!await check()) return;
                 failures.push(...entityBatchFailures('leader', leads, res));
                 if (onProgress) {
                     const checkpoint=entityCheckpoint(leaders,leadersBatch,leads,res);
                     await onProgress('leaders',checkpoint.remaining,checkpoint.reasons);
-                    if (!stillCurrent()) return;
+                    if (!await check()) return;
                 }
-                await _leaderUploadTracker.markUploadedVerified(res.saved,()=>_isCapturedAuthCurrent(_captured));
-                if (!stillCurrent()) return;
+                await _leaderUploadTracker.markUploadedVerified(res.saved,()=>_isCapturedAuthCurrent(_captured),check);
+                if (!await check()) return;
             }else if(onProgress&&leadersBatch.review.size){
                 const checkpoint=entityCheckpoint(leaders,leadersBatch,leads,null);
                 await onProgress('leaders',checkpoint.remaining,checkpoint.reasons);
-                if (!stillCurrent()) return;
+                if (!await check()) return;
             }
         }
         if (failures.length) {
@@ -607,49 +618,36 @@ class FirebaseService {
         const context = _captureAuthIdentity();
         if (!context.expectedUid) return;
 
+        const assertCurrent=()=>{if(!_isCapturedAuthCurrent(context))throw Object.assign(Error("La sesión cambió."),{code:"unauthenticated"});};
         try {
+            assertCurrent();
             console.log('🔄 replaceCloudFull: Reemplazando nube con datos locales (overwrite real)...');
 
             const schemaVersion = state?.settings?.schemaVersion;
             const isMigrated = typeof schemaVersion === 'number' && schemaVersion >= 2;
 
-            // --- 1. Delete orphan cloud employee docs ---
+            // Verify the complete plan before destructive steps.
             if (isMigrated) {
-                // M1: loadAll() devuelve null ante fallo de lectura. Si no
-                // pudimos leer la nube, OMITIMOS el borrado de huérfanos (no se
-                // debe borrar a ciegas); el guardado de lo local sigue su curso.
-                const cloudEmps = await EmployeeRepository.loadAll();
-                const localIds  = new Set(
-                    (Array.isArray(state.employees) ? state.employees : [])
-                        .map(e => String(e.id))
-                );
-                const orphanIds = Array.isArray(cloudEmps)
-                    ? cloudEmps.map(e => String(e.id)).filter(id => !localIds.has(id))
-                    : [];
-                if (!Array.isArray(cloudEmps)) {
-                    console.warn('⚠️ replaceCloudFull: no se pudo leer empleados cloud; se omite el borrado de huérfanos');
-                }
-
-                if (orphanIds.length > 0) {
-                    console.log(`🗑️ replaceCloudFull: Borrando ${orphanIds.length} empleado(s) huérfano(s) de la nube:`, orphanIds);
-                    for (const id of orphanIds) {
-                        try { await EmployeeRepository.deleteOne(id); }
-                        catch (e) { console.warn(`⚠️ Error borrando doc cloud ${id}:`, e); }
-                    }
-                }
-
-                // Save all local employees (no mergeRemote — local wins entirely).
-                const emps = Array.isArray(state.employees) ? state.employees : [];
-                if (emps.length > 0) {
-                    const res = await EmployeeRepository.saveMany(emps, { mergeRemote: false });
-                    // El watermark debe reflejar EXACTAMENTE lo re-subido: reset
-                    // (borra sellos de ids que ya no existen) + markUploaded de
-                    // lo que escribió OK. Sin esto, esta subida ocurre por fuera
-                    // de saveEntities y el próximo guardado re-subiría el roster
-                    // entero (cuota) o filtraría entidades legítimas.
-                    if (!_isCapturedAuthCurrent(context)) throw Object.assign(Error("La sesión cambió."),{code:"unauthenticated"});
+                const emps=Array.isArray(state.employees)?state.employees:[];
+                const cloudEmps=await EmployeeRepository.loadAll();
+                assertCurrent();
+                if(!Array.isArray(cloudEmps))throw Object.assign(Error('No se pudo verificar el catálogo remoto.'),{code:'unavailable'});
+                const ids=new Set(emps.map(e=>String(e?.id)));
+                if(emps.some(e=>!e?.id)||ids.size!==emps.length)throw Object.assign(Error('Identificadores de restauración inválidos.'),{code:'invalid-argument'});
+                const orphanIds=cloudEmps.map(e=>String(e.id)).filter(id=>!ids.has(id));
+                // Upload first: a partial upload must not trigger orphan deletion.
+                if(emps.length){
+                    const res=await EmployeeRepository.saveMany(emps,{mergeRemote:false,suppressSyncStatus:true});
+                    assertCurrent();
+                    const failures=entityBatchFailures('employee',emps,res);
+                    if(failures.length)throw entitySyncError(failures);
                     _employeeUploadTracker.reset();
                     _employeeUploadTracker.markUploaded(res.saved);
+                }
+                for(const id of orphanIds){
+                    assertCurrent();
+                    await EmployeeRepository.deleteOne(id);
+                    assertCurrent();
                 }
             }
 
@@ -670,7 +668,8 @@ class FirebaseService {
             const cleanState = JSON.parse(JSON.stringify(snapshotContext));
 
             // --- 3. Write WITHOUT merge:true (true overwrite) ---
-            const docRef = doc(db, 'users', auth.currentUser.uid, 'data', 'current');
+            const docRef = doc(db, 'users', context.expectedUid, 'data', 'current');
+            assertCurrent();
             await setDoc(docRef, {
                 ...cleanState,
                 updatedAt: serverTimestamp(),
@@ -684,11 +683,14 @@ class FirebaseService {
             // "local gana", no debe poder ser silenciado por el guard LWW de
             // saveSettings (JD-B1) ante una carrera o desfasaje de reloj. El
             // drenaje normal del outbox (guards.saveSettings) sigue sin force.
+            assertCurrent();
             await this.saveSettings(state.settings, { force: true });
+            assertCurrent();
 
             console.log('✅ replaceCloudFull: Nube reemplazada con datos locales');
             SyncStatus.markSynced();
         } catch (error) {
+            if(_isCapturedAuthCurrent(context))SyncStatus.markError(error);
             console.error('❌ Error en replaceCloudFull:', error);
             throw error;
         }

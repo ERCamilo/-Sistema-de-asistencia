@@ -36,21 +36,23 @@ try{
  assert.equal(await a.evaluate(key=>window.fixture.commitEntityOutbox(key,null,'fixture-A','pending',{name:'fixture-lock',ownerId:'old'}),key),false);
  assert.equal(await b.evaluate(key=>window.fixture.commitEntityOutbox(key,null,'fixture-A','pending',{name:'fixture-lock',ownerId:'new'}),key),true);
  assert.equal(await a.evaluate(()=>window.fixture.count('mainSyncOutbox')),0);
- const times=await Promise.all(pages.map((page,p)=>page.evaluate(async(p)=>{
+ const count=Number(process.env.OUTBOX_SNAPSHOTS_PER_TAB||40);
+ assert(Number.isSafeInteger(count)&&count>0&&count<=500);
+ const times=await Promise.all(pages.map((page,p)=>page.evaluate(async({p,count})=>{
   const db=window.fixture,results=[];
-  for(let i=0;i<40;i++){
+  for(let i=0;i<count;i++){
    const employees=Array.from({length:100},(_,j)=>({id:'e'+j,name:'synthetic '+j,updatedAt:1000+i,loans:[{id:'loan-'+j,amount:10}],positionId:'p'+p}));
    const start=performance.now();
    await db.enqueueEntityOutbox({kind:'entities',ownerUid:'fixture-A',status:'pending',schemaVersion:3,employees,positions:[],leaders:[],ts:Date.now()});
    results.push(performance.now()-start);
   }
   return results;
- },p)));
+ },{p,count})));
  const stats=await a.evaluate(async()=>{
   const rows=await window.fixture.getAll('mainSyncOutbox');
   return {rows:rows.length,jsonBytes:new TextEncoder().encode(JSON.stringify(rows)).byteLength,entities:rows.reduce((n,r)=>n+r.employees.length,0)};
  });
- assert.equal(stats.rows,80);assert.equal(stats.entities,8000);
+ assert.equal(stats.rows,2*count);assert.equal(stats.entities,200*count);
  const sorted=times.flat().sort((a,b)=>a-b);
  const percentile=p=>sorted[Math.ceil(sorted.length*p)-1];
  const identical=await a.evaluate(async()=>{
@@ -81,8 +83,23 @@ try{
   return {unchanged,changed,other,elapsed};
  });
  assert.equal(mark.version,3);assert.equal(mark.containsPayload,false);assert.equal(reload.unchanged,0);assert.deepEqual(reload.changed,['e0']);assert.equal(reload.other,100);
+ for(const [index,page] of pages.entries()){
+  await page.evaluate(async(index)=>{
+   const {createEntityUploadTracker}=await import('/js/modules/services/EntityUploadTracker.js');
+   window.peerTracker=createEntityUploadTracker('fixture-peer-fingerprint',{getOwner:()=> 'fixture-A'});
+   window.peerItem={id:'peer'+index,updatedAt:1000,name:'synthetic'};
+   window.peerTracker.filterChanged([window.peerItem]);
+  },index);
+ }
+ await Promise.all(pages.map(page=>page.evaluate(()=>window.peerTracker.markUploadedVerified([window.peerItem]))));
+ const peerRemaining=await a.evaluate(async()=>{
+  const {createEntityUploadTracker}=await import('/js/modules/services/EntityUploadTracker.js');
+  const tracker=createEntityUploadTracker('fixture-peer-fingerprint',{getOwner:()=> 'fixture-A'});
+  return (await tracker.filterChangedVerified([0,1].map(i=>({id:'peer'+i,updatedAt:1000,name:'synthetic'})))).length;
+ });
+ assert.equal(peerRemaining,0);
  assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
- console.log(JSON.stringify({browser:await browser.version(),realTabs:2,leaseTakeover:'PASS',distinctSnapshots:stats,enqueueMs:{median:percentile(.5),p95:percentile(.95),max:sorted.at(-1)},identical40Rows:identical,fingerprint:{mark,reload},externalRequests:external.length,pageErrors:errors.length},null,2));
+ console.log(JSON.stringify({browser:await browser.version(),realTabs:2,leaseTakeover:'PASS',distinctSnapshots:stats,enqueueMs:{median:percentile(.5),p95:percentile(.95),max:sorted.at(-1)},identical40Rows:identical,fingerprint:{mark,reload,peerRemaining},externalRequests:external.length,pageErrors:errors.length},null,2));
  await context.close();
 }finally{await browser?.close();server.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});
