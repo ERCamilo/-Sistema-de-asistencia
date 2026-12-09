@@ -6,7 +6,7 @@ import { readPayrollClosuresForBackup, payrollClosureRestoreOptions } from './mo
 import { beginFullImportIsolation, endFullImportIsolation, resumeSuspendedSaveOptions, beginLocalDataWipe, isLocalDataWipeInProgress } from './modules/services/PersistenceService.js';
 import { installCrossTabDatasetGuard } from './modules/services/CrossTabDatasetGuard.js';
 import FirebaseService from './modules/services/FirebaseService.js';
-import { saveApplicationData, saveToIndexedDB, loadApplicationData, validateDataIntegrity, prepareDataForNewAccount, createAutoBackup, restoreAutoBackup, sanitizePositions, purgeMergedPositionsFromLocalStore, loadDemoDataIntoDB, drainMainSyncOutboxUntilEmpty, retryFailedCloudSync, ensureAttendanceRange } from './modules/services/PersistenceService.js';
+import { saveApplicationData, saveToIndexedDB, loadApplicationData, validateDataIntegrity, prepareDataForNewAccount, createAutoBackup, restoreAutoBackup, sanitizePositions, purgeMergedPositionsFromLocalStore, loadDemoDataIntoDB, drainMainSyncOutboxUntilEmpty, captureVerifiedEntityContext, isVerifiedEntityContextCurrent, retryFailedCloudSync, ensureAttendanceRange } from './modules/services/PersistenceService.js';
 import { hydrateApplicationAndInitializeWeather } from './modules/core/StartupOrchestrator.js';
 import { attendanceSyncTracker } from './modules/services/AttendanceSyncTracker.js';
 import { BatchedSaver, shouldReleaseApplyingFlag } from './modules/utils/BatchedSaver.js';
@@ -2140,6 +2140,8 @@ window.changeSettingsTab = async (tab) => {
 //      seguridad) y luego aplicar.
 window.restoreSnapshot = async (snapshotId) => {
     if (!window.currentUser) return;
+    const _restoreContext = captureVerifiedEntityContext();
+    if(!isVerifiedEntityContextCurrent(_restoreContext)){Notification.error("No se pudo verificar la cuenta de restauración.");return;}
 
     let snapshot;
     try {
@@ -2154,6 +2156,7 @@ window.restoreSnapshot = async (snapshotId) => {
         return;
     }
 
+    if(!isVerifiedEntityContextCurrent(_restoreContext))return;
     if (!snapshot || !snapshot.state) {
         Notification.error('❌ El snapshot está vacío o corrupto');
         return;
@@ -2167,6 +2170,8 @@ window.restoreSnapshot = async (snapshotId) => {
             // 2026-07-11): LiveSync reemplaza los catálogos ENTEROS con la
             // lista de la nube, y un eco a mitad de aplicación pisaría lo
             // restaurado. Se respeta una pausa manual previa del usuario.
+            if(!isVerifiedEntityContextCurrent(_restoreContext)){Notification.error("No se pudo verificar la cuenta de restauración.");return;}
+            let _keepDownloadPaused = false;
             const _wasDownloadPaused = isDownloadPaused();
             if (!_wasDownloadPaused) {
                 // Marcador ANTES de pausar: si la pestaña muere a mitad de la
@@ -2225,6 +2230,11 @@ window.restoreSnapshot = async (snapshotId) => {
                 // métodos de Employee/Position/Leader en el resto de la app.
                 // H-05 A5: sanitize legacy snapshot ingress before prepare
                 if (snapshot.state && typeof snapshot.state === 'object') sanitizeExportConfig(snapshot.state);
+                if(!isVerifiedEntityContextCurrent(_restoreContext))throw Error('La sesión cambió durante la restauración.');
+                _keepDownloadPaused=true;
+                // Once we start changing the dataset, a crash must not let
+                // startup auto-resume incoming cloud data on a partial restore.
+                if(!_wasDownloadPaused)clearRestoreDownloadPause();
                 const prepared = prepareRestoredState(snapshot.state);
                 state.employees = prepared.employees.map(e => new Employee(e));
                 state.positions = prepared.positions.map(p => new Position(p));
@@ -2258,7 +2268,7 @@ window.restoreSnapshot = async (snapshotId) => {
                 // awaitOutboxEnqueue: sin esto las encoladas son fire-and-forget
                 // y el sondeo de abajo puede ver el outbox "vacío" antes de que
                 // se escriban (Judgment Day: drenado en falso).
-                await saveApplicationData({ immediate: true, dateKeys: prepared.dateKeys, awaitOutboxEnqueue: true });
+                const _restoreSave = await saveApplicationData({ immediate: true, dateKeys: prepared.dateKeys, awaitOutboxEnqueue: true });
 
                 // 4. Drenar el outbox HASTA VACIARLO antes de reanudar la
                 // descarga, para que la nube ya tenga el estado restaurado
@@ -2267,22 +2277,28 @@ window.restoreSnapshot = async (snapshotId) => {
                 // drenado interno del guardado está en vuelo. Si no se vacía
                 // (offline/cuota), el outbox es durable y reintenta solo — se
                 // AVISA en vez de mentir con un éxito pleno.
-                const _drained = await drainMainSyncOutboxUntilEmpty({ maxAttempts: 24, delayMs: 500 });
+                const _drained = _restoreSave?.localOk===true && _restoreSave.cloudEnqueueOk===true &&
+                    await drainMainSyncOutboxUntilEmpty({ maxAttempts: 24, delayMs: 500, requiredContext: _restoreContext });
+                _keepDownloadPaused=!_drained;
 
                 Notification.clearAll();
                 if (_drained) {
                     Notification.success('✅ Sistema restaurado con éxito', 5000);
+                } else if (_restoreSave?.localOk!==true) {
+                    Notification.error('No se pudo confirmar el guardado local de la restauración. Conserva el respaldo y no cierres la aplicación.');
+                } else if (_restoreSave.cloudEnqueueOk!==true && _restoreSave.cloudRequested) {
+                    Notification.warning('Restaurado localmente, pero no se pudo guardar toda la cola de subida. Conserva el respaldo; la descarga sigue pausada. Revisa el almacenamiento antes de reintentar.', 10000);
                 } else if (SYNC_PAUSE_ENABLED && isSyncPaused()) {
                     // Con la subida pausada el flush no corre nunca: sin este
                     // aviso el usuario cree que la nube ya tiene la
                     // restauración y no es cierto (Judgment Day, juez A).
                     Notification.warning(
-                        '⚠️ Sistema restaurado LOCALMENTE. La subida a la nube está PAUSADA en este dispositivo — reanudala en Ajustes para que la restauración llegue a la nube.',
+                        'Sistema restaurado localmente. La subida está pausada; vuelve a solicitar la sincronización en Ajustes antes de reanudar la descarga.',
                         10000
                     );
                 } else {
                     Notification.warning(
-                        '⚠️ Sistema restaurado LOCALMENTE. La subida a la nube quedó pendiente y se reintentará sola — no uses "Descargar de la nube" hasta que suba.',
+                        'Sistema restaurado localmente. No se confirmó la sincronización completa. La descarga sigue pausada: revisa los pendientes y conserva el respaldo antes de reanudarla.',
                         10000
                     );
                 }
@@ -2297,7 +2313,9 @@ window.restoreSnapshot = async (snapshotId) => {
                 render();
             } finally {
                 if (!_wasDownloadPaused) {
-                    resumeCloudDownload();
+                    // Failed/incomplete restore becomes an explicit pause, not
+                    // an orphaned temporary pause that startup will auto-heal.
+                    if (!_keepDownloadPaused) resumeCloudDownload();
                     clearRestoreDownloadPause();
                 }
             }
@@ -6586,10 +6604,17 @@ async function uploadDetachedRestoreToAccount() {
     invalidateAllStats();
     buildAttendanceIndex();
     FirebaseService.resetEntityUploadTrackers();
-    await saveApplicationData({ immediate: true, force: true, dateKeys: prepared.dateKeys, awaitOutboxEnqueue: true });
+    const restoreContext=captureVerifiedEntityContext();
+    const receipt=await saveApplicationData({ immediate: true, force: true, dateKeys: prepared.dateKeys, awaitOutboxEnqueue: true });
+    if(receipt?.localOk!==true||receipt.cloudEnqueueOk!==true||!isVerifiedEntityContextCurrent(restoreContext)){
+        Notification.warning('No se pudo confirmar el encolado de lo restaurado. Se conserva la decisión pendiente y el respaldo.',10000);
+        return {ok:false};
+    }
+    if(!await drainMainSyncOutboxUntilEmpty({requiredContext:restoreContext}))return {ok:false};
     const pettyCash = await PettyCashStore.loadLocal();
+    if(!isVerifiedEntityContextCurrent(restoreContext))return {ok:false};
     await PettyCashStore.enqueueRestored(pettyCash, { mode: 'replace', awaitFlush: true });
-    return { ok: true };
+    return { ok: isVerifiedEntityContextCurrent(restoreContext) };
 }
 
 /**

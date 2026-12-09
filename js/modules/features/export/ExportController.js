@@ -974,10 +974,11 @@ async function applyFullImport(importedData) {
         isolationActive = false;
         await finalizeFullImportPettyCash(data, preparedPettyCash);
         const cloudSave = await saveApplicationData();
-        if (cloudSave?.localOk === false) {
-            notify('⚠️ Datos importados localmente; la sincronización posterior quedó pendiente.', 'warning');
+        if (cloudSave?.localOk !== true || (globalThis.currentUser && cloudSave.cloudEnqueueOk !== true)) {
+            notify('⚠️ Datos importados localmente; no se pudo confirmar toda la cola de sincronización. Conserva el respaldo.', 'warning');
+        } else {
+            notify('✅ Datos importados en este dispositivo', 'success');
         }
-        notify('✅ Datos importados correctamente', 'success');
         closeImportFullModal();
         closeExportMenuHandler();
         render();

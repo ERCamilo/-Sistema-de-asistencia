@@ -340,3 +340,16 @@ test('F02.4e: simulated quota failure aborts identical-tail replacement and pres
     db.db.close();db=new IndexedDBService(dbName);await db.init();bind(db);
     expect(await db.getAll(OUTBOX)).toEqual(original);
 });
+
+test('F02.5a: outbox put request success is not durable if the transaction aborts',async()=>{
+    const original=IDBObjectStore.prototype.put;
+    const put=jest.spyOn(IDBObjectStore.prototype,'put').mockImplementationOnce(function(...args){
+        const req=original.apply(this,args);
+        req.addEventListener('success',()=>this.transaction.abort());
+        return req;
+    });
+    try{
+        await expect(db.update(OUTBOX,{kind:'settings',settings:{fixture:1},status:'pending'})).rejects.toBeDefined();
+    }finally{put.mockRestore();}
+    expect(await db.getAll(OUTBOX)).toEqual([]);
+});

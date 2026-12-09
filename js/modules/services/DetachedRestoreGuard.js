@@ -126,6 +126,8 @@ export async function runDetachedRestoreLoginGate({
         } catch (error) {
             result = { ok: false, error };
         }
+        // An obsolete login must not clear or recreate the current decision.
+        if(!isCurrent())return {proceed:false,choice,ok:false};
         if (result?.ok === false) {
             // La sustitución por la nube puede haber borrado el almacenamiento
             // local; en ese caso restauramos la marca antes de cerrar sesión.

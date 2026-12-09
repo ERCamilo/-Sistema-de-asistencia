@@ -191,7 +191,7 @@ testRunner.addSuite('Restore — wiring: la restauración gana y se sube entera'
     },
 
     '_executeSave espera las encoladas del outbox cuando se lo piden (awaitOutboxEnqueue)'() {
-        testRunner.assert(/if \(options\.awaitOutboxEnqueue\) await _outboxReady/.test(PS_SRC),
+        testRunner.assert(/if \(options\.awaitOutboxEnqueue\) \{\s*_cloudEnqueueOk=\(await _outboxReady\)/.test(PS_SRC),
             'el canal awaitOutboxEnqueue debe existir en _executeSave (encolar es LOCAL, no espera nube)');
     },
 

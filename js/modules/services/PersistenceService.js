@@ -620,8 +620,10 @@ export function drainMainSyncOutbox() {
  * intentos. Devuelve true si quedó vacío y verificado; false si hay bloqueados o fallidos (el
  * outbox es durable y reintenta solo — el caller debe AVISAR, no mentir).
  */
-export async function drainMainSyncOutboxUntilEmpty({ maxAttempts = 12, delayMs = 500 } = {}) {
+export async function drainMainSyncOutboxUntilEmpty({ maxAttempts = 12, delayMs = 500, requiredContext = null } = {}) {
+    const current=()=>!requiredContext||isVerifiedEntityContextCurrent(requiredContext);
     for (let i = 0; i < maxAttempts; i++) {
+        if(!current())return false;
         try {
             await MainSyncStore.flush(_mainSyncGuards());
         } catch (e) {
@@ -629,7 +631,7 @@ export async function drainMainSyncOutboxUntilEmpty({ maxAttempts = 12, delayMs 
         }
         const owner=captureVerifiedEntityContext()?.expectedUid??null;
         const status=await MainSyncStore.getQueueStatus(owner);
-        if(!status.verified)return false;
+        if(!current()||!status.verified)return false;
         if(status.pending===0)return status.dead===0;
         // Do not spin on rows that cannot be safely sent under this session.
         if(status.runnable===0)return false;
@@ -708,7 +710,10 @@ export const syncFirebaseMirrorDebounced = (function() {
     });
     const cadence = createMirrorCadence({
         intervalMs: () => getMirrorCadenceMs(state?.settings?.mirrorCadence),
-        emit: (snapshot) => MainSyncStore.enqueueMirror(snapshot).then(flushOutbox),
+        emit: ({snapshot,enqueueOnly}) => MainSyncStore.enqueueMirror(snapshot).then(() => {
+            // Cadence acknowledges durable admission, not completion of network I/O.
+            if(!enqueueOnly)void flushOutbox();
+        }),
         onError: (e) => console.warn('⚠️ Error encolando el mirror diferido:', e)
     });
 
@@ -716,7 +721,7 @@ export const syncFirebaseMirrorDebounced = (function() {
         // El guard de DataOps va ANTES del gate: una operación destructiva no
         // puede dejar un trailing que repueble el outbox después de la purga.
         if (isDataOperationInProgress()) return Promise.resolve(false);
-        return cadence.offer(state, options).catch(e => {
+        return cadence.offer({snapshot:state,enqueueOnly:options.enqueueOnly===true}, options).catch(e => {
             console.warn('⚠️ Error encolando el mirror:', e);
             return false;
         });
@@ -727,7 +732,7 @@ export const syncFirebaseMirrorDebounced = (function() {
         // Mantener el drenado inmediato histórico aunque no haya trailing. Si
         // sí lo hay, su emit vuelve a drenar DESPUÉS de encolarlo.
         const draining = flushOutbox();
-        const pending = arguments.length > 0 ? cadence.flush(state) : cadence.flush();
+        const pending = arguments.length > 0 ? cadence.flush({snapshot:state,enqueueOnly:false}) : cadence.flush();
         return Promise.all([pending, draining]).then(([emitted]) => emitted).catch(e => {
             console.warn('⚠️ Error vaciando el mirror pendiente:', e);
             return false;
@@ -1035,7 +1040,7 @@ export function saveApplicationData(options = {}) {
     // (e.g., creating a loan, recording a payment) where data loss on a fast F5
     // would be unacceptable. Without this, a refresh within ~300ms can discard
     // the pending save entirely.
-    if (options.immediate) {
+    if (options.immediate || options.awaitOutboxEnqueue) {
         clearTimeout(_saveDebounceTimer);
         const opts = _pendingSaveOptions;
         _pendingSaveOptions = {};
@@ -1233,7 +1238,9 @@ async function _executeSave(options = {}) {
 
     let _localOk = true;
     let _localConfirmed = false;
-    if (options.requireLocalSuccess) {
+    let _cloudEnqueueOk = false;
+    const _requireLocal = options.requireLocalSuccess || options.awaitOutboxEnqueue;
+    if (_requireLocal) {
         _localOk = await _persistLocalState(options);
         _localConfirmed = true;
         if (!_localOk && !globalThis._isApplyingRemoteData) {
@@ -1265,7 +1272,8 @@ async function _executeSave(options = {}) {
     // el resultado de la nube (verde/amarillo) o anunciar solo el local (verde).
     const _cloudAttempted = _canSyncFirebase && !_hasOutgoingConflict &&
         !isDatasetMutationIsolationInProgress() &&
-        (!options.requireLocalSuccess || _localOk);
+        (!_requireLocal || _localOk) &&
+        (!options.awaitOutboxEnqueue || isVerifiedEntityContextCurrent(entityContext));
     if (_cloudAttempted) {
         // 1+2. U7 — Bandeja de pendientes hacia la nube (MainSyncStore) en vez
         // de llamar a Firestore directo. Si la pestaña se cierra antes de que
@@ -1340,7 +1348,10 @@ async function _executeSave(options = {}) {
             delete _mirrorSnapshot.exportConfig; // idempotent if helper already did, ensures no live mutation path missed
         }
         _outboxEnqueues.push(syncFirebaseMirrorDebounced(_mirrorSnapshot, {
-            force: options.forceMirror || options.awaitOutboxEnqueue
+            force: options.forceMirror || options.awaitOutboxEnqueue,
+            enqueueOnly: options.awaitOutboxEnqueue===true
+        }).then(emitted=>{
+            if(options.awaitOutboxEnqueue&&emitted!==true)throw Error('No se pudo encolar el espejo.');
         }));
 
         // Judgment Day / Fase 2 U1: las entidades (empleados/puestos/líderes) se
@@ -1368,9 +1379,15 @@ async function _executeSave(options = {}) {
         // encolarse (evita la carrera de que flush() lea el outbox antes de
         // que el enqueue haya escrito) — pero sin `await` acá: el guardado
         // LOCAL (más abajo) nunca debe esperar a la nube.
-        const _outboxReady = Promise.all(_outboxEnqueues)
-            .catch(e => console.warn('⚠️ Error encolando al outbox:', e));
-        _outboxReady.finally(() => {
+        const _outboxReady = Promise.allSettled(_outboxEnqueues).then(results=>{
+            const ok=results.every(result=>result.status==='fulfilled');
+            if(!ok)console.warn('⚠️ No se pudo completar el encolado de sincronización.');
+            return ok;
+        });
+        _outboxReady.then(ok => {
+            // A critical admission failure must not launch a new drain that
+            // could be mistaken for a complete restoration.
+            if(options.awaitOutboxEnqueue&&(!ok||!isVerifiedEntityContextCurrent(entityContext)))return;
             MainSyncStore.flush(_mainSyncGuards()).catch(e =>
                 console.warn('⚠️ Error vaciando la bandeja de pendientes cloud:', e)
             );
@@ -1380,7 +1397,10 @@ async function _executeSave(options = {}) {
         // outbox antes de sondear pendingCount — si no, un sondeo temprano ve
         // 0 y "drena" en falso. Encolar es una escritura LOCAL a IndexedDB;
         // esperar esto NO es esperar a la nube.
-        if (options.awaitOutboxEnqueue) await _outboxReady;
+        if (options.awaitOutboxEnqueue) {
+            _cloudEnqueueOk=(await _outboxReady)&&isVerifiedEntityContextCurrent(entityContext);
+            if(!_cloudEnqueueOk)_notifySyncError(Error('No se pudo confirmar el encolado completo.'));
+        }
 
         // 2.b Drenar la cola de borrados pendientes en la nube.
         // Ocurre solo si schemaVersion >= 2 (cuentas migradas). Es seguro
@@ -1436,7 +1456,7 @@ async function _executeSave(options = {}) {
         globalThis.eventBus.emit('data:saved', { timestamp: Date.now() });
     }
 
-    return { localOk: _localOk, cloudRequested: _cloudAttempted };
+    return { localOk: _localOk, cloudRequested: _cloudAttempted, ...(options.awaitOutboxEnqueue?{cloudEnqueueOk:_cloudEnqueueOk}:{}) };
 }
 
 /**

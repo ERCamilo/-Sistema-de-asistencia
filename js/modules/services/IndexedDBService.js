@@ -363,7 +363,10 @@ export class IndexedDBService {
             const transaction = this.db.transaction([storeName], 'readwrite');
             const store = transaction.objectStore(storeName);
             const request = store.put(this._serializeForIDB(data));
-            request.onsuccess = () => resolve(request.result);
+            if(storeName==='mainSyncOutbox'){
+                transaction.oncomplete=()=>resolve(request.result);
+                transaction.onabort=transaction.onerror=()=>reject(transaction.error||new Error('Outbox transaction failed'));
+            }else request.onsuccess = () => resolve(request.result);
             request.onerror = () => {
                 console.error(`❌ Error en put (${storeName}):`, request.error);
                 reject(request.error || new Error('Error en solicitud IndexedDB (request.error es null)'));
