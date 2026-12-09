@@ -327,3 +327,16 @@ test('F02.4c.3: local temporal conflict is durable and is not released by bulk r
     expect(await MainSyncStore.getQueueStatus('fixture-A')).toMatchObject({reviewEntities:1,reviewReasons:{'local-clock-regressed':1}});
     expect(emp).toHaveBeenCalledTimes(1);
 });
+
+test('F02.4e: simulated quota failure aborts identical-tail replacement and preserves previous durable row',async()=>{
+    await MainSyncStore.enqueueEntities(employees,[],[],3,'fixture-A');
+    const original=await db.getAll(OUTBOX);
+    const add=jest.spyOn(IDBObjectStore.prototype,'add').mockImplementationOnce(()=>{
+        throw new DOMException('Synthetic storage quota exhausted','QuotaExceededError');
+    });
+    try {
+        await expect(MainSyncStore.enqueueEntities(employees,[],[],3,'fixture-A')).rejects.toMatchObject({name:'QuotaExceededError'});
+    }finally{add.mockRestore();}
+    db.db.close();db=new IndexedDBService(dbName);await db.init();bind(db);
+    expect(await db.getAll(OUTBOX)).toEqual(original);
+});

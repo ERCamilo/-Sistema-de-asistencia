@@ -21,7 +21,7 @@ try{
   await page.goto(origin);
   await page.evaluate(async()=>{
    const {IndexedDBService}=await import('/js/modules/services/IndexedDBService.js');
-   window.fixture=new IndexedDBService('outbox-fixture-397');
+   window.fixture=new IndexedDBService('attendance-app-db');
    await window.fixture.init();
   });
  }
@@ -53,6 +53,16 @@ try{
   return {rows:rows.length,jsonBytes:new TextEncoder().encode(JSON.stringify(rows)).byteLength,entities:rows.reduce((n,r)=>n+r.employees.length,0)};
  });
  assert.equal(stats.rows,2*count);assert.equal(stats.entities,200*count);
+ const health=await a.evaluate(async()=>{
+  const {measureDeviceStorage}=await import('/js/modules/services/DeviceDiagnostics.js');
+  const start=performance.now();
+  const report=await measureDeviceStorage({includeOutbox:true,navigator:{storage:{estimate:async()=>({usage:100,quota:1000})}}});
+  return {...report.outbox,elapsed:performance.now()-start};
+ });
+ assert.equal(health.available,true);assert.equal(health.entries,stats.rows);
+ assert.equal(health.estimatedBytes+stats.rows+1,stats.jsonBytes);
+ assert.equal(health.pressure,stats.rows>=1000||health.estimatedBytes>=10*1024*1024?'warning':'normal');
+
  const sorted=times.flat().sort((a,b)=>a-b);
  const percentile=p=>sorted[Math.ceil(sorted.length*p)-1];
  const identical=await a.evaluate(async()=>{
@@ -99,7 +109,7 @@ try{
  });
  assert.equal(peerRemaining,0);
  assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
- console.log(JSON.stringify({browser:await browser.version(),realTabs:2,leaseTakeover:'PASS',distinctSnapshots:stats,enqueueMs:{median:percentile(.5),p95:percentile(.95),max:sorted.at(-1)},identical40Rows:identical,fingerprint:{mark,reload,peerRemaining},externalRequests:external.length,pageErrors:errors.length},null,2));
+ console.log(JSON.stringify({browser:await browser.version(),realTabs:2,leaseTakeover:'PASS',distinctSnapshots:stats,health,enqueueMs:{median:percentile(.5),p95:percentile(.95),max:sorted.at(-1)},identical40Rows:identical,fingerprint:{mark,reload,peerRemaining},externalRequests:external.length,pageErrors:errors.length},null,2));
  await context.close();
 }finally{await browser?.close();server.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});
