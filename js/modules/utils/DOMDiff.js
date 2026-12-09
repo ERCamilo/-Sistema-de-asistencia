@@ -131,6 +131,11 @@ export class DOMDiff {
             }
         }
 
+        // Controlled checkboxes may have a dirty property after a click.
+        if (newNode.tagName === 'INPUT' && newNode.hasAttribute('data-controlled-checked') && oldNode.checked !== newNode.checked) {
+            oldNode.checked = newNode.checked;
+        }
+
         // Special handling for value property in inputs/textarea
         if (oldNode.tagName === 'INPUT' || oldNode.tagName === 'TEXTAREA') {
             if (oldNode.value !== newNode.value) {

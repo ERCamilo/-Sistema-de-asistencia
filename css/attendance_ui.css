@@ -3810,7 +3810,6 @@ select[aria-invalid="true"] {
     z-index: 4;
     background: #0f172a !important;
     border-right: 1px solid rgba(255, 255, 255, 0.08);
-    box-shadow: 4px 0 10px -2px rgba(0, 0, 0, 0.45);
     overflow: hidden;
 }
 
@@ -3924,8 +3923,21 @@ select[aria-invalid="true"] {
     --hours-badge-font: 0.62rem;
     --pos-toggle-font: 0.58rem;
     max-width: 960px;
-    width: auto !important;
+    table-layout: fixed;
+    width: calc(var(--emp-col-width) + var(--day-count, 7) * 86px) !important;
     margin-right: auto;
+}
+
+/* En escritorio, la columna sólo necesita fijarse si la tabla desborda. */
+#week-view-list {
+    container-type: inline-size;
+    will-change: transform;
+}
+
+@container (min-width: 790px) {
+    .week-view-table.view-span-1w :is(tbody, tfoot) .sticky-column {
+        position: static;
+    }
 }
 
 .week-view-table.view-span-1w th,
@@ -4021,16 +4033,14 @@ select[aria-invalid="true"] {
     }
 }
 
-/* Hover de fila elegante (Crosshair horizontal) */
-.week-view-table tbody tr {
-    transition: background-color 0.12s ease;
-}
-
-.week-view-table tbody tr:hover td {
+/* Resalta la fila en la columna fija y la celda activa sin repintar el resto. */
+.week-view-table tbody td:hover,
+.week-view-table tbody td:focus-within {
     background-color: rgba(6, 182, 212, 0.04);
 }
 
-.week-view-table tbody tr:hover .sticky-column {
+.week-view-table tbody tr:hover .sticky-column,
+.week-view-table tbody tr:focus-within .sticky-column {
     background: #1e293b !important;
 }
 
@@ -4048,7 +4058,8 @@ select[aria-invalid="true"] {
     border-right: 2px solid rgba(244, 63, 94, 0.22) !important;
 }
 
-.week-view-table tbody tr:hover td.sunday-cell {
+.week-view-table tbody td.sunday-cell:hover,
+.week-view-table tbody td.sunday-cell:focus-within {
     background: rgba(244, 63, 94, 0.08) !important;
 }
 
@@ -4896,8 +4907,8 @@ button:is(.pill-display, .holiday-control, .stat-item, .employee-name, .employee
     outline: 2px solid var(--accent);
     outline-offset: 2px;
 }
-.employee-row { content-visibility: auto; contain-intrinsic-size: auto 108px; }
-.employee-row-compact { content-visibility: auto; contain-intrinsic-size: auto 60px; }
+.employee-row { content-visibility: auto; contain-intrinsic-block-size: auto 102px; }
+.employee-row-compact { contain-intrinsic-block-size: auto 44px; }
 .week-view-table tbody > tr { content-visibility: auto; contain-intrinsic-size: auto 50px; }
 
 .att-date-picker-anchor {

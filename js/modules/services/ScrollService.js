@@ -32,9 +32,9 @@ export const ScrollService = {
             const mode = resolveScrollbarMode(state.settings?.scrollbarMode);
             if (mode !== 'on-scroll') return;
             
-            const indicatorContainer = document.querySelector('.scrollbar-indicator-container');
+            const indicatorContainer = document.querySelector('.scrollbar-indicator-container.mode-on-scroll');
             if (indicatorContainer) {
-                indicatorContainer.classList.add('scrolling');
+                if (!indicatorContainer.classList.contains('scrolling')) indicatorContainer.classList.add('scrolling');
                 clearTimeout(scrollTimeout);
                 scrollTimeout = setTimeout(() => {
                     indicatorContainer.classList.remove('scrolling');

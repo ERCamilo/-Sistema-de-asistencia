@@ -46,3 +46,26 @@ Las 48 marcas conservaron la identidad de una fila vecina y reaparecieron tras r
   - Asistencia: comprobó datos, deshacer, filtros, fechas, cambio de obra y persistencia tras paint.
   - Shell y release: comprobó migración de ajustes, navegación, accesibilidad y manifiesto.
 - Commit, push y apertura del PR pendientes de confirmación individual.
+
+## Resolución de la revisión del PR #474 · 2026-12-09
+
+- Los totales semanales usan la misma selección de empleados que la tabla. Excluyen bajas lógicas, ausentes, huérfanos, otras obras y fechas externas al período. Una presencia de 0 horas cuenta como presencia. Los contadores diarios aplican los filtros de empleados y mantienen disponibles las opciones de estado.
+- El guardado diferido conserva la fecha y obra de cada edición para agruparlas y drenarlas hacia Firestore. Deshacer usa el mismo alcance que la edición original. Si falla una escritura al reemplazar una entrada de la cola, se conserva la entrada pendiente anterior.
+- La aceptación independiente pasó de 2/8 a 8/8. Se añadieron casos de filtro directo por puesto, contadores diarios y cambio de obra durante el guardado diferido. El banco de Chromium exige las 48 claves exactas tras recarga y comprueba doble clic, clics rápidos, cambio de fecha, desmarcar, deshacer y 0 horas. El laboratorio con Auth/Firestore locales verifica la sincronización granular desde un segundo cliente. El caso de cambio de fecha reprodujo una casilla con estado visual antiguo después de recargar y volver de la vista semanal. El parche sincroniza la propiedad checked de la casilla de asistencia con el estado de la fecha nueva y mantiene el nodo enfocado.
+- El perfil de Chromium mostró trabajo de pintura y composición durante el scroll. La tabla semanal conserva el encabezado fijo y fija la columna de empleados cuando hay desplazamiento horizontal. Se redujeron las mutaciones redundantes del DOM y se agruparon las actualizaciones de totales semanales.
+- La puerta de rendimiento es optativa con RUN05_STRICT_PERF=1. Cada una de las tres rondas usa un contexto nuevo de Chromium, 140 empleados, CPU 4× y 24 activaciones por vista. La colisión histórica de 1.7.170 con main sigue en el alcance del PR separado que antecede a la promoción.
+
+| Vista | Ronda | Scroll p50 | Scroll p95 | Clic p95 | Distancia |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Diaria | 1 | 33,4 ms | 50,1 ms | 7,8 ms | 2.922 px |
+| Diaria | 2 | 33,4 ms | 50,1 ms | 7,2 ms | 2.922 px |
+| Diaria | 3 | 33,3 ms | 50,0 ms | 6,6 ms | 2.922 px |
+| Semanal | 1 | 16,7 ms | 16,8 ms | 10,0 ms | 2.800 px |
+| Semanal | 2 | 16,7 ms | 16,8 ms | 6,9 ms | 2.800 px |
+| Semanal | 3 | 16,7 ms | 16,8 ms | 8,5 ms | 2.800 px |
+
+La puerta estricta falla en las tres rondas diarias frente al tope de 17,5 ms por cuadro. La vista semanal y los manejadores superan sus respectivas metas. En pruebas de diagnóstico previas, la vista diaria llegó a 49,9 ms de mediana y la semanal a 50,1 ms en p95. Desactivar temporalmente las sombras y el desenfoque, cambiar el anclaje de scroll y quitar content-visibility tampoco llevó la vista diaria al objetivo. Estos experimentos no se incorporaron.
+
+Chromium confirmó las 48 marcas únicas sin extras tras recarga y los tres registros del escenario rápido. axe-core pasó las 14 combinaciones con cero infracciones y desbordamientos. La segunda ejecución de las comprobaciones Chromium del workflow dio 16/16 y el laboratorio Auth/Firestore pasó 13/13. El manifiesto de release pasa tanto para el HEAD publicado como para la versión de trabajo preparada en un índice temporal, con origin/pre-produccion en 4149dd21 y versión 1.7.178.
+
+La última ejecución de Jest pasó 796 suites y 8.200 pruebas, incluida Run4CodeSplitting. También pasaron lint:state (319 escrituras frente a 336 del baseline), el precache y la compilación.

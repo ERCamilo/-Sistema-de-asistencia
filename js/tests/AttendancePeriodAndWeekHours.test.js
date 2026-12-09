@@ -136,7 +136,7 @@ function installWeekCheckHandler() {
     };
     const checkStart = source.indexOf('function buildAttendanceCheck');
     const checkEnd = source.indexOf('function refreshAttendanceCheck', checkStart);
-    const runtime = { ...dependencies, getDayHours: jest.fn(), refreshAttendanceCheck: jest.fn() };
+    const runtime = { peekEntityScope: () => ({ enabled: false }), ...dependencies, getDayHours: jest.fn(), refreshAttendanceCheck: jest.fn() };
     new Function(...Object.keys(runtime), source.slice(checkStart, checkEnd) + source.slice(start, end))(...Object.values(runtime));
 
     return save;
@@ -191,7 +191,7 @@ describe('del selector a todas las celdas visibles', () => {
                 const { dateKey } = cell.dataset;
                 cell.click();
                 expect(raw.attendance['E1-' + dateKey]).toMatchObject({ date: dateKey, present: true, hoursWorked: 8.5 });
-                expect(save).toHaveBeenLastCalledWith({ dateKey, afterPaint: true });
+                expect(save).toHaveBeenLastCalledWith({ dateKey, afterPaint: true, attendanceScope: { enabled: false } });
             }
             expect(Object.keys(raw.attendance)).toHaveLength(count);
             root.innerHTML = '<table><tbody>' + WeekRow(EMP, dates) + '</tbody></table>';

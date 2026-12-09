@@ -2561,6 +2561,7 @@ function buildAttendanceCheck(emp, dateKey, previous, weekly) {
 }
 
 function commitAttendanceCheck(emp, dateKey, key, record, previousAtt) {
+    const saveOptions = { dateKey, afterPaint: true, attendanceScope: peekEntityScope() };
     stateManager.batchSetState(() => {
         if (previousAtt?.present) {
             state.attendance[key] = tombstoneAttendanceWrite(record);
@@ -2570,7 +2571,7 @@ function commitAttendanceCheck(emp, dateKey, key, record, previousAtt) {
         if (state.tempPositionSelection) delete state.tempPositionSelection[key];
         invalidateEmployeeStats(emp.id);
         buildAttendanceIndex(dateKey);
-        saveApplicationData({ dateKey, afterPaint: true });
+        saveApplicationData(saveOptions);
     }, { render: false });
 
     UndoManager.push(previousAtt, `Asistencia de ${emp.name} (${dateKey})`, () => {
@@ -2583,7 +2584,7 @@ function commitAttendanceCheck(emp, dateKey, key, record, previousAtt) {
             invalidateEmployeeStats(emp.id);
             buildAttendanceIndex(dateKey);
         });
-    });
+    }, { saveOptions });
 
     refreshAttendanceCheck(emp, dateKey);
     if (window.currentUser && state.viewMode === 'day') attendanceSyncTracker.markPending(emp.id);
@@ -2591,14 +2592,18 @@ function commitAttendanceCheck(emp, dateKey, key, record, previousAtt) {
 
 function refreshAttendanceCheck(emp, dateKey) {
     if (state.activeTab !== 'attendance') return;
+    // Una marca puede sostener la visibilidad histórica de una ficha inactiva.
+    if (emp.active !== true && !state.attendance[emp.id + '-' + dateKey]?.present) {
+        render();
+        return;
+    }
     if (state.viewMode === 'week') {
         if (!getPeriodViewDates().dates.includes(dateKey)) return;
         if (!updateWeekCell(emp.id, dateKey)) {
             render();
             return;
         }
-        const before = readCounters('week-totals-row');
-        if (renderZone('week-totals-row')) runCounters('week-totals-row', before);
+        queueWeeklyAttendanceSummary();
         return;
     }
     if (dateKey !== getDateKey(state.selectedDate)) return;
@@ -2607,6 +2612,17 @@ function refreshAttendanceCheck(emp, dateKey) {
         return;
     }
     queueDailyAttendanceSummary(dateKey, emp.id);
+}
+
+let weeklySummaryFrame = null;
+function queueWeeklyAttendanceSummary() {
+    if (weeklySummaryFrame !== null) return;
+    weeklySummaryFrame = requestAnimationFrame(() => {
+        weeklySummaryFrame = null;
+        if (state.activeTab !== 'attendance' || state.viewMode !== 'week') return;
+        const before = readCounters('week-totals-row');
+        if (renderZone('week-totals-row')) runCounters('week-totals-row', before);
+    });
 }
 
 let dailySummaryFrame = null;
@@ -3705,6 +3721,7 @@ window.handleWeekCheckClick = (empId, dateStr) => {
 
 window.removeAttendance = (empId, dateStr) => {
     const key = `${empId}-${dateStr}`;
+    const saveOptions = { dateKey: dateStr, afterPaint: true, attendanceScope: peekEntityScope() };
     const emp = state.employees.find(e => e.id === empId);
 
     // ─── SNAPSHOT antes de eliminar ───
@@ -3732,7 +3749,7 @@ window.removeAttendance = (empId, dateStr) => {
         invalidateEmployeeStats(empId);
         buildAttendanceIndex(dateStr);
         state.contextMenu = null;
-        saveApplicationData({ dateKey: dateStr, afterPaint: true });
+        saveApplicationData(saveOptions);
     }, { render: false });
 
     // ─── Registrar Undo (la restauración también mantiene coherencia) ───
@@ -3743,7 +3760,8 @@ window.removeAttendance = (empId, dateStr) => {
             if (prevRemoveAtt) state.attendance[key] = stampAttendanceWrite(prevRemoveAtt); // U1b
             invalidateEmployeeStats(empId);
             buildAttendanceIndex(dateStr);
-        }
+        },
+        { saveOptions }
     );
 
     document.querySelector('#root > .context-menu')?.remove();

@@ -445,7 +445,7 @@ function statCard_clock(f, nombreID, nombre, icon, stats, filtro) {
 }
 
 export function StatsGrid() {
-    const stats = calculateStats();
+    const stats = calculateStats(getFilteredEmployeesForDay({ includeStatus: false }));
     const f = state.employeeFilter;
     const filterNames = {
         present: 'Mostrando solo PRESENTES',
@@ -1062,7 +1062,7 @@ function renderAttendanceEmployeeCheck({ emp, safeEmpId, checkColor, isChecked, 
     return `
                 <div class="att-check-stack">
                     <label class="att-check-label check-container">
-                        <input type="checkbox" class="check-input" aria-label="Asistencia de ${escapeAttr(emp.name || '')}" ${isChecked ? 'checked' : ''} data-att-action="handle-checkbox-click" data-emp-id="${safeEmpId}">
+                        <input type="checkbox" class="check-input" aria-label="Asistencia de ${escapeAttr(emp.name || '')}" ${isChecked ? 'checked' : ''} data-controlled-checked data-att-action="handle-checkbox-click" data-emp-id="${safeEmpId}">
                         <div class="check-box ${checkColor}">${isChecked ? shellIcon('check', { size: 14 }) : ''}</div>
                         ${hoursBadgeHTML}
                     </label>
@@ -1172,7 +1172,7 @@ export function EmployeeRowCompact(emp) {
                 <div class="att-compact-actions">
                     ${isChecked ? `<div class="att-compact-hours">${toFiniteNumber(att.hoursWorked)}h</div>` : ''}
                     <label class="att-compact-check check-container">
-                        <input type="checkbox" class="check-input" aria-label="Asistencia de ${escapeAttr(emp.name || '')}" ${isChecked ? 'checked' : ''} data-att-action="handle-checkbox-click" data-emp-id="${safeEmpId}">
+                        <input type="checkbox" class="check-input" aria-label="Asistencia de ${escapeAttr(emp.name || '')}" ${isChecked ? 'checked' : ''} data-controlled-checked data-att-action="handle-checkbox-click" data-emp-id="${safeEmpId}">
                         <div class="att-compact-box check-box ${checkColor}">${isChecked ? shellIcon('check', { size: 14 }) : ''}</div>
                     </label>
                 </div>
@@ -1220,7 +1220,17 @@ export function DayView() {
 /**
  * 🔍 Lógica de filtrado para DayView
  */
-export function getFilteredEmployeesForDay() {
+function filterByAttendancePosition(employees) {
+    const filter = state.filters.position;
+    if (!filter || filter === 'all') return employees;
+    const position = state.positions.find(item => String(item.id) === String(filter));
+    if (!position) return employees;
+
+    const ids = new Set(state.positions.filter(item => item.name === position.name).map(item => item.id));
+    return employees.filter(employee => employee.positions?.some(id => ids.has(id)));
+}
+
+export function getFilteredEmployeesForDay({ includeStatus = true } = {}) {
     const date = parseDate(state.selectedDate);
     // 🔎 Un empleado activo HOY siempre aparece (desde su ingreso), aunque el
     // historial diga inactivo ese día — en ese caso se marca visualmente en la
@@ -1234,25 +1244,17 @@ export function getFilteredEmployeesForDay() {
     );
 
     // Ordenar por número
-    employees.sort((a, b) => (a.number || '').localeCompare(b.number || '', 'es', { numeric: true }));
+    employees.sort((a, b) => String(a.number ?? '').localeCompare(String(b.number ?? ''), 'es', { numeric: true }));
 
     // Filtrar por Líder
     if (state.filters.leaderId && state.filters.leaderId !== 'all') {
         employees = employees.filter(emp => emp.positions?.some(pid => String(effectivePositionLeaderId(emp, state.positions.find(p => p.id === pid))) === String(state.filters.leaderId)));
     }
 
-    // Filtrar por Posición
-    if (state.filters.position && state.filters.position !== 'all') {
-        const selectedPos = state.positions.find(p => p.id === state.filters.position);
-        if (selectedPos) {
-            // Incluir todas las posiciones con el mismo nombre (por si hay IDs duplicados)
-            const sameNameIds = new Set(state.positions.filter(p => p.name === selectedPos.name).map(p => p.id));
-            employees = employees.filter(emp => emp.positions?.some(pid => sameNameIds.has(pid)));
-        }
-    }
+    employees = filterByAttendancePosition(employees);
 
     // Filtrar por Estado (Presentes/Ausentes/Extras)
-    if (state.employeeFilter) {
+    if (includeStatus && state.employeeFilter) {
         const dateKey = getDateKey(state.selectedDate);
         const dayHours = resolveDailyTargetHours(dateKey, getActiveDayHours(state), getActivePayrollSettings(state).regularHoursPerDay);
         employees = employees.filter(emp => {
@@ -1510,7 +1512,7 @@ export function WeekView() {
                     ${tbodyHTML}
                 </tbody>
                 <tfoot>
-                    ${WeekViewTotalsRow(dates)}
+                    ${WeekViewTotalsRow(dates, filtered)}
                 </tfoot>
             </table>
         </div>
@@ -1604,8 +1606,9 @@ function renderWeekAttendanceCell(emp, date, positionMap) {
                 `;
 }
 
-export function WeekViewTotalsRow(datesArg = null) {
+export function WeekViewTotalsRow(datesArg = null, employees = null) {
     const dates = (Array.isArray(datesArg) && datesArg.length > 0) ? datesArg : getPeriodViewDates().dates;
+    const visibleIds = new Set((employees ?? getFilteredEmployeesForWeek(dates)).map(employee => employee.id));
     return `
         <tr id="week-totals-row" class="att-week-totals">
             <td class="att-totals-label sticky-column">
@@ -1618,7 +1621,7 @@ export function WeekViewTotalsRow(datesArg = null) {
         const dKey = getDateKey(date);
         // ⚡ P3-OPT: Lookup O(1) en lugar de filter O(N) sobre todo el historial
         // F1.5: los totales del día cuentan sólo registros del proyecto efectivo.
-        const dayAttendance = (state.attendanceByDate[dKey] || []).filter(a => a.present && entityInScope(a));
+        const dayAttendance = (state.attendanceByDate[dKey] || []).filter(a => a.present && entityInScope(a) && a.deletedAt == null && visibleIds.has(a.employeeId));
         const totalHours = dayAttendance.reduce((sum, a) => sum + toFiniteNumber(a.hoursWorked), 0);
         const presentCount = dayAttendance.length;
         return `
@@ -1670,7 +1673,7 @@ export function getFilteredEmployeesForWeek(week, positionMapArg = null) {
         });
     }
 
-    return employees;
+    return filterByAttendancePosition(employees);
 }
 
 /**
@@ -1686,6 +1689,7 @@ export function updateDayCheckControl(empId, dateKey) {
 
     const record = state.attendance[empId + '-' + dateKey];
     const present = Boolean(record?.present);
+    input.defaultChecked = present;
     input.checked = present;
     indicator.className = (row.classList.contains('employee-row-compact') ? 'att-compact-box ' : '')
         + 'check-box ' + getCheckColor(record, state.selectedDate);

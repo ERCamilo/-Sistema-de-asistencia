@@ -11,6 +11,8 @@ export function syncBackToTop(doc, { enabled, scrollY } = {}) {
     if (!btn) return;
     const visible = shouldShowBackToTop({ enabled, scrollY });
     btn.classList.toggle('visible', visible);
-    btn.hidden = enabled !== true;
-    btn.setAttribute('aria-hidden', visible ? 'false' : 'true');
+    const hidden = enabled !== true;
+    if (btn.hidden !== hidden) btn.hidden = hidden;
+    const ariaHidden = String(!visible);
+    if (btn.getAttribute('aria-hidden') !== ariaHidden) btn.setAttribute('aria-hidden', ariaHidden);
 }

@@ -55,27 +55,35 @@ async function openApp(browser, origin, { width, height }) {
 const percentile = (data, p) => data.slice().sort((a, b) => a-b)[Math.min(data.length-1, Math.ceil(data.length*p)-1)];
 const summary = data => ({ samples: data.length, median: percentile(data,.5), p95: percentile(data,.95), max: Math.max(...data) });
 
-async function checks(page, mode) {
+async function checks(page, mode, avoidDate = null) {
     await page.evaluate(view => window.changeViewMode(view), mode);
     await page.waitForSelector(mode === 'day' ? '#day-view-list-parent' : '.week-view-table');
     await new Promise(resolve => setTimeout(resolve, 650));
-    return page.evaluate(async view => {
+    return page.evaluate(async (view, excludedDate) => {
+        const { getDateKey } = await import('/js/modules/utils/DateUtils.js');
+        const { getDayHours } = await import('/js/modules/ui/AttendanceUI.js');
         const isDay = view === 'day';
         const rows = [...document.querySelectorAll(isDay ? '[id^="emp-row-"]' : '[id^="week-row-"]')];
         const target = rows.slice(0, 24);
         const sentinel = rows.at(-1);
         const results = [];
         for (const row of target) {
-            const cell = row.querySelector(isDay ? '.check-input' : '.week-check-wrapper');
+            const cell = isDay ? row.querySelector('.check-input') :
+                [...row.querySelectorAll('.week-check-wrapper')].find(el => el.dataset.dateKey !== excludedDate);
+            if (!cell) throw new Error('Missing distinct attendance date');
+            const employeeId = row.id.replace(isDay ? 'emp-row-' : 'week-row-', '');
+            const date = isDay ? getDateKey(window.App.state.selectedDate) : cell.dataset.dateKey;
+            const expected = { employeeId, date, hoursWorked: getDayHours(date), present: true };
+            if (window.App.state.attendance[employeeId + '-' + date]?.present) throw new Error('Fixture already marked');
             const start = performance.now();
             cell.click();
             const elapsed = performance.now() - start;
             const marked = isDay ? cell.checked : Boolean(cell.querySelector('.hours-badge'));
-            results.push({ elapsed, marked, reused: document.getElementById(sentinel.id) === sentinel });
+            results.push({ elapsed, marked, expected, reused: document.getElementById(sentinel.id) === sentinel });
             await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         }
         return { employees: rows.length, results };
-    }, mode);
+    }, mode, avoidDate);
 }
 
 async function measureScroll(page, cdp, mode) {
@@ -109,6 +117,61 @@ async function measureScroll(page, cdp, mode) {
     });
 }
 
+async function checkRapidAttendance(page) {
+    await page.evaluate(() => window.changeViewMode('day'));
+    await page.waitForSelector('#emp-row-emp-139 .check-input');
+    const { keys, second } = await page.evaluate(async () => {
+        const { getDateKey, parseDate, DateUtils } = await import('/js/modules/utils/DateUtils.js');
+        const state = window.App.state;
+        const first = getDateKey(state.selectedDate);
+        const second = getDateKey(DateUtils.addDays(parseDate(first), 1));
+        const firstInput = document.querySelector('#emp-row-emp-139 .check-input');
+        const { setDayHours } = await import('/js/modules/ui/AttendanceHandlers.js');
+        setDayHours(0);
+        firstInput.click();
+        firstInput.click();
+        if (!firstInput.checked || !state.attendance['emp-139-' + first]?.present || !state.contextMenu) {
+            throw new Error('Doble clic diario: ' + JSON.stringify({ checked: firstInput.checked,
+                connected: firstInput.isConnected, present: state.attendance['emp-139-' + first]?.present,
+                menu: state.contextMenu?.type }));
+        }
+        const secondInput = document.querySelector('#emp-row-emp-140 .check-input');
+        secondInput.click();
+        if (!secondInput.checked) throw new Error('El segundo clic rápido no se reflejó en el DOM');
+        window.changeDate(1);
+        return { second, keys: ['emp-139-' + first, 'emp-140-' + first, 'emp-139-' + second] };
+    });
+    await page.waitForFunction(async date => {
+        const { getDateKey } = await import('/js/modules/utils/DateUtils.js');
+        const input = document.querySelector('#emp-row-emp-139 .check-input');
+        return getDateKey(window.App.state.selectedDate) === date && input?.checked === false;
+    }, {}, second);
+    await page.$eval('#emp-row-emp-139 .check-input', input => {
+        input.focus({ preventScroll: true });
+        input.click();
+        if (document.activeElement !== input) throw new Error('El parche del check movió el foco');
+    });
+    await page.waitForFunction(key => window.App.state.attendance[key]?.present, {}, keys[2]);
+    await page.evaluate(() => {
+        const input = document.querySelector('#emp-row-emp-139 .check-input');
+        input.click();
+    });
+    await page.waitForSelector('[data-app-fn="removeAttendance"]');
+    await page.$eval('[data-app-fn="removeAttendance"]', button => button.click());
+    await page.waitForFunction(key => window.App.state.attendance[key]?.deletedAt != null
+        && !document.querySelector('#emp-row-emp-139 .check-input').checked, {}, keys[2]);
+    await page.waitForSelector('#undo-toast.visible .undo-toast-btn');
+    await page.$eval('#undo-toast.visible .undo-toast-btn', button => button.click());
+    await page.waitForFunction(async ([first, fast, restored]) => {
+        const { default: db } = await import('/js/modules/services/IndexedDBService.js');
+        const records = await Promise.all([first, fast, restored].map(key => db.get('attendance', key)));
+        return records.every(record => record?.present && record.deletedAt == null)
+            && records.slice(0, 2).every(record => record.hoursWorked === 0)
+            && document.querySelector('#emp-row-emp-139 .check-input').checked;
+    }, {}, keys);
+    console.log('RAPID_UNDO_EXACT', keys.length);
+}
+
 async function audit(page, mode) {
     await page.evaluate(view => window.changeViewMode(view), mode);
     await page.waitForSelector(mode === 'day' ? '#day-view-list-parent' : '.week-view-table');
@@ -122,6 +185,13 @@ async function audit(page, mode) {
                 const result = await window.axe.run({ include: selectors }, {
                     runOnly: { type:'tag', values:['wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22a','wcag22aa'] }
                 });
+                const weekly = document.querySelector('#week-view-list');
+                if (weekly && weekly.scrollWidth > weekly.clientWidth + 1) {
+                    const column = weekly.querySelector('tbody .sticky-column');
+                    if (getComputedStyle(column).position !== 'sticky') {
+                        throw new Error('La columna de empleados debe quedar fija si la tabla desborda');
+                    }
+                }
                 return { violations:result.violations.map(v => ({ id:v.id, count:v.nodes.length, first:v.nodes.slice(0,20).map(n => ({ target:n.target, detail:n.failureSummary })) })), overflow:document.documentElement.scrollWidth > innerWidth + 1,
                 overflows: [...document.querySelectorAll('main *')].filter(node => {
                     if (node.closest('.week-view-table')) return false;
@@ -170,30 +240,71 @@ async function auditDetailHours(page) {
     return cases;
 }
 
+async function benchmark(page, iteration, perfFailures) {
+    const cdp = await page.createCDPSession();
+    await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
+    const expectedMarks = [];
+    try {
+        for (const mode of ['day', 'week']) {
+            const { employees, results } = await checks(page, mode, expectedMarks[0]?.date);
+            const { frames, scrollDistance } = await measureScroll(page, cdp, mode);
+            assert.equal(employees, 140, 'El benchmark usa el padrón completo');
+            assert.ok(frames.length >= 2, 'Chromium devolvió muestras de desplazamiento');
+            assert.ok(results.every(item => item.marked && item.reused), 'El check conserva las otras filas');
+            assert.ok(scrollDistance > 200, 'El benchmark desplaza la lista real');
+            expectedMarks.push(...results.map(item => item.expected));
+            const handlerStats = summary(results.map(item => item.elapsed));
+            const frameStats = summary(frames);
+            console.log('BENCH', mode, iteration, JSON.stringify({
+                employees, handlers: handlerStats, frames: frameStats, scrollDistance
+            }));
+            if (frameStats.median > 17.5) perfFailures.push(mode + ' #' + iteration + ': ' + frameStats.median + ' ms/frame');
+            if (handlerStats.p95 >= 16) perfFailures.push(mode + ' #' + iteration + ': p95 check ' + handlerStats.p95 + ' ms');
+        }
+        return expectedMarks;
+    } finally {
+        await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
+        await cdp.detach();
+    }
+}
+
+async function persistAndCheck(page, expectedMarks) {
+    await sleep(500);
+    await page.reload({ waitUntil: 'networkidle2' });
+    await page.waitForFunction(() => window.App?.state?.isDataLoaded === true);
+    assert.equal(expectedMarks.length, 48);
+    const keys = expectedMarks.map(record => record.employeeId + '-' + record.date);
+    assert.equal(new Set(keys).size, 48, '48 claves únicas: empleado/fecha');
+    const persisted = await page.evaluate(() => Object.entries(window.App.state.attendance)
+        .map(([key, { employeeId, date, hoursWorked, present }]) => [key, { employeeId, date, hoursWorked, present }]));
+    assert.deepEqual(Object.fromEntries(persisted),
+        Object.fromEntries(expectedMarks.map((record, index) => [keys[index], record])),
+        'Las 48 marcas exactas sobreviven, sin extras ni pérdidas');
+    console.log('PERSISTED_EXACT', persisted.length);
+    await checkRapidAttendance(page);
+}
+
 (async () => {
     const server = await serve();
     const browser = await require('puppeteer-core').launch({ executablePath: process.env.CHROMIUM_PATH || '/usr/bin/google-chrome', headless:true, args:['--no-sandbox','--disable-dev-shm-usage'] });
+    const origin = 'http://127.0.0.1:' + server.address().port;
+    const viewport = { width: 1440, height: 844 };
     try {
-        const { page, errors } = await openApp(browser, 'http://127.0.0.1:' + server.address().port, {width:1440,height:844,standalone:false});
-        const cdp = await page.createCDPSession();
-        await cdp.send('Emulation.setCPUThrottlingRate',{rate:4});
-        console.log('BOOT', await page.evaluate(() => ({ settings: Object.hasOwn(window.App.state.settings,'legacyNavigation'), employees:window.App.state.employees.length, sidebar:!!document.querySelector('.app-sidebar'), panel:!!document.querySelector('.attendance-detail:not([data-error])'), setViewMode: typeof window.changeViewMode })));
-        for (const mode of process.env.RUN05_AXE_ONLY ? [] : ['day','week']) {
-            const result = { ...await checks(page, mode), ...await measureScroll(page, cdp, mode) };
-            assert.ok(result.employees > 100, 'El benchmark necesita más de 100 empleados');
-            assert.ok(result.results.every(item => item.marked && item.reused), 'El check conserva las otras filas');
-            assert.ok(result.scrollDistance > 200, 'El benchmark desplaza la lista real');
-
-            console.log('BENCH', mode, JSON.stringify({ employees:result.employees, handlers:summary(result.results.map(x=> x.elapsed)), marked:result.results.filter(x=>x.marked).length, stableRows:result.results.filter(x=>x.reused).length, frames:summary(result.frames), scrollDistance:result.scrollDistance }));
-        }
-        await cdp.send('Emulation.setCPUThrottlingRate',{rate:1});
+        const { page, errors } = await openApp(browser, origin, viewport);
+        const perfFailures = [];
         if (!process.env.RUN05_AXE_ONLY) {
-            await new Promise(resolve => setTimeout(resolve, 500));
-            await page.reload({ waitUntil: 'networkidle2' });
-            await page.waitForFunction(() => window.App?.state?.isDataLoaded === true);
-            const persisted = await page.evaluate(() => Object.values(window.App.state.attendance).filter(record => record.present).length);
-            assert.ok(persisted >= 24, 'Las marcas sobreviven una recarga');
-            console.log('PERSISTED', persisted);
+            const expectedMarks = await benchmark(page, 1, perfFailures);
+            for (const iteration of [2, 3]) {
+                const context = await browser.createBrowserContext();
+                try {
+                    const repeat = await openApp(context, origin, viewport);
+                    await benchmark(repeat.page, iteration, perfFailures);
+                    assert.deepEqual(repeat.errors, [], 'Errores del navegador en la repetición');
+                } finally {
+                    await context.close();
+                }
+            }
+            await persistAndCheck(page, expectedMarks);
         }
         await page.addScriptTag({ url: 'http://127.0.0.1:' + server.address().port + '/node_modules/axe-core/axe.min.js' });
         await page.waitForFunction(() => window.axe?.run);
@@ -204,6 +315,7 @@ async function auditDetailHours(page) {
         assert.ok(results.every(item => item.violations.length === 0), 'Shell y Asistencia deben pasar axe-core AA');
         assert.ok(results.every(item => !item.overflow), 'La página debe contener el texto al 200 %');
         assert.deepEqual(errors, [], 'Errores del navegador');
+        if (process.env.RUN05_STRICT_PERF === '1') assert.deepEqual(perfFailures, [], 'Meta de rendimiento');
     } finally {
         await browser.close();
         server.close();

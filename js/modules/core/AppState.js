@@ -379,7 +379,7 @@ export function buildAttendanceIndex(specificDate = null) {
 }
 window.buildAttendanceIndex = buildAttendanceIndex;
 
-export function calculateStats() {
+export function calculateStats(visibleEmployees = null) {
     // ⚡ P3-OPT: Reconstrucción lazy si los datos están sucios
     if (stateManager.isAttendanceDirty()) {
         if (window.debug) window.debug.log('🔄 Reconstruyendo índice de asistencia (Auto)...');
@@ -392,11 +392,14 @@ export function calculateStats() {
     // resolver ⇒ entityInScope es true ⇒ cero filtrado (paridad legacy). El
     // ESTADO crudo y attendanceByDate siguen COMPLETOS: el filtro es de vista.
     const scope = peekEntityScope();
-    const todayAtt = (state.attendanceByDate[dKey] || []).filter(a => entityInScope(a, scope));
+    const visibleIds = visibleEmployees && new Set(visibleEmployees.map(employee => employee.id));
+    const todayAtt = (state.attendanceByDate[dKey] || []).filter(a =>
+        a.deletedAt == null && (!visibleIds || visibleIds.has(a.employeeId)) && entityInScope(a, scope)
+    );
     const present = todayAtt.filter(a => a.present).length;
 
     // Filtrar empleados activos usando la utilidad centralizada
-    const activeEmps = state.employees.filter(e =>
+    const activeEmps = (visibleEmployees ?? state.employees).filter(e =>
         entityInScope(e, scope) &&
         wasEmployeeActiveOnDate(e, state.selectedDate, state.attendance)
     ).length;

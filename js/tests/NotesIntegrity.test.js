@@ -114,7 +114,7 @@ test('marking and unmarking attendance preserve versioned notes and voice proven
     const end = source.indexOf('function refreshAttendanceCheck',start);
     const noop = () => {};
     const api = {};
-    const deps = {
+    const deps = { peekEntityScope: () => ({ enabled: false }),
         window: api, state, attendanceNoteFields, getDateKey, parseDate: date => date, getDayHours: () => 8,
         getActivePayrollSettings: () => ({}), isDayHoliday: () => false,
         stampAttendanceWrite, tombstoneAttendanceWrite, UndoManager: { push: noop },
