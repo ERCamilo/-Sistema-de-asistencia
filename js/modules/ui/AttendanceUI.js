@@ -6,7 +6,7 @@ import { effectivePositionLeaderId, resolveEmployeePositionTerms } from '../feat
  */
 
 import { getActivePayrollSettings, getActiveDayHours } from '../features/payroll/ActivePayrollSettings.js';
-import { state, calculateStats, toFiniteNumber } from '../core/AppState.js';
+import { state, stateManager, calculateStats, toFiniteNumber } from '../core/AppState.js';
 import { shellIcon } from './IconSystem.js';
 import { entityInScope, peekEntityScope } from '../features/projects/ProjectContext.js';
 import { formatDateShort, getDateKey, wasEmployeeActiveInRange, wasEmployeeActiveOnDate, isEmployeeVisibleOnDate, parseDate, isDayHoliday, getWeekRangeText, getPeriodRangeText, DateUtils } from '../utils/DateUtils.js';
@@ -22,7 +22,8 @@ import {
     safePositionColor
 } from '../features/employees/PositionVisuals.js';
 import {
-    buildAttendanceCardPeriodMetrics,
+    createAttendanceCardMetricsCache,
+    prepareCardMetricsContext,
     formatAttendanceDecimal,
     formatAttendanceDayNumber,
     formatAttendanceDeficit
@@ -906,21 +907,28 @@ function renderAttendanceCardStatus(status) {
     return '';
 }
 
-export function EmployeeRow(emp) {
+const cardMetricsCache = createAttendanceCardMetricsCache();
+
+function prepareDailyCardMetrics() {
+    const raw = stateManager.getState();
+    return prepareCardMetricsContext({
+        selectedDate: state.selectedDate,
+        attendance: raw.attendance,
+        positions: raw.positions,
+        settings: getActivePayrollSettings(state),
+        dayHoursConfig: getActiveDayHours(state),
+        scopeKey: [window.currentUser?.uid, peekEntityScope()]
+    });
+}
+
+export function EmployeeRow(emp, metricsContext = prepareDailyCardMetrics()) {
     const dateKey = getDateKey(state.selectedDate);
     const attKey = `${emp.id}-${dateKey}`;
     const att = state.attendance[attKey];
     const isDetailSelected = getEffectiveAttendanceDetailEmployeeId() === emp.id;
     const watermarkModel = getAttendanceWatermarkModel(emp, att);
     const cardStatus = getAttendanceCardStatus(emp, dateKey, state.attendance);
-    const periodMetrics = buildAttendanceCardPeriodMetrics({
-        employee: emp,
-        selectedDate: state.selectedDate,
-        attendance: state.attendance,
-        positions: state.positions,
-        settings: getActivePayrollSettings(state),
-        dayHoursConfig: getActiveDayHours(state)
-    });
+    const periodMetrics = cardMetricsCache.get(metricsContext, emp._isProxy ? emp._rawTarget : emp);
 
     // ⚡ P4-OPT: Solo regenerar si algo relevante cambió
     // - att.updatedAt: cambia cuando se registra/modifica asistencia de este empleado
@@ -1187,8 +1195,10 @@ export function DayView() {
     const isHoliday = isDayHoliday(state.selectedDate, getActivePayrollSettings(state).holidays);
     const filtered = getFilteredEmployeesForDay();
     const columns = Number(state.attendanceListColumns) === 2 ? 2 : 1;
+    const compact = state.listDisplayMode === 'compact';
+    const metricsContext = compact ? null : prepareDailyCardMetrics();
     const listHTML = filtered.length > 0
-        ? filtered.map(emp => state.listDisplayMode === 'compact' ? EmployeeRowCompact(emp) : EmployeeRow(emp)).join('')
+        ? filtered.map(emp => compact ? EmployeeRowCompact(emp) : EmployeeRow(emp, metricsContext)).join('')
         : EmptyState.render({
             icon: 'personnel',
             title: 'No hay resultados',

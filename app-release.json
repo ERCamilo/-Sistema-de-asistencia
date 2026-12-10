@@ -1,6 +1,14 @@
 {
-  "version": "1.7.181",
+  "version": "1.7.182",
   "changelog": [
+    {
+      "version": "1.7.182",
+      "date": "2026-12-10",
+      "title": "Métricas de asistencia más ágiles",
+      "items": [
+        "La vista diaria reutiliza los cálculos de métricas que no cambian, manteniendo la actualización al modificar registros, jornada, fechas u obra."
+      ]
+    },
     {
       "version": "1.7.181",
       "date": "2026-12-10",

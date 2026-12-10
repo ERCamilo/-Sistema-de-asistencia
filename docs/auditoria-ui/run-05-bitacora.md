@@ -93,3 +93,22 @@ Ronda de carga elevada (560 empleados, dos columnas, tres repeticiones por modo,
 - desktop-compact-2: p50 [66.7, 50.1, 66.6] ms; FPS efectivos [16.4, 19.0, 17.8]; p95 [83.4, 66.7, 83.4] ms.
 
 Se conservaron 24 marcas y 560 filas, gesto 2800px, sin pageerrors. El scroll independiente por sí solo no alcanza el objetivo a esta carga. El benchmark general final (140) terminó con exit 0, 48 marcas exactas, navegación de teclado y 14 escenarios axe sin violaciones. La primera ronda de esa ejecución antecedió al ajuste del minimapa; las dos rondas restantes y la auditoría lo incluyen. No se declara S6 completamente cerrado.
+
+## S8 — caché de métricas diarias (candidato local, 10 dic 2026)
+
+Base: 1de36f79 (#479). Se memoriza únicamente el cálculo puro de métricas de tarjeta normal; no se cambia el diseño, la persistencia, los totales semanales ni el modo compacto. La clave contempla obra, período, hoy, calendario, datos del empleado y registros del rango, incluido el texto visible de la nota seleccionada. El caché se limita a 2048 empleados en un único contexto, se invalida al sustituir el mapa de asistencia e ignora toques LRU sin influencia en el cálculo. No depende de marcas temporales para detectar ediciones.
+
+Chromium CPU 4×, 1440×844, fixture IndexedDB de 140/560 empleados, 24 marcas, nueve invocaciones de DayView en modo normal tras calentamiento. Se ejecutan base y candidato por separado, secuencialmente, sin instrumentar el código de producción. La salida HTML es estable dentro de cada ejecución y de igual longitud entre ramas; no hubo errores de página.
+
+| Empleados | Base p50 | S8 p50 | Reducción |
+| --- | --- | --- | --- |
+| 140 | 108,9 ms | 79,5 ms | 27,0 % |
+| 560 | 441,2 ms | 331,6 ms | 24,8 % |
+
+Datos brutos en A2: /tmp/run05-s8-bench3.log; conductor /tmp/run05-s8-compare.cjs. Esta prueba mide generación HTML de DayView, no latencia extremo a extremo ni FPS. El resultado no resuelve por sí solo el objetivo de desplazamiento en dos columnas ni la carga inicial; S9 permanece pendiente. Tres pruebas focalizadas verifican coincidencia con el cálculo original tras mutaciones sin timestamp, hits sin cambios relevantes y cambio de obra/mapa de asistencia.
+
+Validaciones S8: Jest 798 suites/8213 pruebas, Run4CodeSplitting, lint sin deuda nueva (319/336), precache y build aprobados; manifiesto del HEAD base 1.7.181 aprobado (no equivale a validar un commit S8). Guard Chromium de reposo 5/5. Primera ejecución integral: p50 diario 16,7 ms en tres rondas; 48 marcas persistidas exactamente, pero timeout en espera posterior a eliminar (línea 165), por lo que no se declara integralmente aprobada. Reproducción focalizada separada S8: 48/48 y 3/3 deshacer, sin errores. Base S6 en la misma reproducción focalizada perdió una marca de 48 tras recargar 500 ms después de la acción; este resultado aislado requiere investigar persistencia antes del paint/recarga y no permite atribuir un fallo a S8. axe-core separado 14 escenarios, cero infracciones/desbordamientos. Logs: /tmp/run05-s8-{full,chromium,idle,axe,rapid}.log.
+
+Día del Juicio autorizado: dos jueces independientes GPT-6 Luna (modelo flash no disponible). Juez 1 PASS estático de coherencia/invalidez; juez 2 BLOCK del cierre integral por timeout de borrado, sin atribución probada a S8. Su hipótesis sobre tombstones con present:true no explica por sí sola la reproducción: el escritor local asigna explícitamente present:false. Se conserva el hallazgo defensivo para investigar registros inconsistentes sin ampliar S8. Segunda ejecución integral sin cambios de código: exit 0, 48/48, 3/3 deshacer, scroll/teclado y axe 14/14. El fallo anterior no se oculta; los dos intentos se conservan en /tmp/run05-s8-chromium*.log. S8 se mantiene candidato de revisión, no apto para merge consolidado hasta cerrar S9, las regresiones intermitentes y la matriz completa del workflow.
+
+Reproducción adicional con selector de eliminación restringido a emp-139 y fecha exacta, y 2,5 s de drenaje antes de recarga: tanto S8 como S6 aprobaron 48/48 y 3/3 sin errores. Se observaron el menú y el botón de la fecha correctos en ambos. La ausencia de fallo bajo estas condiciones no confirma la causa del caso intermitente ni la seguridad de una recarga a 500 ms; no se modificó el guion productivo para ocultar fallos. Evidencia: /tmp/run05-s8-targeted.log.
