@@ -1,3 +1,5 @@
+import { preparePettyCashBackupForRestore, sanitizePettyCashForSnapshot } from './SnapshotSanitizer.js';
+import { sameMigrationCopy } from './SchemaMigration.js';
 import { payrollClosureRestoreOptions, resolveRestoredPayrollClosure } from '../features/payroll/PayrollClosureBackup.js';
 /**
  * 💾 INDEXEDDB SERVICE
@@ -1420,16 +1422,119 @@ export class IndexedDBService {
      */
     // A snapshot restore is not a granular attendance edit. Commit all
     // included main records together; no clear() and no silent deduplication.
+    // Explicit financial restore contract. Not used by ordinary save/import;
+    // the snapshot UI must not opt in until remote financial receipts are wired.
+    _prepareSnapshotFinancialRestore(surface){
+        if(!surface||typeof surface!=='object'||Array.isArray(surface))throw Error('Superficie financiera inválida.');
+        const result=payrollClosureRestoreOptions(surface);
+        if(surface.pettyCash!==undefined){
+            const cash=surface.pettyCash;
+            if(!cash||typeof cash!=='object'||Array.isArray(cash))throw Error('Caja Chica incompleta.');
+            for(const col of ['projects','periods','movements']){
+                if(!Array.isArray(cash[col]))throw Error('Colección de Caja Chica incompleta.');
+                const seen=new Set();
+                for(const row of cash[col]){
+                    if(!row||typeof row!=='object'||Array.isArray(row)||typeof row.id!=='string'||!row.id.trim()||
+                        row.id!==row.id.trim()||row.id.includes('/')||row.id==='.'||row.id==='..'||seen.has(row.id)){
+                        throw Error('Identidad de Caja Chica inválida o duplicada.');
+                    }
+                    seen.add(row.id);
+                }
+            }
+            const prepared=preparePettyCashBackupForRestore(cash);
+            result.pettyCash=prepared.pettyCash;
+            result.rawPettyCash=sanitizePettyCashForSnapshot(cash);
+            result.unrecoverableReceiptCount=prepared.unrecoverableReceiptCount;
+        }
+        return result;
+    }
+
+    _mergeSnapshotFinancialRestore(tx,plan,verifyContext,fail){
+        const tasks=[];
+        const safe=fn=>()=>{try{verifyContext();fn();}catch(error){fail(error);}};
+        const read=(store,key,callback)=>{
+            const request=tx.objectStore(store).get(key);
+            request.onsuccess=safe(()=>callback(request.result));
+        };
+        const all=(store,callback)=>{
+            const request=tx.objectStore(store).getAll();
+            request.onsuccess=safe(()=>callback(request.result||[]));
+        };
+        const conflict=()=>Object.assign(Error('La restauración financiera requiere revisar registros divergentes o pendientes.'),{code:'failed-precondition'});
+        let cursor=0;
+        const next=()=>{verifyContext();const task=tasks[cursor++];if(task)task(next);};
+        if(plan.payrollClosures?.length){
+            tasks.push(done=>all('mainSyncOutbox',pending=>{
+                const ids=new Set(plan.payrollClosures.map(c=>c.id));
+                if(pending.some(row=>['pending','dead'].includes(row.status)&&
+                    ['payrollClosure','payrollClosureBundle','payrollRecoveredClosure'].includes(row.kind)&&
+                    ids.has(row.closureId??row.closure?.id)))throw conflict();
+                done();
+            }));
+            for(const closure of plan.payrollClosures)tasks.push(done=>read('payrollClosures',closure.id,existing=>{
+                const merged=resolveRestoredPayrollClosure(existing,closure);
+                if(merged.write)tx.objectStore('payrollClosures').put(this._serializeForIDB(merged.value));
+                done();
+            }));
+        }
+        if(plan.pettyCash){
+            const mapping={projects:'pettyCashProjects',periods:'pettyCashPeriods',movements:'pettyCashMovements'};
+            const ids=new Set(Object.keys(mapping).flatMap(col=>plan.pettyCash[col].map(row=>JSON.stringify([col,row.id]))));
+            tasks.push(done=>all('pettyCashOutbox',pending=>{
+                if(pending.some(row=>['pending','dead'].includes(row.status)&&ids.has(JSON.stringify([row.col,String(row.id)]))))throw conflict();
+                done();
+            }));
+            for(const [col,store] of Object.entries(mapping)){
+                for(let i=0;i<plan.pettyCash[col].length;i++){
+                    const row=plan.pettyCash[col][i],original=plan.rawPettyCash[col][i];
+                    tasks.push(done=>{
+                        const merge=()=>read(store,row.id,existing=>{
+                            if(existing){
+                                // Identical backups are idempotent; never replace an
+                                // existing financial revision or erase a local attachment.
+                                const comparable=sanitizePettyCashForSnapshot({[col]:[existing]})[col][0];
+                                const stripRecovery=value=>{const {receiptRecovery,...rest}=value;return rest;};
+                                if(!sameMigrationCopy(stripRecovery(comparable),stripRecovery(original)))throw conflict();
+                            }else tx.objectStore(store).put(this._serializeForIDB(row));
+                            done();
+                        });
+                        if(col==='projects')merge();
+                        else{
+                            if(typeof row.projectId!=='string'||!row.projectId)throw conflict();
+                            read(mapping.projects,row.projectId,project=>{
+                                if(!project)throw conflict();
+                                if(col==='periods')merge();
+                                else{
+                                    if(typeof row.periodId!=='string'||!row.periodId)throw conflict();
+                                    read(mapping.periods,row.periodId,period=>{
+                                        if(!period||period.projectId!==row.projectId)throw conflict();
+                                        merge();
+                                    });
+                                }
+                            });
+                        }
+                    });
+                }
+            }
+        }
+        safe(next)();
+    }
+
     async saveRestoreMainState(state,options){
         const scope=options.entityScope||captureEntityProjectScope();
+        if(options.restoreFinancialSurface!==undefined&&(typeof options.ensureRestoreCurrent!=='function'||!options.ensureRestoreCurrent()))throw Error('No se verificó el contexto de restauración financiera.');
+        const financial=options.restoreFinancialSurface===undefined?null:this._prepareSnapshotFinancialRestore(options.restoreFinancialSurface);
         await this.init();
         const fields=['employees','positions','leaders','attendance','settings'];
         const stores=scope.enabled?[...fields,'projects']:fields;
+        if(financial?.payrollClosures?.length)stores.push('payrollClosures','mainSyncOutbox');
+        if(financial?.pettyCash)stores.push('pettyCashProjects','pettyCashPeriods','pettyCashMovements','pettyCashOutbox');
         return new Promise((resolve,reject)=>{
             const tx=this.db.transaction(stores,'readwrite');
             let failure;
             const result={employees:state.employees.length,positions:state.positions.length,leaders:state.leaders.length,
                 attendance:Object.keys(state.attendance).length,deduplicated:0,orphanWritesSkipped:0};
+            if(financial)result.financialRestore={localOnly:true,unrecoverableReceiptCount:financial.unrecoverableReceiptCount||0};
             const fail=error=>{failure=error;try{tx.abort();}catch(_){}};
             tx.oncomplete=()=>resolve(result);
             tx.onabort=tx.onerror=()=>reject(failure||tx.error||Error('Restauración local incompleta.'));
@@ -1456,6 +1561,7 @@ export class IndexedDBService {
                                 tx.objectStore('attendance').put(this._serializeForIDB({...row,key,...(keys.has(key)||row.recoveryProtected?{recoveryProtected:true}:{})}));
                             }
                             tx.objectStore('settings').put(this._serializeForIDB({...state.settings,key:'app'}));
+                            if(financial)this._mergeSnapshotFinancialRestore(tx,financial,verifyContext,fail);
                         }catch(error){fail(error);}
                     };
                 }catch(error){fail(error);}
