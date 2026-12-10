@@ -69,3 +69,27 @@ La puerta estricta falla en las tres rondas diarias frente al tope de 17,5 ms po
 Chromium confirmó las 48 marcas únicas sin extras tras recarga y los tres registros del escenario rápido. axe-core pasó las 14 combinaciones con cero infracciones y desbordamientos. La segunda ejecución de las comprobaciones Chromium del workflow dio 16/16 y el laboratorio Auth/Firestore pasó 13/13. El manifiesto de release pasa tanto para el HEAD publicado como para la versión de trabajo preparada en un índice temporal, con origin/pre-produccion en 4149dd21 y versión 1.7.178.
 
 La última ejecución de Jest pasó 796 suites y 8.200 pruebas, incluida Run4CodeSplitting. También pasaron lint:state (319 escrituras frente a 336 del baseline), el precache y la compilación.
+
+## S6 — lista diaria con scroll independiente (candidato local, 10 dic 2026)
+
+Base de evaluación: bac24523 (#477, LRU y guard de render). En escritorio desde 1024px y viewport de al menos 600px, la lista usa un alto máximo relativo al viewport y encabezado, con desplazamiento vertical independiente; la página mantiene disponibles el resumen y los filtros. En móvil conserva desplazamiento de página. El minimapa se sitúa en el espacio entre lista y detalle. El botón Ir arriba es nativo, restaura ambos offsets, respeta reducción de movimiento y devuelve foco a la lista cuando se activa desde teclado. La lista es una región etiquetada y enfocada por teclado.
+
+140 empleados, CPU4×, 1440×844, 24 marcas y gesto 2800px. Se alinea la lista al viewport antes del gesto. Tres rondas independientes por modo en el diagnóstico de tarjetas (alternando modos sobre la misma sesión).
+
+| Modo | p50 ms por cuadro, tres rondas | FPS efectivos (rango) |
+| --- | --- | --- |
+| Normal 1 columna | 16,7 / 16,7 / 16,7 | 50,6–51,7 |
+| Normal 2 columnas | 16,7 / 16,7 / 16,7 | 46,4–49,6 |
+| Reducida 1 columna | 16,7 / 16,7 / 16,7 | 43,0–45,0 |
+| Reducida 2 columnas | 33,3 / 16,7 / 33,3 | 32,9–43,0 |
+
+El p50 de la configuración predeterminada alcanzó 16,7 ms y se verificaron las 48 marcas exactas y los tres casos de interacción rápida. El modo compacto de dos columnas aún no cumple consistentemente. El ajuste final del minimapa se valida en la ronda posterior. La prueba de teclado espera el final del desplazamiento nativo de End antes de activar Ir arriba. Se comprobó el retorno al principio y axe-core sin violaciones ni desbordamientos en 14 combinaciones. Jest 797 suites, 8210 pruebas, lint y build/precache en verde.
+
+Este candidato no es una aprobación de merge. Falta validación completa de desplazamiento táctil, restauración de posición y cambio de obra en el nuevo contenedor, evaluación de listas grandes, y decidir S8/S9 después de integrar las reparaciones #476 y #477. Las métricas de tarjeta de la ronda inicial se conservaron en /tmp/sa-run05-s6-modes/results.jsonl en A2.
+
+Ronda de carga elevada (560 empleados, dos columnas, tres repeticiones por modo, alturas naturales):
+
+- desktop-relaxed-2: p50 [33.3, 66.7, 33.4] ms; FPS efectivos [29.9, 12.5, 21.6]; p95 [66.7, 183.4, 83.4] ms.
+- desktop-compact-2: p50 [66.7, 50.1, 66.6] ms; FPS efectivos [16.4, 19.0, 17.8]; p95 [83.4, 66.7, 83.4] ms.
+
+Se conservaron 24 marcas y 560 filas, gesto 2800px, sin pageerrors. El scroll independiente por sí solo no alcanza el objetivo a esta carga. El benchmark general final (140) terminó con exit 0, 48 marcas exactas, navegación de teclado y 14 escenarios axe sin violaciones. La primera ronda de esa ejecución antecedió al ajuste del minimapa; las dos rondas restantes y la auditoría lo incluyen. No se declara S6 completamente cerrado.

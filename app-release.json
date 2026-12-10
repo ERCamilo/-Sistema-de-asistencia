@@ -1,6 +1,15 @@
 {
-  "version": "1.7.180",
+  "version": "1.7.181",
   "changelog": [
+    {
+      "version": "1.7.181",
+      "date": "2026-12-10",
+      "title": "Desplazamiento de Asistencia en escritorio",
+      "items": [
+        "La lista diaria de empleados tiene desplazamiento independiente en pantallas amplias.",
+        "El botón Ir arriba permite volver al comienzo de la lista y de la página, también desde teclado."
+      ]
+    },
     {
       "version": "1.7.180",
       "date": "2026-12-10",

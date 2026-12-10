@@ -1208,7 +1208,7 @@ export function DayView() {
             ${PositionFilters()}
 
             <div id="day-view-list-parent" class="att-list-parent">
-                <div id="day-view-list" data-preserve-scroll="attendance-day-list" class="employee-list employee-list-cols-${columns} ${state.listDisplayMode === 'compact' ? 'compact-list' : ''} sticky-table-container modern-scroll">
+                <div id="day-view-list" data-preserve-scroll="attendance-day-list" tabindex="0" role="region" aria-label="Lista de empleados de asistencia" class="employee-list employee-list-cols-${columns} ${state.listDisplayMode === 'compact' ? 'compact-list' : ''} sticky-table-container modern-scroll">
                     ${listHTML}
                 </div>
                 ${ScrollService.renderIndicators(filtered, true)}

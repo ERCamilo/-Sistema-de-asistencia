@@ -15,7 +15,8 @@ import { hydrateApplicationAndInitializeWeather } from './modules/core/StartupOr
 import { attendanceSyncTracker } from './modules/services/AttendanceSyncTracker.js';
 import { BatchedSaver, shouldReleaseApplyingFlag } from './modules/utils/BatchedSaver.js';
 import { Header } from './modules/ui/Header.js';
-import { syncBackToTop } from './modules/ui/BackToTop.js';
+import { syncBackToTop, getAttendanceScrollOffset, scrollAttendanceToTop } from './modules/ui/BackToTop.js';
+import { DOMDiff } from './modules/utils/DOMDiff.js';
 import { debug } from './modules/utils/Debug.js';
 
 // debug está disponible globalmente (window.debug) — usar `debug.enable()` desde
@@ -7068,6 +7069,11 @@ function updateCompactControlsOnScroll() {
     stateManager.getState().isScrolled = show;
     compactControls?.classList.toggle('visible', show && onAttendance);
     compactScrollY = scrollY;
+    syncBackToTopForCurrentScroll();
+}
+
+function syncBackToTopForCurrentScroll() {
+    const scrollY = Math.max(window.scrollY, getAttendanceScrollOffset(document));
     syncBackToTop(document, { enabled: state.settings?.scrollTopButton === true, scrollY });
 }
 
@@ -8222,13 +8228,23 @@ function _initOutgoingConflictGuard() {
 function initBackToTop() {
     if (document.getElementById('backToTop')) return;
 
-    const btn = document.createElement('div');
+    const btn = document.createElement('button');
+    btn.type = 'button';
     btn.className = 'back-to-top';
     btn.id = 'backToTop';
-    btn.innerHTML = icons.get('chevron-up', { size: 22 });
+    DOMDiff.apply(btn, icons.get('chevron-up', { size: 22 }));
+    btn.setAttribute('aria-label', 'Ir arriba');
     btn.title = 'Ir arriba';
-    btn.onclick = () => window.scrollTo({ top: 0, behavior: 'smooth' });
+    btn.onclick = event => {
+        if (event.detail === 0) document.getElementById('day-view-list')?.focus({ preventScroll: true });
+        scrollAttendanceToTop(document, window,
+            window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth');
+    };
     document.body.appendChild(btn);
     // Oculto salvo que el ajuste `scrollTopButton` esté activo.
-    syncBackToTop(document, { enabled: state.settings?.scrollTopButton === true, scrollY: window.scrollY });
+    document.addEventListener('scroll', event => {
+        if (event.target.id === 'day-view-list') syncBackToTopForCurrentScroll();
+    }, { capture: true, passive: true });
+    eventBus.on('render:complete', syncBackToTopForCurrentScroll);
+    syncBackToTopForCurrentScroll();
 }

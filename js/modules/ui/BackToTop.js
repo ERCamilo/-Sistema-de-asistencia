@@ -13,6 +13,19 @@ export function syncBackToTop(doc, { enabled, scrollY } = {}) {
     btn.classList.toggle('visible', visible);
     const hidden = enabled !== true;
     if (btn.hidden !== hidden) btn.hidden = hidden;
+    const tabIndex = visible ? 0 : -1;
+    if (btn.tabIndex !== tabIndex) btn.tabIndex = tabIndex;
     const ariaHidden = String(!visible);
     if (btn.getAttribute('aria-hidden') !== ariaHidden) btn.setAttribute('aria-hidden', ariaHidden);
+}
+
+/** The daily list may scroll independently on larger viewports. */
+export function getAttendanceScrollOffset(doc) {
+    return Math.max(0, doc?.getElementById?.('day-view-list')?.scrollTop || 0);
+}
+
+export function scrollAttendanceToTop(doc, win, behavior = 'smooth') {
+    const list = doc?.getElementById?.('day-view-list');
+    if (list?.scrollTop) list.scrollTo({ top: 0, behavior });
+    win.scrollTo({ top: 0, behavior });
 }
