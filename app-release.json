@@ -1,6 +1,14 @@
 {
-  "version": "1.7.178",
+  "version": "1.7.180",
   "changelog": [
+    {
+      "version": "1.7.180",
+      "date": "2026-12-10",
+      "title": "Tarjetas de asistencia sin actualizaciones continuas",
+      "items": [
+        "Consultar las asistencias ya no vuelve a dibujar toda la pantalla por actualizar la fecha de último acceso de los registros. Se conserva la política de retención de datos."
+      ]
+    },
     {
       "version": "1.7.178",
       "date": "2026-12-08",

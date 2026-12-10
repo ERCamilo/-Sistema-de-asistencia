@@ -268,6 +268,47 @@ async function benchmark(page, iteration, perfFailures) {
     }
 }
 
+// A render must not enqueue another render just by reading attendance.
+// Exercise real UI with marked records (an empty fixture hides the defect).
+async function checkIdleAttendanceRenders(page) {
+    await page.evaluate(async () => {
+        const { eventBus } = await import('/js/modules/core/Events.js');
+        window.run05IdleRenders = 0;
+        eventBus.on('render:complete', () => window.run05IdleRenders++);
+    });
+    const modes = [
+        ['day', 'relaxed', 1], ['day', 'compact', 1],
+        ['day', 'relaxed', 2], ['day', 'compact', 2], ['week', 'relaxed', 1]
+    ];
+    for (const [mode, size, columns] of modes) {
+        await page.evaluate(async ({mode, size, columns}) => {
+            window.changeViewMode(mode);
+            if (mode === 'day') {
+                window.setAttendanceCardSize(size);
+                window.setAttendanceListColumns(columns);
+            }
+            window.scrollTo({top: 0, left: 0, behavior: 'instant'});
+        }, {mode, size, columns});
+        await page.waitForFunction(({mode,size,columns}) => {
+            if (mode === 'week') return !!document.querySelector('#week-view-list');
+            const list = document.querySelector('#day-view-list');
+            return list?.classList.contains('employee-list-cols-' + columns)
+                && list.querySelector('.employee-row')?.classList.contains('employee-row-compact') === (size === 'compact');
+        }, {}, {mode,size,columns});
+        // Let the undo notification, saves and view-switch work finish.
+        await sleep(6500);
+        const before = await page.evaluate(() => ({
+            count: window.run05IdleRenders,
+            records: Object.values(window.App.state.attendance).filter(r => r.present).length
+        }));
+        assert.ok(before.records >= 24, 'Regression fixture needs actual attendance');
+        await sleep(2500);
+        const after = await page.evaluate(() => window.run05IdleRenders);
+        assert.equal(after - before.count, 0, mode + '/' + size + '/' + columns + ': render loop in idle');
+        console.log('IDLE_RENDER_PASS', mode, size, columns);
+    }
+}
+
 async function persistAndCheck(page, expectedMarks) {
     await sleep(500);
     await page.reload({ waitUntil: 'networkidle2' });
@@ -292,8 +333,18 @@ async function persistAndCheck(page, expectedMarks) {
     try {
         const { page, errors } = await openApp(browser, origin, viewport);
         const perfFailures = [];
+        if (process.env.RUN05_IDLE_ONLY === '1') {
+            const daily = await checks(page, 'day');
+            assert.equal(daily.employees, 140);
+            assert.ok(daily.results.every(r => r.marked));
+            await checks(page, 'week', daily.results[0].expected.date);
+            await checkIdleAttendanceRenders(page);
+            assert.deepEqual(errors, [], 'Errores del navegador');
+            return;
+        }
         if (!process.env.RUN05_AXE_ONLY) {
             const expectedMarks = await benchmark(page, 1, perfFailures);
+            await checkIdleAttendanceRenders(page);
             for (const iteration of [2, 3]) {
                 const context = await browser.createBrowserContext();
                 try {
