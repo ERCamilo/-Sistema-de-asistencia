@@ -4985,3 +4985,15 @@ button:is(.employee-name, .employee-compact-name, .week-employee-name, .week-che
         white-space: normal;
     }
 }
+
+/* S9: bounded desktop window; native list remains the accessible fallback. */
+.att-virtual-list { overflow-anchor: none; }
+.att-virtual-list > .employee-row { content-visibility: visible; }
+.att-virtual-spacer {
+    grid-column: 1 / -1;
+    height: attr(data-height px, 0px);
+    min-height: 0;
+    pointer-events: none;
+}
+.att-virtual-spacer[data-height="0"] { display: none; }
+.att-virtual-toggle { margin-block: 6px; justify-self: start; min-height: 44px; }

@@ -13,3 +13,7 @@ La mutación usa las reglas vigentes de Asistencia. La vista actual actualiza la
 ## Verificación
 
 Medir diario y semanal en Chromium con fixture sintético y throttling CDP 4×. Registrar tamaño de muestra, latencias, frames y condiciones. Verificar teclado y texto al 200% además de axe-core. Registrar los resultados y la trazabilidad en la bitácora por requisito.
+
+## S9 — ventana adaptativa de lista diaria
+
+Candidato experimental: activar solo con >= 240 empleados filtrados, dos columnas, escritorio >= 1024 × 600 y soporte de ResizeObserver y CSS attr() tipado. No se ha determinado el umbral óptimo. La ventana usa pares de tarjetas, un mapa de alturas medidas, estimación mediana inicial, espaciadores con atributos numéricos y un margen de precarga. Los nodos existentes se reutilizan por ID; los nuevos se generan por los renderizadores originales. Los cambios en fechas, filtros, obra o tamaño reinician las medidas. El usuario puede mostrar la lista completa; Tab y navegación de voz garantizan acceso a empleados no montados. En puntero, al salir de la ventana, el foco puede desplazarse a la región estable sin alterar el scroll. En teclado se conserva mediante lista completa. Mantener totales, minimapa y acciones masivas sobre la lista filtrada completa, no sobre la ventana.

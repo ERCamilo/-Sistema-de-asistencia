@@ -1,6 +1,15 @@
 {
-  "version": "1.7.182",
+  "version": "1.7.183",
   "changelog": [
+    {
+      "version": "1.7.183",
+      "date": "2026-12-11",
+      "title": "Desplazamiento adaptativo de Asistencia",
+      "items": [
+        "Las listas diarias grandes de dos columnas en escritorio montan solo las tarjetas cercanas a la zona visible.",
+        "Se conserva la lista completa en móvil y para la navegación por teclado o voz."
+      ]
+    },
     {
       "version": "1.7.182",
       "date": "2026-12-10",

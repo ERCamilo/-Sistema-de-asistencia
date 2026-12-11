@@ -8,3 +8,7 @@
 - [ ] Repetir la comprobación del manifiesto contra HEAD después del commit autorizado.
 - [x] Actualizar bitácora con código, pruebas y evidencia por requisito.
 - [ ] Solicitar cada confirmación de Día del Juicio, commit, push y PR.
+
+- [x] S9: ventana adaptativa provisional, alturas variables, reutilización de nodos y fallback de teclado/móvil.
+- [x] S9: pruebas unitarias y comprobación de aplicación real con 560 empleados, filtro, última fila, teclado, cambio a móvil y recarga.
+- [ ] S9: cerrar evidencia de cuadros vacíos, fluidez sostenida, latencia de acciones, persistencia inmediata y revisión independiente; no declarar aceptación consolidada.

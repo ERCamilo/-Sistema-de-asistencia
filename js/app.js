@@ -32,7 +32,7 @@ import {
     DayView, WeekView, StatsGrid, Legend, PositionFilters, SearchBar, AttendanceBulkActions,
     WeekViewTotalsRow, updateWeekCell, updateDayCheckControl, renderSkeleton,
     DateControls, DateControlsCompact, getDayHours, getFilteredEmployeesForDay,
-    shouldShowCompactDayControls,
+    shouldShowCompactDayControls, revealVirtualAttendanceEmployee,
     usesAttendanceDetailPanel, getPeriodViewDates
 } from './modules/ui/AttendanceUI.js';
 import { CalendarView } from './modules/ui/components/CalendarView.js';
@@ -1325,6 +1325,7 @@ const voiceAdapter = {
             isAllowed: employee => !!uid && auth.currentUser?.uid === uid && JSON.stringify(peekEntityScope()) === project && entityInScope(employee),
             isListed: employee => getFilteredEmployeesForDay().some(item => item.id === employee.id),
             openDetail: id => window.viewAttendanceEmployee(id),
+            reveal: revealVirtualAttendanceEmployee,
             reducedMotion: window.matchMedia('(prefers-reduced-motion: reduce)').matches,
             notify: (message, type) => window.showNotification?.(message, type)
         });

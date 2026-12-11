@@ -496,6 +496,7 @@ self.SW_PRECACHE_MANIFEST = [
     "./js/modules/ui/AttendanceDetailPanel.js",
     "./js/modules/ui/AttendanceHandlers.js",
     "./js/modules/ui/AttendanceUI.js",
+    "./js/modules/ui/AttendanceVirtualList.js",
     "./js/modules/ui/BackToTop.js",
     "./js/modules/ui/CloudReconcileModal.js",
     "./js/modules/ui/DataOpsModals.js",

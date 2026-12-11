@@ -1,3 +1,6 @@
+import { createAttendanceVirtualList } from './AttendanceVirtualList.js';
+import { eventBus } from '../core/Events.js';
+import { attendanceSyncTracker } from '../services/AttendanceSyncTracker.js';
 import { DOMDiff } from '../utils/DOMDiff.js';
 import { effectivePositionLeaderId, resolveEmployeePositionTerms } from '../features/employees/EmployeePositionAssignments.js';
 /**
@@ -52,6 +55,7 @@ function workRestDayFactor(employee, position, record) {
 // 🎯 EVENT DELEGATION (data-action)
 // ============================================
 const _ACTION_MAP = {
+    'toggle-attendance-virtual': () => virtualAttendance.toggle(),
     'change-date': (delta) => window.changeDate?.(parseFloat(delta)),
     'change-period-page': (delta) => window.changePeriodPage?.(parseInt(delta, 10)),
     'change-view-mode': (mode) => window.changeViewMode?.(mode),
@@ -1191,14 +1195,32 @@ export function EmployeeRowCompact(emp) {
  * 📅 Vista Diaria Principal (DayView)
  * Se eliminó el uso de setTimeout + renderInChunks para prevenir parpadeos en renderizado reactivo.
  */
+const virtualAttendance = createAttendanceVirtualList({
+    onMount: () => attendanceSyncTracker.reapplyPending(),
+    onModeChange: () => window.render?.()
+});
+eventBus.on('render:complete', () => virtualAttendance.mount());
+
+export function revealVirtualAttendanceEmployee(employeeId) {
+    if (!document.getElementById('emp-row-' + employeeId)) virtualAttendance.showAll();
+}
+
+function renderDailyRows(employees, compact) {
+    const metricsContext = compact ? null : prepareDailyCardMetrics();
+    return employees.map(emp => compact ? EmployeeRowCompact(emp) : EmployeeRow(emp, metricsContext)).join('');
+}
+
 export function DayView() {
     const isHoliday = isDayHoliday(state.selectedDate, getActivePayrollSettings(state).holidays);
     const filtered = getFilteredEmployeesForDay();
     const columns = Number(state.attendanceListColumns) === 2 ? 2 : 1;
     const compact = state.listDisplayMode === 'compact';
-    const metricsContext = compact ? null : prepareDailyCardMetrics();
-    const listHTML = filtered.length > 0
-        ? filtered.map(emp => compact ? EmployeeRowCompact(emp) : EmployeeRow(emp, metricsContext)).join('')
+    const virtual = virtualAttendance.prepare({
+        employees: filtered, columns, compact, scope: peekEntityScope(),
+        date: getDateKey(state.selectedDate), renderRows: employees => renderDailyRows(employees, compact)
+    });
+    const listHTML = virtual.active ? virtual.html : filtered.length > 0
+        ? renderDailyRows(filtered, compact)
         : EmptyState.render({
             icon: 'personnel',
             title: 'No hay resultados',
@@ -1217,8 +1239,9 @@ export function DayView() {
             </div>
             ${PositionFilters()}
 
+            ${virtual.available ? `<button type="button" class="att-virtual-toggle btn" data-att-action="toggle-attendance-virtual" aria-controls="day-view-list">${virtual.active ? 'Mostrar lista completa' : 'Activar lista optimizada'}</button>` : ''}
             <div id="day-view-list-parent" class="att-list-parent">
-                <div id="day-view-list" data-preserve-scroll="attendance-day-list" tabindex="0" role="region" aria-label="Lista de empleados de asistencia" class="employee-list employee-list-cols-${columns} ${state.listDisplayMode === 'compact' ? 'compact-list' : ''} sticky-table-container modern-scroll">
+                <div id="day-view-list" data-preserve-scroll="attendance-day-list" tabindex="0" role="region" aria-label="Lista de empleados de asistencia" class="employee-list ${virtual.active ? 'att-virtual-list' : ''} employee-list-cols-${columns} ${state.listDisplayMode === 'compact' ? 'compact-list' : ''} sticky-table-container modern-scroll">
                     ${listHTML}
                 </div>
                 ${ScrollService.renderIndicators(filtered, true)}

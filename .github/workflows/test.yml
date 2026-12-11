@@ -67,6 +67,11 @@ jobs:
           RUN05_IDLE_ONLY: '1'
         run: node scripts/check-run05-attendance.cjs
 
+      - name: Attendance adaptive window in Chromium (Run 05 S9)
+        env:
+          CHROMIUM_PATH: /usr/bin/google-chrome
+        run: node scripts/check-run05-virtual.cjs
+
       - name: Settings layout in Chromium
         env:
           CHROMIUM_PATH: /usr/bin/google-chrome
