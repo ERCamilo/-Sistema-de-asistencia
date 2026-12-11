@@ -13,6 +13,17 @@ if (!window.requestIdleCallback) {
     window.cancelIdleCallback = (id) => clearTimeout(id);
 }
 
+// jsdom exposes getRandomValues but not SubtleCrypto. Use real Node WebCrypto
+// for browser checksum tests, including cross-realm byte arrays.
+if (!globalThis.crypto?.subtle) {
+    const {webcrypto}=require('node:crypto');
+    Object.defineProperty(globalThis.crypto,'subtle',{configurable:true,value:webcrypto.subtle});
+}
+if(typeof globalThis.TextEncoder==='undefined'){
+    const {TextEncoder,TextDecoder}=require('node:util');
+    Object.assign(globalThis,{TextEncoder,TextDecoder});
+}
+
 // app.js llama a window.render() desde AppState; lo dejamos como no-op
 if (!window.render) {
     window.render = () => {};

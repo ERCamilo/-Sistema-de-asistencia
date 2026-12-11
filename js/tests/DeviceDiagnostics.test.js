@@ -102,3 +102,33 @@ test('apertura bloqueada o tardía termina y cierra una conexión que llega desp
     expect((await result).available).toBe(false);
     request.result = { close }; request.onsuccess(); expect(close).toHaveBeenCalledTimes(1);
 });
+
+test('F02.4e: diagnostic measures durable queue pressure without exposing payload or owner', async () => {
+    const db=await open(idb,'attendance-app-db',['mainSyncOutbox']);
+    const rows=[
+        {kind:'entities',status:'pending',ownerUid:'fixture-A',employees:[{id:'a',name:'private-person'}],ts:100},
+        {kind:'entities',status:'dead',ownerUid:'fixture-B',employees:[{id:'b',name:'private-person'}],ts:200},
+        {kind:'entities',status:'pending',employees:[{id:'c',name:'private-person'}],ts:300},
+        {kind:'daily',status:'pending',records:{},ts:400}
+    ];
+    await write(db,{mainSyncOutbox:rows});db.close();
+    const result=await measureDeviceStorage({indexedDB:idb,storage,includeOutbox:true,navigator:{storage:{estimate:async()=>({usage:95,quota:100})}}});
+    expect(result.outbox).toMatchObject({available:true,entries:4,unownedEntities:1,estimatedBytes:expect.any(Number),pressure:'critical'});
+    expect(JSON.stringify(result.outbox)).not.toMatch(/private-person|fixture-A|fixture-B/);
+    expect((await measureSyncQueues({indexedDB:idb,entityDetails:true,ownerUid:'fixture-A'})).entities).toEqual({ownPending:1,ownFailed:0,foreign:1,unowned:1});
+    expect((await measureSyncQueues({indexedDB:idb,entityDetails:true,ownerUid:'fixture-B'})).entities).toEqual({ownPending:0,ownFailed:1,foreign:1,unowned:1});
+});
+
+test('F02.4e: advisory pressure does not discard pending records, including old legacy',async()=>{
+    const db=await open(idb,'attendance-app-db',['mainSyncOutbox']);
+    await write(db,{mainSyncOutbox:Array.from({length:1000},(_,i)=>({kind:'entities',status:'pending',ts:i+1,employees:[{id:'e'+i}]}))});
+    db.close();
+    const result=await measureDeviceStorage({indexedDB:idb,storage,includeOutbox:true,navigator:{}});
+    expect(result.outbox).toMatchObject({entries:1000,unownedEntities:1000,pressure:'warning'});
+    expect((await measureSyncQueues({indexedDB:idb})).pending).toBe(1000);
+});
+
+test('F02.4e: inaccessible outbox never appears empty or healthy',async()=>{
+    const result=await measureDeviceStorage({indexedDB:{open(){throw Error('blocked');}},storage,includeOutbox:true,navigator:{}});
+    expect(result.outbox).toMatchObject({available:false,entries:null,estimatedBytes:null,pressure:'unknown'});
+});

@@ -1,0 +1,609 @@
+import 'fake-indexeddb/auto';
+import { IndexedDBService } from 'actual/services/IndexedDBService.js';
+import { MainSyncStore } from '../modules/services/MainSyncStore.js';
+import indexedDBService from '../modules/services/IndexedDBService.js';
+import { claimLocalOwnership } from '../modules/services/LocalDataOwner.js';
+import { auth } from '../modules/data/firebase.js';
+import { EmployeeRepository } from '../modules/services/EmployeeRepository.js';
+import { PositionRepository } from '../modules/services/PositionRepository.js';
+import { LeaderRepository } from '../modules/services/LeaderRepository.js';
+import FirebaseService, { _testResetAuthGeneration } from 'actual/services/FirebaseService.js';
+if (!globalThis.structuredClone) globalThis.structuredClone = value => JSON.parse(JSON.stringify(value));
+const OUTBOX='mainSyncOutbox';
+const employees=Array.from({length:5},(_,i)=>({id:'e'+i,updatedAt:1000}));
+const success=items=>({written:items.length,saved:items,failed:[]});
+let db,dbName,seq=0;
+function bind(service){
+    for(const method of ['getAll','get','update','delete','clear','atomicMutate','replacePendingOutbox','enqueueRestoreBatch','consumeRestoreReceipt','commitEntityOutbox','clearOutboxForAuthTransition','acquireLease','renewLease','releaseLease']){
+        indexedDBService[method].mockImplementation((...args)=>service[method](...args));
+    }
+    if(indexedDBService.enqueueEntityOutbox)indexedDBService.enqueueEntityOutbox.mockImplementation((...args)=>service.enqueueEntityOutbox(...args));
+}
+function guards(){
+    return {hasSession:()=>true,isApplyingRemote:()=>false,isPaused:()=>false,cloudWatermark:()=>0,captureEntityContext:()=>FirebaseService.captureEntitySyncContext(),isEntityContextCurrent:c=>FirebaseService.isEntitySyncContextCurrent(c),
+        saveEntities:(...args)=>FirebaseService.saveEntities(...args),onCloudResult:jest.fn()};
+}
+beforeEach(async()=>{
+    jest.clearAllMocks();localStorage.clear();auth.currentUser={uid:'fixture-A'};claimLocalOwnership('fixture-A');_testResetAuthGeneration();FirebaseService.resetEntityUploadTrackers();
+    dbName='partial397-'+(++seq);db=new IndexedDBService(dbName);await db.init();bind(db);
+    jest.spyOn(PositionRepository,'saveMany').mockImplementation(async items=>success(items));
+    jest.spyOn(LeaderRepository,'saveMany').mockImplementation(async items=>success(items));
+});
+afterEach(()=>{db.db?.close();jest.restoreAllMocks();auth.currentUser=null;localStorage.clear();});
+test('F02.2: committed partial result survives DB reopen and loss of upload watermark',async()=>{
+    let fail=true;const emp=jest.spyOn(EmployeeRepository,'saveMany').mockImplementation(async items=>{
+        const saved=fail?items.filter(e=>e.id!=='e2'):items;
+        return {written:saved.length,saved,failed:fail?[{id:'e2',code:'unavailable'}]:[]};
+    });
+    await MainSyncStore.enqueueEntities(employees,[],[],3,"fixture-A");
+    const g=guards();await MainSyncStore.flush(g);
+    expect(await db.getAll(OUTBOX)).toMatchObject([{status:'pending',attempts:1,employees:[employees[2]]}]);
+    db.db.close();db=new IndexedDBService(dbName);await db.init();bind(db);
+    FirebaseService.resetEntityUploadTrackers();fail=false;
+    await MainSyncStore.flush(g);
+    expect(emp.mock.calls[1][0]).toEqual([employees[2]]);
+    expect(await db.getAll(OUTBOX)).toEqual([]);
+});
+test('F02.2: new roster enqueue cannot delete an already attempted unresolved entry',async()=>{
+    jest.spyOn(EmployeeRepository,'saveMany').mockImplementation(async items=>({written:0,saved:[],failed:items.map(e=>({id:e.id,code:'unavailable'}))}));
+    await MainSyncStore.enqueueEntities([employees[0]],[],[],3,"fixture-A");
+    await MainSyncStore.flush(guards());
+    await MainSyncStore.enqueueEntities([employees[1]],[],[],3,"fixture-A");
+    const rows=await db.getAll(OUTBOX);
+    expect(rows).toHaveLength(2);
+    expect(rows.map(r=>r.employees[0].id)).toEqual(['e0','e1']);
+});
+test('F02.2: failure to enqueue a replacement does not destroy the previous durable entry',async()=>{
+    await MainSyncStore.enqueueEntities([employees[0]],[],[],3,"fixture-A");
+    // Force a synchronous serialization failure during the replacement transaction.
+    const serialize=jest.spyOn(db,'_serializeForIDB').mockImplementationOnce(()=>{throw Error('fixture serialization failure');});
+    await expect(MainSyncStore.enqueueEntities([employees[1]],[],[],3,"fixture-A")).rejects.toThrow('fixture serialization failure');
+    serialize.mockRestore();
+    expect(await db.getAll(OUTBOX)).toMatchObject([{employees:[employees[0]]}]);
+});
+
+test('F02.2: successful employee checkpoint survives subsequent position failure and reopen',async()=>{
+    const emp=jest.spyOn(EmployeeRepository,'saveMany').mockImplementation(async items=>success(items));
+    const positions=[{id:'p0',updatedAt:1000}];
+    PositionRepository.saveMany.mockRejectedValueOnce(Object.assign(Error('fixture offline'),{code:'unavailable'}));
+    await MainSyncStore.enqueueEntities(employees,positions,[],3,"fixture-A");
+    await MainSyncStore.flush(guards());
+    expect(await db.getAll(OUTBOX)).toMatchObject([{employees:[],positions,status:'pending'}]);
+    db.db.close();db=new IndexedDBService(dbName);await db.init();bind(db);
+    FirebaseService.resetEntityUploadTrackers();
+    await MainSyncStore.flush(guards());
+    expect(emp).toHaveBeenCalledTimes(1);
+    expect(await db.getAll(OUTBOX)).toEqual([]);
+});
+
+test('F02.2: failed checkpoint never reports full cloud success; original remains retryable',async()=>{
+    jest.spyOn(EmployeeRepository,'saveMany').mockImplementation(async items=>success(items));
+    const commit=db.commitEntityOutbox.bind(db);
+    indexedDBService.commitEntityOutbox.mockImplementation((key,patch,ownerUid,expectedStatus,lease)=>{
+        if(patch&&Array.isArray(patch.employees))return Promise.reject(Error('fixture storage failure'));
+        return commit(key,patch,ownerUid,expectedStatus,lease);
+    });
+    await MainSyncStore.enqueueEntities(employees,[],[],3,"fixture-A");
+    const g=guards();await MainSyncStore.flush(g);
+    expect(g.onCloudResult.mock.calls.some(([ok])=>ok)).toBe(false);
+    expect(await db.getAll(OUTBOX)).toMatchObject([{employees,status:'pending',attempts:1}]);
+});
+
+test('F02.2: purge while SDK write is pending never resurrects its outbox row',async()=>{
+    let release,entered;
+    const started=new Promise(resolve=>{entered=resolve;});
+    const pending=new Promise(resolve=>{release=resolve;});
+    jest.spyOn(EmployeeRepository,'saveMany').mockImplementation(()=>{entered();return pending;});
+    await MainSyncStore.enqueueEntities(employees,[],[],3,"fixture-A");
+    const g=guards(),flush=MainSyncStore.flush(g);
+    await started;await MainSyncStore.clearAll();release(success(employees));await flush;
+    expect(await db.getAll(OUTBOX)).toEqual([]);
+    expect(g.onCloudResult.mock.calls.some(([ok])=>ok)).toBe(false);
+});
+
+test('F02.2: replacement in a second DB connection preserves the row already claimed for cloud sync',async()=>{
+    let release,entered;
+    const started=new Promise(resolve=>{entered=resolve;});
+    const pending=new Promise(resolve=>{release=resolve;});
+    jest.spyOn(EmployeeRepository,'saveMany').mockImplementation(()=>{entered();return pending;});
+    await MainSyncStore.enqueueEntities(employees,[],[],3,"fixture-A");
+    const g=guards(),flush=MainSyncStore.flush(g);await started;
+    const peer=new IndexedDBService(dbName);await peer.init();
+    try{
+        await peer.enqueueEntityOutbox({kind:'entities',ownerUid:'fixture-A',employees:[{id:'new',updatedAt:2000}],positions:[],leaders:[],schemaVersion:3,status:'pending',ts:2000});
+        expect(await peer.getAll(OUTBOX)).toHaveLength(2);
+        release({written:4,saved:employees.filter(e=>e.id!=='e2'),failed:[{id:'e2',code:'unavailable'}]});
+        await flush;
+        expect((await peer.getAll(OUTBOX)).map(row=>row.employees.map(e=>e.id))).toEqual([['e2'],['new']]);
+    }finally{peer.db.close();}
+});
+
+test('F02.3: coalescing and checkpoints cannot overwrite another owner or adopt legacy rows',async()=>{
+    await MainSyncStore.enqueueEntities([employees[0]],[],[],3,"fixture-A");
+    await db.update(OUTBOX,{kind:'entities',employees:[employees[1]],positions:[],leaders:[],schemaVersion:3,status:'pending'});
+    claimLocalOwnership('fixture-B');
+    await MainSyncStore.enqueueEntities([employees[2]],[],[],3,"fixture-B");
+    await MainSyncStore.enqueueEntities([employees[3]],[],[],3,"fixture-B");
+    const rows=await db.getAll(OUTBOX);
+    expect(rows.map(r=>[r.ownerUid,r.employees[0].id])).toEqual([['fixture-A','e0'],[undefined,'e1'],['fixture-B','e2'],['fixture-B','e3']]);
+    expect(await db.commitEntityOutbox(rows[0].key,null,'fixture-B')).toBe(false);
+    expect(await db.commitEntityOutbox(rows[1].key,null,'fixture-B')).toBe(false);
+    expect(await db.getAll(OUTBOX)).toHaveLength(4);
+    auth.currentUser={uid:'fixture-B'};
+    const emp=jest.spyOn(EmployeeRepository,'saveMany').mockImplementation(async items=>success(items));
+    await MainSyncStore.flush(guards());
+    expect(emp.mock.calls.map(call=>call[0])).toEqual([[employees[2]],[employees[3]]]);
+    expect((await db.getAll(OUTBOX)).map(r=>r.employees[0].id)).toEqual(['e0','e1']);
+});
+
+test('F02.3: an unverified producer cannot implicitly adopt a newly changed device owner',async()=>{
+    claimLocalOwnership('fixture-B');
+    await MainSyncStore.enqueueEntities(employees,[],[],3);
+    expect(await db.getAll(OUTBOX)).toMatchObject([{ownerUid:null,employees}]);
+    auth.currentUser={uid:'fixture-B'};
+    const emp=jest.spyOn(EmployeeRepository,'saveMany').mockImplementation(async items=>success(items));
+    await MainSyncStore.flush(guards());
+    expect(emp).not.toHaveBeenCalled();
+    expect(await db.getAll(OUTBOX)).toHaveLength(1);
+});
+
+test('F02.4: two connections enqueue distinct snapshots without losing an absent employee',async()=>{
+    const peer=new IndexedDBService(dbName);await peer.init();
+    try{
+        await Promise.all([
+            MainSyncStore.enqueueEntities([employees[0]],[],[],3,'fixture-A'),
+            peer.enqueueEntityOutbox({kind:'entities',ownerUid:'fixture-A',employees:[employees[1]],positions:[],leaders:[],schemaVersion:3,status:'pending',ts:2000})
+        ]);
+        const rows=await db.getAll(OUTBOX);
+        expect(rows.flatMap(r=>r.employees.map(e=>e.id)).sort()).toEqual(['e0','e1']);
+    }finally{peer.db.close();}
+});
+test('F02.4: repeated identical snapshots collapse without crossing a delete barrier',async()=>{
+    for(let i=0;i<10;i++)await MainSyncStore.enqueueEntities([employees[0]],[],[],3,'fixture-A');
+    expect(await db.getAll(OUTBOX)).toHaveLength(1);
+    await db.update(OUTBOX,{kind:'delete',entity:'employee',id:'e0',schemaVersion:3,status:'pending'});
+    await MainSyncStore.enqueueEntities([employees[0]],[],[],3,'fixture-A');
+    expect((await db.getAll(OUTBOX)).map(r=>r.kind)).toEqual(['entities','delete','entities']);
+});
+test('F02.4: blocked legacy and foreign rows are visible as blocked, not as confirmed',async()=>{
+    await MainSyncStore.enqueueEntities([employees[0]],[],[],3,'fixture-A');
+    await MainSyncStore.enqueueEntities([employees[1]],[],[],3,'fixture-B');
+    await MainSyncStore.enqueueEntities([employees[2]],[],[],3);
+    expect(await MainSyncStore.getQueueStatus('fixture-A')).toMatchObject({pending:3,runnable:1,blockedForeign:1,blockedUnowned:1,dead:0,verified:true});
+    await MainSyncStore.flush(guards());
+    expect(await MainSyncStore.getQueueStatus('fixture-A')).toMatchObject({pending:2,runnable:0,blockedForeign:1,blockedUnowned:1,verified:true});
+});
+test('F02.4: requeue after purge cannot resurrect a dead entity entry',async()=>{
+    await db.update(OUTBOX,{kind:'entities',ownerUid:'fixture-A',employees,positions:[],leaders:[],status:'dead',attempts:5});
+    const original=db.getAll.bind(db);
+    indexedDBService.getAll.mockImplementationOnce(async (...args)=>{const rows=await original(...args);await db.clear(OUTBOX);return rows;});
+    expect(await MainSyncStore.requeueDeadEntries('fixture-A')).toBe(0);
+    expect(await db.getAll(OUTBOX)).toEqual([]);
+});
+test('F02.4: auth transition preserves all pending rows, explicit wipe still clears all',async()=>{
+    await MainSyncStore.enqueueEntities([employees[0]],[],[],3,'fixture-A');
+    await MainSyncStore.enqueueEntities([employees[1]],[],[],3);
+    await db.update(OUTBOX,{kind:'mirror',snapshot:{},status:'pending'});
+    expect(await MainSyncStore.clearForAuthTransition()).toBe(true);
+    expect((await db.getAll(OUTBOX)).map(r=>r.kind)).toEqual(['entities','entities','mirror']);
+    expect(await MainSyncStore.clearAll()).toBe(true);
+    expect(await db.getAll(OUTBOX)).toEqual([]);
+});
+
+test('F02.4: queue status reports inaccessible storage as unverified, not zero',async()=>{
+    indexedDBService.getAll.mockRejectedValueOnce(Error('fixture IDB unavailable'));
+    expect(await MainSyncStore.getQueueStatus('fixture-A')).toMatchObject({pending:null,runnable:null,verified:false});
+});
+
+test('F02.4: retry only revives dead entity work of the verified account',async()=>{
+    for(const ownerUid of ['fixture-A','fixture-B',null]){
+        await db.update(OUTBOX,{kind:'entities',ownerUid,employees,positions:[],leaders:[],status:'dead',attempts:5});
+    }
+    expect(await MainSyncStore.requeueDeadEntries('fixture-A')).toBe(1);
+    expect((await db.getAll(OUTBOX)).map(r=>[r.ownerUid,r.status])).toEqual([['fixture-A','pending'],['fixture-B','dead'],[null,'dead']]);
+});
+
+test('F02.4b: expired lease cannot renew and stale checkpoint cannot remove an entity row',async()=>{
+    await MainSyncStore.enqueueEntities(employees,[],[],3,'fixture-A');
+    const [row]=await db.getAll(OUTBOX);
+    const name='fixture-expiry',now=Date.now();
+    await db.acquireLease(name,'old',1,now-100);
+    expect(await db.renewLease(name,'old',120000,now)).toBe(false);
+    const peer=new IndexedDBService(dbName);await peer.init();
+    try{
+        expect(await peer.acquireLease(name,'new',120000,now)).toBe(true);
+        expect(await db.commitEntityOutbox(row.key,null,'fixture-A','pending',{name,ownerId:'old'})).toBe(false);
+        expect(await peer.getAll(OUTBOX)).toHaveLength(1);
+        expect(await peer.commitEntityOutbox(row.key,null,'fixture-A','pending',{name,ownerId:'new'})).toBe(true);
+    }finally{peer.db.close();}
+});
+
+test('F02.4b: a lease takeover during SDK await prevents stale progress and success',async()=>{
+    let release,entered;
+    const started=new Promise(resolve=>{entered=resolve;});
+    const pending=new Promise(resolve=>{release=resolve;});
+    jest.spyOn(EmployeeRepository,'saveMany').mockImplementation(()=>{entered();return pending;});
+    await MainSyncStore.enqueueEntities(employees,[],[],3,'fixture-A');
+    const g=guards(),flush=MainSyncStore.flush(g);
+    await started;
+    const peer=new IndexedDBService(dbName);await peer.init();
+    try{
+        expect(await peer.acquireLease('attendance-app-main-sync-outbox','other-tab',120000,Date.now()+240000)).toBe(true);
+        release(success(employees));await flush;
+        expect(await peer.getAll(OUTBOX)).toMatchObject([{employees,status:'pending'}]);
+        expect(g.onCloudResult).not.toHaveBeenCalled();
+    }finally{peer.db.close();}
+});
+
+test('F02.4c.2: older changed employee must remain unconfirmed, not disappear from outbox',async()=>{
+    const emp=jest.spyOn(EmployeeRepository,'saveMany').mockImplementation(async items=>success(items));
+    await FirebaseService.saveEntities([{...employees[0],updatedAt:2000,name:'confirmed'}],[],[],3);
+    const stale={...employees[0],updatedAt:1000,name:'edited after clock rollback'};
+    await MainSyncStore.enqueueEntities([stale,employees[1]],[],[],3,'fixture-A');
+    const g=guards();await MainSyncStore.flush(g);
+    expect(emp.mock.calls[1][0]).toEqual([employees[1]]);
+    expect(await db.getAll(OUTBOX)).toMatchObject([{employees:[stale],status:'dead'}]);
+    expect(g.onCloudResult.mock.calls.some(([ok])=>ok)).toBe(false);
+});
+
+test('F02.4c.2: invalid and duplicate IDs stay pending for review while valid peer is confirmed',async()=>{
+    const emp=jest.spyOn(EmployeeRepository,'saveMany').mockImplementation(async items=>success(items));
+    const ambiguous=[{id:'e0',name:'one',updatedAt:1000},{id:'e0',name:'two',updatedAt:1000},{name:'missing ID'},{id:'a/b'},{id:' e1 '}];
+    await MainSyncStore.enqueueEntities([...ambiguous,employees[1]],[],[],3,'fixture-A');
+    const g=guards();await MainSyncStore.flush(g);
+    expect(emp.mock.calls[0][0]).toEqual([employees[1]]);
+    expect(await db.getAll(OUTBOX)).toMatchObject([{employees:ambiguous,status:'dead'}]);
+    expect(g.onCloudResult.mock.calls.some(([ok])=>ok)).toBe(false);
+});
+
+test.each([['positions',PositionRepository],['leaders',LeaderRepository]])('F02.4c.2: %s duplicate numeric/string IDs cannot acknowledge one another',async(field,repo)=>{
+    const ambiguous=[{id:42,updatedAt:1000,name:'first'},{id:'42',updatedAt:1000,name:'second'}];
+    const valid={id:'valid',updatedAt:1000};
+    const catalog=[...ambiguous,valid];
+    await MainSyncStore.enqueueEntities([],field==='positions'?catalog:[],field==='leaders'?catalog:[],3,'fixture-A');
+    const g=guards();await MainSyncStore.flush(g);
+    expect(repo.saveMany.mock.calls[0][0]).toEqual([valid]);
+    expect(await db.getAll(OUTBOX)).toMatchObject([{[field]:ambiguous,status:'dead'}]);
+    expect(g.onCloudResult.mock.calls.some(([ok])=>ok)).toBe(false);
+});
+
+test('F02.4c.3: known remote conflict survives reload and is not retried with transient peer',async()=>{
+    const catalog=[{id:'p-conflict',updatedAt:1000},{id:'p-offline',updatedAt:1000}];
+    PositionRepository.saveMany.mockImplementationOnce(async()=>({written:0,saved:[],failed:[
+        {id:'p-conflict',code:'failed-precondition',reviewReason:'remote-newer'},
+        {id:'p-offline',code:'unavailable'}
+    ]})).mockImplementation(async items=>success(items));
+    await MainSyncStore.enqueueEntities([],catalog,[],3,'fixture-A');
+    const g=guards();await MainSyncStore.flush(g);
+    expect(await db.getAll(OUTBOX)).toMatchObject([{positions:catalog,status:'pending',entityReview:{positions:['remote-newer',null]}}]);
+    db.db.close();db=new IndexedDBService(dbName);await db.init();bind(db);
+    await MainSyncStore.flush(g);
+    expect(PositionRepository.saveMany.mock.calls[1][0]).toEqual([catalog[1]]);
+    expect(await db.getAll(OUTBOX)).toMatchObject([{positions:[catalog[0]],status:'dead',entityReview:{positions:['remote-newer']}}]);
+    expect(await MainSyncStore.requeueDeadEntries('fixture-A')).toBe(0);
+    expect(await MainSyncStore.getQueueStatus('fixture-A')).toMatchObject({reviewEntities:1,reviewReasons:{'remote-newer':1}});
+    expect(g.onCloudResult.mock.calls.some(([ok])=>ok)).toBe(false);
+});
+
+test('F02.4c.3: duplicate and invalid ID causes persist without needing a cloud call',async()=>{
+    const emp=jest.spyOn(EmployeeRepository,'saveMany').mockImplementation(async items=>success(items));
+    await MainSyncStore.enqueueEntities([{id:'x'},{id:'x'},{}],[],[],3,'fixture-A');
+    await MainSyncStore.flush(guards());
+    expect(emp).not.toHaveBeenCalled();
+    expect(await db.getAll(OUTBOX)).toMatchObject([{status:'dead',entityReview:{employees:['duplicate-id','duplicate-id','invalid-id']}}]);
+    expect(await MainSyncStore.requeueDeadEntries('fixture-A')).toBe(0);
+    expect(await MainSyncStore.getQueueStatus('fixture-B')).toMatchObject({reviewEntities:0,reviewReasons:{}});
+});
+
+test('F02.4c.3: generic failed-precondition is not misclassified as a known data conflict',async()=>{
+    const catalog=[{id:'p-generic',updatedAt:1000}];
+    PositionRepository.saveMany.mockImplementationOnce(async()=>({written:0,saved:[],failed:[{id:catalog[0].id,code:'failed-precondition',reviewReason:'untrusted-backend-text'}]}))
+        .mockImplementation(async items=>success(items));
+    await MainSyncStore.enqueueEntities([],catalog,[],3,'fixture-A');
+    const g=guards();await MainSyncStore.flush(g);
+    expect(await db.getAll(OUTBOX)).toMatchObject([{status:'dead',entityReview:{positions:null}}]);
+    expect(await MainSyncStore.getQueueStatus('fixture-A')).toMatchObject({reviewEntities:0,reviewReasons:{}});
+    expect(await MainSyncStore.requeueDeadEntries('fixture-A')).toBe(1);
+    await MainSyncStore.flush(g);
+    expect(await db.getAll(OUTBOX)).toEqual([]);
+});
+
+test('F02.4c.3: corrupt review metadata cannot release an ambiguous entity',async()=>{
+    const emp=jest.spyOn(EmployeeRepository,'saveMany').mockImplementation(async items=>success(items));
+    await db.update(OUTBOX,{kind:'entities',ownerUid:'fixture-A',employees:[employees[0]],positions:[],leaders:[],schemaVersion:3,status:'pending',entityReview:{employees:['duplicate-id',null]}});
+    const g=guards();await MainSyncStore.flush(g);
+    expect(emp).not.toHaveBeenCalled();
+    expect(await db.getAll(OUTBOX)).toMatchObject([{employees:[employees[0]],status:'dead'}]);
+    expect(g.onCloudResult.mock.calls.some(([ok])=>ok)).toBe(false);
+});
+
+test('F02.4c.3: local temporal conflict is durable and is not released by bulk retry',async()=>{
+    const emp=jest.spyOn(EmployeeRepository,'saveMany').mockImplementation(async items=>success(items));
+    await FirebaseService.saveEntities([{...employees[0],updatedAt:2000}],[],[],3);
+    await MainSyncStore.enqueueEntities([employees[0]],[],[],3,'fixture-A');
+    await MainSyncStore.flush(guards());
+    expect(await db.getAll(OUTBOX)).toMatchObject([{status:'dead',entityReview:{employees:['local-clock-regressed']}}]);
+    expect(await MainSyncStore.requeueDeadEntries('fixture-A')).toBe(0);
+    expect(await MainSyncStore.getQueueStatus('fixture-A')).toMatchObject({reviewEntities:1,reviewReasons:{'local-clock-regressed':1}});
+    expect(emp).toHaveBeenCalledTimes(1);
+});
+
+test('F02.4e: simulated quota failure aborts identical-tail replacement and preserves previous durable row',async()=>{
+    await MainSyncStore.enqueueEntities(employees,[],[],3,'fixture-A');
+    const original=await db.getAll(OUTBOX);
+    const add=jest.spyOn(IDBObjectStore.prototype,'add').mockImplementationOnce(()=>{
+        throw new DOMException('Synthetic storage quota exhausted','QuotaExceededError');
+    });
+    try {
+        await expect(MainSyncStore.enqueueEntities(employees,[],[],3,'fixture-A')).rejects.toMatchObject({name:'QuotaExceededError'});
+    }finally{add.mockRestore();}
+    db.db.close();db=new IndexedDBService(dbName);await db.init();bind(db);
+    expect(await db.getAll(OUTBOX)).toEqual(original);
+});
+
+test('F02.5a: outbox put request success is not durable if the transaction aborts',async()=>{
+    const original=IDBObjectStore.prototype.put;
+    const put=jest.spyOn(IDBObjectStore.prototype,'put').mockImplementationOnce(function(...args){
+        const req=original.apply(this,args);
+        req.addEventListener('success',()=>this.transaction.abort());
+        return req;
+    });
+    try{
+        await expect(db.update(OUTBOX,{kind:'settings',settings:{fixture:1},status:'pending'})).rejects.toBeDefined();
+    }finally{put.mockRestore();}
+    expect(await db.getAll(OUTBOX)).toEqual([]);
+});
+
+describe('F02.5b — reemplazos durables de pendientes',()=>{
+    const cases=[
+        ['mirror',()=>MainSyncStore.enqueueMirror({settings:{localUpdatedAt:1000},fixture:'first'}),()=>MainSyncStore.enqueueMirror({settings:{localUpdatedAt:2000},fixture:'second'})],
+        ['daily',()=>MainSyncStore.enqueueDaily('2026-01-01',{e1:{hours:8}}),()=>MainSyncStore.enqueueDaily('2026-01-01',{e1:{hours:9}})],
+        ['settings',()=>MainSyncStore.enqueueSettings({theme:'first'}),()=>MainSyncStore.enqueueSettings({theme:'second'})],
+        ['payrollClosure',()=>MainSyncStore.enqueuePayrollClosure({id:'fixture',status:'closed'}),()=>MainSyncStore.enqueuePayrollClosure({id:'fixture',status:'voided'})]
+    ];
+    test.each(cases)('%s: failed replacement preserves durable previous entry after reopen',async(_,first,second)=>{
+        await first();
+        const original=await db.getAll(OUTBOX);
+        const serialize=jest.spyOn(db,'_serializeForIDB').mockImplementationOnce(()=>{throw Error('synthetic admission failure');});
+        try{await expect(second()).rejects.toThrow('synthetic admission failure');}
+        finally{serialize.mockRestore();}
+        db.db.close();db=new IndexedDBService(dbName);await db.init();bind(db);
+        expect(await db.getAll(OUTBOX)).toEqual(original);
+    });
+    test('same date in two works retains both scoped attendance snapshots',async()=>{
+        const date='2026-01-01';
+        const a={enabled:true,projectId:'A',defaultProjectId:'A'},b={enabled:true,projectId:'B',defaultProjectId:'A'};
+        await MainSyncStore.enqueueDaily(date,{e1:{hours:8}},a);
+        await MainSyncStore.enqueueDaily(date,{e2:{hours:9}},b);
+        await MainSyncStore.enqueueDaily(date,{e1:{hours:10}},a);
+        const rows=await db.getAll(OUTBOX);
+        expect(rows).toHaveLength(2);
+        expect(rows).toEqual(expect.arrayContaining([expect.objectContaining({scope:a,records:{e1:{hours:10}}}),expect.objectContaining({scope:b,records:{e2:{hours:9}}})]));
+    });
+    test('attempted daily entry and ownership-repair patch are not replaced by a fresh daily snapshot',async()=>{
+        const date='2026-01-01';
+        await db.update(OUTBOX,{kind:'daily',dateKey:date,status:'pending',attempts:1,records:{e1:{hours:8}}});
+        await MainSyncStore.enqueueDailyRepairPatch(date,{e2:{hours:9}});
+        await MainSyncStore.enqueueDaily(date,{e3:{hours:10}});
+        expect(await db.getAll(OUTBOX)).toHaveLength(3);
+    });
+});
+
+test('F02.5b: quota failure after scheduling cursor deletes rolls back the replacement',async()=>{
+    await MainSyncStore.enqueueSettings({theme:'first'});
+    const original=await db.getAll(OUTBOX);
+    const add=jest.spyOn(IDBObjectStore.prototype,'add').mockImplementationOnce(()=>{
+        throw new DOMException('Synthetic exhausted quota','QuotaExceededError');
+    });
+    try{await expect(MainSyncStore.enqueueSettings({theme:'second'})).rejects.toMatchObject({name:'QuotaExceededError'});}
+    finally{add.mockRestore();}
+    db.db.close();db=new IndexedDBService(dbName);await db.init();bind(db);
+    expect(await db.getAll(OUTBOX)).toEqual(original);
+});
+
+test('F02.5b: two DB connections serialize replacements without losing the newer committed row',async()=>{
+    const peer=new IndexedDBService(dbName);await peer.init();
+    const entry=theme=>({kind:'settings',settings:{theme},status:'pending',ts:1000});
+    const replace=(old,next)=>old.kind===next.kind&&old.status==='pending'&&!old.attempts;
+    try{
+        await MainSyncStore.enqueueSettings({theme:'initial'});
+        const first=db.replacePendingOutbox(entry('first'),replace);
+        const second=peer.replacePendingOutbox(entry('second'),replace);
+        const keys=await Promise.all([first,second]);
+        expect(new Set(keys).size).toBe(2);
+        const rows=await db.getAll(OUTBOX);
+        expect(rows).toHaveLength(1);
+        expect(rows[0].key).toBe(Math.max(...keys));
+        expect(rows[0].settings.theme).toBe(keys[0]>keys[1]?'first':'second');
+    }finally{peer.db.close();}
+});
+
+test('F02.5b: explicit foreign owner, dead closure and different project cannot be replaced',async()=>{
+    const original=[
+        {kind:'settings',ownerUid:'fixture-B',settings:{theme:'foreign'},status:'pending'},
+        {kind:'payrollClosure',closureId:'same',closure:{id:'same',projectId:'A',status:'closed'},status:'dead',attempts:5},
+        {kind:'payrollClosure',closureId:'same',closure:{id:'same',projectId:'B',status:'closed'},status:'pending'}
+    ];
+    for(const row of original)await db.update(OUTBOX,row);
+    await MainSyncStore.enqueueSettings({theme:'local'});
+    await MainSyncStore.enqueuePayrollClosure({id:'same',projectId:'A',status:'voided'});
+    expect(await db.getAll(OUTBOX)).toHaveLength(5);
+    expect(await db.getAll(OUTBOX)).toEqual(expect.arrayContaining(original.map(row=>expect.objectContaining(row))));
+});
+
+describe('F02.5b.2 — exact payroll bundle confirmation',()=>{
+    const bundle=(revision)=>({key:'payroll:fixture',kind:'payrollClosureBundle',ownerUid:'fixture-A',closureId:'fixture',
+        closure:{id:'fixture',status:revision===1?'closed':'voided'},employees:[{id:'e1',updatedAt:revision}],schemaVersion:3,ts:1000,status:'pending'});
+    test.each(['success','failure'])('late %s of older closure cannot delete or overwrite replacement at identical key and timestamp',async mode=>{
+        const peer=new IndexedDBService(dbName);await peer.init();
+        await db.update(OUTBOX,bundle(1));
+        let enter,release,reject;
+        const started=new Promise(r=>{enter=r;});
+        const wait=new Promise((r,j)=>{release=r;reject=j;});
+        const g={...guards(),savePayrollEmployees:jest.fn().mockResolvedValue(),savePayrollClosure:jest.fn().mockImplementationOnce(()=>{enter();return wait;}).mockResolvedValue()};
+        const running=MainSyncStore.flush(g);
+        try{
+            await started;
+            await peer.update(OUTBOX,bundle(2));
+            if(mode==='success')release();else reject(Object.assign(Error('synthetic offline'),{code:'unavailable'}));
+            await running;
+            expect(await db.getAll(OUTBOX)).toEqual([bundle(2)]);
+            expect(g.onCloudResult).not.toHaveBeenCalled();
+            await MainSyncStore.flush(g);
+            expect(g.savePayrollClosure.mock.calls.map(c=>c[0].status)).toEqual(['closed','voided']);
+            expect(await db.getAll(OUTBOX)).toEqual([]);
+        }finally{release();await running.catch(()=>{});peer.db.close();}
+    });
+    test('new bundle during employee write prevents sending obsolete closure',async()=>{
+        await db.update(OUTBOX,bundle(1));
+        const g={...guards(),savePayrollEmployees:jest.fn().mockImplementationOnce(()=>db.update(OUTBOX,bundle(2))).mockResolvedValue(),
+            savePayrollClosure:jest.fn().mockResolvedValue()};
+        await MainSyncStore.flush(g);
+        expect(g.savePayrollClosure).not.toHaveBeenCalled();
+        expect(await db.getAll(OUTBOX)).toEqual([bundle(2)]);
+        await MainSyncStore.flush(g);
+        expect(g.savePayrollClosure).toHaveBeenCalledWith(bundle(2).closure);
+        expect(await db.getAll(OUTBOX)).toEqual([]);
+    });
+    test('account transition retains verified and explicitly unverified work without adopting',async()=>{
+        await MainSyncStore.enqueueMirror({settings:{}},'fixture-A');
+        await MainSyncStore.enqueueDaily('2026-01-01',{e1:{hours:8}},null,'fixture-B');
+        await MainSyncStore.enqueueSettings({theme:'dark'},null);
+        await MainSyncStore.enqueueDelete('employee','e1',3);
+        await db.update(OUTBOX,bundle(1));
+        const original=await db.getAll(OUTBOX);
+        await MainSyncStore.clearForAuthTransition();
+        expect(await db.getAll(OUTBOX)).toEqual(original);
+        expect(await MainSyncStore.getQueueStatus('fixture-A')).toMatchObject({runnable:2,blockedForeign:1,blockedUnowned:2});
+    });
+});
+
+test('F02.5b.3: real producer stages owned delete and only outbox executes it',async()=>{
+    const {enqueueCloudEmployeeDelete,clearPendingCloudDeletes,getPendingCloudDeletes}=await import('../modules/services/PersistenceService.js');
+    const {state}=await import('../modules/core/AppState.js');
+    const previousSettings=state.settings;state.settings={...state.settings,schemaVersion:3};
+    globalThis.currentUser={uid:'fixture-A'};
+    clearPendingCloudDeletes();
+    try{
+        await enqueueCloudEmployeeDelete('owned-fixture-delete');
+        expect(await db.getAll(OUTBOX)).toMatchObject([{kind:'delete',ownerUid:'fixture-A',id:'owned-fixture-delete'}]);
+        expect(getPendingCloudDeletes()).not.toContain('owned-fixture-delete');
+        const g={...guards(),deleteEntity:jest.fn().mockResolvedValue(),requireVerifiedOwner:true};
+        await MainSyncStore.flush(g);
+        expect(g.deleteEntity.mock.calls.map(c=>c.slice(0,2))).toEqual([['employee','owned-fixture-delete']]);
+        expect(await db.getAll(OUTBOX)).toEqual([]);
+    }finally{clearPendingCloudDeletes();globalThis.currentUser=null;state.settings=previousSettings;}
+});
+
+test('F02.5b.3: production strict guard blocks historical rows even without owner field',async()=>{
+    await db.update(OUTBOX,{kind:'settings',settings:{theme:'historical'},status:'pending'});
+    const g={...guards(),saveSettings:jest.fn(),requireVerifiedOwner:true};
+    await MainSyncStore.flush(g);
+    expect(g.saveSettings).not.toHaveBeenCalled();
+    expect(await MainSyncStore.getQueueStatus('fixture-A')).toMatchObject({runnable:0,blockedUnowned:1});
+    expect(await db.getAll(OUTBOX)).toHaveLength(1);
+});
+
+describe('F02.5d.2 — durable restore operation receipts',()=>{
+    const snapshot={employees:[],positions:[],leaders:[],attendance:{
+        'e1-2026-12-01':{employeeId:'e1',date:'2026-12-01',projectId:'A',hoursWorked:8},
+        'e2-2026-12-01':{employeeId:'e2',date:'2026-12-01',projectId:'B',hoursWorked:9}
+    },settings:{schemaVersion:4,localUpdatedAt:1000}};
+    const scope={enabled:true,projectId:'A',defaultProjectId:'A'};
+    const setup=()=>MainSyncStore.enqueueRestoreBatch(snapshot,scope,'fixture-A');
+    const writers=()=>({...guards(),saveDaily:jest.fn().mockResolvedValue(),saveMirror:jest.fn().mockResolvedValue(),saveSettings:jest.fn().mockResolvedValue(),saveEntities:jest.fn().mockResolvedValue()});
+    test('restore registers both projects and confirms every durable operation after reopen',async()=>{
+        const receipt=await setup();
+        const rows=await db.getAll(OUTBOX);
+        expect(rows.filter(r=>r.kind==='daily').map(r=>[r.scope.projectId,Object.keys(r.records)])).toEqual([['A',['e1-2026-12-01']],['B',['e2-2026-12-01']]]);
+        expect(receipt.keys).toHaveLength(5);
+        const g=writers();await MainSyncStore.flush(g);
+        db.db.close();db=new IndexedDBService(dbName);await db.init();bind(db);
+        expect(await MainSyncStore.consumeRestoreReceipt(receipt,'fixture-B')).toBe(false);
+        expect(await MainSyncStore.consumeRestoreReceipt(receipt,'fixture-A')).toBe(true);
+        expect(await db.getAll(OUTBOX)).toEqual([]);
+        expect(g.saveDaily).toHaveBeenCalledTimes(2);
+    });
+    test('empty queue after peer purge is not proof of processed restore',async()=>{
+        const receipt=await setup();
+        const peer=new IndexedDBService(dbName);await peer.init();
+        try{await peer.clear(OUTBOX);expect(await MainSyncStore.consumeRestoreReceipt(receipt,'fixture-A')).toBe(false);}
+        finally{peer.db.close();}
+    });
+    test('ordinary edits cannot compact an admitted restore operation',async()=>{
+        const receipt=await setup();
+        await MainSyncStore.enqueueDaily('2026-12-01',{},scope,'fixture-A');
+        await MainSyncStore.enqueueSettings({theme:'new'},'fixture-A');
+        await MainSyncStore.enqueueMirror({settings:{}},'fixture-A');
+        const rows=await db.getAll(OUTBOX);
+        expect(receipt.keys.every(key=>rows.some(r=>r.key===key))).toBe(true);
+    });
+    test('partial completion and wrong key list cannot consume receipts',async()=>{
+        const receipt=await setup();
+        const g=writers();g.saveSettings.mockRejectedValueOnce(Object.assign(Error('offline'),{code:'unavailable'}));
+        await MainSyncStore.flush(g);
+        expect(await MainSyncStore.consumeRestoreReceipt(receipt,'fixture-A')).toBe(false);
+        expect(await MainSyncStore.consumeRestoreReceipt({...receipt,keys:receipt.keys.slice(0,1)},'fixture-A')).toBe(false);
+        expect((await db.getAll(OUTBOX)).some(r=>r.status==='confirmed')).toBe(true);
+        await MainSyncStore.flush(g);
+        expect(await MainSyncStore.consumeRestoreReceipt(receipt,'fixture-A')).toBe(true);
+    });
+    test('atomic admission abort cannot leave partial restore rows',async()=>{
+        const add=IDBObjectStore.prototype.add;let calls=0;
+        const spy=jest.spyOn(IDBObjectStore.prototype,'add').mockImplementation(function(...args){
+            if(++calls===2)throw new DOMException('synthetic quota','QuotaExceededError');
+            return add.apply(this,args);
+        });
+        try{await expect(setup()).rejects.toMatchObject({name:'QuotaExceededError'});}
+        finally{spy.mockRestore();}
+        expect(await db.getAll(OUTBOX)).toEqual([]);
+    });
+    test('legacy attendance without resolved default cannot be silently assigned to active project',async()=>{
+        const p={...snapshot,attendance:{'e1-2026-12-01':{employeeId:'e1',date:'2026-12-01',hoursWorked:8}}};
+        await expect(MainSyncStore.enqueueRestoreBatch(p,{...scope,defaultProjectId:null},'fixture-A')).rejects.toMatchObject({code:'failed-precondition'});
+        expect(await db.getAll(OUTBOX)).toEqual([]);
+    });
+});
+
+test('restore operation verifier requires complete exact-owner receipts after reload, never mere absence',async()=>{
+    const snapshot={employees:[],positions:[],leaders:[],attendance:{},settings:{schemaVersion:4}};
+    const receipt=await MainSyncStore.enqueueRestoreBatch(snapshot,{enabled:false},'fixture-A');
+    const g={...guards(),saveSettings:jest.fn().mockResolvedValue(),saveMirror:jest.fn().mockResolvedValue(),saveEntities:jest.fn().mockResolvedValue()};
+    expect(await MainSyncStore.confirmRestoreOperation(receipt.restoreId,'fixture-A')).toBe(false);
+    await MainSyncStore.flush(g);
+    db.db.close();db=new IndexedDBService(dbName);await db.init();bind(db);
+    expect(await MainSyncStore.confirmRestoreOperation(receipt.restoreId,'fixture-B')).toBe(false);
+    expect(await MainSyncStore.confirmRestoreOperation(receipt.restoreId,'fixture-A')).toBe(true);
+    expect(await MainSyncStore.confirmRestoreOperation(receipt.restoreId,'fixture-A')).toBe(true);
+});
+
+test('restore local commit includes roster and all dates even when dateKeys were supplied; rollback on unknown project',async()=>{
+    const dataset={employees:[{id:'e1',projectId:'A',name:'first'},{id:'e2',projectId:'B',name:'second'}],
+        positions:[],leaders:[{id:'l1',projectId:'B'}],attendance:{'e1-2026-12-01':{employeeId:'e1',date:'2026-12-01',projectId:'A',hoursWorked:8},
+            'e2-2026-12-01':{employeeId:'e2',date:'2026-12-01',projectId:'B',hoursWorked:9}},settings:{schemaVersion:4}};
+    await db.update('projects',{id:'A'});await db.update('projects',{id:'B'});
+    const opts={restoreAllProjects:true,dateKeys:['2026-12-01'],entityScope:{enabled:true,projectId:null,defaultProjectId:'A'},ensureRestoreCurrent:()=>true};
+    await db.saveState(dataset,opts);
+    expect(await db.getAll('employees')).toEqual(expect.arrayContaining(dataset.employees));
+    expect(await db.getAll('leaders')).toEqual(dataset.leaders);
+    expect(await db.getAll('attendance')).toHaveLength(2);
+    const invalid={...dataset,employees:[{...dataset.employees[0],name:'changed'}, {...dataset.employees[1],projectId:'unknown'}]};
+    await expect(db.saveState(invalid,opts)).rejects.toThrow();
+    expect(await db.getAll('employees')).toEqual(expect.arrayContaining(dataset.employees));
+});
+
+test('financial restore outbox never confirms a later closure while an earlier financial dependency is dead',async()=>{
+    const receipt=await db.enqueueRestoreBatch([{kind:'settings',settings:{a:1}},{kind:'restoreCash',col:'movements',record:{id:'m1'}},{kind:'restorePayroll',closure:{id:'c1'}}],'fixture-A','finance-dependency');
+    const g={...guards(),saveSettings:jest.fn().mockResolvedValue(),saveRestoreCash:jest.fn().mockRejectedValue(Object.assign(Error('conflict'),{code:'failed-precondition'})),saveRestorePayroll:jest.fn().mockResolvedValue()};
+    await MainSyncStore.flush(g);
+    expect(g.saveRestoreCash).toHaveBeenCalledTimes(1);
+    expect(g.saveRestorePayroll).not.toHaveBeenCalled();
+    expect(await MainSyncStore.confirmRestoreOperation(receipt.restoreId,'fixture-A')).toBe(false);
+    expect((await db.getAll(OUTBOX)).map(row=>row.status)).toEqual(['confirmed','dead','pending']);
+});
+test('financial restore without a remote writer fails closed',async()=>{
+    const receipt=await db.enqueueRestoreBatch([{kind:'restoreCash',col:'projects',record:{id:'pc1'}}],'fixture-A','finance-no-writer');
+    await MainSyncStore.flush(guards());
+    expect(await MainSyncStore.confirmRestoreOperation(receipt.restoreId,'fixture-A')).toBe(false);
+    expect((await db.getAll(OUTBOX))[0].status).toBe('dead');
+});

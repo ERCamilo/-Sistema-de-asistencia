@@ -38,6 +38,9 @@ export function needsMigration(parentDoc, opts = {}) {
         return false; // ya migrada
     }
 
+    // A v2/v3 parent can already have no inline catalogs. Its settings
+    // still need to migrate to the per-record document.
+    if(typeof version==='number'&&version>=2&&version<TARGET_SCHEMA_VERSION)return true;
     const employees = parentDoc.employees;
     const positions = parentDoc.positions;
     const leaders = parentDoc.leaders;
@@ -141,4 +144,31 @@ export function prepareLeaderMigrationWrites(leaders) {
 
     const out = [...byId.values()].sort((a, b) => a._order - b._order);
     return out.map(({ id, payload }) => ({ id, payload }));
+}
+
+// Compare JSON-compatible migration payloads without relying on object key order.
+export function sameMigrationCopy(a,b){
+    if(Object.is(a,b))return true;
+    if(!a||!b||typeof a!=='object'||typeof b!=='object')return false;
+    if(Array.isArray(a)!==Array.isArray(b))return false;
+    if(Array.isArray(a)&&a.length!==b.length)return false;
+    if(!Array.isArray(a)&&[a,b].some(v=>Object.getPrototypeOf(v)!==Object.prototype&&Object.getPrototypeOf(v)!==null))return false;
+    const keys=Object.keys(a);
+    return keys.length===Object.keys(b).length&&keys.every(k=>Object.prototype.hasOwnProperty.call(b,k)&&sameMigrationCopy(a[k],b[k]));
+}
+export function verifyMigrationCopy(remote,payload){
+    if(!sameMigrationCopy(remote,payload))throw Object.assign(Error('La migración encontró una copia granular diferente; requiere revisión.'),{code:'failed-precondition'});
+}
+
+export function verifyRestoreRevision(remote,payload){
+    if(!remote||sameMigrationCopy(remote,payload))return;
+    if((Number.isFinite(remote.updatedAt)?remote.updatedAt:0)>=(Number.isFinite(payload.updatedAt)?payload.updatedAt:0)||
+        (remote.projectId!=null&&payload.projectId!=null&&remote.projectId!==payload.projectId)){
+        throw Object.assign(Error('La revisión remota requiere reconciliación.'),{code:'failed-precondition',reviewReason:'remote-newer'});
+    }
+}
+export function verifyRestoreFields(result,payload){
+    if(Object.keys(payload).some(key=>!sameMigrationCopy(result[key],payload[key]))){
+        throw Object.assign(Error('Los datos remotos no permiten restaurar todos los campos sin reconciliación.'),{code:'failed-precondition'});
+    }
 }

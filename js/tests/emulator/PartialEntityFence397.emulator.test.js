@@ -1,0 +1,286 @@
+// Real SDK and rules, isolated loopback project only. Never uses production.
+const fs=require('fs'),path=require('path');
+const HOST=process.env.FIRESTORE_EMULATOR_HOST||'';
+const PROJECT='demo-sa-partial-entity-397';
+const OWNER='fixture-owner',OTHER='fixture-other';
+const suite=HOST?describe:describe.skip;
+let sdk,apps;
+if(HOST){
+    if(!/^(127\.0\.0\.1|localhost):\d+$/.test(HOST))throw Error('Loopback emulator required');
+    sdk=require('firebase/firestore');apps=require('firebase/app');
+    globalThis.__SA_FIRESTORE_SDK__=sdk;sdk.setLogLevel('silent');
+}
+// Browser-only UI modules attach their singleton here; no DOM is rendered.
+if(!globalThis.window)globalThis.window={location:{host:HOST}};
+if(!globalThis.crypto?.subtle)globalThis.crypto=require('node:crypto').webcrypto;
+if(!globalThis.localStorage){
+    const values=new Map();
+    globalThis.localStorage={getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,String(v)),removeItem:k=>values.delete(k),clear:()=>values.clear()};
+}
+const deferred=()=>{let resolve;const promise=new Promise(r=>{resolve=r;});return {promise,resolve};};
+let serial=0;
+suite('F02.4d: real Firestore transaction fence and account rules',()=>{
+    let clients;
+    async function request(method,route,body){
+        const res=await fetch('http://'+HOST+route,{method,headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});
+        if(!res.ok)throw Error('Emulator HTTP '+res.status+' '+await res.text());
+    }
+    function client(uid=OWNER){
+        const app=apps.initializeApp({projectId:PROJECT,apiKey:'synthetic-key'},'entity-audit-'+ ++serial);
+        const firestore=sdk.getFirestore(app);
+        const [host,port]=HOST.split(':');
+        sdk.connectFirestoreEmulator(firestore,host,Number(port),{mockUserToken:{sub:uid,user_id:uid}});
+        let m;
+        jest.isolateModules(()=>{
+            m={fb:require('../../modules/data/firebase.js'),
+                employees:require('../../modules/services/EmployeeRepository.js').EmployeeRepository,
+                positions:require('../../modules/services/PositionRepository.js').PositionRepository,
+                leaders:require('../../modules/services/LeaderRepository.js').LeaderRepository,
+                service:require('../../modules/services/FirebaseService.js').default,
+                payroll:require('../../modules/features/payroll/PayrollClosureRepository.js').PayrollClosureRepository,
+                cash:require('../../modules/services/PettyCashRepository.js').PettyCashRepository,
+                voidClosure:require('../../modules/features/payroll/PayrollClosure.js').voidPayrollClosure,
+                closureSnapshot:require('../../modules/features/payroll/PayrollClosure.js').buildPayrollClosureSnapshot,
+                buildClosure:require('../../modules/features/payroll/PayrollClosure.js').buildPayrollClosure,
+                flags:require('../../modules/config/FeatureFlags.js'),notification:require('../../modules/components/Notification.js').Notification};
+        });
+        m.fb.__useDevice({firestore,uid});
+        m.flags.setProjectsEnabled(false);
+        // The remote writers are real; toast rendering is outside this Node fixture.
+        m.notification.success=()=>{};m.notification.info=()=>{};
+        const c={app,firestore,...m};clients.push(c);return c;
+    }
+    const ref=(c,kind,uid=OWNER)=>sdk.doc(c.firestore,'users',uid,kind,'e1');
+    const value=(name,updatedAt=1000)=>({id:'e1',name,updatedAt});
+    beforeAll(async()=>request('PUT','/emulator/v1/projects/'+PROJECT+':securityRules',{rules:{files:[{name:'firestore.rules',content:fs.readFileSync(path.resolve(__dirname,'../../../firestore.rules'),'utf8')}]}}));
+    beforeEach(async()=>{clients=[];await request('DELETE','/emulator/v1/projects/'+PROJECT+'/databases/(default)/documents');});
+    afterEach(async()=>{for(const c of clients){await sdk.terminate(c.firestore);await apps.deleteApp(c.app);}});
+    test.each(['employees','positions','leaders'])('%s: losing fence after transaction read prevents write',async kind=>{
+        const a=client(),b=client();
+        await sdk.setDoc(ref(b,kind),value('original'));
+        const reached=deferred(),release=deferred();
+        let current=true;
+        a.fb.__hooks.afterTransactionGet=async()=>{reached.resolve();await release.promise;};
+        const pending=a[kind].saveMany([value('edited',2000)],{mergeRemote:true,ensureCurrent:async()=>current,suppressSyncStatus:true});
+        try{await Promise.race([reached.promise,pending]);current=false;}
+        finally{release.resolve();}
+        expect(await pending).toMatchObject({written:0,saved:[],failed:[{id:'e1',code:'aborted'}]});
+        expect((await sdk.getDocFromServer(ref(b,kind))).data().name).toBe('original');
+    });
+    test.each(['positions','leaders'])('%s: stale edit cannot overwrite a newer remote document',async kind=>{
+        const a=client(),b=client();
+        await sdk.setDoc(ref(b,kind),value('newer',2000));
+        const result=await a[kind].saveMany([value('older')],{mergeRemote:true});
+        expect(result).toMatchObject({written:0,failed:[{id:'e1',code:'failed-precondition',reviewReason:'remote-newer'}]});
+        expect((await sdk.getDocFromServer(ref(b,kind))).data().name).toBe('newer');
+        expect(await a[kind].saveMany([value('valid',3000)],{mergeRemote:true})).toMatchObject({written:1,failed:[]});
+        expect((await sdk.getDocFromServer(ref(b,kind))).data().name).toBe('valid');
+    });
+    test('account changes after read: original and new account remain unchanged',async()=>{
+        const a=client(),b=client(),other=client(OTHER);
+        await sdk.setDoc(ref(b,'employees'),value('original'));
+        await sdk.setDoc(ref(other,'employees',OTHER),value('other'));
+        const reached=deferred(),release=deferred();
+        a.fb.__hooks.afterTransactionGet=async()=>{reached.resolve();await release.promise;};
+        const pending=a.employees.saveMany([value('edited',2000)],{mergeRemote:true});
+        try{await Promise.race([reached.promise,pending]);a.fb.__useDevice({firestore:other.firestore,uid:OTHER});}
+        finally{release.resolve();}
+        expect(await pending).toMatchObject({written:0,failed:[{id:'e1',code:'unauthenticated'}]});
+        expect((await sdk.getDocFromServer(ref(b,'employees'))).data().name).toBe('original');
+        expect((await sdk.getDocFromServer(ref(other,'employees',OTHER))).data().name).toBe('other');
+    });
+    test('transaction retry rechecks fence before committing an obsolete attempt',async()=>{
+        const a=client(),b=client();
+        await sdk.setDoc(ref(b,'positions'),value('original'));
+        const reached=deferred(),release=deferred();
+        let current=true,attempts=0;
+        a.fb.__hooks.afterTransactionGet=async({attempt})=>{
+            attempts=attempt;
+            if(attempt===1){reached.resolve();await release.promise;}
+            else current=false;
+        };
+        const pending=a.positions.saveMany([value('local',3000)],{mergeRemote:true,ensureCurrent:async()=>current,suppressSyncStatus:true});
+        try{
+            await Promise.race([reached.promise,pending]);
+            await sdk.setDoc(ref(b,'positions'),value('peer',2000));
+        }finally{release.resolve();}
+        expect(await pending).toMatchObject({written:0,failed:[{id:'e1',code:'aborted'}]});
+        expect(attempts).toBeGreaterThan(1);
+        expect((await sdk.getDocFromServer(ref(b,'positions'))).data().name).toBe('peer');
+    });
+    test.each(['settings','daily'])('%s: losing verified fence during real read leaves server document untouched',async kind=>{
+        const a=client(),b=client();
+        const target=kind==='settings'?sdk.doc(b.firestore,'users',OWNER,'data','settings'):sdk.doc(b.firestore,'users',OWNER,'attendance','2026-12-01');
+        const original=kind==='settings'?{settings:{localUpdatedAt:1000,theme:'old'}}:{date:'2026-12-01',records:{e1:{employeeId:'e1',hoursWorked:8,updatedAt:1000}}};
+        await sdk.setDoc(target,original);
+        let current=true;
+        a.fb.__hooks.afterGetDoc=async()=>{current=false;};
+        const attempt=kind==='settings'?a.service.saveSettings({localUpdatedAt:2000,theme:'new'},{ensureCurrent:async()=>current}):
+            a.service.saveDailyAttendance('2026-12-01',{e1:{employeeId:'e1',hoursWorked:9,updatedAt:2000}},{ensureCurrent:async()=>current});
+        await expect(attempt).rejects.toMatchObject({code:'aborted'});
+        expect((await sdk.getDocFromServer(target)).data()).toEqual(original);
+    });
+    test('daily batch SDK retry rejects lost fence and retains concurrent peer attendance',async()=>{
+        const a=client(),b=client();
+        const target=sdk.doc(b.firestore,'users',OWNER,'attendance','2026-12-01');
+        await sdk.setDoc(target,{date:'2026-12-01',records:{e1:{employeeId:'e1',hoursWorked:8,updatedAt:1000}}});
+        const reached=deferred(),release=deferred();
+        let current=true,attempts=0;
+        a.fb.__hooks.afterTransactionGet=async({attempt})=>{
+            attempts=attempt;
+            if(attempt===1){reached.resolve();await release.promise;}else current=false;
+        };
+        const pending=a.service.saveDailyAttendanceBatch([{dateKey:'2026-12-01',records:{e1:{employeeId:'e1',hoursWorked:10,updatedAt:3000}}}],{ensureCurrent:async()=>current});
+        try{
+            await Promise.race([reached.promise,pending]);
+            await sdk.setDoc(target,{date:'2026-12-01',records:{e1:{employeeId:'e1',hoursWorked:9,updatedAt:2000}}});
+        }finally{release.resolve();}
+        await expect(pending).rejects.toMatchObject({code:'aborted'});
+        expect(attempts).toBeGreaterThan(1);
+        expect((await sdk.getDocFromServer(target)).data().records.e1.hoursWorked).toBe(9);
+    });
+    test('payroll real transaction rejects ABA session change after read',async()=>{
+        const a=client(),b=client(),other=client(OTHER);
+        const closure=a.buildClosure({periodStart:'2026-08-01',periodEnd:'2026-08-15',rows:[{id:1,_employeeId:'e1',_employeeName:'Synthetic',_number:'1',_brutoOriginal:1000,_bonuses:0,_deductions:0,_loans:0,monto:1000}],fingerprint:'fence-payroll',closedAt:100,closedBy:'fixture'});
+        const target=sdk.doc(b.firestore,'users',OWNER,'payrollClosures',closure.id);
+        a.fb.__hooks.afterTransactionGet=async()=>{a.fb.__useDevice({firestore:other.firestore,uid:OTHER});a.fb.__useDevice({firestore:a.firestore,uid:OWNER});};
+        await expect(a.payroll.saveOne(closure)).rejects.toMatchObject({code:'unauthenticated'});
+        expect((await sdk.getDocFromServer(target)).exists()).toBe(false);
+        a.fb.__hooks.afterTransactionGet=null;
+        expect(await a.payroll.saveOne(closure)).toMatchObject({written:true});
+        expect((await sdk.getDocFromServer(target)).exists()).toBe(true);
+    });
+    test('migration conflict retains legacy authority and confirmed copies; exact retry completes',async()=>{
+        const a=client(),b=client();
+        const parent=sdk.doc(b.firestore,'users',OWNER,'data','current');
+        const e1={id:'e1',name:'first',updatedAt:100},e2={id:'e2',name:'legacy',updatedAt:100},newer={id:'e2',name:'newer',updatedAt:200};
+        const old={schemaVersion:1,employees:[e1,e2],positions:[],leaders:[],settings:{localUpdatedAt:100,theme:'dark'}};
+        await sdk.setDoc(parent,old);
+        const other=sdk.doc(b.firestore,'users',OWNER,'employees','e2');
+        await sdk.setDoc(other,newer);
+        await expect(a.service.migrateIfNeeded(old)).rejects.toMatchObject({code:'failed-precondition'});
+        expect((await sdk.getDocFromServer(parent)).data()).toEqual(old);
+        expect((await sdk.getDocFromServer(ref(b,'employees'))).data()).toEqual(e1);
+        expect((await sdk.getDocFromServer(other)).data()).toEqual(newer);
+        const backups=await sdk.getDocsFromServer(sdk.collection(b.firestore,'users',OWNER,'snapshots'));
+        expect(backups.docs.some(d=>d.data().metadata?.reason==='pre-migration-v4'&&d.data().state?.schemaVersion===1)).toBe(true);
+        const reviewed={...old,employees:[e1,newer]};
+        await sdk.setDoc(parent,reviewed);
+        expect(await a.service.migrateIfNeeded(reviewed)).toEqual({migrated:true,count:2});
+        expect((await sdk.getDocFromServer(parent)).data()).toMatchObject({schemaVersion:4,employees:[e1,newer]});
+        expect((await sdk.getDocFromServer(other)).data()).toEqual(newer);
+    });
+    test('concurrent legacy edit during schema-marker transaction forces a safe retry rejection',async()=>{
+        const a=client(),b=client();
+        const target=sdk.doc(b.firestore,'users',OWNER,'data','current');
+        const original={schemaVersion:1,employees:[{id:'e1',name:'first',updatedAt:100}],positions:[],leaders:[],settings:{localUpdatedAt:100,theme:'dark'}};
+        const peer={...original,employees:[...original.employees,{id:'e2',name:'peer',updatedAt:200}]};
+        await sdk.setDoc(target,original);
+        let attempts=0;
+        a.fb.__hooks.afterTransactionGet=async({path,attempt})=>{
+            if(path!==target.path)return;
+            attempts=attempt;
+            if(attempt===1)await sdk.setDoc(target,peer);
+        };
+        await expect(a.service.migrateIfNeeded(original)).rejects.toMatchObject({code:'failed-precondition'});
+        expect(attempts).toBeGreaterThan(1);
+        expect((await sdk.getDocFromServer(target)).data()).toEqual(peer);
+    });
+    test('snapshot actual SDK roundtrip preserves main data and compressed unicode',async()=>{
+        const a=client();
+        const original={employees:[{id:'e1',name:'Ñandú',notes:'漢'.repeat(420000)}],positions:[],leaders:[],attendance:{'e1-2026-12-01':{employeeId:'e1',date:'2026-12-01',hoursWorked:8}},settings:{schemaVersion:4}};
+        const id=await a.service.createSnapshot(original,'pre-restore','pre-restore');
+        const result=await a.service.getSnapshot(id);
+        expect(result.state).toEqual(original);
+        expect(result.metadata.isProtected).toBe(true);
+    });
+    test('chunked snapshot actual SDK preserves data; missing or mislabelled chunk rejects restore',async()=>{
+        const a=client();
+        const {randomBytes}=require('node:crypto');
+        const original={employees:[{id:'e1',name:'Fixture'}],positions:[],leaders:[],attendance:{},settings:{schemaVersion:4}};
+        // Individually small fields; enough incompressible data to force chunks.
+        for(let i=0;i<12;i++)original.employees[0]['fixture'+i]=randomBytes(90000).toString('base64');
+        const id=await a.service.createSnapshot(original,'pre-restore','pre-restore');
+        const manifest=sdk.doc(a.firestore,'users',OWNER,'snapshots',id);
+        const info=(await sdk.getDocFromServer(manifest)).data();
+        expect(info.encoding).toBe('gzip-base64-chunked');expect(info.chunkCount).toBeGreaterThan(1);
+        expect((await a.service.getSnapshot(id)).state).toEqual(original);
+        const chunk=sdk.doc(a.firestore,'users',OWNER,'snapshots',id+'__chunk_0');
+        const part=(await sdk.getDocFromServer(chunk)).data();
+        await sdk.setDoc(chunk,{...part,snapshotId:'wrong'});
+        await expect(a.service.getSnapshot(id)).rejects.toMatchObject({code:'failed-precondition'});
+        await sdk.deleteDoc(chunk);
+        await expect(a.service.getSnapshot(id)).rejects.toMatchObject({code:'failed-precondition'});
+    });
+    test('snapshot manifest read under ABA never returns old data',async()=>{
+        const a=client(),b=client(OTHER);
+        const id=await a.service.createSnapshot({employees:[],positions:[],leaders:[],attendance:{}},'pre-restore','pre-restore');
+        a.fb.__hooks.afterGetDoc=async()=>{a.fb.__useDevice({firestore:b.firestore,uid:OTHER});a.fb.__useDevice({firestore:a.firestore,uid:OWNER});};
+        await expect(a.service.getSnapshot(id)).rejects.toMatchObject({code:'unauthenticated'});
+    });
+    test('financial restore cash writer is idempotent, checks parent relations and rejects divergent amounts',async()=>{
+        const a=client(),b=client();
+        const p={id:'pc1',name:'Fixture'},period={id:'period1',projectId:p.id};
+        const movement={id:'m1',projectId:p.id,periodId:period.id,amount:350,updatedAt:1000};
+        await expect(a.cash.movements.saveRestoreExact(movement,()=>true)).rejects.toMatchObject({code:'failed-precondition'});
+        await a.cash.projects.saveRestoreExact(p,()=>true);
+        await a.cash.periods.saveRestoreExact(period,()=>true);
+        await a.cash.movements.saveRestoreExact(movement,()=>true);
+        await a.cash.movements.saveRestoreExact(movement,()=>true);
+        const target=sdk.doc(b.firestore,'users',OWNER,'pettyCash','m1');
+        expect((await sdk.getDocFromServer(target)).data()).toEqual(movement);
+        await expect(a.cash.movements.saveRestoreExact({...movement,amount:999,updatedAt:2000},()=>true)).rejects.toMatchObject({code:'failed-precondition'});
+        expect((await sdk.getDocFromServer(target)).data().amount).toBe(350);
+    });
+    test('financial restore cash writer aborts when the fence is lost during the read',async()=>{
+        const a=client(),b=client();
+        let current=true;
+        a.fb.__hooks.afterTransactionGet=async()=>{current=false;};
+        await expect(a.cash.projects.saveRestoreExact({id:'pc1',name:'Fixture'},()=>current)).rejects.toMatchObject({code:'aborted'});
+        expect((await sdk.getDocFromServer(sdk.doc(b.firestore,'users',OWNER,'projects','pc1'))).exists()).toBe(false);
+    });
+    test('financial restore payroll cannot confirm an older closed revision over a voided closure',async()=>{
+        const a=client(),b=client();
+        const opts={periodStart:'2026-08-01',periodEnd:'2026-08-15',closedAt:100,rows:[{_employeeId:'e1',_number:'1',_employeeName:'Fixture',_brutoOriginal:1000,_loans:250,monto:750}]};
+        const closure=a.buildClosure({...opts,fingerprint:JSON.stringify(a.closureSnapshot(opts))});
+        await a.payroll.saveRestoreExact(closure,()=>true);
+        await a.payroll.saveRestoreExact(closure,()=>true);
+        const voided=a.voidClosure(closure,{voidedAt:200,voidedBy:'fixture',voidReason:'Fixture'});
+        await a.payroll.saveRestoreExact(voided,()=>true);
+        await expect(a.payroll.saveRestoreExact(closure,()=>true)).rejects.toMatchObject({code:'failed-precondition'});
+        expect((await sdk.getDocFromServer(sdk.doc(b.firestore,'users',OWNER,'payrollClosures',closure.id))).data().status).toBe('voided');
+    });
+    test('strict multi-project recovery preserves remote-only records and rejects a newer conflicting record',async()=>{
+        const a=client(),b=client();
+        const target=sdk.doc(b.firestore,'users',OWNER,'attendance','2026-12-01');
+        const record=(employeeId,projectId,hoursWorked,updatedAt)=>({employeeId,projectId,hoursWorked,updatedAt,date:'2026-12-01'});
+        const one=record('e1','p1',8,2000),two=record('e2','p2',9,2000),extra=record('e3','p3',7,3000);
+        const scope=projectId=>({enabled:true,projectId,defaultProjectId:'p1'});
+        await sdk.setDoc(target,{date:'2026-12-01',records:{e3:extra}});
+        await a.service.saveRestoreDaily('2026-12-01',{e1:one},scope('p1'),()=>true);
+        await a.service.saveRestoreDaily('2026-12-01',{e2:two},scope('p2'),()=>true);
+        expect((await sdk.getDocFromServer(target)).data().records).toEqual({e1:one,e2:two,e3:extra});
+        await sdk.updateDoc(target,{'records.e2':{...two,hoursWorked:10,updatedAt:4000}});
+        await expect(a.service.saveRestoreDaily('2026-12-01',{e2:two},scope('p2'),()=>true)).rejects.toMatchObject({code:'failed-precondition'});
+        expect((await sdk.getDocFromServer(target)).data().records.e2.hoursWorked).toBe(10);
+    });
+    test('strict restore settings and mirror reject newer remote values, preserving unrelated data',async()=>{
+        const a=client(),b=client();
+        const parent=sdk.doc(b.firestore,'users',OWNER,'data','current'),settings=sdk.doc(b.firestore,'users',OWNER,'data','settings');
+        const old={schemaVersion:4,localUpdatedAt:1000,theme:'old'},restored={...old,localUpdatedAt:2000,theme:'restored'};
+        await sdk.setDoc(parent,{schemaVersion:4,settings:old,untouched:{fixture:true}});
+        await sdk.setDoc(settings,{settings:old});
+        await a.service.saveRestoreSettings(restored,()=>true,false);
+        await a.service.saveRestoreSettings(restored,()=>true,true);
+        expect((await sdk.getDocFromServer(parent)).data()).toMatchObject({settings:restored,untouched:{fixture:true}});
+        await sdk.setDoc(settings,{settings:{...restored,localUpdatedAt:3000,theme:'peer'}});
+        await expect(a.service.saveRestoreSettings(restored,()=>true,false)).rejects.toMatchObject({code:'failed-precondition'});
+        expect((await sdk.getDocFromServer(settings)).data().settings.theme).toBe('peer');
+    });
+    test('cross-account write denied by real rules',async()=>{
+        const a=client(),b=client(OTHER);
+        await sdk.setDoc(ref(a,'employees'),value('protected'));
+        await expect(sdk.setDoc(ref(b,'employees'),value('wrong'))).rejects.toMatchObject({code:'permission-denied'});
+        expect((await sdk.getDocFromServer(ref(a,'employees'))).data().name).toBe('protected');
+    });
+});

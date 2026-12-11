@@ -1,3 +1,5 @@
+import { preparePettyCashBackupForRestore, sanitizePettyCashForSnapshot } from './SnapshotSanitizer.js';
+import { sameMigrationCopy } from './SchemaMigration.js';
 import { payrollClosureRestoreOptions, resolveRestoredPayrollClosure } from '../features/payroll/PayrollClosureBackup.js';
 /**
  * 💾 INDEXEDDB SERVICE
@@ -363,12 +365,224 @@ export class IndexedDBService {
             const transaction = this.db.transaction([storeName], 'readwrite');
             const store = transaction.objectStore(storeName);
             const request = store.put(this._serializeForIDB(data));
-            request.onsuccess = () => resolve(request.result);
+            if(storeName==='mainSyncOutbox'){
+                transaction.oncomplete=()=>resolve(request.result);
+                transaction.onabort=transaction.onerror=()=>reject(transaction.error||new Error('Outbox transaction failed'));
+            }else request.onsuccess = () => resolve(request.result);
             request.onerror = () => {
                 console.error(`❌ Error en put (${storeName}):`, request.error);
                 reject(request.error || new Error('Error en solicitud IndexedDB (request.error es null)'));
             };
         });
+    }
+
+    // The previous rows and their replacement are one local transaction.
+    // A serialization, cursor, quota or commit failure rolls everything back.
+    async replacePendingOutbox(entry, canReplace, batch=null) {
+        if(batch)return this.enqueueRestoreBatch(entry,batch.ownerUid,batch.restoreId,batch.localMutation);
+        await this.init();
+        return new Promise((resolve,reject)=>{
+            const tx=this.db.transaction('mainSyncOutbox','readwrite');
+            const store=tx.objectStore('mainSyncOutbox');
+            let key,failure;
+            tx.oncomplete=()=>resolve(key);
+            tx.onabort=tx.onerror=()=>reject(failure||tx.error||new Error('Outbox replacement failed'));
+            let value;
+            try{value=this._serializeForIDB(entry);}
+            catch(error){failure=error;tx.abort();return;}
+            const scan=store.openCursor();
+            scan.onsuccess=()=>{
+                try{
+                    const cursor=scan.result;
+                    if(cursor){
+                        if(canReplace(cursor.value,value))cursor.delete();
+                        cursor.continue();
+                    }else{
+                        const write=store.add(value);
+                        write.onsuccess=()=>{key=write.result;};
+                    }
+                }catch(error){failure=error;tx.abort();}
+            };
+        });
+    }
+
+    // Restore admission is atomic across all its planned outbox rows.
+    // ACKs replace the row with a small receipt in the same transaction.
+    async enqueueRestoreBatch(rows,ownerUid,restoreId,localMutation=null){
+        if(!ownerUid||!restoreId||!Array.isArray(rows)||!rows.length)throw new TypeError('Invalid restore batch');
+        if(localMutation){
+            const result=await this.saveRestoreMainState(localMutation.state,{...localMutation.options,
+                restoreAdmission:{rows,ownerUid,restoreId}});
+            return result.admission;
+        }
+        await this.init();
+        return new Promise((resolve,reject)=>{
+            const tx=this.db.transaction('mainSyncOutbox','readwrite');
+            const store=tx.objectStore('mainSyncOutbox');
+            const keys=new Array(rows.length);
+            let failure;
+            tx.oncomplete=()=>resolve({restoreId,keys});
+            tx.onabort=tx.onerror=()=>reject(failure||tx.error||Error('Restore admission failed'));
+            try{
+                rows.forEach((row,index)=>{
+                    const req=store.add(this._serializeForIDB({...row,ownerUid,restoreId,restoreIndex:index,restoreCount:rows.length,status:'pending'}));
+                    req.onsuccess=()=>{keys[index]=req.result;};
+                });
+            }catch(error){failure=error;tx.abort();}
+        });
+    }
+
+    // Verification is repeatable by default for the operation API. Explicit
+    // legacy consume retains its one-shot contract.
+    async consumeRestoreReceipt(receipt,ownerUid){
+        const keys=receipt?.keys;
+        if(!ownerUid||!receipt?.restoreId||!Array.isArray(keys)||!keys.length||new Set(keys).size!==keys.length)return false;
+        await this.init();
+        return new Promise((resolve,reject)=>{
+            const tx=this.db.transaction(['mainSyncOutbox','pettyCashOutbox','pettyCashMirrorOutbox'],'readwrite');
+            const store=tx.objectStore('mainSyncOutbox');
+            let applied=false;
+            tx.oncomplete=()=>resolve(applied);
+            tx.onabort=tx.onerror=()=>reject(tx.error||Error('Restore receipt check failed'));
+            const cash=tx.objectStore('pettyCashOutbox').getAll();
+            cash.onsuccess=()=>{
+                if(cash.result.some(row=>row.restoreId===receipt.restoreId))return;
+                const mirror=tx.objectStore('pettyCashMirrorOutbox').getAll();
+                mirror.onsuccess=()=>{
+                    if(mirror.result.some(row=>row.restoreId===receipt.restoreId))return;
+                    const all=store.getAll();
+                    all.onsuccess=()=>{
+                        const rows=all.result.filter(row=>row.restoreId===receipt.restoreId);
+                        if(rows.length!==keys.length)return;
+                        rows.sort((a,b)=>a.restoreIndex-b.restoreIndex);
+                        if(rows.some((row,index)=>row.key!==keys[index]||row.kind!=='restoreReceipt'||row.status!=='confirmed'||
+                            row.ownerUid!==ownerUid||row.restoreIndex!==index||row.restoreCount!==keys.length))return;
+                        if(!receipt.retainEvidence)for(const key of keys)store.delete(key);
+                        applied=true;
+                    };
+                };
+            };
+        });
+    }
+
+    _ackOutboxRow(store,row){
+        if(row.restoreId){
+            store.put({key:row.key,kind:'restoreReceipt',status:'confirmed',ownerUid:row.ownerUid,
+                restoreId:row.restoreId,restoreIndex:row.restoreIndex,restoreCount:row.restoreCount});
+        }else store.delete(row.key);
+    }
+
+    // Entity outbox replacement is atomic: a failed put never removes the
+    // previous pending snapshot. Once attempted, a row is not coalescible.
+    async enqueueEntityOutbox(entry) {
+        await this.init();
+        return new Promise((resolve,reject)=>{
+            const tx=this.db.transaction('mainSyncOutbox','readwrite');
+            const store=tx.objectStore('mainSyncOutbox');
+            let key, failure;
+            tx.oncomplete=()=>resolve(key);
+            tx.onabort=tx.onerror=()=>reject(failure||tx.error||new Error('Entity outbox enqueue failed'));
+            const read=store.openCursor(null,'prev');
+            read.onsuccess=()=>{
+                try {
+                    const value=this._serializeForIDB(entry);
+                    // Only an identical unstarted tail is redundant. Absence,
+                    // a timestamp, or a newer snapshot alone proves nothing.
+                    // Do not move entries past an intervening delete or bundle.
+                    const tail=read.result?.value;
+                    const same=tail&&value.ownerUid&&tail.ownerUid===value.ownerUid&&
+                        !tail.restoreId&&tail.kind==='entities'&&tail.status==='pending'&&!tail.started&&!tail.attempts&&
+                        tail.schemaVersion===value.schemaVersion&&
+                        ['employees','positions','leaders'].every(field=>JSON.stringify(tail[field])===JSON.stringify(value[field]));
+                    if(same)store.delete(tail.key);
+                    const put=store.add(value);
+                    put.onsuccess=()=>{key=put.result;};
+                } catch(error) { failure=error;tx.abort(); }
+            };
+        });
+    }
+
+    // Values in this store are recursively serialized plain data (plus Date).
+    // Refuse an unsupported shape rather than equate different revisions.
+    _sameOutboxRevision(a,b){
+        if(Object.is(a,b))return true;
+        if(!a||!b||typeof a!=='object'||typeof b!=='object')return false;
+        if(a instanceof Date||b instanceof Date)return a instanceof Date&&b instanceof Date&&Object.is(a.getTime(),b.getTime());
+        if(Array.isArray(a)!==Array.isArray(b))return false;
+        if(Array.isArray(a)&&a.length!==b.length)return false;
+        if(!Array.isArray(a)&&([a,b].some(x=>Object.prototype.toString.call(x)!=='[object Object]')))return false;
+        const keys=Object.keys(a);
+        return keys.length===Object.keys(b).length&&keys.every(key=>Object.prototype.hasOwnProperty.call(b,key)&&this._sameOutboxRevision(a[key],b[key]));
+    }
+
+    // Never put a missing row back after purge/replacement. Resolve only
+    // after commit, including acknowledgement (delete) of the last result.
+    async commitEntityOutbox(key,patch,ownerUid,expectedStatus='pending',lease=null,expectedRows=null) {
+        await this.init();
+        return new Promise((resolve,reject)=>{
+            const tx=this.db.transaction(lease?['mainSyncOutbox','syncLocks']:['mainSyncOutbox'],'readwrite');
+            const store=tx.objectStore('mainSyncOutbox');
+            let applied=false,failure;
+            tx.oncomplete=()=>resolve(applied);
+            tx.onabort=tx.onerror=()=>reject(failure||tx.error||new Error('Entity outbox checkpoint failed'));
+            const apply=()=>{
+                // Legacy channels (including deterministic payroll keys) need
+                // compare-and-swap on the exact captured row, not just its key.
+                // For daily batches verify every row before modifying any.
+                if(expectedRows){
+                    if(!expectedRows.length)return;
+                    const verified=[];
+                    const next=()=>{
+                        if(verified.length===expectedRows.length){
+                            try{
+                                for(const row of verified){
+                                    if(patch===null)this._ackOutboxRow(store,row);
+                                    else if(patch!==undefined)store.put(this._serializeForIDB({...row,...patch,key:row.key}));
+                                }
+                                applied=true;
+                            }catch(error){failure=error;tx.abort();}
+                            return;
+                        }
+                        const expected=expectedRows[verified.length];
+                        const request=store.get(expected.key);
+                        request.onsuccess=()=>{
+                            try{
+                                const row=request.result;
+                                if(!row||row.kind==='entities'||row.status!==expectedStatus||
+                                    !this._sameOutboxRevision(row,expected))return;
+                                verified.push(row);next();
+                            }catch(error){failure=error;tx.abort();}
+                        };
+                    };
+                    next();return;
+                }
+                const read=store.get(key);
+                read.onsuccess=()=>{
+                    if(!ownerUid||read.result?.ownerUid!==ownerUid||read.result?.kind!=='entities'||read.result.status!==expectedStatus)return;
+                    try{
+                        if(patch===null)this._ackOutboxRow(store,read.result);
+                        else store.put(this._serializeForIDB({...read.result,...patch,key}));
+                        applied=true;
+                    }catch(error){failure=error;tx.abort();}
+                };
+            };
+            if(lease){
+                const lock=tx.objectStore('syncLocks').get(lease.name);
+                lock.onsuccess=()=>{
+                    const row=lock.result;
+                    if(row?.ownerId===lease.ownerId&&row.expiresAt>Date.now())apply();
+                };
+            }else apply();
+        });
+    }
+
+    // Logout/account transition is not an explicit dataset wipe. Preserve
+    // owner-scoped and unowned entity work; the other legacy kinds keep their
+    // existing purge policy until they have an equivalent ownership contract.
+    async clearOutboxForAuthTransition() {
+        // Logout is not consent to delete or adopt durable pending work.
+        await this.init();
+        return true;
     }
 
     async atomicUpdate(entries) {
@@ -740,13 +954,29 @@ export class IndexedDBService {
                         throw new TypeError('atomicMutateWithBatches mutator must return { write, value }');
                     }
                     if (result.write) {
-                        primaryStore.put(this._serializeForIDB(result.value));
-                        for (const batch of validBatches) {
-                            const relatedStore = transaction.objectStore(batch.storeName);
-                            for (const record of batch.records) {
-                                relatedStore.put(this._serializeForIDB(record));
+                        const bundles=validBatches.filter(batch=>batch.storeName==='mainSyncOutbox').flatMap(batch=>batch.records).filter(row=>row.kind==='payrollClosureBundle');
+                        const writeAll=()=>{
+                            primaryStore.put(this._serializeForIDB(result.value));
+                            for (const batch of validBatches) {
+                                const relatedStore = transaction.objectStore(batch.storeName);
+                                for (const record of batch.records) relatedStore.put(this._serializeForIDB(record));
                             }
-                        }
+                        };
+                        const checkNext=index=>{
+                            if(index===bundles.length){writeAll();return;}
+                            const incoming=bundles[index];
+                            const read=transaction.objectStore('mainSyncOutbox').get(incoming.key);
+                            read.onsuccess=()=>{
+                                try{
+                                    const old=read.result;
+                                    if(old&&(!incoming.ownerUid||old.ownerUid!==incoming.ownerUid)){
+                                        throw Object.assign(Error('El cierre tiene un pendiente de propietario no verificable o diferente. Conserva ambos datos para revisión.'),{code:'failed-precondition'});
+                                    }
+                                    checkNext(index+1);
+                                }catch(error){mutationError=error;transaction.abort();}
+                            };
+                        };
+                        checkNext(0);
                     }
                 } catch (error) {
                     mutationError = error;
@@ -899,7 +1129,7 @@ export class IndexedDBService {
     }
 
     /** Adquiere o renueva un lease atómico compartido por todas las pestañas. */
-    async acquireLease(name, ownerId, leaseMs, now = Date.now()) {
+    async acquireLease(name, ownerId, leaseMs, now = undefined) {
         await this.init();
         return new Promise((resolve, reject) => {
             const tx = this.db.transaction(['syncLocks'], 'readwrite');
@@ -909,8 +1139,9 @@ export class IndexedDBService {
 
             request.onsuccess = () => {
                 const current = request.result;
-                if (!current || current.ownerId === ownerId || current.expiresAt <= now) {
-                    store.put({ name, ownerId, expiresAt: now + leaseMs });
+                const at = now ?? Date.now();
+                if (!current || current.ownerId === ownerId || current.expiresAt <= at) {
+                    store.put({ name, ownerId, expiresAt: at + leaseMs });
                     acquired = true;
                 }
             };
@@ -922,7 +1153,7 @@ export class IndexedDBService {
     }
 
     /** Extiende un lease sólo si esta pestaña todavía es su propietaria. */
-    async renewLease(name, ownerId, leaseMs, now = Date.now()) {
+    async renewLease(name, ownerId, leaseMs, now = undefined) {
         await this.init();
         return new Promise((resolve, reject) => {
             const tx = this.db.transaction(['syncLocks'], 'readwrite');
@@ -932,8 +1163,9 @@ export class IndexedDBService {
 
             request.onsuccess = () => {
                 const current = request.result;
-                if (current?.ownerId === ownerId) {
-                    store.put({ name, ownerId, expiresAt: now + leaseMs });
+                const at = now ?? Date.now();
+                if (current?.ownerId === ownerId && current.expiresAt > at) {
+                    store.put({ name, ownerId, expiresAt: at + leaseMs });
                     renewed = true;
                 }
             };
@@ -1201,7 +1433,214 @@ export class IndexedDBService {
      * @param {Object} state - El estado global de la aplicación
      * @param {Object} options - Opciones (ej. { clearFirst: false })
      */
+    // A snapshot restore is not a granular attendance edit. Commit all
+    // included main records together; no clear() and no silent deduplication.
+    // Explicit financial restore contract. Not used by ordinary save/import;
+    // the snapshot UI must not opt in until remote financial receipts are wired.
+    _prepareSnapshotFinancialRestore(surface){
+        if(!surface||typeof surface!=='object'||Array.isArray(surface))throw Error('Superficie financiera inválida.');
+        const result=payrollClosureRestoreOptions(surface);
+        if(surface.pettyCash!==undefined){
+            const cash=surface.pettyCash;
+            if(!cash||typeof cash!=='object'||Array.isArray(cash))throw Error('Caja Chica incompleta.');
+            for(const col of ['projects','periods','movements']){
+                if(!Array.isArray(cash[col]))throw Error('Colección de Caja Chica incompleta.');
+                const seen=new Set();
+                for(const row of cash[col]){
+                    if(!row||typeof row!=='object'||Array.isArray(row)||typeof row.id!=='string'||!row.id.trim()||
+                        row.id!==row.id.trim()||row.id.includes('/')||row.id==='.'||row.id==='..'||seen.has(row.id)){
+                        throw Error('Identidad de Caja Chica inválida o duplicada.');
+                    }
+                    seen.add(row.id);
+                }
+            }
+            const prepared=preparePettyCashBackupForRestore(cash);
+            result.pettyCash=prepared.pettyCash;
+            result.rawPettyCash=sanitizePettyCashForSnapshot(cash);
+            result.unrecoverableReceiptCount=prepared.unrecoverableReceiptCount;
+        }
+        return result;
+    }
+
+    _mergeSnapshotFinancialRestore(tx,plan,verifyContext,fail,onDone=()=>{}){
+        const tasks=[];
+        const safe=fn=>()=>{try{verifyContext();fn();}catch(error){fail(error);}};
+        const read=(store,key,callback)=>{
+            const request=tx.objectStore(store).get(key);
+            request.onsuccess=safe(()=>callback(request.result));
+        };
+        const all=(store,callback)=>{
+            const request=tx.objectStore(store).getAll();
+            request.onsuccess=safe(()=>callback(request.result||[]));
+        };
+        const conflict=()=>Object.assign(Error('La restauración financiera requiere revisar registros divergentes o pendientes.'),{code:'failed-precondition'});
+        let cursor=0;
+        const next=()=>{verifyContext();const task=tasks[cursor++];if(task)task(next);else onDone();};
+        if(plan.payrollClosures?.length){
+            tasks.push(done=>all('mainSyncOutbox',pending=>{
+                const ids=new Set(plan.payrollClosures.map(c=>c.id));
+                if(pending.some(row=>['pending','dead'].includes(row.status)&&
+                    ['payrollClosure','payrollClosureBundle','payrollRecoveredClosure'].includes(row.kind)&&
+                    ids.has(row.closureId??row.closure?.id)))throw conflict();
+                done();
+            }));
+            for(const closure of plan.payrollClosures)tasks.push(done=>read('payrollClosures',closure.id,existing=>{
+                const merged=resolveRestoredPayrollClosure(existing,closure);
+                if(plan.requireExactAdmission&&!sameMigrationCopy(merged.value,closure))throw conflict();
+                if(merged.write)tx.objectStore('payrollClosures').put(this._serializeForIDB(merged.value));
+                done();
+            }));
+        }
+        if(plan.pettyCash){
+            const mapping={projects:'pettyCashProjects',periods:'pettyCashPeriods',movements:'pettyCashMovements'};
+            const ids=new Set(Object.keys(mapping).flatMap(col=>plan.pettyCash[col].map(row=>JSON.stringify([col,row.id]))));
+            tasks.push(done=>all('pettyCashMirrorOutbox',pending=>{
+                if(pending.some(row=>['pending','dead'].includes(row.status)&&plan.pettyCash.movements.some(m=>String(m.id)===String(row.id))))throw conflict();
+                done();
+            }));
+            tasks.push(done=>all('pettyCashOutbox',pending=>{
+                if(pending.some(row=>['pending','dead'].includes(row.status)&&ids.has(JSON.stringify([row.col,String(row.id)]))))throw conflict();
+                done();
+            }));
+            for(const [col,store] of Object.entries(mapping)){
+                for(let i=0;i<plan.pettyCash[col].length;i++){
+                    const row=plan.pettyCash[col][i],original=plan.rawPettyCash[col][i];
+                    tasks.push(done=>{
+                        const merge=()=>read(store,row.id,existing=>{
+                            if(existing){
+                                // Identical backups are idempotent; never replace an
+                                // existing financial revision or erase a local attachment.
+                                const comparable=sanitizePettyCashForSnapshot({[col]:[existing]})[col][0];
+                                const stripRecovery=value=>{const {receiptRecovery,...rest}=value;return rest;};
+                                if(!sameMigrationCopy(stripRecovery(comparable),stripRecovery(original)))throw conflict();
+                            }else tx.objectStore(store).put(this._serializeForIDB(row));
+                            done();
+                        });
+                        if(col==='projects')merge();
+                        else{
+                            if(typeof row.projectId!=='string'||!row.projectId)throw conflict();
+                            read(mapping.projects,row.projectId,project=>{
+                                if(!project)throw conflict();
+                                if(col==='periods')merge();
+                                else{
+                                    if(typeof row.periodId!=='string'||!row.periodId)throw conflict();
+                                    read(mapping.periods,row.periodId,period=>{
+                                        if(!period||period.projectId!==row.projectId)throw conflict();
+                                        merge();
+                                    });
+                                }
+                            });
+                        }
+                    });
+                }
+            }
+        }
+        safe(next)();
+    }
+
+    async saveRestoreMainState(state,options){
+        const scope=options.entityScope||captureEntityProjectScope();
+        if(options.restoreFinancialSurface!==undefined&&(typeof options.ensureRestoreCurrent!=='function'||!options.ensureRestoreCurrent()))throw Error('No se verificó el contexto de restauración financiera.');
+        const financial=options.restoreFinancialSurface===undefined?null:this._prepareSnapshotFinancialRestore(options.restoreFinancialSurface);
+        if(financial)financial.requireExactAdmission=!!options.restoreAdmission;
+        await this.init();
+        const fields=['employees','positions','leaders','attendance','settings'];
+        const stores=scope.enabled?[...fields,'projects']:fields;
+        if(financial?.payrollClosures?.length)stores.push('payrollClosures');
+        if(financial||options.restoreAdmission)stores.push('mainSyncOutbox');
+        if(financial?.pettyCash)stores.push('pettyCashProjects','pettyCashPeriods','pettyCashMovements','pettyCashOutbox','pettyCashMirrorOutbox');
+        return new Promise((resolve,reject)=>{
+            const tx=this.db.transaction(stores,'readwrite');
+            let failure;
+            const result={employees:state.employees.length,positions:state.positions.length,leaders:state.leaders.length,
+                attendance:Object.keys(state.attendance).length,deduplicated:0,orphanWritesSkipped:0};
+            if(financial)result.financialRestore={localOnly:true,unrecoverableReceiptCount:financial.unrecoverableReceiptCount||0};
+            const fail=error=>{failure=error;try{tx.abort();}catch(_){}};
+            tx.oncomplete=()=>resolve(result);
+            tx.onabort=tx.onerror=()=>reject(failure||tx.error||Error('Restauración local incompleta.'));
+            const verifyContext=()=>{
+                if(options.ensureRestoreCurrent&&!options.ensureRestoreCurrent())throw Error('La sesión cambió durante la restauración local.');
+                if(options.__datasetEpochRef&&options.__datasetEpoch<options.__datasetEpochRef.value)throw Error('La restauración local quedó obsoleta.');
+            };
+            const admit=()=>{
+                try{
+                    verifyContext();
+                    const batch=options.restoreAdmission;
+                    if(!batch)return;
+                    const keys=new Array(batch.rows.length);
+                    result.admission={restoreId:batch.restoreId,keys};
+                    batch.rows.forEach((row,index)=>{
+                        const request=tx.objectStore('mainSyncOutbox').add(this._serializeForIDB({...row,ownerUid:batch.ownerUid,
+                            restoreId:batch.restoreId,restoreIndex:index,restoreCount:batch.rows.length,status:'pending'}));
+                        request.onsuccess=()=>{keys[index]=request.result;};
+                    });
+                }catch(error){fail(error);}
+            };
+            const apply=validProjects=>{
+                try{
+                    verifyContext();
+                    const verifyProject=row=>{
+                        if(scope.enabled&&!validProjects.has(String(effectiveProjectId(row,scope)??'')))throw Error('La obra del respaldo no está disponible localmente.');
+                    };
+                    for(const field of ['employees','positions','leaders']){
+                        for(const row of state[field]){verifyProject(row);tx.objectStore(field).put(this._serializeForIDB(row));}
+                    }
+                    const protectedRead=tx.objectStore('settings').get(ATTENDANCE_RECOVERY_PROTECTION_KEY);
+                    protectedRead.onsuccess=()=>{
+                        try{
+                            verifyContext();
+                            const keys=new Set(protectedRead.result?.recordKeys||[]);
+                            for(const [key,row] of Object.entries(state.attendance)){
+                                verifyProject(row);
+                                tx.objectStore('attendance').put(this._serializeForIDB({...row,key,...(keys.has(key)||row.recoveryProtected?{recoveryProtected:true}:{})}));
+                            }
+                            tx.objectStore('settings').put(this._serializeForIDB({...state.settings,key:'app'}));
+                            if(financial)this._mergeSnapshotFinancialRestore(tx,financial,verifyContext,fail,admit);else admit();
+                        }catch(error){fail(error);}
+                    };
+                }catch(error){fail(error);}
+            };
+            const start=()=>{
+                if(scope.enabled){
+                    const req=tx.objectStore('projects').getAll();
+                    req.onsuccess=()=>apply(new Set((req.result||[]).map(row=>String(row.id))));
+                }else apply(new Set());
+            };
+            if(financial){
+                const incoming=new Map(state.employees.map(row=>[String(row.id),row]));
+                const economic=row=>Object.fromEntries(['loans','advances','bonuses','deductions','loanAgreements','deletedItemIds'].map(key=>[key,row?.[key]??null]));
+                const req=tx.objectStore('mainSyncOutbox').getAll();
+                req.onsuccess=()=>{
+                    try{
+                        verifyContext();
+                        for(const pending of req.result){
+                            if(!['pending','dead'].includes(pending.status))continue;
+                            for(const employee of pending.employees||[]){
+                                const restored=incoming.get(String(employee.id));
+                                if(restored&&!sameMigrationCopy(economic(employee),economic(restored)))throw Error('Hay una revisión financiera pendiente incompatible con el respaldo.');
+                            }
+                        }
+                        if(options.restoreAdmission){
+                            const current=tx.objectStore('employees').getAll();
+                            current.onsuccess=()=>{
+                                try{
+                                    verifyContext();
+                                    for(const employee of current.result){
+                                        const restored=incoming.get(String(employee.id));
+                                        if(restored&&!sameMigrationCopy(economic(employee),economic(restored)))throw Error('La revisión económica local requiere reconciliación explícita.');
+                                    }
+                                    start();
+                                }catch(error){fail(error);}
+                            };
+                        }else start();
+                    }catch(error){fail(error);}
+                };
+            }else start();
+        });
+    }
+
     async saveState(state, options = {}) {
+        if(options.restoreAllProjects===true)return this.saveRestoreMainState(state,options);
         const stats = { employees: 0, positions: 0, leaders: 0, attendance: 0, deduplicated: 0, orphanWritesSkipped: 0 };
         const orphanWriteExclusions = { employees: new Set(), positions: new Set(), leaders: new Set(), attendance: new Set() };
         const writable = (storeName, keyOf) => record => !orphanWriteExclusions[storeName].has(keyOf(record));
@@ -1489,6 +1928,26 @@ export class IndexedDBService {
         } catch (_) {
             return new Set();
         }
+    }
+
+    // One read-only transaction provides a coherent local financial surface.
+    // A read failure is never treated as an empty ledger.
+    async readSnapshotFinancialSurface(){
+        await this.init();
+        const mapping={projects:'pettyCashProjects',periods:'pettyCashPeriods',movements:'pettyCashMovements',payrollClosures:'payrollClosures',employees:'employees'};
+        return new Promise((resolve,reject)=>{
+            const tx=this.db.transaction(Object.values(mapping),'readonly');
+            const result={pettyCash:{}};
+            tx.oncomplete=()=>resolve(result);
+            tx.onabort=tx.onerror=()=>reject(tx.error||Error('No se pudo leer el respaldo financiero local.'));
+            for(const [field,store] of Object.entries(mapping)){
+                const request=tx.objectStore(store).getAll();
+                request.onsuccess=()=>{
+                    if(field==='payrollClosures'||field==='employees')result[field]=request.result;
+                    else result.pettyCash[field]=request.result;
+                };
+            }
+        });
     }
 
     // Exportar toda la DB

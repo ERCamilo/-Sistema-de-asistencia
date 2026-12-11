@@ -44,7 +44,13 @@ test('retention cap and wipe prevent late samples',async()=>{
 });
 test('reproduces recurrent stale remote attendance with newer timestamp and unchanged repair stamp',async()=>{
  const prev={employees:state.employees,positions:state.positions,leaders:state.leaders,attendance:state.attendance};
- const publish=jest.spyOn(firestoreTracker,'recordIntegrityRound').mockImplementation(()=>{});
+ let done;
+ const published=new Promise(resolve=>{done=resolve;});
+ const observed=[];
+ const publish=jest.spyOn(firestoreTracker,'recordIntegrityRound').mockImplementation(round=>{
+  if(round.fixes)observed.push(round);
+  if(observed.some(r=>r.source==='local-load')&&observed.some(r=>r.source==='zonal-initial'))done();
+ });
  try{
   state.employees=[];state.positions=[{id:'valid-position',name:'Ayudante'}];state.leaders=[];
   const record={date:'2026-11-11',employeeId:'fixture-e',updatedAt:10,hoursWorked:8,selectedPosition:'ghost-id',positionHours:[{positionId:'ghost-id',hours:8}],notes:'retain',noteUpdatedAt:12};
@@ -57,8 +63,8 @@ test('reproduces recurrent stale remote attendance with newer timestamp and unch
   expect(state.attendance.row.selectedPosition).toBe('ghost-id');
   expect(await validateDataIntegrity('zonal-initial')).toBe(2);
   expect(state.attendance.row.notes).toBe('retain');
-  await Promise.resolve();await Promise.resolve();
-  expect(publish.mock.calls.map(([r])=>r).filter(r=>r.fixes).map(r=>[r.source,r.categories])).toEqual([
+  await published;
+  expect(observed.sort((a,b)=>a.source.localeCompare(b.source)).map(r=>[r.source,r.categories])).toEqual([
    ['local-load',{'attendance-hours':1,'attendance-selected':1}],['zonal-initial',{'attendance-hours':1,'attendance-selected':1}]
   ]);
  }finally{publish.mockRestore();Object.assign(state,prev);}

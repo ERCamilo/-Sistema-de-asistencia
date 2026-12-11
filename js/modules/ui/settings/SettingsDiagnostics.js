@@ -8,6 +8,7 @@ import { eventBus } from '../../core/Events.js';
 let storageSnapshot = null;
 let queues = { available: false, pending: null, failed: null };
 let activeRefresh = () => Promise.resolve();
+let queueOwner = null;
 
 export function formatStorageBytes(bytes) {
     if (!Number.isFinite(bytes) || bytes < 0) return 'No disponible';
@@ -31,6 +32,10 @@ export function StorageCard(stats = storageSnapshot) {
         ${stats ? `<div class="stg-diagnostic-detail">LocalStorage: ${formatStorageBytes(stats.localBytes)}</div>
             <div class="stg-diagnostic-detail">${fileLine('Fotos de empleados (archivos)', stats.photos)}</div>
             <div class="stg-diagnostic-detail">${fileLine('Audios (archivos)', stats.audio)}</div>` : ''}
+        ${stats?.outbox?stats.outbox.available?`<div class="stg-diagnostic-detail">Cola principal: ${stats.outbox.entries} entradas conservadas · Estimación JSON: ${formatStorageBytes(stats.outbox.estimatedBytes)}</div>
+            ${stats.outbox.unownedEntities>0?`<div class="stg-diagnostic-detail">${stats.outbox.unownedEntities} sin propietario verificado. Se conservan para revisión.</div>`:''}
+            ${['warning','critical'].includes(stats.outbox.pressure)?`<div class="stg-diagnostic-detail ${stats.outbox.pressure==='critical'?'danger':'warning'}" role="status">Presión de almacenamiento. No borres los datos de la aplicación ni descargues un reemplazo hasta proteger los pendientes. Revisa el espacio disponible y la conexión.</div>`:stats.outbox.pressure==='unknown'?'<div class="stg-diagnostic-detail">Presión de almacenamiento no verificable.</div>':''}`
+            :'<div class="stg-diagnostic-detail">Cola principal: no disponible.</div>':''}
         <button type="button" class="stg-diagnostic-refresh" data-settings-action="refresh-device-diagnostics">Actualizar estado</button>
     </div>`;
 }
@@ -64,6 +69,7 @@ function syncPresentation(status) {
         else if (status.uploadPaused || status.downloadPaused) { text = 'Sincronización pausada'; tone = 'warning'; }
         else if (status.hasError || q.failed > 0) { text = 'Error de sincronización'; tone = 'danger'; }
         else if (status.syncing) { text = 'Sincronizando…'; }
+        else if (q.available === false && q.measurementFailed) { text = 'Estado no verificable'; tone = 'warning'; }
         else if (q.pending > 0) { text = 'Sincronización pendiente'; tone = 'warning'; }
         else if (status.lastSyncedAt != null) { text = 'Última sync confirmada'; tone = 'success'; }
         else { text = 'Aún no sincronizado'; tone = 'warning'; }
@@ -86,6 +92,9 @@ export function SyncCard(status = {}) {
         <div class="stg-diagnostic-detail">Red: ${online ? 'disponible' : 'sin conexión'}</div>
         ${user ? `<div class="stg-diagnostic-detail">${escapeHTML(user.email || '')}</div>
             <div class="stg-diagnostic-detail">Cola de datos: ${q.available ? `${q.pending} pendientes · ${q.failed} con error` : 'No disponible'}</div>
+            ${q.available&&q.entities?`<div class="stg-diagnostic-detail">Entidades: ${q.entities.ownPending} pendiente de esta cuenta · ${q.entities.ownFailed} con error de esta cuenta.</div>
+                ${q.entities.foreign>0?`<div class="stg-diagnostic-detail">${q.entities.foreign} de otra cuenta, retenidas.</div>`:''}
+                ${q.entities.unowned>0?`<div class="stg-diagnostic-detail">${q.entities.unowned} sin propietario verificado. No se asignan automáticamente; conserva los datos y verifica su procedencia antes de recuperar.</div>`:''}`:''}
             ${status.lastSyncedAt != null ? `<div class="stg-diagnostic-detail">Última escritura confirmada: ${escapeHTML(new Date(status.lastSyncedAt).toLocaleString('es-DO'))}</div>` : ''}
             ${pauses.length ? `<div class="stg-diagnostic-detail">${pauses.join(' · ')}</div>` : ''}
             <div class="stg-diagnostic-detail">La red disponible no confirma acceso a la nube.</div>` : '<div class="stg-diagnostic-detail">Inicia sesión con Google para sincronizar.</div>'}
@@ -98,7 +107,7 @@ export function getSettingsSyncStatus(context) {
         online: globalThis.navigator?.onLine !== false,
         uploadPaused: SYNC_PAUSE_ENABLED && isSyncPaused(),
         downloadPaused: isDownloadPaused(),
-        hasError: SyncStatus.hasError(), syncing: SyncStatus.isSyncing(), lastSyncedAt: SyncStatus.getLastSyncedAt(), queues
+        hasError: SyncStatus.hasError(), syncing: SyncStatus.isSyncing(), lastSyncedAt: SyncStatus.getLastSyncedAt(), queues:queueOwner===(context.currentUser?.uid??null)?queues:{available:false,pending:null,failed:null}
     };
 }
 
@@ -110,8 +119,10 @@ export function attachSettingsDiagnostics(context, {
     doc = document, win = window, now = Date.now, bus = eventBus
 } = {}) {
     storageSnapshot = null; queues = { available: false, pending: null, failed: null };
+    queueOwner=context.currentUser?.uid??null;
     let disposed = false, timer = null, storageFlight = null, queueFlight = null;
     let storageAt = -Infinity, queueAt = -Infinity, visible = false;
+    let measuredOwner = context.currentUser?.uid ?? null, ownerEpoch = 0;
     const mounted = () => !!doc.querySelector('#settings-screen [data-settings-storage-card], #settings-screen [data-settings-sync-card], #settings-screen [data-settings-sync-summary]');
     const paint = () => {
         if (disposed || !mounted()) return;
@@ -126,11 +137,16 @@ export function attachSettingsDiagnostics(context, {
     };
     const refresh = async (force = false, forceQueues = force) => {
         if (disposed || !mounted()) return;
+        const owner=context.currentUser?.uid??null;
+        if(owner!==measuredOwner){
+            measuredOwner=owner;queueOwner=owner;ownerEpoch++;queueAt=-Infinity;
+            queues={available:false,pending:null,failed:null};
+        }
         paint();
         const work = [];
         if (!storageFlight && (force || now() - storageAt >= 30000)) {
             storageAt = now();
-            storageFlight = Promise.resolve().then(measureStorage).then(result => {
+            storageFlight = Promise.resolve().then(()=>measureStorage({includeOutbox:true})).then(result => {
                 if (!disposed) storageSnapshot = result;
             }).catch(() => {
                 if (!disposed) storageSnapshot = { usage: null, localBytes: null };
@@ -138,10 +154,16 @@ export function attachSettingsDiagnostics(context, {
         }
         if (!queueFlight && (forceQueues || now() - queueAt >= 5000)) {
             queueAt = now();
-            queueFlight = Promise.resolve().then(measureQueues).then(result => {
-                if (!disposed) queues = result;
-            }).catch(() => { if (!disposed) queues = { available: false }; })
-                .finally(() => { queueFlight = null; paint(); });
+            const epoch=ownerEpoch;
+            const stillCurrent=()=>!disposed&&epoch===ownerEpoch&&(context.currentUser?.uid??null)===owner;
+            queueFlight = Promise.resolve().then(()=>measureQueues({entityDetails:true,ownerUid:owner})).then(result => {
+                if (stillCurrent()) queues = result.available?result:{...result,measurementFailed:true};
+            }).catch(() => { if (stillCurrent()) queues = { available: false, measurementFailed:true }; })
+                .finally(() => {
+                    queueFlight = null;
+                    if(!disposed&&!stillCurrent()){queueAt=-Infinity;void refresh(false,true);}
+                    else paint();
+                });
         }
         if (storageFlight) work.push(storageFlight);
         if (queueFlight) work.push(queueFlight);

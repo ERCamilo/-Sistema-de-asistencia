@@ -1,3 +1,5 @@
+import {sameMigrationCopy} from '../../services/SchemaMigration.js';
+import { captureWriterAuth, assertWriterAuth } from '../../services/WriterAuthContext.js';
 import {
     auth,
     db,
@@ -379,15 +381,18 @@ async function promoteLegacyCloudClosure(legacy, scope) {
     return result ? clone(result) : null;
 }
 
-async function saveOneScoped(closure, scope = captureScopedScope()) {
+async function saveOneScoped(closure, scope = captureScopedScope(), ensureCurrent=null, restoreExact=false) {
+    const context=captureWriterAuth();
+    const check=async()=>{assertWriterAuth(context);if(ensureCurrent&&!await ensureCurrent())throw Object.assign(Error("Payroll context changed"),{code:"aborted"});assertWriterAuth(context);ensureNotStale(scope);};
     if (!scope) throw new Error('A canonical project is required for scoped payroll closure writes');
     const incoming = clone(closure);
+    if(restoreExact&&(incoming.identityKind===PAYROLL_CLOSURE_IDENTITY_KIND.PROMOTED_LEGACY||incoming.recovery?.sourceId))throw Object.assign(Error("La identidad histórica requiere recuperación específica."),{code:"failed-precondition"});
     validatePayrollClosureForScopedWrite(incoming, scope.projectId);
     assertPayrollClosureSize(incoming);
     const ref = requireSessionRef(currentDocument(incoming.id));
     if (incoming.identityKind === PAYROLL_CLOSURE_IDENTITY_KIND.PROMOTED_LEGACY) {
         const preflight = await getDoc(ref);
-        ensureNotStale(scope);
+        await check();
         if (!preflight?.exists?.()) {
             throw new Error('A promoted legacy closure must already exist as schema 2');
         }
@@ -398,7 +403,7 @@ async function saveOneScoped(closure, scope = captureScopedScope()) {
             });
             // Una copia anterior al cerrojo ya asignó esta nómina a una obra.
             const copies = await findRecoveryCopies(incoming.id);
-            ensureNotStale(scope);
+            await check();
             if (copies.length) throw recoveryCopyExistsError(incoming.id);
         }
     }
@@ -411,15 +416,17 @@ async function saveOneScoped(closure, scope = captureScopedScope()) {
     if (sourceRef) {
         const others = (await findRecoveryCopies(recoverySourceId))
             .filter(copy => String(copy.id) !== String(incoming.id));
-        ensureNotStale(scope);
+        await check();
         if (others.length) throw recoveryCopyExistsError(recoverySourceId);
     }
+    await check();
     const result = await runClaimTransaction(async transaction => {
+        await check();
         // H1: el original se lee dentro de la transacción. Si otro dispositivo lo
         // promueve antes del commit, Firestore reintenta y esta lectura lo ve.
         const sourceSnapshot = sourceRef ? await transaction.get(sourceRef) : null;
         const snapshot = await transaction.get(ref);
-        ensureNotStale(scope);
+        await check();
         if (sourceSnapshot?.exists?.()) {
             const source = { ...clone(sourceSnapshot.data()), id: recoverySourceId };
             // Solo la promoción crea el conflicto; un v3 de una obra borrada sigue
@@ -442,7 +449,7 @@ async function saveOneScoped(closure, scope = captureScopedScope()) {
                 });
                 // M1: subir un promovido local también es una promoción.
                 const { ref: claimRef, claim } = await readClaim(transaction, incoming.id);
-                ensureNotStale(scope);
+                await check();
                 if (claim && !(isClaimFor(claim, PAYROLL_CLOSURE_CLAIM_KIND.PROMOTION, incoming.id)
                     && claim.projectId === scope.projectId)) {
                     throw recoverySourcePromotedError(incoming.id);
@@ -458,7 +465,7 @@ async function saveOneScoped(closure, scope = captureScopedScope()) {
         let recoveryClaim = null;
         if (recoverySourceId && !existing) {
             const { ref: claimRef, claim } = await readClaim(transaction, recoverySourceId);
-            ensureNotStale(scope);
+            await check();
             if (claim && !(isClaimFor(claim, PAYROLL_CLOSURE_CLAIM_KIND.RECOVERY_COPY, incoming.id)
                 && claim.projectId === scope.projectId)) {
                 // Ganó la promoción, u otra copia (otra obra) ya reclamó el origen.
@@ -470,11 +477,12 @@ async function saveOneScoped(closure, scope = captureScopedScope()) {
             }
         }
         const mutation = resolvePayrollClosureMutation(existing, incoming);
+        if(restoreExact&&!sameMigrationCopy(mutation.value,incoming))throw Object.assign(Error("El cierre remoto difiere del respaldo."),{code:"failed-precondition"});
         if (mutation.write) transaction.set(ref, mutation.value);
         if (mutation.write && recoveryClaim) transaction.set(...recoveryClaim);
         return { written: mutation.write, closure: clone(mutation.value) };
     });
-    ensureNotStale(scope);
+    await check();
     return result;
 }
 
@@ -566,26 +574,41 @@ function subscribeRecentScoped(onChange, { limit = 10, onError = null } = {}, sc
 }
 
 export const PayrollClosureRepository = {
-    async saveRecoveredClosure(closure) {
+    async saveRecoveredClosure(closure,{ensureCurrent=null}={}) {
         if (!closure?.recovery?.sourceId || !auth.currentUser?.uid) throw new Error('La recuperación requiere origen y sesión');
-        return saveOneScoped(closure, { projectId: closure.projectId, recoveryUid: auth.currentUser.uid });
+        return saveOneScoped(closure, { projectId: closure.projectId, recoveryUid: auth.currentUser.uid },ensureCurrent);
     },
-    async saveOne(closure) {
-        if (isProjectsEnabled()) return saveOneScoped(closure);
+    async saveRestoreExact(closure,ensureCurrent){
+        if(isProjectsEnabled()){
+            if(!closure?.projectId)throw Object.assign(Error('El cierre histórico requiere asignación de obra.'),{code:'failed-precondition'});
+            return saveOneScoped(closure,{projectId:closure.projectId,recoveryUid:auth.currentUser?.uid},ensureCurrent,true);
+        }
+        return this.saveOne(closure,{ensureCurrent,restoreExact:true});
+    },
+    async saveOne(closure,{ensureCurrent=null,restoreExact=false}={}) {
+        if (isProjectsEnabled()) return saveOneScoped(closure,undefined,ensureCurrent,restoreExact);
+        const context=captureWriterAuth();
+        const check=async()=>{assertWriterAuth(context);if(ensureCurrent&&!await ensureCurrent())throw Object.assign(Error("Payroll context changed"),{code:"aborted"});assertWriterAuth(context);};
         assertClosure(closure);
         assertPayrollClosureSize(closure);
         const incoming = clone(closure);
         const ref = requireSessionRef(currentDocument(incoming.id));
-        return runTransaction(db, async transaction => {
+        await check();
+        const result=await runTransaction(db, async transaction => {
+            await check();
             const snapshot = await transaction.get(ref);
+            await check();
             const existing = snapshot.exists() ? snapshot.data() : null;
             const mutation = resolvePayrollClosureMutation(existing, incoming);
+            if(restoreExact&&!sameMigrationCopy(mutation.value,incoming))throw Object.assign(Error("El cierre remoto difiere del respaldo."),{code:"failed-precondition"});
             if (mutation.write) transaction.set(ref, mutation.value);
             return {
                 written: mutation.write,
                 closure: clone(mutation.value)
             };
         });
+        await check();
+        return result;
     },
 
     async loadPage(options = {}) {

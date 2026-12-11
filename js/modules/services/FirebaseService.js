@@ -8,10 +8,14 @@ import {
 import { isProjectsEnabled } from '../config/FeatureFlags.js';
 import { getDeviceId } from '../config/Config.js';
 import { sanitizePettyCashForSnapshot } from './SnapshotSanitizer.js';
+import { indexedDBService } from './IndexedDBService.js';
+import { getLocalOwnerUid } from './LocalDataOwner.js';
+import { isDetachedRestoreSyncBlocked } from './DetachedRestoreGuard.js';
 import { selectSnapshotsToPrune } from './SnapshotRetention.js';
 import { SNAPSHOT_REASONS, defaultReasonForType } from './SnapshotReasons.js';
 import { notifySnapshotCreated } from './SnapshotNotifier.js';
 import { runMigrationIfNeeded } from './SchemaMigrationRunner.js';
+import { needsMigration, sameMigrationCopy } from './SchemaMigration.js';
 import { EmployeeRepository } from './EmployeeRepository.js';
 import { mergeAttendanceRecords } from '../features/attendance/AttendanceMerge.js';
 import { entityInScope, peekEntityScope } from '../features/projects/ProjectContext.js';
@@ -23,10 +27,91 @@ import { checkMirrorDocSize } from './MirrorSizeGuard.js';
 import { createEntityUploadTracker } from './EntityUploadTracker.js';
 import {
     supportsGzipCodec, gzipToBase64, gunzipFromBase64,
-    splitIntoChunks, joinChunks, chunkDocId
+    splitIntoChunks, joinChunks, chunkDocId, snapshotChecksum, SNAPSHOT_MAX_OUTPUT_BYTES, SNAPSHOT_MAX_BASE64_BYTES
 } from './SnapshotCodec.js';
 import { resolveSettingsWrite } from './SettingsWriteGuard.js';
 import { sanitizeExportConfig } from './ExportConfigSanitizer.js';
+
+import { classifySyncError, entityFailureCode, entityReviewReason, entityReviewCode } from './SyncErrorClassifier.js';
+
+// Compare requested and confirmed IDs. A fulfilled batch promise alone
+// is not a confirmation, including for legacy result shapes.
+function entityBatchFailures(type, requested, result) {
+    const savedIds = new Set((result?.saved || []).map(item => String(item?.id)));
+    const codes = new Map((result?.failed || []).map(item => [String(item.id),item]));
+    return requested.filter(item => !savedIds.has(String(item.id))).map(item => ({
+        type,id:String(item.id),code:entityFailureCode(codes.get(String(item.id))),reviewReason:entityReviewReason(codes.get(String(item.id))?.reviewReason)
+    }));
+}
+// Validate before watermark filtering: a malformed or ambiguous ID must
+// never disappear merely because it was not a candidate for upload.
+function usableEntityId(item){
+        if(!item||typeof item!=='object'||Array.isArray(item))return false;
+        const value=item.id;
+        if(typeof value!=='string'&&!(Number.isSafeInteger(value)&&value!==0))return false;
+        const id=String(value);
+        if(!id||id!==id.trim()||id.includes('/')||id==='.'||id==='..'||/^__.*__$/.test(id))return false;
+        // Count UTF-8 bytes without depending on a test/browser TextEncoder.
+        // Malformed surrogate pairs cannot identify a Firestore document.
+        try{return encodeURIComponent(id).replace(/%[0-9A-F]{2}/g,'x').length<=1500;}catch(_){return false;}
+    }
+function partitionEntityBatch(type,items,tracker,previousReview){
+    const all=Array.isArray(items)?items:[];
+    const usable=usableEntityId;
+    const counts=new Map();
+    for(const item of all)if(usable(item)){
+        const id=String(item.id);counts.set(id,(counts.get(id)||0)+1);
+    }
+    if(previousReview!=null&&(!Array.isArray(previousReview)||previousReview.length!==all.length||
+        previousReview.some(reason=>reason!==null&&!entityReviewReason(reason)))){
+        throw Object.assign(Error('No se pudo verificar el registro de conflictos.'),{code:'failed-precondition'});
+    }
+    const failures=[],valid=[],review=new Map();
+    for(let i=0;i<all.length;i++){
+        const item=all[i];
+        const reason=previousReview?.[i]??(!usable(item)?'invalid-id':counts.get(String(item.id))!==1?'duplicate-id':null);
+        if(reason){
+            review.set(i,reason);
+            failures.push({type,code:entityReviewCode(reason)});
+        }else valid.push(item);
+    }
+    const regressed=new Set(tracker.findRegressed(valid));
+    for(let i=0;i<all.length;i++)if(!review.has(i)&&regressed.has(all[i])){
+        review.set(i,'local-clock-regressed');
+        failures.push({type,code:'failed-precondition'});
+    }
+    return {valid:valid.filter(item=>!regressed.has(item)),failures,review};
+}
+
+// Keep review markers aligned to the actual remaining array in the same
+// durable checkpoint. Only IDs actually requested may acknowledge a row.
+function entityCheckpoint(items,batch,requested,result){
+    const all=Array.isArray(items)?items:[];
+    const requestedIds=new Set(requested.map(item=>String(item.id)));
+    const confirmed=new Set((result?.saved||[]).map(item=>String(item?.id)).filter(id=>requestedIds.has(id)));
+    const remoteReview=new Map((result?.failed||[]).filter(item=>requestedIds.has(String(item.id))&&entityReviewReason(item.reviewReason))
+        .map(item=>[String(item.id),entityReviewReason(item.reviewReason)]));
+    const remaining=[],reasons=[];
+    for(let i=0;i<all.length;i++){
+        const item=all[i];
+        const reason=batch.review.get(i)??(item&&remoteReview.get(String(item.id)))??null;
+        if(reason||(requestedIds.has(String(item?.id))&&!confirmed.has(String(item?.id)))){
+            remaining.push(item);reasons.push(reason);
+        }
+    }
+    return {remaining,reasons:reasons.some(Boolean)?reasons:null};
+}
+
+function entitySyncError(failures) {
+    const err = new Error('Hay entidades pendientes de confirmar en la nube.');
+    // Mixed permanent/transient batches remain retryable so one permission
+    // error does not prematurely dead-letter other retryable entities.
+    err.code = failures.every(item => classifySyncError(item) === 'permanent')
+        ? failures[0].code : failures.find(item => classifySyncError(item) !== 'permanent')?.code || 'unknown';
+    // Keep IDs out of errors consumed by console, toast and durable lastError.
+    err.failedCount = failures.length;
+    return err;
+}
 
 // Fix crítico post-Fase-2-U1 (test de campo, 2026-07-05): saveEntities() subía
 // TODAS las entidades en CADA guardado, aunque el guardado fuera por algo no
@@ -38,19 +123,12 @@ import { sanitizeExportConfig } from './ExportConfigSanitizer.js';
 // storageKey por tipo: el watermark se persiste y sobrevive al reload (sin
 // esto, el primer guardado tras recargar re-subía el roster entero).
 // DIR-U3-001: generation+UID guard (reuses AuthStartupGuard concept)
-let _firebaseAuthGeneration=0,_firebaseLastAuthUid=auth?.currentUser?.uid??null;
-function _syncFirebaseAuthGeneration(){const u=auth?.currentUser?.uid??null;if(u!==_firebaseLastAuthUid){_firebaseAuthGeneration++;_firebaseLastAuthUid=u;}}
-function _captureAuthIdentity(){_syncFirebaseAuthGeneration();return{expectedUid:auth?.currentUser?.uid??null,expectedGeneration:_firebaseAuthGeneration};}
-function _isCapturedAuthCurrent(c){_syncFirebaseAuthGeneration();return!!c&&c.expectedUid!=null&&c.expectedUid===(auth?.currentUser?.uid??null)&&c.expectedGeneration===_firebaseAuthGeneration;}
-try{if(typeof onAuthStateChanged==='function'&&auth)onAuthStateChanged(auth,u=>{const uid=u?.uid??null;if(uid!==_firebaseLastAuthUid){_firebaseAuthGeneration++;_firebaseLastAuthUid=uid;}});}catch(_){}
-try{if(auth&&typeof auth==='object'){let _a=auth.currentUser;_firebaseLastAuthUid=_a?.uid??null;Object.defineProperty(auth,'currentUser',{get(){return _a;},set(v){const n=v?.uid??null,o=_a?.uid??null;if(n!==o){_firebaseAuthGeneration++;_firebaseLastAuthUid=n;}_a=v;},configurable:true,enumerable:true});}}catch(_){}
-export function _testGetAuthGeneration(){return _firebaseAuthGeneration;}
-export function _testResetAuthGeneration(){_firebaseAuthGeneration=0;_firebaseLastAuthUid=auth?.currentUser?.uid??null;}
-export function _testBumpAuthGenerationForTest(uid){const n=uid==null?null:String(uid);if(n!==_firebaseLastAuthUid){_firebaseAuthGeneration++;_firebaseLastAuthUid=n;}return _firebaseAuthGeneration;}
+import {_captureAuthIdentity,_isCapturedAuthCurrent,assertWriterAuth,assertWriterCurrent} from './WriterAuthContext.js';
+export {_testGetAuthGeneration,_testResetAuthGeneration,_testBumpAuthGenerationForTest} from './WriterAuthContext.js';
 
-const _employeeUploadTracker = createEntityUploadTracker('entityUpload.employees.v1');
-const _positionUploadTracker = createEntityUploadTracker('entityUpload.positions.v1');
-const _leaderUploadTracker = createEntityUploadTracker('entityUpload.leaders.v1');
+const _employeeUploadTracker = createEntityUploadTracker('entityUpload.employees.v1', {getOwner:()=>auth?.currentUser?.uid??null});
+const _positionUploadTracker = createEntityUploadTracker('entityUpload.positions.v1', {getOwner:()=>auth?.currentUser?.uid??null});
+const _leaderUploadTracker = createEntityUploadTracker('entityUpload.leaders.v1', {getOwner:()=>auth?.currentUser?.uid??null});
 
 class FirebaseService {
     constructor() {
@@ -65,6 +143,9 @@ class FirebaseService {
      * filterChanged() filtraría el roster restaurado y la nube conservaría la
      * copia que el usuario justamente quiso reemplazar.
      */
+    captureEntitySyncContext() { return _captureAuthIdentity(); }
+    isEntitySyncContextCurrent(context) { return _isCapturedAuthCurrent(context); }
+
     resetEntityUploadTrackers() {
         _employeeUploadTracker.reset();
         _positionUploadTracker.reset();
@@ -132,6 +213,7 @@ class FirebaseService {
         const _capturedAuth = _captureAuthIdentity();
         if (!_capturedAuth.expectedUid) return;
         if (!_isCapturedAuthCurrent(_capturedAuth)) return;
+        const check=async()=>{if(opts.ensureCurrent)await assertWriterCurrent(_capturedAuth,opts.ensureCurrent);};
 
         try {
             // Firestore no acepta instancias de clases personalizadas ni valores undefined.
@@ -208,6 +290,7 @@ class FirebaseService {
                     if (settingsMap && typeof settingsMap === 'object') {
                         try {
                             if (!_isCapturedAuthCurrent(_capturedAuth)) return;
+                            await check();
                             await setDoc(docRef, { settings: settingsMap }, { merge: true });
                         } catch (e) {
                             console.warn('⚠️ R4: no se pudo sincronizar settings aparte:', e?.message);
@@ -222,6 +305,7 @@ class FirebaseService {
                         console.warn('⚠️ subscriber de sync:mirror-too-large lanzó:', e?.message);
                     }
                     SyncStatus.markError(new Error('mirror-too-large'));
+                    if(opts.ensureCurrent)throw Object.assign(Error("El espejo necesita migración antes de sincronizar."),{code:"failed-precondition"});
                     return; // no escribir el doc inline que excede 1 MiB ni recortar entidades
                 }
             }
@@ -236,6 +320,7 @@ class FirebaseService {
             // el otro dispositivo vería un snapshot con settings/localUpdatedAt
             // viejos y el watermark dispararía un re-sync innecesario).
             if (!_isCapturedAuthCurrent(_capturedAuth)) return;
+            await check();
             await setDoc(docRef, {
                 ...cleanState,
                 updatedAt: serverTimestamp(),
@@ -245,8 +330,10 @@ class FirebaseService {
 
             if (settingsMap && typeof settingsMap === 'object') {
                 if (!_isCapturedAuthCurrent(_capturedAuth)) return;
+                await check();
                 await updateDoc(docRef, { settings: settingsMap });
             }
+            await check();
             console.log(`☁️ Estado sincronizado en Firebase (schemaVersion=${schemaVersion || 'legacy'})`);
             SyncStatus.markSynced();
         } catch (error) {
@@ -271,38 +358,103 @@ class FirebaseService {
      * — con mergeRemote:true eso es lectura+escritura por entidad, y agotó
      * la cuota diaria de Firestore en horas con una cuenta de tamaño normal.
      */
-    async saveEntities(employees, positions, leaders, schemaVersion, _capturedFromCaller = null) {
+    async saveEntities(employees, positions, leaders, schemaVersion, _capturedFromCaller = null, onProgress = null, previousReview = null, fence = null, restoreExact=false) {
         const _captured = _capturedFromCaller || _captureAuthIdentity();
-        if (!_captured.expectedUid) return;
-        if (!_isCapturedAuthCurrent(_captured)) return;
+        const stillCurrent = () => {
+            if (_isCapturedAuthCurrent(_captured)) return true;
+            // Preserve saveFullState's established abort contract; direct
+            // outbox calls must reject, otherwise a stale batch is deleted.
+            if (_capturedFromCaller && !onProgress) return false;
+            throw Object.assign(new Error('La sesión cambió antes de confirmar las entidades.'), { code: 'unauthenticated' });
+        };
+        const check=async()=>{
+            if(!stillCurrent())return false;
+            if(fence&&!await fence())throw Object.assign(Error('Se perdió el permiso de sincronización.'),{code:'aborted'});
+            return stillCurrent();
+        };
+        // Clone synchronously before first await; SDK result references must
+        // never acquire a later edit from the caller.
+        const copy=items=>typeof structuredClone==='function'?structuredClone(items):JSON.parse(JSON.stringify(items));
+        employees=copy(Array.isArray(employees)?employees:[]);
+        positions=copy(Array.isArray(positions)?positions:[]);
+        leaders=copy(Array.isArray(leaders)?leaders:[]);
+        if (!await check()) return;
+        const failures = [];
         const isMigratedEmployees = typeof schemaVersion === 'number' && schemaVersion >= 2;
         const isMigratedGranular = typeof schemaVersion === 'number' && schemaVersion >= 3;
 
         if (isMigratedEmployees) {
-            if (!_isCapturedAuthCurrent(_captured)) return;
-            const emps = _employeeUploadTracker.filterChanged(Array.isArray(employees) ? employees : []);
+            if (!await check()) return;
+            const employeesBatch=partitionEntityBatch('employee',employees,restoreExact?{findRegressed:()=>[]}:_employeeUploadTracker,previousReview?.employees);
+            failures.push(...employeesBatch.failures);
+            const emps = restoreExact?employeesBatch.valid:await _employeeUploadTracker.filterChangedVerified(employeesBatch.valid,()=>_isCapturedAuthCurrent(_captured));
+            if (!await check()) return;
             if (emps.length > 0) {
-                const res = await EmployeeRepository.saveMany(emps, { mergeRemote: true });
-                _employeeUploadTracker.markUploaded(res.saved);
-                if (!_isCapturedAuthCurrent(_captured)) return;
+                const res = await EmployeeRepository.saveMany(emps, { mergeRemote: true, suppressSyncStatus:true, ensureCurrent:check, ...(restoreExact?{restoreExact:true}:{}) });
+                if (!await check()) return;
+                failures.push(...entityBatchFailures('employee', emps, res));
+                if (onProgress) {
+                    const checkpoint=entityCheckpoint(employees,employeesBatch,emps,res);
+                    await onProgress('employees',checkpoint.remaining,checkpoint.reasons);
+                    if (!await check()) return;
+                }
+                await _employeeUploadTracker.markUploadedVerified(res.saved,()=>_isCapturedAuthCurrent(_captured),check);
+                if (!await check()) return;
+            }else if(onProgress&&employeesBatch.review.size){
+                const checkpoint=entityCheckpoint(employees,employeesBatch,emps,null);
+                await onProgress('employees',checkpoint.remaining,checkpoint.reasons);
+                if (!await check()) return;
             }
         }
 
         if (isMigratedGranular) {
-            if (!_isCapturedAuthCurrent(_captured)) return;
-            const pos = _positionUploadTracker.filterChanged(Array.isArray(positions) ? positions : []);
+            if (!await check()) return;
+            const positionsBatch=partitionEntityBatch('position',positions,restoreExact?{findRegressed:()=>[]}:_positionUploadTracker,previousReview?.positions);
+            failures.push(...positionsBatch.failures);
+            const pos = restoreExact?positionsBatch.valid:await _positionUploadTracker.filterChangedVerified(positionsBatch.valid,()=>_isCapturedAuthCurrent(_captured));
+            if (!await check()) return;
             if (pos.length > 0) {
-                const res = await PositionRepository.saveMany(pos, { mergeRemote: true });
-                _positionUploadTracker.markUploaded(res.saved);
-                if (!_isCapturedAuthCurrent(_captured)) return;
+                const res = await PositionRepository.saveMany(pos, { mergeRemote: true, suppressSyncStatus:true, ensureCurrent:check, ...(restoreExact?{restoreExact:true}:{}) });
+                if (!await check()) return;
+                failures.push(...entityBatchFailures('position', pos, res));
+                if (onProgress) {
+                    const checkpoint=entityCheckpoint(positions,positionsBatch,pos,res);
+                    await onProgress('positions',checkpoint.remaining,checkpoint.reasons);
+                    if (!await check()) return;
+                }
+                await _positionUploadTracker.markUploadedVerified(res.saved,()=>_isCapturedAuthCurrent(_captured),check);
+                if (!await check()) return;
+            }else if(onProgress&&positionsBatch.review.size){
+                const checkpoint=entityCheckpoint(positions,positionsBatch,pos,null);
+                await onProgress('positions',checkpoint.remaining,checkpoint.reasons);
+                if (!await check()) return;
             }
-            if (!_isCapturedAuthCurrent(_captured)) return;
-            const leads = _leaderUploadTracker.filterChanged(Array.isArray(leaders) ? leaders : []);
+            if (!await check()) return;
+            const leadersBatch=partitionEntityBatch('leader',leaders,restoreExact?{findRegressed:()=>[]}:_leaderUploadTracker,previousReview?.leaders);
+            failures.push(...leadersBatch.failures);
+            const leads = restoreExact?leadersBatch.valid:await _leaderUploadTracker.filterChangedVerified(leadersBatch.valid,()=>_isCapturedAuthCurrent(_captured));
+            if (!await check()) return;
             if (leads.length > 0) {
-                const res = await LeaderRepository.saveMany(leads, { mergeRemote: true });
-                _leaderUploadTracker.markUploaded(res.saved);
-                if (!_isCapturedAuthCurrent(_captured)) return;
+                const res = await LeaderRepository.saveMany(leads, { mergeRemote: true, suppressSyncStatus:true, ensureCurrent:check, ...(restoreExact?{restoreExact:true}:{}) });
+                if (!await check()) return;
+                failures.push(...entityBatchFailures('leader', leads, res));
+                if (onProgress) {
+                    const checkpoint=entityCheckpoint(leaders,leadersBatch,leads,res);
+                    await onProgress('leaders',checkpoint.remaining,checkpoint.reasons);
+                    if (!await check()) return;
+                }
+                await _leaderUploadTracker.markUploadedVerified(res.saved,()=>_isCapturedAuthCurrent(_captured),check);
+                if (!await check()) return;
+            }else if(onProgress&&leadersBatch.review.size){
+                const checkpoint=entityCheckpoint(leaders,leadersBatch,leads,null);
+                await onProgress('leaders',checkpoint.remaining,checkpoint.reasons);
+                if (!await check()) return;
             }
+        }
+        if (failures.length) {
+            const error = entitySyncError(failures);
+            SyncStatus.markError(error);
+            throw error;
         }
     }
 
@@ -328,13 +480,15 @@ class FirebaseService {
      *   path normal (drenaje del outbox 'settings' vía MainSyncStore) sigue
      *   usando force=false, o sea sigue LWW-protegido.
      */
-    async saveSettings(settingsMap, { force = false } = {}) {
+    async saveSettings(settingsMap, { force = false, ensureCurrent=null, requireRemoteRead=false } = {}) {
         if (!auth.currentUser) return;
+        const context=_captureAuthIdentity();
 
         try {
             const cleanSettings = JSON.parse(JSON.stringify(settingsMap || {}));
-            const docRef = doc(db, 'users', auth.currentUser.uid, 'data', 'settings');
+            const docRef = doc(db, 'users', context.expectedUid, 'data', 'settings');
 
+            await assertWriterCurrent(context,ensureCurrent);
             if (!force) {
                 // Fase 2B JD-B1: read-compare-write LWW antes de reemplazar el doc
                 // entero, mismo espíritu que EmployeeRepository.saveOne con
@@ -355,9 +509,11 @@ class FirebaseService {
                         remoteUpdatedAt = remoteData?.settings?.localUpdatedAt || 0;
                     }
                 } catch (e) {
+                    if(requireRemoteRead)throw e;
                     console.warn('⚠️ saveSettings: read remoto para comparar LWW falló, escribiendo sin comparar:', e);
                 }
 
+                await assertWriterCurrent(context,ensureCurrent);
                 const payloadUpdatedAt = cleanSettings?.localUpdatedAt || 0;
                 if (!resolveSettingsWrite({ force, remoteExists, payloadUpdatedAt, remoteUpdatedAt })) {
                     console.log('☁️ saveSettings: doc remoto más nuevo que el payload — se omite el write (LWW)');
@@ -365,11 +521,13 @@ class FirebaseService {
                 }
             }
 
+            await assertWriterCurrent(context,ensureCurrent);
             await setDoc(docRef, {
                 settings: cleanSettings,
                 updatedAt: serverTimestamp(),
                 lastChangedBy: getDeviceId()
             }); // sin { merge: true } — reemplazo TOTAL del mapa de settings
+            await assertWriterCurrent(context,ensureCurrent);
             console.log(force
                 ? '☁️ Settings sincronizados en Firebase (doc per-registro) [force: override explícito, sin guard LWW]'
                 : '☁️ Settings sincronizados en Firebase (doc per-registro)');
@@ -449,8 +607,8 @@ class FirebaseService {
      * (p.ej. CloudReconcile): sin esto el watermark queda stale y el próximo
      * saveEntities re-sube todo (cuota). Recibe la lista efectivamente escrita.
      */
-    markEmployeesUploaded(list) {
-        _employeeUploadTracker.markUploaded(list);
+    markEmployeesUploaded(list, context) {
+        if (_isCapturedAuthCurrent(context)) _employeeUploadTracker.markUploaded(list);
     }
 
     /**
@@ -467,50 +625,39 @@ class FirebaseService {
      * local data to win over the cloud — it's destructive to cloud-only data.
      */
     async replaceCloudFull(state) {
-        if (!auth.currentUser) return;
+        const context = _captureAuthIdentity();
+        if (!context.expectedUid) return;
 
+        const assertCurrent=()=>{if(!_isCapturedAuthCurrent(context))throw Object.assign(Error("La sesión cambió."),{code:"unauthenticated"});};
         try {
+            assertCurrent();
             console.log('🔄 replaceCloudFull: Reemplazando nube con datos locales (overwrite real)...');
 
             const schemaVersion = state?.settings?.schemaVersion;
             const isMigrated = typeof schemaVersion === 'number' && schemaVersion >= 2;
 
-            // --- 1. Delete orphan cloud employee docs ---
+            // Verify the complete plan before destructive steps.
             if (isMigrated) {
-                // M1: loadAll() devuelve null ante fallo de lectura. Si no
-                // pudimos leer la nube, OMITIMOS el borrado de huérfanos (no se
-                // debe borrar a ciegas); el guardado de lo local sigue su curso.
-                const cloudEmps = await EmployeeRepository.loadAll();
-                const localIds  = new Set(
-                    (Array.isArray(state.employees) ? state.employees : [])
-                        .map(e => String(e.id))
-                );
-                const orphanIds = Array.isArray(cloudEmps)
-                    ? cloudEmps.map(e => String(e.id)).filter(id => !localIds.has(id))
-                    : [];
-                if (!Array.isArray(cloudEmps)) {
-                    console.warn('⚠️ replaceCloudFull: no se pudo leer empleados cloud; se omite el borrado de huérfanos');
-                }
-
-                if (orphanIds.length > 0) {
-                    console.log(`🗑️ replaceCloudFull: Borrando ${orphanIds.length} empleado(s) huérfano(s) de la nube:`, orphanIds);
-                    for (const id of orphanIds) {
-                        try { await EmployeeRepository.deleteOne(id); }
-                        catch (e) { console.warn(`⚠️ Error borrando doc cloud ${id}:`, e); }
-                    }
-                }
-
-                // Save all local employees (no mergeRemote — local wins entirely).
-                const emps = Array.isArray(state.employees) ? state.employees : [];
-                if (emps.length > 0) {
-                    const res = await EmployeeRepository.saveMany(emps, { mergeRemote: false });
-                    // El watermark debe reflejar EXACTAMENTE lo re-subido: reset
-                    // (borra sellos de ids que ya no existen) + markUploaded de
-                    // lo que escribió OK. Sin esto, esta subida ocurre por fuera
-                    // de saveEntities y el próximo guardado re-subiría el roster
-                    // entero (cuota) o filtraría entidades legítimas.
+                const emps=Array.isArray(state.employees)?state.employees:[];
+                const cloudEmps=await EmployeeRepository.loadAll();
+                assertCurrent();
+                if(!Array.isArray(cloudEmps))throw Object.assign(Error('No se pudo verificar el catálogo remoto.'),{code:'unavailable'});
+                const ids=new Set(emps.map(e=>String(e?.id)));
+                if(emps.some(e=>!e?.id)||ids.size!==emps.length)throw Object.assign(Error('Identificadores de restauración inválidos.'),{code:'invalid-argument'});
+                const orphanIds=cloudEmps.map(e=>String(e.id)).filter(id=>!ids.has(id));
+                // Upload first: a partial upload must not trigger orphan deletion.
+                if(emps.length){
+                    const res=await EmployeeRepository.saveMany(emps,{mergeRemote:false,suppressSyncStatus:true,ensureCurrent:()=>{assertCurrent();return true;}});
+                    assertCurrent();
+                    const failures=entityBatchFailures('employee',emps,res);
+                    if(failures.length)throw entitySyncError(failures);
                     _employeeUploadTracker.reset();
                     _employeeUploadTracker.markUploaded(res.saved);
+                }
+                for(const id of orphanIds){
+                    assertCurrent();
+                    await EmployeeRepository.deleteOne(id);
+                    assertCurrent();
                 }
             }
 
@@ -531,7 +678,8 @@ class FirebaseService {
             const cleanState = JSON.parse(JSON.stringify(snapshotContext));
 
             // --- 3. Write WITHOUT merge:true (true overwrite) ---
-            const docRef = doc(db, 'users', auth.currentUser.uid, 'data', 'current');
+            const docRef = doc(db, 'users', context.expectedUid, 'data', 'current');
+            assertCurrent();
             await setDoc(docRef, {
                 ...cleanState,
                 updatedAt: serverTimestamp(),
@@ -545,11 +693,14 @@ class FirebaseService {
             // "local gana", no debe poder ser silenciado por el guard LWW de
             // saveSettings (JD-B1) ante una carrera o desfasaje de reloj. El
             // drenaje normal del outbox (guards.saveSettings) sigue sin force.
+            assertCurrent();
             await this.saveSettings(state.settings, { force: true });
+            assertCurrent();
 
             console.log('✅ replaceCloudFull: Nube reemplazada con datos locales');
             SyncStatus.markSynced();
         } catch (error) {
+            if(_isCapturedAuthCurrent(context))SyncStatus.markError(error);
             console.error('❌ Error en replaceCloudFull:', error);
             throw error;
         }
@@ -564,7 +715,24 @@ class FirebaseService {
      *   con comentario libre del usuario.
      */
     async createSnapshot(state, type = 'auto', reasonOrOpts = null) {
-        if (!auth.currentUser) return;
+        const collectLocalFinancial=reasonOrOpts?.collectLocalFinancial===true;
+        if(!auth.currentUser){
+            if(collectLocalFinancial)throw Object.assign(Error('No se verificó la cuenta del respaldo.'),{code:'unauthenticated'});
+            return;
+        }
+        const context=_captureAuthIdentity();
+        const fence=typeof reasonOrOpts==='object'?reasonOrOpts?.ensureCurrent:null;
+        const assertLocalOwner=()=>{
+            if(collectLocalFinancial&&(getLocalOwnerUid()!==context.expectedUid||
+                globalThis.currentUser?.uid!==context.expectedUid||isDetachedRestoreSyncBlocked())){
+                throw Object.assign(Error('No se verificó el dueño de los datos financieros del respaldo.'),{code:'unauthenticated'});
+            }
+        };
+        const check=async()=>{
+            assertLocalOwner();
+            await assertWriterCurrent(context,fence);
+            assertLocalOwner();
+        };
 
         // Permitir tanto string (reason) como objeto { reason, userNote }
         let reason = null;
@@ -582,26 +750,71 @@ class FirebaseService {
         const reasonLabel = reasonInfo?.label || null;
 
         try {
+            assertLocalOwner();
             const snapshotContext = { ...state };
             delete snapshotContext.snapshots;
             delete snapshotContext.isLoadingSnapshots;
             delete snapshotContext.currentUser;
             // 🧼 C3: el snapshot SÍ conserva los datos de caja chica (es un
-            // backup completo), pero saneados: sin form/fotos base64/estado UI.
-            snapshotContext.pettyCash = sanitizePettyCashForSnapshot(snapshotContext.pettyCash);
+            // respaldo de los datos suministrados), pero saneados: sin form/fotos base64/estado UI.
+            snapshotContext.pettyCash = collectLocalFinancial?null:sanitizePettyCashForSnapshot(snapshotContext.pettyCash);
             if (snapshotContext.pettyCash === null) delete snapshotContext.pettyCash;
 
             // H-05 A5: snapshots no persisten estado transitorio de exportConfig
             sanitizeExportConfig(snapshotContext);
 
             const cleanState = JSON.parse(JSON.stringify(snapshotContext));
+            await check();
+            let financialCoverage=null;
+            if(collectLocalFinancial){
+                const durable=await indexedDBService.readSnapshotFinancialSurface();
+                await check();
+                if(!Array.isArray(durable?.payrollClosures)||
+                    ['projects','periods','movements'].some(key=>!Array.isArray(durable?.pettyCash?.[key]))){
+                    throw Object.assign(Error('No se confirmó la lectura financiera del respaldo.'),{code:'failed-precondition'});
+                }
+                const employees=new Map((cleanState.employees||[]).map(employee=>[String(employee.id),employee]));
+                const storedEmployees=new Map((durable.employees||[]).map(employee=>[String(employee.id),employee]));
+                for(const closure of durable.payrollClosures){
+                    for(const ref of closure.paymentRefs||[]){
+                        const employee=employees.get(String(ref.employeeId));
+                        if(!employee)continue; // historical employee may be omitted
+                        const payment=employee.loans?.find(loan=>String(loan.id)===String(ref.loanId))?.payments?.find(payment=>String(payment.id)===String(ref.paymentId));
+                        const stored=storedEmployees.get(String(ref.employeeId));
+                        const durablePayment=stored?.loans?.find(loan=>String(loan.id)===String(ref.loanId))?.payments?.find(payment=>String(payment.id)===String(ref.paymentId));
+                        // Current payroll batches use identity-only references.
+                        // Older/imported formats may additionally supply an amount.
+                        const hasAmount=ref.amount!==undefined&&ref.amount!==null;
+                        if(!payment||!Number.isFinite(Number(payment.amount))||(hasAmount&&Number(payment.amount)!==Number(ref.amount))||
+                            (stored&&(!durablePayment||Number(durablePayment.amount)!==Number(payment.amount)||!!durablePayment.voided!==!!payment.voided))){
+                            throw Object.assign(Error('El cierre y su abono pertenecen a revisiones diferentes.'),{code:'failed-precondition'});
+                        }
+                    }
+                }
+                cleanState.payrollClosures=JSON.parse(JSON.stringify(durable.payrollClosures));
+                cleanState.pettyCash=sanitizePettyCashForSnapshot(durable.pettyCash);
+                // These are local stores, not a census of all remote periods.
+                cleanState.pettyCashCoverage={mode:'local-only',remoteSynced:false};
+                financialCoverage={
+                    mode:'local-only',payrollClosures:cleanState.payrollClosures.length,
+                    cashProjects:cleanState.pettyCash.projects.length,cashPeriods:cleanState.pettyCash.periods.length,
+                    cashMovements:cleanState.pettyCash.movements.length,receiptBlobsIncluded:false
+                };
+            }
 
             const timestamp = Date.now();
-            const docRef = doc(db, 'users', auth.currentUser.uid, 'snapshots', `snapshot_${timestamp}`);
+            if(!globalThis.crypto?.getRandomValues)throw Error('No se pudo generar un ID de respaldo seguro.');
+            const nonce=Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+            const snapshotId=`snapshot_${timestamp}_${nonce}`;
+            const docRef = doc(db, 'users', context.expectedUid, 'snapshots', snapshotId);
             
             const stateString = JSON.stringify(cleanState);
             const FIRESTORE_SAFE_BYTES = 800000; // margen bajo el límite de ~1MB por doc
-            const tooBigInline = stateString.length > FIRESTORE_SAFE_BYTES;
+            const stateBytes=typeof TextEncoder==='function'?new TextEncoder().encode(stateString).byteLength:new Blob([stateString]).size;
+            if(stateBytes>SNAPSHOT_MAX_OUTPUT_BYTES)throw Error('El respaldo supera el límite permitido.');
+            const checksum=await snapshotChecksum(cleanState);
+            await check();
+            const tooBigInline = stateBytes > FIRESTORE_SAFE_BYTES;
             let compressedState = null;
             let encoding = null;
             let chunkCount = 0;
@@ -618,6 +831,8 @@ class FirebaseService {
                     throw new Error('Snapshot demasiado grande y el navegador no soporta compresión gzip');
                 }
                 const b64 = await gzipToBase64(stateString);
+                await check();
+                if(b64.length>SNAPSHOT_MAX_BASE64_BYTES)throw Error("El respaldo comprimido supera el límite permitido.");
                 if (b64.length <= FIRESTORE_SAFE_BYTES) {
                     compressedState = b64;
                     encoding = 'gzip-base64';
@@ -626,8 +841,9 @@ class FirebaseService {
                     const parts = splitIntoChunks(b64, FIRESTORE_SAFE_BYTES);
                     // Trozos PRIMERO: si el doc principal existe, sus trozos también.
                     for (let i = 0; i < parts.length; i++) {
-                        const chunkRef = doc(db, 'users', auth.currentUser.uid, 'snapshots', chunkDocId(docRef.id, i));
-                        await setDoc(chunkRef, { snapshotId: docRef.id, index: i, data: parts[i] });
+                        const chunkRef = doc(db, 'users', context.expectedUid, 'snapshots', chunkDocId(snapshotId, i));
+                        await check();
+                        await setDoc(chunkRef, { snapshotId, index: i, data: parts[i] });
                     }
                     chunkCount = parts.length;
                     encoding = 'gzip-base64-chunked';
@@ -635,11 +851,13 @@ class FirebaseService {
                 }
             }
 
+            await check();
             await setDoc(docRef, {
                 state: tooBigInline ? null : cleanState,
                 compressedState: compressedState,
                 encoding: encoding,
                 chunkCount: chunkCount,
+                integrity:{version:1,algorithm:"SHA-256",checksum},
                 isExternal: false,
                 storageUrl: null,
                 metadata: {
@@ -649,13 +867,15 @@ class FirebaseService {
                     reasonLabel,
                     userNote,
                     isProtected: type === 'pre-restore' || !!reasonInfo?.protected,
-                    size: stateString.length,
+                    size: stateBytes,
+                    ...(financialCoverage?{financialCoverage}:{}),
                     employeeCount: state.employees?.length || 0,
                     attendanceCount: Object.keys(state.attendance || {}).length,
                     createdAt: serverTimestamp(),
                     lastChangedBy: getDeviceId()
                 }
             });
+            await check();
             console.log(`📸 Snapshot (${type}/${resolvedReason}) creado en Firebase${chunkCount ? ` (${chunkCount} trozos)` : ''}`);
 
             // 📣 Notificar al usuario (solo snapshots automáticos/del sistema;
@@ -675,7 +895,7 @@ class FirebaseService {
                     console.warn('⚠️ Retención de snapshots no crítica falló:', e));
             }
 
-            return docRef.id;
+            return snapshotId;
         } catch (error) {
             console.error('❌ Error creando snapshot:', error);
             throw error;
@@ -697,58 +917,92 @@ class FirebaseService {
      * @returns {Promise<{migrated: boolean, count?: number}>}
      */
     async migrateIfNeeded(parentDoc, opts = {}) {
-        if (!auth.currentUser) return { migrated: false };
+        const context = _captureAuthIdentity();
+        if (!context.expectedUid || !needsMigration(parentDoc,opts)) return { migrated: false };
+        const assertCurrent=()=>{assertWriterAuth(context);return true;};
+        const original=JSON.parse(JSON.stringify(parentDoc));
+        const input=JSON.parse(JSON.stringify(original));
+        // Preflight every catalog involved before any migration write. The
+        // historical planner may deduplicate/drop invalid records; that is
+        // unsafe when changing the authoritative storage schema.
+        const version=input.schemaVersion||0;
+        for(const key of [...(version<2?['employees']:[]),...(version<3?['positions','leaders']:[])]){
+            const list=input[key];
+            if(list==null)continue;
+            if(!Array.isArray(list)||list.some(item=>!usableEntityId(item))||
+                new Set(list.map(item=>String(item.id))).size!==list.length){
+                throw Object.assign(Error('La migración requiere revisar identificadores del catálogo.'),{code:'invalid-argument'});
+            }
+            // Missing timestamps are not evidence of a new edit. Use a
+            // deterministic baseline for safe retries, never Date.now().
+            for(const item of list)if(!Number.isFinite(item.updatedAt))item.updatedAt=0;
+        }
+        const confirmedCatalogs=new Map();
+        const migrateCatalog=async(type,repo,items)=>{
+            assertCurrent();
+            if(!items.length)return;
+            const result=await repo.saveMany(items,{mergeRemote:true,migrationCopy:true,suppressSyncStatus:true,ensureCurrent:assertCurrent});
+            assertCurrent();
+            const failures=entityBatchFailures(type,items,result);
+            if(failures.length)throw entitySyncError(failures);
+            if(result?.failed?.length||result?.written!==items.length||result?.saved?.length!==items.length){
+                throw Object.assign(Error('No se pudo comprobar la confirmación completa de la migración.'),{code:'failed-precondition'});
+            }
+            // Every copy has been created or verified identical in a
+            // transaction. Defer watermark until the schema commit succeeds.
+            confirmedCatalogs.set(type,items);
+        };
 
-        return await runMigrationIfNeeded({
-            parentDoc,
+        const result=await runMigrationIfNeeded({
+            parentDoc:input,
             isDemo: !!opts.isDemo,
-            createSnapshot: () =>
-                this.createSnapshot(parentDoc, 'pre-restore', 'pre-migration-v4'),
-            // Tras el saveMany de la migración (por fuera de saveEntities), se
-            // marca el watermark para que el próximo saveEntities no re-suba el
-            // roster entero (cuota).
-            saveEmployees: async (employees) => {
-                const res = await EmployeeRepository.saveMany(employees);
-                _employeeUploadTracker.markUploaded(res.saved);
-                return res;
+            createSnapshot: async () => {
+                assertCurrent();
+                const id=await this.createSnapshot(original,'pre-restore',{reason:'pre-migration-v4',ensureCurrent:assertCurrent});
+                assertCurrent();
+                if(typeof id!=='string'||!id.trim())throw Error('No se confirmó el respaldo previo a la migración.');
             },
-            savePositions: async (positions) => {
-                const res = await PositionRepository.saveMany(positions);
-                _positionUploadTracker.markUploaded(res.saved);
-                return res;
-            },
-            saveLeaders: async (leaders) => {
-                const res = await LeaderRepository.saveMany(leaders);
-                _leaderUploadTracker.markUploaded(res.saved);
-                return res;
-            },
-            // Fase 2B U3: siembra el doc per-registro de settings (Fase 2B U1)
-            // desde la copia inline que trae el espejo. Reutiliza el mismo
-            // writer que usa el guardado normal — no es infra nueva.
-            saveSettings: (settings) => this.saveSettings(settings),
+            saveEmployees: employees=>migrateCatalog('employee',EmployeeRepository,employees),
+            savePositions: positions=>migrateCatalog('position',PositionRepository,positions),
+            saveLeaders: leaders=>migrateCatalog('leader',LeaderRepository,leaders),
+            saveSettings: (settings) => this.saveSettings(settings,{ensureCurrent:assertCurrent,requireRemoteRead:true}),
             markSchemaVersion: async (version) => {
-                const docRef = doc(db, 'users', auth.currentUser.uid, 'data', 'current');
-                // lastChangedBy garantiza que el listener filtre este eco.
-                await setDoc(docRef, {
-                    schemaVersion: version,
-                    lastChangedBy: getDeviceId(),
-                    updatedAt: serverTimestamp()
-                }, { merge: true });
+                assertCurrent();
+                const docRef = doc(db, 'users', context.expectedUid, 'data', 'current');
+                // Do not switch the authoritative source if another device
+                // changed the legacy data while this migration was running.
+                await runTransaction(db,async tx=>{
+                    assertCurrent();
+                    const snapshot=await tx.get(docRef);
+                    assertCurrent();
+                    const latest=snapshot.exists()?snapshot.data():null;
+                    const keys=['schemaVersion','settings',...(input.schemaVersion<2||!input.schemaVersion?['employees']:[]),
+                        ...(input.schemaVersion<3||!input.schemaVersion?['positions','leaders']:[])];
+                    if(!latest||keys.some(key=>!sameMigrationCopy(latest[key],original[key]))){
+                        throw Object.assign(Error('El origen de la migración cambió; vuelve a cargar antes de reintentar.'),{code:'failed-precondition'});
+                    }
+                    tx.set(docRef,{
+                        schemaVersion:version,lastChangedBy:getDeviceId(),updatedAt:serverTimestamp()
+                    },{merge:true});
+                });
+                assertCurrent();
             },
-            // Fase 2B U3: spinner de migración — mismo patrón defensivo que
-            // sync:mirror-too-large (un subscriber que lance no debe romper
-            // la migración).
             notifyMigrationStart: () => {
                 try {
-                    if (globalThis.eventBus) {
-                        globalThis.eventBus.emit('sync:migration-start', {});
-                    }
+                    if (globalThis.eventBus) globalThis.eventBus.emit('sync:migration-start', {});
                 } catch (e) {
                     console.warn('⚠️ subscriber de sync:migration-start lanzó:', e?.message);
                 }
             },
-            notify: (msg) => Notification.success(msg, 5000)
+            notify: (msg) => {assertCurrent();Notification.success(msg, 5000);}
         });
+        assertCurrent();
+        if(result.migrated){
+            if(confirmedCatalogs.has('employee'))_employeeUploadTracker.markUploaded(confirmedCatalogs.get('employee'));
+            if(confirmedCatalogs.has('position'))_positionUploadTracker.markUploaded(confirmedCatalogs.get('position'));
+            if(confirmedCatalogs.has('leader'))_leaderUploadTracker.markUploaded(confirmedCatalogs.get('leader'));
+        }
+        return result;
     }
 
     /**
@@ -820,53 +1074,67 @@ class FirebaseService {
      * Recupera un snapshot específico
      */
     async getSnapshot(snapshotId) {
-        if (!auth.currentUser) return null;
-
+        const context=_captureAuthIdentity();
+        if (!context.expectedUid) return null;
+        const check=()=>assertWriterAuth(context);
+        const invalid=()=>Object.assign(Error('El respaldo está incompleto o su formato no es verificable.'),{code:'failed-precondition'});
         try {
-            const docRef = doc(db, 'users', auth.currentUser.uid, 'snapshots', snapshotId);
+            const docRef = doc(db, 'users', context.expectedUid, 'snapshots', snapshotId);
             const docSnap = await getDoc(docRef);
-            
+            check();
             if (!docSnap.exists()) return null;
-            
             const data = docSnap.data();
+            if(!data||typeof data!=='object')throw invalid();
             let state = data.state;
-
-            // 📦 Snapshot comprimido inline (encoding gzip-base64): la vía
-            // nueva para estados grandes — sin Storage de por medio.
-            if (!state && data.compressedState && data.encoding === 'gzip-base64') {
-                console.log('📦 Descomprimiendo snapshot inline (gzip-base64)...');
-                state = JSON.parse(await gunzipFromBase64(data.compressedState));
-            } else if (!state && data.encoding === 'gzip-base64-chunked') {
-                const count = Number(data.chunkCount) || 0;
-                console.log(`📦 Reuniendo snapshot troceado (${count} trozos)...`);
-                const parts = await Promise.all(Array.from({ length: count }, async (_, i) => {
-                    const snap = await getDoc(doc(db, 'users', auth.currentUser.uid, 'snapshots', chunkDocId(snapshotId, i)));
-                    return snap.exists() ? snap.data()?.data : undefined;
-                }));
-                state = JSON.parse(await gunzipFromBase64(joinChunks(parts)));
-            } else if (data.isExternal) {
-                // ⚡ Legado: snapshots externos en Storage (getBlob del SDK,
-                // más robusto contra Tracking Prevention)
-                console.log('📦 Recuperando snapshot grande vía Firebase SDK...');
-                // Construir referencia interna para evitar bloqueos por URL de fetch
-                const timestamp = data.metadata?.timestamp || snapshotId.replace('snapshot_', '');
-                const storageRef = ref(storage, `users/${auth.currentUser.uid}/snapshots/snapshot_${timestamp}.json`);
-                
-                const blob = await getBlob(storageRef);
-                const text = await blob.text();
-                state = JSON.parse(text);
+            if(data.encoding==='gzip-base64'){
+                if(state!=null||data.isExternal||typeof data.compressedState!=='string'||!data.compressedState)throw invalid();
+                state=JSON.parse(await gunzipFromBase64(data.compressedState));
+            }else if(data.encoding==='gzip-base64-chunked'){
+                const count=data.chunkCount;
+                // Bound fan-out for malformed metadata and avoid flooding the SDK.
+                if(state!=null||data.isExternal||!Number.isSafeInteger(count)||count<1||count>1000)throw invalid();
+                const parts=[];let totalBase64=0;
+                for(let start=0;start<count;start+=8){
+                    check();
+                    const group=await Promise.all(Array.from({length:Math.min(8,count-start)},async(_,offset)=>{
+                        check();
+                        const i=start+offset;
+                        const snap=await getDoc(doc(db,'users',context.expectedUid,'snapshots',chunkDocId(snapshotId,i)));
+                        check();
+                        const part=snap.exists()?snap.data():null;
+                        if(!part||part.snapshotId!==snapshotId||part.index!==i||typeof part.data!=='string'||!part.data)throw invalid();
+                        return part.data;
+                    }));
+                    check();
+                    for(const part of group){totalBase64+=part.length;if(totalBase64>SNAPSHOT_MAX_BASE64_BYTES)throw invalid();parts.push(part);}
+                }
+                state=JSON.parse(await gunzipFromBase64(joinChunks(parts)));
+            }else if(data.encoding!=null){
+                throw invalid();
+            }else if(data.isExternal){
+                const timestamp=data.metadata?.timestamp||snapshotId.replace('snapshot_','');
+                check();
+                const storageRef=ref(storage,`users/${context.expectedUid}/snapshots/snapshot_${timestamp}.json`);
+                const blob=await getBlob(storageRef);
+                check();
+                if(blob.size>SNAPSHOT_MAX_OUTPUT_BYTES)throw invalid();
+                state=JSON.parse(await blob.text());
             }
-            
-            // H-05 A5: ingress legacy — snapshot puede traer exportConfig viejo, sanear antes de entregar
-            if (state && typeof state === 'object') sanitizeExportConfig(state);
-
-            return {
-                state: state,
-                metadata: data.metadata || {}
-            };
-        } catch (error) {
-            console.error(`❌ Error recuperando snapshot ${snapshotId}:`, error);
-            throw error; // Lanzar para que app.js lo maneje
+            check();
+            if(!state||typeof state!=='object'||Array.isArray(state))throw invalid();
+            let integrityVerified=false;
+            if(data.integrity==null&&/^snapshot_\d+_[a-f0-9]{32}$/.test(snapshotId))throw invalid();
+            if(data.integrity!=null){
+                const proof=data.integrity;
+                if(proof.version!==1||proof.algorithm!=='SHA-256'||typeof proof.checksum!=='string'||!(/^[a-f0-9]{64}$/.test(proof.checksum)))throw invalid();
+                if(await snapshotChecksum(state)!==proof.checksum)throw invalid();
+                check();integrityVerified=true;
+            }
+            sanitizeExportConfig(state);
+            return {state,metadata:{...(data.metadata||{}),integrityVerified}};
+        }catch(error){
+            console.error('❌ No se pudo verificar el respaldo:',error);
+            throw error;
         }
     }
 
@@ -1005,8 +1273,66 @@ class FirebaseService {
      *   cambió de proyecto entre el enqueue y el flush. Sin estampa, fallback
      *   al snapshot síncrono actual (peekEntityScope).
      */
+    async saveRestoreDaily(dateKey,records,scope,ensureCurrent){
+        const context=_captureAuthIdentity();
+        const check=()=>assertWriterCurrent(context,ensureCurrent);
+        const incoming=JSON.parse(JSON.stringify(records||{}));
+        const conflict=()=>Object.assign(Error('La asistencia remota difiere del respaldo y requiere revisión.'),{code:'failed-precondition'});
+        if(Object.values(incoming).some(row=>!entityInScope(row,scope)))throw conflict();
+        const target=doc(db,'users',context.expectedUid,'attendance',dateKey);
+        await check();
+        await runTransaction(db,async tx=>{
+            await check();
+            const snap=await tx.get(target);
+            await check();
+            const remote=snap.exists()?(snap.data()?.records||{}):{};
+            const next={...remote};
+            for(const [key,row] of Object.entries(incoming)){
+                const old=remote[key];
+                if(old&&sameMigrationCopy(old,row))continue;
+                if(old&&(!entityInScope(old,scope)||(old.updatedAt||0)>=(row.updatedAt||0)))throw conflict();
+                // Preserve a more recent independently versioned note/card.
+                const merged=mergeAttendanceRecords({[key]:row},old?{[key]:old}:{});
+                if(!sameMigrationCopy(merged[key],row))throw conflict();
+                next[key]=row;
+            }
+            if(snap.exists()&&sameMigrationCopy(next,remote))return;
+            const data={records:next,date:dateKey,updatedAt:serverTimestamp(),deviceId:getDeviceId()};
+            if(snap.exists())tx.update(target,data);
+            else tx.set(target,data);
+        });
+        await check();
+    }
+
+    // Restore settings through a transaction, including the mirror's settings
+    // field, without replacing unrelated modules or advancing schema versions.
+    async saveRestoreSettings(settings,ensureCurrent,mirror=false){
+        const context=_captureAuthIdentity();
+        const check=()=>assertWriterCurrent(context,ensureCurrent);
+        const clean=JSON.parse(JSON.stringify(settings||{}));
+        const conflict=()=>Object.assign(Error('La configuración remota requiere revisión antes de restaurar.'),{code:'failed-precondition'});
+        const target=doc(db,'users',context.expectedUid,'data',mirror?'current':'settings');
+        await check();
+        await runTransaction(db,async tx=>{
+            await check();
+            const snap=await tx.get(target);
+            await check();
+            const previous=snap.exists()?snap.data():null;
+            if(mirror&&(!previous||Number(previous.schemaVersion)<3||Number(previous.schemaVersion)>Number(clean.schemaVersion)))throw conflict();
+            const old=previous?.settings;
+            if(old&&sameMigrationCopy(old,clean))return;
+            if(old&&(old.localUpdatedAt||0)>=(clean.localUpdatedAt||0))throw conflict();
+            const data={settings:clean,updatedAt:serverTimestamp(),lastChangedBy:getDeviceId()};
+            if(mirror)tx.update(target,data);
+            else tx.set(target,data);
+        });
+        await check();
+    }
+
     async saveDailyAttendance(dateKey, dayAttendance, opts = {}) {
         if (!auth.currentUser) return;
+        const context=_captureAuthIdentity();
+        const check=()=>assertWriterCurrent(context,opts.ensureCurrent);
 
         try {
             // F1.5 (ADR-008 slice 2) — DUEÑO DEL PAYLOAD SALIENTE: sólo viajan
@@ -1024,7 +1350,7 @@ class FirebaseService {
                 if (entityInScope(record, _scope)) ownScopeRecords[key] = record;
             });
             let cleanAttendance = JSON.parse(JSON.stringify(ownScopeRecords));
-            const docRef = doc(db, 'users', auth.currentUser.uid, 'attendance', dateKey);
+            const docRef = doc(db, 'users', context.expectedUid, 'attendance', dateKey);
 
             // Fase 1 (U4): read-merge-write por-registro (mismo patrón que
             // EmployeeRepository.saveOne con mergeRemote). setDoc({merge:true})
@@ -1064,8 +1390,10 @@ class FirebaseService {
             // ante conflicto. Sólo la vía CONECTADA con flag ON lo usa:
             // offline/enqueue/local quedan igual y flag OFF conserva la ruta
             // legacy byte-exacta (paridad).
+            await check();
             if (isProjectsEnabled()) {
                 await runTransaction(db, async (tx) => {
+                    await check();
                     let latestRecords = {};
                     try {
                         const snap = await tx.get(docRef);
@@ -1078,6 +1406,7 @@ class FirebaseService {
                         // que el fallback histórico, se escribe sin merge.
                         console.warn(`⚠️ saveDailyAttendance(${dateKey}): lectura transaccional falló, escribiendo sin merge:`, e);
                     }
+                    await check();
                     tx.set(docRef, buildScopedPayload(latestRecords), { merge: true });
                 });
             } else {
@@ -1093,9 +1422,11 @@ class FirebaseService {
                     // Mejor un save sin merge que perder el save del usuario.
                     console.warn(`⚠️ saveDailyAttendance(${dateKey}): read remoto falló, escribiendo sin merge:`, e);
                 }
+                await check();
                 await setDoc(docRef, buildScopedPayload(latestRecords), { merge: true });
             }
             
+            await check();
             console.log(`☁️ Asistencia sincronizada: ${dateKey}`);
         } catch (error) {
             console.error(`❌ Error sincronizando asistencia del ${dateKey}:`, error);
@@ -1115,7 +1446,7 @@ class FirebaseService {
      * para aislar la que falla.
      * @param {{dateKey: string, records: Object, scope?: Object}[]} items fechas distintas
      */
-    async saveDailyAttendanceBatch(items) {
+    async saveDailyAttendanceBatch(items,{ensureCurrent=null}={}) {
         if (!auth.currentUser) return;
         const list = (items || []).filter(item => item && item.dateKey);
         if (list.length === 0) return;
@@ -1123,7 +1454,9 @@ class FirebaseService {
         if (new Set(dateKeys).size !== dateKeys.length) {
             throw new TypeError('saveDailyAttendanceBatch: fechas repetidas en el mismo lote');
         }
-        const uid = auth.currentUser.uid;
+        const context=_captureAuthIdentity();
+        const check=()=>assertWriterCurrent(context,ensureCurrent);
+        const uid = context.expectedUid;
         const prepared = list.map(item => {
             const scope = item.scope || peekEntityScope();
             const own = {};
@@ -1138,9 +1471,12 @@ class FirebaseService {
             };
         });
         const deviceId = getDeviceId();
+        await check();
         await runTransaction(db, async (tx) => {
+            await check();
             // Firestore exige todas las lecturas antes de la primera escritura.
             const snaps = await Promise.all(prepared.map(item => tx.get(item.ref)));
+            await check();
             prepared.forEach((item, index) => {
                 const snap = snaps[index];
                 const remote = snap && typeof snap.exists === 'function' && snap.exists()
@@ -1159,6 +1495,7 @@ class FirebaseService {
                 }, { merge: true });
             });
         });
+        await check();
         console.log(`☁️ Asistencia sincronizada en lote: ${dateKeys.length} fecha(s) (${dateKeys[0]} … ${dateKeys[dateKeys.length - 1]})`);
     }
 

@@ -1,3 +1,5 @@
+import { auth } from '../../data/firebase.js';
+import { getLocalOwnerUid } from '../../services/LocalDataOwner.js';
 import indexedDBService from '../../services/IndexedDBService.js';
 import {
     PAYROLL_CLOSURE_IDENTITY_KIND,
@@ -191,6 +193,8 @@ export class PayrollClosureStore {
             ...clone(closure),
             periodKey: periodKey(closure.periodStart, closure.periodEnd)
         };
+        const uid=auth.currentUser?.uid;
+        const ownerUid=uid&&uid===globalThis.currentUser?.uid&&uid===getLocalOwnerUid()?uid:null;
         const batches = [{ storeName: 'employees', records: clone(employees || []) }];
         if (enqueueCloud) {
             batches.push({
@@ -198,6 +202,7 @@ export class PayrollClosureStore {
                 records: [{
                     key: `payroll:${incoming.id}`,
                     kind: 'payrollClosureBundle',
+                    ownerUid,ownershipUnverified:!ownerUid,
                     closureId: incoming.id,
                     closure: incoming,
                     employees: clone(employees || []),

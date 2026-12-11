@@ -33,6 +33,7 @@ describe('PersistenceService — cableado de cadencia del mirror (Change B / 4b)
         state.leaders = [];
         state.attendance = {};
         globalThis.currentUser = { uid: 'cadence-user' };
+        localStorage.setItem('asistencia_local_owner_uid','cadence-user');
         globalThis._isApplyingRemoteData = false;
         indexedDBService.saveState.mockResolvedValue(true);
         dataService.saveAll.mockReturnValue(false);
@@ -43,6 +44,7 @@ describe('PersistenceService — cableado de cadencia del mirror (Change B / 4b)
         syncFirebaseMirrorDebounced.discard?.();
         endDataOperation();
         globalThis.currentUser = null;
+        localStorage.removeItem("asistencia_local_owner_uid");
         globalThis._isApplyingRemoteData = false;
         Object.assign(state, previousState);
         jest.restoreAllMocks();
@@ -59,7 +61,7 @@ describe('PersistenceService — cableado de cadencia del mirror (Change B / 4b)
 
         await syncFirebaseMirrorDebounced.flush();
         expect(enqueue).toHaveBeenCalledTimes(2);
-        expect(enqueue).toHaveBeenLastCalledWith({ revision: 3 });
+        expect(enqueue).toHaveBeenLastCalledWith({ revision: 3 }, "cadence-user");
     });
 
     test('beginDataOperation descarta el trailing para que una purga no reviva datos', async () => {
@@ -106,7 +108,7 @@ describe('PersistenceService — cableado de cadencia del mirror (Change B / 4b)
             awaitOutboxEnqueue: true
         });
 
-        expect(outcome).toEqual({ localOk: false, cloudRequested: false });
+        expect(outcome).toEqual({ localOk: false, cloudRequested: false, cloudEnqueueOk:false });
         expect(mirror).not.toHaveBeenCalled();
         expect(entities).not.toHaveBeenCalled();
         expect(settings).not.toHaveBeenCalled();
@@ -130,7 +132,7 @@ describe('PersistenceService — cableado de cadencia del mirror (Change B / 4b)
             awaitOutboxEnqueue: true
         });
 
-        expect(outcome).toEqual({ localOk: false, cloudRequested: false });
+        expect(outcome).toEqual({ localOk: false, cloudRequested: false, cloudEnqueueOk:false });
         expect(indexedDBService.saveState).not.toHaveBeenCalled();
         expect(dataService.saveAll).not.toHaveBeenCalled();
         expect(mirror).not.toHaveBeenCalled();
@@ -159,7 +161,7 @@ describe('PersistenceService — cableado de cadencia del mirror (Change B / 4b)
             awaitOutboxEnqueue: true
         });
 
-        expect(outcome).toEqual({ localOk: true, cloudRequested: true });
+        expect(outcome).toEqual({ localOk: true, cloudRequested: true, cloudEnqueueOk:true });
         expect(mirror).toHaveBeenCalledTimes(1);
         expect(entities).toHaveBeenCalledTimes(1);
         expect(settings).toHaveBeenCalledTimes(1);
@@ -190,4 +192,79 @@ describe('PersistenceService — cableado de cadencia del mirror (Change B / 4b)
 
         expect(mirror).toHaveBeenCalledTimes(2);
     });
+});
+
+describe('F02.5a — recibo explícito de encolado para restauraciones',()=>{
+    let previous;
+    beforeEach(()=>{
+        previous={isDataLoaded:state.isDataLoaded,useIndexedDB:state.useIndexedDB,settings:state.settings,employees:state.employees,positions:state.positions,leaders:state.leaders,attendance:state.attendance};
+        Object.assign(state,{isDataLoaded:true,useIndexedDB:true,settings:{schemaVersion:4,backupFrequency:'none'},employees:[],positions:[],leaders:[],attendance:{}});
+        globalThis.currentUser={uid:'restore-fixture'};
+        globalThis._isApplyingRemoteData=false;
+        localStorage.setItem('asistencia_local_owner_uid','restore-fixture');
+        indexedDBService.saveState.mockResolvedValue(true);
+        dataService.saveAll.mockReturnValue(false);
+        syncFirebaseMirrorDebounced.discard();
+    });
+    afterEach(()=>{
+        syncFirebaseMirrorDebounced.discard();globalThis.currentUser=null;localStorage.removeItem('asistencia_local_owner_uid');
+        Object.assign(state,previous);jest.restoreAllMocks();
+    });
+    function enqueues(){
+        const spies={};
+        for(const method of ['enqueueMirror','enqueueEntities','enqueueSettings','enqueueDaily','flush'])spies[method]=jest.spyOn(MainSyncStore,method).mockResolvedValue(undefined);
+        return spies;
+    }
+    const opts={immediate:true,skipValidation:true,awaitOutboxEnqueue:true,dateKeys:['2026-01-01']};
+    test.each(['enqueueEntities','enqueueDaily','enqueueSettings','enqueueMirror'])('rechazo de %s no equivale a cola durable',async method=>{
+        const spies=enqueues();
+        spies[method].mockRejectedValueOnce(new Error('synthetic storage failure'));
+        expect(await saveApplicationData(opts)).toMatchObject({localOk:true,cloudRequested:true,cloudEnqueueOk:false});
+    });
+    test('espera todas las escrituras locales incluso si una falla antes',async()=>{
+        const spies=enqueues();
+        let release;
+        spies.enqueueDaily.mockRejectedValueOnce(Error('synthetic'));
+        spies.enqueueSettings.mockImplementationOnce(()=>new Promise(r=>{release=r;}));
+        let settled=false;
+        const save=saveApplicationData(opts).then(result=>{settled=true;return result;});
+        try{await tick();expect(settled).toBe(false);}
+        finally{release?.();}
+        expect(await save).toMatchObject({cloudEnqueueOk:false});
+    });
+    test('solicitud estricta sin immediate también devuelve un recibo esperado',async()=>{
+        const spies=enqueues();
+        const result=await saveApplicationData({skipValidation:true,awaitOutboxEnqueue:true});
+        expect(result).toMatchObject({localOk:true,cloudRequested:true,cloudEnqueueOk:true});
+        expect(spies.enqueueEntities).toHaveBeenCalledTimes(1);
+    });
+    test('el encolado confirmado no espera una llamada cloud bloqueada',async()=>{
+        const spies=enqueues();let release;
+        spies.flush.mockImplementation(()=>new Promise(r=>{release=r;}));
+        let settled=false;const save=saveApplicationData(opts).then(result=>{settled=true;return result;});
+        try{await tick();expect(settled).toBe(true);}
+        finally{release?.();}
+        expect(await save).toMatchObject({cloudEnqueueOk:true});
+    });
+});
+
+test('F02.5a: a critical enqueue abort does not trigger the mirror or aggregate drain',async()=>{
+    const previous={isDataLoaded:state.isDataLoaded,useIndexedDB:state.useIndexedDB,settings:state.settings};
+    try{
+        Object.assign(state,{isDataLoaded:true,useIndexedDB:true,settings:{schemaVersion:4,backupFrequency:'none'}});
+        globalThis.currentUser={uid:'restore-fixture'};
+        localStorage.setItem('asistencia_local_owner_uid','restore-fixture');
+        indexedDBService.saveState.mockResolvedValue(true);
+        syncFirebaseMirrorDebounced.discard();
+        jest.spyOn(MainSyncStore,'enqueueMirror').mockResolvedValue();
+        jest.spyOn(MainSyncStore,'enqueueEntities').mockRejectedValueOnce(Error('quota'));
+        jest.spyOn(MainSyncStore,'enqueueSettings').mockResolvedValue();
+        const flush=jest.spyOn(MainSyncStore,'flush').mockResolvedValue();
+        const result=await saveApplicationData({immediate:true,skipValidation:true,awaitOutboxEnqueue:true});
+        expect(result.cloudEnqueueOk).toBe(false);
+        expect(flush).not.toHaveBeenCalled();
+    }finally{
+        globalThis.currentUser=null;localStorage.removeItem('asistencia_local_owner_uid');Object.assign(state,previous);
+        syncFirebaseMirrorDebounced.discard();jest.restoreAllMocks();
+    }
 });

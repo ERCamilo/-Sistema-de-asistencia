@@ -16,7 +16,7 @@ const sdk = () => {
 export let db = null;
 export const auth = { currentUser: null };
 export const storage = {};
-export const __hooks = { afterTransactionGet: null };
+export const __hooks = { afterTransactionGet: null, afterGetDoc:null };
 
 export function __useDevice({ firestore, uid }) {
     db = firestore;
@@ -25,7 +25,11 @@ export function __useDevice({ firestore, uid }) {
 
 export const doc = (...args) => sdk().doc(...args);
 export const collection = (...args) => sdk().collection(...args);
-export const getDoc = (...args) => sdk().getDoc(...args);
+export const getDoc = async (...args) => {
+    const snapshot=await sdk().getDoc(...args);
+    if(__hooks.afterGetDoc)await __hooks.afterGetDoc({path:args[0].path});
+    return snapshot;
+};
 export const getDocFromServer = (...args) => sdk().getDocFromServer(...args);
 export const getDocs = (...args) => sdk().getDocs(...args);
 export const setDoc = (...args) => sdk().setDoc(...args);

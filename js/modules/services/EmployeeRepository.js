@@ -1,3 +1,4 @@
+import {verifyMigrationCopy,verifyRestoreRevision,verifyRestoreFields,sameMigrationCopy} from './SchemaMigration.js';
 /**
  * 👤 EmployeeRepository.js
  * Capa de acceso a la nueva colección de empleados (Fase 4.1):
@@ -19,6 +20,8 @@ import {
 import { mergeEmployees } from './EmployeeMerge.js';
 import { SyncStatus } from './SyncStatus.js';
 import { normalizeEmployeePhotoField } from '../features/employees/Employee.js';
+
+import { entityFailureCode } from './SyncErrorClassifier.js';
 
 const COLLECTION = 'employees';
 
@@ -125,6 +128,12 @@ export const EmployeeRepository = {
 
         const ref = employeeDocRef(id);
         if (!ref) return;
+        const uid = auth.currentUser?.uid;
+        const assertCurrent = async () => {
+            if (auth.currentUser?.uid !== uid) throw Object.assign(Error('La sesión cambió.'), {code:'unauthenticated'});
+            if (opts.ensureCurrent && !await opts.ensureCurrent()) throw Object.assign(Error('Se perdió el permiso de sincronización.'), {code:'aborted'});
+            if (auth.currentUser?.uid !== uid) throw Object.assign(Error('La sesión cambió.'), {code:'unauthenticated'});
+        };
 
         // Garantizar updatedAt. Si el caller ya pasó uno (ej. en migración),
         // respetarlo.
@@ -134,10 +143,24 @@ export const EmployeeRepository = {
         }
 
         try {
+            if(opts.ensureCurrent)await assertCurrent();
             if (opts.mergeRemote) {
                 await runTransaction(db, async transaction => {
+                    await assertCurrent();
                     const snap = await transaction.get(ref);
+                    await assertCurrent();
                     const remote = snap.exists() ? snap.data() : null;
+                    if(opts.migrationCopy){
+                        const copy=normalizeEmployeePhotoField(payload);
+                        if(remote)verifyMigrationCopy(remote,copy);
+                        else transaction.set(ref,copy);
+                        return;
+                    }
+                    const normalized=normalizeEmployeePhotoField(payload);
+                    if(opts.restoreExact){
+                        verifyRestoreRevision(remote,normalized);
+                        if(remote&&sameMigrationCopy(remote,normalized))return;
+                    }
                     const merged = normalizeEmployeePhotoField(remote ? mergeEmployees(remote, payload) : payload);
                     // Explicitly clear an old deletion marker when the merge
                     // selected a newer recovery.
@@ -151,12 +174,14 @@ export const EmployeeRepository = {
                     // duplicado en positionSalaries) nunca se borraba en la nube,
                     // volvía en el siguiente snapshot, la validación la quitaba otra
                     // vez y los dispositivos entraban en un bucle de re-subidas.
+                    if(opts.restoreExact)verifyRestoreFields(merged,normalized);
                     transaction.set(ref, merged);
                 });
             } else {
                 await setDoc(ref, normalizeEmployeePhotoField(payload), { merge: true });
             }
-            SyncStatus.markSynced();
+            if(opts.ensureCurrent)await assertCurrent();
+            if(!opts.suppressSyncStatus&&auth.currentUser?.uid===uid)SyncStatus.markSynced();
         } catch (e) {
             console.error(`❌ EmployeeRepository.saveOne(${id}) error:`, e);
             throw e;
@@ -180,14 +205,21 @@ export const EmployeeRepository = {
      */
     async saveMany(employees, opts = {}) {
         if (!Array.isArray(employees) || employees.length === 0) {
-            return { written: 0, saved: [] };
+            return { written: 0, saved: [], failed: [] };
         }
-        if (!auth.currentUser) return { written: 0, saved: [] };
 
         const valid = employees.filter(e => e && typeof e === 'object' && String(e.id || '').trim());
-        const results = await Promise.allSettled(valid.map(e => this.saveOne(e, opts)));
+        if (!auth.currentUser) return { written: 0, saved: [], failed: valid.map(item => ({ id: String(item.id), code: 'unauthenticated' })) };
+        const batchUid=auth.currentUser.uid;
+        const results = await Promise.allSettled(valid.map(e => this.saveOne(e, {...opts,suppressSyncStatus:true})));
         const saved = valid.filter((_, i) => results[i].status === 'fulfilled');
-        return { written: saved.length, saved };
+        const failed = valid.flatMap((item, i) => results[i].status === 'rejected'
+            ? [{ id: String(item.id), code: entityFailureCode(results[i].reason) }] : []);
+        if(!opts.suppressSyncStatus&&auth.currentUser?.uid===batchUid){
+            if(failed.length)SyncStatus.markError(Object.assign(Error('Hay entidades sin confirmar.'),{code:failed[0].code}));
+            else if(saved.length)SyncStatus.markSynced();
+        }
+        return { written: saved.length, saved, failed };
     },
 
     /**

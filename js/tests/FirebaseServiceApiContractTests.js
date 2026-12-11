@@ -338,7 +338,7 @@ testRunner.addSuite("FirebaseService — saveEntities NO re-sube entidades sin c
         const b = saveEntitiesBlock();
         testRunner.assert(!!b, 'saveEntities debe existir');
         testRunner.assert(
-            /filterChanged\s*\([\s\S]{0,80}\)[\s\S]{0,120}EmployeeRepository\.saveMany/.test(b[0]),
+            /filterChangedVerified\s*\([\s\S]{0,200}\)[\s\S]{0,180}EmployeeRepository\.saveMany/.test(b[0]),
             'debe filtrar employees con el tracker (filterChanged) antes de subirlos'
         );
     },
@@ -346,11 +346,11 @@ testRunner.addSuite("FirebaseService — saveEntities NO re-sube entidades sin c
     "saveEntities filtra positions y leaders con sus propios trackers"() {
         const b = saveEntitiesBlock();
         testRunner.assert(
-            /filterChanged\s*\([\s\S]{0,80}\)[\s\S]{0,120}PositionRepository\.saveMany/.test(b[0]),
+            /filterChangedVerified\s*\([\s\S]{0,200}\)[\s\S]{0,180}PositionRepository\.saveMany/.test(b[0]),
             'positions debe filtrarse antes de PositionRepository.saveMany'
         );
         testRunner.assert(
-            /filterChanged\s*\([\s\S]{0,80}\)[\s\S]{0,120}LeaderRepository\.saveMany/.test(b[0]),
+            /filterChangedVerified\s*\([\s\S]{0,200}\)[\s\S]{0,180}LeaderRepository\.saveMany/.test(b[0]),
             'leaders debe filtrarse antes de LeaderRepository.saveMany'
         );
     },
@@ -358,8 +358,8 @@ testRunner.addSuite("FirebaseService — saveEntities NO re-sube entidades sin c
     "saveEntities marca como subidas las entidades tras un saveMany exitoso"() {
         const b = saveEntitiesBlock();
         testRunner.assert(
-            (b[0].match(/markUploaded\s*\(/g) || []).length >= 3,
-            'debe llamar markUploaded tras cada saveMany exitoso (employees, positions, leaders)'
+            (b[0].match(/markUploadedVerified\s*\(/g) || []).length >= 3,
+            'debe llamar markUploadedVerified tras cada saveMany exitoso (employees, positions, leaders)'
         );
     },
 
@@ -367,7 +367,7 @@ testRunner.addSuite("FirebaseService — saveEntities NO re-sube entidades sin c
         // Cada tracker se crea con una storageKey DISTINTA: independientes (no
         // mezclan ids entre employees/positions/leaders) Y persistentes (el
         // watermark sobrevive al reload en vez de re-subir todo el roster).
-        const calls = FIREBASE_SRC.match(/createEntityUploadTracker\s*\(\s*'[^']+'\s*\)/g) || [];
+        const calls = FIREBASE_SRC.match(/createEntityUploadTracker\s*\(\s*'[^']+'\s*,\s*\{getOwner:/g) || [];
         testRunner.assert(calls.length >= 3,
             'deben crearse 3 trackers, cada uno con su storageKey (employees, positions, leaders)');
         const keys = calls.map(c => c.match(/'([^']+)'/)[1]);
@@ -610,10 +610,11 @@ testRunner.addSuite("FirebaseService — deleteCloudData invalida el watermark d
     // roster por fuera de saveEntities en la migración de esquema, sin tocar el
     // tracker → el próximo saveEntities re-subía todo una vez. Los callbacks
     // deben marcar el watermark de cada tipo.
-    "migrateIfNeeded marca el watermark de cada tipo tras el saveMany de la migración"() {
+    "migrateIfNeeded marca watermarks sólo después de confirmar el esquema completo"() {
         const idx = FIREBASE_SRC.indexOf('async migrateIfNeeded');
         testRunner.assert(idx !== -1, 'debe existir migrateIfNeeded');
-        const block = FIREBASE_SRC.slice(idx, idx + 1400);
+        const block = FIREBASE_SRC.slice(idx, FIREBASE_SRC.indexOf("async loadEmployeesIfMigrated",idx));
+        testRunner.assert(block.indexOf("if(result.migrated)")>block.indexOf("markSchemaVersion:"),"marca sólo después del recibo final");
         testRunner.assert(/_employeeUploadTracker\.markUploaded\(/.test(block), 'empleados');
         testRunner.assert(/_positionUploadTracker\.markUploaded\(/.test(block), 'puestos');
         testRunner.assert(/_leaderUploadTracker\.markUploaded\(/.test(block), 'líderes');

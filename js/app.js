@@ -6,7 +6,7 @@ import { readPayrollClosuresForBackup, payrollClosureRestoreOptions } from './mo
 import { beginFullImportIsolation, endFullImportIsolation, resumeSuspendedSaveOptions, beginLocalDataWipe, isLocalDataWipeInProgress } from './modules/services/PersistenceService.js';
 import { installCrossTabDatasetGuard } from './modules/services/CrossTabDatasetGuard.js';
 import FirebaseService from './modules/services/FirebaseService.js';
-import { saveApplicationData, saveToIndexedDB, loadApplicationData, validateDataIntegrity, prepareDataForNewAccount, createAutoBackup, restoreAutoBackup, sanitizePositions, purgeMergedPositionsFromLocalStore, loadDemoDataIntoDB, drainMainSyncOutboxUntilEmpty, retryFailedCloudSync, ensureAttendanceRange } from './modules/services/PersistenceService.js';
+import { saveApplicationData, saveToIndexedDB, loadApplicationData, validateDataIntegrity, prepareDataForNewAccount, createAutoBackup, restoreAutoBackup, sanitizePositions, purgeMergedPositionsFromLocalStore, loadDemoDataIntoDB, drainMainSyncOutboxUntilEmpty, captureVerifiedEntityContext, isVerifiedEntityContextCurrent, retryFailedCloudSync, ensureAttendanceRange } from './modules/services/PersistenceService.js';
 import { hydrateApplicationAndInitializeWeather } from './modules/core/StartupOrchestrator.js';
 import { attendanceSyncTracker } from './modules/services/AttendanceSyncTracker.js';
 import { BatchedSaver, shouldReleaseApplyingFlag } from './modules/utils/BatchedSaver.js';
@@ -91,7 +91,7 @@ import { detectIncomingChanges } from './modules/services/IncomingChangeDetector
 import { IncomingChangeModal } from './modules/ui/IncomingChangeModal.js';
 import { OutgoingConflictModal } from './modules/ui/OutgoingConflictModal.js';
 import { pauseCloudUpload, resumeCloudUpload, isSyncPaused, SYNC_PAUSE_ENABLED, isDownloadPaused, pauseCloudDownload, resumeCloudDownload, markRestoreDownloadPause, clearRestoreDownloadPause, healOrphanedRestorePause } from './modules/services/SyncPauseService.js';
-import { prepareRestoredState } from './modules/services/RestorePrepare.js';
+import { prepareRestoredState, validateRestorableState } from './modules/services/RestorePrepare.js';
 import { mergeIncomingPositions, mergeIncomingLeaders } from './modules/services/CatalogIncomingMerge.js';
 import { mergeMainDataFromCloud } from './modules/services/MainDataCloudMerge.js';
 import { EmployeeRepository } from './modules/services/EmployeeRepository.js';
@@ -677,7 +677,7 @@ window.App.Sync = {
     createSnapshot: async (type = 'manual', reason = null) => {
         try {
             showNotification('📸 Creando snapshot...', 'info');
-            await FirebaseService.createSnapshot(state, type, reason);
+            await FirebaseService.createSnapshot(state, type, {...(reason&&typeof reason==='object'?reason:{reason}),collectLocalFinancial:true});
             if (state.settingsActiveTab === 'data') {
                 state.isLoadingSnapshots = true; render();
                 state.snapshots = await FirebaseService.listSnapshots();
@@ -1863,7 +1863,7 @@ async function saveApplicationData(options = {}) {
             };
 
             if (now - lastBackup > (intervals[freq] || Infinity)) {
-                FirebaseService.createSnapshot(state, 'auto', 'daily-auto').then(() => {
+                FirebaseService.createSnapshot(state, 'auto', {reason:'daily-auto',collectLocalFinancial:true}).then(() => {
                     state.settings.lastSnapshotTimestamp = now;
                     // No llamamos a saveApplicationData aquí para evitar bucles,
                     // se guardará en el siguiente paso de IndexedDB.
@@ -2140,6 +2140,8 @@ window.changeSettingsTab = async (tab) => {
 //      seguridad) y luego aplicar.
 window.restoreSnapshot = async (snapshotId) => {
     if (!window.currentUser) return;
+    const _restoreContext = captureVerifiedEntityContext();
+    if(!isVerifiedEntityContextCurrent(_restoreContext)){Notification.error("No se pudo verificar la cuenta de restauración.");return;}
 
     let snapshot;
     try {
@@ -2154,11 +2156,14 @@ window.restoreSnapshot = async (snapshotId) => {
         return;
     }
 
+    if(!isVerifiedEntityContextCurrent(_restoreContext))return;
     if (!snapshot || !snapshot.state) {
         Notification.error('❌ El snapshot está vacío o corrupto');
         return;
     }
 
+    try{validateRestorableState(snapshot.state);}
+    catch(error){Notification.error('No se puede restaurar este respaldo: '+error.message);return;}
     // Mostrar modal de comparación. La restauración real ocurre en onRestore.
     SnapshotDiffModal.show(snapshot.state, state, {
         snapshotMeta: snapshot.metadata || {},
@@ -2167,6 +2172,12 @@ window.restoreSnapshot = async (snapshotId) => {
             // 2026-07-11): LiveSync reemplaza los catálogos ENTEROS con la
             // lista de la nube, y un eco a mitad de aplicación pisaría lo
             // restaurado. Se respeta una pausa manual previa del usuario.
+            if(!isVerifiedEntityContextCurrent(_restoreContext)){Notification.error("No se pudo verificar la cuenta de restauración.");return;}
+            // Only the active callback may release its loading state.
+            if(window._snapshotRestoreRun&&isVerifiedEntityContextCurrent(window._snapshotRestoreRun.context))return;
+            const restoreRun={context:_restoreContext};
+            window._snapshotRestoreRun=restoreRun;
+            let _keepDownloadPaused = false;
             const _wasDownloadPaused = isDownloadPaused();
             if (!_wasDownloadPaused) {
                 // Marcador ANTES de pausar: si la pestaña muere a mitad de la
@@ -2181,7 +2192,9 @@ window.restoreSnapshot = async (snapshotId) => {
 
                 // 1. Snapshot de seguridad ANTES de aplicar el cambio.
                 try {
-                    await FirebaseService.createSnapshot(state, 'pre-restore', 'pre-restore');
+                    const backupId=await FirebaseService.createSnapshot(state,'pre-restore',{reason:'pre-restore',collectLocalFinancial:true,ensureCurrent:()=>isVerifiedEntityContextCurrent(_restoreContext)});
+                    if(typeof backupId!=='string'||!backupId.trim())throw Error('No se confirmó el respaldo de seguridad.');
+                    if(!isVerifiedEntityContextCurrent(_restoreContext))return;
                 } catch (snapErr) {
                     // Honestidad (incidente 2026-07-11): esto fallaba en
                     // silencio mientras la UI decía "Creando red de
@@ -2189,6 +2202,7 @@ window.restoreSnapshot = async (snapshotId) => {
                     // tenía un punto de retorno que nunca existió (los
                     // estados >800KB van a Storage, que puede fallar por
                     // CORS/bucket). Se pregunta; abortar no pierde nada.
+                    if(!isVerifiedEntityContextCurrent(_restoreContext))return;
                     console.warn('⚠️ No se pudo crear el snapshot pre-restore:', snapErr);
                     Notification.clearAll();
                     const proceedWithoutNet = await Modal.confirm({
@@ -2225,7 +2239,12 @@ window.restoreSnapshot = async (snapshotId) => {
                 // métodos de Employee/Position/Leader en el resto de la app.
                 // H-05 A5: sanitize legacy snapshot ingress before prepare
                 if (snapshot.state && typeof snapshot.state === 'object') sanitizeExportConfig(snapshot.state);
-                const prepared = prepareRestoredState(snapshot.state);
+                if(!isVerifiedEntityContextCurrent(_restoreContext))throw Error('La sesión cambió durante la restauración.');
+                const prepared = prepareRestoredState(snapshot.state,{strict:true});
+                _keepDownloadPaused=true;
+                // Once we start changing the dataset, a crash must not let
+                // startup auto-resume incoming cloud data on a partial restore.
+                if(!_wasDownloadPaused)clearRestoreDownloadPause();
                 state.employees = prepared.employees.map(e => new Employee(e));
                 state.positions = prepared.positions.map(p => new Position(p));
                 state.leaders = prepared.leaders.map(l => new Leader(l));
@@ -2258,7 +2277,7 @@ window.restoreSnapshot = async (snapshotId) => {
                 // awaitOutboxEnqueue: sin esto las encoladas son fire-and-forget
                 // y el sondeo de abajo puede ver el outbox "vacío" antes de que
                 // se escriban (Judgment Day: drenado en falso).
-                await saveApplicationData({ immediate: true, dateKeys: prepared.dateKeys, awaitOutboxEnqueue: true });
+                const _restoreSave = await saveApplicationData({ immediate: true, dateKeys: prepared.dateKeys, awaitOutboxEnqueue: true, restoreAllProjects:true });
 
                 // 4. Drenar el outbox HASTA VACIARLO antes de reanudar la
                 // descarga, para que la nube ya tenga el estado restaurado
@@ -2267,28 +2286,39 @@ window.restoreSnapshot = async (snapshotId) => {
                 // drenado interno del guardado está en vuelo. Si no se vacía
                 // (offline/cuota), el outbox es durable y reintenta solo — se
                 // AVISA en vez de mentir con un éxito pleno.
-                const _drained = await drainMainSyncOutboxUntilEmpty({ maxAttempts: 24, delayMs: 500 });
+                const _drained = _restoreSave?.localOk===true && _restoreSave.cloudEnqueueOk===true && !!_restoreSave.operationId &&
+                    await drainMainSyncOutboxUntilEmpty({ maxAttempts: 24, delayMs: 500, requiredContext: _restoreContext, requiredOperationId:_restoreSave.operationId });
+                if(!isVerifiedEntityContextCurrent(_restoreContext))return;
+                _keepDownloadPaused=!_drained;
 
                 Notification.clearAll();
                 if (_drained) {
-                    Notification.success('✅ Sistema restaurado con éxito', 5000);
+                    Notification.success('Datos principales incluidos en el respaldo restaurados y confirmados. No se eliminaron automáticamente registros ausentes; revisa los demás módulos.', 5000);
+                } else if (_restoreSave?.localOk!==true) {
+                    Notification.error('No se pudo confirmar el guardado local de la restauración. Conserva el respaldo y no cierres la aplicación.');
+                } else if (_restoreSave.cloudEnqueueOk!==true && _restoreSave.cloudRequested) {
+                    Notification.warning('Restaurado localmente, pero no se pudo guardar toda la cola de subida. Conserva el respaldo; la descarga sigue pausada. Revisa el almacenamiento antes de reintentar.', 10000);
                 } else if (SYNC_PAUSE_ENABLED && isSyncPaused()) {
                     // Con la subida pausada el flush no corre nunca: sin este
                     // aviso el usuario cree que la nube ya tiene la
                     // restauración y no es cierto (Judgment Day, juez A).
                     Notification.warning(
-                        '⚠️ Sistema restaurado LOCALMENTE. La subida a la nube está PAUSADA en este dispositivo — reanudala en Ajustes para que la restauración llegue a la nube.',
+                        'Sistema restaurado localmente. La subida está pausada; vuelve a solicitar la sincronización en Ajustes antes de reanudar la descarga.',
                         10000
                     );
                 } else {
                     Notification.warning(
-                        '⚠️ Sistema restaurado LOCALMENTE. La subida a la nube quedó pendiente y se reintentará sola — no uses "Descargar de la nube" hasta que suba.',
+                        'Sistema restaurado localmente. No se confirmó la sincronización completa. La descarga sigue pausada: revisa los pendientes y conserva el respaldo antes de reanudarla.',
                         10000
                     );
+                }
+                if(snapshot.state.pettyCash||snapshot.state.payrollClosures){
+                    Notification.warning('Caja Chica y los cierres históricos de nómina no se restauraron mediante este flujo. Se conservan los datos actuales de esos módulos.',10000);
                 }
                 state.isLoadingSnapshots = false;
                 render();
             } catch (e) {
+                if(!isVerifiedEntityContextCurrent(_restoreContext))return;
                 console.error('Error fatal en restauración:', e);
                 logError(e, 'restaurar el sistema');
                 Notification.clearAll();
@@ -2296,8 +2326,15 @@ window.restoreSnapshot = async (snapshotId) => {
                 state.isLoadingSnapshots = false;
                 render();
             } finally {
-                if (!_wasDownloadPaused) {
-                    resumeCloudDownload();
+                if(window._snapshotRestoreRun===restoreRun){
+                    delete window._snapshotRestoreRun;
+                    state.isLoadingSnapshots=false;
+                    render();
+                }
+                if (!window._snapshotRestoreRun && isVerifiedEntityContextCurrent(_restoreContext) && !_wasDownloadPaused) {
+                    // Failed/incomplete restore becomes an explicit pause, not
+                    // an orphaned temporary pause that startup will auto-heal.
+                    if (!_keepDownloadPaused) resumeCloudDownload();
                     clearRestoreDownloadPause();
                 }
             }
@@ -6404,7 +6441,7 @@ window.exportData = async function () {
 window.createFirebaseSnapshot = async function (type = 'auto', reason = null) {
     if (!window.currentUser) return null;
     try {
-        const id = await FirebaseService.createSnapshot(state, type, reason);
+        const id = await FirebaseService.createSnapshot(state, type, {...(reason&&typeof reason==='object'?reason:{reason}),collectLocalFinancial:true});
         return id;
     } catch (error) {
         console.error('Error creando snapshot:', error);
@@ -6586,10 +6623,17 @@ async function uploadDetachedRestoreToAccount() {
     invalidateAllStats();
     buildAttendanceIndex();
     FirebaseService.resetEntityUploadTrackers();
-    await saveApplicationData({ immediate: true, force: true, dateKeys: prepared.dateKeys, awaitOutboxEnqueue: true });
+    const restoreContext=captureVerifiedEntityContext();
+    const receipt=await saveApplicationData({ immediate: true, force: true, dateKeys: prepared.dateKeys, awaitOutboxEnqueue: true });
+    if(receipt?.localOk!==true||receipt.cloudEnqueueOk!==true||!isVerifiedEntityContextCurrent(restoreContext)){
+        Notification.warning('No se pudo confirmar el encolado de lo restaurado. Se conserva la decisión pendiente y el respaldo.',10000);
+        return {ok:false};
+    }
+    if(!await drainMainSyncOutboxUntilEmpty({requiredContext:restoreContext}))return {ok:false};
     const pettyCash = await PettyCashStore.loadLocal();
+    if(!isVerifiedEntityContextCurrent(restoreContext))return {ok:false};
     await PettyCashStore.enqueueRestored(pettyCash, { mode: 'replace', awaitFlush: true });
-    return { ok: true };
+    return { ok: isVerifiedEntityContextCurrent(restoreContext) };
 }
 
 /**
@@ -8223,7 +8267,7 @@ function _initOutgoingConflictGuard() {
                 });
             }
             // A0.5 G2–G5: aislamiento por uid — limpiar scope/colas/listeners al cambiar de cuenta o cerrar sesión
-            { const _prevUid=_lastAuthUid; const _nextUid=user?String(user.uid):null; const _isSwitch=!!(_prevUid&&_nextUid&&_prevUid!==_nextUid); const _isLogout=!!(_prevUid&&!_nextUid); if(_isSwitch||_isLogout){ try{PayrollClosureLiveSync.stop()}catch(_){} try{resetEntityScope()}catch(_){} try{await MainSyncStore.clearAll()}catch(_){} if(!_isCurrentAuthCallback())return; try{if(typeof _mirrorUnsub==='function')_mirrorUnsub()}catch(_){} try{if(typeof _settingsUnsub==='function')_settingsUnsub()}catch(_){} try{if(typeof window._attendanceUnsubscribe==='function')window._attendanceUnsubscribe()}catch(_){} try{if(typeof EmployeesLiveSync.stop==='function')EmployeesLiveSync.stop()}catch(_){} try{if(typeof PositionsLiveSync.stop==='function')PositionsLiveSync.stop()}catch(_){} try{if(typeof LeadersLiveSync.stop==='function')LeadersLiveSync.stop()}catch(_){} try{stopProjectCatalogLiveSync()}catch(_){} try{await window.stopPettyCashSync?.()}catch(_){} if(!_isCurrentAuthCallback())return; _mirrorUnsub=null;_settingsUnsub=null; if(typeof window._attendanceUnsubscribe!=='undefined')window._attendanceUnsubscribe=null; if(typeof window._currentSubRange!=='undefined')window._currentSubRange=null; if(_isSwitch){ try{localStorage.removeItem('asistencia_default_project_id')}catch(_){} try{localStorage.removeItem('asistencia_active_project_id')}catch(_){} try{localStorage.removeItem('migration.projectAdoption.v1')}catch(_){} } } _lastAuthUid=_nextUid; if(!user) try{PayrollClosureLiveSync.stop()}catch(_){} }
+            { const _prevUid=_lastAuthUid; const _nextUid=user?String(user.uid):null; const _isSwitch=!!(_prevUid&&_nextUid&&_prevUid!==_nextUid); const _isLogout=!!(_prevUid&&!_nextUid); if(_isSwitch||_isLogout){ try{PayrollClosureLiveSync.stop()}catch(_){} try{resetEntityScope()}catch(_){} try{await MainSyncStore.clearForAuthTransition()}catch(_){} if(!_isCurrentAuthCallback())return; try{if(typeof _mirrorUnsub==='function')_mirrorUnsub()}catch(_){} try{if(typeof _settingsUnsub==='function')_settingsUnsub()}catch(_){} try{if(typeof window._attendanceUnsubscribe==='function')window._attendanceUnsubscribe()}catch(_){} try{if(typeof EmployeesLiveSync.stop==='function')EmployeesLiveSync.stop()}catch(_){} try{if(typeof PositionsLiveSync.stop==='function')PositionsLiveSync.stop()}catch(_){} try{if(typeof LeadersLiveSync.stop==='function')LeadersLiveSync.stop()}catch(_){} try{stopProjectCatalogLiveSync()}catch(_){} try{await window.stopPettyCashSync?.()}catch(_){} if(!_isCurrentAuthCallback())return; _mirrorUnsub=null;_settingsUnsub=null; if(typeof window._attendanceUnsubscribe!=='undefined')window._attendanceUnsubscribe=null; if(typeof window._currentSubRange!=='undefined')window._currentSubRange=null; if(_isSwitch){ try{localStorage.removeItem('asistencia_default_project_id')}catch(_){} try{localStorage.removeItem('asistencia_active_project_id')}catch(_){} try{localStorage.removeItem('migration.projectAdoption.v1')}catch(_){} } } _lastAuthUid=_nextUid; if(!user) try{PayrollClosureLiveSync.stop()}catch(_){} }
             state.syncStatus = user ? 'synced' : 'idle';
             render(); // Actualización inmediata de UI (Perfil/SyncStatus)
 

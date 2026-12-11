@@ -9,10 +9,12 @@ describe('DIR-U3-001 saveFullState cross-user race', () => {
   afterEach(() => { jest.restoreAllMocks(); delete auth.currentUser; localStorage.clear(); });
   test('A pending saveMany then B arrives aborts mirror and does not write B', async () => {
     let resolveEmp; const empP = new Promise(r => { resolveEmp = () => r({ written: 1, saved: stateA().employees }); });
-    jest.spyOn(EmployeeRepository, 'saveMany').mockImplementation(() => empP);
+    let entered; const started = new Promise(r => { entered = r; });
+    jest.spyOn(EmployeeRepository, 'saveMany').mockImplementation(() => { entered(); return empP; });
     jest.spyOn(PositionRepository, 'saveMany').mockImplementation(async () => ({ written: 1, saved: stateA().positions }));
     jest.spyOn(LeaderRepository, 'saveMany').mockImplementation(async () => ({ written: 1, saved: stateA().leaders }));
     const p = FirebaseService.saveFullState(stateA());
+    await started;
     expect(EmployeeRepository.saveMany).toHaveBeenCalledTimes(1);
     auth.currentUser = { uid: 'B', email: 'b@test.com' };
     resolveEmp(); await p;
@@ -22,10 +24,12 @@ describe('DIR-U3-001 saveFullState cross-user race', () => {
   });
   test('change after employees before positions aborts positions/leaders/mirror', async () => {
     let resolveEmp; const empP = new Promise(r => { resolveEmp = () => r({ written: 1, saved: stateA().employees }); });
-    jest.spyOn(EmployeeRepository, 'saveMany').mockImplementation(() => empP);
+    let entered; const started = new Promise(r => { entered = r; });
+    jest.spyOn(EmployeeRepository, 'saveMany').mockImplementation(() => { entered(); return empP; });
     jest.spyOn(PositionRepository, 'saveMany').mockImplementation(async () => ({ written: 1, saved: stateA().positions }));
     jest.spyOn(LeaderRepository, 'saveMany').mockImplementation(async () => ({ written: 1, saved: stateA().leaders }));
     const p = FirebaseService.saveFullState(stateA());
+    await started;
     expect(EmployeeRepository.saveMany).toHaveBeenCalledTimes(1); expect(PositionRepository.saveMany).not.toHaveBeenCalled();
     resolveEmp(); auth.currentUser = { uid: 'B', email: 'b@test.com' }; await p;
     expect(PositionRepository.saveMany).not.toHaveBeenCalled(); expect(LeaderRepository.saveMany).not.toHaveBeenCalled();
@@ -33,10 +37,12 @@ describe('DIR-U3-001 saveFullState cross-user race', () => {
   });
   test('A1 stale ABA even though UID returns still aborted', async () => {
     let resolveEmp; const empP = new Promise(r => { resolveEmp = () => r({ written: 1, saved: stateA().employees }); });
-    jest.spyOn(EmployeeRepository, 'saveMany').mockImplementation(() => empP);
+    let entered; const started = new Promise(r => { entered = r; });
+    jest.spyOn(EmployeeRepository, 'saveMany').mockImplementation(() => { entered(); return empP; });
     jest.spyOn(PositionRepository, 'saveMany').mockResolvedValue({ written: 1, saved: stateA().positions });
     jest.spyOn(LeaderRepository, 'saveMany').mockResolvedValue({ written: 1, saved: stateA().leaders });
     const p = FirebaseService.saveFullState(stateA());
+    await started;
     auth.currentUser = { uid: 'B', email: 'b@test.com' }; _testBumpAuthGenerationForTest('B');
     auth.currentUser = { uid: 'A', email: 'a@test.com' }; _testBumpAuthGenerationForTest('A');
     resolveEmp(); await p;

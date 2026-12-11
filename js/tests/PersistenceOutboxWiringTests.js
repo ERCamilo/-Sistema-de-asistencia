@@ -372,9 +372,10 @@ testRunner.addSuite("PersistenceService — outbox es el único camino a la nube
         const prevApplyingRemote = globalThis._isApplyingRemoteData;
         globalThis.currentUser = { uid: 'u1' };
         globalThis._isApplyingRemoteData = false;
+        localStorage.setItem('asistencia_local_owner_uid','u1');
         const settingsMap = { theme: 'dark', localUpdatedAt: 123 };
         indexedDBService.getAll.mockReset().mockResolvedValue([
-            { key: 1, kind: 'settings', settings: settingsMap, status: 'pending' }
+            { key: 1, kind: 'settings', settings: settingsMap, status: 'pending',ownerUid:'u1' }
         ]);
         indexedDBService.delete.mockReset().mockResolvedValue(undefined);
         FirebaseService.saveSettings.mockClear().mockResolvedValue(undefined);
@@ -553,12 +554,13 @@ testRunner.addSuite("PersistenceService — outbox es el único camino a la nube
     async "_mainSyncGuards().saveMirror pasa {skipEntities:true} a FirebaseService.saveFullState (Fase 2 U1, fix de regresión)"() {
         const prevCloudWatermark = state._lastKnownCloudUpdatedAt;
         const prevApplyingRemote = globalThis._isApplyingRemoteData;
+        localStorage.setItem('asistencia_local_owner_uid','u1');
         const snapshot = { employees: [{ id: 'e1' }], settings: { schemaVersion: 3, localUpdatedAt: 1 } };
         globalThis.currentUser = { uid: 'u1' };
         globalThis._isApplyingRemoteData = false;
         state._lastKnownCloudUpdatedAt = 0;
         indexedDBService.getAll.mockReset().mockResolvedValue([
-            { key: 1, kind: 'mirror', snapshot, status: 'pending' }
+            { key: 1, kind: 'mirror', snapshot, status: 'pending',ownerUid:'u1' }
         ]);
         indexedDBService.delete.mockReset().mockResolvedValue(undefined);
         FirebaseService.saveFullState.mockClear().mockResolvedValue(undefined);
@@ -594,9 +596,10 @@ testRunner.addSuite("PersistenceService — onCloudResult estampa la marca de en
         const prevApplyingRemote = globalThis._isApplyingRemoteData;
         clearEntitiesSyncStamp();
         globalThis.currentUser = { uid: 'u1' };
+        localStorage.setItem('asistencia_local_owner_uid','u1');
         globalThis._isApplyingRemoteData = false;
         indexedDBService.getAll.mockReset().mockResolvedValue([
-            { key: 1, kind: 'entities', employees: [{ id: 'e1' }], positions: [], leaders: [], schemaVersion: 3, ts: 777001, status: 'pending' }
+            { key: 1, kind: 'entities', ownerUid:'u1', employees: [{ id: 'e1' }], positions: [], leaders: [], schemaVersion: 3, ts: 777001, status: 'pending' }
         ]);
         indexedDBService.delete.mockReset().mockResolvedValue(undefined);
         FirebaseService.saveEntities.mockClear().mockResolvedValue(undefined);
@@ -608,6 +611,7 @@ testRunner.addSuite("PersistenceService — onCloudResult estampa la marca de en
         } finally {
             clearEntitiesSyncStamp();
             globalThis.currentUser = null;
+            localStorage.removeItem('asistencia_local_owner_uid');
             globalThis._isApplyingRemoteData = prevApplyingRemote;
         }
     },
@@ -617,9 +621,10 @@ testRunner.addSuite("PersistenceService — onCloudResult estampa la marca de en
         const prevApplyingRemote = globalThis._isApplyingRemoteData;
         clearEntitiesSyncStamp();
         globalThis.currentUser = { uid: 'u1' };
+        localStorage.setItem('asistencia_local_owner_uid','u1');
         globalThis._isApplyingRemoteData = false;
         indexedDBService.getAll.mockReset().mockResolvedValue([
-            { key: 1, kind: 'entities', employees: [], positions: [], leaders: [], schemaVersion: 3, ts: 888001, status: 'pending' }
+            { key: 1, kind: 'entities', ownerUid:'u1', employees: [], positions: [], leaders: [], schemaVersion: 3, ts: 888001, status: 'pending' }
         ]);
         indexedDBService.update.mockReset().mockResolvedValue(1);
         FirebaseService.saveEntities.mockClear().mockRejectedValue(Object.assign(new Error('quota'), { code: 'resource-exhausted' }));
@@ -631,6 +636,7 @@ testRunner.addSuite("PersistenceService — onCloudResult estampa la marca de en
         } finally {
             clearEntitiesSyncStamp();
             globalThis.currentUser = null;
+            localStorage.removeItem('asistencia_local_owner_uid');
             globalThis._isApplyingRemoteData = prevApplyingRemote;
         }
     }
