@@ -773,6 +773,24 @@ class FirebaseService {
                     ['projects','periods','movements'].some(key=>!Array.isArray(durable?.pettyCash?.[key]))){
                     throw Object.assign(Error('No se confirmó la lectura financiera del respaldo.'),{code:'failed-precondition'});
                 }
+                const employees=new Map((cleanState.employees||[]).map(employee=>[String(employee.id),employee]));
+                const storedEmployees=new Map((durable.employees||[]).map(employee=>[String(employee.id),employee]));
+                for(const closure of durable.payrollClosures){
+                    for(const ref of closure.paymentRefs||[]){
+                        const employee=employees.get(String(ref.employeeId));
+                        if(!employee)continue; // historical employee may be omitted
+                        const payment=employee.loans?.find(loan=>String(loan.id)===String(ref.loanId))?.payments?.find(payment=>String(payment.id)===String(ref.paymentId));
+                        const stored=storedEmployees.get(String(ref.employeeId));
+                        const durablePayment=stored?.loans?.find(loan=>String(loan.id)===String(ref.loanId))?.payments?.find(payment=>String(payment.id)===String(ref.paymentId));
+                        // Current payroll batches use identity-only references.
+                        // Older/imported formats may additionally supply an amount.
+                        const hasAmount=ref.amount!==undefined&&ref.amount!==null;
+                        if(!payment||!Number.isFinite(Number(payment.amount))||(hasAmount&&Number(payment.amount)!==Number(ref.amount))||
+                            (stored&&(!durablePayment||Number(durablePayment.amount)!==Number(payment.amount)||!!durablePayment.voided!==!!payment.voided))){
+                            throw Object.assign(Error('El cierre y su abono pertenecen a revisiones diferentes.'),{code:'failed-precondition'});
+                        }
+                    }
+                }
                 cleanState.payrollClosures=JSON.parse(JSON.stringify(durable.payrollClosures));
                 cleanState.pettyCash=sanitizePettyCashForSnapshot(durable.pettyCash);
                 // These are local stores, not a census of all remote periods.

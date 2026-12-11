@@ -30,6 +30,7 @@ import { Notification as NotificationSystem } from '../components/Notification.j
 import { generateUUID, slugify } from '../utils/Helpers.js';
 import { regeneratePettyCashIds } from './PettyCashIdRegen.js';
 import { PettyCashStore } from '../features/pettycash/PettyCashStore.js';
+import {PettyCashRepository} from './PettyCashRepository.js';
 import { debug } from '../utils/Debug.js';
 import { stampAttendanceWrite, tombstoneAttendanceWrite } from '../features/attendance/AttendanceRecordWriter.js';
 import { createAttendanceRangeLoader } from './AttendanceRangeLoader.js';
@@ -491,6 +492,11 @@ function _mainSyncGuards() {
         isPaused: () => SYNC_PAUSE_ENABLED && isSyncPaused(),
         cloudWatermark: () => state._lastKnownCloudUpdatedAt || 0,
         requireVerifiedOwner:true,
+        saveRestoreCash:(col,record,fence)=>{
+            if(!['projects','periods','movements'].includes(col))throw Error('Colección de restauración inválida.');
+            return PettyCashRepository[col].saveRestoreExact(record,fence);
+        },
+        saveRestorePayroll:(closure,fence)=>PayrollClosureRepository.saveRestoreExact(closure,fence),
         saveRestoreDaily:(date,records,scope,fence)=>FirebaseService.saveRestoreDaily(date,records,scope,fence),
         saveRestoreSettings:(settings,fence,mirror)=>FirebaseService.saveRestoreSettings(settings,fence,mirror),
         saveRestoreEntities:(employees,positions,leaders,schemaVersion,context,progress,review,fence)=>FirebaseService.saveEntities(employees,positions,leaders,schemaVersion,context,progress,review,fence,true),
@@ -1212,13 +1218,24 @@ async function _executeSave(options = {}) {
         try{restoreSnapshot=JSON.parse(JSON.stringify(stateManager.getState()));sanitizeExportConfig(restoreSnapshot);validateRestorableState(restoreSnapshot);restoreScope={...peekEntityScope()};}
         catch(_){return {localOk:false,cloudRequested:false,cloudEnqueueOk:false};}
     }
+    const atomicFinancial=options.restoreAllProjects===true&&options.restoreFinancialSurface!==undefined;
     if (_requireLocal) {
         if(restoreSnapshot){
             // Freeze the scope and the identity before the local transaction.
             options.entityScope={...restoreScope,projectId:null};
             options.ensureRestoreCurrent=()=>isVerifiedEntityContextCurrent(entityContext);
         }
-        _localOk = await _persistLocalState(options,restoreSnapshot);
+        if(atomicFinancial){
+            try{
+                if(!_canSyncFirebase||_hasOutgoingConflict||!state.useIndexedDB||!isVerifiedEntityContextCurrent(entityContext))throw Error('No se puede admitir la restauración financiera.');
+                const financial=JSON.parse(JSON.stringify(options.restoreFinancialSurface));
+                _stampDatasetEpoch(options);
+                const admission=await MainSyncStore.enqueueRestoreBatch(restoreSnapshot,restoreScope,entityContext.expectedUid,
+                    {state:restoreSnapshot,options:{...options,restoreFinancialSurface:financial}});
+                _localOk=_cloudEnqueueOk=!!admission?.restoreId&&isVerifiedEntityContextCurrent(entityContext);
+                if(_cloudEnqueueOk)_restoreOperationId=admission.restoreId;
+            }catch(_){_localOk=false;_cloudEnqueueOk=false;}
+        }else _localOk = await _persistLocalState(options,restoreSnapshot);
         _localConfirmed = true;
         if (!_localOk && !globalThis._isApplyingRemoteData) {
             stateManager.batchSetState(() => {
@@ -1251,7 +1268,9 @@ async function _executeSave(options = {}) {
         !isDatasetMutationIsolationInProgress() &&
         (!_requireLocal || _localOk) &&
         (!options.awaitOutboxEnqueue || isVerifiedEntityContextCurrent(entityContext));
-    if (_cloudAttempted && options.restoreAllProjects===true) {
+    if(atomicFinancial){
+        if(_cloudEnqueueOk&&_cloudAttempted)void MainSyncStore.flush(_mainSyncGuards()).catch(e=>console.warn('No se pudo procesar la restauración financiera.',e));
+    } else if (_cloudAttempted && options.restoreAllProjects===true) {
         try{
             if(!isVerifiedEntityContextCurrent(entityContext))throw Error('No se verificó el dueño.');
             const admission=await MainSyncStore.enqueueRestoreBatch(restoreSnapshot,restoreScope,entityContext.expectedUid);

@@ -38,6 +38,9 @@ suite('F02.4d: real Firestore transaction fence and account rules',()=>{
                 leaders:require('../../modules/services/LeaderRepository.js').LeaderRepository,
                 service:require('../../modules/services/FirebaseService.js').default,
                 payroll:require('../../modules/features/payroll/PayrollClosureRepository.js').PayrollClosureRepository,
+                cash:require('../../modules/services/PettyCashRepository.js').PettyCashRepository,
+                voidClosure:require('../../modules/features/payroll/PayrollClosure.js').voidPayrollClosure,
+                closureSnapshot:require('../../modules/features/payroll/PayrollClosure.js').buildPayrollClosureSnapshot,
                 buildClosure:require('../../modules/features/payroll/PayrollClosure.js').buildPayrollClosure,
                 flags:require('../../modules/config/FeatureFlags.js'),notification:require('../../modules/components/Notification.js').Notification};
         });
@@ -214,6 +217,38 @@ suite('F02.4d: real Firestore transaction fence and account rules',()=>{
         const id=await a.service.createSnapshot({employees:[],positions:[],leaders:[],attendance:{}},'pre-restore','pre-restore');
         a.fb.__hooks.afterGetDoc=async()=>{a.fb.__useDevice({firestore:b.firestore,uid:OTHER});a.fb.__useDevice({firestore:a.firestore,uid:OWNER});};
         await expect(a.service.getSnapshot(id)).rejects.toMatchObject({code:'unauthenticated'});
+    });
+    test('financial restore cash writer is idempotent, checks parent relations and rejects divergent amounts',async()=>{
+        const a=client(),b=client();
+        const p={id:'pc1',name:'Fixture'},period={id:'period1',projectId:p.id};
+        const movement={id:'m1',projectId:p.id,periodId:period.id,amount:350,updatedAt:1000};
+        await expect(a.cash.movements.saveRestoreExact(movement,()=>true)).rejects.toMatchObject({code:'failed-precondition'});
+        await a.cash.projects.saveRestoreExact(p,()=>true);
+        await a.cash.periods.saveRestoreExact(period,()=>true);
+        await a.cash.movements.saveRestoreExact(movement,()=>true);
+        await a.cash.movements.saveRestoreExact(movement,()=>true);
+        const target=sdk.doc(b.firestore,'users',OWNER,'pettyCash','m1');
+        expect((await sdk.getDocFromServer(target)).data()).toEqual(movement);
+        await expect(a.cash.movements.saveRestoreExact({...movement,amount:999,updatedAt:2000},()=>true)).rejects.toMatchObject({code:'failed-precondition'});
+        expect((await sdk.getDocFromServer(target)).data().amount).toBe(350);
+    });
+    test('financial restore cash writer aborts when the fence is lost during the read',async()=>{
+        const a=client(),b=client();
+        let current=true;
+        a.fb.__hooks.afterTransactionGet=async()=>{current=false;};
+        await expect(a.cash.projects.saveRestoreExact({id:'pc1',name:'Fixture'},()=>current)).rejects.toMatchObject({code:'aborted'});
+        expect((await sdk.getDocFromServer(sdk.doc(b.firestore,'users',OWNER,'projects','pc1'))).exists()).toBe(false);
+    });
+    test('financial restore payroll cannot confirm an older closed revision over a voided closure',async()=>{
+        const a=client(),b=client();
+        const opts={periodStart:'2026-08-01',periodEnd:'2026-08-15',closedAt:100,rows:[{_employeeId:'e1',_number:'1',_employeeName:'Fixture',_brutoOriginal:1000,_loans:250,monto:750}]};
+        const closure=a.buildClosure({...opts,fingerprint:JSON.stringify(a.closureSnapshot(opts))});
+        await a.payroll.saveRestoreExact(closure,()=>true);
+        await a.payroll.saveRestoreExact(closure,()=>true);
+        const voided=a.voidClosure(closure,{voidedAt:200,voidedBy:'fixture',voidReason:'Fixture'});
+        await a.payroll.saveRestoreExact(voided,()=>true);
+        await expect(a.payroll.saveRestoreExact(closure,()=>true)).rejects.toMatchObject({code:'failed-precondition'});
+        expect((await sdk.getDocFromServer(sdk.doc(b.firestore,'users',OWNER,'payrollClosures',closure.id))).data().status).toBe('voided');
     });
     test('strict multi-project recovery preserves remote-only records and rejects a newer conflicting record',async()=>{
         const a=client(),b=client();

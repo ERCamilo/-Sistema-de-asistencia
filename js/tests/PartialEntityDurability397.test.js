@@ -574,7 +574,7 @@ test('restore operation verifier requires complete exact-owner receipts after re
     db.db.close();db=new IndexedDBService(dbName);await db.init();bind(db);
     expect(await MainSyncStore.confirmRestoreOperation(receipt.restoreId,'fixture-B')).toBe(false);
     expect(await MainSyncStore.confirmRestoreOperation(receipt.restoreId,'fixture-A')).toBe(true);
-    expect(await MainSyncStore.confirmRestoreOperation(receipt.restoreId,'fixture-A')).toBe(false);
+    expect(await MainSyncStore.confirmRestoreOperation(receipt.restoreId,'fixture-A')).toBe(true);
 });
 
 test('restore local commit includes roster and all dates even when dateKeys were supplied; rollback on unknown project',async()=>{
@@ -590,4 +590,20 @@ test('restore local commit includes roster and all dates even when dateKeys were
     const invalid={...dataset,employees:[{...dataset.employees[0],name:'changed'}, {...dataset.employees[1],projectId:'unknown'}]};
     await expect(db.saveState(invalid,opts)).rejects.toThrow();
     expect(await db.getAll('employees')).toEqual(expect.arrayContaining(dataset.employees));
+});
+
+test('financial restore outbox never confirms a later closure while an earlier financial dependency is dead',async()=>{
+    const receipt=await db.enqueueRestoreBatch([{kind:'settings',settings:{a:1}},{kind:'restoreCash',col:'movements',record:{id:'m1'}},{kind:'restorePayroll',closure:{id:'c1'}}],'fixture-A','finance-dependency');
+    const g={...guards(),saveSettings:jest.fn().mockResolvedValue(),saveRestoreCash:jest.fn().mockRejectedValue(Object.assign(Error('conflict'),{code:'failed-precondition'})),saveRestorePayroll:jest.fn().mockResolvedValue()};
+    await MainSyncStore.flush(g);
+    expect(g.saveRestoreCash).toHaveBeenCalledTimes(1);
+    expect(g.saveRestorePayroll).not.toHaveBeenCalled();
+    expect(await MainSyncStore.confirmRestoreOperation(receipt.restoreId,'fixture-A')).toBe(false);
+    expect((await db.getAll(OUTBOX)).map(row=>row.status)).toEqual(['confirmed','dead','pending']);
+});
+test('financial restore without a remote writer fails closed',async()=>{
+    const receipt=await db.enqueueRestoreBatch([{kind:'restoreCash',col:'projects',record:{id:'pc1'}}],'fixture-A','finance-no-writer');
+    await MainSyncStore.flush(guards());
+    expect(await MainSyncStore.confirmRestoreOperation(receipt.restoreId,'fixture-A')).toBe(false);
+    expect((await db.getAll(OUTBOX))[0].status).toBe('dead');
 });

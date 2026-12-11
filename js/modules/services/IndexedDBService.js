@@ -379,7 +379,7 @@ export class IndexedDBService {
     // The previous rows and their replacement are one local transaction.
     // A serialization, cursor, quota or commit failure rolls everything back.
     async replacePendingOutbox(entry, canReplace, batch=null) {
-        if(batch)return this.enqueueRestoreBatch(entry,batch.ownerUid,batch.restoreId);
+        if(batch)return this.enqueueRestoreBatch(entry,batch.ownerUid,batch.restoreId,batch.localMutation);
         await this.init();
         return new Promise((resolve,reject)=>{
             const tx=this.db.transaction('mainSyncOutbox','readwrite');
@@ -408,8 +408,13 @@ export class IndexedDBService {
 
     // Restore admission is atomic across all its planned outbox rows.
     // ACKs replace the row with a small receipt in the same transaction.
-    async enqueueRestoreBatch(rows,ownerUid,restoreId){
+    async enqueueRestoreBatch(rows,ownerUid,restoreId,localMutation=null){
         if(!ownerUid||!restoreId||!Array.isArray(rows)||!rows.length)throw new TypeError('Invalid restore batch');
+        if(localMutation){
+            const result=await this.saveRestoreMainState(localMutation.state,{...localMutation.options,
+                restoreAdmission:{rows,ownerUid,restoreId}});
+            return result.admission;
+        }
         await this.init();
         return new Promise((resolve,reject)=>{
             const tx=this.db.transaction('mainSyncOutbox','readwrite');
@@ -427,28 +432,36 @@ export class IndexedDBService {
         });
     }
 
+    // Verification is repeatable by default for the operation API. Explicit
+    // legacy consume retains its one-shot contract.
     async consumeRestoreReceipt(receipt,ownerUid){
         const keys=receipt?.keys;
         if(!ownerUid||!receipt?.restoreId||!Array.isArray(keys)||!keys.length||new Set(keys).size!==keys.length)return false;
         await this.init();
         return new Promise((resolve,reject)=>{
-            const tx=this.db.transaction('mainSyncOutbox','readwrite');
+            const tx=this.db.transaction(['mainSyncOutbox','pettyCashOutbox','pettyCashMirrorOutbox'],'readwrite');
             const store=tx.objectStore('mainSyncOutbox');
-            let verified=0,applied=false;
+            let applied=false;
             tx.oncomplete=()=>resolve(applied);
             tx.onabort=tx.onerror=()=>reject(tx.error||Error('Restore receipt check failed'));
-            for(const [index,key] of keys.entries()){
-                const req=store.get(key);
-                req.onsuccess=()=>{
-                    const row=req.result;
-                    if(row?.kind!=='restoreReceipt'||row.status!=='confirmed'||row.ownerUid!==ownerUid||
-                        row.restoreId!==receipt.restoreId||row.restoreIndex!==index||row.restoreCount!==keys.length)return;
-                    if(++verified===keys.length){
-                        for(const confirmedKey of keys)store.delete(confirmedKey);
+            const cash=tx.objectStore('pettyCashOutbox').getAll();
+            cash.onsuccess=()=>{
+                if(cash.result.some(row=>row.restoreId===receipt.restoreId))return;
+                const mirror=tx.objectStore('pettyCashMirrorOutbox').getAll();
+                mirror.onsuccess=()=>{
+                    if(mirror.result.some(row=>row.restoreId===receipt.restoreId))return;
+                    const all=store.getAll();
+                    all.onsuccess=()=>{
+                        const rows=all.result.filter(row=>row.restoreId===receipt.restoreId);
+                        if(rows.length!==keys.length)return;
+                        rows.sort((a,b)=>a.restoreIndex-b.restoreIndex);
+                        if(rows.some((row,index)=>row.key!==keys[index]||row.kind!=='restoreReceipt'||row.status!=='confirmed'||
+                            row.ownerUid!==ownerUid||row.restoreIndex!==index||row.restoreCount!==keys.length))return;
+                        if(!receipt.retainEvidence)for(const key of keys)store.delete(key);
                         applied=true;
-                    }
+                    };
                 };
-            }
+            };
         });
     }
 
@@ -1449,7 +1462,7 @@ export class IndexedDBService {
         return result;
     }
 
-    _mergeSnapshotFinancialRestore(tx,plan,verifyContext,fail){
+    _mergeSnapshotFinancialRestore(tx,plan,verifyContext,fail,onDone=()=>{}){
         const tasks=[];
         const safe=fn=>()=>{try{verifyContext();fn();}catch(error){fail(error);}};
         const read=(store,key,callback)=>{
@@ -1462,7 +1475,7 @@ export class IndexedDBService {
         };
         const conflict=()=>Object.assign(Error('La restauración financiera requiere revisar registros divergentes o pendientes.'),{code:'failed-precondition'});
         let cursor=0;
-        const next=()=>{verifyContext();const task=tasks[cursor++];if(task)task(next);};
+        const next=()=>{verifyContext();const task=tasks[cursor++];if(task)task(next);else onDone();};
         if(plan.payrollClosures?.length){
             tasks.push(done=>all('mainSyncOutbox',pending=>{
                 const ids=new Set(plan.payrollClosures.map(c=>c.id));
@@ -1473,6 +1486,7 @@ export class IndexedDBService {
             }));
             for(const closure of plan.payrollClosures)tasks.push(done=>read('payrollClosures',closure.id,existing=>{
                 const merged=resolveRestoredPayrollClosure(existing,closure);
+                if(plan.requireExactAdmission&&!sameMigrationCopy(merged.value,closure))throw conflict();
                 if(merged.write)tx.objectStore('payrollClosures').put(this._serializeForIDB(merged.value));
                 done();
             }));
@@ -1480,6 +1494,10 @@ export class IndexedDBService {
         if(plan.pettyCash){
             const mapping={projects:'pettyCashProjects',periods:'pettyCashPeriods',movements:'pettyCashMovements'};
             const ids=new Set(Object.keys(mapping).flatMap(col=>plan.pettyCash[col].map(row=>JSON.stringify([col,row.id]))));
+            tasks.push(done=>all('pettyCashMirrorOutbox',pending=>{
+                if(pending.some(row=>['pending','dead'].includes(row.status)&&plan.pettyCash.movements.some(m=>String(m.id)===String(row.id))))throw conflict();
+                done();
+            }));
             tasks.push(done=>all('pettyCashOutbox',pending=>{
                 if(pending.some(row=>['pending','dead'].includes(row.status)&&ids.has(JSON.stringify([row.col,String(row.id)]))))throw conflict();
                 done();
@@ -1524,11 +1542,13 @@ export class IndexedDBService {
         const scope=options.entityScope||captureEntityProjectScope();
         if(options.restoreFinancialSurface!==undefined&&(typeof options.ensureRestoreCurrent!=='function'||!options.ensureRestoreCurrent()))throw Error('No se verificó el contexto de restauración financiera.');
         const financial=options.restoreFinancialSurface===undefined?null:this._prepareSnapshotFinancialRestore(options.restoreFinancialSurface);
+        if(financial)financial.requireExactAdmission=!!options.restoreAdmission;
         await this.init();
         const fields=['employees','positions','leaders','attendance','settings'];
         const stores=scope.enabled?[...fields,'projects']:fields;
-        if(financial?.payrollClosures?.length)stores.push('payrollClosures','mainSyncOutbox');
-        if(financial?.pettyCash)stores.push('pettyCashProjects','pettyCashPeriods','pettyCashMovements','pettyCashOutbox');
+        if(financial?.payrollClosures?.length)stores.push('payrollClosures');
+        if(financial||options.restoreAdmission)stores.push('mainSyncOutbox');
+        if(financial?.pettyCash)stores.push('pettyCashProjects','pettyCashPeriods','pettyCashMovements','pettyCashOutbox','pettyCashMirrorOutbox');
         return new Promise((resolve,reject)=>{
             const tx=this.db.transaction(stores,'readwrite');
             let failure;
@@ -1541,6 +1561,20 @@ export class IndexedDBService {
             const verifyContext=()=>{
                 if(options.ensureRestoreCurrent&&!options.ensureRestoreCurrent())throw Error('La sesión cambió durante la restauración local.');
                 if(options.__datasetEpochRef&&options.__datasetEpoch<options.__datasetEpochRef.value)throw Error('La restauración local quedó obsoleta.');
+            };
+            const admit=()=>{
+                try{
+                    verifyContext();
+                    const batch=options.restoreAdmission;
+                    if(!batch)return;
+                    const keys=new Array(batch.rows.length);
+                    result.admission={restoreId:batch.restoreId,keys};
+                    batch.rows.forEach((row,index)=>{
+                        const request=tx.objectStore('mainSyncOutbox').add(this._serializeForIDB({...row,ownerUid:batch.ownerUid,
+                            restoreId:batch.restoreId,restoreIndex:index,restoreCount:batch.rows.length,status:'pending'}));
+                        request.onsuccess=()=>{keys[index]=request.result;};
+                    });
+                }catch(error){fail(error);}
             };
             const apply=validProjects=>{
                 try{
@@ -1561,15 +1595,47 @@ export class IndexedDBService {
                                 tx.objectStore('attendance').put(this._serializeForIDB({...row,key,...(keys.has(key)||row.recoveryProtected?{recoveryProtected:true}:{})}));
                             }
                             tx.objectStore('settings').put(this._serializeForIDB({...state.settings,key:'app'}));
-                            if(financial)this._mergeSnapshotFinancialRestore(tx,financial,verifyContext,fail);
+                            if(financial)this._mergeSnapshotFinancialRestore(tx,financial,verifyContext,fail,admit);else admit();
                         }catch(error){fail(error);}
                     };
                 }catch(error){fail(error);}
             };
-            if(scope.enabled){
-                const req=tx.objectStore('projects').getAll();
-                req.onsuccess=()=>apply(new Set((req.result||[]).map(row=>String(row.id))));
-            }else apply(new Set());
+            const start=()=>{
+                if(scope.enabled){
+                    const req=tx.objectStore('projects').getAll();
+                    req.onsuccess=()=>apply(new Set((req.result||[]).map(row=>String(row.id))));
+                }else apply(new Set());
+            };
+            if(financial){
+                const incoming=new Map(state.employees.map(row=>[String(row.id),row]));
+                const economic=row=>Object.fromEntries(['loans','advances','bonuses','deductions','loanAgreements','deletedItemIds'].map(key=>[key,row?.[key]??null]));
+                const req=tx.objectStore('mainSyncOutbox').getAll();
+                req.onsuccess=()=>{
+                    try{
+                        verifyContext();
+                        for(const pending of req.result){
+                            if(!['pending','dead'].includes(pending.status))continue;
+                            for(const employee of pending.employees||[]){
+                                const restored=incoming.get(String(employee.id));
+                                if(restored&&!sameMigrationCopy(economic(employee),economic(restored)))throw Error('Hay una revisión financiera pendiente incompatible con el respaldo.');
+                            }
+                        }
+                        if(options.restoreAdmission){
+                            const current=tx.objectStore('employees').getAll();
+                            current.onsuccess=()=>{
+                                try{
+                                    verifyContext();
+                                    for(const employee of current.result){
+                                        const restored=incoming.get(String(employee.id));
+                                        if(restored&&!sameMigrationCopy(economic(employee),economic(restored)))throw Error('La revisión económica local requiere reconciliación explícita.');
+                                    }
+                                    start();
+                                }catch(error){fail(error);}
+                            };
+                        }else start();
+                    }catch(error){fail(error);}
+                };
+            }else start();
         });
     }
 
@@ -1868,7 +1934,7 @@ export class IndexedDBService {
     // A read failure is never treated as an empty ledger.
     async readSnapshotFinancialSurface(){
         await this.init();
-        const mapping={projects:'pettyCashProjects',periods:'pettyCashPeriods',movements:'pettyCashMovements',payrollClosures:'payrollClosures'};
+        const mapping={projects:'pettyCashProjects',periods:'pettyCashPeriods',movements:'pettyCashMovements',payrollClosures:'payrollClosures',employees:'employees'};
         return new Promise((resolve,reject)=>{
             const tx=this.db.transaction(Object.values(mapping),'readonly');
             const result={pettyCash:{}};
@@ -1877,7 +1943,7 @@ export class IndexedDBService {
             for(const [field,store] of Object.entries(mapping)){
                 const request=tx.objectStore(store).getAll();
                 request.onsuccess=()=>{
-                    if(field==='payrollClosures')result.payrollClosures=request.result;
+                    if(field==='payrollClosures'||field==='employees')result[field]=request.result;
                     else result.pettyCash[field]=request.result;
                 };
             }

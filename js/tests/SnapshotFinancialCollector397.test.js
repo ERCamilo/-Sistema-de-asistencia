@@ -96,3 +96,17 @@ test('F02.5e.1 intentionally empty durable financial collections are valid, not 
     expect(manifest().state.payrollClosures).toEqual([]);
     expect(manifest().state.pettyCashCoverage).toEqual({mode:'local-only',remoteSynced:false});
 });
+test('current payroll identity-only payment refs are compatible with coherent backup',async()=>{
+    const input=main();
+    const opts={periodStart:'2026-08-01',periodEnd:'2026-08-15',closedAt:100,rows:[{_employeeId:'e1',_number:'1',_employeeName:'Fixture',_brutoOriginal:1000,_loans:250,monto:750}],
+        paymentRefs:[{employeeId:'e1',loanId:'loan1',paymentId:'payment1'}]};
+    await db.clear('payrollClosures');
+    await db.update('payrollClosures',buildPayrollClosure({...opts,fingerprint:JSON.stringify(buildPayrollClosureSnapshot(opts))}));
+    await db.update('employees',input.employees[0]);
+    await FirebaseService.createSnapshot(input,'pre-restore',options);
+    expect(manifest().state.payrollClosures[0].paymentRefs).toEqual(opts.paymentRefs);
+    input.employees[0].loans[0].payments[0].amount=900;
+    setDoc.mockClear();
+    await expect(FirebaseService.createSnapshot(input,'pre-restore',options)).rejects.toMatchObject({code:'failed-precondition'});
+    expect(setDoc).not.toHaveBeenCalled();
+});

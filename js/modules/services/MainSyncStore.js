@@ -12,6 +12,7 @@
  */
 
 import { indexedDBService } from './IndexedDBService.js';
+import {sanitizePettyCashForSnapshot} from './SnapshotSanitizer.js';
 import { nextEntryState, entityReviewReason } from './SyncErrorClassifier.js';
 import { createCrossTabLock } from './CrossTabLock.js';
 
@@ -98,6 +99,14 @@ async function _getAll() {
  *   diferir esta entrada (dejarla pending sin tocarla ni contarla como fallo).
  */
 function _resolveCloudCall(entry, guards) {
+    if(entry.kind==='restoreCash'||entry.kind==='restorePayroll'){
+        return async (_progress,_context,fence)=>{
+            const writer=entry.kind==='restoreCash'?guards.saveRestoreCash:guards.saveRestorePayroll;
+            if(typeof writer!=='function')throw Object.assign(Error('Falta escritor financiero verificado.'),{code:'failed-precondition'});
+            if(entry.kind==='restoreCash')await writer(entry.col,entry.record,fence);
+            else await writer(entry.closure,fence);
+        };
+    }
     if(entry.restoreId&&guards.requireVerifiedOwner){
         if(entry.kind==='daily')return (_p,_c,fence)=>guards.saveRestoreDaily(entry.dateKey,entry.records,entry.scope,fence);
         if(entry.kind==='settings')return (_p,_c,fence)=>guards.saveRestoreSettings(entry.settings,fence,false);
@@ -198,7 +207,7 @@ export const MainSyncStore = {
      * lee `state` directamente.
      */
     // Explicit restore only: never coalesce or infer success from absence.
-    async enqueueRestoreBatch(snapshot,scope,ownerUid){
+    async enqueueRestoreBatch(snapshot,scope,ownerUid,localMutation=null){
         if(!ownerUid)throw Object.assign(Error('No se verificó el propietario de la restauración.'),{code:'failed-precondition'});
         const groups=new Map();
         const ts=Date.now(),schemaVersion=snapshot?.settings?.schemaVersion;
@@ -215,10 +224,21 @@ export const MainSyncStore = {
         }
         const rows=[...groups.values(),{kind:'entities',employees:snapshot.employees||[],positions:snapshot.positions||[],leaders:snapshot.leaders||[],schemaVersion,ts},
             {kind:'settings',settings:snapshot.settings||{},ts},{kind:'mirror',snapshot:{settings:snapshot.settings||{}},schemaVersion,ts}];
+        const financial=localMutation?.options?.restoreFinancialSurface;
+        if(financial){
+            const cash=sanitizePettyCashForSnapshot(financial.pettyCash);
+            for(const col of ['projects','periods','movements']){
+                for(const record of cash?.[col]||[]){
+                    if(record.localDraft===true)throw Object.assign(Error('El respaldo contiene borradores locales que requieren revisión.'),{code:'failed-precondition'});
+                    rows.push({kind:'restoreCash',col,record,ts});
+                }
+            }
+            for(const closure of financial.payrollClosures||[])rows.push({kind:'restorePayroll',closure,ts});
+        }
         const random=globalThis.crypto;
         if(!random?.getRandomValues)throw Error('No se pudo generar identidad de restauración.');
         const restoreId=Array.from(random.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
-        return indexedDBService.replacePendingOutbox(rows,null,{ownerUid,restoreId});
+        return indexedDBService.replacePendingOutbox(rows,null,{ownerUid,restoreId,localMutation});
     },
 
     async confirmRestoreOperation(operationId,ownerUid){
@@ -230,7 +250,7 @@ export const MainSyncStore = {
             if(!rows.length||rows.some(row=>row.kind!=='restoreReceipt'||row.status!=='confirmed'||row.restoreCount!==rows.length))return false;
             rows.sort((a,b)=>a.restoreIndex-b.restoreIndex);
             if(rows.some((row,index)=>row.restoreIndex!==index))return false;
-            return await this.consumeRestoreReceipt({restoreId:operationId,keys:rows.map(row=>row.key)},ownerUid);
+            return await this.consumeRestoreReceipt({restoreId:operationId,keys:rows.map(row=>row.key),retainEvidence:true},ownerUid);
         }catch(_){return false;}
     },
 
@@ -475,6 +495,13 @@ export const MainSyncStore = {
                             claimed={...entry,started:true};
                         }
                         if(!await current())break;
+                        if(entry.kind==='restoreCash'||entry.kind==='restorePayroll'){
+                            const operationRows=await indexedDBService.getAll(OUTBOX);
+                            if(!Array.isArray(operationRows))throw Error('No se verificaron las dependencias de restauración.');
+                            const prior=operationRows.filter(row=>row.restoreId===entry.restoreId&&row.ownerUid===entry.ownerUid&&row.restoreIndex<entry.restoreIndex);
+                            if(prior.length!==entry.restoreIndex||new Set(prior.map(row=>row.restoreIndex)).size!==entry.restoreIndex||
+                                prior.some(row=>row.kind!=='restoreReceipt'||row.status!=='confirmed'||row.restoreCount!==entry.restoreCount))continue;
+                        }
                         const reviewState={...entry.entityReview};
                         await cloudCall(entityEntry?async (field,remaining,reasons=null)=>{
                             reviewState[field]=reasons;
@@ -491,7 +518,7 @@ export const MainSyncStore = {
                         // El 3er argumento (entry) es sólo CONTEXTO para que el caller
                         // decida qué hacer según el `kind` — MainSyncStore no conoce esa
                         // lógica de negocio (toasts, eventos de UI), sólo la reenvía.
-                        guards.onCloudResult(true, null, entry);
+                        if(!entry.restoreId)guards.onCloudResult(true, null, entry);
                     } catch (err) {
                         if(!await current())break;
                         // ☠️ M2 (mismo criterio que PettyCashStore): cada fallo suma un

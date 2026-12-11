@@ -99,3 +99,13 @@ test('explicit financial restore requires a verified caller context',async()=>{
  expect((await db.get('employees','e1')).name).toBe('before');
  expect(await db.getAll('pettyCashMovements')).toEqual([]);
 });
+test('atomic financial admission refuses to overwrite a conflicting durable employee balance even without a pending queue',async()=>{
+ const current={id:'e1',name:'before',loans:[{id:'l1',payments:[{id:'a1',amount:900}]}]};
+ await db.update('employees',current);
+ const restored={...main(),employees:[{...current,loans:[{id:'l1',payments:[{id:'a1',amount:250}]}]}]};
+ const plan={state:restored,options:opts({pettyCash:cash()})};
+ await expect(db.enqueueRestoreBatch([{kind:'settings',settings:{}}],'fixture-A','finance-conflict',plan)).rejects.toThrow();
+ expect(await db.get('employees','e1')).toEqual(current);
+ expect(await db.getAll('mainSyncOutbox')).toEqual([]);
+ expect(await db.getAll('pettyCashMovements')).toEqual([]);
+});
