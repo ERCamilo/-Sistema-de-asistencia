@@ -1,3 +1,4 @@
+import {hasLoanFinancialHistory} from './LoanDeletionPolicy.js';
 /**
  * 💵 LoansController — Side-effectful handlers for the Cuentas por Cobrar view.
  *
@@ -682,6 +683,11 @@ export function deleteLoanWithConfirm(loanId) {
     const emp = findScopedLoanEmployee(empId);
     if (!emp) return;
 
+    if(hasLoanFinancialHistory((emp.loans||[]).find(l=>l.id===loanId),emp)){
+        alertMsg('Este préstamo conserva historial financiero. No se puede eliminar.');
+        return;
+    }
+
     const doDelete = () => {
         try {
             const currentEmp = findScopedLoanEmployee(empId);
@@ -697,7 +703,7 @@ export function deleteLoanWithConfirm(loanId) {
     if (!window.showConfirm) { doDelete(); return; }
     window.showConfirm({
         title: 'Eliminar préstamo anulado',
-        message: 'El préstamo anulado se eliminará de forma PERMANENTE, junto con su historial de abonos. Esta acción no se puede deshacer. ¿Continuar?',
+        message: 'El préstamo anulado sin historial financiero se eliminará de forma PERMANENTE. Esta acción no se puede deshacer. ¿Continuar?',
         confirmText: 'Sí, eliminar',
         cancelText: 'Cancelar',
         type: 'warning',
@@ -914,6 +920,10 @@ export function resolveDupDeleteLoan(loanId) {
         return;
     }
     const loan = (emp.loans || []).find(l => l.id === loanId);
+    if(hasLoanFinancialHistory(loan,emp)){
+        alertMsg('El préstamo conserva historial financiero. Revisa sus movimientos antes de resolver el duplicado.');
+        return;
+    }
     window.showConfirm({
         title: 'Eliminar préstamo duplicado',
         message: `Se anulará y eliminará el préstamo "${escapeHTML(loan?.concept || 'Préstamo')}" ` +

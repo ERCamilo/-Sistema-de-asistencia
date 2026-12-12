@@ -64,6 +64,9 @@ export class Employee {
         this.bonuses = data.bonuses || [];
         this.deductions = data.deductions || [];
         this.loans = data.loans || [];
+        if(Object.prototype.hasOwnProperty.call(data,'deletedItemIds')){
+            this.deletedItemIds=JSON.parse(JSON.stringify(data.deletedItemIds??{}));
+        }
         this.createdDate = data.createdDate || new Date().toISOString();
         this.lastStatusChange = data.lastStatusChange || null;
         this.statusHistory = data.statusHistory || [];
@@ -158,6 +161,7 @@ export class Employee {
             updatedAt: this.updatedAt,
             positionsUpdatedAt: this.positionsUpdatedAt
         };
+        if(Object.prototype.hasOwnProperty.call(this,'deletedItemIds'))json.deletedItemIds=JSON.parse(JSON.stringify(this.deletedItemIds));
         if (Object.prototype.hasOwnProperty.call(this, 'photo')) {
             json.photo = this.photo;
         }

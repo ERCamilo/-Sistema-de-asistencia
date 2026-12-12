@@ -1,3 +1,4 @@
+import {hasLoanFinancialHistory} from './LoanDeletionPolicy.js';
 /**
  * 🔁 LoanDuplicateReview.js
  *
@@ -331,11 +332,13 @@ export function deleteDuplicateLoanFromReview(employeeId, loanId) {
         alertMsg('No se pudo abrir el diálogo de confirmación. Intenta de nuevo.');
         return;
     }
-    const payments = (loan.payments || []).filter(item => !item.voided).length;
+    if(hasLoanFinancialHistory(loan,emp)){
+        alertMsg('Este préstamo conserva historial financiero. No se puede eliminar.');
+        return;
+    }
     window.showConfirm({
         title: 'Eliminar préstamo repetido',
         message: `Se eliminará el préstamo de ${escapeHTML(formatCurrency(loan.principal))} del ${escapeHTML(day(loan.startDate))}` +
-            (payments ? `, junto con sus ${payments} abono${payments === 1 ? '' : 's'}` : '') +
             '. El otro préstamo queda intacto. Esta acción se propaga a los demás dispositivos y no se puede deshacer. ¿Continuar?',
         confirmText: 'Sí, eliminar este',
         cancelText: 'Cancelar',

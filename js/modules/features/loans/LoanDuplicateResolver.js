@@ -21,6 +21,7 @@
  *      merge por unión resucita el duplicado desde la copia remota).
  */
 
+import {assertLoanDeletionAllowed} from './LoanDeletionPolicy.js';
 import { writeOffLoan, deleteLoan, nextLoanSeq, LOAN_STATUS } from './LoansService.js';
 
 function findLoanOrThrow(emp, loanId) {
@@ -69,6 +70,8 @@ export function resolveDuplicateAsDistinct(emp, loanIdA, loanIdB) {
  */
 export function resolveDuplicateByDeleting(emp, loanId) {
     const loan = findLoanOrThrow(emp, loanId);
+    // Validate before the write-off, so rejection does not change balances.
+    assertLoanDeletionAllowed(loan,emp);
     if (loan.status !== LOAN_STATUS.WRITTEN_OFF) {
         writeOffLoan(emp, loanId);
     }

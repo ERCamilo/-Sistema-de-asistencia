@@ -13,6 +13,7 @@
 
 import { indexedDBService } from './IndexedDBService.js';
 import {sanitizePettyCashForSnapshot} from './SnapshotSanitizer.js';
+import {captureRestorePayrollEmployees} from '../features/payroll/PayrollClosureMerge.js';
 import { nextEntryState, entityReviewReason } from './SyncErrorClassifier.js';
 import { createCrossTabLock } from './CrossTabLock.js';
 
@@ -104,7 +105,7 @@ function _resolveCloudCall(entry, guards) {
             const writer=entry.kind==='restoreCash'?guards.saveRestoreCash:guards.saveRestorePayroll;
             if(typeof writer!=='function')throw Object.assign(Error('Falta escritor financiero verificado.'),{code:'failed-precondition'});
             if(entry.kind==='restoreCash')await writer(entry.col,entry.record,fence);
-            else await writer(entry.closure,fence);
+            else await writer(entry.closure,fence,entry.paymentEvidenceEmployees);
         };
     }
     if(entry.restoreId&&guards.requireVerifiedOwner){
@@ -233,7 +234,17 @@ export const MainSyncStore = {
                     rows.push({kind:'restoreCash',col,record,ts});
                 }
             }
-            for(const closure of financial.payrollClosures||[])rows.push({kind:'restorePayroll',closure,ts});
+            for(const closure of financial.payrollClosures||[]){
+                try{
+                    const paymentEvidenceEmployees=captureRestorePayrollEmployees(closure,snapshot.employees||[]);
+                    rows.push({kind:'restorePayroll',closure,paymentEvidenceEmployees,ts});
+                }catch(error){
+                    if(localMutation?.options?.restoreConflictPolicy!=='isolate'||error?.code!=='failed-precondition')throw error;
+                    // Never certify a closure for which the backup cannot prove
+                    // its referenced payments. Preserve the candidate for review.
+                    rows.push({kind:'restorePayroll',closure,restoreEvidenceUnavailable:true,ts});
+                }
+            }
         }
         const random=globalThis.crypto;
         if(!random?.getRandomValues)throw Error('No se pudo generar identidad de restauración.');

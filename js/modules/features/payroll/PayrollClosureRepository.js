@@ -25,7 +25,7 @@ import {
     validatePayrollClosureSummaryForScopedRead,
     validatePayrollClosureForScopedWrite
 } from './PayrollClosure.js';
-import { resolvePayrollClosureMutation,assertPayrollPaymentEvidence } from './PayrollClosureMerge.js';
+import { resolvePayrollClosureMutation,assertPayrollPaymentEvidence,payrollPaymentEvidence } from './PayrollClosureMerge.js';
 import { assertPayrollClosureSize } from './PayrollClosureSize.js';
 import { isProjectsEnabled } from '../../config/FeatureFlags.js';
 import {
@@ -589,12 +589,13 @@ export const PayrollClosureRepository = {
         if (!closure?.recovery?.sourceId || !auth.currentUser?.uid) throw new Error('La recuperación requiere origen y sesión');
         return saveOneScoped(closure, { projectId: closure.projectId, recoveryUid: auth.currentUser.uid },ensureCurrent);
     },
-    async saveRestoreExact(closure,ensureCurrent){
+    async saveRestoreExact(closure,ensureCurrent,paymentEvidenceEmployees=[]){
+        const paymentEvidence=payrollPaymentEvidence(closure,paymentEvidenceEmployees??[]);
         if(isProjectsEnabled()){
             if(!closure?.projectId)throw Object.assign(Error('El cierre histórico requiere asignación de obra.'),{code:'failed-precondition'});
-            return saveOneScoped(closure,{projectId:closure.projectId,recoveryUid:auth.currentUser?.uid},ensureCurrent,true);
+            return saveOneScoped(closure,{projectId:closure.projectId,recoveryUid:auth.currentUser?.uid},ensureCurrent,true,paymentEvidence);
         }
-        return this.saveOne(closure,{ensureCurrent,restoreExact:true});
+        return this.saveOne(closure,{ensureCurrent,restoreExact:true,paymentEvidence});
     },
     async saveOne(closure,{ensureCurrent=null,restoreExact=false,paymentEvidence=null}={}) {
         if (isProjectsEnabled()) return saveOneScoped(closure,undefined,ensureCurrent,restoreExact,paymentEvidence);

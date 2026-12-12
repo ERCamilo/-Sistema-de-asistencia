@@ -26,6 +26,7 @@ import { normalizeEmployeePhoto } from '../features/employees/Employee.js';
 
 import { generateUUID } from '../utils/Helpers.js';
 import { fingerprintId } from './RecordKey.js';
+import {hasLoanFinancialHistory} from '../features/loans/LoanDeletionPolicy.js';
 import { mergeTombstoneMaps, tombstoneSetFor, TOMBSTONE_FIELDS } from './NestedTombstones.js';
 import {
     ADJUSTMENT_PLAN_KIND,
@@ -119,6 +120,8 @@ export function unionById(serverArr, localArr, idKey = 'id', recurse = null) {
  */
 function mergeLoan(winnerLoan, loserLoan, serverLoan, localLoan) {
     const out = { ...winnerLoan };
+    const deletionConflict=winnerLoan.deletionConflict||loserLoan.deletionConflict;
+    if(deletionConflict){out.deletionConflict=deletionConflict;out.status='written-off';}
     LOAN_NESTED_BY_ID.forEach(field => {
         const s = serverLoan?.[field];
         const l = localLoan?.[field];
@@ -336,7 +339,17 @@ export function mergeEmployees(server, local) {
         const dead = tombstoneSetFor(tombstones, field);
         if (dead.size === 0) continue;
         if (Array.isArray(out[field])) {
-            out[field] = out[field].filter(item => !dead.has(String(item?.id)));
+            if(field==='loans'){
+                // A legacy deletion request is not authority to erase a payment
+                // discovered on another device. Retain the evidence, the request
+                // (tombstone) and a quarantine marker. Exclude from collection.
+                out.loans=out.loans.flatMap(loan=>{
+                    if(!dead.has(String(loan?.id))&&!loan.deletionConflict)return [loan];
+                    if(!hasLoanFinancialHistory(loan,out))return [];
+                    return [{...loan,...Object.fromEntries(LOAN_NESTED_BY_ID.map(field=>[field,unionById([],loan[field])])),status:'written-off',
+                        deletionConflict:loan.deletionConflict||{kind:'delete-vs-financial-history',priorStatus:loan.status??null}}];
+                });
+            }else out[field] = out[field].filter(item => !dead.has(String(item?.id)));
         }
     }
     if (Object.keys(tombstones).length > 0) {

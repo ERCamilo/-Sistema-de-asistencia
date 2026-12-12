@@ -498,7 +498,7 @@ function _mainSyncGuards() {
             if(!['projects','periods','movements'].includes(col))throw Error('Colección de restauración inválida.');
             return PettyCashRepository[col].saveRestoreExact(record,fence);
         },
-        saveRestorePayroll:(closure,fence)=>PayrollClosureRepository.saveRestoreExact(closure,fence),
+        saveRestorePayroll:(closure,fence,paymentEvidenceEmployees)=>PayrollClosureRepository.saveRestoreExact(closure,fence,paymentEvidenceEmployees),
         saveRestoreDaily:(date,records,scope,fence)=>FirebaseService.saveRestoreDaily(date,records,scope,fence),
         saveRestoreSettings:(settings,fence,mirror)=>FirebaseService.saveRestoreSettings(settings,fence,mirror),
         saveRestoreEntities:(employees,positions,leaders,schemaVersion,context,progress,review,fence)=>FirebaseService.saveEntities(employees,positions,leaders,schemaVersion,context,progress,review,fence,true),

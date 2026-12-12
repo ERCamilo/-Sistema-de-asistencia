@@ -653,6 +653,7 @@ export function closeLoanWithReason(emp, loanId, params = {}, options = {}) {
 export function undoLoanClosure(emp, loanId, options = {}) {
     assertLoanEmployeeInScope(emp, scopeOf(options), 'LoanAccount.undoLoanClosure');
     const loan = findLoan(emp, loanId);
+    if(loan.deletionConflict)throw Object.assign(Error('Resuelve primero el conflicto de eliminación del préstamo.'),{code:'failed-precondition'});
     if (!loan.closure) throw new Error('El préstamo no tiene un cierre con motivo');
     const now = Number(options.at) || Date.now();
     loan.closureHistory = [...(loan.closureHistory || []), { ...loan.closure, undoneAt: now, undoneBy: options.by || null }];

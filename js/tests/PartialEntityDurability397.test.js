@@ -648,3 +648,24 @@ test('foreign recovery queue cannot shield the current account from a valid cash
     await db.enqueueRestoreBatch([{kind:'restoreCash',col:'movements',record:{id:'same',amount:250}}],'fixture-B','foreign-listener');
     expect(await db.reconcilePettyCashSnapshot('pettyCashMovements',()=>[{id:'same',amount:300}],{expectedUid:'fixture-A'})).toEqual([{id:'same',amount:300}]);
 });
+
+test('restore payroll proof: missing reference is retained for review while independent cash is admitted',async()=>{
+    const {buildPayrollClosure,buildPayrollClosureSnapshot}=await import('../modules/features/payroll/PayrollClosure.js');
+    const opts={periodStart:'2026-08-01',periodEnd:'2026-08-15',closedAt:100,
+        rows:[{_employeeId:'e1',_number:'1',_employeeName:'Fixture',_brutoOriginal:1000,_loans:250,monto:750}],
+        paymentRefs:[{employeeId:'e1',loanId:'l1',paymentId:'p1',amount:250}]};
+    const closure=buildPayrollClosure({...opts,fingerprint:JSON.stringify(buildPayrollClosureSnapshot(opts))});
+    const snapshot={employees:[{id:'e1',loans:[]}],positions:[],leaders:[],attendance:{},settings:{schemaVersion:4}};
+    const financial={payrollClosures:[closure],pettyCash:{projects:[{id:'pc1'}],periods:[{id:'per1',projectId:'pc1'}],
+        movements:[{id:'m1',projectId:'pc1',periodId:'per1',amount:100}]}};
+    const options={restoreAllProjects:true,entityScope:{enabled:false},ensureRestoreCurrent:()=>true,restoreFinancialSurface:financial};
+    await expect(MainSyncStore.enqueueRestoreBatch(snapshot,{enabled:false},'fixture-A',{state:snapshot,options})).rejects.toMatchObject({code:'failed-precondition'});
+    expect(await db.getAll(OUTBOX)).toEqual([]);
+    const receipt=await MainSyncStore.enqueueRestoreBatch(snapshot,{enabled:false},'fixture-A',{state:snapshot,options:{...options,restoreConflictPolicy:'isolate'}});
+    const rows=await db.getAll(OUTBOX);
+    expect(rows.find(row=>row.kind==='restorePayroll')).toMatchObject({status:'dead',restoreLocalConflict:true,restoreEvidenceUnavailable:true,closure:{id:closure.id}});
+    expect(await db.getAll('payrollClosures')).toEqual([]);
+    expect(await db.get('pettyCashMovements','m1')).toMatchObject({amount:100});
+    expect(await MainSyncStore.confirmRestoreOperation(receipt.restoreId,'fixture-A')).toBe(false);
+    expect(await MainSyncStore.requeueDeadEntries('fixture-A')).toBe(0);
+});

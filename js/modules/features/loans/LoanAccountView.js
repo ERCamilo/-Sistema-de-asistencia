@@ -220,12 +220,14 @@ function LoansPanel(emp, periods, payDates, today) {
     const numbers = getLoanNumbers(emp.loans || []);
     const loans = [...(emp.loans || [])].sort((a, b) => numbers.get(a.id) - numbers.get(b.id));
     const open = loans.filter(l => l.status === LOAN_STATUS.ACTIVE);
-    const closed = loans.filter(l => l.status === LOAN_STATUS.PAID || (l.status === LOAN_STATUS.WRITTEN_OFF && l.closure && l.closure.reason !== CLOSE_REASON.ERROR));
-    const voided = loans.filter(l => l.status === LOAN_STATUS.WRITTEN_OFF && !(l.closure && l.closure.reason !== CLOSE_REASON.ERROR));
+    const disputed=loans.filter(l=>l.deletionConflict);
+    const closed = loans.filter(l => !l.deletionConflict&&(l.status === LOAN_STATUS.PAID || (l.status === LOAN_STATUS.WRITTEN_OFF && l.closure && l.closure.reason !== CLOSE_REASON.ERROR)));
+    const voided = loans.filter(l => !l.deletionConflict&&l.status === LOAN_STATUS.WRITTEN_OFF && !(l.closure && l.closure.reason !== CLOSE_REASON.ERROR));
     const row = loan => LoanRow(emp, loan, numbers, payDates, today, !!ui.open?.[loan.id]);
     if (!loans.length) return '<div class="la-empty">Este empleado no tiene préstamos. Usa «+ Préstamo» para crear el primero.</div>';
     return `
         <div class="la-list">${open.map(row).join('') || '<div class="la-empty la-empty--inline">No tiene préstamos abiertos.</div>'}</div>
+        ${disputed.length? `<section aria-label="Préstamos pendientes de revisión"><p role="note">Conflicto de eliminación: cobro suspendido, historial conservado.</p><div class="la-list">${disputed.map(row).join('')}</div></section>`:''}
         ${closed.length ? `<details class="la-more"><summary>Saldados y cerrados (${closed.length})</summary><div class="la-list">${closed.map(row).join('')}</div></details>` : ''}
         ${voided.length ? `<details class="la-more"><summary>Anulados (${voided.length})</summary><div class="la-list">${voided.map(row).join('')}</div></details>` : ''}`;
 }
@@ -251,7 +253,7 @@ function LoanRow(emp, loan, numbers, payDates, today, isOpen) {
         lock ? '<span class="la-pill" title="Tiene movimientos en un cierre de nómina">🔒 con cierre</span>' : '',
         refis.length ? '<span class="la-pill la-pill--refi">Refinanciado</span>' : '',
         terms.installmentMode === INSTALLMENT_MODE.INSTALLMENTS ? `<span class="la-pill">${(terms.installments || []).length} cuotas</span>` : '',
-        loan.consolidationUndone ? '<span class="la-pill la-pill--refi">Consolidación deshecha</span>'
+        loan.deletionConflict ? '<span class="la-pill la-pill--warn">Pendiente de revisión</span>' : loan.consolidationUndone ? '<span class="la-pill la-pill--refi">Consolidación deshecha</span>'
             : loan.consolidatedIntoLoanId ? `<span class="la-pill la-pill--refi">Consolidado en #${numbers.get(loan.consolidatedIntoLoanId) ?? '?'}</span>`
             : loan.closure ? `<span class="la-pill ${loan.closure.reason === CLOSE_REASON.ERROR ? 'la-pill--bad' : 'la-pill--int'}">${escapeHTML(CLOSE_REASON_LABEL[loan.closure.reason] || '')}</span>`
             : loan.status === LOAN_STATUS.PAID ? '<span class="la-pill la-pill--pay">Saldado</span>'
@@ -265,7 +267,7 @@ function LoanRow(emp, loan, numbers, payDates, today, isOpen) {
             <span class="la-idx">#${n}</span>
             <div class="la-row__title"><b>${escapeHTML(loan.concept || 'Préstamo')} · ${dmy(terms.startDate)}</b>${pills}
                 <small>${M(originalTerms.principal)} · tasa inicial ${originalTerms.interestRate} % · total con refinanciamientos ${M(getTotalDue(loan))} · ${active ? (due ? `cobro nómina del ${dm(due)}` : 'sin nómina de cobro guardada') : `pagado ${M(paid.interest + paid.capital, 0)}`}</small></div>
-            <div class="la-row__amt"><b>${M(active ? pending.balance : 0)}</b><small>${paid.interest + paid.capital > 0 ? `pagado ${M(paid.interest + paid.capital, 0)}` : 'sin abonos'}</small></div>
+            <div class="la-row__amt"><b>${M(active||loan.deletionConflict ? pending.balance : 0)}</b><small>${paid.interest + paid.capital > 0 ? `pagado ${M(paid.interest + paid.capital, 0)}` : 'sin abonos'}</small></div>
             <span class="la-chev" aria-hidden="true">${isOpen ? '▴' : '▾'}</span>
         </div>
         ${isOpen ? `
@@ -284,7 +286,7 @@ function LoanRow(emp, loan, numbers, payDates, today, isOpen) {
             ${loan.voiceRequestId ? `<button type="button" class="la-btn" data-app-fn="playVoiceLoanAudio" data-arg="${escapeAttr(String(emp.id))}" data-arg2="${escapeAttr(loan.voiceRequestId)}" data-voice-loan-audio="${escapeAttr(loan.voiceRequestId)}" data-loan-id="${escapeAttr(String(loan.id))}" disabled>Comprobando audio…</button>` : ''}
             <span class="la-act-h">Actividad del préstamo #${n} · ${visibleActs.length} movimiento${visibleActs.length === 1 ? '' : 's'}</span>
             <div class="la-inner">${visibleActs.map(m => MovementRow(m, { loanId: loan.id })).join('') || '<div class="la-mv"><span></span><div class="la-mv__w"><small>Sin movimientos</small></div></div>'}</div>
-            ${active ? `<div class="la-loan-acts">
+            ${loan.deletionConflict?'<p role="note">No se ha confirmado la baja. Requiere reconciliación del historial.</p>':active ? `<div class="la-loan-acts">
                 <button type="button" class="la-btn la-btn--pay" data-app-fn="laOpen" data-arg="pay" data-arg2="${escapeAttr(loan.id)}">Pagar préstamo #${n}</button>
                 <button type="button" class="la-btn la-btn--refi" data-app-fn="laOpen" data-arg="refi" data-arg2="${escapeAttr(loan.id)}">Refinanciar #${n}</button>
                 <button type="button" class="la-btn la-btn--edit" data-app-fn="laOpen" data-arg="edit" data-arg2="${escapeAttr(loan.id)}">Editar</button>

@@ -1530,12 +1530,15 @@ export class IndexedDBService {
                     ids.has(row.closureId??row.closure?.id)))throw conflict();
                 done();
             }));
-            for(const closure of plan.payrollClosures)tasks.push(done=>read('payrollClosures',closure.id,existing=>{
+            for(const closure of plan.payrollClosures)tasks.push(done=>{
+                if(plan.unverifiedClosureIds?.has(String(closure.id))){block('payrollClosures',closure.id);return done();}
+                read('payrollClosures',closure.id,existing=>{
                 const merged=resolveRestoredPayrollClosure(existing,closure);
                 if(plan.requireExactAdmission&&!sameMigrationCopy(merged.value,closure))throw conflict();
                 if(merged.write)tx.objectStore('payrollClosures').put(this._serializeForIDB(merged.value));
                 done();
-            }));
+                });
+            });
         }
         if(plan.pettyCash){
             const mapping={projects:'pettyCashProjects',periods:'pettyCashPeriods',movements:'pettyCashMovements'};
@@ -1596,6 +1599,7 @@ export class IndexedDBService {
             financial.requireExactAdmission=!!options.restoreAdmission;
             financial.isolate=!!options.restoreAdmission&&options.restoreConflictPolicy==='isolate';
             financial.conflicts=new Set();
+            financial.unverifiedClosureIds=new Set((options.restoreAdmission?.rows||[]).filter(row=>row.kind==='restorePayroll'&&row.restoreEvidenceUnavailable===true).map(row=>String(row.closure?.id)));
         }
         await this.init();
         const fields=['employees','positions','leaders','attendance','settings'];
@@ -1624,7 +1628,7 @@ export class IndexedDBService {
                     const keys=new Array(batch.rows.length);
                     result.admission={restoreId:batch.restoreId,keys};
                     batch.rows.forEach((row,index)=>{
-                        const blocked=row.kind==='restoreCash'&&financial?.conflicts.has(JSON.stringify([row.col,String(row.record?.id)]));
+                        const blocked=(row.kind==='restoreCash'&&financial?.conflicts.has(JSON.stringify([row.col,String(row.record?.id)])))||(row.kind==='restorePayroll'&&financial?.conflicts.has(JSON.stringify(['payrollClosures',String(row.closure?.id)])));
                         const request=tx.objectStore('mainSyncOutbox').add(this._serializeForIDB({...row,ownerUid:batch.ownerUid,
                             restoreId:batch.restoreId,restoreIndex:index,restoreCount:batch.rows.length,status:blocked?'dead':'pending',
                             ...(blocked?{restoreLocalConflict:true,lastError:'La revisión local requiere reconciliación explícita.'}:{})}));

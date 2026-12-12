@@ -167,6 +167,42 @@ suite('F02.4d: real Firestore transaction fence and account rules',()=>{
         expect(await a.payroll.saveOne(closure,{paymentEvidence:evidence})).toMatchObject({written:true});
         expect((await sdk.getDocFromServer(empRef)).data().loans).toHaveLength(2);
     });
+    test('restored linked closure requires captured evidence and matches remote payment inside transaction',async()=>{
+        const a=client(),b=client();
+        const opts={periodStart:'2026-08-01',periodEnd:'2026-08-15',closedAt:100,
+            rows:[{_employeeId:'e1',_number:'1',_employeeName:'Fixture',_brutoOriginal:1000,_loans:250,monto:750}]};
+        const closure=a.buildClosure({...opts,fingerprint:JSON.stringify(a.closureSnapshot(opts))});
+        closure.linkedPaymentRefs=[{employeeId:'e1',loanId:'l1',paymentId:'p1',amount:250}];
+        closure.registrationKind='registered-payroll';
+        const employee={id:'e1',loans:[{id:'l1',payments:[{id:'p1',amount:250,date:'2026-08-15',payrollClosureId:closure.id,payrollClosureLinked:true}]}]};
+        const target=sdk.doc(b.firestore,'users',OWNER,'payrollClosures',closure.id);
+        await expect(a.payroll.saveRestoreExact(closure,()=>true)).rejects.toMatchObject({code:'failed-precondition'});
+        const changed=JSON.parse(JSON.stringify(employee));changed.loans[0].payments[0].payrollClosureId='other-closure';
+        await sdk.setDoc(ref(b,'employees'),changed);
+        await expect(a.payroll.saveRestoreExact(closure,()=>true,[employee])).rejects.toMatchObject({code:'failed-precondition'});
+        expect((await sdk.getDocFromServer(target)).exists()).toBe(false);
+        await sdk.setDoc(ref(b,'employees'),employee);
+        expect(await a.payroll.saveRestoreExact(closure,()=>true,[employee])).toMatchObject({written:true});
+        expect(await a.payroll.saveRestoreExact(closure,()=>true,[employee])).toMatchObject({written:false});
+        expect((await sdk.getDocFromServer(target)).data().linkedPaymentRefs).toEqual(closure.linkedPaymentRefs);
+    });
+    test.each([false,true])('loan deletion request and concurrent payment preserve history in real employee transaction, reverse=%s',async reverse=>{
+        const a=client(),b=client(),other=client(OTHER);
+        const original={id:'e1',name:'Fixture',updatedAt:100,loans:[{id:'l1',principal:1000,status:'active',payments:[],updatedAt:100}]};
+        const removed={...original,updatedAt:200,loans:[],deletedItemIds:{loans:['l1']}};
+        const paid={...original,updatedAt:300,loans:[{...original.loans[0],updatedAt:300,payments:[{id:'a1',amount:250,date:'2026-08-15'}]},
+            {id:'independent',principal:500,status:'active',payments:[],updatedAt:300}]};
+        await sdk.setDoc(ref(b,'employees'),reverse?paid:removed);
+        await sdk.setDoc(ref(other,'employees',OTHER),{...original,name:'Other owner'});
+        await a.employees.saveOne(reverse?removed:paid,{mergeRemote:true});
+        const result=(await sdk.getDocFromServer(ref(b,'employees'))).data();
+        expect(result.deletedItemIds.loans).toContain('l1');
+        expect(result.loans.find(l=>l.id==='l1')).toMatchObject({status:'written-off',deletionConflict:{kind:'delete-vs-financial-history'},payments:[{id:'a1',amount:250}]});
+        expect(result.loans.find(l=>l.id==='independent').status).toBe('active');
+        await a.employees.saveOne(paid,{mergeRemote:true});
+        expect((await sdk.getDocFromServer(ref(b,'employees'))).data().loans.find(l=>l.id==='l1')).toEqual(result.loans.find(l=>l.id==='l1'));
+        expect((await sdk.getDocFromServer(ref(other,'employees',OTHER))).data().name).toBe('Other owner');
+    });
     test('migration conflict retains legacy authority and confirmed copies; exact retry completes',async()=>{
         const a=client(),b=client();
         const parent=sdk.doc(b.firestore,'users',OWNER,'data','current');

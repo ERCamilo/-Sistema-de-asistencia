@@ -929,7 +929,8 @@ function EmployeeLoansDetail(empId) {
     const allLoans = emp.loans || [];
     const active = allLoans.filter(l => l.status === LOAN_STATUS.ACTIVE);
     const paid = allLoans.filter(l => l.status === LOAN_STATUS.PAID);
-    const writtenOff = allLoans.filter(l => l.status === LOAN_STATUS.WRITTEN_OFF);
+    const disputed = allLoans.filter(l => l.deletionConflict);
+    const writtenOff = allLoans.filter(l => l.status === LOAN_STATUS.WRITTEN_OFF&&!l.deletionConflict);
     const totalBalance = active.reduce((s, l) => s + getBalance(l), 0);
     const activeTotalDue = active.reduce((s, l) => s + getTotalDue(l), 0);
     const activePaid = active.reduce((s, l) => s + getPaidAmount(l), 0);
@@ -1097,6 +1098,7 @@ function EmployeeLoansDetail(empId) {
                 </details>
             ` : ''}
 
+            ${disputed.length?`<section aria-label="Préstamos pendientes de revisión"><p role="note">Préstamos en conflicto (${disputed.length}). Sus abonos se conservan y el cobro queda suspendido hasta revisión.</p>${disputed.map(loan=>LoanCard(loan,emp)).join('')}</section>`:''}
             <!-- Written-off loans -->
             ${writtenOff.length > 0 ? `
                 <details style="margin-top: 12px;">
@@ -1177,14 +1179,15 @@ function LoanCard(loan, emp = null) {
         ? `<span title="Los últimos cambios de este préstamo todavía no se confirmaron en la nube. Se suben solos al sincronizar." style="background: rgba(245,158,11,0.15); border: 1px solid rgba(245,158,11,0.55); color: #fcd34d; padding: 3px 10px; border-radius: 6px; font-size: 0.7rem; font-weight: 800; white-space: nowrap;">☁️ Pendiente de subir</span>`
         : '';
 
-    const statusBadge = isActive
+    const statusBadge = loan.deletionConflict
+        ? '<span class="loan-card__repayment-badge">Pendiente de revisión</span>' : isActive
         ? `<span style="background: #f59e0b; color: #000; padding: 3px 10px; border-radius: 6px; font-size: 0.7rem; font-weight: 800;">ACTIVO</span>`
         : loan.status === LOAN_STATUS.PAID
             ? `<span style="background: rgb(16, 185, 115); color: #000; padding: 3px 10px; border-radius: 6px; font-size: 0.7rem; font-weight: 800;">SALDADO</span>`
             : `<span style="background: #64748b; color: #fff; padding: 3px 10px; border-radius: 6px; font-size: 0.7rem; font-weight: 800;">ANULADO</span>`;
 
     return `
-        <div class="loan-card" style="background: #1e293b; border-radius: 12px; padding: 16px 18px; border: 1px solid #334155; margin-bottom: 12px; ${isWrittenOff ? 'opacity: 0.6;' : ''}">
+        <div class="loan-card" style="background: #1e293b; border-radius: 12px; padding: 16px 18px; border: 1px solid #334155; margin-bottom: 12px; ${isWrittenOff&&!loan.deletionConflict ? 'opacity: 0.6;' : ''}">
             <!-- Top line: concept + status -->
             <div class="loan-card__desktop-header" style="display: flex; justify-content: space-between; align-items: start; gap: 12px; margin-bottom: 12px; flex-wrap: wrap;">
                 <div style="flex: 1; min-width: 200px;">
@@ -1403,7 +1406,7 @@ function LoanCard(loan, emp = null) {
                         </div>
                     </details>
                 </div>
-            ` : isWrittenOff ? `
+            ` : loan.deletionConflict ? '<p role="note">Solicitud de eliminación en conflicto con historial financiero. No se ha confirmado la baja.</p>' : isWrittenOff ? `
                 <div style="display: flex; gap: 8px; flex-wrap: wrap;">
                     <button type="button" data-app-fn="reopenLoanHandler" data-arg="${loan.id}"
                             style="padding: 8px 14px; background: transparent; color: #06b6d4; border: 1px solid #06b6d4; border-radius: 8px; font-weight: 700; font-size: 0.8rem; cursor: pointer;">
