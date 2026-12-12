@@ -64,7 +64,7 @@ import { startPayrollLiveSyncAfterOutboxDrain } from './modules/features/payroll
 import { createAuthStartupGuard, runAuthStartupAfterDrain } from './modules/services/AuthStartupGuard.js';
 import { projectContext, peekEntityScope } from './modules/features/projects/ProjectContext.js';
 import { projectStore } from './modules/features/projects/ProjectStore.js';
-import { auth, onAuthStateChanged as subscribeVoiceSession } from './modules/data/firebase.js';
+import { auth, onAuthStateChanged as subscribeAuthSession } from './modules/data/firebase.js';
 import { installSaProductionTurn } from './modules/features/p2p/SaProductionTurn.js';
 import { createVoiceBridge } from './modules/features/voice/VoiceBootBridge.js';
 import { NfcIntegration } from './modules/features/nfc/NfcIntegration.js';
@@ -134,7 +134,7 @@ import { Employee } from './modules/features/employees/Employee.js';
 import { Position } from './modules/features/employees/Position.js';
 import { Leader } from './modules/features/employees/Leader.js';
 import { Attendance } from './modules/features/attendance/Attendance.js';
-import { stampAttendanceWrite as stampBaseAttendanceWrite, attendanceNoteFields, tombstoneAttendanceWrite } from './modules/features/attendance/AttendanceRecordWriter.js';
+import { stampAttendanceWrite as stampBaseAttendanceWrite, attendanceNoteFields, tombstoneAttendanceWrite, restoreAttendanceWrite } from './modules/features/attendance/AttendanceRecordWriter.js';
 import {
     buildBulkUndoPlan,
     buildClearVisibleAttendancePlan,
@@ -144,6 +144,9 @@ import { mergeAttendanceRecords } from './modules/features/attendance/Attendance
 import { entityInScope, getEntityScope } from './modules/features/projects/ProjectContext.js';
 import { isProjectsEnabled } from './modules/config/FeatureFlags.js';
 import { assertTandaBBlockedWhenScoped } from './modules/config/TandaBGate.js';
+import {
+    captureAttendanceUndo, invalidateAttendanceUndoSession, restoreAttendanceSnapshot, snapshotAttendance
+} from './modules/features/attendance/AttendanceUndoContext.js';
 import { UndoManager } from './modules/utils/UndoManager.js';
 import { DateUtils, parseDate, getDateKey, isDayHoliday, formatDate, formatDateShort, formatMonthYear, formatDateRangeWithMonth, wasEmployeeActiveOnDate, wasEmployeeActiveInRange, getWeekRangeText as pillWeekRange } from './modules/utils/DateUtils.js';
 import { normalizeRegularHoursPerDay, resolveDailyTargetHours } from './modules/utils/AttendanceHours.js';
@@ -504,9 +507,14 @@ function showNotification(message, type = 'info', duration) {
 // 🔄 SISTEMA UNDO — Botón "Deshacer"
 // ============================================
 // Movido a js/modules/utils/UndoManager.js
+function attendanceUndoOptions(saveOptions, key, employeeId) {
+    return { saveOptions, isCurrent: captureAttendanceUndo(state, [{ key, employeeId }]) };
+}
+
 // Inicialización diferida para asegurar dependencias
 document.addEventListener('DOMContentLoaded', async () => {
     try {
+        subscribeAuthSession(auth, invalidateAttendanceUndoSession);
         UndoManager.init({
             saveFn: saveApplicationData,
             renderFn: render,
@@ -1136,16 +1144,7 @@ window.setLeaderFilter = function (leaderId) {
 
 // Abrir modal de distribución de horas multi-posición
 window.openMultiPositionModal = function (employeeId) {
-    const emp = state.employees.find(e => e.id === employeeId);
-    if (!emp) return;
-
-    state.selectedEmployee = emp;
-    state.modalType = 'multi-position';
-    state.showModal = true;
-    render();
-
-    // Inicializar totales después de render
-    setTimeout(updateTotalsDisplay, 100);
+    modalManager.openAdvanced(employeeId, true);
 };
 
 // Abrir modal multi-posición desde menú contextual (para vista semana)
@@ -1304,7 +1303,7 @@ const voiceAdapter = {
     },
     notify: (message, type) => window.showNotification?.(message, type),
     getLoanDefaults: employee => ({ periods: getAccountPayPeriods(), previousRate: previousVoiceInterest({ loans: (employee?.loans || []).filter(loan => entityInScope(loan, peekEntityScope())) }), usePrevious: state.settings?.voiceUsePreviousInterest === true }),
-    subscribeSession: callback => subscribeVoiceSession(auth, () => { invalidateVoiceReturns(); callback(); }),
+    subscribeSession: callback => subscribeAuthSession(auth, () => { invalidateVoiceReturns(); callback(); }),
     subscribeScope: callback => projectContext.subscribe(() => { invalidateVoiceReturns(); callback(); }),
     validateLoan: validateVoiceLoan,
     previewLoan: (employee, draft) => {
@@ -1587,103 +1586,48 @@ window.updateTotalsDisplay = function () {
 };
 
 // Guardar distribución multi-posición
+function readLegacyMultiPosition(emp, previous, dateKey) {
+    const positionHours = previous?.positionHours || [];
+    const sum = field => positionHours.reduce((total, row) => total + (parseFloat(row[field]) || 0), 0);
+    const input = id => parseFloat(document.getElementById(id)?.value) || 0;
+    return {
+        employeeId: emp.id,
+        date: dateKey,
+        ...previous,
+        present: true,
+        notes: document.getElementById('attendanceNotes')?.value.trim() ?? previous?.notes ?? '',
+        positionHours,
+        multiPosition: positionHours.length > 1,
+        selectedPosition: positionHours[0]?.positionId ?? emp.positions?.[0] ?? null,
+        hoursWorked: positionHours.length ? sum('hours') : input('simpleHours'),
+        overtimeHours: positionHours.length ? sum('overtimeHours') : input('simpleOvertimeHours')
+    };
+}
+
 window.saveMultiPosition = function () {
     const emp = state.selectedEmployee;
     if (!emp) return;
-
     const dateKey = getDateKey(state.selectedDate);
-
-    // ─── SNAPSHOT antes de mutar (para undo) ───
-    const mpKey = `${emp.id}-${getDateKey(state.selectedDate)}`;
-    const previousMpAtt = state.attendance[mpKey]
-        ? { ...state.attendance[mpKey], positionHours: [...(state.attendance[mpKey].positionHours || [])] }
-        : null;
-
-    const key = `${emp.id}-${getDateKey(state.selectedDate)}`;
-    let att = state.attendance[key] || {
-        employeeId: emp.id,
-        date: getDateKey(state.selectedDate),
-        present: true,
-        multiPosition: false,
-        positionHours: []
-    };
-
-    // Guardar notas
-    att.notes = notesInput ? notesInput.value.trim() : '';
-
-    // Si usa distribución multi-posición
-    if (att.positionHours && att.positionHours.length > 0) {
-        // Calcular totales
-        const totalHours = att.positionHours.reduce((sum, ph) => sum + (parseFloat(ph.hours) || 0), 0);
-        const totalOvertime = att.positionHours.reduce((sum, ph) => sum + (parseFloat(ph.overtimeHours) || 0), 0);
-
-        if (totalHours === 0) {
-            Notification.error('Debes asignar al menos 1 hora');
-            return;
-        }
-
-        // Actualizar registro
-        att.multiPosition = att.positionHours.length > 1;
-        att.hoursWorked = totalHours;
-        att.overtimeHours = totalOvertime;
-        att.present = true; // ✅ Garantizar marcado como presente
-
-        // Si solo hay una posición, usar selectedPosition
-        if (att.positionHours.length === 1) {
-            att.selectedPosition = att.positionHours[0].positionId;
-            att.multiPosition = false;
-        }
-    } else {
-        // Modo simple (sin distribución)
-        const hours = parseFloat(simpleHoursInput?.value) || 0;
-        const overtime = parseFloat(simpleOvertimeInput?.value) || 0;
-
-        if (hours === 0) {
-            Notification.error('Debes asignar al menos 1 hora');
-            return;
-        }
-
-        att.hoursWorked = hours;
-        att.overtimeHours = overtime;
-        att.present = true; // ✅ FIX: Garantizar que esté presente en modo simple para que cuente en estadísticas
-        att.multiPosition = false;
-        att.selectedPosition = emp.positions?.[0] || null;
-        att.positionHours = [];
+    const key = `${emp.id}-${dateKey}`;
+    const saveOptions = { dateKey, attendanceScope: peekEntityScope() };
+    const previous = snapshotAttendance(state.attendance[key]);
+    const record = readLegacyMultiPosition(emp, previous, dateKey);
+    if (record.hoursWorked <= 0) {
+        Notification.error('Debes asignar al menos 1 hora');
+        return;
     }
-
-    // Guardar en state
-    att.updatedAt = Date.now();
-    // Spread {...att} → referencia nueva. Antes esto alcanzaba para que el Proxy
-    // reconstruyera el índice; tras Paso 4 la coherencia es explícita (abajo).
-    // NO se batchea a propósito (a diferencia de los otros handlers de Paso 5): este no
-    // llama render() explícito → el set-trap del proxy ya colapsa a 1 repintado por dedup,
-    // y la coherencia corre síncrona acá, antes del render diferido (rAF) → statsCache fresco.
-    state.attendance[key] = stampAttendanceWrite(att); // U1b: choke point
+    state.attendance[key] = stampAttendanceWrite(record);
     invalidateEmployeeStats(emp.id);
     buildAttendanceIndex(dateKey);
-
-    // ─── Registrar Undo: restaurar estado previo de multi-posición ───
-    UndoManager.push(
-        previousMpAtt,
-        `Multi-posición de ${emp.name}`,
-        () => {
-            if (previousMpAtt) {
-                state.attendance[mpKey] = stampAttendanceWrite(previousMpAtt); // U1b: el undo es una mutación de ahora
-            } else {
-                state.attendance[mpKey] = tombstoneAttendanceWrite(state.attendance[mpKey]);
-            }
-            invalidateEmployeeStats(emp.id);
-            buildAttendanceIndex(dateKey);
-        }
-    );
-
-    // ✅ Sincronizar con la base de datos (Zonal Sync)
-    saveApplicationData({ dateKey: getDateKey(state.selectedDate) });
-
+    UndoManager.push(previous, `Multi-posición de ${emp.name}`, () => {
+        state.attendance[key] = restoreAttendanceSnapshot(previous, state.attendance[key], saveOptions.attendanceScope);
+        invalidateEmployeeStats(emp.id);
+        buildAttendanceIndex(dateKey);
+    }, attendanceUndoOptions(saveOptions, key, emp.id));
+    saveApplicationData(saveOptions);
     closeModal();
 };
 
-// Eliminar asistencia actual
 window.deleteCurrentAttendance = function () {
     const emp = state.selectedEmployee;
     if (!emp) return;
@@ -1692,11 +1636,11 @@ window.deleteCurrentAttendance = function () {
     // navega a otra fecha antes de deshacer, debe reconstruirse ESTE día, no el actual).
     const dateKey = getDateKey(state.selectedDate);
     const key = `${emp.id}-${dateKey}`;
+    const saveOptions = { dateKey, attendanceScope: peekEntityScope() };
+    if (!state.attendance[key]) return;
 
     // ─── SNAPSHOT antes de eliminar ───
-    const previousAtt = state.attendance[key]
-        ? { ...state.attendance[key], positionHours: [...(state.attendance[key].positionHours || [])] }
-        : null;
+    const previousAtt = snapshotAttendance(state.attendance[key]);
 
     // Eliminar directamente — sin confirm(). El botón Deshacer es el safety net.
     // ⚡ Fase 4 Paso 5: el delete + la coherencia van en un batch → 1 repintado (antes:
@@ -1713,15 +1657,16 @@ window.deleteCurrentAttendance = function () {
         previousAtt,
         `Eliminación de ${emp.name}`,
         () => {
-            if (previousAtt) state.attendance[key] = stampAttendanceWrite(previousAtt); // U1b
+            if (previousAtt) state.attendance[key] = restoreAttendanceWrite(previousAtt, saveOptions.attendanceScope); // U1b
             invalidateEmployeeStats(emp.id);
             buildAttendanceIndex(dateKey);
-        }
+        },
+        attendanceUndoOptions(saveOptions, key, emp.id)
     );
 
     // El repintado lo agenda batchSetState al cerrar; se elimina la llamada manual
     // que duplicaba el repintado (concern de render, no de datos).
-    saveApplicationData({ dateKey });
+    saveApplicationData(saveOptions);
     closeModal();
 };
 
@@ -2592,14 +2537,14 @@ function commitAttendanceCheck(emp, dateKey, key, record, previousAtt) {
     UndoManager.push(previousAtt, `Asistencia de ${emp.name} (${dateKey})`, () => {
         stateManager.batchSetState(() => {
             if (previousAtt) {
-                state.attendance[key] = stampAttendanceWrite(previousAtt);
+                state.attendance[key] = restoreAttendanceWrite(previousAtt, saveOptions.attendanceScope);
             } else {
-                state.attendance[key] = tombstoneAttendanceWrite(state.attendance[key]);
+                state.attendance[key] = tombstoneAttendanceWrite(state.attendance[key], Date.now(), saveOptions.attendanceScope);
             }
             invalidateEmployeeStats(emp.id);
             buildAttendanceIndex(dateKey);
         });
-    }, { saveOptions });
+    }, attendanceUndoOptions(saveOptions, key, emp.id));
 
     refreshAttendanceCheck(emp, dateKey);
     if (window.currentUser && state.viewMode === 'day') attendanceSyncTracker.markPending(emp.id);
@@ -2670,6 +2615,7 @@ function queueDailyAttendanceSummary(dateKey, employeeId) {
 function commitBulkAttendancePlan(changes, label, dateKey) {
     if (changes.length === 0) return 0;
 
+    const saveOptions = { dateKey, attendanceScope: peekEntityScope() };
     stateManager.batchSetState(() => {
         changes.forEach(change => {
             state.attendance[change.key] = stampAttendanceWrite(change.next);
@@ -2682,10 +2628,10 @@ function commitBulkAttendancePlan(changes, label, dateKey) {
         changes,
         label,
         () => {
-            const undoChanges = buildBulkUndoPlan(changes, state.attendance);
+            const undoChanges = buildBulkUndoPlan(changes, state.attendance, Date.now(), saveOptions.attendanceScope);
             stateManager.batchSetState(() => {
                 undoChanges.forEach(change => {
-                    state.attendance[change.key] = stampAttendanceWrite(change.next);
+                    state.attendance[change.key] = change.next;
                     invalidateEmployeeStats(change.employeeId);
                 });
                 buildAttendanceIndex(dateKey);
@@ -2694,10 +2640,11 @@ function commitBulkAttendancePlan(changes, label, dateKey) {
             if (window.currentUser) {
                 undoChanges.forEach(change => attendanceSyncTracker.markPending(change.employeeId));
             }
-        }
+        },
+        { saveOptions, isCurrent: captureAttendanceUndo(state, changes) }
     );
 
-    saveApplicationData({ dateKey });
+    saveApplicationData(saveOptions);
 
     if (window.currentUser) {
         changes.forEach(change => attendanceSyncTracker.markPending(change.employeeId));
@@ -2748,6 +2695,8 @@ window.clearVisibleAttendance = async () => {
         return;
     }
 
+    const isCurrent = captureAttendanceUndo(state, currentPlan);
+    const originalScope = peekEntityScope();
     const confirmed = await Modal.confirm({
         title: 'Limpiar asistencias del día',
         message: `Se quitarán ${currentPlan.length} asistencia${currentPlan.length === 1 ? '' : 's'} del ${formatDateShort(selectedDate)}. Los filtros actuales definen el alcance.`,
@@ -2756,6 +2705,14 @@ window.clearVisibleAttendance = async () => {
         type: 'danger'
     });
     if (!confirmed) return;
+    const activeScope = peekEntityScope();
+    if (!isCurrent() || activeScope.enabled !== originalScope.enabled
+        || activeScope.projectId !== originalScope.projectId
+        || activeScope.defaultProjectId !== originalScope.defaultProjectId) {
+        showNotification('Cambió el contexto de asistencia. Vuelve a seleccionar los registros.', 'warning');
+        return;
+    }
+
 
     const employeesAtConfirmation = state.employees.filter(employee => visibleEmployeeIdSet.has(employee.id));
     const changes = buildClearVisibleAttendancePlan({
@@ -3744,19 +3701,8 @@ window.removeAttendance = (empId, dateStr) => {
         ? { ...state.attendance[key], positionHours: [...(state.attendance[key].positionHours || [])] }
         : null;
 
-    // ⚡ Fase 4 Paso 5: batchear la baja in-place + la coherencia + el cierre
-    // del contextMenu → 1 repintado (antes: uno por cada campo + el manual del final). La
-    // coherencia (financiera: present:false cambia las stats) va DENTRO del
-    // batch para que el repintado del cierre lea statsCache ya fresco.
-    // Judgment Day Fase 1 R1: antes esto era una mutación in-place sin tombstone
-    // (deletedAt nunca se seteaba) — mismo intento del usuario que toggleAttendance
-    // (uncheck) y deleteCurrentAttendance, que SÍ tombstonean. Sin deletedAt, las
-    // notas seguían visibles (NotesCenter/detalle del día filtran por deletedAt, no
-    // por .present — U2c) y el registro nunca entraba a la compactación de 60 días
-    // (U2d, que sólo mira deletedAt != null). tombstoneAttendanceWrite no zerea
-    // hoursWorked/overtimeHours/positionHours a propósito — un registro tombstoneado
-    // (present:false + deletedAt) ya se filtra como ausente en todos lados, igual
-    // que el patrón existente en toggleAttendance (línea ~1932).
+    // Agrupar baja, coherencia y cierre del menú. El tombstone conserva las
+    // horas y notas históricas, pero las excluye de los cálculos/listados activos.
     stateManager.batchSetState(() => {
         if (state.attendance[key]) {
             state.attendance[key] = tombstoneAttendanceWrite(state.attendance[key]);
@@ -3772,11 +3718,11 @@ window.removeAttendance = (empId, dateStr) => {
         prevRemoveAtt,
         `Eliminación de ${emp?.name || empId} (${dateStr})`,
         () => {
-            if (prevRemoveAtt) state.attendance[key] = stampAttendanceWrite(prevRemoveAtt); // U1b
+            if (prevRemoveAtt) state.attendance[key] = restoreAttendanceWrite(prevRemoveAtt, saveOptions.attendanceScope); // U1b
             invalidateEmployeeStats(empId);
             buildAttendanceIndex(dateStr);
         },
-        { saveOptions }
+        attendanceUndoOptions(saveOptions, key, empId)
     );
 
     document.querySelector('#root > .context-menu')?.remove();

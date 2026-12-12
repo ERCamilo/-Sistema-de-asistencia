@@ -17,7 +17,7 @@
  * con `now` destruiría la frescura que el merge LWW (U3) necesita comparar.
  */
 
-import { entityInScope, peekEntityScope } from '../projects/ProjectContext.js';
+import { entityInScope, peekEntityScope, effectiveProjectId } from '../projects/ProjectContext.js';
 
 /**
  * F1.5 (ADR-008) — NACIMIENTO: estampa el proyecto activo en un registro
@@ -60,6 +60,21 @@ export function stampAttendanceWrite(record, now = Date.now()) {
 }
 
 /**
+ * Undo is a restoration, not a birth. Preserve the effective ownership and
+ * the historical position assignments captured in the original snapshot.
+ * The current worksite/payroll settings must not relabel that snapshot.
+ */
+export function restoreAttendanceWrite(record, originalScope, now = Date.now()) {
+    const restored = { ...record, updatedAt: now };
+    if (originalScope?.enabled) {
+        const owner = effectiveProjectId(record, originalScope);
+        if (owner != null) restored.projectId = owner;
+    }
+    if (record.present === true) restored.deletedAt = null;
+    return restored;
+}
+
+/**
  * U2a — TOMBSTONE: marca un registro como borrado en vez de sacar la clave del
  * mapa. Un `delete state.attendance[key]` local NUNCA se propaga a la nube
  * (`setDoc merge:true` no borra claves de mapa) → el borrado resucita vía el
@@ -77,7 +92,7 @@ export function stampAttendanceWrite(record, now = Date.now()) {
  * @param {number} [now] - timestamp del borrado (default Date.now())
  * @returns {object} copia tombstoneada
  */
-export function tombstoneAttendanceWrite(record, now = Date.now()) {
+export function tombstoneAttendanceWrite(record, now = Date.now(), scope = peekEntityScope()) {
     const tomb = { ...record, present: false, deletedAt: now, updatedAt: now };
     // F1.5 micro-closure — regla congelada por Dirección: un tombstone hereda
     // el proyecto EFECTIVO del registro que elimina (projectId propio ?? el
@@ -87,7 +102,6 @@ export function tombstoneAttendanceWrite(record, now = Date.now()) {
     // scope filtering lo lleven al alcance correcto. Flag OFF o default sin
     // resolver ⇒ sin clave (paridad legacy exacta).
     if (record && !Object.prototype.hasOwnProperty.call(record, 'projectId')) {
-        const scope = peekEntityScope();
         if (scope.enabled && scope.defaultProjectId) tomb.projectId = scope.defaultProjectId;
     }
     return tomb;

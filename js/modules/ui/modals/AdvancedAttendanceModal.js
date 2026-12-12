@@ -11,11 +11,14 @@ import { Modal } from '../../components/Modal.js';
 import { debug } from '../../utils/Debug.js';
 import { saveApplicationData } from '../../services/PersistenceService.js';
 import { normalizeRegularHoursPerDay } from '../../utils/AttendanceHours.js';
-import { entityInScope } from '../../features/projects/ProjectContext.js';
-import { stampBirthProject } from '../../features/attendance/AttendanceRecordWriter.js';
+import { entityInScope, peekEntityScope } from '../../features/projects/ProjectContext.js';
+import { stampBirthProject, restoreAttendanceWrite } from '../../features/attendance/AttendanceRecordWriter.js';
 import { escapeHTML, escapeAttr } from '../../utils/Sanitize.js';
 import { safePositionColor } from '../../features/employees/PositionVisuals.js';
 import { toFiniteNumber } from '../../core/AppState.js';
+
+import { captureAttendanceUndo, restoreAttendanceSnapshot, snapshotAttendance } from '../../features/attendance/AttendanceUndoContext.js';
+import { UndoManager } from '../../utils/UndoManager.js';
 
 /**
  * ⚙️ CLASE: AdvancedAttendanceModal
@@ -34,16 +37,14 @@ export class AdvancedAttendanceModal {
 
         const dateKey = getDateKey(state.selectedDate);
         const key = `${emp.id}-${dateKey}`;
-        // F1.5: un registro de OTRO proyecto efectivo se ve como día vacío
-        // (guardar aquí crea uno nuevo del proyecto activo, no pisa el ajeno).
-        const storedAtt = state.attendance[key];
-        const att = (storedAtt && entityInScope(storedAtt)) ? storedAtt : {};
-        
-        // Si se fuerza multi-posición, asegurar un formato coherente si no existe
-        if (forceMultiPosition && (!att.positionHours || att.positionHours.length === 0)) {
-            att.present = true; // Por defecto si abren el modal detallado
-        }
-        
+        const attendanceScope = peekEntityScope();
+        const stored = state.attendance[key];
+        const att = stored && entityInScope(stored, attendanceScope) ? { ...stored } : {};
+        if (forceMultiPosition && !att.positionHours?.length) att.present = true;
+        const isCurrent = captureAttendanceUndo(state, [{ key, employeeId: emp.id }]);
+        const canSave = () => isCurrent() && entityInScope(emp, peekEntityScope())
+            && sameModalWorksite(attendanceScope, peekEntityScope());
+
         const modal = new Modal({
             title: '⚙️ Detalles de Asistencia',
             subtitle: emp.name,
@@ -63,7 +64,11 @@ export class AdvancedAttendanceModal {
                     class: 'btn-primary',
                     style: 'background: linear-gradient(135deg, #06b6d4, #10b981); color: white; border: none;',
                     onClick: function() { 
-                        if (saveAdvancedAttendance()) {
+                        if (!canSave()) {
+                            globalThis.showNotification?.('La asistencia cambió. Abre de nuevo el formulario.', 'warning');
+                            return;
+                        }
+                        if (saveAdvancedAttendance({ emp, dateKey, attendanceScope, form: this.element })) {
                             this.close();
                         }
                     }
@@ -214,76 +219,64 @@ export class AdvancedAttendanceModal {
 /**
  * 💾 Función para guardar los detalles (Mantenida para compatibilidad interna)
  */
-export function saveAdvancedAttendance() {
-    debug.log('🔵 Guardando asistencia avanzada...');
+function sameModalWorksite(before, after) {
+    return before.enabled === after.enabled && before.projectId === after.projectId
+        && before.defaultProjectId === after.defaultProjectId;
+}
 
-    const emp = state.selectedEmployee;
-    if (!emp) return false;
-
-    const dateKey = getDateKey(state.selectedDate);
-    const key = `${emp.id}-${dateKey}`;
-
-    const positionHours = [];
-    let totalHours = 0;
-    let totalOvertime = 0;
-
-    emp.positions.forEach(pid => {
-        const hoursInput = document.getElementById(`posHours_${pid}`);
-        const overtimeInput = document.getElementById(`posOvertime_${pid}`);
-
-        if (hoursInput) {
-            const hours = toFiniteNumber(hoursInput.value);
-            const overtime = toFiniteNumber(overtimeInput?.value);
-
-            if (hours > 0 || overtime > 0) {
-                positionHours.push({
-                    positionId: pid,
-                    hours: hours,
-                    overtimeHours: overtime
-                });
-                totalHours += hours;
-                totalOvertime += overtime;
-            }
-        }
+function readPositionHours(emp, form) {
+    const fields = new Map(Array.from(form.querySelectorAll('input[id]'), field => [field.id, field.value]));
+    const input = id => toFiniteNumber(fields.get(id));
+    return emp.positions.flatMap(positionId => {
+        const hours = input('posHours_' + positionId);
+        const overtimeHours = input('posOvertime_' + positionId);
+        return hours > 0 || overtimeHours > 0 ? [{ positionId, hours, overtimeHours }] : [];
     });
+}
 
-    const attendanceRecord = {
-        employeeId: emp.id,
-        date: dateKey,
-        present: totalHours > 0 || totalOvertime > 0,
-        hoursWorked: totalHours,
-        overtimeHours: totalOvertime,
-        positionHours: positionHours,
-        multiPosition: positionHours.length > 1,
-        isHoliday: isDayHoliday(state.selectedDate, getActivePayrollSettings(state).holidays),
-        notes: document.getElementById('notes')?.value || '',
-        selectedPosition: positionHours.length > 0 ? positionHours[0].positionId : (emp.positions?.[0] || null),
-        updatedAt: Date.now(),
-        lastAccessed: Date.now()
-    };
-    // F1.5 (ADR-008): el dueño del registro no cambia al editarlo. Si había
-    // registro con projectId propio, se conserva; si es un registro nuevo, se
-    // estampa el proyecto activo (no-op con flag OFF).
-    const previousAtt = state.attendance[key];
-    if (previousAtt && Object.prototype.hasOwnProperty.call(previousAtt, 'projectId')) {
-        attendanceRecord.projectId = previousAtt.projectId;
-    } else {
-        stampBirthProject(attendanceRecord);
+export function saveAdvancedAttendance({
+    emp = state.selectedEmployee,
+    dateKey = getDateKey(state.selectedDate),
+    attendanceScope = peekEntityScope(),
+    form = document
+} = {}) {
+    if (!emp) return false;
+    const key = `${emp.id}-${dateKey}`;
+    const previous = snapshotAttendance(state.attendance[key]);
+    if (previous && !entityInScope(previous, attendanceScope)) {
+        globalThis.showNotification?.('La asistencia pertenece a otra obra.', 'warning');
+        return false;
     }
 
-    // ⚡ Fase 4 Paso 5: batchear el write + la coherencia → 1 render (antes eran 2: el
-    // del set-trap + el render() explícito). FINANCIERO: hoursWorked/overtimeHours/present
-    // alimentan nómina, así que invalidateEmployeeStats + buildAttendanceIndex van DENTRO
-    // del batch → el único render del cierre lee statsCache.mtd ya fresco.
+    const positionHours = readPositionHours(emp, form);
+    const hoursWorked = positionHours.reduce((total, row) => total + row.hours, 0);
+    const overtimeHours = positionHours.reduce((total, row) => total + row.overtimeHours, 0);
+    const now = Date.now();
+    const next = {
+        employeeId: emp.id, date: dateKey, present: hoursWorked > 0 || overtimeHours > 0,
+        hoursWorked, overtimeHours, positionHours, multiPosition: positionHours.length > 1,
+        isHoliday: isDayHoliday(dateKey, getActivePayrollSettings(state).holidays),
+        notes: form.querySelector('#notes')?.value || '',
+        selectedPosition: positionHours[0]?.positionId ?? emp.positions[0] ?? null,
+        updatedAt: now, lastAccessed: now
+    };
+    const attendanceRecord = previous
+        ? restoreAttendanceWrite({ ...next, projectId: previous.projectId }, attendanceScope, now)
+        : stampBirthProject(next);
+    const saveOptions = { dateKey, attendanceScope };
     stateManager.batchSetState(() => {
         state.attendance[key] = attendanceRecord;
         invalidateEmployeeStats(emp.id);
         buildAttendanceIndex(dateKey);
     });
+    UndoManager.push(previous, `Detalles de ${emp.name}`, () => {
+        stateManager.batchSetState(() => {
+            state.attendance[key] = restoreAttendanceSnapshot(previous, state.attendance[key], attendanceScope);
+            invalidateEmployeeStats(emp.id);
+            buildAttendanceIndex(dateKey);
+        });
+    }, { saveOptions, isCurrent: captureAttendanceUndo(state, [{ key, employeeId: emp.id }]) });
 
-    // Sincronizar (Zonal Sync). Toast honesto del resultado real. El render lo agenda
-    // batchSetState al cerrar; se suelta el render() manual que duplicaba el repintado.
-    saveApplicationData({ dateKey, announce: 'Detalles guardados' });
-
+    saveApplicationData({ ...saveOptions, announce: 'Detalles guardados' });
     return true;
 }

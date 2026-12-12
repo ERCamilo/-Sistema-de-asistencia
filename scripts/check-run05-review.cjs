@@ -252,14 +252,22 @@ async function checkLoadingLogo(page) {
 }
 
 async function checkFilterFocus(page) {
-    await page.focus('.date-controls-compact .stepper-btn[data-value="0.5"]');
+    await page.evaluate(() => {
+        const bottom = sel => document.querySelector(sel).getBoundingClientRect().bottom;
+        window.scrollBy({ top: bottom('.attendance-toolbar .stepper-container') - bottom('.header') + 3,
+            behavior: 'instant' });
+    });
+    const stepper = '.date-controls-compact.visible .stepper-btn[data-value="0.5"]';
+    await page.waitForFunction(sel => document.querySelector(sel) && !document.querySelector('.attendance-split').inert,
+        { timeout: 4000 }, stepper);
+    await page.$eval(stepper, el => el.focus({ preventScroll: true }));
     await page.keyboard.press('Tab');
-    await sleep(250);
-    assert.ok(await page.evaluate(() => {
+    await page.waitForFunction(() => {
         const target = document.activeElement;
+        if (!target.matches('#day-stats button')) return false;
         const r = target.getBoundingClientRect();
-        return target.matches('#day-stats button') && target.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
-    }), 'Tab from the floating stepper must reveal the first filter');
+        return target.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    }, { timeout: 4000 });
     console.log('FILTER_FOCUS_PASS');
 }
 
@@ -397,6 +405,119 @@ const readRichRecords = page => page.evaluate(() => Object.values(window.App.sta
         employeeId, date, hoursWorked, overtimeHours, notes, positionHours
     })).sort((a, b) => a.employeeId.localeCompare(b.employeeId)));
 
+async function sampleDrawerMovement(page, reduced) {
+    await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: reduced ? 'reduce' : 'no-preference' }]);
+    return page.evaluate(async () => {
+        const startScroll = scrollY;
+        window.openAdvancedAttendance('emp-1');
+        const drawer = document.querySelector('.modal-drawer');
+        const width = drawer.offsetWidth;
+        const offset = () => Math.round(drawer.getBoundingClientRect().right - innerWidth);
+        const sample = async () => {
+            const values = [offset()];
+            const finish = performance.now() + 420;
+            while (performance.now() < finish && drawer.isConnected) {
+                await new Promise(requestAnimationFrame);
+                if (drawer.isConnected) values.push(offset());
+            }
+            return values;
+        };
+        const opening = await sample();
+        const focused = drawer.contains(document.activeElement);
+        const backdrop = getComputedStyle(drawer.parentElement).backdropFilter;
+        drawer.querySelector('[data-modal-close]').click();
+        const closing = await sample();
+        return { width, opening, closing, focused, backdrop,
+            scrollDrift: scrollY - startScroll, removed: !drawer.isConnected };
+    });
+}
+
+async function checkDrawerMotion(page, width) {
+    for (const reduce of [false, true]) {
+        const result = await sampleDrawerMovement(page, reduce);
+        const { opening, closing } = result;
+        assert.equal(result.backdrop, 'none');
+        assert.equal(result.scrollDrift, 0);
+        assert.equal(result.focused, true);
+        assert.equal(result.removed, true);
+        assert.ok(Math.abs(opening.at(-1)) <= 1, JSON.stringify(result));
+        if (reduce) {
+            assert.ok(opening.every(x => Math.abs(x) <= 1), JSON.stringify(result));
+        } else {
+            const between = x => x > 2 && x < result.width - 2;
+            assert.ok(opening[0] >= result.width - 2 && opening.filter(between).length >= 2, JSON.stringify(result));
+            assert.ok(closing.filter(between).length >= 2 && closing.at(-1) >= result.width - 2, JSON.stringify(result));
+            assert.ok(opening.every((x, i) => i === 0 || x <= opening[i - 1] + 1));
+            assert.ok(closing.every((x, i) => i === 0 || x >= closing[i - 1] - 1));
+        }
+        console.log('DRAWER_MOTION_PASS', width, reduce ? 'reduced' : 'normal');
+    }
+    await page.emulateMediaFeatures([]);
+}
+
+async function checkDrawerInterruptedOpening(page) {
+    await page.evaluate(() => {
+        window.openAdvancedAttendance('emp-1');
+        document.querySelector('.modal-drawer [data-modal-close]').click();
+        window.openAdvancedAttendance('emp-1');
+    });
+    await page.waitForFunction(() => document.querySelectorAll('.modal-drawer').length === 1);
+    assert.ok(await page.$eval('.modal-drawer', drawer => drawer.classList.contains('drawer-visible')
+        && drawer.contains(document.activeElement)));
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.modal-drawer', { hidden: true });
+    console.log('DRAWER_INTERRUPTED_OPENING_PASS');
+}
+
+async function waitForStoredAttendance(page, key, notes, hoursWorked) {
+    await page.waitForFunction(async (id, text, hours) => {
+        const { default: db } = await import('/js/modules/services/IndexedDBService.js');
+        const record = await db.get('attendance', id);
+        return record?.notes === text && record.hoursWorked === hours;
+    }, { timeout: 5000, polling: 100 }, key, notes, hoursWorked);
+}
+
+async function checkMultiPositionSave(page, original) {
+    const key = original.employeeId + '-' + original.date;
+    const picker = '.attendance-card-note[data-id="' + original.employeeId + '"]';
+    await page.waitForSelector(picker, { visible: true });
+    await page.$eval(picker, el => el.scrollIntoView({ block: 'center' }));
+    await page.waitForFunction(selector => {
+        const el = document.querySelector(selector);
+        const r = el?.getBoundingClientRect();
+        return !!r && el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    }, { timeout: 5000 }, picker);
+    await page.click(picker);
+    await page.waitForSelector('#advancedAttendanceForm');
+    const save = '.drawer-visible [data-button-index="1"]';
+    const ready = await page.waitForFunction(selector => {
+        const button = document.querySelector(selector);
+        const drawer = button?.closest('.modal-drawer');
+        if (!drawer || drawer.getAnimations().some(animation => animation.playState === 'running')) return false;
+        const rect = button.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0
+            && button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+    }, { timeout: 6000 }, save);
+    await ready.dispose();
+    assert.match(await page.$eval(save, el => el.textContent), /Guardar Cambios/);
+    await page.$eval('#posHours_pos-1', el => {
+        el.value = '7';
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await page.$eval('#notes', el => { el.value = 'Guardada desde el botón'; });
+    await page.click(save);
+    await page.waitForSelector('#advancedAttendanceForm', { hidden: true });
+    await waitForStoredAttendance(page, key, 'Guardada desde el botón', original.hoursWorked + 1);
+    await page.waitForSelector('#undo-toast.visible .undo-toast-btn');
+    await page.click('#undo-toast.visible .undo-toast-btn');
+    await waitForStoredAttendance(page, key, original.notes, original.hoursWorked);
+    await page.reload({ waitUntil: 'networkidle2' });
+    await page.waitForFunction(() => window.App?.state.isDataLoaded);
+    const restored = (await readRichRecords(page)).find(record => record.employeeId === original.employeeId);
+    assert.deepEqual(restored, original);
+    console.log('MULTI_POSITION_SAVE_UNDO_RELOAD_PASS');
+}
+
 async function checkRichRecords(browser, origin) {
     const context = await browser.createBrowserContext();
     const { page, errors } = await openApp(context, origin, { width: 1440, height: 844, count: 250 });
@@ -431,6 +552,11 @@ async function checkRichRecords(browser, origin) {
     await page.waitForFunction(() => document.querySelectorAll('[id^=week-row-]').length === 1);
     assert.match(await page.$eval('#week-totals-row', row => row.innerText), /10\.0h/);
     assert.deepEqual(await readRichRecords(page), before);
+    await page.evaluate(() => {
+        window.changeViewMode('day');
+        window.setSearchFilter('Persona 7');
+    });
+    await checkMultiPositionSave(page, before.find(record => record.employeeId === 'emp-7'));
     assert.deepEqual(errors, []);
     await context.close();
     console.log('RICH_RECORDS_PASS');
@@ -462,6 +588,10 @@ async function checkRichRecords(browser, origin) {
                 await page.setViewport({ width, height: 640, isMobile: true, hasTouch: true });
                 await checkPickerFit(page, '.attendance-toolbar', width, 100);
                 await checkFloating(page, width);
+            }
+            if (width === 390 || width === 1440) {
+                await checkDrawerMotion(page, width);
+                await checkDrawerInterruptedOpening(page);
             }
             if (width === 1440) await checkDetailCalendar(page);
             if (width === 390) await checkNavigationMenus(page);

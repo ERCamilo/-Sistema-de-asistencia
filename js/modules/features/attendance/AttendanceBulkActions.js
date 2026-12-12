@@ -1,4 +1,5 @@
-import { attendanceNoteFields, stampAttendanceWrite, tombstoneAttendanceWrite } from './AttendanceRecordWriter.js';
+import { peekEntityScope } from '../projects/ProjectContext.js';
+import { attendanceNoteFields, restoreAttendanceWrite, stampAttendanceWrite, tombstoneAttendanceWrite } from './AttendanceRecordWriter.js';
 
 function cloneAttendanceRecord(record) {
     if (!record) return null;
@@ -73,12 +74,12 @@ export function buildClearVisibleAttendancePlan({
 /**
  * Restores a bulk-operation snapshot through the same local-write choke point.
  */
-export function buildBulkUndoPlan(changes, attendance, now = Date.now()) {
+export function buildBulkUndoPlan(changes, attendance, now = Date.now(), scope = peekEntityScope()) {
     return changes.map(change => ({
         key: change.key,
         employeeId: change.employeeId,
         next: change.previous
-            ? stampAttendanceWrite(cloneAttendanceRecord(change.previous), now)
-            : tombstoneAttendanceWrite(attendance[change.key], now)
+            ? restoreAttendanceWrite(cloneAttendanceRecord(change.previous), scope, now)
+            : tombstoneAttendanceWrite(attendance[change.key], now, scope)
     }));
 }

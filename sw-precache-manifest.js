@@ -83,6 +83,7 @@ self.SW_PRECACHE_MANIFEST = [
     "./js/modules/features/attendance/AttendanceRecordWriter.js",
     "./js/modules/features/attendance/AttendanceService.js",
     "./js/modules/features/attendance/AttendanceSubmissionVersioning.js",
+    "./js/modules/features/attendance/AttendanceUndoContext.js",
     "./js/modules/features/attendance/HolidayService.js",
     "./js/modules/features/attendance/MiniAttendanceDraft.js",
     "./js/modules/features/attendance/MiniAttendanceEmployeeProposal.js",
