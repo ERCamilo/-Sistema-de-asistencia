@@ -9,8 +9,9 @@ import { startAppUpdates } from './modules/ui/AppUpdates.js';
 import { readPayrollClosuresForBackup, payrollClosureRestoreOptions } from './modules/features/payroll/PayrollClosureBackup.js';
 import { beginFullImportIsolation, endFullImportIsolation, resumeSuspendedSaveOptions, beginLocalDataWipe, isLocalDataWipeInProgress } from './modules/services/PersistenceService.js';
 import { installCrossTabDatasetGuard } from './modules/services/CrossTabDatasetGuard.js';
-import FirebaseService from './modules/services/FirebaseService.js';
-import { saveApplicationData, saveToIndexedDB, loadApplicationData, validateDataIntegrity, prepareDataForNewAccount, createAutoBackup, restoreAutoBackup, sanitizePositions, purgeMergedPositionsFromLocalStore, loadDemoDataIntoDB, drainMainSyncOutboxUntilEmpty, retryFailedCloudSync, ensureAttendanceRange } from './modules/services/PersistenceService.js';
+import FirebaseService, { getAttendanceReadContext } from './modules/services/FirebaseService.js';
+import { createAttendanceSubscription } from './modules/services/AttendanceSubscription.js';
+import { saveApplicationData, saveToIndexedDB, loadApplicationData, validateDataIntegrity, prepareDataForNewAccount, createAutoBackup, restoreAutoBackup, sanitizePositions, purgeMergedPositionsFromLocalStore, loadDemoDataIntoDB, drainMainSyncOutboxUntilEmpty, retryFailedCloudSync, ensureAttendanceRange, stampDatasetEpochOptions } from './modules/services/PersistenceService.js';
 import { hydrateApplicationAndInitializeWeather } from './modules/core/StartupOrchestrator.js';
 import { attendanceSyncTracker } from './modules/services/AttendanceSyncTracker.js';
 import { BatchedSaver, shouldReleaseApplyingFlag } from './modules/utils/BatchedSaver.js';
@@ -2247,21 +2248,27 @@ function selectedAttendanceRange(date) {
     return { startDate, endDate };
 }
 
-function isSelectedAttendanceRangeCached({ startDate, endDate }) {
-    const [cachedStart, cachedEnd] = String(state._currentSubRange || '').split('_');
-    return cachedStart && startDate >= cachedStart && endDate <= cachedEnd;
+const attendanceSubscription = createAttendanceSubscription({
+    subscribe: options => FirebaseService.subscribeToAttendanceZonal(options),
+    context: attendanceSubscriptionContext
+});
+
+function attendanceSubscriptionContext() {
+    return JSON.stringify([getAttendanceReadContext(), stampDatasetEpochOptions().__datasetEpoch]);
+}
+
+function isSelectedAttendanceRangeCached(range) {
+    return attendanceSubscription.covers(range);
 }
 
 async function _ensureSelectedAttendanceRange(date = state.selectedDate) {
     const range = selectedAttendanceRange(date);
     if (isSelectedAttendanceRangeCached(range)) return true;
-    const { startDate, endDate } = range;
-
     try {
-        await ensureAttendanceRange(startDate, endDate);
+        await ensureAttendanceRange(range.startDate, range.endDate, { requireComplete: true });
         return true;
     } catch (error) {
-        console.warn('No se pudo cargar el rango histórico solicitado:', error);
+        console.warn('No se pudo confirmar el rango de asistencia:', error);
         showNotification('No se pudo cargar el período completo. Se conserva la fecha y los datos disponibles.', 'error');
         return false;
     }
@@ -2277,22 +2284,22 @@ function resolveNextAttendanceDate(days) {
             const targetIdx = currentIdx + days;
             if (targetIdx >= 0 && targetIdx < periodInfo.totalSubdivisions) {
                 // Dentro del mismo período: saltar al inicio de la subdivisión destino
-                nextDate = DateUtils.addDays(periodInfo.cycleStart, targetIdx * 7);
+                nextDate = DateUtils.addDays(getDateKey(periodInfo.cycleStart), targetIdx * 7);
             } else if (days > 0) {
                 // Fin del período: avanzar a la primera subdivisión del siguiente ciclo de nómina
-                nextDate = DateUtils.addDays(periodInfo.cycleStart, periodInfo.totalPeriodDays);
+                nextDate = DateUtils.addDays(getDateKey(periodInfo.cycleStart), periodInfo.totalPeriodDays);
             } else {
                 // Inicio del período: retroceder a la última subdivisión del período anterior
-                const prevCycleLastDay = DateUtils.addDays(periodInfo.cycleStart, -1);
+                const prevCycleLastDay = DateUtils.addDays(getDateKey(periodInfo.cycleStart), -1);
                 const prevInfo = typeof window.getPeriodViewDates === 'function' ? window.getPeriodViewDates(prevCycleLastDay) : null;
                 nextDate = prevInfo?.periodStart || prevCycleLastDay;
             }
         } else {
             const stepDays = periodInfo?.hasPagination ? 21 : (periodInfo?.dates?.length || 7);
-            nextDate = DateUtils.addDays(state.selectedDate, days * stepDays);
+            nextDate = DateUtils.addDays(getDateKey(state.selectedDate), days * stepDays);
         }
     } else {
-        nextDate = DateUtils.addDays(state.selectedDate, days);
+        nextDate = DateUtils.addDays(getDateKey(state.selectedDate), days);
     }
 
     return nextDate;
@@ -2322,52 +2329,141 @@ function setAttendanceDateBusy(busy, showStatus = busy) {
     split.before(status);
 }
 
+let attendanceDateLocked = false;
+let attendanceDateRecovery = null;
+
 function renderAttendanceDate() {
-    return new Promise(resolve => {
-        eventBus.once('render:complete', resolve);
-        render();
+    return new Promise((resolve, reject) => {
+        const complete = eventBus.on('render:complete', () => finish(resolve));
+        const failed = eventBus.on('render:error', error => finish(reject, error));
+        const timer = setTimeout(() => finish(reject, new Error('La vista de asistencia no terminó de dibujarse.')), 8000);
+        let settled = false;
+        function finish(settle, value) {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            queueMicrotask(() => { complete(); failed(); settle(value); });
+        }
+        try {
+            render();
+        } catch (error) {
+            finish(reject, error);
+        }
     });
 }
 
-async function navigateAttendanceDate(nextDate, { closePicker = false, today = false, detail = false } = {}) {
-    if (attendanceDatePending) return;
-    const context = JSON.stringify([auth.currentUser?.uid, peekEntityScope(), state.activeTab, state.viewMode, state.selectedDate]);
+const attendanceDateFields = [
+    'selectedDate', 'today', 'attendanceDetailCalendarMonth', 'attendanceDetailPanelTab', 'showDatePicker', 'datePickerTarget'
+];
+
+function captureAttendanceDateFields() {
+    return Object.fromEntries(attendanceDateFields.map(field => {
+        const value = state[field];
+        return [field, value instanceof Date ? new Date(value) : value];
+    }));
+}
+
+function attendanceDateContext() {
+    return JSON.stringify([attendanceSubscriptionContext(), peekEntityScope(), state.activeTab, state.viewMode, state.attendanceWeekSpan]);
+}
+
+function finishAttendanceDateRecovery() {
+    if (!attendanceDateRecovery) return;
+    const restoreFocus = attendanceDateRecovery.contains(document.activeElement);
+    attendanceDateRecovery.remove();
+    attendanceDateRecovery = null;
+    if (!attendanceDatePending) setAttendanceDateBusy(false);
+    if (restoreFocus && state.activeTab === 'attendance') {
+        document.querySelector('.attendance-toolbar [data-att-action="toggle-date-picker"]')?.focus({ preventScroll: true });
+    }
+}
+
+function offerAttendanceDateRecovery() {
+    if (attendanceDateRecovery || state.activeTab !== 'attendance') return;
+    const panel = document.createElement('div');
+    panel.className = 'attendance-date-recovery';
+    const message = document.createElement('p');
+    message.setAttribute('role', 'alert');
+    message.textContent = 'No se pudo mostrar Asistencia. Reintenta para actualizar la vista.';
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.className = 'btn btn-primary';
+    retry.textContent = 'Reintentar vista';
+    retry.addEventListener('click', async () => {
+        retry.disabled = true;
+        try { await renderAttendanceDate(); }
+        catch (error) { console.warn('No se pudo recuperar la vista de asistencia:', error); }
+        finally { retry.disabled = false; }
+    });
+    panel.append(message, retry);
+    attendanceDateRecovery = panel;
+    document.body.append(panel);
+    retry.focus({ preventScroll: true });
+}
+
+function applyAttendanceDate(nextDate, { closePicker, today, detail }) {
+    stateManager.batchSetState(() => {
+        state.selectedDate = nextDate;
+        if (today) state.today = nextDate;
+        if (detail) {
+            state.attendanceDetailCalendarMonth = new Date(nextDate.getFullYear(), nextDate.getMonth(), 1);
+            state.attendanceDetailPanelTab = 'hours';
+        }
+        if (closePicker) {
+            state.showDatePicker = false;
+            state.datePickerTarget = null;
+        }
+    }, { render: false });
+}
+
+async function recoverAttendanceDate(previous, matches) {
+    if (matches()) stateManager.silentSetState(previous);
+    try {
+        await renderAttendanceDate();
+        showNotification('No se pudo mostrar la fecha. Puedes volver a seleccionarla.', 'warning');
+    } catch (error) {
+        console.warn('No se pudo recuperar la vista de asistencia:', error);
+        offerAttendanceDateRecovery();
+    }
+}
+
+async function navigateAttendanceDate(nextDate, options = {}) {
+    if (attendanceDatePending || attendanceDateRecovery) return;
+    const context = attendanceDateContext();
+    const previous = captureAttendanceDateFields();
+    const matches = date => context === attendanceDateContext()
+        && getDateKey(state.selectedDate) === getDateKey(date);
     const needsRange = !isSelectedAttendanceRangeCached(selectedAttendanceRange(nextDate));
     const focused = document.activeElement;
     attendanceDatePending = true;
     attendanceDateLoading = needsRange;
-    let locked = needsRange;
+    attendanceDateLocked = needsRange;
     try {
         if (needsRange) setAttendanceDateBusy(true);
         const ok = await _ensureSelectedAttendanceRange(nextDate);
-        if (!ok || context !== JSON.stringify([auth.currentUser?.uid, peekEntityScope(), state.activeTab, state.viewMode, state.selectedDate])) return;
-        locked = true;
+        if (!ok || !matches(previous.selectedDate)) return;
+        attendanceDateLocked = true;
         setAttendanceDateBusy(true, needsRange);
-        stateManager.batchSetState(() => {
-            state.selectedDate = nextDate;
-            if (today) state.today = nextDate;
-            if (detail) {
-                state.attendanceDetailCalendarMonth = new Date(nextDate.getFullYear(), nextDate.getMonth(), 1);
-                state.attendanceDetailPanelTab = 'hours';
-            }
-            if (closePicker) {
-                state.showDatePicker = false;
-                state.datePickerTarget = null;
-            }
-        });
+        applyAttendanceDate(nextDate, options);
+        attendanceDateLoading = false;
+        try {
+            await renderAttendanceDate();
+        } catch (error) {
+            console.warn('No se pudo dibujar la fecha solicitada:', error);
+            await recoverAttendanceDate(previous, () => matches(nextDate));
+            return;
+        }
+        if (!matches(nextDate)) return;
         saveApplicationData();
         window.updateAttendanceSubscription?.();
-        attendanceDateLoading = false;
-        await renderAttendanceDate();
     } finally {
+        const wasLocked = attendanceDateLocked;
         attendanceDatePending = false;
         attendanceDateLoading = false;
-        if (locked) {
-            setAttendanceDateBusy(false);
-            if (focused?.isConnected && state.activeTab === 'attendance' && document.activeElement === document.body) {
-                focused.focus({ preventScroll: true });
-            }
-        }
+        attendanceDateLocked = false;
+        if (wasLocked) setAttendanceDateBusy(Boolean(attendanceDateRecovery), false);
+        if (!attendanceDateRecovery && focused?.isConnected && state.activeTab === 'attendance'
+            && document.activeElement === document.body) focused.focus({ preventScroll: true });
     }
 }
 
@@ -2375,7 +2471,7 @@ window.changeDate = async (days) => navigateAttendanceDate(resolveNextAttendance
 
 window.changePeriodPage = async (delta) => {
     const jumpDays = (parseInt(delta, 10) || 0) * (window.innerWidth < 1024 ? 7 : 21);
-    return navigateAttendanceDate(DateUtils.addDays(state.selectedDate, jumpDays));
+    return navigateAttendanceDate(DateUtils.addDays(getDateKey(state.selectedDate), jumpDays));
 };
 
 window.changeAttendanceWeekSpan = async (val) => {
@@ -7184,6 +7280,96 @@ function _initOutgoingConflictGuard() {
 // 🚀 INICIALIZACIÓN DE LA APLICACIÓN
 // ============================================
 
+function dropShortAttendanceKeys(records) {
+    for (const record of Object.values(records)) {
+        const shortKey = record.employeeId;
+        if (state.attendance[shortKey]) delete state.attendance[shortKey];
+    }
+}
+
+async function applyInitialZonalAttendance(allAttendance, isCurrent, shouldRender) {
+    if (!isCurrent() || isDownloadPaused()) return false;
+    window._isApplyingRemoteData = true;
+    armApplyingFlagWatchdog();
+    try {
+        dropShortAttendanceKeys(allAttendance);
+        state.attendance = mergeAttendanceRecords(state.attendance, allAttendance);
+        Object.keys(allAttendance).forEach(key => window._attendanceBatchedSaver.add(key.slice(-10)));
+
+        // The integrity check can await the outbox. Keep stats and the index in sync before publishing readiness.
+        armApplyingFlagWatchdog();
+        const fixes = await validateDataIntegrity('zonal-initial');
+        if (!isCurrent()) return false;
+        if (fixes > 0) {
+            setTimeout(() => {
+                if (isCurrent() && !window._isApplyingRemoteData) {
+                    saveApplicationData({ force: true, diagnosticReason: 'post-integrity' });
+                }
+            }, 600);
+        }
+        invalidateAllStats();
+        buildAttendanceIndex();
+        if (shouldRender()) render();
+        return true;
+    } finally {
+        if (isCurrent() && !window._attendanceBatchedSaver.isActive) window._isApplyingRemoteData = false;
+    }
+}
+
+function applyZonalAttendanceChange(dateKey, records) {
+    if (isDownloadPaused()) return;
+    window._isApplyingRemoteData = true;
+    armApplyingFlagWatchdog(); // R3: red de seguridad si el flush no corre
+
+    dropShortAttendanceKeys(records);
+
+    state.attendance = mergeAttendanceRecords(state.attendance, records); // U3: merge LWW por-registro
+    // Una sola fecha (hot path por tick) → coherencia GRANULAR:
+    // invalidar solo los empleados tocados (por employeeId, NO split de clave)
+    // y reconstruir el bucket de ESTE día. NUNCA invalidateAllStats acá.
+    Object.values(records).forEach(r => { if (r.employeeId) invalidateEmployeeStats(r.employeeId); });
+    buildAttendanceIndex(dateKey);
+    // ⚡ Persistir vía BatchedSaver: si llegan N dateKeys en ráfaga
+    // (típico al arrancar), todos se persisten con una sola escritura.
+    window._attendanceBatchedSaver.add(dateKey);
+
+    // Actualización Zonal
+    const selectedDateKey = getDateKey(state.selectedDate);
+    const recordList = Object.values(records);
+
+    if (dateKey === selectedDateKey && state.activeTab === 'attendance' && state.viewMode === 'day') {
+        recordList.forEach(record => {
+            if (record.employeeId) window.updateEmployeeRow?.(record.employeeId);
+        });
+    } else if (state.activeTab === 'attendance' && state.viewMode === 'week') {
+        const week = getWeekDates(new Date(state.selectedDate));
+        if (week.some(d => getDateKey(d) === dateKey)) {
+            recordList.forEach(record => {
+                if (record.employeeId) window.updateWeekRow?.(record.employeeId);
+            });
+            window.updateWeekTotals?.();
+        }
+    } else {
+        render();
+    }
+}
+
+function refreshAttendanceSubscription(isAuthCurrent, shouldRender) {
+    if (!isAuthCurrent()) return;
+    const date = parseDate(state.selectedDate);
+    const year = date.getFullYear();
+    const month = date.getMonth();
+    attendanceSubscription.start({
+        startDate: getDateKey(new Date(year, month - 1, 1)),
+        endDate: getDateKey(new Date(year, month + 2, 0)),
+        onInitialLoad: (records, isCurrent) => applyInitialZonalAttendance(records,
+            () => isCurrent() && isAuthCurrent(), shouldRender),
+        onModified: (dateKey, records) => { if (isAuthCurrent()) applyZonalAttendanceChange(dateKey, records); },
+        onError: error => console.warn('No se pudo aplicar la suscripción de asistencia:', error)
+    });
+    window._attendanceUnsubscribe = attendanceSubscription.stop;
+}
+
 (async function initializeApp() {
     // Banner de versión solo en debug mode (window.debug.enable() para activar)
     debug.log('🚀 ========================================');
@@ -7900,163 +8086,8 @@ function _initOutgoingConflictGuard() {
                     }
                 });
 
-                // ⚡ OPTIMIZACIÓN ZONAL & FASE 3: Suscripción Dinámica por Rango
-                window.updateAttendanceSubscription = function () {
-                    if (!_isCurrentAuthCallback()) return;
-                    if (window._attendanceUnsubscribe) {
-                        window._attendanceUnsubscribe();
-                    }
-
-                    // Calcular rango: Mes actual +- 1 mes para suavidad
-                    const date = new Date(state.selectedDate);
-                    const startOfMonth = new Date(date.getFullYear(), date.getMonth() - 1, 1);
-                    const endOfMonth = new Date(date.getFullYear(), date.getMonth() + 2, 0);
-
-                    const startDate = getDateKey(startOfMonth);
-                    const endDate = getDateKey(endOfMonth);
-
-                    // Evitar suscripciones redundantes si el rango no ha cambiado significativamente
-                    if (state._currentSubRange === `${startDate}_${endDate}`) return;
-                    state._currentSubRange = `${startDate}_${endDate}`;
-
-                    window._attendanceUnsubscribe = FirebaseService.subscribeToAttendanceZonal({
-                        startDate,
-                        endDate,
-                        // Judgment Day Fase 1 R1: validateDataIntegrity() es ahora async
-                        // (U2d consulta el outbox antes de compactar tombstones) — este
-                        // callback pasa a async/await. subscribeToAttendanceZonal invoca
-                        // onInitialLoad(allAttendance) fire-and-forget (no espera su retorno).
-                        onInitialLoad: async (allAttendance) => {
-                            if (!_isCurrentAuthCallback()) return;
-                            if (isDownloadPaused()) {
-                                debug.log('⏸️ Descarga pausada — carga inicial de asistencia ignorada.');
-                                return;
-                            }
-                            window._isApplyingRemoteData = true;
-                            armApplyingFlagWatchdog(); // R3: red de seguridad si el flush no corre
-
-                            // 🛡️ LIMPIEZA DE ESTADO: Eliminar claves "cortas" (solo id) o inconsistentes
-                            // Deben quedar claves con formato: employeeId-dateKey
-                            const entries = Object.entries(allAttendance);
-                            entries.forEach(([key, record]) => {
-                                const shortKey = record.employeeId;
-                                if (state.attendance[shortKey]) {
-                                    delete state.attendance[shortKey];
-                                }
-                            });
-
-                            state.attendance = mergeAttendanceRecords(state.attendance, allAttendance); // U3: merge LWW por-registro
-                            // ⚡ Persistir asistencia remota usando BatchedSaver
-                            // (acumula con onModified si llegan también en ráfaga)
-                            Object.keys(allAttendance).forEach(key => {
-                                const dateKey = key.split('-').slice(-3).join('-'); // YYYY-MM-DD
-                                window._attendanceBatchedSaver.add(dateKey);
-                            });
-
-                            // 🛡️ POST-SYNC INTEGRITY GUARD (2026-05-20)
-                            // Attendance records may carry orphan positionHours / selectedPosition
-                            // from before the position was deleted. Clean them here so the next
-                            // mirror-sync save uploads a sanitized version to the cloud.
-                            //
-                            // Judgment Day Fase 1 R3: re-armar el watchdog ANTES de la
-                            // suspensión. Su timer de 4s arrancó al inicio del handler y el
-                            // trabajo síncrono previo (limpieza shortKey + merge LWW + loop
-                            // del BatchedSaver) ya consumió parte del presupuesto — si el
-                            // await de abajo (lectura de IndexedDB del outbox, U2d) tardara
-                            // más que el resto, el watchdog liberaría _isApplyingRemoteData
-                            // a MITAD de la sección crítica, reabriendo la ventana que el
-                            // fix R2 cerró. Re-armar acá le da presupuesto completo.
-                            armApplyingFlagWatchdog();
-                            const attendanceFixes = await validateDataIntegrity('zonal-initial');
-                            if (!_isCurrentAuthCallback()) {
-                                window._isApplyingRemoteData = false;
-                                return;
-                            }
-                            if (attendanceFixes > 0) {
-                                debug.log(`🛡️ Zonal initial load: ${attendanceFixes} orphan(s) sanitized in attendance`);
-                                // Use a one-tick delay so the flag clears first via BatchedSaver
-                                setTimeout(() => {
-                                    if (!window._isApplyingRemoteData) {
-                                        saveApplicationData({ force: true, diagnosticReason: 'post-integrity' });
-                                    }
-                                }, 600);
-                            }
-
-                            // Carga inicial = reemplazo de muchas fechas → coherencia TOTAL,
-                            // sincrónica antes del render y DESPUÉS de validateDataIntegrity
-                            // (que muta hoursWorked in-place). Nunca diferir a BatchedSaver.
-                            invalidateAllStats();
-                            buildAttendanceIndex();
-
-                            // Judgment Day Fase 1 Ronda 2: reubicado desde justo después del
-                            // BatchedSaver.add loop (antes del `await validateDataIntegrity()`
-                            // de arriba). validateDataIntegrity() es async y suspende acá de
-                            // verdad — bajar el flag ANTES de ese await dejaba una ventana real
-                            // (sin necesitar timing adversarial) donde otro código podía leer
-                            // `_isApplyingRemoteData === false` y asumir "seguro leer" mientras
-                            // state.attendance ya tenía los registros zonales fusionados pero
-                            // state.attendanceByDate / los caches de stats todavía eran viejos
-                            // (invalidateAllStats/buildAttendanceIndex corren recién acá abajo).
-                            // Si onInitialLoad no añadió nada (sin records), liberar flag manualmente
-                            // JD2#1: isActive (no hasScheduledFlush) — también cubre
-                            // un flush EN VUELO (_isFlushing). hasScheduledFlush sólo
-                            // mira _idleHandle y daría false apenas arranca _doFlush,
-                            // liberando el flag mientras la escritura sigue en curso.
-                            if (!window._attendanceBatchedSaver.isActive) {
-                                window._isApplyingRemoteData = false;
-                            }
-
-                            if (!isInitialLoad) render();
-                        },
-                        onModified: (dateKey, records) => {
-                            if (!_isCurrentAuthCallback()) return;
-                            if (isDownloadPaused()) {
-                                debug.log(`⏸️ Descarga pausada — modificación de asistencia [${dateKey}] ignorada.`);
-                                return;
-                            }
-                            window._isApplyingRemoteData = true;
-                            armApplyingFlagWatchdog(); // R3: red de seguridad si el flush no corre
-
-                            // 🛡️ LIMPIEZA DE ESTADO: Evitar duplicidad si Firebase envía claves incoherentes
-                            Object.values(records).forEach(record => {
-                                const shortKey = record.employeeId;
-                                if (state.attendance[shortKey]) {
-                                    delete state.attendance[shortKey];
-                                }
-                            });
-
-                            state.attendance = mergeAttendanceRecords(state.attendance, records); // U3: merge LWW por-registro
-                            // Una sola fecha (hot path por tick) → coherencia GRANULAR:
-                            // invalidar solo los empleados tocados (por employeeId, NO split de clave)
-                            // y reconstruir el bucket de ESTE día. NUNCA invalidateAllStats acá.
-                            Object.values(records).forEach(r => { if (r.employeeId) invalidateEmployeeStats(r.employeeId); });
-                            buildAttendanceIndex(dateKey);
-                            // ⚡ Persistir vía BatchedSaver: si llegan N dateKeys en ráfaga
-                            // (típico al arrancar), todos se persisten con una sola escritura.
-                            window._attendanceBatchedSaver.add(dateKey);
-
-                            // Actualización Zonal
-                            const selectedDateKey = getDateKey(state.selectedDate);
-                            const recordList = Object.values(records);
-
-                            if (dateKey === selectedDateKey && state.activeTab === 'attendance' && state.viewMode === 'day') {
-                                recordList.forEach(record => {
-                                    if (record.employeeId) window.updateEmployeeRow?.(record.employeeId);
-                                });
-                            } else if (state.activeTab === 'attendance' && state.viewMode === 'week') {
-                                const week = getWeekDates(new Date(state.selectedDate));
-                                if (week.some(d => getDateKey(d) === dateKey)) {
-                                    recordList.forEach(record => {
-                                        if (record.employeeId) window.updateWeekRow?.(record.employeeId);
-                                    });
-                                    window.updateWeekTotals?.();
-                                }
-                            } else {
-                                render();
-                            }
-                        }
-                    });
-                };
+                window.updateAttendanceSubscription = () =>
+                    refreshAttendanceSubscription(_isCurrentAuthCallback, () => !isInitialLoad);
 
                 // Iniciar primera suscripción
                 window.updateAttendanceSubscription();
@@ -8206,6 +8237,9 @@ function initBackToTop() {
         if (event.target.id === 'day-view-list') scheduleCompactControls();
     }, { capture: true, passive: true });
     eventBus.on('render:complete', scheduleCompactControls);
-    eventBus.on('render:complete', () => { if (attendanceDateLoading) setAttendanceDateBusy(true); });
+    eventBus.on('render:complete', () => {
+        if (attendanceDateRecovery) finishAttendanceDateRecovery();
+        if (attendanceDateLocked) setAttendanceDateBusy(true, attendanceDateLoading);
+    });
     syncBackToTopForCurrentScroll();
 }

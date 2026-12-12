@@ -26,7 +26,7 @@ describe('twelve-month attendance retention wiring', () => {
         expect(loader).toContain('await indexedDBService.getAttendanceByDateRange(startDate, endDate)');
         expect(loader).toContain('FirebaseService.getAttendanceRange(startDate, endDate)');
         expect(loader).toContain('mergeAttendanceRecords(local, remote)');
-        expect(loader).toMatch(/if \(!Object\.keys\(local\)\.length\) throw error;/);
+        expect(loader).toMatch(/if \(requireComplete \|\| !Object\.keys\(local\)\.length\) throw error;/);
         const method = IDB.match(/async getAttendanceByDateRange\([\s\S]*?\n    }/)?.[0] || '';
         expect(method).toContain(".index('date')");
         expect(method).toContain('IDBKeyRange.bound(startDate, endDate)');

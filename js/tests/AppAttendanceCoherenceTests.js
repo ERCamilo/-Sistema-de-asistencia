@@ -315,7 +315,7 @@ testRunner.addSuite("app.js — Coherencia de asistencia (contrato, Fase 4 Paso 
         // Judgment Day Fase 1 R1: onInitialLoad pasó a `async (allAttendance) =>`
         // (validateDataIntegrity() ahora es async) — el anchor debe reflejar el
         // `async` para seguir acotando el mismo bloque.
-        const body = between('onInitialLoad: async (allAttendance) =>', 'onModified:');
+        const body = between('async function applyInitialZonalAttendance', 'function applyZonalAttendanceChange');
         // Cap 5800 (era 4900, antes 3900): R2 reubicó el reset de
         // _isApplyingRemoteData al final del callback y R3 sumó el re-armado
         // del watchdog antes del await (+comentarios explicativos). Medido:
@@ -344,9 +344,9 @@ testRunner.addSuite("app.js — Coherencia de asistencia (contrato, Fase 4 Paso 
     // stats/índice todavía desactualizados (invalidateAllStats/buildAttendanceIndex
     // corren recién después). El reset debe quedar DESPUÉS de buildAttendanceIndex().
     "Firebase onInitialLoad reubica el reset de _isApplyingRemoteData DESPUÉS del await validateDataIntegrity y de buildAttendanceIndex (Judgment Day Fase 1 R2)"() {
-        const body = between('onInitialLoad: async (allAttendance) =>', 'onModified:');
+        const body = between('async function applyInitialZonalAttendance', 'function applyZonalAttendanceChange');
         testRunner.assert(body.length > 0, 'debe existir el cuerpo de onInitialLoad');
-        const awaitIdx = body.indexOf('await validateDataIntegrity()');
+        const awaitIdx = body.indexOf("await validateDataIntegrity('zonal-initial')");
         const buildIdx = body.search(/buildAttendanceIndex\(\s*\)/);
         const resetIdx = body.indexOf('window._isApplyingRemoteData = false;', buildIdx);
         testRunner.assert(
@@ -373,11 +373,11 @@ testRunner.addSuite("app.js — Coherencia de asistencia (contrato, Fase 4 Paso 
     // Re-armar el watchdog justo antes del await le da a la sección awaiteada
     // su presupuesto completo de 4s.
     "Firebase onInitialLoad re-arma el watchdog ANTES del await de validateDataIntegrity (Judgment Day Fase 1 R3)"() {
-        const body = between('onInitialLoad: async (allAttendance) =>', 'onModified:');
+        const body = between('async function applyInitialZonalAttendance', 'function applyZonalAttendanceChange');
         testRunner.assert(body.length > 0, 'debe existir el cuerpo de onInitialLoad');
         const lastWatchdogIdx = body.lastIndexOf('armApplyingFlagWatchdog()');
         const addLoopIdx = body.indexOf('_attendanceBatchedSaver.add(');
-        const awaitIdx = body.indexOf('await validateDataIntegrity()');
+        const awaitIdx = body.indexOf("await validateDataIntegrity('zonal-initial')");
         testRunner.assert(
             lastWatchdogIdx !== -1 && addLoopIdx !== -1 && awaitIdx !== -1,
             'deben existir el watchdog, el loop del BatchedSaver y el await de validateDataIntegrity'
@@ -389,7 +389,7 @@ testRunner.addSuite("app.js — Coherencia de asistencia (contrato, Fase 4 Paso 
     },
 
     "Firebase onModified mantiene coherencia GRANULAR (por empleado + bucket del día, sin total)"() {
-        const body = between('onModified: (dateKey, records) =>', 'Iniciar primera suscripción');
+        const body = between('function applyZonalAttendanceChange', 'function refreshAttendanceSubscription');
         // Cap 3400 (era 3200): cuerpo medido en 3200; el límite detecta anchors demasiado amplios.
         testRunner.assert(body.length > 0 && body.length < 3400, 'el cuerpo de onModified debe acotarse bien');
         testRunner.assert(body.includes('buildAttendanceIndex(dateKey)'), 'debe reconstruir GRANULAR el bucket del día');

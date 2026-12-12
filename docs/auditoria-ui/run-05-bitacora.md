@@ -190,3 +190,12 @@ Para rangos pendientes se reutilizan el casco y el anillo de la pantalla inicial
 
 Chromium midió 0 px de desplazamiento adicional de los filtros y del primer empleado en nueve combinaciones de pantalla y escala, al bajar, subir y volver a bajar. Los cuatro anchos pasaron la comprobación del logo y su retirada. Se comprobó además en 356 px con demora simulada de tres segundos. Pasaron las 8225 pruebas de Jest con el aviso de cierre de un worker. La repetición con detección de recursos abiertos pasó 17/17 sin aviso. Versión 1.7.186.
 - Las 19 comprobaciones de Chromium del workflow pasaron en A2.
+
+## H15 y H16 — Disponibilidad de fechas y recuperación de la vista
+
+- La suscripción conserva la escucha si se repite el mismo rango. Solo declara disponibles las fechas tras aplicar la primera respuesta del servidor, incluso si está vacía. Las respuestas tardías se descartan al cambiar la sesión, el conjunto de datos o, en lecturas explícitas, la obra.
+- Si hay sesión, la navegación a un rango no verificado conserva la fecha anterior cuando el servidor falla o solo devuelve su caché. Los dispositivos sin cuenta siguen cargando desde IndexedDB. El acceso a un rango ya confirmado en memoria mantiene la navegación rápida.
+- El render comunica errores a la navegación de fechas. Un fallo restaura los campos de la fecha anterior y evita guardarlos o cambiar la suscripción. Si también falla la recuperación, el botón «Reintentar vista» permite recobrar la interfaz y solo deja editar al completarse el render.
+- El cálculo de la fecha siguiente usa una clave de fecha para evitar que la utilidad de calendario modifique el objeto Date de la selección actual.
+
+La versión 1.7.190 pasó 8258 pruebas de Jest y las 19 comprobaciones de Chromium del workflow. Axe-core no detectó infracciones en Asistencia a 320, 390 y 1440 px con texto al 100 % y al 200 %. La lectura remota se verificó con Firebase simulado. La recuperación se probó en Chromium inyectando un fallo de actualización del DOM y usando el botón de reintento.

@@ -252,7 +252,9 @@ async function checkLoadingLogo(page) {
 }
 
 async function checkFilterFocus(page) {
-    await page.evaluate(() => {
+    await page.evaluate(async () => {
+        // Let the follow-up render from saving the selected date settle before targeting the floating controls.
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         const bottom = sel => document.querySelector(sel).getBoundingClientRect().bottom;
         window.scrollBy({ top: bottom('.attendance-toolbar .stepper-container') - bottom('.header') + 3,
             behavior: 'instant' });
@@ -261,6 +263,7 @@ async function checkFilterFocus(page) {
     await page.waitForFunction(sel => document.querySelector(sel) && !document.querySelector('.attendance-split').inert,
         { timeout: 4000 }, stepper);
     await page.$eval(stepper, el => el.focus({ preventScroll: true }));
+    assert.ok(await page.$eval(stepper, el => document.activeElement === el), 'the floating stepper must receive focus');
     await page.keyboard.press('Tab');
     await page.waitForFunction(() => {
         const target = document.activeElement;
@@ -269,6 +272,34 @@ async function checkFilterFocus(page) {
         return target.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
     }, { timeout: 4000 });
     console.log('FILTER_FOCUS_PASS');
+}
+
+async function checkDateRenderRecovery(page) {
+    const state = await page.evaluate(async () => {
+        const { DOMDiff } = await import('/js/modules/utils/DOMDiff.js');
+        const { getDateKey } = await import('/js/modules/utils/DateUtils.js');
+        const original = DOMDiff.apply;
+        const date = () => getDateKey(window.App.state.selectedDate);
+        const previous = date();
+        DOMDiff.apply = function (root, ...args) {
+            if (root.id === 'root') throw new Error('Fallo de render inyectado Run 5');
+            return original.call(this, root, ...args);
+        };
+        await window.changeDate(-1);
+        const retry = document.querySelector('.attendance-date-recovery button');
+        // Keep the injected fault active until the real click. An unrelated background render may otherwise recover first.
+        if (retry) {
+            retry.addEventListener('click', () => { DOMDiff.apply = original; }, { once: true, capture: true });
+        } else {
+            DOMDiff.apply = original;
+        }
+        return { restored: date() === previous, inert: document.querySelector('.attendance-split').inert, retry: Boolean(retry) };
+    });
+    assert.deepEqual(state, { restored: true, inert: true, retry: true });
+    await page.click('.attendance-date-recovery button');
+    await page.waitForFunction(() => !document.querySelector('.attendance-date-recovery')
+        && !document.querySelector('.attendance-split').inert);
+    console.log('DATE_RENDER_RECOVERY_PASS');
 }
 
 async function checkDates(page) {
@@ -582,6 +613,7 @@ async function checkRichRecords(browser, origin) {
             await checkLoadingLogo(page);
             if (width === 356) await checkFilterFocus(page);
             await checkDates(page);
+            if (width === 390) await checkDateRenderRecovery(page);
             await checkCalendar(page);
             if (width === 356) {
                 await checkControlMotion(page, '.attendance-toolbar');

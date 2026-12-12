@@ -19,12 +19,16 @@ export function createAttendanceRangeLoader({
     writeAttendance,
     persistRecords,
     onApplied = () => {},
+    isCurrent = () => true,
     now = Date.now
 }) {
     const inFlight = new Map();
 
-    async function load(startDate, endDate) {
-        const remote = await fetchRange(startDate, endDate);
+    async function load(startDate, endDate, requireComplete = false) {
+        const remote = requireComplete
+            ? await fetchRange(startDate, endDate, { requireComplete: true })
+            : await fetchRange(startDate, endDate);
+        if (!isCurrent()) throw new Error('Cambió el contexto del rango de asistencia.');
         const merged = mergeAttendanceRecords(readAttendance(), remote);
         const accessedAt = now();
         const touched = [];
@@ -41,19 +45,20 @@ export function createAttendanceRangeLoader({
 
         writeAttendance(merged);
         await persistRecords(touched);
+        if (!isCurrent()) throw new Error('Cambió el contexto del rango de asistencia.');
         const sortedDateKeys = [...dateKeys].sort();
         onApplied(sortedDateKeys);
         return { count: touched.length, dateKeys: sortedDateKeys };
     }
 
     return {
-        ensureRange(startDate, endDate) {
+        ensureRange(startDate, endDate, { requireComplete = false } = {}) {
             if (!isValidDateKey(startDate) || !isValidDateKey(endDate) || startDate > endDate) {
                 return Promise.reject(new Error('Invalid attendance range'));
             }
-            const key = `${startDate}:${endDate}`;
+            const key = `${startDate}:${endDate}:${requireComplete}`;
             if (inFlight.has(key)) return inFlight.get(key);
-            const request = load(startDate, endDate).finally(() => inFlight.delete(key));
+            const request = load(startDate, endDate, requireComplete).finally(() => inFlight.delete(key));
             inFlight.set(key, request);
             return request;
         },

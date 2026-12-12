@@ -5226,3 +5226,18 @@ button:is(.employee-name, .employee-compact-name, .week-employee-name, .week-che
     }
     :is(.attendance-toolbar, .date-controls-compact) :is(.stepper-btn, .pill-btn):active { transform: none; }
 }
+
+.attendance-date-recovery {
+    position: fixed;
+    z-index: 1800;
+    inset-inline-end: max(16px, env(safe-area-inset-right));
+    bottom: calc(92px + env(safe-area-inset-bottom));
+    width: min(320px, calc(100vw - 32px));
+    padding: 16px;
+    border: 1px solid #475569;
+    border-radius: 14px;
+    background: #152237;
+    color: #f8fafc;
+    box-shadow: 0 8px 24px #0005;
+}
+.attendance-date-recovery button { min-height: 44px; margin-top: 8px; }

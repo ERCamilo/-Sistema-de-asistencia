@@ -1,6 +1,8 @@
 /**
  * Mock for FirebaseService.js
  */
+import { auth } from '../js/modules/data/firebase.js';
+
 const FirebaseService = {
     saveFullState: jest.fn().mockResolvedValue(undefined),
     loadFullState: jest.fn().mockResolvedValue(null),
@@ -23,3 +25,6 @@ const FirebaseService = {
 };
 
 export default FirebaseService;
+
+// Keep the boundary compatible with PersistenceService's range context key.
+export function getAttendanceReadContext() { return JSON.stringify([auth.currentUser?.uid ?? null, 0]); }

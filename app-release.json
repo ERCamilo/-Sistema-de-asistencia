@@ -1,6 +1,14 @@
 {
-  "version": "1.7.189",
+  "version": "1.7.190",
   "changelog": [
+    {
+      "version": "1.7.190",
+      "date": "2026-12-12",
+      "title": "Carga y recuperación de fechas de asistencia",
+      "items": [
+        "Asistencia espera a que se confirme el rango antes de cambiar de fecha. Si falla la vista, recupera la fecha anterior y permite reintentar el renderizado."
+      ]
+    },
     {
       "version": "1.7.189",
       "date": "2026-12-12",
