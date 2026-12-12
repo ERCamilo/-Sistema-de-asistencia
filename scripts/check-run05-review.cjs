@@ -489,17 +489,23 @@ async function checkMultiPositionSave(page, original) {
     }, { timeout: 5000 }, picker);
     await page.click(picker);
     await page.waitForSelector('#advancedAttendanceForm');
-    const form = await page.$('#advancedAttendanceForm');
-    const overlay = await form.evaluateHandle(el => el.closest('[data-modal-overlay]'));
-    const buttons = await overlay.$$('[data-button-index]');
-    const save = buttons[1];
-    assert.match(await save.evaluate(el => el.textContent), /Guardar Cambios/);
+    const save = '.drawer-visible [data-button-index="1"]';
+    const ready = await page.waitForFunction(selector => {
+        const button = document.querySelector(selector);
+        const drawer = button?.closest('.modal-drawer');
+        if (!drawer || drawer.getAnimations().some(animation => animation.playState === 'running')) return false;
+        const rect = button.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0
+            && button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+    }, { timeout: 6000 }, save);
+    await ready.dispose();
+    assert.match(await page.$eval(save, el => el.textContent), /Guardar Cambios/);
     await page.$eval('#posHours_pos-1', el => {
         el.value = '7';
         el.dispatchEvent(new Event('input', { bubbles: true }));
     });
     await page.$eval('#notes', el => { el.value = 'Guardada desde el botón'; });
-    await save.click();
+    await page.click(save);
     await page.waitForSelector('#advancedAttendanceForm', { hidden: true });
     await waitForStoredAttendance(page, key, 'Guardada desde el botón', original.hoursWorked + 1);
     await page.waitForSelector('#undo-toast.visible .undo-toast-btn');
