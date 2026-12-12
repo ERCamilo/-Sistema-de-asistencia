@@ -1,3 +1,4 @@
+import {createRestorePlan,inspectRestorePlan} from './RestorePlan.js';
 import {getLocalOwnerUid} from './LocalDataOwner.js';
 import { preparePettyCashBackupForRestore, sanitizePettyCashForSnapshot } from './SnapshotSanitizer.js';
 import { sameMigrationCopy } from './SchemaMigration.js';
@@ -410,23 +411,7 @@ export class IndexedDBService {
     // Restore admission is atomic across all its planned outbox rows.
     // ACKs replace the row with a small receipt in the same transaction.
     _withRestoreDependencies(rows){
-        const projects=new Map(),periods=new Map(),entities=[],settings=[];
-        rows.forEach((row,index)=>{
-            if(row.kind==='restoreCash'&&row.col==='projects')projects.set(String(row.record?.id),index);
-            if(row.kind==='restoreCash'&&row.col==='periods')periods.set(String(row.record?.id),index);
-            if(row.kind==='entities')entities.push(index);
-            if(row.kind==='settings')settings.push(index);
-        });
-        return rows.map(row=>{
-            const deps=[];
-            if(row.kind==='restoreCash'&&row.col!=='projects'){
-                if(projects.has(String(row.record?.projectId)))deps.push(projects.get(String(row.record.projectId)));
-                if(row.col==='movements'&&periods.has(String(row.record?.periodId)))deps.push(periods.get(String(row.record.periodId)));
-            }
-            if(row.kind==='restorePayroll')deps.push(...entities);
-            if(row.kind==='mirror')deps.push(...settings);
-            return {...row,restoreDependencies:[...new Set(deps)]};
-        });
+        return createRestorePlan(rows);
     }
 
     async enqueueRestoreBatch(rows,ownerUid,restoreId,localMutation=null){
@@ -475,7 +460,7 @@ export class IndexedDBService {
                     const all=store.getAll();
                     all.onsuccess=()=>{
                         const rows=all.result.filter(row=>row.restoreId===receipt.restoreId);
-                        if(rows.length!==keys.length)return;
+                        if(rows.length!==keys.length||!inspectRestorePlan(rows,ownerUid,receipt.restoreId))return;
                         rows.sort((a,b)=>a.restoreIndex-b.restoreIndex);
                         if(rows.some((row,index)=>row.key!==keys[index]||row.kind!=='restoreReceipt'||row.status!=='confirmed'||
                             row.ownerUid!==ownerUid||row.restoreIndex!==index||row.restoreCount!==keys.length))return;
@@ -490,7 +475,9 @@ export class IndexedDBService {
     _ackOutboxRow(store,row){
         if(row.restoreId){
             store.put({key:row.key,kind:'restoreReceipt',status:'confirmed',ownerUid:row.ownerUid,
-                restoreId:row.restoreId,restoreIndex:row.restoreIndex,restoreCount:row.restoreCount});
+                restoreId:row.restoreId,restoreIndex:row.restoreIndex,restoreCount:row.restoreCount,
+                ...(row.restorePlanVersion!==undefined?{restorePlanVersion:row.restorePlanVersion,restoreGroup:row.restoreGroup,
+                    restoreDependencies:row.restoreDependencies}:{})});
         }else store.delete(row.key);
     }
 
@@ -570,7 +557,7 @@ export class IndexedDBService {
                         request.onsuccess=()=>{
                             try{
                                 const row=request.result;
-                                if(!row||row.kind==='entities'||row.status!==expectedStatus||
+                                if(!row||(row.kind==='entities'&&!(row.restoreId&&expectedStatus==='dead'&&patch?.status==='pending'))||row.status!==expectedStatus||
                                     !this._sameOutboxRevision(row,expected))return;
                                 verified.push(row);next();
                             }catch(error){failure=error;tx.abort();}

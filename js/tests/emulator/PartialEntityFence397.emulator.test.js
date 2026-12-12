@@ -318,6 +318,51 @@ suite('F02.4d: real Firestore transaction fence and account rules',()=>{
         a.fb.__hooks.afterGetDoc=async()=>{a.fb.__useDevice({firestore:b.firestore,uid:OTHER});a.fb.__useDevice({firestore:a.firestore,uid:OWNER});};
         await expect(a.service.getSnapshot(id)).rejects.toMatchObject({code:'unauthenticated'});
     });
+    test('progressive outbox with real SDK restores independent cash branch, survives local reopen and never resends receipts',async()=>{
+        const {IDBFactory,IDBKeyRange}=require('fake-indexeddb');
+        globalThis.indexedDB=new IDBFactory();globalThis.IDBKeyRange=IDBKeyRange;
+        const b=client();
+        const a=client();
+        let local,sync;
+        // Load the real outbox and IDB, sharing this same client's SDK/auth
+        // shim; local storage is synthetic, remote Firestore is real emulator.
+        jest.isolateModules(()=>{
+            const fb=require('../../modules/data/firebase.js');
+            fb.__useDevice({firestore:a.firestore,uid:OWNER});
+            local=require('../../modules/services/IndexedDBService.js').indexedDBService;
+            sync=require('../../modules/services/MainSyncStore.js').MainSyncStore;
+            const context=require('../../modules/services/WriterAuthContext.js');
+            const cash=require('../../modules/services/PettyCashRepository.js').PettyCashRepository;
+            local.dbName='restore-plan-emulator-'+serial;
+            a.planGuards={hasSession:()=>true,isApplyingRemote:()=>false,isPaused:()=>false,requireVerifiedOwner:true,
+                captureEntityContext:context.captureWriterAuth,isEntityContextCurrent:context._isCapturedAuthCurrent,
+                saveRestoreCash:jest.fn((col,record,fence)=>cash[col].saveRestoreExact(record,fence)),onCloudResult:jest.fn()};
+        });
+        const ownerKey='asistencia_local_owner_uid',oldOwner=localStorage.getItem(ownerKey);
+        localStorage.setItem(ownerKey,OWNER);
+        try{
+            const project=id=>({id,name:'Fixture '+id});
+            const period=id=>({id:'per-'+id,projectId:id});
+            const movement=id=>({id:'mov-'+id,projectId:id,periodId:'per-'+id,amount:123.45});
+            await sdk.setDoc(sdk.doc(b.firestore,'users',OWNER,'projects','A'),{...project('A'),name:'remote different'});
+            const rows=['A','B'].flatMap(id=>[
+                {kind:'restoreCash',col:'movements',record:movement(id)},
+                {kind:'restoreCash',col:'periods',record:period(id)},
+                {kind:'restoreCash',col:'projects',record:project(id)}]);
+            const receipt=await local.enqueueRestoreBatch(rows,OWNER,'progressive-real');
+            await sync.flush(a.planGuards);
+            expect((await sdk.getDocFromServer(sdk.doc(b.firestore,'users',OWNER,'projects','A'))).data().name).toBe('remote different');
+            expect((await sdk.getDocFromServer(sdk.doc(b.firestore,'users',OWNER,'pettyCash','mov-A'))).exists()).toBe(false);
+            expect((await sdk.getDocFromServer(sdk.doc(b.firestore,'users',OWNER,'pettyCash','mov-B'))).data()).toEqual(movement('B'));
+            expect(a.planGuards.saveRestoreCash.mock.calls.map(([,row])=>row.id)).toEqual(['A','B','per-B','mov-B']);
+            local.db.close();local.db=null;local.isInitialized=false;await local.init();
+            expect(await sync.getRestoreProgress(receipt.restoreId,OWNER)).toMatchObject({verified:true,total:6,confirmed:3,review:1,blocked:2,complete:false});
+            await sync.flush(a.planGuards);
+            expect(a.planGuards.saveRestoreCash).toHaveBeenCalledTimes(4);
+        }finally{
+            local.db?.close();if(oldOwner===null)localStorage.removeItem(ownerKey);else localStorage.setItem(ownerKey,oldOwner);
+        }
+    });
     test('financial restore cash writer is idempotent, checks parent relations and rejects divergent amounts',async()=>{
         const a=client(),b=client();
         const p={id:'pc1',name:'Fixture'},period={id:'period1',projectId:p.id};

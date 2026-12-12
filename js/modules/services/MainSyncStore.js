@@ -14,7 +14,10 @@
 import { indexedDBService } from './IndexedDBService.js';
 import {sanitizePettyCashForSnapshot} from './SnapshotSanitizer.js';
 import {captureRestorePayrollEmployees} from '../features/payroll/PayrollClosureMerge.js';
-import { nextEntryState, entityReviewReason } from './SyncErrorClassifier.js';
+import {inspectRestorePlan,restoreProgress} from './RestorePlan.js';
+import {getLocalOwnerUid} from './LocalDataOwner.js';
+import {captureWriterAuth,_isCapturedAuthCurrent} from './WriterAuthContext.js';
+import { nextEntryState, entityReviewReason,entityFailureCode } from './SyncErrorClassifier.js';
 import { createCrossTabLock } from './CrossTabLock.js';
 
 const OUTBOX = 'mainSyncOutbox';
@@ -223,7 +226,13 @@ export const MainSyncStore = {
             if(!groups.has(groupKey))groups.set(groupKey,{kind:'daily',dateKey,scope:{...scope,projectId},records:{},ts});
             groups.get(groupKey).records[key]=record;
         }
-        const rows=[...groups.values(),{kind:'entities',employees:snapshot.employees||[],positions:snapshot.positions||[],leaders:snapshot.leaders||[],schemaVersion,ts},
+        const progressive=localMutation?.options?.restoreConflictPolicy==='isolate';
+        if(progressive)for(const group of groups.values())group.restoreProgressive=true;
+        const entityRows=progressive?
+            [{kind:'entities',employees:[],positions:snapshot.positions||[],leaders:snapshot.leaders||[],schemaVersion,ts},
+                ...(snapshot.employees||[]).map(employee=>({kind:'entities',employees:[employee],positions:[],leaders:[],schemaVersion,ts}))]:
+            [{kind:'entities',employees:snapshot.employees||[],positions:snapshot.positions||[],leaders:snapshot.leaders||[],schemaVersion,ts}];
+        const rows=[...groups.values(),...entityRows,
             {kind:'settings',settings:snapshot.settings||{},ts},{kind:'mirror',snapshot:{settings:snapshot.settings||{}},schemaVersion,ts}];
         const financial=localMutation?.options?.restoreFinancialSurface;
         if(financial){
@@ -258,10 +267,50 @@ export const MainSyncStore = {
             const all=await indexedDBService.getAll(OUTBOX);
             if(!Array.isArray(all))return false;
             const rows=all.filter(row=>row?.restoreId===operationId&&row.ownerUid===ownerUid);
-            if(!rows.length||rows.some(row=>row.kind!=='restoreReceipt'||row.status!=='confirmed'||row.restoreCount!==rows.length))return false;
+            if(!inspectRestorePlan(all.filter(row=>row.restoreId===operationId),ownerUid,operationId)||rows.some(row=>row.kind!=='restoreReceipt'||row.status!=='confirmed'))return false;
             rows.sort((a,b)=>a.restoreIndex-b.restoreIndex);
             if(rows.some((row,index)=>row.restoreIndex!==index))return false;
             return await this.consumeRestoreReceipt({restoreId:operationId,keys:rows.map(row=>row.key),retainEvidence:true},ownerUid);
+        }catch(_){return false;}
+    },
+
+    // Count/state projection for recovery UI. Never expose another owner's
+    // group identities or any financial payload through this API.
+    async getRestoreProgress(operationId,ownerUid){
+        try{
+            const context=captureWriterAuth();
+            const current=()=>ownerUid&&context.expectedUid===ownerUid&&_isCapturedAuthCurrent(context)&&getLocalOwnerUid()===ownerUid;
+            if(!current())return {verified:false};
+            const all=await indexedDBService.getAll(OUTBOX);
+            if(!Array.isArray(all)||!current())return {verified:false};
+            const plan=inspectRestorePlan(all.filter(row=>row.restoreId===operationId),ownerUid,operationId);
+            if(!plan)return {verified:false};
+            const report=restoreProgress(plan);
+            if(report.complete){
+                report.complete=await this.confirmRestoreOperation(operationId,ownerUid);
+                if(!report.complete)report.verificationBlocked=true;
+            }
+            return current()?report:{verified:false};
+        }catch(_){return {verified:false};}
+    },
+
+    async retryRestoreGroup(operationId,index,ownerUid){
+        const context=captureWriterAuth();
+        const current=()=>ownerUid&&context.expectedUid===ownerUid&&_isCapturedAuthCurrent(context)&&getLocalOwnerUid()===ownerUid;
+        if(!current())return false;
+        try{
+            const all=await indexedDBService.getAll(OUTBOX);
+            if(!current()||!Array.isArray(all))return false;
+            const plan=inspectRestorePlan(all.filter(row=>row.restoreId===operationId),ownerUid,operationId);
+            const row=plan?.byIndex.get(index);
+            if(!row||row.status!=='dead'||row.restoreLocalConflict||
+                !['unavailable','deadline-exceeded','resource-exhausted','aborted','cancelled','internal'].includes(row.restoreFailureCode))return false;
+            if(plan.deps.get(index).some(i=>plan.byIndex.get(i).status!=='confirmed'))return false;
+            // CAS exact row; entity groups also need a revision check here.
+            // No change to candidate or business evidence, and no network call.
+            const patch={status:'pending',attempts:0,lastError:null,restoreFailureCode:null};
+            const applied=await indexedDBService.commitEntityOutbox(null,patch,null,'dead',null,[row]);
+            return current()&&applied;
         }catch(_){return false;}
     },
 
@@ -452,6 +501,27 @@ export const MainSyncStore = {
                     .filter(e => e && e.status === 'pending')
                     .sort((a, b) => (a.key || 0) - (b.key || 0));
 
+                // Only reorder slots belonging to one operation. Ordinary
+                // queued writes retain their positions and other owners are
+                // never admitted by this scheduling pass.
+                const operations=new Map();
+                for(const row of all)if(row.restoreId){
+                    if(!operations.has(row.restoreId))operations.set(row.restoreId,[]);
+                    operations.get(row.restoreId).push(row);
+                }
+                const slots=new Map();
+                pending.forEach((row,index)=>{
+                    if(!row.restoreId)return;
+                    if(!slots.has(row.restoreId))slots.set(row.restoreId,[]);
+                    slots.get(row.restoreId).push(index);
+                });
+                for(const [operationId,indices] of slots){
+                    const plan=inspectRestorePlan(operations.get(operationId),entityContext?.expectedUid,operationId);
+                    if(!plan)continue;
+                    const ordered=plan.order.map(i=>plan.byIndex.get(i)).filter(row=>row.status==='pending');
+                    indices.forEach((slot,i)=>{pending[slot]=ordered[i];});
+                }
+
                 // Subida agrupada: fechas de asistencia consecutivas en la cola
                 // viajan en una sola transacción, en su lugar de la cola. Si el
                 // lote falla, esas entradas siguen el camino normal de a una,
@@ -499,6 +569,13 @@ export const MainSyncStore = {
                     if(!allowed(entry))continue;
                     let claimed=entry;
                     try {
+                        if(entry.restoreId){
+                            if(entry.restoreLocalConflict)continue;
+                            let operationRows;try{operationRows=await indexedDBService.getAll(OUTBOX);}catch(_){break;}
+                            if(!Array.isArray(operationRows))break;
+                            const plan=inspectRestorePlan(operationRows.filter(row=>row.restoreId===entry.restoreId),entry.ownerUid,entry.restoreId);
+                            if(!plan||plan.deps.get(entry.restoreIndex).some(i=>plan.byIndex.get(i).status!=='confirmed'))continue;
+                        }
                         if(entityEntry){
                             if(!await indexedDBService.commitEntityOutbox(entry.key,{started:true},entry.ownerUid,'pending',lock.lease))continue;
                         }else{
@@ -506,18 +583,6 @@ export const MainSyncStore = {
                             claimed={...entry,started:true};
                         }
                         if(!await current())break;
-                        if(entry.restoreId){
-                            if(entry.restoreLocalConflict)continue;
-                            const operationRows=await indexedDBService.getAll(OUTBOX);
-                            if(!Array.isArray(operationRows))throw Error('No se verificaron las dependencias de restauración.');
-                            const own=operationRows.filter(row=>row.restoreId===entry.restoreId);
-                            if(own.length!==entry.restoreCount||own.some(row=>row.ownerUid!==entry.ownerUid||row.restoreCount!==entry.restoreCount)||
-                               new Set(own.map(row=>row.restoreIndex)).size!==entry.restoreCount||
-                               own.some(row=>!Number.isInteger(row.restoreIndex)||row.restoreIndex<0||row.restoreIndex>=entry.restoreCount))continue;
-                            const deps=Array.isArray(entry.restoreDependencies)?entry.restoreDependencies:
-                                (entry.kind==='restoreCash'||entry.kind==='restorePayroll'?Array.from({length:entry.restoreIndex},(_,i)=>i):[]);
-                            if(deps.some(index=>!own.some(row=>row.restoreIndex===index&&row.kind==='restoreReceipt'&&row.status==='confirmed')))continue;
-                        }
                         const reviewState={...entry.entityReview};
                         await cloudCall(entityEntry?async (field,remaining,reasons=null)=>{
                             reviewState[field]=reasons;
@@ -547,6 +612,7 @@ export const MainSyncStore = {
                         // flush subiría exactamente lo que la purga debía impedir.
                         if (generationAtStart !== _purgeGeneration) break;
                         const next = nextEntryState(entry, err, MAX_FLUSH_ATTEMPTS);
+                        if(entry.restoreId)next.restoreFailureCode=entityFailureCode(err);
                         if(entityEntry){
                             if(!await indexedDBService.commitEntityOutbox(entry.key,next,entry.ownerUid,'pending',lock.lease))break;
                         }else if(!await cas([claimed],next))break;
@@ -569,13 +635,22 @@ export const MainSyncStore = {
             const all=await indexedDBService.getAll(OUTBOX);
             if(!Array.isArray(all))throw Error('Outbox read not verified');
             const result={pending:0,runnable:0,blockedForeign:0,blockedUnowned:0,dead:0,reviewEntities:0,reviewReasons:{},verified:true};
+            const operationRows=new Map(),plans=new Map();
+            for(const row of all)if(row.restoreId){
+                if(!operationRows.has(row.restoreId))operationRows.set(row.restoreId,[]);
+                operationRows.get(row.restoreId).push(row);
+            }
+            for(const [operationId,rows] of operationRows)plans.set(operationId,inspectRestorePlan(rows,ownerUid,operationId));
             for(const row of all){
                 if(!row||!['pending','dead'].includes(row.status))continue;
                 if(row.status==='pending')result.pending++;else result.dead++;
                 if(!row.ownerUid)result.blockedUnowned++;
                 else if(row.ownerUid&&row.ownerUid!==ownerUid)result.blockedForeign++;
                 else {
-                    if(row.status==='pending')result.runnable++;
+                    if(row.status==='pending'){
+                        const plan=plans.get(row.restoreId);
+                        if(!row.restoreId||(plan&&!row.restoreLocalConflict&&plan.deps.get(row.restoreIndex).every(i=>plan.byIndex.get(i).status==='confirmed')))result.runnable++;
+                    }
                     if(row.kind==='entities'){
                         const summary=entityReviewSummary(row);
                         result.reviewEntities+=summary.review;
@@ -656,9 +731,12 @@ export const MainSyncStore = {
         let revived = 0;
         for (const e of all) {
             if (!e || e.status !== 'dead' || e.restoreLocalConflict) continue;
+            if(e.restoreId&&!['unavailable','deadline-exceeded','resource-exhausted','aborted','cancelled','internal'].includes(e.restoreFailureCode))continue;
             try {
                 const patch={status:'pending',attempts:0,lastError:null};
-                if(e.kind==='entities'){
+                if(e.restoreId){
+                    if(!ownerUid||e.ownerUid!==ownerUid||!await this.retryRestoreGroup(e.restoreId,e.restoreIndex,ownerUid))continue;
+                }else if(e.kind==='entities'){
                     const summary=entityReviewSummary(e);
                     if(summary.review>0&&summary.review===summary.total)continue;
                     if(!ownerUid||e.ownerUid!==ownerUid||

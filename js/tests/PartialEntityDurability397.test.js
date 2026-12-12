@@ -669,3 +669,116 @@ test('restore payroll proof: missing reference is retained for review while inde
     expect(await MainSyncStore.confirmRestoreOperation(receipt.restoreId,'fixture-A')).toBe(false);
     expect(await MainSyncStore.requeueDeadEntries('fixture-A')).toBe(0);
 });
+
+test('B1 reversed dependency order executes parents first in one flush and retains group metadata after reopen',async()=>{
+    const receipt=await db.enqueueRestoreBatch([
+        {kind:'restoreCash',col:'movements',record:{id:'m',projectId:'p',periodId:'period'}},
+        {kind:'restoreCash',col:'periods',record:{id:'period',projectId:'p'}},
+        {kind:'restoreCash',col:'projects',record:{id:'p'}}],'fixture-A','reverse-graph');
+    const g={...guards(),saveRestoreCash:jest.fn().mockResolvedValue()};
+    await MainSyncStore.flush(g);
+    expect(g.saveRestoreCash.mock.calls.map(([,r])=>r.id)).toEqual(['p','period','m']);
+    db.db.close();db=new IndexedDBService(dbName);await db.init();bind(db);
+    expect(await MainSyncStore.confirmRestoreOperation(receipt.restoreId,'fixture-A')).toBe(true);
+    const report=await MainSyncStore.getRestoreProgress(receipt.restoreId,'fixture-A');
+    expect(report).toMatchObject({verified:true,total:3,confirmed:3,complete:true});
+    expect(report.groups[0]).toMatchObject({index:0,status:'confirmed',dependencies:[2,1]});
+    expect(await MainSyncStore.getRestoreProgress(receipt.restoreId,'fixture-B')).toMatchObject({verified:false});
+    await MainSyncStore.flush(g);expect(g.saveRestoreCash).toHaveBeenCalledTimes(3);
+});
+test.each(['cycle','missing','missing-edge','duplicate','unknown-version'])('B1 corrupt persisted graph %s never publishes any group',async kind=>{
+    const receipt=await db.enqueueRestoreBatch([
+        {kind:'restoreCash',col:'projects',record:{id:'p'}},
+        {kind:'restoreCash',col:'periods',record:{id:'period',projectId:'p'}}],'fixture-A','corrupt-graph');
+    const first=await db.get(OUTBOX,receipt.keys[0]);
+    const second=await db.get(OUTBOX,receipt.keys[1]);
+    if(kind==='cycle')await db.update(OUTBOX,{...first,restoreDependencies:[1]});
+    if(kind==='missing')await db.update(OUTBOX,{...first,restoreDependencies:[9]});
+    if(kind==='missing-edge')await db.update(OUTBOX,{...second,restoreDependencies:[]});
+    if(kind==='duplicate')await db.update(OUTBOX,{...first,restoreGroup:second.restoreGroup});
+    if(kind==='unknown-version')await db.update(OUTBOX,{...first,restorePlanVersion:99});
+    const g={...guards(),saveRestoreCash:jest.fn().mockResolvedValue()};
+    await MainSyncStore.flush(g);
+    expect(g.saveRestoreCash).not.toHaveBeenCalled();
+    expect(await MainSyncStore.getRestoreProgress(receipt.restoreId,'fixture-A')).toMatchObject({verified:false});
+    expect(await MainSyncStore.confirmRestoreOperation(receipt.restoreId,'fixture-A')).toBe(false);
+});
+test('B1 payroll dependencies target all referenced employees, but not independent employee groups',async()=>{
+    const rows=['a','b','unrelated'].map(id=>({kind:'entities',employees:[{id}],positions:[],leaders:[],schemaVersion:4}));
+    const receipt=await db.enqueueRestoreBatch([...rows,{kind:'restorePayroll',closure:{id:'c',paymentRefs:[{employeeId:'a',loanId:'l',paymentId:'p'},{employeeId:'b',loanId:'l',paymentId:'p'}]}}],'fixture-A','exact-refs');
+    const stored=await db.get(OUTBOX,receipt.keys[3]);
+    expect(stored.restoreDependencies).toEqual([0,1]);
+    const g={...guards(),saveEntities:jest.fn().mockImplementation(async(employees)=>{
+        if(employees[0].id==='unrelated')throw Object.assign(Error('conflict'),{code:'failed-precondition'});
+    }),saveRestorePayroll:jest.fn().mockResolvedValue()};
+    await MainSyncStore.flush(g);
+    expect(g.saveRestorePayroll).toHaveBeenCalledTimes(1);
+    expect(await MainSyncStore.confirmRestoreOperation(receipt.restoreId,'fixture-A')).toBe(false);
+});
+test('B1 general retry cannot revive a restore business conflict; independent receipts survive reload',async()=>{
+    const receipt=await db.enqueueRestoreBatch([
+        {kind:'restoreCash',col:'movements',record:{id:'conflict'}},
+        {kind:'restoreCash',col:'movements',record:{id:'safe'}}],'fixture-A','business-retry');
+    const g={...guards(),saveRestoreCash:jest.fn().mockImplementation(async(_col,row)=>{
+        if(row.id==='conflict')throw Object.assign(Error('conflict'),{code:'failed-precondition'});
+    })};
+    await MainSyncStore.flush(g);
+    expect(await MainSyncStore.requeueDeadEntries('fixture-A')).toBe(0);
+    const report=await MainSyncStore.getRestoreProgress(receipt.restoreId,'fixture-A');
+    expect(report).toMatchObject({verified:true,total:2,confirmed:1,review:1,complete:false});
+    await MainSyncStore.flush(g);expect(g.saveRestoreCash).toHaveBeenCalledTimes(2);
+});
+
+test('B1 actual progressive admission separates employees, attendance and exact payroll dependencies',async()=>{
+    const {buildPayrollClosure,buildPayrollClosureSnapshot}=await import('../modules/features/payroll/PayrollClosure.js');
+    const people=[{id:'a',loans:[{id:'l',payments:[{id:'p',amount:250,date:'2026-08-15'}]}]},{id:'b',loans:[]}];
+    const opts={periodStart:'2026-08-01',periodEnd:'2026-08-15',closedAt:100,
+        rows:[{_employeeId:'a',_number:'1',_employeeName:'Fixture',_brutoOriginal:1000,_loans:250,monto:750}],
+        paymentRefs:[{employeeId:'a',loanId:'l',paymentId:'p'}]};
+    const closure=buildPayrollClosure({...opts,fingerprint:JSON.stringify(buildPayrollClosureSnapshot(opts))});
+    const snapshot={employees:people,positions:[],leaders:[],attendance:{
+        'b-2026-08-15':{employeeId:'b',date:'2026-08-15',hoursWorked:8}},settings:{schemaVersion:4}};
+    const options={restoreAllProjects:true,entityScope:{enabled:false},ensureRestoreCurrent:()=>true,restoreConflictPolicy:'isolate',restoreFinancialSurface:{payrollClosures:[closure]}};
+    const receipt=await MainSyncStore.enqueueRestoreBatch(snapshot,{enabled:false},'fixture-A',{state:snapshot,options});
+    const rows=await db.getAll(OUTBOX),a=rows.find(row=>row.employees?.[0]?.id==='a'),b=rows.find(row=>row.employees?.[0]?.id==='b');
+    expect(a.employees).toHaveLength(1);expect(b.employees).toHaveLength(1);
+    expect(rows.find(row=>row.kind==='daily').restoreDependencies).toEqual([b.restoreIndex]);
+    expect(rows.find(row=>row.kind==='restorePayroll').restoreDependencies).toEqual([a.restoreIndex]);
+    const g={...guards(),saveEntities:jest.fn().mockImplementation(async people=>{
+        if(people[0]?.id==='b')throw Object.assign(Error('conflict'),{code:'failed-precondition'});
+    }),saveRestorePayroll:jest.fn().mockResolvedValue(),saveDaily:jest.fn().mockResolvedValue(),
+        saveSettings:jest.fn().mockResolvedValue(),saveMirror:jest.fn().mockResolvedValue()};
+    await MainSyncStore.flush(g);
+    expect(g.saveRestorePayroll).toHaveBeenCalledTimes(1);expect(g.saveDaily).not.toHaveBeenCalled();
+    const report=await MainSyncStore.getRestoreProgress(receipt.restoreId,'fixture-A');
+    expect(report).toMatchObject({verified:true,review:1,blocked:1,complete:false});
+    expect(await MainSyncStore.getQueueStatus('fixture-A')).toMatchObject({runnable:0});
+});
+test('B1 targeted transport retry revalidates owner and does not resend confirmed groups',async()=>{
+    const receipt=await db.enqueueRestoreBatch([
+        {kind:'restoreCash',col:'movements',record:{id:'m'}},
+        {kind:'restoreCash',col:'movements',record:{id:'safe'}}],'fixture-A','target-retry');
+    const g={...guards(),saveRestoreCash:jest.fn().mockResolvedValue()};
+    const first=await db.get(OUTBOX,receipt.keys[0]);
+    await db.update(OUTBOX,{...first,status:'dead',attempts:5,restoreFailureCode:'unavailable'});
+    await MainSyncStore.flush(g);
+    expect(g.saveRestoreCash.mock.calls.map(([,r])=>r.id)).toEqual(['safe']);
+    expect(await MainSyncStore.retryRestoreGroup(receipt.restoreId,0,'fixture-B')).toBe(false);
+    expect(await MainSyncStore.retryRestoreGroup(receipt.restoreId,1,'fixture-A')).toBe(false);
+    expect(await MainSyncStore.retryRestoreGroup(receipt.restoreId,0,'fixture-A')).toBe(true);
+    await MainSyncStore.flush(g);
+    expect(g.saveRestoreCash.mock.calls.map(([,r])=>r.id)).toEqual(['safe','m']);
+    expect(await MainSyncStore.confirmRestoreOperation(receipt.restoreId,'fixture-A')).toBe(true);
+});
+
+test('B1 A/B/A during progress read never returns old operation details',async()=>{
+    const receipt=await db.enqueueRestoreBatch([{kind:'settings',settings:{a:1}}],'fixture-A','auth-race-plan');
+    const read=db.getAll.bind(db);
+    indexedDBService.getAll.mockImplementationOnce(async(...args)=>{
+        const value=await read(...args);
+        auth.currentUser={uid:'fixture-B'};auth.currentUser={uid:'fixture-A'};
+        return value;
+    });
+    expect(await MainSyncStore.getRestoreProgress(receipt.restoreId,'fixture-A')).toEqual({verified:false});
+    expect(await MainSyncStore.getRestoreProgress(receipt.restoreId,'fixture-A')).toMatchObject({verified:true,total:1});
+});
