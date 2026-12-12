@@ -927,10 +927,10 @@ function EmployeeLoansDetail(empId) {
     }
 
     const allLoans = emp.loans || [];
-    const active = allLoans.filter(l => l.status === LOAN_STATUS.ACTIVE);
-    const paid = allLoans.filter(l => l.status === LOAN_STATUS.PAID);
-    const disputed = allLoans.filter(l => l.deletionConflict);
-    const writtenOff = allLoans.filter(l => l.status === LOAN_STATUS.WRITTEN_OFF&&!l.deletionConflict);
+    const active = allLoans.filter(l => l.status === LOAN_STATUS.ACTIVE&&!l.contractConflict);
+    const paid = allLoans.filter(l => l.status === LOAN_STATUS.PAID&&!l.contractConflict);
+    const disputed = allLoans.filter(l => l.deletionConflict||l.contractConflict);
+    const writtenOff = allLoans.filter(l => l.status === LOAN_STATUS.WRITTEN_OFF&&!l.deletionConflict&&!l.contractConflict);
     const totalBalance = active.reduce((s, l) => s + getBalance(l), 0);
     const activeTotalDue = active.reduce((s, l) => s + getTotalDue(l), 0);
     const activePaid = active.reduce((s, l) => s + getPaidAmount(l), 0);
@@ -1134,7 +1134,7 @@ function LoanCard(loan, emp = null) {
     const balance = getBalance(loan);
     const totalDue = getTotalDue(loan);
     const paid = getPaidAmount(loan);
-    const isActive = loan.status === LOAN_STATUS.ACTIVE;
+    const isActive = loan.status === LOAN_STATUS.ACTIVE&&!loan.contractConflict;
     const isPaid = loan.status === LOAN_STATUS.PAID;
     const isWrittenOff = loan.status === LOAN_STATUS.WRITTEN_OFF;
     const ledger = state.loansLedger || {};
@@ -1179,7 +1179,7 @@ function LoanCard(loan, emp = null) {
         ? `<span title="Los últimos cambios de este préstamo todavía no se confirmaron en la nube. Se suben solos al sincronizar." style="background: rgba(245,158,11,0.15); border: 1px solid rgba(245,158,11,0.55); color: #fcd34d; padding: 3px 10px; border-radius: 6px; font-size: 0.7rem; font-weight: 800; white-space: nowrap;">☁️ Pendiente de subir</span>`
         : '';
 
-    const statusBadge = loan.deletionConflict
+    const statusBadge = loan.deletionConflict||loan.contractConflict
         ? '<span class="loan-card__repayment-badge">Pendiente de revisión</span>' : isActive
         ? `<span style="background: #f59e0b; color: #000; padding: 3px 10px; border-radius: 6px; font-size: 0.7rem; font-weight: 800;">ACTIVO</span>`
         : loan.status === LOAN_STATUS.PAID
@@ -1406,7 +1406,7 @@ function LoanCard(loan, emp = null) {
                         </div>
                     </details>
                 </div>
-            ` : loan.deletionConflict ? '<p role="note">Solicitud de eliminación en conflicto con historial financiero. No se ha confirmado la baja.</p>' : isWrittenOff ? `
+            ` : loan.contractConflict ? '<p role="note">Edición del contrato pendiente de revisión; cobro suspendido.</p>' : loan.deletionConflict ? '<p role="note">Solicitud de eliminación en conflicto con historial financiero. No se ha confirmado la baja.</p>' : isWrittenOff ? `
                 <div style="display: flex; gap: 8px; flex-wrap: wrap;">
                     <button type="button" data-app-fn="reopenLoanHandler" data-arg="${loan.id}"
                             style="padding: 8px 14px; background: transparent; color: #06b6d4; border: 1px solid #06b6d4; border-radius: 8px; font-weight: 700; font-size: 0.8rem; cursor: pointer;">

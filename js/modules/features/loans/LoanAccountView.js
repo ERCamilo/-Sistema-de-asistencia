@@ -178,6 +178,7 @@ export function LoanAccountDetail(emp) {
                 <span class="la-hub__lab">Debe en total · ${summary.count} préstamo${summary.count === 1 ? '' : 's'} abierto${summary.count === 1 ? '' : 's'}</span>
                 ${chip || '<span></span>'}
                 <span class="la-hub__big">${M(summary.balance)}</span>
+                ${summary.suspendedBalance>0?`<div role="note">Saldo de contratos en revisión (no cobrable): ${M(summary.suspendedBalance)}</div>`:''}
                 ${summary.unallocatedCredit>0?`<div class="la-t-warn" role="note"><b>Crédito no aplicado: ${M(summary.unallocatedCredit)}</b><small>Requiere revisión; no reduce otras deudas automáticamente.</small></div>`:''}
                 <div class="la-hub__bar">${splitBar(paid, summary, { big: true })}</div>
                 ${historyDays ? `<button type="button" class="la-link la-hub__hist" data-app-fn="toggleLoanHistory" data-arg="${escapeAttr(historyScope)}" aria-expanded="${historyOpen}">${historyOpen ? '▾ Ocultar historial' : `▸ Ver historial (${historyDays})`}</button>` : ''}
@@ -220,15 +221,15 @@ function LoansPanel(emp, periods, payDates, today) {
     const ui = accountUi();
     const numbers = getLoanNumbers(emp.loans || []);
     const loans = [...(emp.loans || [])].sort((a, b) => numbers.get(a.id) - numbers.get(b.id));
-    const open = loans.filter(l => l.status === LOAN_STATUS.ACTIVE);
-    const disputed=loans.filter(l=>l.deletionConflict);
-    const closed = loans.filter(l => !l.deletionConflict&&(l.status === LOAN_STATUS.PAID || (l.status === LOAN_STATUS.WRITTEN_OFF && l.closure && l.closure.reason !== CLOSE_REASON.ERROR)));
-    const voided = loans.filter(l => !l.deletionConflict&&l.status === LOAN_STATUS.WRITTEN_OFF && !(l.closure && l.closure.reason !== CLOSE_REASON.ERROR));
+    const open = loans.filter(l => l.status === LOAN_STATUS.ACTIVE&&!l.contractConflict);
+    const disputed=loans.filter(l=>l.deletionConflict||l.contractConflict);
+    const closed = loans.filter(l => !l.deletionConflict&&!l.contractConflict&&(l.status === LOAN_STATUS.PAID || (l.status === LOAN_STATUS.WRITTEN_OFF && l.closure && l.closure.reason !== CLOSE_REASON.ERROR)));
+    const voided = loans.filter(l => !l.deletionConflict&&!l.contractConflict&&l.status === LOAN_STATUS.WRITTEN_OFF && !(l.closure && l.closure.reason !== CLOSE_REASON.ERROR));
     const row = loan => LoanRow(emp, loan, numbers, payDates, today, !!ui.open?.[loan.id]);
     if (!loans.length) return '<div class="la-empty">Este empleado no tiene préstamos. Usa «+ Préstamo» para crear el primero.</div>';
     return `
         <div class="la-list">${open.map(row).join('') || '<div class="la-empty la-empty--inline">No tiene préstamos abiertos.</div>'}</div>
-        ${disputed.length? `<section aria-label="Préstamos pendientes de revisión"><p role="note">Conflicto de eliminación: cobro suspendido, historial conservado.</p><div class="la-list">${disputed.map(row).join('')}</div></section>`:''}
+        ${disputed.length? `<section aria-label="Préstamos pendientes de revisión"><p role="note">Conflicto financiero: cobro suspendido, historial conservado.</p><div class="la-list">${disputed.map(row).join('')}</div></section>`:''}
         ${closed.length ? `<details class="la-more"><summary>Saldados y cerrados (${closed.length})</summary><div class="la-list">${closed.map(row).join('')}</div></details>` : ''}
         ${voided.length ? `<details class="la-more"><summary>Anulados (${voided.length})</summary><div class="la-list">${voided.map(row).join('')}</div></details>` : ''}`;
 }
@@ -236,7 +237,7 @@ function LoansPanel(emp, periods, payDates, today) {
 function LoanRow(emp, loan, numbers, payDates, today, isOpen) {
     const n = numbers.get(loan.id);
     const terms = getActiveLoanTerms(loan);
-    const active = loan.status === LOAN_STATUS.ACTIVE;
+    const active = loan.status === LOAN_STATUS.ACTIVE&&!loan.contractConflict;
     const pending = active ? getLoanPending(loan) : { capital: 0, interest: 0, balance: getBalance(loan) };
     const paid = loanPaidSplit(loan);
     const unexplainedClosure = replayLoan(loan).closure;
@@ -254,7 +255,7 @@ function LoanRow(emp, loan, numbers, payDates, today, isOpen) {
         lock ? '<span class="la-pill" title="Tiene movimientos en un cierre de nómina">🔒 con cierre</span>' : '',
         refis.length ? '<span class="la-pill la-pill--refi">Refinanciado</span>' : '',
         terms.installmentMode === INSTALLMENT_MODE.INSTALLMENTS ? `<span class="la-pill">${(terms.installments || []).length} cuotas</span>` : '',
-        loan.deletionConflict ? '<span class="la-pill la-pill--warn">Pendiente de revisión</span>' : loan.consolidationUndone ? '<span class="la-pill la-pill--refi">Consolidación deshecha</span>'
+        (loan.deletionConflict||loan.contractConflict) ? '<span class="la-pill la-pill--warn">Pendiente de revisión</span>' : loan.consolidationUndone ? '<span class="la-pill la-pill--refi">Consolidación deshecha</span>'
             : loan.consolidatedIntoLoanId ? `<span class="la-pill la-pill--refi">Consolidado en #${numbers.get(loan.consolidatedIntoLoanId) ?? '?'}</span>`
             : loan.closure ? `<span class="la-pill ${loan.closure.reason === CLOSE_REASON.ERROR ? 'la-pill--bad' : 'la-pill--int'}">${escapeHTML(CLOSE_REASON_LABEL[loan.closure.reason] || '')}</span>`
             : loan.status === LOAN_STATUS.PAID ? '<span class="la-pill la-pill--pay">Saldado</span>'
@@ -287,7 +288,7 @@ function LoanRow(emp, loan, numbers, payDates, today, isOpen) {
             ${loan.voiceRequestId ? `<button type="button" class="la-btn" data-app-fn="playVoiceLoanAudio" data-arg="${escapeAttr(String(emp.id))}" data-arg2="${escapeAttr(loan.voiceRequestId)}" data-voice-loan-audio="${escapeAttr(loan.voiceRequestId)}" data-loan-id="${escapeAttr(String(loan.id))}" disabled>Comprobando audio…</button>` : ''}
             <span class="la-act-h">Actividad del préstamo #${n} · ${visibleActs.length} movimiento${visibleActs.length === 1 ? '' : 's'}</span>
             <div class="la-inner">${visibleActs.map(m => MovementRow(m, { loanId: loan.id })).join('') || '<div class="la-mv"><span></span><div class="la-mv__w"><small>Sin movimientos</small></div></div>'}</div>
-            ${loan.deletionConflict?'<p role="note">No se ha confirmado la baja. Requiere reconciliación del historial.</p>':active ? `<div class="la-loan-acts">
+            ${loan.contractConflict?`<p role="note">${loan.contractConflict.ambiguousAuthority?'Contrato provisional en revisión':'Contrato protegido'}: ${M(loan.principal)}. Edición pendiente: ${loan.contractConflict.candidates.map(c=>M(c.principal)).join(', ')}. No se ha aplicado; requiere revisión.</p>`:loan.deletionConflict?'<p role="note">No se ha confirmado la baja. Requiere reconciliación del historial.</p>':active ? `<div class="la-loan-acts">
                 <button type="button" class="la-btn la-btn--pay" data-app-fn="laOpen" data-arg="pay" data-arg2="${escapeAttr(loan.id)}">Pagar préstamo #${n}</button>
                 <button type="button" class="la-btn la-btn--refi" data-app-fn="laOpen" data-arg="refi" data-arg2="${escapeAttr(loan.id)}">Refinanciar #${n}</button>
                 <button type="button" class="la-btn la-btn--edit" data-app-fn="laOpen" data-arg="edit" data-arg2="${escapeAttr(loan.id)}">Editar</button>
@@ -364,9 +365,9 @@ function movementText(m, loanId) {
     }
     case 'edit':
         return {
-            title: m.closureEdit ? `Préstamo #${m.number} corregido · cierre editado` : `Préstamo #${m.number} corregido`,
+            title: m.pendingConflict ? `Préstamo #${m.number} · propuesta sin aplicar` : m.closureEdit ? `Préstamo #${m.number} corregido · cierre editado` : `Préstamo #${m.number} corregido`,
             sub: Object.keys(m.after || {}).map(k => `${EDIT_LABEL[k] || k}: ${fmtField(k, m.before[k])} → ${fmtField(k, m.after[k])}`).join(' · ') + (m.reason ? ` · ${m.reason}` : '') + ` · saldo ${M(m.balanceBefore, 0)} → ${M(m.balanceAfter, 0)}`,
-            amount: m.balanceAfter === m.balanceBefore ? 'sin cambio de monto' : (m.balanceAfter > m.balanceBefore ? '+' : '−') + M(Math.abs(m.balanceAfter - m.balanceBefore)), tone: 'cap'
+            amount: m.pendingConflict ? 'Pendiente' : m.balanceAfter === m.balanceBefore ? 'sin cambio de monto' : (m.balanceAfter > m.balanceBefore ? '+' : '−') + M(Math.abs(m.balanceAfter - m.balanceBefore)), tone: 'cap'
         };
     case 'close':
         return {
@@ -404,7 +405,7 @@ function MovementRow(m, { loanId = null } = {}) {
     const isPayRefi = m.kind === 'payment' || m.kind === 'refinancing' || m.kind === 'adjustment';
     const part = loanId ? (m.parts || []).find(p=>p.loanId===loanId) : null;
     const shownVoided = part?.voided ?? m.voided;
-    const canVoid = !shownVoided && !m.adjustedBy && !part?.adjustedBy && m.kind !== 'loan';
+    const canVoid = !m.contractPending && !(m.parts||[]).some(p=>p.contractPending) && !shownVoided && !m.adjustedBy && !part?.adjustedBy && m.kind !== 'loan';
     const recorded = part?.recordedAllocation;
     const changedSplit = recorded && (Math.abs(Number(recorded.capital)-part.capital)>.004 || Math.abs(Number(recorded.interest)-part.interest)>.004);
     const asking = ui.ask === `${key}#${where}`;
@@ -415,7 +416,7 @@ function MovementRow(m, { loanId = null } = {}) {
             <small>${dmy(m.date)}${t.sub ? ' · ' + escapeHTML(t.sub) : ''}${m.closureFix ? ` · motivo: ${escapeHTML(m.closureFix.reason)} · saldo ${M(m.closureFix.before.accountBalance, 0)} → ${M(m.closureFix.after.accountBalance, 0)}` : ''}${m.note && isPayRefi ? ' · ' + escapeHTML(m.note) : ''}</small>${changedSplit ? `<small class="la-recorded-split">Aplicación al corte actual · al registrar: ${M(recorded.interest)} interés / ${M(recorded.capital)} capital</small>` : ''}</div>
         <div class="la-mv__a la-t-${t.tone}">${escapeHTML(t.amount)}${t.detailHtml ? `<small>${t.detailHtml}</small>` : t.detail ? `<small>${escapeHTML(t.detail)}</small>` : ''}</div>
         ${canVoid ? `<button type="button" class="la-x" data-app-fn="laAsk" data-arg="${escapeAttr(key)}" data-arg2="${escapeAttr(where)}" aria-label="Anular este movimiento" title="Anular">✕</button>` : '<span></span>'}
-        ${asking ? ConfirmBox(m, key) : ''}
+        ${asking&&canVoid ? ConfirmBox(m, key) : ''}
     </div>`;
 }
 

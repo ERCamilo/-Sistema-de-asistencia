@@ -1,3 +1,4 @@
+import {assertLoanContractResolved} from './LoanDeletionPolicy.js';
 import { readLoanEmployee } from './LoanChronology.js';
 /**
  * 🧾 LoanAccount — la «cuenta de préstamos» de un empleado en una obra.
@@ -251,7 +252,7 @@ export function getAccountSummary(emp, options = {}) {
     const all = accountLoans(emp, options);
     const numbers = getLoanNumbers(emp?.loans || []);
     const loans = all
-        .filter(loan => loan.status === LOAN_STATUS.ACTIVE)
+        .filter(loan => loan.status === LOAN_STATUS.ACTIVE&&!loan.contractConflict)
         .map(loan => ({ loan, number: numbers.get(loan.id), dueDate: getLoanDueDate(loan), lock: getLoanLock(loan, options), ...getLoanPending(loan) }))
         .filter(item => item.balance > 0.004)
         .sort((a, b) => String(a.loan.startDate || '').localeCompare(String(b.loan.startDate || '')) || a.number - b.number);
@@ -260,7 +261,8 @@ export function getAccountSummary(emp, options = {}) {
     // merely because the account contains an outstanding balance.
     const unallocatedCredit=round2(all.filter(loan=>loan.status!==LOAN_STATUS.WRITTEN_OFF||loan.deletionConflict)
         .reduce((total,loan)=>total+replayLoan(loan).credit,0));
-    return { loans, count: loans.length, capital: sum('capital'), interest: sum('interest'), balance: sum('balance'), unallocatedCredit };
+    const suspendedBalance=round2(all.filter(loan=>loan.contractConflict).reduce((total,loan)=>total+getBalance(loan),0));
+    return { loans, count: loans.length, capital: sum('capital'), interest: sum('interest'), balance: sum('balance'), unallocatedCredit, suspendedBalance };
 }
 
 // ─── Abonos ──────────────────────────────────────────────────────────────────
@@ -492,6 +494,7 @@ export function voidAccountMovement(emp, ref = {}, options = {}) {
     assertLoanEmployeeInScope(emp, scopeOf(options), 'LoanAccount.voidAccountMovement');
     const mode = options.mode || VOID_MODE.VOID;
     const parts = getMovementParts(emp, ref).filter(part => !part.item.voided);
+    parts.forEach(part=>assertLoanContractResolved(part.loan));
     if (!parts.length) throw new Error('Movimiento no encontrado o ya anulado');
     if (parts.some(part => part.item.adjustedBy)) throw new Error('Este movimiento ya tiene un ajuste');
     const locks = [...new Set(parts.map(part => getMovementLock(part.item, options)).filter(Boolean))];
@@ -572,6 +575,7 @@ function normalizeField(key, value) {
 export function editLoan(emp, loanId, changes = {}, options = {}) {
     assertLoanEmployeeInScope(emp, scopeOf(options), 'LoanAccount.editLoan');
     const loan = findLoan(emp, loanId);
+    assertLoanContractResolved(loan);
     if (loan.status === LOAN_STATUS.WRITTEN_OFF) throw new Error('No se puede editar un préstamo anulado');
     const lock = getLoanLock(loan, options);
     if (lock && !hasText(options.reason)) {
@@ -626,6 +630,7 @@ export function editLoan(emp, loanId, changes = {}, options = {}) {
 export function undoLoanEdit(emp, loanId, editId, options = {}) {
     assertLoanEmployeeInScope(emp, scopeOf(options), 'LoanAccount.undoLoanEdit');
     const loan = findLoan(emp, loanId);
+    assertLoanContractResolved(loan);
     const live = (loan.edits || []).filter(edit => !edit.voided);
     const edit = live.at(-1);
     if (!edit || String(edit.id) !== String(editId)) throw new Error('Solo se puede deshacer la última corrección del préstamo');
@@ -652,6 +657,7 @@ export function undoLoanEdit(emp, loanId, editId, options = {}) {
 export function closeLoanWithReason(emp, loanId, params = {}, options = {}) {
     assertLoanEmployeeInScope(emp, scopeOf(options), 'LoanAccount.closeLoanWithReason');
     const loan = findLoan(emp, loanId);
+    assertLoanContractResolved(loan);
     const reason = params.reason;
     if (!Object.values(CLOSE_REASON).includes(reason)) throw new Error('Elige por qué se cierra el préstamo');
     if (loan.status !== LOAN_STATUS.ACTIVE) throw new Error('Solo se pueden cerrar préstamos abiertos');
@@ -679,6 +685,7 @@ export function closeLoanWithReason(emp, loanId, params = {}, options = {}) {
 export function undoLoanClosure(emp, loanId, options = {}) {
     assertLoanEmployeeInScope(emp, scopeOf(options), 'LoanAccount.undoLoanClosure');
     const loan = findLoan(emp, loanId);
+    assertLoanContractResolved(loan);
     if(loan.deletionConflict)throw Object.assign(Error('Resuelve primero el conflicto de eliminación del préstamo.'),{code:'failed-precondition'});
     if (!loan.closure) throw new Error('El préstamo no tiene un cierre con motivo');
     const now = Number(options.at) || Date.now();
@@ -806,7 +813,7 @@ export function getAccountMovements(emp, options = {}) {
             });
             const split = isAdj ? { interest: payment.adjustment.interest, capital: payment.adjustment.capital } : getCurrentPaymentSplit(loan, payment);
             const recordedAllocation = payment.allocation ? { ...payment.allocation } : null;
-            g.parts.push({ recordedAllocation, loanId: loan.id, number, itemId: payment.id, amount: Number(payment.amount || 0), ...split, voided: !!payment.voided, needsReview: !!payment.needsReview, voidReason: payment.voidReason || null, lock: getMovementLock(payment, options), adjustedBy: payment.adjustedBy || null, closureFix: payment.closureFix || null, adjustment: payment.adjustment || null });
+            g.parts.push({ recordedAllocation, contractPending:!!loan.contractConflict, loanId: loan.id, number, itemId: payment.id, amount: Number(payment.amount || 0), ...split, voided: !!payment.voided, needsReview: !!payment.needsReview, voidReason: payment.voidReason || null, lock: getMovementLock(payment, options), adjustedBy: payment.adjustedBy || null, closureFix: payment.closureFix || null, adjustment: payment.adjustment || null });
         }
         for (const event of loan.refinancings || []) {
             const isAdj = !!event.adjustment;
@@ -815,13 +822,13 @@ export function getAccountMovements(emp, options = {}) {
                 at: Number(event.createdAt) || 0, origin: originOf(event), note: event.note || '', reason: event.reason || null,
                 accountTxId: event.accountTxId || null, nextDueDate: event.nextDueDate || null
             });
-            g.parts.push({ loanId: loan.id, number, itemId: event.id, amount: Number(event.interestAmount || 0), interest: Number(event.interestAmount || 0), capital: 0, voided: !!event.voided, lock: getMovementLock(event, options), adjustedBy: event.adjustedBy || null, closureFix: event.closureFix || null, adjustment: event.adjustment || null });
+            g.parts.push({ contractPending:!!loan.contractConflict, loanId: loan.id, number, itemId: event.id, amount: Number(event.interestAmount || 0), interest: Number(event.interestAmount || 0), capital: 0, voided: !!event.voided, lock: getMovementLock(event, options), adjustedBy: event.adjustedBy || null, closureFix: event.closureFix || null, adjustment: event.adjustment || null });
         }
         for (const edit of loan.edits || []) {
-            out.push({ kind: 'edit', id: edit.id, date: new Date(edit.at).toISOString().slice(0, 10), at: edit.at, loanId: loan.id, number, before: edit.before, after: edit.after, reason: edit.reason, closureEdit: !!edit.closureEdit, balanceBefore: edit.balanceBefore, balanceAfter: edit.balanceAfter, voided: !!edit.voided });
+            out.push({ kind: 'edit', contractPending:!!loan.contractConflict, id: edit.id, date: new Date(edit.at).toISOString().slice(0, 10), at: edit.at, loanId: loan.id, number, before: edit.before, after: edit.after, reason: edit.reason, closureEdit: !!edit.closureEdit, pendingConflict:loan.contractConflict?.editIds?.includes(String(edit.id))===true, balanceBefore: edit.balanceBefore, balanceAfter: edit.balanceAfter, voided: !!edit.voided });
         }
         for (const closure of [...(loan.closureHistory || []), ...(loan.closure ? [loan.closure] : [])]) {
-            out.push({ kind: 'close', id: `close:${loan.id}:${closure.at}`, date: new Date(closure.at).toISOString().slice(0, 10), at: closure.at, loanId: loan.id, number, reason: closure.reason, note: closure.note, forgiven: closure.forgiven || null, voided: !!closure.undoneAt });
+            out.push({ kind: 'close', contractPending:!!loan.contractConflict, id: `close:${loan.id}:${closure.at}`, date: new Date(closure.at).toISOString().slice(0, 10), at: closure.at, loanId: loan.id, number, reason: closure.reason, note: closure.note, forgiven: closure.forgiven || null, voided: !!closure.undoneAt });
         }
     }
     for (const agreement of agreementsOf(emp)) {

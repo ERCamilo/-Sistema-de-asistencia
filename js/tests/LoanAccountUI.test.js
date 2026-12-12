@@ -459,3 +459,19 @@ test('credit is visible separately from outstanding debt in the actual account v
     expect(t).toContain('no reduce otras deudas automáticamente');
     expect(t).toContain('$12,600.00');
 });
+
+test('contract dispute remains visible with protected principal and proposal, not a new collectible debt',()=>{
+    const {emp}=seed();
+    const created=createLoan(emp,{principal:1000,interestRate:0,startDate:'2026-08-01'});
+    const loan=emp.loans.find(l=>l.id===created.id);
+    loan.payments=[{id:'p1',amount:300,date:'2026-08-15',source:'payroll'}];
+    loan.contractConflict={kind:'payroll-vs-contract-edit',protectedTerms:{principal:1000},candidates:[{principal:1500}],editIds:['proposal']};
+    loan.edits=[{id:'proposal',at:Date.now(),before:{principal:1000},after:{principal:1500},balanceBefore:1000,balanceAfter:1500}];
+    laToggleLoan(loan.id);
+    const t=text();
+    expect(t).toContain('Saldo de contratos en revisión (no cobrable): $700.00');
+    expect(t).toContain('Contrato protegido: $1,000.00. Edición pendiente: $1,500.00.');
+    expect(t).toContain('propuesta sin aplicar');
+    expect(t).not.toContain('Préstamo #6 corregido');
+    expect(getAccountSummary(emp).balance).toBe(12600);
+});

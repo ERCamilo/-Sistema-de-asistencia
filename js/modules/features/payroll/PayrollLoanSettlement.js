@@ -1,3 +1,4 @@
+import {assertLoanContractResolved} from '../loans/LoanDeletionPolicy.js';
 import {
     getBalance,
     getPayrollDeductionOptions,
@@ -400,6 +401,7 @@ function preflightPayrollBatch(employees, batch) {
         }
         const loan = (employee.loans || []).find(entry => text(entry.id) === text(item.loanId));
         if (!loan) throw new Error(`El préstamo ${item.concept || item.loanId} ya no existe`);
+        assertLoanContractResolved(loan);
         const existing = (loan.payments || []).find(payment => text(payment.id) === text(item.paymentId));
 
         if (existing) {
@@ -783,6 +785,7 @@ export function undoPayrollLoanSettlementBatch(employees, batchId, {
             if (entry.payment.convertedFrom?.paymentId === payment.id && !entry.payment.voided) targets.push(entry);
         }
     }
+    targets.forEach(target=>assertLoanContractResolved(target.loan));
     for (const { employee, loan, payment } of targets) {
         if (payment.voided) continue;
         if (isProjectsEnabled()) {

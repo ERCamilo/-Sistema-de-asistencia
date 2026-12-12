@@ -95,7 +95,7 @@ export function assertPayrollPaymentEvidence(employee,expected){
         const loans=(employee.loans||[]).filter(l=>String(l.id)===ref.loanId);
         const loan=loans[0],payments=(loan?.payments||[]).filter(p=>String(p.id)===ref.paymentId);
         const payment=payments[0],original=ref.payment;
-        if(loans.length!==1||payments.length!==1||loan?.status==='voided'||loan?.voided===true||loan?.deletionConflict||
+        if(loans.length!==1||payments.length!==1||loan?.status==='voided'||loan?.voided===true||loan?.deletionConflict||loan?.contractConflict||
             (employee.deletedItemIds?.loans||[]).map(String).includes(ref.loanId)||
             (ref.projectId!=null&&employee.projectId!==ref.projectId)||
             payment.amount!==original.amount||!!payment.voided!==!!original.voided)throw fail();

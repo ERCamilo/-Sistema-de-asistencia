@@ -226,6 +226,30 @@ suite('F02.4d: real Firestore transaction fence and account rules',()=>{
         expect(b.loanAccount.getAccountSummary(retried)).toMatchObject({balance:500,unallocatedCredit:300.46});
         expect(retried.loans.find(l=>l.id==='l2').payments).toEqual([]);
     });
+    test.each([false,true])('payroll contract evidence survives real transaction, stale retry and independent loan, reverse=%s',async reverse=>{
+        const a=client(),b=client();
+        const base={id:'e1',name:'Fixture',updatedAt:100,loans:[
+            {id:'l1',principal:1000,interestRate:0,startDate:'2026-08-01',status:'active',payments:[],updatedAt:100},
+            {id:'l2',principal:500,interestRate:0,startDate:'2026-08-01',status:'active',payments:[],updatedAt:100}]};
+        const paid=JSON.parse(JSON.stringify(base)),edited=JSON.parse(JSON.stringify(base));
+        a.loanAccount.recordDirectPayment(paid,'l1',{id:'p1',amount:300,date:'2026-08-15',source:'payroll',payrollClosureId:'c1'});
+        const edit=b.loanAccount.editLoan(edited,'l1',{principal:1500},{at:Date.now()+10000,reason:'offline'});
+        await sdk.setDoc(ref(b,'employees'),reverse?edited:paid);
+        await a.employees.saveOne(reverse?paid:edited,{mergeRemote:true});
+        const first=(await sdk.getDocFromServer(ref(b,'employees'))).data();
+        expect(first.loans[0]).toMatchObject({principal:1000,contractConflict:{kind:'payroll-vs-contract-edit',
+            candidates:[{principal:1500}],editIds:[edit.id]},payments:[{id:'p1',amount:300}]});
+        expect(a.loanAccount.getAccountSummary(first)).toMatchObject({balance:500,suspendedBalance:700});
+        await a.employees.saveOne(edited,{mergeRemote:true});
+        const retry=(await sdk.getDocFromServer(ref(b,'employees'))).data();
+        expect(retry.loans[0]).toEqual(first.loans[0]);
+        expect(()=>a.loanAccount.recordDirectPayment(retry,'l1',{amount:100,date:'2026-08-20'})).toThrow();
+        a.loanAccount.recordAccountPayment(retry,{amount:250,date:'2026-08-20',accountTxId:'independent'});
+        await a.employees.saveOne(retry,{mergeRemote:true});
+        const result=(await sdk.getDocFromServer(ref(b,'employees'))).data();
+        expect(result.loans[0]).toEqual(first.loans[0]);
+        expect(result.loans[1].payments[0].amount).toBe(250);
+    });
     test('migration conflict retains legacy authority and confirmed copies; exact retry completes',async()=>{
         const a=client(),b=client();
         const parent=sdk.doc(b.firestore,'users',OWNER,'data','current');
