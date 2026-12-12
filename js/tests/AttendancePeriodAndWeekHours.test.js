@@ -131,7 +131,7 @@ function installWeekCheckHandler() {
         state, stateManager, saveScrollPosition: jest.fn(), parseDate, isDayHoliday,
         getActiveDayHours, getActivePayrollSettings, resolveDailyTargetHours,
         debug: { log() {} }, attendanceNoteFields: () => ({}), stampAttendanceWrite: record => record,
-        invalidateEmployeeStats: jest.fn(), buildAttendanceIndex: jest.fn(), UndoManager: { push: jest.fn() },
+        invalidateEmployeeStats: jest.fn(), buildAttendanceIndex: jest.fn(), attendanceUndoOptions: saveOptions => ({ saveOptions }), UndoManager: { push: jest.fn() },
         saveApplicationData: save
     };
     const checkStart = source.indexOf('function buildAttendanceCheck');

@@ -1,6 +1,15 @@
 {
-  "version": "1.7.187",
+  "version": "1.7.188",
   "changelog": [
+    {
+      "version": "1.7.188",
+      "date": "2026-12-12",
+      "title": "Deshacer en detalles y acciones masivas de asistencia",
+      "items": [
+        "Deshacer guarda los datos en la obra y fecha originales. Si cambió la cuenta o el registro ya fue modificado, se avisa y se descarta la restauración.",
+        "Guardar cambios en el editor multipuesto permite restaurar los detalles anteriores."
+      ]
+    },
     {
       "version": "1.7.187",
       "date": "2026-12-12",

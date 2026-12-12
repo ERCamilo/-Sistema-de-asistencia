@@ -117,7 +117,7 @@ test('marking and unmarking attendance preserve versioned notes and voice proven
     const deps = { peekEntityScope: () => ({ enabled: false }),
         window: api, state, attendanceNoteFields, getDateKey, parseDate: date => date, getDayHours: () => 8,
         getActivePayrollSettings: () => ({}), isDayHoliday: () => false,
-        stampAttendanceWrite, tombstoneAttendanceWrite, UndoManager: { push: noop },
+        stampAttendanceWrite, tombstoneAttendanceWrite, attendanceUndoOptions: saveOptions => ({ saveOptions }), UndoManager: { push: noop },
         invalidateEmployeeStats: noop, buildAttendanceIndex: noop, saveApplicationData: noop,
         refreshAttendanceCheck: noop, stateManager: { batchSetState: callback => callback() }
     };

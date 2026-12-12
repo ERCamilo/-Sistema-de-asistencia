@@ -92,7 +92,7 @@ export function restoreAttendanceWrite(record, originalScope, now = Date.now()) 
  * @param {number} [now] - timestamp del borrado (default Date.now())
  * @returns {object} copia tombstoneada
  */
-export function tombstoneAttendanceWrite(record, now = Date.now()) {
+export function tombstoneAttendanceWrite(record, now = Date.now(), scope = peekEntityScope()) {
     const tomb = { ...record, present: false, deletedAt: now, updatedAt: now };
     // F1.5 micro-closure — regla congelada por Dirección: un tombstone hereda
     // el proyecto EFECTIVO del registro que elimina (projectId propio ?? el
@@ -102,7 +102,6 @@ export function tombstoneAttendanceWrite(record, now = Date.now()) {
     // scope filtering lo lleven al alcance correcto. Flag OFF o default sin
     // resolver ⇒ sin clave (paridad legacy exacta).
     if (record && !Object.prototype.hasOwnProperty.call(record, 'projectId')) {
-        const scope = peekEntityScope();
         if (scope.enabled && scope.defaultProjectId) tomb.projectId = scope.defaultProjectId;
     }
     return tomb;

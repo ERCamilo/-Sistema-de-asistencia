@@ -50,13 +50,20 @@ export const UndoManager = {
 
         const pending = this._pending;
         const { restoreFn, label, options = {} } = pending;
+        if (options.isCurrent && !options.isCurrent()) {
+            this._dismiss();
+            this._dependencies.showNotificationFn?.('No se puede deshacer. Cambió la sesión o la asistencia desde la acción original.', 'warning');
+            return false;
+        }
         clearTimeout(this._timer);
         pending.undoing = true;
         try {
-            await Promise.resolve(restoreFn());
+            const restored = restoreFn();
+            if (restored?.then) await restored;
             if (this._dependencies.saveFn) {
                 await Promise.resolve(this._dependencies.saveFn(options.saveOptions));
             }
+            if (this._pending !== pending) return true;
             this._dismiss();
             if (this._dependencies.renderFn) this._dependencies.renderFn();
             if (this._dependencies.showNotificationFn) {

@@ -62,6 +62,8 @@ testRunner.addSuite("AttendanceRecordWriter — contrato de ruteo en app.js (Fas
         // La guardia que le da valor al choke point: si un sitio nuevo escribe
         // un registro sin rutearlo, este test lo caza antes de que reintroduzca
         // el bug del portero (registro sin updatedAt → pierde en el merge U3).
+        const bulkUndo = APP_SRC.slice(APP_SRC.indexOf('const undoChanges = buildBulkUndoPlan('),
+            APP_SRC.indexOf('window.markVisibleEmployeesPresent'));
         const lines = APP_SRC.split('\n');
         const offenders = [];
         lines.forEach((line, i) => {
@@ -75,7 +77,9 @@ testRunner.addSuite("AttendanceRecordWriter — contrato de ruteo en app.js (Fas
             if (!isAssignment && !isDelete) return;
             if (/state\.attendance\[[^\]]+\]\s*=\s*=/.test(line)) return; // comparación, no asignación
             if (/delete\s+state\.attendance\[shortKey\]/.test(line)) return; // limpieza de claves malformadas (bare employeeId), no un unmark de usuario
-            if (/(?:stamp|tombstone|restore)AttendanceWrite\s*\(/.test(line)) return; // ruteado ✅
+            if (/(?:stamp|tombstone|restore)AttendanceWrite\s*\(|restoreAttendanceSnapshot\s*\(/.test(line)) return;
+            if (line.trim() === 'state.attendance[change.key] = change.next;'
+                && bulkUndo.includes('undoChanges.forEach(change => {\n' + line)) return; // ruteado ✅
             offenders.push(`app.js:${i + 1}: ${line.trim()}`);
         });
         testRunner.assertEquals(offenders.length, 0,

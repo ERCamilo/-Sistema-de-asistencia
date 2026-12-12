@@ -397,6 +397,49 @@ const readRichRecords = page => page.evaluate(() => Object.values(window.App.sta
         employeeId, date, hoursWorked, overtimeHours, notes, positionHours
     })).sort((a, b) => a.employeeId.localeCompare(b.employeeId)));
 
+async function waitForStoredAttendance(page, key, notes, hoursWorked) {
+    await page.waitForFunction(async (id, text, hours) => {
+        const { default: db } = await import('/js/modules/services/IndexedDBService.js');
+        const record = await db.get('attendance', id);
+        return record?.notes === text && record.hoursWorked === hours;
+    }, { timeout: 5000, polling: 100 }, key, notes, hoursWorked);
+}
+
+async function checkMultiPositionSave(page, original) {
+    const key = original.employeeId + '-' + original.date;
+    const picker = '.attendance-card-note[data-id="' + original.employeeId + '"]';
+    await page.waitForSelector(picker, { visible: true });
+    await page.$eval(picker, el => el.scrollIntoView({ block: 'center' }));
+    await page.waitForFunction(selector => {
+        const el = document.querySelector(selector);
+        const r = el?.getBoundingClientRect();
+        return !!r && el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    }, { timeout: 5000 }, picker);
+    await page.click(picker);
+    await page.waitForSelector('#advancedAttendanceForm');
+    const form = await page.$('#advancedAttendanceForm');
+    const overlay = await form.evaluateHandle(el => el.closest('[data-modal-overlay]'));
+    const buttons = await overlay.$$('[data-button-index]');
+    const save = buttons[1];
+    assert.match(await save.evaluate(el => el.textContent), /Guardar Cambios/);
+    await page.$eval('#posHours_pos-1', el => {
+        el.value = '7';
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await page.$eval('#notes', el => { el.value = 'Guardada desde el botón'; });
+    await save.click();
+    await page.waitForSelector('#advancedAttendanceForm', { hidden: true });
+    await waitForStoredAttendance(page, key, 'Guardada desde el botón', original.hoursWorked + 1);
+    await page.waitForSelector('#undo-toast.visible .undo-toast-btn');
+    await page.click('#undo-toast.visible .undo-toast-btn');
+    await waitForStoredAttendance(page, key, original.notes, original.hoursWorked);
+    await page.reload({ waitUntil: 'networkidle2' });
+    await page.waitForFunction(() => window.App?.state.isDataLoaded);
+    const restored = (await readRichRecords(page)).find(record => record.employeeId === original.employeeId);
+    assert.deepEqual(restored, original);
+    console.log('MULTI_POSITION_SAVE_UNDO_RELOAD_PASS');
+}
+
 async function checkRichRecords(browser, origin) {
     const context = await browser.createBrowserContext();
     const { page, errors } = await openApp(context, origin, { width: 1440, height: 844, count: 250 });
@@ -431,6 +474,11 @@ async function checkRichRecords(browser, origin) {
     await page.waitForFunction(() => document.querySelectorAll('[id^=week-row-]').length === 1);
     assert.match(await page.$eval('#week-totals-row', row => row.innerText), /10\.0h/);
     assert.deepEqual(await readRichRecords(page), before);
+    await page.evaluate(() => {
+        window.changeViewMode('day');
+        window.setSearchFilter('Persona 7');
+    });
+    await checkMultiPositionSave(page, before.find(record => record.employeeId === 'emp-7'));
     assert.deepEqual(errors, []);
     await context.close();
     console.log('RICH_RECORDS_PASS');

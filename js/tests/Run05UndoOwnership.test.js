@@ -14,7 +14,7 @@ function run(initial, action, target = 'B', original = scope('A')) {
     const state = {attendance:initial ? {[key]:initial} : {},employees:[{id:'e',name:'E',positions:[]}],selectedDate:day,viewMode:'day'};
     const api = {};
     let restore, opts;
-    const deps = {window:api,state,peekEntityScope, stampAttendanceWrite:writer.stampAttendanceWrite, tombstoneAttendanceWrite:writer.tombstoneAttendanceWrite, attendanceNoteFields:writer.attendanceNoteFields, restoreAttendanceWrite:writer.restoreAttendanceWrite,
+    const deps = {window:api,state,peekEntityScope, attendanceUndoOptions: saveOptions => ({ saveOptions }), stampAttendanceWrite:writer.stampAttendanceWrite, tombstoneAttendanceWrite:writer.tombstoneAttendanceWrite, attendanceNoteFields:writer.attendanceNoteFields, restoreAttendanceWrite:writer.restoreAttendanceWrite,
         getDateKey:x=>x,parseDate:x=>x,getDayHours:()=>8,getActivePayrollSettings:()=>({holidays:[]}),isDayHoliday:()=>false,
         UndoManager:{push:(_snapshot,_label,fn,options)=>{restore=fn;opts=options.saveOptions;}},
         invalidateEmployeeStats:noop,buildAttendanceIndex:noop,saveApplicationData:noop,refreshAttendanceCheck:noop,

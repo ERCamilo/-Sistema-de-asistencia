@@ -19,7 +19,7 @@ testRunner.addSuite('Attendance bulk actions — wiring y coherencia', {
         testRunner.assert(body.includes('buildBulkUndoPlan'), 'el undo debe restaurar los snapshots');
         testRunner.assert(body.includes('invalidateEmployeeStats'), 'debe invalidar las estadísticas financieras');
         testRunner.assert(body.includes('buildAttendanceIndex(dateKey)'), 'debe reconstruir el índice del día');
-        testRunner.assert(body.includes('saveApplicationData({ dateKey })'), 'debe persistir mediante sincronización granular');
+        testRunner.assert(body.includes('saveApplicationData(saveOptions)') && body.includes('const saveOptions = { dateKey, attendanceScope: peekEntityScope() }'), 'debe persistir mediante sincronización granular');
     },
 
     'marcar presentes opera únicamente sobre la lista filtrada'() {
