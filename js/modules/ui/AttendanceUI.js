@@ -1,3 +1,7 @@
+import { createAttendanceVirtualList } from './AttendanceVirtualList.js';
+import { eventBus } from '../core/Events.js';
+import { attendanceSyncTracker } from '../services/AttendanceSyncTracker.js';
+import { DOMDiff } from '../utils/DOMDiff.js';
 import { effectivePositionLeaderId, resolveEmployeePositionTerms } from '../features/employees/EmployeePositionAssignments.js';
 /**
  * 🎨 AttendanceUI.js - Componentes de la Interfaz de Asistencia
@@ -5,8 +9,8 @@ import { effectivePositionLeaderId, resolveEmployeePositionTerms } from '../feat
  */
 
 import { getActivePayrollSettings, getActiveDayHours } from '../features/payroll/ActivePayrollSettings.js';
-import { state, calculateStats, toFiniteNumber } from '../core/AppState.js';
-import icons from './IconSystem.js';
+import { state, stateManager, calculateStats, toFiniteNumber } from '../core/AppState.js';
+import { shellIcon } from './IconSystem.js';
 import { entityInScope, peekEntityScope } from '../features/projects/ProjectContext.js';
 import { formatDateShort, getDateKey, wasEmployeeActiveInRange, wasEmployeeActiveOnDate, isEmployeeVisibleOnDate, parseDate, isDayHoliday, getWeekRangeText, getPeriodRangeText, DateUtils } from '../utils/DateUtils.js';
 import { ScrollService } from '../services/ScrollService.js';
@@ -21,7 +25,8 @@ import {
     safePositionColor
 } from '../features/employees/PositionVisuals.js';
 import {
-    buildAttendanceCardPeriodMetrics,
+    createAttendanceCardMetricsCache,
+    prepareCardMetricsContext,
     formatAttendanceDecimal,
     formatAttendanceDayNumber,
     formatAttendanceDeficit
@@ -50,6 +55,7 @@ function workRestDayFactor(employee, position, record) {
 // 🎯 EVENT DELEGATION (data-action)
 // ============================================
 const _ACTION_MAP = {
+    'toggle-attendance-virtual': () => virtualAttendance.toggle(),
     'change-date': (delta) => window.changeDate?.(parseFloat(delta)),
     'change-period-page': (delta) => window.changePeriodPage?.(parseInt(delta, 10)),
     'change-view-mode': (mode) => window.changeViewMode?.(mode),
@@ -131,20 +137,72 @@ attachAttendanceDelegation();
 // --------------------------------------------------------------------------
 // 📅 COMPONENTE: DateControlsCompact
 // --------------------------------------------------------------------------
-export function shouldShowCompactDayControls({
-    scrollY,
-    activationScrollY = 200,
-    safeTop,
-    protectedBottom
-}) {
-    return Number(scrollY) > Number(activationScrollY)
-        && Number(protectedBottom) <= Number(safeTop);
+export function shouldShowCompactDayControls({ stepperBottom, headerBottom }) {
+    return Number.isFinite(stepperBottom) && stepperBottom <= headerBottom;
+}
+
+// Laboratorio 4.7.6. Los dígitos conservan su texto y el separador decimal real.
+function controlText(value) {
+    return String(value).split(/(\s+)/).map(word => {
+        if (!word.trim()) return word;
+        if (!/^\d/.test(word)) return '<span class="att-word">' + escapeHTML(word) + '</span>';
+        const digits = Array.from(word, char => /\d/.test(char)
+            ? '<span class="att-digit">' + char + '</span>' : escapeHTML(char));
+        return '<span class="att-number">' + digits.join('') + '</span>';
+    }).join('');
+}
+
+function previousHourDigits(previous, next) {
+    const [whole, fraction = '0'] = String(previous).split('.');
+    const [target, decimals] = String(next).split('.');
+    const aligned = whole.padStart(target.length).slice(-target.length);
+    return decimals ? aligned + fraction : aligned;
+}
+
+function rollControl(element, direction, previous = '') {
+    if (!direction || !element?.animate) return;
+    const parts = element.querySelectorAll('.att-digit, .att-word');
+    parts.forEach((part, index) => {
+        const vertical = part.classList.contains('att-digit');
+        const axis = vertical ? 'translateY' : 'translateX';
+        const shift = distance => axis + '(' + direction * distance + '%)';
+        part.getAnimations().forEach(animation => animation.cancel());
+        const oldDigit = previous[index]?.trim();
+        if (oldDigit) part.dataset.previous = oldDigit;
+        else delete part.dataset.previous;
+        part.toggleAttribute('data-down', !!oldDigit && direction < 0);
+        const motion = part.animate([
+            { transform: shift(vertical ? 100 : 28), opacity: oldDigit ? 1 : 0 },
+            { transform: shift(vertical ? -9 : -4), opacity: 1, offset: 0.72 },
+            { transform: shift(0), opacity: 1 }
+        ], { duration: 320, delay: index * 15, easing: 'cubic-bezier(.2,.7,.3,1)', fill: 'backwards' });
+        motion.addEventListener('finish', () => {
+            delete part.dataset.previous;
+            part.removeAttribute('data-down');
+        }, { once: true });
+    });
+}
+
+let previousControls;
+function animateAttendanceControls() {
+    const prior = previousControls;
+    previousControls = undefined;
+    if (state.activeTab !== 'attendance' || !state.selectedDate) return;
+    const root = document.querySelector('.date-controls-compact.visible') || document.querySelector('.attendance-toolbar');
+    if (!root) return;
+    const hours = root.querySelector('.att-stepper-value');
+    const day = getDateKey(state.selectedDate);
+    const value = parseFloat(hours?.textContent);
+    previousControls = { day, value, mode: state.viewMode };
+    if (!prior || prior.mode !== state.viewMode || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    rollControl(root.querySelector('.att-date-value'), day.localeCompare(prior.day));
+    if (Number.isFinite(value) && Number.isFinite(prior.value) && value !== prior.value) {
+        rollControl(hours, Math.sign(value - prior.value), previousHourDigits(prior.value, value));
+    }
 }
 
 export function DateControlsCompact() {
     const isWeek = state.viewMode === 'week';
-    const isLegacy = state.settings?.legacyNavigation;
-    const isAsBottomBar = isWeek && isLegacy;
     const periodInfo = isWeek ? getPeriodViewDates(state.selectedDate) : null;
     const dateText = isWeek
         ? (periodInfo?.isPeriodSubdivision
@@ -152,9 +210,8 @@ export function DateControlsCompact() {
             : (periodInfo && periodInfo.dates.length > 7 ? getPeriodRangeText(periodInfo.periodStart, periodInfo.periodEnd) : getWeekRangeText(state.selectedDate)))
         : formatDateShort(state.selectedDate);
 
-    // El picker ahora depende del estado global y funciones de window (Legacy bridge)
     const showPicker = state.showDatePicker && (state.datePickerTarget || 'full') === 'compact';
-    const isVisible = (state.isScrolled || isAsBottomBar) && (state.activeTab === 'attendance');
+    const isVisible = state.isScrolled && state.activeTab === 'attendance';
 
     // Extraer lógica de DatePicker (Antes era ternario anidado)
     const datePickerHTML = (showPicker && typeof window.DatePicker === 'function')
@@ -165,36 +222,30 @@ export function DateControlsCompact() {
         'date-controls-compact',
         isVisible ? 'visible' : '',
         showPicker ? 'date-picker-open' : '',
-        isWeek ? 'at-bottom' : '',
-        isAsBottomBar ? 'as-bottom-bar' : ''
+        isWeek ? 'at-bottom' : ''
     ].filter(Boolean).join(' ');
 
     const isToday = getDateKey(new Date()) === getDateKey(state.selectedDate);
     const dayHours = getDayHours(state.selectedDate);
     const regularHoursPerDay = normalizeRegularHoursPerDay(getActivePayrollSettings(state).regularHoursPerDay);
-    let hourColor = '#10b981';
-    if (dayHours > regularHoursPerDay) {
-        hourColor = '#3b82f6';
-    } else if (dayHours < regularHoursPerDay) {
-        hourColor = '#ef4444';
-    }
+    const hourTone = dayHours > regularHoursPerDay ? 'is-above' : dayHours < regularHoursPerDay ? 'is-below' : 'is-base';
 
     return `
             <div class="${classes}">
                 <div class="attendance-floating-date">
                     <div class="pill-nav">
-                        <button class="pill-btn" type="button" data-att-action="change-date" data-value="-1">
-                            ${icons.get('chevron-left', { size: 18 })}
+                        <button class="pill-btn" type="button" data-att-action="change-date" data-value="-1" aria-label="Fecha anterior">
+                            ${shellIcon('chevron-left', { size: 18 })}
                         </button>
 
-                        <div class="pill-display" role="button" tabindex="0" data-att-action="toggle-date-picker" data-value="compact" style="position: relative; ${isToday ? 'border-color: rgba(6, 182, 212, 0.5);' : ''}">
-                            ${icons.get('calendar', { size: 14, color: isToday ? '#06b6d4' : undefined })}
-                            <span style="${isToday ? 'color: #06b6d4;' : ''}">${dateText}</span>
-                            ${datePickerHTML}
-                        </div>
+                        <div class="att-date-picker-anchor"><button type="button" class="att-pill-display ${isToday ? 'is-today' : ''} pill-display" data-att-action="toggle-date-picker" data-value="compact">
+                            ${shellIcon('calendar', { size: 14 })}
+                            <span class="att-date-value ${isToday ? 'is-today' : ''}">${controlText(dateText)}</span>
+                        </button>
+                            ${datePickerHTML}</div>
 
-                        <button class="pill-btn" type="button" data-att-action="change-date" data-value="1">
-                            ${icons.get('chevron-right', { size: 18 })}
+                        <button class="pill-btn" type="button" data-att-action="change-date" data-value="1" aria-label="Fecha siguiente">
+                            ${shellIcon('chevron-right', { size: 18 })}
                         </button>
                     </div>
                 </div>
@@ -202,7 +253,7 @@ export function DateControlsCompact() {
                     <div class="attendance-floating-hours" aria-label="Horas a asignar para este día">
                         <div class="stepper-container" title="Horas a asignar para este día">
                             <button class="stepper-btn" type="button" data-att-action="change-base-hours" data-value="-0.5" aria-label="Reducir horas">−</button>
-                            <div class="stepper-value" style="color: ${hourColor} !important;">${dayHours}h</div>
+                            <div class="att-stepper-value ${hourTone} stepper-value">${controlText(dayHours + 'h')}</div>
                             <button class="stepper-btn" type="button" data-att-action="change-base-hours" data-value="0.5" aria-label="Aumentar horas">+</button>
                         </div>
                     </div>
@@ -264,8 +315,8 @@ function ViewModeSelector() {
     //   <!-- 1. NIVEL SUPERIOR: Selector de Vista -->
     return `
 
-            <div class="view-mode-container" style="margin-bottom: 16px; display: flex; justify-content: center;">
-                <div class="segmented-control" style="width: 200px;">
+            <div class="att-mode-center view-mode-container">
+                <div class="att-mode-segment segmented-control">
                     <button class="segmented-item ${state.viewMode === 'day' ? 'active' : ''}" type="button" data-att-action="change-view-mode" data-value="day">${dayLabel}</button>
                     <button class="segmented-item ${state.viewMode === 'week' ? 'active' : ''}" type="button" data-att-action="change-view-mode" data-value="week">${weekLabel}</button>
                 </div>
@@ -274,20 +325,18 @@ function ViewModeSelector() {
 }
 function navPillSelectorDeFecha(isToday, displayText, datePickerHTML) {
     //<!-- 2. NIVEL MEDIO: Nav Pill (Fecha) -->
-    const iconoCalendario = icons.get('calendar', { size: 18, color: isToday ? '#06b6d4' : undefined });
-    const flechaDerecha = icons.get('chevron-right');
-    const flechaIzquierda = icons.get('chevron-left');
-    let colorBorde = isToday ? 'border-color: rgba(6, 182, 212, 0.5);' : '';
-    let colorTexto = isToday ? '#06b6d4' : '';
+    const iconoCalendario = shellIcon('calendar', { size: 18 });
+    const flechaDerecha = shellIcon('chevron-right');
+    const flechaIzquierda = shellIcon('chevron-left');
 
-    return `<div class="pill-nav" style="margin-bottom: 20px;">
-                <button class="pill-btn" type="button" data-att-action="change-date" data-value="-1">${flechaIzquierda}</button>
-                <div class="pill-display" role="button" tabindex="0" data-att-action="toggle-date-picker" data-value="full" style="position: relative; ${colorBorde}">
+    return `<div class="att-date-nav pill-nav">
+                <button class="pill-btn" type="button" data-att-action="change-date" data-value="-1" aria-label="Fecha anterior">${flechaIzquierda}</button>
+                <div class="att-date-picker-anchor"><button type="button" class="att-pill-display ${isToday ? 'is-today' : ''} pill-display" data-att-action="toggle-date-picker" data-value="full">
                     ${iconoCalendario}
-                    <span style="${colorTexto}">${displayText}</span>
-                    ${datePickerHTML}
-                </div>
-                <button class="pill-btn" type="button" data-att-action="change-date" data-value="1">${flechaDerecha}</button>
+                    <span class="att-date-value ${isToday ? 'is-today' : ''}">${controlText(displayText)}</span>
+                </button>
+                    ${datePickerHTML}</div>
+                <button class="pill-btn" type="button" data-att-action="change-date" data-value="1" aria-label="Fecha siguiente">${flechaDerecha}</button>
             </div>`
 }
 //            <!-- 3. NIVEL INFERIOR: Controles Equilibrados -->
@@ -305,45 +354,44 @@ function ControlesAsistenciaFeriado(isHoliday) {
         title = "Día Laboral";
         icono = "briefcase";
     }
-    return `          
+    return `
              <div class="view-controls-row">
                 <div class="control-section side-control">
                     <div class="control-section-label">Feriado</div>
-                    <div class="holiday-control ${clase}" role="button" tabindex="0" data-att-action="toggle-holiday" title="${title}">
-                        <div class="holiday-icon-box">
-                            ${icons.get(icono, { size: 20 })}
-                        </div>
-                        <div class="switch-toggle">
-                            <div class="switch-handle"></div>
-                        </div>
-                    </div>
+                    <button type="button" class="holiday-control ${clase}" data-att-action="toggle-holiday" aria-pressed="${String(isHoliday)}" title="${title}">
+                        <span class="holiday-icon-box">
+                            ${shellIcon(icono, { size: 20 })}
+                        </span>
+                        <span class="switch-toggle">
+                            <span class="switch-handle"></span>
+                        </span>
+                    </button>
                 </div>`
 }
-function ControlesAsistenciaHorasBase(hourColor, dayHours, dates) {
+function ControlesAsistenciaHorasBase(hourTone, dayHours, dates) {
     const weekly = state.viewMode === 'week';
     const range = weekly ? getPeriodRangeText(dates[0], dates[dates.length - 1]) : '';
     const title = weekly ? `Horas a asignar: ${range}` : 'Horas a asignar para este día';
     const mixed = weekly && dates.some(date => getDayHours(date) !== dayHours);
-    return `          
+    return `
                 <div class="control-section center-control">
                     <div class="control-section-label">Horas a Asignar</div>
                     <div class="stepper-container" title="${escapeHTML(title)}">
                         <button class="stepper-btn" type="button" data-att-action="change-base-hours" data-value="-0.5" aria-label="Reducir horas">-</button>
-                        <div class="stepper-value" style="color: ${hourColor} !important;">${mixed ? 'Varían' : `${dayHours}h`}</div>
+                        <div class="att-stepper-value ${hourTone} stepper-value">${mixed ? 'Varían' : controlText(dayHours + 'h')}</div>
                         <button class="stepper-btn" type="button" data-att-action="change-base-hours" data-value="0.5" aria-label="Aumentar horas">+</button>
                     </div>
                     ${weekly ? `<span class="attendance-base-hours-range">${escapeHTML(range)}</span>` : ''}
                 </div>`
 }
-function ControlesAsistenciaHoy(isToday, todayBtnStyle, todayIconColor) {
+function ControlesAsistenciaHoy(isToday) {
     //    <!-- Seccion Hoy (Derecha - 1fr) -->
-    let color = isToday ? 'color: #06b6d4;' : '';
 
     return ` <div class="control-section side-control">
                  <div class="control-section-label">Navegación</div>
-                <button class="btn-today-nav" type="button" data-att-action="go-to-today" title="Ir a hoy" aria-label="Ir a hoy" style="${todayBtnStyle}">
-                     ${icons.get('target', { size: 18, color: todayIconColor })}
-                      <span style="${color}">Hoy</span>
+                <button class="att-today-button ${isToday ? 'is-today' : ''} btn-today-nav" type="button" data-att-action="go-to-today" title="Ir a hoy" aria-label="Ir a hoy">
+                     ${shellIcon('target', { size: 18 })}
+                      <span class="att-today-label ${isToday ? 'is-today' : ''}">Hoy</span>
                 </button>
              </div>`
 }
@@ -352,6 +400,34 @@ function ControlesAsistenciaHoy(isToday, todayBtnStyle, todayIconColor) {
 /**
  * 📅 COMPONENTE: DateControls (Estándar)
  */
+function renderAttendanceModeSelector() {
+    return `
+            <!-- 1. NIVEL SUPERIOR: Selector de Vista y Alcance -->
+            <div class="att-mode-stack view-mode-container">
+                <div class="att-mode-segment segmented-control">
+                    <button class="segmented-item ${state.viewMode === 'day' ? 'active' : ''}" type="button" data-att-action="change-view-mode" data-value="day">Día</button>
+                    <button class="segmented-item ${state.viewMode === 'week' ? 'active' : ''}" type="button" data-att-action="change-view-mode" data-value="week">Semana</button>
+                </div>
+                ${state.viewMode === 'week' ? `
+                    <!-- Desktop selector (≥1024px) -->
+                    <div class="att-span-selector week-span-selector week-span-desktop segmented-control" title="Alcance de semanas a mostrar">
+                        <button class="segmented-item ${(state.attendanceWeekSpan === '1' || state.attendanceWeekSpan === 1) ? 'active' : ''}" type="button" data-att-action="change-week-span" data-value="1">1 sem</button>
+                        <button class="segmented-item ${(state.attendanceWeekSpan === '2' || state.attendanceWeekSpan === 2) ? 'active' : ''}" type="button" data-att-action="change-week-span" data-value="2">2 sem</button>
+                        <button class="segmented-item ${(state.attendanceWeekSpan === '3' || state.attendanceWeekSpan === 3) ? 'active' : ''}" type="button" data-att-action="change-week-span" data-value="3">3 sem</button>
+                        <button class="segmented-item ${(!state.attendanceWeekSpan || state.attendanceWeekSpan === 'period') ? 'active' : ''}" type="button" data-att-action="change-week-span" data-value="period">Período</button>
+                    </div>
+
+                    <!-- Mobile selector (<1024px) -->
+                    <div class="att-span-selector week-span-selector week-span-mobile segmented-control" title="Alcance de semanas a mostrar">
+                        <button class="segmented-item ${(state.attendanceWeekSpan === '1' || state.attendanceWeekSpan === 1) ? 'active' : ''}" type="button" data-att-action="change-week-span" data-value="1">1 sem</button>
+                        <button class="segmented-item ${(!state.attendanceWeekSpan || state.attendanceWeekSpan === 'period' || state.attendanceWeekSpan === '2' || state.attendanceWeekSpan === 2 || state.attendanceWeekSpan === '3' || state.attendanceWeekSpan === 3) ? 'active' : ''}" type="button" data-att-action="change-week-span" data-value="period">1 sem de período</button>
+                    </div>
+                ` : ''}
+            </div>
+
+    `;
+}
+
 export function DateControls() {
     const isHoliday = isDayHoliday(state.selectedDate, getActivePayrollSettings(state).holidays);
     const dayHours = getDayHours(state.selectedDate);
@@ -362,25 +438,12 @@ export function DateControls() {
             : (periodInfo && periodInfo.dates.length > 7 ? getPeriodRangeText(periodInfo.periodStart, periodInfo.periodEnd) : getWeekRangeText(state.selectedDate)))
         : formatDateShort(state.selectedDate);
 
-    // Lógica de etiquetas consistentes para ahorrar espacio en móvil sin alternancia molesta
-    const dayLabel = 'Día';
-    const weekLabel = 'Semana';
-
     // Semántica de colores en horas (Refactorizado de operador ternario anidado)
     const regularHoursPerDay = normalizeRegularHoursPerDay(getActivePayrollSettings(state).regularHoursPerDay);
-    let hourColor = '#10b981';
-    if (dayHours > regularHoursPerDay) {
-        hourColor = '#3b82f6';
-    } else if (dayHours < regularHoursPerDay) {
-        hourColor = '#ef4444';
-    }
+    const hourTone = dayHours > regularHoursPerDay ? 'is-above' : dayHours < regularHoursPerDay ? 'is-below' : 'is-base';
 
     // Seccion Hoy (Derecha - 1fr)
     const isToday = getDateKey(new Date()) === getDateKey(state.selectedDate);
-    const todayBtnStyle = isToday
-        ? 'background: rgba(6, 182, 212, 0.15); border-color: rgba(6, 182, 212, 0.5); color: #06b6d4;'
-        : '';
-    const todayIconColor = isToday ? '#06b6d4' : '#10b981';
 
     // Extraer lógica de DatePicker (Antes era ternario anidado)
     const showPicker = state.showDatePicker && (state.datePickerTarget || 'full') === 'full';
@@ -389,42 +452,21 @@ export function DateControls() {
         : '';
 
     return `
-        <div class="attendance-toolbar glass-effect ${showPicker ? 'date-picker-open' : ''}" style="position: relative; z-index: 10; padding: 16px; border-radius: 20px; margin-bottom: 2px; box-shadow: 0 10px 25px rgba(0,0,0,0.25);">
-            
-            <!-- 1. NIVEL SUPERIOR: Selector de Vista y Alcance -->
-            <div class="view-mode-container" style="margin-bottom: 16px; display: flex; flex-direction: column; align-items: center; gap: 8px;">
-                <div class="segmented-control" style="width: 200px;">
-                    <button class="segmented-item ${state.viewMode === 'day' ? 'active' : ''}" type="button" data-att-action="change-view-mode" data-value="day">${dayLabel}</button>
-                    <button class="segmented-item ${state.viewMode === 'week' ? 'active' : ''}" type="button" data-att-action="change-view-mode" data-value="week">${weekLabel}</button>
-                </div>
-                ${state.viewMode === 'week' ? `
-                    <!-- Desktop selector (≥1024px) -->
-                    <div class="week-span-selector week-span-desktop segmented-control" style="width: 100%; max-width: 320px;" title="Alcance de semanas a mostrar">
-                        <button class="segmented-item ${(state.attendanceWeekSpan === '1' || state.attendanceWeekSpan === 1) ? 'active' : ''}" type="button" data-att-action="change-week-span" data-value="1">1 sem</button>
-                        <button class="segmented-item ${(state.attendanceWeekSpan === '2' || state.attendanceWeekSpan === 2) ? 'active' : ''}" type="button" data-att-action="change-week-span" data-value="2">2 sem</button>
-                        <button class="segmented-item ${(state.attendanceWeekSpan === '3' || state.attendanceWeekSpan === 3) ? 'active' : ''}" type="button" data-att-action="change-week-span" data-value="3">3 sem</button>
-                        <button class="segmented-item ${(!state.attendanceWeekSpan || state.attendanceWeekSpan === 'period') ? 'active' : ''}" type="button" data-att-action="change-week-span" data-value="period">Período</button>
-                    </div>
+        <div class="att-attendance-toolbar attendance-toolbar glass-effect ${showPicker ? 'date-picker-open' : ''}">
 
-                    <!-- Mobile selector (<1024px) -->
-                    <div class="week-span-selector week-span-mobile segmented-control" style="width: 100%; max-width: 320px;" title="Alcance de semanas a mostrar">
-                        <button class="segmented-item ${(state.attendanceWeekSpan === '1' || state.attendanceWeekSpan === 1) ? 'active' : ''}" type="button" data-att-action="change-week-span" data-value="1">1 sem</button>
-                        <button class="segmented-item ${(!state.attendanceWeekSpan || state.attendanceWeekSpan === 'period' || state.attendanceWeekSpan === '2' || state.attendanceWeekSpan === 2 || state.attendanceWeekSpan === '3' || state.attendanceWeekSpan === 3) ? 'active' : ''}" type="button" data-att-action="change-week-span" data-value="period">1 sem de período</button>
-                    </div>
-                ` : ''}
-            </div>
+            ${renderAttendanceModeSelector()}
 
             <!-- 2. NIVEL MEDIO: Nav Pill (Fecha) -->
                 ${navPillSelectorDeFecha(isToday, displayText, datePickerHTML)}
-            
+
             <!-- 3. NIVEL INFERIOR: Controles Equilibrados -->
                 ${ControlesAsistenciaFeriado(isHoliday)}
 
                 <!-- Seccion Horas Base (Centro - Auto) -->
-                ${ControlesAsistenciaHorasBase(hourColor, dayHours, getAttendanceBaseHourDates(state.selectedDate, periodInfo))}
+                ${ControlesAsistenciaHorasBase(hourTone, dayHours, getAttendanceBaseHourDates(state.selectedDate, periodInfo))}
 
                 <!-- Seccion Hoy (Derecha - 1fr) -->
-                ${ControlesAsistenciaHoy(isToday, todayBtnStyle, todayIconColor)}
+                ${ControlesAsistenciaHoy(isToday)}
             </div>
         </div>`;
 }
@@ -446,23 +488,23 @@ export function renderSkeleton(count = 5) {
 
 function statCard(f, nombreID, nombre, icon, stats, filtro) {
     const filterVal = filtro || 'null';
-    return `<div class="stat-item ${f === nombreID ? 'active' : ''}" role="button" tabindex="0" data-att-action="set-employee-filter" data-value="${escapeAttr(filterVal)}">
-        <div class="stat-icon">${icon}</div>
-        <div class="stat-value">${escapeHTML(String(stats === '' || stats === null || stats === undefined ? 0 : stats))}</div>
-        <div class="stat-label">${nombre}</div>
-    </div>`
+    return `<button type="button" class="stat-item ${f === nombreID ? 'active' : ''}" data-att-action="set-employee-filter" data-value="${escapeAttr(filterVal)}" aria-pressed="${String(f === nombreID)}">
+        <span class="stat-icon">${icon}</span>
+        <span class="stat-value" data-att-counter>${escapeHTML(String(stats === '' || stats === null || stats === undefined ? 0 : stats))}</span>
+        <span class="stat-label">${nombre}</span>
+    </button>`
 }
 function statCard_clock(f, nombreID, nombre, icon, stats, filtro) {
     const filterVal = filtro || 'null';
-    return `<div class="stat-item ${f === nombreID ? 'active' : ''}" role="button" tabindex="0" data-att-action="set-employee-filter" data-value="${escapeAttr(filterVal)}">
-        <div class="stat-icon">${icon}</div>
-        <div class="stat-value-clock">${escapeHTML(String(stats === '' || stats === null || stats === undefined ? 0 : stats))}</div>
-        <div class="stat-label">${nombre}</div>
-    </div>`
+    return `<button type="button" class="stat-item ${f === nombreID ? 'active' : ''}" data-att-action="set-employee-filter" data-value="${escapeAttr(filterVal)}" aria-pressed="${String(f === nombreID)}">
+        <span class="stat-icon">${icon}</span>
+        <span class="stat-value-clock" data-att-counter>${escapeHTML(String(stats === '' || stats === null || stats === undefined ? 0 : stats))}</span>
+        <span class="stat-label">${nombre}</span>
+    </button>`
 }
 
 export function StatsGrid() {
-    const stats = calculateStats();
+    const stats = calculateStats(getFilteredEmployeesForDay({ includeStatus: false }));
     const f = state.employeeFilter;
     const filterNames = {
         present: 'Mostrando solo PRESENTES',
@@ -471,16 +513,16 @@ export function StatsGrid() {
     };
     const activeFilterText = Object.hasOwn(filterNames, f) ? filterNames[f] : '';
     return `<div id="day-stats" class="stats-combined"><div class="stats-row">
-    
-             ${statCard(f, 'present', 'Presente', '✅', stats.present, 'present')}
-             ${statCard(f, 'absent', 'Ausentes', '❌', stats.absent, 'absent')}
-             ${statCard_clock(f, 'time', 'Horas', '⏱️', stats.totalHours, '')}
-             ${statCard(f, 'overtime', 'Extras', '⚡', stats.overtimeHours, 'overtime')}
+
+             ${statCard(f, 'present', 'Presente', shellIcon('check'), stats.present, 'present')}
+             ${statCard(f, 'absent', 'Ausentes', shellIcon('close'), stats.absent, 'absent')}
+             ${statCard_clock(f, 'time', 'Horas', shellIcon('clock'), stats.totalHours, '')}
+             ${statCard(f, 'overtime', 'Extras', shellIcon('bolt'), stats.overtimeHours, 'overtime')}
 
 
             </div>${activeFilterText ? `<div class="filter-status-notification">
-                <span class="filter-status-text" style="display: inline-flex; align-items: center; gap: 6px;">${icons.get('filter', { size: 14 })} ${activeFilterText}</span>
-                <button type="button" data-att-action="set-employee-filter" data-value="null" class="view-btn" style="padding: 4px 12px; font-size: 0.75rem; display: inline-flex; align-items: center; gap: 4px;" aria-label="Limpiar filtro">${icons.get('close', { size: 12 })} Limpiar</button>
+                <span class="att-filter-status-text filter-status-text">${shellIcon('filter', { size: 14 })} ${activeFilterText}</span>
+                <button type="button" data-att-action="set-employee-filter" data-value="null" class="att-reset-filter view-btn" aria-label="Limpiar filtro">${shellIcon('close', { size: 12 })} Limpiar</button>
             </div>` : ''}</div>`;
 }
 
@@ -505,9 +547,7 @@ export function Legend() {
 /**
  * 🎯 Catálogo visual compartido de filtros por profesión o líder
  */
-export function PositionFilters() {
-    if (!state.showFilters) return '';
-
+function getAttendanceFilterCatalog() {
     const allActivePositions = state.positions.filter(p => p.active);
     const seenNames = new Set();
     const activePositions = allActivePositions.filter(position => {
@@ -544,18 +584,19 @@ export function PositionFilters() {
         ).length);
     });
 
-    const currentFilter = mode === 'leaders'
-        ? (state.filters.leaderId || 'all')
-        : (state.filters.position || 'all');
+    return { activePositions, activeLeaders, mode, positionCounts, leaderCounts, employeeCount: activeEmployees.length };
+}
+
+function renderAttendanceFilterCards({ mode, activeLeaders, activePositions, leaderCounts, positionCounts, currentFilter }) {
     const cards = mode === 'leaders'
         ? activeLeaders.map(leader => {
             const selected = currentFilter === leader.id;
             return `
-                <button class="attendance-filter-card ${selected ? 'is-selected' : ''}"
+                <button class="att-filter-accent attendance-filter-card ${selected ? 'is-selected' : ''}"
                         type="button"
                         data-att-action="set-leader-filter"
                         data-id="${escapeHTML(leader.id)}"
-                        style="--filter-accent: #06b6d4;"
+
                         aria-pressed="${selected}">
                     <span class="attendance-filter-card-icon">
                         ${renderPositionIconSvg(resolveLeaderIcon(leader), { size: 23 })}
@@ -572,11 +613,11 @@ export function PositionFilters() {
             const selected = currentFilter === position.id;
             const color = safePositionColor(position.color);
             return `
-                <button class="attendance-filter-card ${selected ? 'is-selected' : ''}"
+                <button class="att-filter-accent attendance-filter-card ${selected ? 'is-selected' : ''}"
                         type="button"
                         data-att-action="set-position-filter"
                         data-id="${escapeHTML(position.id)}"
-                        style="--filter-accent: ${color};"
+                        data-position-color="${color}"
                         aria-pressed="${selected}">
                     <span class="attendance-filter-card-icon">
                         ${renderPositionIconSvg(resolvePositionIcon(position), { size: 23 })}
@@ -589,6 +630,18 @@ export function PositionFilters() {
                 </button>
             `;
         }).join('');
+
+    return cards;
+}
+
+export function PositionFilters() {
+    if (!state.showFilters) return '';
+
+    const { activePositions, activeLeaders, mode, positionCounts, leaderCounts, employeeCount } = getAttendanceFilterCatalog();
+    const currentFilter = mode === 'leaders'
+        ? (state.filters.leaderId || 'all')
+        : (state.filters.position || 'all');
+    const cards = renderAttendanceFilterCards({ mode, activeLeaders, activePositions, leaderCounts, positionCounts, currentFilter });
 
     const allSelected = currentFilter === 'all';
     const action = mode === 'leaders' ? 'set-leader-filter' : 'set-position-filter';
@@ -607,24 +660,24 @@ export function PositionFilters() {
                         class="attendance-filter-panel-close"
                         data-att-action="close-filter-catalog"
                         aria-label="Cerrar filtros">
-                    ${icons.get('close', { size: 17 })}
+                    ${shellIcon('close', { size: 17 })}
                 </button>
             </header>
             <div class="position-filters-grid">
-                <button class="attendance-filter-card attendance-filter-card-all ${allSelected ? 'is-selected' : ''}"
+                <button class="att-filter-accent attendance-filter-card attendance-filter-card-all ${allSelected ? 'is-selected' : ''}"
                         type="button"
                         data-att-action="${action}"
                         data-id="all"
-                        style="--filter-accent: #06b6d4;"
+
                         aria-pressed="${allSelected}">
                     <span class="attendance-filter-card-icon">
-                        ${icons.get(mode === 'leaders' ? 'personnel' : 'briefcase', { size: 22 })}
+                        ${shellIcon(mode === 'leaders' ? 'personnel' : 'briefcase', { size: 22 })}
                     </span>
                     <span class="attendance-filter-card-copy">
                         <strong>${mode === 'leaders' ? 'Todos los líderes' : 'Todas las profesiones'}</strong>
                         <small>Sin filtrar</small>
                     </span>
-                    <span class="attendance-filter-card-count">${activeEmployees.length}</span>
+                    <span class="attendance-filter-card-count">${employeeCount}</span>
                 </button>
                 ${cards || `<p class="attendance-filter-empty">${emptyMessage}</p>`}
             </div>
@@ -738,7 +791,7 @@ function renderAttendanceWatermark(model) {
     return `
         <div class="attendance-watermarks is-position has-${visiblePositions.length}" aria-hidden="true">
             ${visiblePositions.map(position => `
-                <span style="--watermark-color: ${safePositionColor(position.color)};">
+                <span class="att-watermark" data-position-color="${safePositionColor(position.color)}">
                     ${renderPositionIconSvg(resolvePositionIcon(position), { size: 112 })}
                 </span>
             `).join('')}
@@ -750,6 +803,36 @@ function renderAttendanceWatermark(model) {
 /**
  * 🔍 Barra de Búsqueda con Filtro de Líder
  */
+function renderAttendanceWeekDateNav() {
+    const periodInfo = getPeriodViewDates(state.selectedDate);
+    const dateText = periodInfo?.isPeriodSubdivision
+        ? `${getPeriodRangeText(periodInfo.periodStart, periodInfo.periodEnd)} (Sem ${periodInfo.subdivisionIndex + 1}/${periodInfo.totalSubdivisions})`
+        : ((periodInfo && periodInfo.dates.length > 7)
+            ? getPeriodRangeText(periodInfo.periodStart, periodInfo.periodEnd)
+            : getWeekRangeText(state.selectedDate));
+    const isToday = getDateKey(new Date()) === getDateKey(state.selectedDate);
+    const showPicker = state.showDatePicker && (state.datePickerTarget || 'full') === 'compact';
+    const datePickerHTML = (showPicker && typeof window.DatePicker === 'function')
+        ? window.DatePicker('compact')
+        : '';
+
+    return `
+        <div class="attendance-toolbar-date-nav" aria-label="Navegación de fechas">
+            <button class="pill-btn toolbar-pill-arrow" type="button" data-att-action="change-date" data-value="-1" aria-label="Período anterior" title="Período anterior">
+                ${shellIcon('chevron-left', { size: 16 })}
+            </button>
+            <div class="att-date-picker-anchor"><button type="button" class="att-pill-display ${isToday ? 'is-today' : ''} pill-display toolbar-pill-display" data-att-action="toggle-date-picker" data-value="compact" title="Cambiar fecha o período">
+                ${shellIcon('calendar', { size: 14 })}
+                <span class="att-date-value ${isToday ? 'is-today' : ''}">${dateText}</span>
+            </button>
+                ${datePickerHTML}</div>
+            <button class="pill-btn toolbar-pill-arrow" type="button" data-att-action="change-date" data-value="1" aria-label="Período siguiente" title="Período siguiente">
+                ${shellIcon('chevron-right', { size: 16 })}
+            </button>
+        </div>
+    `;
+}
+
 export function SearchBar() {
     const searchValue = state.filters.search || '';
     const leaderFilter = state.filters.leaderId || 'all';
@@ -759,36 +842,7 @@ export function SearchBar() {
         : '';
 
     const isWeek = state.viewMode === 'week';
-    let dateNavPillHTML = '';
-    if (isWeek) {
-        const periodInfo = getPeriodViewDates(state.selectedDate);
-        const dateText = periodInfo?.isPeriodSubdivision
-            ? `${getPeriodRangeText(periodInfo.periodStart, periodInfo.periodEnd)} (Sem ${periodInfo.subdivisionIndex + 1}/${periodInfo.totalSubdivisions})`
-            : ((periodInfo && periodInfo.dates.length > 7)
-                ? getPeriodRangeText(periodInfo.periodStart, periodInfo.periodEnd)
-                : getWeekRangeText(state.selectedDate));
-        const isToday = getDateKey(new Date()) === getDateKey(state.selectedDate);
-        const showPicker = state.showDatePicker && (state.datePickerTarget || 'full') === 'compact';
-        const datePickerHTML = (showPicker && typeof window.DatePicker === 'function')
-            ? window.DatePicker('compact')
-            : '';
-
-        dateNavPillHTML = `
-            <div class="attendance-toolbar-date-nav" aria-label="Navegación de fechas">
-                <button class="pill-btn toolbar-pill-arrow" type="button" data-att-action="change-date" data-value="-1" aria-label="Período anterior" title="Período anterior">
-                    ${icons.get('chevron-left', { size: 16 })}
-                </button>
-                <div class="pill-display toolbar-pill-display" role="button" tabindex="0" data-att-action="toggle-date-picker" data-value="compact" title="Cambiar fecha o período" style="position: relative; ${isToday ? 'border-color: rgba(6, 182, 212, 0.5);' : ''}">
-                    ${icons.get('calendar', { size: 14, color: isToday ? '#06b6d4' : undefined })}
-                    <span style="${isToday ? 'color: #06b6d4;' : ''}">${dateText}</span>
-                    ${datePickerHTML}
-                </div>
-                <button class="pill-btn toolbar-pill-arrow" type="button" data-att-action="change-date" data-value="1" aria-label="Período siguiente" title="Período siguiente">
-                    ${icons.get('chevron-right', { size: 16 })}
-                </button>
-            </div>
-        `;
-    }
+    const dateNavPillHTML = isWeek ? renderAttendanceWeekDateNav() : '';
 
     return `
         <div class="search-wrapper" ${isWeek ? 'data-has-date-nav="true"' : ''}>
@@ -802,8 +856,8 @@ export function SearchBar() {
                        data-att-action="set-search-filter"
                        placeholder="Buscar por nombre, número o posición..."
                        class="search-input-field employee-search-input">
-                <span class="search-icon-fixed">🔍</span>
-                ${searchValue ? `<button type="button" data-att-action="clear-search-filter" aria-label="Limpiar búsqueda" style="position: absolute; right: 8px; top: 50%; transform: translateY(-50%); background: none; border: none; color: #94a3b8; cursor: pointer; padding: 4px;">${icons.get('close', { size: 12 })}</button>` : ''}
+                <span class="search-icon-fixed">${shellIcon('search')}</span>
+                ${searchValue ? `<button type="button" data-att-action="clear-search-filter" aria-label="Limpiar búsqueda" class="att-clear-search">${shellIcon('close', { size: 12 })}</button>` : ''}
             </div>
             ${dateNavPillHTML}
             <button type="button"
@@ -811,7 +865,7 @@ export function SearchBar() {
                     data-att-action="open-filter-catalog"
                     data-value="positions"
                     aria-expanded="${openMode === 'positions'}">
-                ${icons.get('briefcase', { size: 17 })}
+                ${shellIcon('briefcase', { size: 17 })}
                 <span>Profesiones</span>
                 ${positionFilter !== 'all' ? '<span class="attendance-filter-selection">1</span>' : ''}
             </button>
@@ -820,7 +874,7 @@ export function SearchBar() {
                     data-att-action="open-filter-catalog"
                     data-value="leaders"
                     aria-expanded="${openMode === 'leaders'}">
-                ${icons.get('personnel', { size: 17 })}
+                ${shellIcon('personnel', { size: 17 })}
                 <span>Líderes</span>
                 ${leaderFilter !== 'all' ? '<span class="attendance-filter-selection">1</span>' : ''}
             </button>
@@ -829,7 +883,7 @@ export function SearchBar() {
                     data-app-fn="openAttendanceLayoutModal"
                     aria-label="Opciones de distribución de la lista"
                     title="Opciones de distribución">
-                ${icons.get('settings', { size: 18 })}
+                ${shellIcon('settings', { size: 18 })}
             </button>
         </div>
     `;
@@ -841,7 +895,7 @@ export function AttendanceBulkActions(employees) {
     const absentCount = employees.length - presentCount;
 
     return `
-        <div class="attendance-bulk-bar" aria-label="Acciones masivas del día">
+        <div id="day-bulk-controls" class="attendance-bulk-bar" aria-label="Acciones masivas del día">
             <div class="attendance-bulk-context">
                 <span class="attendance-bulk-title">Acciones del día</span>
                 <span class="attendance-bulk-scope">${employees.length} empleado${employees.length === 1 ? '' : 's'} visible${employees.length === 1 ? '' : 's'}</span>
@@ -851,8 +905,8 @@ export function AttendanceBulkActions(employees) {
                         class="attendance-bulk-btn attendance-bulk-btn-present"
                         data-att-action="mark-visible-present"
                         ${absentCount === 0 ? 'disabled' : ''}
-                        aria-label="Poner presentes a los empleados visibles">
-                    ${icons.get('check', { size: 17 })}
+                       >
+                    ${shellIcon('check', { size: 17 })}
                     <span class="attendance-bulk-label">
                         <span class="bulk-label-desktop">Poner todos presentes</span>
                         <span class="bulk-label-mobile">Presentes</span>
@@ -863,8 +917,8 @@ export function AttendanceBulkActions(employees) {
                         class="attendance-bulk-btn attendance-bulk-btn-clear"
                         data-att-action="clear-visible-attendance"
                         ${presentCount === 0 ? 'disabled' : ''}
-                        aria-label="Limpiar la asistencia de los empleados visibles">
-                    ${icons.get('delete', { size: 17 })}
+                       >
+                    ${shellIcon('delete', { size: 17 })}
                     <span class="attendance-bulk-label">
                         <span class="bulk-label-desktop">Limpiar asistencias</span>
                         <span class="bulk-label-mobile">Limpiar</span>
@@ -874,8 +928,8 @@ export function AttendanceBulkActions(employees) {
                 <button type="button"
                         class="attendance-bulk-btn attendance-bulk-btn-mini"
                         data-att-action="open-mini-attendance-import"
-                        aria-label="Importar asistencia desde Mini">
-                    ${icons.get('import', { size: 17 })}
+                       >
+                    ${shellIcon('import', { size: 17 })}
                     <span class="attendance-bulk-label">
                         <span class="bulk-label-desktop">Importar desde Mini</span>
                         <span class="bulk-label-mobile">Importar Mini</span>
@@ -903,7 +957,7 @@ export function getAttendanceCardStatus(employee, selectedDate, attendance = {})
 
 function renderAttendanceCardStatus(status) {
     if (status.kind === 'not-active-on-date') {
-        return `<span class="attendance-status-pill is-date-inactive" role="status">${icons.get('alert', { size: 12 })}<span>No activo en esta fecha</span></span>`;
+        return `<span class="attendance-status-pill is-date-inactive" role="status">${shellIcon('alert', { size: 12 })}<span>No activo en esta fecha</span></span>`;
     }
     if (status.kind === 'inactive-currently') {
         return `<span class="attendance-status-pill is-currently-inactive" role="status"><span>Inactivo actualmente</span></span>`;
@@ -911,21 +965,28 @@ function renderAttendanceCardStatus(status) {
     return '';
 }
 
-export function EmployeeRow(emp) {
+const cardMetricsCache = createAttendanceCardMetricsCache();
+
+function prepareDailyCardMetrics() {
+    const raw = stateManager.getState();
+    return prepareCardMetricsContext({
+        selectedDate: state.selectedDate,
+        attendance: raw.attendance,
+        positions: raw.positions,
+        settings: getActivePayrollSettings(state),
+        dayHoursConfig: getActiveDayHours(state),
+        scopeKey: [window.currentUser?.uid, peekEntityScope()]
+    });
+}
+
+export function EmployeeRow(emp, metricsContext = prepareDailyCardMetrics()) {
     const dateKey = getDateKey(state.selectedDate);
     const attKey = `${emp.id}-${dateKey}`;
     const att = state.attendance[attKey];
     const isDetailSelected = getEffectiveAttendanceDetailEmployeeId() === emp.id;
     const watermarkModel = getAttendanceWatermarkModel(emp, att);
     const cardStatus = getAttendanceCardStatus(emp, dateKey, state.attendance);
-    const periodMetrics = buildAttendanceCardPeriodMetrics({
-        employee: emp,
-        selectedDate: state.selectedDate,
-        attendance: state.attendance,
-        positions: state.positions,
-        settings: getActivePayrollSettings(state),
-        dayHoursConfig: getActiveDayHours(state)
-    });
+    const periodMetrics = cardMetricsCache.get(metricsContext, emp._isProxy ? emp._rawTarget : emp);
 
     // ⚡ P4-OPT: Solo regenerar si algo relevante cambió
     // - att.updatedAt: cambia cuando se registra/modifica asistencia de este empleado
@@ -956,10 +1017,135 @@ export function EmployeeRow(emp) {
     );
 }
 
+function renderRestDayPill({ emp, att, isChecked, isHoliday, isMultiPosition, isRestDay, activePos, selectedDayOfWeek }) {
+    let restDayPill = '';
+    if (isChecked && !isHoliday) {
+        if (isMultiPosition && Array.isArray(att.positionHours) && att.positionHours.length > 0) {
+            const restDayFactors = [];
+            for (const ph of att.positionHours) {
+                const pos = state.positions.find(p => p.id === ph.positionId);
+                const posWorkingDays = emp.customWorkingDays?.[ph.positionId] || pos?.workingDays || [1, 2, 3, 4, 5];
+                if (!posWorkingDays.includes(selectedDayOfWeek)) {
+                    restDayFactors.push(workRestDayFactor(emp, pos, att));
+                }
+            }
+            if (restDayFactors.length > 0) {
+                const uniqueFactors = [...new Set(restDayFactors)];
+                const factorLabel = uniqueFactors.length === 1 ? `${uniqueFactors[0]}x` : uniqueFactors.map(f => `${f}x`).join(', ');
+                restDayPill = `<span class="attendance-status-pill is-rest-day" role="status" title="Asistencia en día de descanso">${shellIcon('calendar', { size: 12 })}<span>Día libre (${factorLabel})</span></span>`;
+            }
+        } else if (isRestDay) {
+            const restDayFactor = workRestDayFactor(emp, activePos, att);
+            restDayPill = `<span class="attendance-status-pill is-rest-day" role="status" title="Asistencia en día de descanso (${restDayFactor}x)">${shellIcon('calendar', { size: 12 })}<span>Día libre (${restDayFactor}x)</span></span>`;
+        }
+    }
+
+    return restDayPill;
+}
+
+function renderAttendanceEmployeeInfo({ emp, safeEmpId, cardStatus, restDayPill, isChecked, selPos,
+    selectedPosId, workedPositionIds, att, isMultiPosition, isHoliday, selectedDayOfWeek, periodMetrics }) {
+    return `
+                <div class="employee-info">
+                    <div class="employee-header">
+                        <div class="employee-identity">
+                            <span class="employee-number-badge" aria-label="Empleado número ${escapeHTML(String(emp.number ?? ''))}">${escapeHTML(String(emp.number ?? ''))}</span>
+                            <button type="button" class="employee-name" data-att-action="view-employee-details" data-id="${safeEmpId}">${escapeHTML(emp.name)}</button>
+                        </div>
+                        <div class="employee-status-slot">${renderAttendanceCardStatus(cardStatus)}${restDayPill}</div>
+                    </div>
+                    ${renderAttendancePositionButtons({ emp, safeEmpId, isChecked, selPos, selectedPosId, workedPositionIds })}
+                    ${isMultiPosition ? renderAttendancePositionBreakdown({ emp, att, isHoliday, selectedDayOfWeek }) : ''}
+                    <div class="attendance-period-summary" aria-label="Resumen rápido de asistencia">
+                        <span class="attendance-period-credit">${formatAttendanceDayNumber(periodMetrics.workedDays)}/${formatAttendanceDayNumber(periodMetrics.scheduledDays)} días</span>
+                        ${state.settings?.showAttendanceCardDeficit === true
+                            ? `<span class="attendance-period-deficit check-undertime">${formatAttendanceDeficit(periodMetrics, state.settings?.attendanceDeficitUnit || 'days')}</span>`
+                            : ''}
+                        <span class="attendance-period-overtime">+${formatAttendanceDecimal(periodMetrics.overtimeHours)}h extra${periodMetrics.overtimeHours === 1 ? '' : 's'}</span>
+                    </div>
+                    ${periodMetrics.selectedDayNote ? `
+                        <button type="button" class="attendance-card-note" title="${escapeHTML(periodMetrics.selectedDayNote)}"
+                             data-att-action="open-advanced-attendance" data-id="${safeEmpId}">
+                            ${shellIcon('file', { size: 12 })}<span>${escapeHTML(periodMetrics.selectedDayNote)}</span>
+                        </button>
+                    ` : ''}
+                </div>
+    `;
+}
+
+function renderAttendancePositionButtons({ emp, safeEmpId, isChecked, selPos, selectedPosId, workedPositionIds }) {
+    return `
+                    <div class="att-position-toggles position-toggles">
+                        ${emp.positions.map(pid => {
+        const pos = state.positions.find(p => p.id === pid); if (!pos) return '';
+        const isActive = isChecked ? (selPos === pid) : (selectedPosId === pid);
+        const isWorked = workedPositionIds.includes(pid);
+
+        // Estilos Neón dinámicos
+        const posColor = safePositionColor(pos.color, '#64748b');
+
+        const posAction = isChecked ? 'toggle-position' : 'select-temp-position';
+        return `<button class="${isWorked ? 'att-position-active' : ''} position-toggle ${isActive ? 'active' : ''} ${isWorked ? 'worked-today' : ''}"
+                                                   type="button"
+
+                                                   data-att-action="${posAction}" data-emp-id="${safeEmpId}" data-pos-id="${escapeAttr(pid)}">
+                                         <span class="att-pos-dot pos-dot" data-position-color="${posColor}"></span>${escapeHTML(pos.name || 'Posición')}
+                                       </button>`;
+    }).join('')}
+                    </div>
+    `;
+}
+
+function renderAttendancePositionBreakdown({ emp, att, isHoliday, selectedDayOfWeek }) {
+    return `
+                        <div class="att-multi-breakdown multi-position-breakdown">
+                            <div class="att-breakdown-title">${shellIcon('repeat', { size: 12 })} Múltiples posiciones:</div>
+                            ${att.positionHours.map(ph => {
+        const pos = state.positions.find(p => p.id === ph.positionId);
+        const posWorkingDays = emp.customWorkingDays?.[ph.positionId] || pos?.workingDays || [1, 2, 3, 4, 5];
+        const isPhRestDay = !isHoliday && !posWorkingDays.includes(selectedDayOfWeek);
+        let phFactorBadge = '';
+        if (isPhRestDay) {
+            const posFactor = workRestDayFactor(emp, pos, att);
+            phFactorBadge = `<span class="att-rest-badge attendance-status-pill is-rest-day" title="Día no laborable (${posFactor}x)">${shellIcon('calendar', { size: 10 })}<span>Día libre (${posFactor}x)</span></span>`;
+        }
+        const phHours = toFiniteNumber(ph.hours);
+        const phOvertime = toFiniteNumber(ph.overtimeHours);
+        return `<div class="att-breakdown-row">
+                                              <span class="att-breakdown-dot" data-position-color="${safePositionColor(pos?.color, '#64748b')}"></span>
+                                              <span class="att-breakdown-name">${escapeHTML(pos?.name || '?')}</span>
+                                              <div class="att-breakdown-metrics">
+                                                  <span class="att-breakdown-hours">${phHours}h${phOvertime > 0 ? ` +${phOvertime}h` : ''}</span>
+                                                  ${phFactorBadge}
+                                              </div>
+                                          </div>`;
+    }).join('')}
+                        </div>
+    `;
+}
+
+function renderAttendanceEmployeeCheck({ emp, safeEmpId, checkColor, isChecked, hasMultiplePositions, hoursBadgeHTML }) {
+    return `
+                <div class="att-check-stack">
+                    <label class="att-check-label check-container">
+                        <input type="checkbox" class="check-input" aria-label="Asistencia de ${escapeAttr(emp.name || '')}" ${isChecked ? 'checked' : ''} data-controlled-checked data-att-action="handle-checkbox-click" data-emp-id="${safeEmpId}">
+                        <div class="check-box ${checkColor}">${isChecked ? shellIcon('check', { size: 14 }) : ''}</div>
+                        ${hoursBadgeHTML}
+                    </label>
+                    ${isChecked && hasMultiplePositions ? `
+                        <button type="button" aria-label="Editar horas por posición" data-att-action="open-advanced-attendance" data-id="${safeEmpId}"
+                                class="att-position-picker">
+                            +
+                        </button>
+                    ` : '<div class="att-position-placeholder"></div>'}
+                </div>
+    `;
+}
+
 function _buildEmployeeRow(emp, dateKey, key, att, watermarkModel, periodMetrics, cardStatus) {
     // Defensa: empleados con formato viejo (positionId sin positions[])
     if (!emp.positions) {
-        emp.positions = emp.positionId ? [emp.positionId] : [];
+        emp = { ...emp, positions: emp.positionId ? [emp.positionId] : [] };
     }
     const checkColor = getCheckColor(att, state.selectedDate);
     const isChecked = att && att.present;
@@ -973,7 +1159,7 @@ function _buildEmployeeRow(emp, dateKey, key, att, watermarkModel, periodMetrics
     const selectedPosId = state.tempPositionSelection?.[key] || emp.positions?.[0];
 
     // Extraer badge de horas (Antes era ternario anidado)
-    const multiPosIcon = isMultiPosition ? ' 🔄' : '';
+    const multiPosIcon = isMultiPosition ? shellIcon('repeat', { size: 12 }) : '';
     const hoursBadgeHTML = isChecked
         ? `<div class="hours-badge">${toFiniteNumber(att.hoursWorked)}h${multiPosIcon}</div>`
         : '';
@@ -989,111 +1175,16 @@ function _buildEmployeeRow(emp, dateKey, key, att, watermarkModel, periodMetrics
     const selectedDayOfWeek = parseDate(state.selectedDate).getDay();
     const isRestDay = !workingDays.includes(selectedDayOfWeek);
 
-    let restDayPill = '';
-    if (isChecked && !isHoliday) {
-        if (isMultiPosition && Array.isArray(att.positionHours) && att.positionHours.length > 0) {
-            const restDayFactors = [];
-            for (const ph of att.positionHours) {
-                const pos = state.positions.find(p => p.id === ph.positionId);
-                const posWorkingDays = emp.customWorkingDays?.[ph.positionId] || pos?.workingDays || [1, 2, 3, 4, 5];
-                if (!posWorkingDays.includes(selectedDayOfWeek)) {
-                    restDayFactors.push(workRestDayFactor(emp, pos, att));
-                }
-            }
-            if (restDayFactors.length > 0) {
-                const uniqueFactors = [...new Set(restDayFactors)];
-                const factorLabel = uniqueFactors.length === 1 ? `${uniqueFactors[0]}x` : uniqueFactors.map(f => `${f}x`).join(', ');
-                restDayPill = `<span class="attendance-status-pill is-rest-day" role="status" title="Asistencia en día de descanso">${icons.get('calendar', { size: 12 })}<span>Día libre (${factorLabel})</span></span>`;
-            }
-        } else if (isRestDay) {
-            const restDayFactor = workRestDayFactor(emp, activePos, att);
-            restDayPill = `<span class="attendance-status-pill is-rest-day" role="status" title="Asistencia en día de descanso (${restDayFactor}x)">${icons.get('calendar', { size: 12 })}<span>Día libre (${restDayFactor}x)</span></span>`;
-        }
-    }
+    const restDayPill = renderRestDayPill({ emp, att, isChecked, isHoliday, isMultiPosition,
+        isRestDay, activePos, selectedDayOfWeek });
 
     const safeEmpId = escapeAttr(emp.id);
     const fingerprint = `${dateKey}-${att?.updatedAt || 0}-${emp.updatedAt || 0}-${isChecked ? 'present' : 'absent'}-${state.listDisplayMode}-${cardStatus.kind}-${isDetailSelected ? 'selected' : 'idle'}-${watermarkModel?.fingerprint || 'hidden'}-${isRestDay ? 'rest' : 'work'}`;
     return `<div id="emp-row-${safeEmpId}" class="employee-row ${isDetailSelected ? 'is-detail-selected' : ''}${cardStatus.kind === 'not-active-on-date' ? ' inactive-on-date' : ''}" data-memo-f="${escapeAttr(fingerprint)}">
                 ${renderAttendanceWatermark(watermarkModel)}
-                <div class="employee-info">
-                    <div class="employee-header">
-                        <div class="employee-identity">
-                            <span class="employee-number-badge" aria-label="Empleado número ${escapeHTML(String(emp.number ?? ''))}">${escapeHTML(String(emp.number ?? ''))}</span>
-                            <div class="employee-name" role="button" tabindex="0" data-att-action="view-employee-details" data-id="${safeEmpId}" aria-label="Ver detalles de ${escapeHTML(emp.name)}">${escapeHTML(emp.name)}</div>
-                        </div>
-                        <div class="employee-status-slot">${renderAttendanceCardStatus(cardStatus)}${restDayPill}</div>
-                    </div>
-                    <div class="position-toggles" style="margin-top: 2px;">
-                        ${emp.positions.map(pid => {
-        const pos = state.positions.find(p => p.id === pid); if (!pos) return '';
-        const isActive = isChecked ? (selPos === pid) : (selectedPosId === pid);
-        const isWorked = workedPositionIds.includes(pid);
-
-        // Estilos Neón dinámicos
-        const posColor = safePositionColor(pos.color, '#64748b');
-        const neonStyle = isWorked ? `border-color: ${posColor}; box-shadow: 0 0 10px ${posColor}66; background: ${posColor}15; color: #fff;` : '';
-
-        const posAction = isChecked ? 'toggle-position' : 'select-temp-position';
-        return `<button class="position-toggle ${isActive ? 'active' : ''} ${isWorked ? 'worked-today' : ''}"
-                                                   type="button"
-                                                   style="${neonStyle}"
-                                                   data-att-action="${posAction}" data-emp-id="${safeEmpId}" data-pos-id="${escapeAttr(pid)}">
-                                         <span class="pos-dot" style="background:${posColor};"></span>${escapeHTML(pos.name || 'Posición')}
-                                       </button>`;
-    }).join('')}
-                    </div>
-                    ${isMultiPosition ? `
-                        <div class="multi-position-breakdown" style="margin-top: 8px; padding: 8px; background: #1e293b; border-radius: 6px; border: 1px solid #334155;">
-                            <div style="font-size: 0.75rem; color: #06b6d4; margin-bottom: 4px; font-weight: 600;">🔄 Múltiples Posiciones:</div>
-                            ${att.positionHours.map(ph => {
-        const pos = state.positions.find(p => p.id === ph.positionId);
-        const posWorkingDays = emp.customWorkingDays?.[ph.positionId] || pos?.workingDays || [1, 2, 3, 4, 5];
-        const isPhRestDay = !isHoliday && !posWorkingDays.includes(selectedDayOfWeek);
-        let phFactorBadge = '';
-        if (isPhRestDay) {
-            const posFactor = workRestDayFactor(emp, pos, att);
-            phFactorBadge = `<span class="attendance-status-pill is-rest-day" style="font-size: 0.65rem; padding: 2px 6px; margin-left: 6px;" title="Día no laborable (${posFactor}x)">${icons.get('calendar', { size: 10 })}<span>Día libre (${posFactor}x)</span></span>`;
-        }
-        const phHours = toFiniteNumber(ph.hours);
-        const phOvertime = toFiniteNumber(ph.overtimeHours);
-        return `<div style="display: flex; align-items: center; gap: 8px; font-size: 0.875rem; margin-bottom: 4px;">
-                                              <span style="width: 8px; height: 8px; border-radius: 50%; background: ${safePositionColor(pos?.color, '#64748b')};"></span>
-                                              <span style="flex: 1; color: #f1f5f9;">${escapeHTML(pos?.name || '?')}</span>
-                                              <div style="display: flex; align-items: center;">
-                                                  <span style="color: #10b981; font-weight: 600;">${phHours}h${phOvertime > 0 ? ` +${phOvertime}h` : ''}</span>
-                                                  ${phFactorBadge}
-                                              </div>
-                                          </div>`;
-    }).join('')}
-                        </div>
-                    ` : ''}
-                    <div class="attendance-period-summary" aria-label="Resumen rápido de asistencia">
-                        <span class="attendance-period-credit">${formatAttendanceDayNumber(periodMetrics.workedDays)}/${formatAttendanceDayNumber(periodMetrics.scheduledDays)} días</span>
-                        ${state.settings?.showAttendanceCardDeficit === true
-                            ? `<span class="attendance-period-deficit check-undertime">${formatAttendanceDeficit(periodMetrics, state.settings?.attendanceDeficitUnit || 'days')}</span>`
-                            : ''}
-                        <span class="attendance-period-overtime">+${formatAttendanceDecimal(periodMetrics.overtimeHours)}h extra${periodMetrics.overtimeHours === 1 ? '' : 's'}</span>
-                    </div>
-                    ${periodMetrics.selectedDayNote ? `
-                        <div class="attendance-card-note" title="${escapeHTML(periodMetrics.selectedDayNote)}"
-                             data-att-action="open-advanced-attendance" data-id="${safeEmpId}">
-                            ${icons.get('file', { size: 12 })}<span>${escapeHTML(periodMetrics.selectedDayNote)}</span>
-                        </div>
-                    ` : ''}
-                </div>
-                <div style="display: flex; flex-direction: column; gap: 6px; align-items: center; justify-content: center; min-width: 60px; flex-shrink: 0;">
-                    <label class="check-container" style="position: relative;">
-                        <input type="checkbox" class="check-input" ${isChecked ? 'checked' : ''} data-att-action="handle-checkbox-click" data-emp-id="${safeEmpId}">
-                        <div class="check-box ${checkColor}">${isChecked ? '✓' : ''}</div>
-                        ${hoursBadgeHTML}
-                    </label>
-                    ${isChecked && hasMultiplePositions ? `
-                        <button data-att-action="open-advanced-attendance" data-id="${safeEmpId}" 
-                                style="width: 40px; height: 40px; border-radius: 8px; background: #1e293b; border: 2px solid #334155; color: #06b6d4; font-size: 1.25rem; font-weight: 700; cursor: pointer; transition: all 0.2s; display: flex; align-items: center; justify-content: center;">
-                            +
-                        </button>
-                    ` : '<div style="width: 40px; height: 40px;"></div>'}
-                </div>
+                ${renderAttendanceEmployeeInfo({ emp, safeEmpId, cardStatus, restDayPill, isChecked, selPos,
+                    selectedPosId, workedPositionIds, att, isMultiPosition, isHoliday, selectedDayOfWeek, periodMetrics })}
+                ${renderAttendanceEmployeeCheck({ emp, safeEmpId, checkColor, isChecked, hasMultiplePositions, hoursBadgeHTML })}
             </div>`;
 }
 
@@ -1103,7 +1194,7 @@ function _buildEmployeeRow(emp, dateKey, key, att, watermarkModel, periodMetrics
 export function EmployeeRowCompact(emp) {
     // Defensa: empleados con formato viejo (positionId sin positions[])
     if (!emp.positions) {
-        emp.positions = emp.positionId ? [emp.positionId] : [];
+        emp = { ...emp, positions: emp.positionId ? [emp.positionId] : [] };
     }
     const key = `${emp.id}-${getDateKey(state.selectedDate)}`;
     const att = state.attendance[key];
@@ -1126,29 +1217,29 @@ export function EmployeeRowCompact(emp) {
     let restDayPill = '';
     if (isChecked && !isHoliday && isRestDay) {
         const restDayFactor = workRestDayFactor(emp, activePos, att);
-        restDayPill = `<span class="attendance-status-pill is-rest-day" role="status" title="Asistencia en día de descanso (${restDayFactor}x)">${icons.get('calendar', { size: 12 })}<span>Día libre (${restDayFactor}x)</span></span>`;
+        restDayPill = `<span class="attendance-status-pill is-rest-day" role="status" title="Asistencia en día de descanso (${restDayFactor}x)">${shellIcon('calendar', { size: 12 })}<span>Día libre (${restDayFactor}x)</span></span>`;
     }
 
     const safeEmpId = escapeAttr(emp.id);
     return `<div id="emp-row-${safeEmpId}" class="employee-row compact-mode employee-row-compact ${isDetailSelected ? 'is-detail-selected' : ''}${cardStatus.kind === 'not-active-on-date' ? ' inactive-on-date' : ''}">
                 ${renderAttendanceWatermark(watermarkModel)}
-                <div style="flex: 1; display: flex; flex-direction: column; overflow: hidden;">
+                <div class="att-compact-meta">
                     <div class="employee-header">
                         <div class="employee-compact-heading">
                             <span class="employee-number-badge" aria-label="Empleado número ${escapeHTML(String(emp.number ?? ''))}">${escapeHTML(String(emp.number ?? ''))}</span>
-                            <div class="employee-compact-name" role="button" tabindex="0" data-att-action="view-employee-details" data-id="${safeEmpId}" aria-label="Ver detalles de ${escapeHTML(emp.name)}">${escapeHTML(emp.name)}</div>
+                            <button type="button" class="employee-compact-name" data-att-action="view-employee-details" data-id="${safeEmpId}">${escapeHTML(emp.name)}</button>
                         </div>
                         <div class="employee-status-slot">${renderAttendanceCardStatus(cardStatus)}${restDayPill}</div>
                     </div>
-                    <div style="font-size: 0.7rem; color: #64748b; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+                    <div class="att-compact-positions">
                         ${escapeHTML(emp.positions.map(pid => state.positions.find(p => p.id === pid)?.name).join(', '))}
                     </div>
                 </div>
-                <div style="display: flex; align-items: center; gap: 12px;">
-                    ${isChecked ? `<div style="color: #10b981; font-weight: 700; font-size: 0.875rem;">${toFiniteNumber(att.hoursWorked)}h</div>` : ''}
-                    <label class="check-container" style="margin: 0;">
-                        <input type="checkbox" class="check-input" ${isChecked ? 'checked' : ''} data-att-action="handle-checkbox-click" data-emp-id="${safeEmpId}">
-                        <div class="check-box ${checkColor}" style="width: 32px; height: 32px; font-size: 0.875rem;">${isChecked ? '✓' : ''}</div>
+                <div class="att-compact-actions">
+                    ${isChecked ? `<div class="att-compact-hours">${toFiniteNumber(att.hoursWorked)}h</div>` : ''}
+                    <label class="att-compact-check check-container">
+                        <input type="checkbox" class="check-input" aria-label="Asistencia de ${escapeAttr(emp.name || '')}" ${isChecked ? 'checked' : ''} data-controlled-checked data-att-action="handle-checkbox-click" data-emp-id="${safeEmpId}">
+                        <div class="att-compact-box check-box ${checkColor}">${isChecked ? shellIcon('check', { size: 14 }) : ''}</div>
                     </label>
                 </div>
             </div>`;
@@ -1158,12 +1249,33 @@ export function EmployeeRowCompact(emp) {
  * 📅 Vista Diaria Principal (DayView)
  * Se eliminó el uso de setTimeout + renderInChunks para prevenir parpadeos en renderizado reactivo.
  */
+const virtualAttendance = createAttendanceVirtualList({
+    onMount: () => attendanceSyncTracker.reapplyPending(),
+    onModeChange: () => window.render?.()
+});
+eventBus.on('render:complete', () => virtualAttendance.mount());
+eventBus.on('render:complete', animateAttendanceControls);
+
+export function revealVirtualAttendanceEmployee(employeeId) {
+    if (!document.getElementById('emp-row-' + employeeId)) virtualAttendance.showAll();
+}
+
+function renderDailyRows(employees, compact) {
+    const metricsContext = compact ? null : prepareDailyCardMetrics();
+    return employees.map(emp => compact ? EmployeeRowCompact(emp) : EmployeeRow(emp, metricsContext)).join('');
+}
+
 export function DayView() {
     const isHoliday = isDayHoliday(state.selectedDate, getActivePayrollSettings(state).holidays);
     const filtered = getFilteredEmployeesForDay();
     const columns = Number(state.attendanceListColumns) === 2 ? 2 : 1;
-    const listHTML = filtered.length > 0
-        ? filtered.map(emp => state.listDisplayMode === 'compact' ? EmployeeRowCompact(emp) : EmployeeRow(emp)).join('')
+    const compact = state.listDisplayMode === 'compact';
+    const virtual = virtualAttendance.prepare({
+        employees: filtered, columns, compact, scope: peekEntityScope(),
+        date: getDateKey(state.selectedDate), renderRows: employees => renderDailyRows(employees, compact)
+    });
+    const listHTML = virtual.active ? virtual.html : filtered.length > 0
+        ? renderDailyRows(filtered, compact)
         : EmptyState.render({
             icon: 'personnel',
             title: 'No hay resultados',
@@ -1175,15 +1287,16 @@ export function DayView() {
         <div class="day-view-page-mode ${isHoliday ? 'holiday-theme' : ''}">
             ${StatsGrid()}
             ${Legend()}
-            
-            <div class="attendance-flow-controls" style="margin-top: 12px; margin-bottom: 0;">
+
+            <div class="att-flow-spacing attendance-flow-controls">
                 ${SearchBar()}
                 ${AttendanceBulkActions(filtered)}
             </div>
             ${PositionFilters()}
-            
-            <div id="day-view-list-parent" style="position: relative; margin-top: 16px;">
-                <div id="day-view-list" data-preserve-scroll="attendance-day-list" class="employee-list employee-list-cols-${columns} ${state.listDisplayMode === 'compact' ? 'compact-list' : ''} sticky-table-container modern-scroll">
+
+            ${virtual.available ? `<button type="button" class="att-virtual-toggle btn" data-att-action="toggle-attendance-virtual" aria-controls="day-view-list">${virtual.active ? 'Mostrar lista completa' : 'Activar lista optimizada'}</button>` : ''}
+            <div id="day-view-list-parent" class="att-list-parent">
+                <div id="day-view-list" data-preserve-scroll="attendance-day-list" tabindex="0" role="region" aria-label="Lista de empleados de asistencia" class="employee-list ${virtual.active ? 'att-virtual-list' : ''} employee-list-cols-${columns} ${state.listDisplayMode === 'compact' ? 'compact-list' : ''} sticky-table-container modern-scroll">
                     ${listHTML}
                 </div>
                 ${ScrollService.renderIndicators(filtered, true)}
@@ -1195,7 +1308,17 @@ export function DayView() {
 /**
  * 🔍 Lógica de filtrado para DayView
  */
-export function getFilteredEmployeesForDay() {
+function filterByAttendancePosition(employees) {
+    const filter = state.filters.position;
+    if (!filter || filter === 'all') return employees;
+    const position = state.positions.find(item => String(item.id) === String(filter));
+    if (!position) return employees;
+
+    const ids = new Set(state.positions.filter(item => item.name === position.name).map(item => item.id));
+    return employees.filter(employee => employee.positions?.some(id => ids.has(id)));
+}
+
+export function getFilteredEmployeesForDay({ includeStatus = true } = {}) {
     const date = parseDate(state.selectedDate);
     // 🔎 Un empleado activo HOY siempre aparece (desde su ingreso), aunque el
     // historial diga inactivo ese día — en ese caso se marca visualmente en la
@@ -1209,25 +1332,17 @@ export function getFilteredEmployeesForDay() {
     );
 
     // Ordenar por número
-    employees.sort((a, b) => (a.number || '').localeCompare(b.number || '', 'es', { numeric: true }));
+    employees.sort((a, b) => String(a.number ?? '').localeCompare(String(b.number ?? ''), 'es', { numeric: true }));
 
     // Filtrar por Líder
     if (state.filters.leaderId && state.filters.leaderId !== 'all') {
         employees = employees.filter(emp => emp.positions?.some(pid => String(effectivePositionLeaderId(emp, state.positions.find(p => p.id === pid))) === String(state.filters.leaderId)));
     }
 
-    // Filtrar por Posición
-    if (state.filters.position && state.filters.position !== 'all') {
-        const selectedPos = state.positions.find(p => p.id === state.filters.position);
-        if (selectedPos) {
-            // Incluir todas las posiciones con el mismo nombre (por si hay IDs duplicados)
-            const sameNameIds = new Set(state.positions.filter(p => p.name === selectedPos.name).map(p => p.id));
-            employees = employees.filter(emp => emp.positions?.some(pid => sameNameIds.has(pid)));
-        }
-    }
+    employees = filterByAttendancePosition(employees);
 
     // Filtrar por Estado (Presentes/Ausentes/Extras)
-    if (state.employeeFilter) {
+    if (includeStatus && state.employeeFilter) {
         const dateKey = getDateKey(state.selectedDate);
         const dayHours = resolveDailyTargetHours(dateKey, getActiveDayHours(state), getActivePayrollSettings(state).regularHoursPerDay);
         employees = employees.filter(emp => {
@@ -1407,62 +1522,67 @@ export function getAttendanceBaseHourDates(selectedDate = state.selectedDate, pe
 /**
  * 📅 Vista Semanal / Período Principal (WeekView)
  */
-export function WeekView() {
-    const periodInfo = getPeriodViewDates();
-    const dates = periodInfo.dates;
-    const dayCount = dates.length;
-    const spanClass = dayCount <= 7 ? 'view-span-1w' : (dayCount <= 14 ? 'view-span-2w' : 'view-span-3w');
-    
-    // ⚡ P4-OPT: Mapa de posiciones para búsquedas O(1)
-    const positionMap = new Map(state.positions.map(p => [p.id, p]));
-    const filtered = getFilteredEmployeesForWeek(dates, positionMap);
-    
-    const tbodyHTML = filtered.length > 0
-        ? filtered.map(emp => WeekRow(emp, dates, positionMap)).join('')
-        : `<tr><td colspan="${dates.length + 1}">${EmptyState.render({ icon: 'personnel', title: 'No hay empleados', description: 'Sin registros para este periodo.', size: 'medium' })}</td></tr>`;
-
-    const paginationHTML = periodInfo.hasPagination ? (
+function renderAttendancePagination(periodInfo) {
+    return periodInfo.hasPagination ? (
         periodInfo.isPeriodSubdivision ? `
-        <div class="period-pagination-bar" style="display: flex; justify-content: space-between; align-items: center; background: #1e293b; padding: 8px 14px; border-radius: 10px; margin-bottom: 12px; border: 1px solid #334155;">
-            <span style="font-size: 0.8rem; color: #94a3b8;">
-                Semana <strong style="color: #06b6d4;">${periodInfo.subdivisionIndex + 1} de ${periodInfo.totalSubdivisions}</strong> (${periodInfo.dates.length} días)
+        <div class="att-pagination period-pagination-bar">
+            <span class="att-pagination-label">
+                Semana <strong class="att-pagination-accent">${periodInfo.subdivisionIndex + 1} de ${periodInfo.totalSubdivisions}</strong> (${periodInfo.dates.length} días)
             </span>
-            <div style="display: flex; gap: 6px; align-items: center;">
-                <button type="button" class="pill-btn" style="width: 32px; height: 32px; border-radius: 8px;" ${periodInfo.subdivisionIndex === 0 ? 'disabled style="opacity: 0.3; cursor: not-allowed; width: 32px; height: 32px; border-radius: 8px;"' : 'data-att-action="change-date" data-value="-1"'} aria-label="Semana anterior del período">
-                    ${icons.get('chevron-left', { size: 16 })}
+            <div class="att-pagination-buttons">
+                <button type="button" class="att-pagination-button pill-btn" ${periodInfo.subdivisionIndex === 0 ? 'disabled' : 'data-att-action="change-date" data-value="-1"'} aria-label="Semana anterior del período">
+                    ${shellIcon('chevron-left', { size: 16 })}
                 </button>
-                <span style="font-size: 0.8rem; color: #f1f5f9; font-weight: 700; padding: 0 4px;">${periodInfo.subdivisionIndex + 1}/${periodInfo.totalSubdivisions}</span>
-                <button type="button" class="pill-btn" style="width: 32px; height: 32px; border-radius: 8px;" ${periodInfo.subdivisionIndex >= periodInfo.totalSubdivisions - 1 ? 'disabled style="opacity: 0.3; cursor: not-allowed; width: 32px; height: 32px; border-radius: 8px;"' : 'data-att-action="change-date" data-value="1"'} aria-label="Semana siguiente del período">
-                    ${icons.get('chevron-right', { size: 16 })}
+                <span class="att-pagination-count">${periodInfo.subdivisionIndex + 1}/${periodInfo.totalSubdivisions}</span>
+                <button type="button" class="att-pagination-button pill-btn" ${periodInfo.subdivisionIndex >= periodInfo.totalSubdivisions - 1 ? 'disabled' : 'data-att-action="change-date" data-value="1"'} aria-label="Semana siguiente del período">
+                    ${shellIcon('chevron-right', { size: 16 })}
                 </button>
             </div>
         </div>
         ` : `
-        <div class="period-pagination-bar" style="display: flex; justify-content: space-between; align-items: center; background: #1e293b; padding: 10px 16px; border-radius: 10px; margin-bottom: 12px; border: 1px solid #334155;">
-            <span style="font-size: 0.82rem; color: #94a3b8;">
-                Mostrando días <strong style="color: #06b6d4;">${periodInfo.page * 21 + 1} - ${Math.min((periodInfo.page + 1) * 21, periodInfo.totalPeriodDays)}</strong> de ${periodInfo.totalPeriodDays} del período
+        <div class="att-pagination-wide period-pagination-bar">
+            <span class="att-pagination-label-wide">
+                Mostrando días <strong class="att-pagination-accent">${periodInfo.page * 21 + 1} - ${Math.min((periodInfo.page + 1) * 21, periodInfo.totalPeriodDays)}</strong> de ${periodInfo.totalPeriodDays} del período
             </span>
-            <div style="display: flex; gap: 8px; align-items: center;">
-                <button type="button" class="pill-btn" style="width: 34px; height: 34px; border-radius: 8px;" ${periodInfo.page === 0 ? 'disabled style="opacity: 0.3; cursor: not-allowed; width: 34px; height: 34px; border-radius: 8px;"' : 'data-att-action="change-period-page" data-value="-1"'} aria-label="Página anterior del período">
-                    ${icons.get('chevron-left', { size: 16 })}
+            <div class="att-pagination-buttons-wide">
+                <button type="button" class="att-pagination-button-wide pill-btn" ${periodInfo.page === 0 ? 'disabled' : 'data-att-action="change-period-page" data-value="-1"'} aria-label="Página anterior del período">
+                    ${shellIcon('chevron-left', { size: 16 })}
                 </button>
-                <span style="font-size: 0.82rem; color: #f1f5f9; font-weight: 700; padding: 0 4px;">Pág. ${periodInfo.page + 1} de ${periodInfo.totalPages}</span>
-                <button type="button" class="pill-btn" style="width: 34px; height: 34px; border-radius: 8px;" ${periodInfo.page >= periodInfo.totalPages - 1 ? 'disabled style="opacity: 0.3; cursor: not-allowed; width: 34px; height: 34px; border-radius: 8px;"' : 'data-att-action="change-period-page" data-value="1"'} aria-label="Página siguiente del período">
-                    ${icons.get('chevron-right', { size: 16 })}
+                <span class="att-pagination-count-wide">Pág. ${periodInfo.page + 1} de ${periodInfo.totalPages}</span>
+                <button type="button" class="att-pagination-button-wide pill-btn" ${periodInfo.page >= periodInfo.totalPages - 1 ? 'disabled' : 'data-att-action="change-period-page" data-value="1"'} aria-label="Página siguiente del período">
+                    ${shellIcon('chevron-right', { size: 16 })}
                 </button>
             </div>
         </div>
         `
     ) : '';
 
+}
+
+export function WeekView() {
+    const periodInfo = getPeriodViewDates();
+    const dates = periodInfo.dates;
+    const dayCount = dates.length;
+    const spanClass = dayCount <= 7 ? 'view-span-1w' : (dayCount <= 14 ? 'view-span-2w' : 'view-span-3w');
+
+    // ⚡ P4-OPT: Mapa de posiciones para búsquedas O(1)
+    const positionMap = new Map(state.positions.map(p => [p.id, p]));
+    const filtered = getFilteredEmployeesForWeek(dates, positionMap);
+
+    const tbodyHTML = filtered.length > 0
+        ? filtered.map(emp => WeekRow(emp, dates, positionMap)).join('')
+        : `<tr><td colspan="${dates.length + 1}">${EmptyState.render({ icon: 'personnel', title: 'No hay empleados', description: 'Sin registros para este periodo.', size: 'medium' })}</td></tr>`;
+
+    const paginationHTML = renderAttendancePagination(periodInfo);
+
     return `
-        <div class="sticky-controls-wrapper" style="margin: 8px 0 16px 0;">
+        <div class="att-sticky-controls sticky-controls-wrapper">
             ${SearchBar()}
         </div>
         ${PositionFilters()}
         ${paginationHTML}
         <div id="week-view-list" data-preserve-scroll="attendance-week-list" class="sticky-table-container modern-scroll ${spanClass}">
-            <table class="week-view-table ${spanClass}" data-day-count="${dayCount}" style="--day-count: ${dayCount}; margin-bottom: 100px; width: 100%;">
+            <table class="att-week-table week-view-table ${spanClass}" data-day-count="${dayCount}">
                 <thead class="sticky-header">
                     <tr>
                         <th class="sticky-column">EMPLEADO</th>
@@ -1480,7 +1600,7 @@ export function WeekView() {
                     ${tbodyHTML}
                 </tbody>
                 <tfoot>
-                    ${WeekViewTotalsRow(dates)}
+                    ${WeekViewTotalsRow(dates, filtered)}
                 </tfoot>
             </table>
         </div>
@@ -1515,15 +1635,25 @@ function _buildWeekRow(emp, week, positionMap, depsFingerprint) {
             <td class="sticky-column">
                 <div class="week-employee-cell">
                         <div class="week-employee-name-container">
-                            <div class="week-employee-name" style="cursor: pointer;" role="button" tabindex="0" data-att-action="view-employee-details" data-id="${safeEmpId}" aria-label="Ver detalles de ${escapeHTML(emp.name)}">${formatSplitName(emp.name)}</div>
-                        <div class="week-employee-positions" style="font-size: 0.65rem; color: #94a3b8; margin-top: 2px;">
+                            <button type="button" class="att-employee-name week-employee-name" data-att-action="view-employee-details" data-id="${safeEmpId}">${formatSplitName(emp.name)}</button>
+                        <div class="att-weekly-positions week-employee-positions">
                             ${escapeHTML(emp.positions?.map(pid => positionMap.get(pid)?.name).filter(Boolean).join(' • ') || 'Sin posición')}
                         </div>
                     </div>
                     <div class="employee-number">${escapeHTML(String(emp.number ?? ''))}</div>
                 </div>
             </td>
-            ${week.map(date => {
+            ${week.map(date => renderWeekAttendanceCell(emp, date, positionMap)).join('')}
+        </tr>
+    `;
+}
+
+
+/**
+ * 📏 Fila de Totales (Vista Semanal / Período)
+ */
+function renderWeekAttendanceCell(emp, date, positionMap) {
+        const safeEmpId = escapeAttr(emp.id);
         const dObj = parseDate(date);
         const isS = dObj.getDay() === 0;
         const isH = isDayHoliday(date, getActivePayrollSettings(state).holidays);
@@ -1542,17 +1672,17 @@ function _buildWeekRow(emp, week, positionMap, depsFingerprint) {
         return `
                     <td class="${isS ? 'sunday-cell' : ''} ${isH ? 'holiday-cell' : ''}">
                         <div class="day-cell">
-                            <div class="week-check-wrapper" role="button" tabindex="0" data-att-action="handle-week-check" data-emp-id="${safeEmpId}" data-date-key="${dKey}">
-                                <div class="check-box week-check-box ${cColor}">${isCh ? '✓' : ''}</div>
-                                ${isCh ? `<div class="hours-badge">${toFiniteNumber(att.hoursWorked)}h</div>` : ''}
-                            </div>
+                            <button type="button" class="week-check-wrapper" data-att-action="handle-week-check" data-emp-id="${safeEmpId}" data-date-key="${dKey}" aria-label="${isCh ? 'Opciones de asistencia' : 'Marcar asistencia'} de ${escapeAttr(emp.name)} el ${dKey}${isCh ? ', ' + toFiniteNumber(att.hoursWorked) + 'h' : ''}">
+                                <span class="check-box week-check-box ${cColor}">${isCh ? shellIcon('check', { size: 14 }) : ''}</span>
+                                ${isCh ? `<span class="hours-badge">${toFiniteNumber(att.hoursWorked)}h</span>` : ''}
+                            </button>
                             ${isCh && emp.positions?.length > 1 ? `
                                 <div class="week-position-toggles">
                                     ${emp.positions.map(pid => {
             const pos = positionMap.get(pid);
             if (!pos) return '';
             const isSel = selP === pid;
-            return `<button type="button" class="week-position-toggle ${isSel ? 'active' : ''}" 
+            return `<button type="button" class="week-position-toggle ${isSel ? 'active' : ''}"
                                                         data-att-action="toggle-week-position" data-emp-id="${safeEmpId}" data-pos-id="${escapeAttr(pid)}" data-date-key="${dKey}">
                                                     ${escapeHTML(String(pos.name || '').substring(0, 3))}
                                                 </button>`;
@@ -1562,21 +1692,15 @@ function _buildWeekRow(emp, week, positionMap, depsFingerprint) {
                         </div>
                     </td>
                 `;
-    }).join('')}
-        </tr>
-    `;
 }
 
-
-/**
- * 📏 Fila de Totales (Vista Semanal / Período)
- */
-export function WeekViewTotalsRow(datesArg = null) {
+export function WeekViewTotalsRow(datesArg = null, employees = null) {
     const dates = (Array.isArray(datesArg) && datesArg.length > 0) ? datesArg : getPeriodViewDates().dates;
+    const visibleIds = new Set((employees ?? getFilteredEmployeesForWeek(dates)).map(employee => employee.id));
     return `
-        <tr id="week-totals-row" style="background: linear-gradient(135deg, rgba(6, 182, 212, 0.1), rgba(16, 185, 129, 0.1)); border-top: 2px solid #06b6d4;">
-            <td class="sticky-column" style="padding: 12px 16px; background: #0f172a; z-index: 5;">
-                <div style="font-weight: 700; color: #06b6d4; font-size: 0.875rem;">TOTALES</div>
+        <tr id="week-totals-row" class="att-week-totals">
+            <td class="att-totals-label sticky-column">
+                <div class="att-totals-title">TOTALES</div>
             </td>
             ${dates.map(date => {
         const dObj = parseDate(date);
@@ -1585,13 +1709,13 @@ export function WeekViewTotalsRow(datesArg = null) {
         const dKey = getDateKey(date);
         // ⚡ P3-OPT: Lookup O(1) en lugar de filter O(N) sobre todo el historial
         // F1.5: los totales del día cuentan sólo registros del proyecto efectivo.
-        const dayAttendance = (state.attendanceByDate[dKey] || []).filter(a => a.present && entityInScope(a));
+        const dayAttendance = (state.attendanceByDate[dKey] || []).filter(a => a.present && entityInScope(a) && a.deletedAt == null && visibleIds.has(a.employeeId));
         const totalHours = dayAttendance.reduce((sum, a) => sum + toFiniteNumber(a.hoursWorked), 0);
         const presentCount = dayAttendance.length;
         return `
-                    <td class="${isS ? 'sunday-cell' : ''} ${isH ? 'holiday-cell' : ''}" style="text-align: center; padding: 12px 8px;">
-                        <div style="color: #06b6d4; font-weight: 700; font-size: 1rem; margin-bottom: 4px;">${presentCount}</div>
-                        <div style="font-size: 0.7rem; color: #94a3b8;">${totalHours.toFixed(1)}h</div>
+                    <td class="att-totals-cell ${isS ? 'sunday-cell' : ''} ${isH ? 'holiday-cell' : ''}">
+                        <div class="att-totals-number" data-att-counter>${presentCount}</div>
+                        <div class="att-totals-hours" data-att-counter>${totalHours.toFixed(1)}h</div>
                     </td>
                 `;
     }).join('')}
@@ -1606,7 +1730,7 @@ export function getFilteredEmployeesForWeek(week, positionMapArg = null) {
     const dates = (Array.isArray(week) && week.length > 0) ? week : getPeriodViewDates().dates;
     const startDate = dates[0];
     const endDate = dates[dates.length - 1];
-    
+
     // Crear mapa si no se provee
     const positionMap = positionMapArg || new Map(state.positions.map(p => [p.id, p]));
 
@@ -1637,52 +1761,64 @@ export function getFilteredEmployeesForWeek(week, positionMapArg = null) {
         });
     }
 
-    return employees;
+    return filterByAttendancePosition(employees);
 }
 
 /**
  * 🔄 Funciones de actualización zonal (DOM Patching)
  * Se exportan y se asignan a window para compatibilidad con el sistema de eventos actual.
  */
+// REQ-5C: DOMDiff conserva el control enfocado y los nodos de las otras filas.
+export function updateDayCheckControl(empId, dateKey) {
+    const row = document.getElementById('emp-row-' + empId);
+    const input = row?.querySelector('.check-input');
+    const indicator = input?.nextElementSibling;
+    if (!indicator?.classList.contains('check-box')) return false;
+
+    const record = state.attendance[empId + '-' + dateKey];
+    const present = Boolean(record?.present);
+    input.defaultChecked = present;
+    input.checked = present;
+    indicator.className = (row.classList.contains('employee-row-compact') ? 'att-compact-box ' : '')
+        + 'check-box ' + getCheckColor(record, state.selectedDate);
+    DOMDiff.apply(indicator, present ? shellIcon('check', { size: 14 }) : '');
+    return true;
+}
+
 export function updateEmployeeRow(empId) {
     const row = document.getElementById(`emp-row-${empId}`);
-    if (!row) return;
-
-    const emp = state.employees.find(e => e.id === empId);
-    if (!emp) return;
-
-    const newHTML = state.listDisplayMode === 'compact' ? EmployeeRowCompact(emp) : EmployeeRow(emp);
-    const temp = document.createElement('div');
-    temp.innerHTML = newHTML;
-    const newRow = temp.firstElementChild;
-
-    row.replaceWith(newRow);
+    const emp = state.employees.find(item => item.id === empId);
+    if (!row || !emp) return false;
+    const markup = state.listDisplayMode === 'compact' ? EmployeeRowCompact(emp) : EmployeeRow(emp);
+    DOMDiff.patchSelf(row, markup);
+    return true;
 }
 
 export function updateWeekRow(empId) {
     const row = document.getElementById(`week-row-${empId}`);
-    if (!row) return;
+    const emp = state.employees.find(item => item.id === empId);
+    if (!row || !emp) return false;
+    DOMDiff.patchSelf(row, WeekRow(emp, getPeriodViewDates().dates));
+    return true;
+}
 
-    const emp = state.employees.find(e => e.id === empId);
-    if (!emp) return;
-
-    const dates = getPeriodViewDates().dates;
-    const temp = document.createElement('tbody');
-    temp.innerHTML = WeekRow(emp, dates);
-    const newRow = temp.firstElementChild;
-
-    row.replaceWith(newRow);
+export function updateWeekCell(empId, dateKey) {
+    const row = document.getElementById(`week-row-${empId}`);
+    const emp = state.employees.find(item => item.id === empId);
+    const control = Array.from(row?.querySelectorAll('.week-check-wrapper') ?? [])
+        .find(button => button.dataset.dateKey === dateKey);
+    const cell = control?.closest('td');
+    if (!cell || !emp) return false;
+    const positions = new Map(state.positions.map(position => [position.id, position]));
+    DOMDiff.patchSelf(cell, renderWeekAttendanceCell(emp, dateKey, positions));
+    return true;
 }
 
 export function updateWeekTotals() {
-    const totalsRow = document.getElementById('week-totals-row');
-    if (!totalsRow) return;
-
-    const temp = document.createElement('table');
-    temp.innerHTML = `<tfoot>${WeekViewTotalsRow()}</tfoot>`;
-    const newTotalsRow = temp.querySelector('tr');
-
-    totalsRow.replaceWith(newTotalsRow);
+    const row = document.getElementById('week-totals-row');
+    if (!row) return false;
+    DOMDiff.patchSelf(row, WeekViewTotalsRow());
+    return true;
 }
 
 // Asignar a window para que las llamadas desde FirebaseService y handlers de UI sigan funcionando

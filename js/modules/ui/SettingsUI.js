@@ -306,14 +306,12 @@ function _handleSettingsKeydown(e) {
 // Gap que motivó esto (field test Fase 2B): un switch que solo muta memoria
 // se ve aplicado localmente pero se pierde en F5 y nunca sincroniza.
 const AUTO_SAVE_SWITCH_IDS = new Set([
-    'legacyNavigation',
     'hideDuplicateAlerts',
     'weatherEnabled',
     'scrollTopButton',
     'voiceMvpEnabled',
     'voiceUsePreviousInterest',
     'voiceKeepLoanAudio',
-    'newBottomNav',
     'voiceFeedback',
     'voiceReviewBeforeSend',
     'newReceiptCamera',

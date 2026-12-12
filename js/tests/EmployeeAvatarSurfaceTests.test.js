@@ -21,8 +21,8 @@ describe('shared employee avatar surfaces', () => {
         const mobile = source('../modules/ui/components/EmployeeFloatingCard.js');
 
         expect(attendance).toMatch(/AttendanceDetailAvatar[\s\S]*EmployeeAvatar\(employee/);
-        expect(app).toMatch(/AttendanceDetailAvatar\(emp\)/);
-        expect(app).toMatch(/usesAttendanceDetailPanel\(window\.innerWidth\)[\s\S]*AttendanceDetailPanel\(\)/);
+        expect(source('../modules/ui/AttendanceDetailPanel.js')).toMatch(/AttendanceDetailAvatar\(emp\)/);
+        expect(app).toMatch(/usesAttendanceDetailPanel\(window\.innerWidth\)[\s\S]*AttendanceDetailPanel\(payrollService\)/);
         expect(app).toMatch(/employeePhotoService\.reconcileEmployeePhotoSignals\(state\.employees\)/);
         expect(personnel).not.toMatch(/EmployeeAvatar/);
         expect(personnel).toMatch(

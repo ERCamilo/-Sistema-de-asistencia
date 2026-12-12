@@ -42,7 +42,7 @@ Este documento actúa como índice vivo del proceso de mejora continua sobre **C
 | **2. Transición CSP (`_headers`)** | **2-C** — Doble cabecera: `Content-Security-Policy` enforcing (scripts `'self'`, sin `'unsafe-inline'`, sin IP dev) + `Content-Security-Policy-Report-Only` estricto (`style-src` sin `'unsafe-inline'`) para telemetría de Runs 3–10 | 🔒 Cerrada |
 | **3. Tipografía y CSS** | **3-C** — Fuentes 100 % offline + `@layer` + CSS partido (núcleo + módulos bajo demanda) | 🔒 Cerrada |
 | **4. Fluidez en Asistencia** | **4-C** — Mutación quirúrgica optimista + `content-visibility: auto` + persistencia tras paint | 🔒 Cerrada |
-| **5. Retiro de vistas legacy** | Se evaluará **B vs C (o híbrido)** antes del **Run 5** | ⏳ Pendiente Run 5 |
+| **5. Retiro de vistas legacy** | Retiro en **Run 5** con migración automática de preferencias. El PR #422 sigue en pausa. | 🔒 Cerrada |
 | **6. Pestaña Nómina en Perfil** | **6-C** — Pestaña unificada "Finanzas del empleado" en solo lectura | 🔒 Cerrada |
 | **7. Presupuesto de slices y Libro** | **7-C** — Regla híbrida Google (`≤400` líneas lógica + slices *pure-delete/move*) | 🔒 Cerrada |
 | **Motor PBT** | **PBT-A** — Helper determinista propio sin añadir dependencias npm | 🔒 Cerrada |
@@ -59,7 +59,7 @@ Este documento actúa como índice vivo del proceso de mejora continua sobre **C
 | **Run 2** | [#424](https://github.com/ERCamilo/-Sistema-de-asistencia/issues/424) | `feat/auditoria-ui-run-02` | ✅ Completado ([PR #448](https://github.com/ERCamilo/-Sistema-de-asistencia/pull/448) → `pre-produccion`, `v1.7.172`, `JUDGMENT: APPROVED`, `773/773` suites, `8,041` tests, `16/16` Chromium) | [run-02-bitacora.md](run-02-bitacora.md) |
 | **Run 3** | [#426](https://github.com/ERCamilo/-Sistema-de-asistencia/issues/426) | `feat/auditoria-ui-run-03` | ✅ Completado ([PR #453](https://github.com/ERCamilo/-Sistema-de-asistencia/pull/453) → `pre-produccion`, `v1.7.174`, `776/776` suites, `8,053` tests, `16/16` Chromium, CSS inicial `-79.0 %`, fuentes 100 % offline) | [run-03-bitacora.md](run-03-bitacora.md) |
 | **Run 4** | [#427](https://github.com/ERCamilo/-Sistema-de-asistencia/issues/427) | `feat/auditoria-ui-run-04` | 🚧 [PR #460](https://github.com/ERCamilo/-Sistema-de-asistencia/pull/460) → `pre-produccion` (`v1.7.176`). Día del Juicio aprobado en segunda ronda. Ajuste de accesibilidad preparado en `v1.7.177` | [run-04-bitacora.md](run-04-bitacora.md) |
-| **Run 5** | [#428](https://github.com/ERCamilo/-Sistema-de-asistencia/issues/428), [#429](https://github.com/ERCamilo/-Sistema-de-asistencia/issues/429) | — | ⏳ Pendiente | — |
+| **Run 5** | [#428](https://github.com/ERCamilo/-Sistema-de-asistencia/issues/428), [#429](https://github.com/ERCamilo/-Sistema-de-asistencia/issues/429) | `feat/auditoria-ui-run-05` | 🚧 En ejecución (#468) | [run-05-bitacora.md](run-05-bitacora.md) |
 | **Run 6** | [#430](https://github.com/ERCamilo/-Sistema-de-asistencia/issues/430), [#436](https://github.com/ERCamilo/-Sistema-de-asistencia/issues/436) | — | ⏳ Pendiente | — |
 | **Run 7** | [#434](https://github.com/ERCamilo/-Sistema-de-asistencia/issues/434), [#433](https://github.com/ERCamilo/-Sistema-de-asistencia/issues/433) | — | ⏳ Pendiente | — |
 | **Run 8** | [#432](https://github.com/ERCamilo/-Sistema-de-asistencia/issues/432), [#431](https://github.com/ERCamilo/-Sistema-de-asistencia/issues/431) | — | ⏳ Pendiente | — |

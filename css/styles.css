@@ -473,6 +473,28 @@
             overflow: visible !important;
         }
 
+        /* Attendance desktop: constrain the employee list to the usable viewport.
+           Keep page scrolling available for the summary and filters. */
+        @media (min-width: 1024px) and (min-height: 600px) {
+            #day-view-list.employee-list.sticky-table-container {
+                max-height: calc(100dvh - var(--header-height, 60px) - 24px) !important;
+                overflow-x: hidden !important;
+                overflow-y: auto !important;
+            }
+
+            #day-view-list-parent .scrollbar-indicator-container.mode-fixed {
+                position: absolute;
+                z-index: 5;
+                left: calc(100% + 2px);
+                right: auto;
+            }
+        }
+
+        #day-view-list:focus-visible {
+            outline: 2px solid var(--accent, #06b6d4);
+            outline-offset: 2px;
+        }
+
         /* --- GLOBAL BUTTONS --- */
         .btn {
             padding: 10px 20px;
@@ -981,7 +1003,7 @@
             gap: 8px;
             opacity: 0;
             pointer-events: none;
-            transition: opacity 0.5s cubic-bezier(0.175, 0.885, 0.32, 1.275), transform 0.5s cubic-bezier(0.175, 0.885, 0.32, 1.275), width 0.5s cubic-bezier(0.175, 0.885, 0.32, 1.275), max-width 0.5s cubic-bezier(0.175, 0.885, 0.32, 1.275), padding 0.5s cubic-bezier(0.175, 0.885, 0.32, 1.275), bottom 0.5s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+            transition: none;
         }
 
         .attendance-floating-date {
@@ -5417,7 +5439,7 @@
 
         .calendar-day-today {
             background: #10b981 !important;
-            color: #ffffff !important;
+            color: #0f172a !important;
             border-color: #10b981 !important;
             font-weight: 800;
         }

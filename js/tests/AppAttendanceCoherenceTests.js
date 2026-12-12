@@ -15,6 +15,7 @@
 import fs from 'fs';
 import path from 'path';
 
+const PANEL = fs.readFileSync(path.resolve(__dirname, '../modules/ui/AttendanceDetailPanel.js'), 'utf8');
 const SRC = fs.readFileSync(path.resolve(__dirname, '../app.js'), 'utf8');
 
 // Extrae el cuerpo de un handler acotando entre dos anchors fijos del archivo.
@@ -60,18 +61,11 @@ testRunner.addSuite("app.js — Coherencia de asistencia (contrato, Fase 4 Paso 
     // Dos ramas (alta/baja) cubiertas por UNA llamada compartida + cada closure
     // de undo con su propia coherencia → 3 insertions de cada helper.
     "toggleAttendance mantiene coherencia en alta, baja y ambas closures de undo"() {
-        const body = between('window.toggleAttendance = (empId, date', 'function updateCheckboxOnly');
-        // Guard de boundary: si un anchor cambia y between() captura de más, el
-        // conteo se inflaría y el test daría falso verde. Acotamos el tamaño.
-        testRunner.assert(body.length > 0 && body.length < 6000, 'el cuerpo de toggleAttendance debe acotarse bien (boundary sano)');
-        testRunner.assert(
-            countOccurrences(body, 'invalidateEmployeeStats(empId)') >= 3,
-            'toggleAttendance debe invalidar stats en alta/baja + las 2 closures de undo (>=3)'
-        );
-        testRunner.assert(
-            countOccurrences(body, 'buildAttendanceIndex(getDateKey(date))') >= 3,
-            'toggleAttendance debe reconstruir el índice del día en alta/baja + las 2 closures de undo (>=3)'
-        );
+        const handler = between('window.toggleAttendance = (empId, date', 'function buildAttendanceCheck');
+        const writer = between('function commitAttendanceCheck', 'function refreshAttendanceCheck');
+        testRunner.assert(handler.includes('commitAttendanceCheck('), 'el toggle usa la misma escritura para alta y baja');
+        testRunner.assertEquals(countOccurrences(writer, 'invalidateEmployeeStats(emp.id)'), 2, 'invalidar en mutación y undo');
+        testRunner.assertEquals(countOccurrences(writer, 'buildAttendanceIndex(dateKey)'), 2, 'actualizar el índice en mutación y undo');
     },
 
     // ─── FAMILIA 2: borrado directo (window.deleteCurrentAttendance) ───
@@ -154,30 +148,13 @@ testRunner.addSuite("app.js — Coherencia de asistencia (contrato, Fase 4 Paso 
     // Cada uno: mutación principal + closure de undo → 2 insertions de cada helper.
     // (dateStr ES el dateKey en esta vista.)
     "handleWeekCheck mantiene coherencia en el alta y en la closure de undo"() {
-        const body = between('window.handleWeekCheck = ', 'window.handleWeekCheckClick');
-        testRunner.assert(body.length > 0 && body.length < 6000, 'el cuerpo de handleWeekCheck debe acotarse bien');
-        testRunner.assert(
-            countOccurrences(body, 'invalidateEmployeeStats(empId)') >= 2,
-            'handleWeekCheck debe invalidar stats en el alta + la closure de undo (>=2)'
-        );
-        testRunner.assert(
-            countOccurrences(body, 'buildAttendanceIndex(dateStr)') >= 2,
-            'handleWeekCheck debe reconstruir el índice en el alta + la closure de undo (>=2)'
-        );
-    },
-
-    // Render batching (Fase 4 Paso 5): ambas ramas (menú UI y alta financiera) batchean
-    // sus writes y sueltan el render() manual. Contrato-de-fuente (jsdom no mide render).
-    "handleWeekCheck batchea ambas ramas y NO llama render() a mano (Paso 5)"() {
-        const body = between('window.handleWeekCheck = ', 'window.handleWeekCheckClick');
-        testRunner.assert(
-            countOccurrences(body, 'stateManager.batchSetState') >= 2,
-            'ambas ramas (UI y alta) deben envolver sus writes en stateManager.batchSetState'
-        );
-        testRunner.assert(
-            countOccurrences(body, 'render()') === 0,
-            'ya NO debe llamar render() a mano en ninguna rama: lo agenda batchSetState al cerrar'
-        );
+        const handler = between('window.handleWeekCheck = ', 'function toggleWeekContextMenu');
+        const writer = between('function commitAttendanceCheck', 'function refreshAttendanceCheck');
+        const menu = between('function toggleWeekContextMenu', 'window.handleWeekCheckClick');
+        testRunner.assert(handler.includes('commitAttendanceCheck('), 'el alta semanal usa la mutación compartida');
+        testRunner.assert(handler.includes('toggleWeekContextMenu('), 'un segundo toque muestra opciones');
+        testRunner.assert(menu.includes('stateManager.batchSetState'), 'la UI agrupa su actualización');
+        testRunner.assert(writer.includes('{ render: false }'), 'el alta evita agendar render completo');
     },
 
     "removeAttendance mantiene coherencia en la baja in-place y en la closure de undo"() {
@@ -438,9 +415,9 @@ testRunner.addSuite("app.js — Coherencia de asistencia (contrato, Fase 4 Paso 
     },
 
     "el panel lateral conecta la vista de período y normaliza su selector"() {
-        const panelBody = between('function renderAttendanceDetailWorkPanel', 'window.changeAttendanceDetailMonth');
+        const panelBody = PANEL;
         testRunner.assert(
-            /import\s*\{[\s\S]*?\bAttendanceDetailCalendar\b[\s\S]*?\bnormalizeAttendanceDetailCalendarView\b[\s\S]*?\}\s*from\s*['"]\.\/modules\/ui\/components\/AttendanceDetailCalendar\.js['"]/.test(SRC),
+            /import\s*\{[\s\S]*?\bnormalizeAttendanceDetailCalendarView\b[\s\S]*?\}\s*from\s*['"]\.\/modules\/ui\/components\/AttendanceDetailCalendar\.js['"]/.test(SRC),
             'app.js debe importar el componente y el normalizador de vista'
         );
         testRunner.assert(panelBody.includes('AttendanceDetailCalendar({'),
@@ -450,13 +427,13 @@ testRunner.addSuite("app.js — Coherencia de asistencia (contrato, Fase 4 Paso 
         testRunner.assert(panelBody.includes('payPeriod: getActivePayrollSettings(state).payPeriod'),
             'el período configurado de la obra activa debe ser la única fuente del rango');
         testRunner.assert(
-            /window\.setAttendanceDetailCalendarView\s*=\s*\(view\)\s*=>\s*\{[\s\S]*?normalizeAttendanceDetailCalendarView\(view\)/.test(panelBody),
+            /window\.setAttendanceDetailCalendarView\s*=\s*\(view\)\s*=>\s*\{[\s\S]*?normalizeAttendanceDetailCalendarView\(view\)/.test(SRC),
             'el handler global debe rechazar modos no soportados mediante el normalizador'
         );
     },
 
     "el panel lateral oculta el editor de nota rápida sin eliminar su persistencia"() {
-        const panelBody = between('function _AttendanceDetailPanelInner', 'function getAttendanceDetailPositionHours');
+        const panelBody = PANEL;
         testRunner.assert(!panelBody.includes('detail-quick-note'),
             'el panel desktop no debe renderizar el textarea de nota rápida');
         testRunner.assert(!panelBody.includes('💾 Guardar nota'),

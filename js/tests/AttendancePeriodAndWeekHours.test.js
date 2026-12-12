@@ -10,9 +10,14 @@ import { getDateKey, parseDate, formatDateShort, isDayHoliday, DateUtils } from 
 
 import { setProjectsEnabled } from '../modules/config/FeatureFlags.js';
 import { replaceEntityScope, resetEntityScope } from '../modules/features/projects/EntityProjectScope.js';
+import { AttendanceDetailPanel } from '../modules/ui/AttendanceDetailPanel.js';
 import indexedDBService from '../modules/services/IndexedDBService.js';
 import { AttendanceDetailCalendar } from '../modules/ui/components/AttendanceDetailCalendar.js';
 
+jest.mock('../modules/features/attendance/AttendanceDetailEarnings.js', () => {
+    const original = jest.requireActual('../modules/features/attendance/AttendanceDetailEarnings.js');
+    return { ...original, computeAttendanceDetailEarnings: jest.fn(original.computeAttendanceDetailEarnings) };
+});
 jest.mock('../modules/services/PersistenceService.js', () => ({ saveApplicationData: jest.fn() }));
 
 const source = fs.readFileSync(path.resolve(__dirname, '../app.js'), 'utf8');
@@ -45,17 +50,8 @@ function fragment(html) {
     return template.content;
 }
 
-function drawPanel(state, earnings = computeAttendanceDetailEarnings) {
-    const start = source.indexOf('function _AttendanceDetailPanelInner()');
-    const end = source.indexOf('function getAttendanceDetailPositionHours', start);
-    const context = {
-        state, getActiveDayHours, getActivePayrollSettings, normalizeRegularHoursPerDay, resolveDailyTargetHours,
-        getDateKey, parseDate, formatDateShort, getCheckColor, computeAttendanceDetailEarnings: earnings, resolveAttendanceDetailRange,
-        entityInScope: () => true, getEffectiveAttendanceDetailEmployeeId: () => EMP.id,
-        AttendanceDetailAvatar: () => '', escapeHTML: String, renderAttendanceDetailWorkPanel: () => ''
-    };
-    return fragment(new Function(...Object.keys(context),
-        source.slice(start, end) + '\nreturn _AttendanceDetailPanelInner();')(...Object.values(context)));
+function drawPanel() {
+    return fragment(AttendanceDetailPanel({ formatSalaryDisplay: () => ({}) }));
 }
 
 test('el panel calcula el bruto del ciclo consultado, con la fecha local y hasta el día seleccionado', () => {
@@ -63,9 +59,10 @@ test('el panel calcula el bruto del ciclo consultado, con la fecha local y hasta
     for (const [date, hours] of [['2026-11-05', 8], ['2026-12-04', 6], ['2026-12-05', 7], ['2026-12-06', 2], ['2026-12-07', 8]]) {
         state.attendance['E1-' + date] = { employeeId: 'E1', date, present: true, hoursWorked: hours, selectedPosition: 'P1' };
     }
-    const earnings = jest.fn(computeAttendanceDetailEarnings);
-    const el = drawPanel(state, earnings);
-    expect(earnings).toHaveBeenCalledWith(state, 'E1', '2026-12-04', '2026-12-06');
+    const earnings = computeAttendanceDetailEarnings;
+    earnings.mockClear();
+    const el = drawPanel();
+    expect(earnings).toHaveBeenCalledWith(globalThis.state, 'E1', '2026-12-04', '2026-12-06');
     expect(el.querySelector(SALARY + ' .detail-stat-value').textContent)
         .toBe('$' + (1600).toLocaleString('es-DO', {minimumFractionDigits: 2, maximumFractionDigits: 2}));
 });
@@ -85,9 +82,10 @@ test('Multiobra: el ciclo y el bruto salen de la obra activa', () => {
             'E1-2026-12-01': { employeeId: 'E1', date: '2026-12-01', projectId: 'obra-a', present: true, hoursWorked: 8, selectedPosition: 'P1' },
             'E1-2026-12-04': { employeeId: 'E1', date: '2026-12-04', projectId: 'obra-b', present: true, hoursWorked: 8, selectedPosition: 'P1' }
         };
-        const earnings = jest.fn(computeAttendanceDetailEarnings);
-        const el = drawPanel(raw, earnings);
-        expect(earnings).toHaveBeenCalledWith(raw, 'E1', '2026-11-30', '2026-12-06');
+        const earnings = computeAttendanceDetailEarnings;
+    earnings.mockClear();
+        const el = drawPanel();
+        expect(earnings).toHaveBeenCalledWith(state, 'E1', '2026-11-30', '2026-12-06');
         expect(el.querySelector(SALARY + ' .detail-stat-value').textContent).toBe('$800.00');
         expect(getPeriodViewDates().dates[0]).toBe('2026-11-30');
     } finally {
@@ -99,9 +97,10 @@ test('Multiobra: el ciclo y el bruto salen de la obra activa', () => {
 
 test('un bruto no disponible se distingue de un bruto verdadero de cero', () => {
     const state = stateManager.getState();
-    expect(drawPanel(state, () => ({ available: false, gross: 0, breakdown: [] }))
+    computeAttendanceDetailEarnings.mockReturnValueOnce({ available: false, gross: 0, breakdown: [] });
+    expect(drawPanel()
         .querySelector(SALARY + ' .detail-stat-value').textContent).toBe('—');
-    expect(drawPanel(state).querySelector(SALARY + ' .detail-stat-value').textContent).toBe('$0.00');
+    expect(drawPanel().querySelector(SALARY + ' .detail-stat-value').textContent).toBe('$0.00');
 });
 
 test('el último bloque de un ciclo de 15 días no modifica las fechas del siguiente ciclo', () => {
@@ -135,7 +134,10 @@ function installWeekCheckHandler() {
         invalidateEmployeeStats: jest.fn(), buildAttendanceIndex: jest.fn(), UndoManager: { push: jest.fn() },
         saveApplicationData: save
     };
-    new Function(...Object.keys(dependencies), source.slice(start, end))(...Object.values(dependencies));
+    const checkStart = source.indexOf('function buildAttendanceCheck');
+    const checkEnd = source.indexOf('function refreshAttendanceCheck', checkStart);
+    const runtime = { peekEntityScope: () => ({ enabled: false }), ...dependencies, getDayHours: jest.fn(), refreshAttendanceCheck: jest.fn() };
+    new Function(...Object.keys(runtime), source.slice(checkStart, checkEnd) + source.slice(start, end))(...Object.values(runtime));
 
     return save;
 }
@@ -189,7 +191,7 @@ describe('del selector a todas las celdas visibles', () => {
                 const { dateKey } = cell.dataset;
                 cell.click();
                 expect(raw.attendance['E1-' + dateKey]).toMatchObject({ date: dateKey, present: true, hoursWorked: 8.5 });
-                expect(save).toHaveBeenLastCalledWith({ dateKey });
+                expect(save).toHaveBeenLastCalledWith({ dateKey, afterPaint: true, attendanceScope: { enabled: false } });
             }
             expect(Object.keys(raw.attendance)).toHaveLength(count);
             root.innerHTML = '<table><tbody>' + WeekRow(EMP, dates) + '</tbody></table>';
@@ -257,8 +259,8 @@ test('carga los días visibles y el inicio del ciclo si la tabla está en una p�
     raw.selectedDate = '2026-12-01';
     raw.settings.payPeriod = { periodStart: '2026-11-04', periodLength: 31 };
     raw._currentSubRange = '2026-12-01_2026-12-31';
-    const start = source.indexOf('async function _ensureSelectedAttendanceRange()');
-    const end = source.indexOf('window.changeDate =', start);
+    const start = source.indexOf('function selectedAttendanceRange(');
+    const end = source.indexOf('function resolveNextAttendanceDate(', start);
     const fetchRange = jest.fn();
     const deps = {
         state, getDateKey, getPeriodViewDates, usesAttendanceDetailPanel,

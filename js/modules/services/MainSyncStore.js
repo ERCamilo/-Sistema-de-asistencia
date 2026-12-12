@@ -172,14 +172,14 @@ export const MainSyncStore = {
     },
 
     /**
-     * Encola la asistencia de un día puntual. Coalescing por dateKey: una
-     * nueva entrada para el MISMO día reemplaza a la anterior; días distintos
+     * Encola la asistencia de un día puntual. Una
+     * nueva entrada para el mismo día y obra reemplaza a la anterior; otros días u obras
      * conviven en la cola sin pisarse.
      *
      * `records` = mapa congelado {claveCanonica: registro} SOLO de ese día
      * (el caller ya filtra por dateKey, igual que hoy hace _executeSave).
      *
-     * F1.5: `scope` es el estampa del remitente capturado AL ENCOLAR
+     * F1.5: `scope` es la estampa del remitente capturado AL ENCOLAR
      * ({enabled, projectId, defaultProjectId}). Viaja en la entrada hasta el
      * guard para que saveDailyAttendance filtre con el scope DEL REMITENTE y
      * no con el scope vivo del flush (el usuario pudo cambiar de proyecto
@@ -191,12 +191,14 @@ export const MainSyncStore = {
         // misma fecha — es un canal distinto (registros reparados + scope del
         // proyecto reparado) y pisarlo perdería la propagación del repair.
         const stalePending = all.filter(e => e && e.kind === 'daily' && e.status === 'pending'
-            && e.dateKey === dateKey && e.source !== 'ownership-repair');
-        for (const e of stalePending) await _deleteQuiet(e.key);
-
+            && e.dateKey === dateKey && e.source !== 'ownership-repair'
+            && Boolean(e.scope?.enabled) === Boolean(scope?.enabled)
+            && (e.scope?.projectId ?? null) === (scope?.projectId ?? null)
+            && (e.scope?.defaultProjectId ?? null) === (scope?.defaultProjectId ?? null));
         await indexedDBService.update(OUTBOX, {
             kind: 'daily', dateKey, records, scope: scope || null, ts: Date.now(), status: 'pending'
         });
+        for (const e of stalePending) await _deleteQuiet(e.key);
     },
 
     /**

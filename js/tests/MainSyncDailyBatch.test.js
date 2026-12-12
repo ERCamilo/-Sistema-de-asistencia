@@ -120,3 +120,20 @@ describe('MainSyncStore — subida agrupada de asistencia', () => {
         expect(calls).toEqual(['daily:2026-09-01', 'daily:2026-09-02']);
     });
 });
+
+test('encolar nuevamente el día conserva las marcas pendientes de otra obra', async () => {
+    const scopeA = { enabled: true, projectId: 'A', defaultProjectId: 'A' };
+    const scopeB = { enabled: true, projectId: 'B', defaultProjectId: 'A' };
+    setup([daily(1, '2026-09-01', { scope: scopeA }), daily(2, '2026-09-01', { scope: scopeB })]);
+    await MainSyncStore.enqueueDaily('2026-09-01', {}, scopeA);
+    expect(deletedKeys()).toEqual([1]);
+    expect(indexedDBService.update).toHaveBeenCalledWith('mainSyncOutbox',
+        expect.objectContaining({ dateKey: '2026-09-01', scope: scopeA }));
+});
+
+test('un fallo al reemplazar un guardado diario conserva la entrada pendiente anterior', async () => {
+    setup([daily(1, '2026-09-01')]);
+    indexedDBService.update.mockRejectedValueOnce(new Error('Escritura interrumpida'));
+    await expect(MainSyncStore.enqueueDaily('2026-09-01', {})).rejects.toThrow('Escritura interrumpida');
+    expect(deletedKeys()).toEqual([]);
+});

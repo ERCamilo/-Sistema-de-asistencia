@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { normalizeRegularHoursPerDay } from '../modules/utils/AttendanceHours.js';
 
+const PANEL = fs.readFileSync(path.resolve(__dirname, '../modules/ui/AttendanceDetailPanel.js'), 'utf8');
 const SRC = fs.readFileSync(path.resolve(__dirname, '../app.js'), 'utf8');
 const ADVANCED_MODAL_SRC = fs.readFileSync(
     path.resolve(__dirname, '../modules/ui/modals/AdvancedAttendanceModal.js'),
@@ -47,16 +48,16 @@ testRunner.addSuite('app.js — contrato productivo de horas de asistencia', {
     },
 
     'handleWeekCheck preserva override diario cero mediante el resolver canónico'() {
-        const body = between("window.handleWeekCheck = ", 'window.handleWeekCheckClick');
+        const body = between("function buildAttendanceCheck", "function commitAttendanceCheck");
         testRunner.assert(
-            /resolveDailyTargetHours\s*\(\s*dateStr\s*,\s*getActiveDayHours\(state\)\s*,\s*getActivePayrollSettings\(state\)\.regularHoursPerDay\s*\)/.test(body),
+            /resolveDailyTargetHours\s*\(\s*dateKey\s*,\s*getActiveDayHours\(state\)\s*,\s*settings\.regularHoursPerDay\s*\)/.test(body),
             'handleWeekCheck debe resolver la jornada diaria sin usar ||, que descarta el cero explícito'
         );
     },
 
     'título y detalle normalizan 6h/7.5h y el objetivo por fecha usa dayHoursConfig'() {
-        const title = between('function AttendancePageTitle()', 'function AttendanceDetailPanel()');
-        const detail = between('function _AttendanceDetailPanelInner()', 'function getAttendanceDetailPositionHours');
+        const title = between('function AttendancePageTitle()', 'window.setAttendanceDetailPanelTab');
+        const detail = PANEL;
         testRunner.assert(
             /normalizeRegularHoursPerDay\s*\(\s*getActivePayrollSettings\(state\)\.regularHoursPerDay\s*\)/.test(title),
             'el título debe mostrar la jornada persistida normalizada, incluyendo 6 y 7.5'
@@ -76,7 +77,7 @@ testRunner.addSuite('app.js — contrato productivo de horas de asistencia', {
             /import\s*\{[^}]*normalizeRegularHoursPerDay[^}]*resolveDailyTargetHours[^}]*\}\s*from\s*['"]\.\/modules\/utils\/AttendanceHours\.js['"]/.test(SRC),
             'app.js debe consumir AttendanceHours.js'
         );
-        const productionFlow = between("window.toggleAttendance = (empId, date", 'function getAttendanceDetailPositionHours');
+        const productionFlow = between("window.toggleAttendance = (empId, date", 'function refreshAttendanceCheck') + PANEL;
         testRunner.assert(!/regularHoursPerDay\s*\|\|\s*8/.test(productionFlow),
             'el flujo productivo auditado no debe poseer un default accidental de 8h');
     }
