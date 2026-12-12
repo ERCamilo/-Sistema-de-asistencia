@@ -163,29 +163,24 @@ export class Modal {
         // Guardar el elemento que tenía el foco para restaurarlo al cerrar
         this._previouslyFocused = document.activeElement;
 
-        document.body.appendChild(this.render());
+        const element = this.render();
+        document.body.appendChild(element);
         document.body.style.overflow = 'hidden';
-
-        // Trigger animation
-        setTimeout(() => {
-            const container = this.element.querySelector('[data-modal-container]');
-            if (container) {
-                const enterClass = this.variant === 'drawer' ? 'drawer-enter' : 'modal-enter';
-                const visibleClass = this.variant === 'drawer' ? 'drawer-visible' : 'modal-visible';
-                container.classList.remove(enterClass);
-                container.classList.add(visibleClass);
-
-                // Enfocar el primer elemento enfocable (o el contenedor)
-                const focusables = this._getFocusableElements();
-                if (focusables.length > 0) {
-                    focusables[0].focus();
-                } else {
-                    container.focus();
-                }
-            }
-        }, 10);
-
         this.isOpen = true;
+
+        if (this.variant !== 'drawer') {
+            setTimeout(() => this._reveal(element), 10);
+        } else if (window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) {
+            this._reveal(element);
+        } else {
+            // Dejar que Chromium pinte la posición inicial antes de mover el panel.
+            this._drawerFrame = requestAnimationFrame(() => {
+                this._drawerFrame = requestAnimationFrame(() => {
+                    this._drawerFrame = null;
+                    this._reveal(element);
+                });
+            });
+        }
 
         if (this.onOpen) {
             this.onOpen.call(this);
@@ -194,10 +189,24 @@ export class Modal {
         return this;
     }
 
+    _reveal(element) {
+        if (!this.isOpen || this.element !== element || !element.isConnected) return;
+        const container = element.querySelector('[data-modal-container]');
+        if (!container) return;
+        const drawer = this.variant === 'drawer';
+        container.classList.replace(drawer ? 'drawer-enter' : 'modal-enter', drawer ? 'drawer-visible' : 'modal-visible');
+        const focus = this._getFocusableElements()[0] || container;
+        focus.focus({ preventScroll: true });
+    }
+
     // Cerrar modal
     close() {
         if (!this.isOpen) return this;
 
+        if (this._drawerFrame != null) {
+            cancelAnimationFrame(this._drawerFrame);
+            this._drawerFrame = null;
+        }
         const closingElement = this.element;
         const previouslyFocused = this._previouslyFocused;
         this._previouslyFocused = null;
@@ -206,7 +215,7 @@ export class Modal {
         if (container) {
             const visibleClass = this.variant === 'drawer' ? 'drawer-visible' : 'modal-visible';
             const exitClass = this.variant === 'drawer' ? 'drawer-exit' : 'modal-exit';
-            container.classList.remove(visibleClass);
+            container.classList.remove(visibleClass, this.variant === 'drawer' ? 'drawer-enter' : 'modal-enter');
             container.classList.add(exitClass);
         }
 
@@ -226,7 +235,7 @@ export class Modal {
             // Restaurar el foco al elemento que lo tenía antes de abrir
             if (previouslyFocused?.isConnected && typeof previouslyFocused.focus === 'function'
                 && (!activeOverlay || activeOverlay.contains(previouslyFocused))) {
-                try { previouslyFocused.focus(); } catch (_) { /* element no longer in DOM */ }
+                try { previouslyFocused.focus({ preventScroll: true }); } catch (_) { /* element no longer in DOM */ }
             }
         }, 300);
 
