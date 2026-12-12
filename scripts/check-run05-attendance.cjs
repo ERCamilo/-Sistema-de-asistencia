@@ -89,11 +89,14 @@ async function checks(page, mode, avoidDate = null) {
 async function measureScroll(page, cdp, mode) {
     // Separar el scroll de la animación de contadores y la última escritura local.
     await sleep(1050);
-    const point = await page.evaluate(view => {
-        const weekly = view === 'week' ? document.querySelector('.sticky-table-container') : null;
-        const scroller = weekly?.scrollHeight > weekly?.clientHeight ? weekly : window;
-        scroller.scrollTo(0, 0);
-        const bounds = (weekly || document.querySelector('#day-view-list-parent')).getBoundingClientRect();
+    const point = await page.evaluate(async view => {
+        const list = document.querySelector(view === 'week' ? '.sticky-table-container' : '#day-view-list');
+        const internal = list && getComputedStyle(list).overflowY === 'auto' && list.scrollHeight > list.clientHeight;
+        const scroller = internal ? list : window;
+        if (internal && view === 'day') list.scrollIntoView({ block: 'start', behavior: 'instant' });
+        scroller.scrollTo({top: 0, left: 0, behavior: 'instant'});
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const bounds = list.getBoundingClientRect();
         const probe = { scroller, frame: null, times: [] };
         function trackFrame(now) {
             probe.times.push(now);
@@ -112,7 +115,8 @@ async function measureScroll(page, cdp, mode) {
         cancelAnimationFrame(frame);
         delete window.run05ScrollProbe;
         const scrollDistance = scroller === window ? window.scrollY : scroller.scrollTop;
-        scroller.scrollTo(0, 0);
+        scroller.scrollTo({top: 0, left: 0, behavior: 'instant'});
+        if (scroller !== window) window.scrollTo({top: 0, behavior: 'instant'});
         return { scrollDistance, frames: times.slice(1).map((now, index) => now - times[index]) };
     });
 }
@@ -170,6 +174,29 @@ async function checkRapidAttendance(page) {
             && document.querySelector('#emp-row-emp-139 .check-input').checked;
     }, {}, keys);
     console.log('RAPID_UNDO_EXACT', keys.length);
+}
+
+async function checkDailyScrollControls(page) {
+    await page.evaluate(() => {
+        window.changeViewMode('day');
+        window.stateManager.setState({ settings: { ...window.App.state.settings, scrollTopButton: true } });
+    });
+    await page.waitForSelector('#day-view-list');
+    await page.waitForFunction(() => document.getElementById('backToTop')?.hidden === false);
+    await page.focus('#day-view-list');
+    await page.keyboard.press('End');
+    await page.waitForFunction(() => {
+        const list = document.getElementById('day-view-list');
+        return list.scrollTop > 400 && Math.abs(list.scrollHeight - list.clientHeight - list.scrollTop) <= 2
+            && document.getElementById('backToTop').classList.contains('visible');
+    });
+    await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+    await page.focus('#backToTop');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.getElementById('day-view-list').scrollTop === 0
+        && window.scrollY === 0 && document.getElementById('backToTop').tabIndex === -1);
+    await page.emulateMediaFeatures([]);
+    console.log('DAILY_SCROLL_CONTROLS_PASS');
 }
 
 async function audit(page, mode) {
@@ -268,6 +295,47 @@ async function benchmark(page, iteration, perfFailures) {
     }
 }
 
+// A render must not enqueue another render just by reading attendance.
+// Exercise real UI with marked records (an empty fixture hides the defect).
+async function checkIdleAttendanceRenders(page) {
+    await page.evaluate(async () => {
+        const { eventBus } = await import('/js/modules/core/Events.js');
+        window.run05IdleRenders = 0;
+        eventBus.on('render:complete', () => window.run05IdleRenders++);
+    });
+    const modes = [
+        ['day', 'relaxed', 1], ['day', 'compact', 1],
+        ['day', 'relaxed', 2], ['day', 'compact', 2], ['week', 'relaxed', 1]
+    ];
+    for (const [mode, size, columns] of modes) {
+        await page.evaluate(async ({mode, size, columns}) => {
+            window.changeViewMode(mode);
+            if (mode === 'day') {
+                window.setAttendanceCardSize(size);
+                window.setAttendanceListColumns(columns);
+            }
+            window.scrollTo({top: 0, left: 0, behavior: 'instant'});
+        }, {mode, size, columns});
+        await page.waitForFunction(({mode,size,columns}) => {
+            if (mode === 'week') return !!document.querySelector('#week-view-list');
+            const list = document.querySelector('#day-view-list');
+            return list?.classList.contains('employee-list-cols-' + columns)
+                && list.querySelector('.employee-row')?.classList.contains('employee-row-compact') === (size === 'compact');
+        }, {}, {mode,size,columns});
+        // Let the undo notification, saves and view-switch work finish.
+        await sleep(6500);
+        const before = await page.evaluate(() => ({
+            count: window.run05IdleRenders,
+            records: Object.values(window.App.state.attendance).filter(r => r.present).length
+        }));
+        assert.ok(before.records >= 24, 'Regression fixture needs actual attendance');
+        await sleep(2500);
+        const after = await page.evaluate(() => window.run05IdleRenders);
+        assert.equal(after - before.count, 0, mode + '/' + size + '/' + columns + ': render loop in idle');
+        console.log('IDLE_RENDER_PASS', mode, size, columns);
+    }
+}
+
 async function persistAndCheck(page, expectedMarks) {
     await sleep(500);
     await page.reload({ waitUntil: 'networkidle2' });
@@ -292,8 +360,18 @@ async function persistAndCheck(page, expectedMarks) {
     try {
         const { page, errors } = await openApp(browser, origin, viewport);
         const perfFailures = [];
+        if (process.env.RUN05_IDLE_ONLY === '1') {
+            const daily = await checks(page, 'day');
+            assert.equal(daily.employees, 140);
+            assert.ok(daily.results.every(r => r.marked));
+            await checks(page, 'week', daily.results[0].expected.date);
+            await checkIdleAttendanceRenders(page);
+            assert.deepEqual(errors, [], 'Errores del navegador');
+            return;
+        }
         if (!process.env.RUN05_AXE_ONLY) {
             const expectedMarks = await benchmark(page, 1, perfFailures);
+            await checkIdleAttendanceRenders(page);
             for (const iteration of [2, 3]) {
                 const context = await browser.createBrowserContext();
                 try {
@@ -305,6 +383,7 @@ async function persistAndCheck(page, expectedMarks) {
                 }
             }
             await persistAndCheck(page, expectedMarks);
+            await checkDailyScrollControls(page);
         }
         await page.addScriptTag({ url: 'http://127.0.0.1:' + server.address().port + '/node_modules/axe-core/axe.min.js' });
         await page.waitForFunction(() => window.axe?.run);

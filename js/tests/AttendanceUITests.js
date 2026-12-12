@@ -192,7 +192,8 @@ testRunner.addSuite("AttendanceUI - DateControls y Adaptabilidad", {
             testRunner.assert(html.includes('attendance-floating-date'), 'Debe identificar la navegación flotante de fecha');
             testRunner.assert(html.includes('attendance-floating-hours'), 'Debe colocar el selector flotante de horas debajo de la fecha');
             testRunner.assert(html.includes('data-att-action="change-base-hours"'), 'Debe conservar el comportamiento del selector de horas');
-            testRunner.assert(html.includes('8h'), 'Debe mostrar las horas asignadas al día');
+            const controls = new DOMParser().parseFromString(html, 'text/html');
+            testRunner.assert(controls.querySelector('.stepper-value').textContent === '8h', 'Debe mostrar las horas asignadas al día');
             testRunner.assert(!html.includes('Horas a Asignar'), 'El selector flotante no debe mostrar un título adicional');
             testRunner.assert(!html.includes('control-section center-control'), 'El selector flotante no debe conservar el marco exterior del control completo');
         } finally {
@@ -219,19 +220,12 @@ testRunner.addSuite("AttendanceUI - DateControls y Adaptabilidad", {
         }
     },
 
-    "DateControlsCompact: espera a que acciones y primera fila salgan antes de fijarse"() {
-        testRunner.assert(
-            !shouldShowCompactDayControls({ scrollY: 562, activationScrollY: 200, safeTop: 73, protectedBottom: 181 }),
-            'No debe aparecer mientras el contenido protegido intersecte la zona flotante'
-        );
-        testRunner.assert(
-            shouldShowCompactDayControls({ scrollY: 562, activationScrollY: 200, safeTop: 73, protectedBottom: 72 }),
-            'Debe aparecer cuando acciones y primera fila ya hayan salido de la zona flotante'
-        );
-        testRunner.assert(
-            !shouldShowCompactDayControls({ scrollY: 150, activationScrollY: 200, safeTop: 73, protectedBottom: 40 }),
-            'Debe respetar el umbral mínimo de desplazamiento'
-        );
+    "DateControlsCompact: sigue el borde del selector fijo de horas"() {
+        const visible = stepperBottom => shouldShowCompactDayControls({ stepperBottom, headerBottom: 85 });
+        testRunner.assert(!visible(86), 'Espera mientras el selector siga visible');
+        testRunner.assert(visible(85), 'Aparece al ocultarse el selector, sin esperar a la primera fila');
+        testRunner.assert(visible(-40), 'Sigue disponible al bajar');
+        testRunner.assert(!visible(undefined), 'No se activa si todavía falta el selector');
     },
 
     "formatSplitName: divide correctamente nombres largos en primer nombre y primer apellido"() {

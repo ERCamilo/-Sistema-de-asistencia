@@ -157,6 +157,107 @@ export function buildAttendanceCardPeriodMetrics({
     };
 }
 
+// Cache only the inputs that influence the pure calculation. Compare values,
+// not updatedAt: legacy edits, sync and restores can change objects in place.
+function metricsKey(value) {
+    try {
+        return JSON.stringify(value, (_, item) => {
+            if (typeof item === 'number' && !Number.isFinite(item)) throw new Error('Nonfinite metric input');
+            if (typeof item === 'function' || typeof item === 'symbol') throw new Error('Unsupported metric input');
+            return item;
+        });
+    } catch (_) {
+        return null;
+    }
+}
+
+function employeeMetricInputs(employee) {
+    return {
+        hireDate: String(employee.hireDate || '').slice(0, 10),
+        terminationDate: String(employee.terminationDate || '').slice(0, 10),
+        active: employee.active,
+        statusHistory: employee.statusHistory?.map(item => item && ({
+            date: String(item.date || '').slice(0, 10), timestamp: item.timestamp, active: item.active
+        })),
+        positions: employee.positions,
+        positionId: employee.positionId,
+        position: employee.position,
+        customWorkingDays: employee.customWorkingDays
+    };
+}
+
+function recordMetricInputs(record) {
+    if (!record) return null;
+    return {
+        present: record.present,
+        deleted: record.deletedAt != null,
+        hoursWorked: record.hoursWorked,
+        overtimeHours: record.overtimeHours,
+        selectedPosition: record.selectedPosition,
+        positionHours: record.positionHours?.map(item => item && ({
+            positionId: item.positionId, hours: item.hours, overtimeHours: item.overtimeHours
+        }))
+    };
+}
+
+/** Prepare the shared period once for a list render or isolated row update. */
+export function prepareCardMetricsContext({ selectedDate, today = new Date(), attendance, positions,
+    settings, dayHoursConfig, scopeKey = null }) {
+    const safeSelected = validDate(selectedDate);
+    const safeToday = validDate(today);
+    const range = resolveRange(safeSelected, safeToday, settings.payPeriod);
+    const dates = [];
+    if (range.rangeStart <= range.rangeEnd) {
+        const end = parseDate(range.rangeEnd);
+        for (let day = parseDate(range.rangeStart); day <= end; day.setDate(day.getDate() + 1)) dates.push(getDateKey(day));
+    }
+    const selectedKey = getDateKey(safeSelected);
+    const key = metricsKey({
+        scopeKey, range, selectedKey, today: getDateKey(safeToday),
+        positions: positions.map(position => ({ id: position.id, workingDays: position.workingDays })),
+        holidays: settings.holidays, regularHoursPerDay: settings.regularHoursPerDay,
+        dayHours: dates.map(date => resolveDailyTargetHours(date, dayHoursConfig, normalizeRegularHoursPerDay(settings.regularHoursPerDay)))
+    });
+    return { key, dates, selectedKey, selectedDate: safeSelected, today: safeToday, attendance, positions, settings, dayHoursConfig };
+}
+
+function employeeCacheKey(context, employee) {
+    if (context.key === null) return null;
+    try {
+        return metricsKey({
+            employee: employeeMetricInputs(employee),
+            records: context.dates.map(date => recordMetricInputs(context.attendance[employee.id + '-' + date])),
+            selectedNote: visibleNoteText(context.attendance[employee.id + '-' + context.selectedKey])
+        });
+    } catch (_) {
+        return null;
+    }
+}
+
+export function createAttendanceCardMetricsCache(compute = buildAttendanceCardPeriodMetrics) {
+    let contextKey = null;
+    let attendanceSource = null;
+    const entries = new Map();
+    return {
+        get(context, employee) {
+            if (context.key !== contextKey || attendanceSource !== context.attendance) {
+                entries.clear();
+                contextKey = context.key;
+                attendanceSource = context.attendance;
+            }
+            const key = employeeCacheKey(context, employee);
+            const previous = entries.get(employee.id);
+            if (key !== null && previous?.key === key) return previous.value;
+            const value = compute({ ...context, employee });
+            if (key !== null) {
+                if (entries.size >= 2048) entries.clear();
+                entries.set(employee.id, { key, value });
+            }
+            return value;
+        }
+    };
+}
+
 const DISPLAY_DECIMAL_PLACES = 12;
 
 /**

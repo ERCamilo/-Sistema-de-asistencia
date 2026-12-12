@@ -25,16 +25,24 @@ function run(initial, action, target = 'B', original = scope('A')) {
     new Function(...Object.keys(deps),toggle+remove)(...Object.values(deps));
     api[action]('e',day);
     const changed = {...state.attendance[key]};
-    replaceEntityScope(scope(target));
+    replaceEntityScope({ ...scope(target), defaultProjectId: target });
     restore();
     return {changed,restored:state.attendance[key],opts};
 }
-const present = {employeeId:'e',date:day,present:true,hoursWorked:8,notes:'Original',updatedAt:1};
+const present = {
+    employeeId: 'e', date: day, present: true, hoursWorked: 8, overtimeHours: 2,
+    selectedPosition: 'puesto-historico', positionHours: [{ positionId: 'puesto-historico', hours: 8 }],
+    notes: 'Original', updatedAt: 1
+};
 describe.each(['toggleAttendance','removeAttendance'])('%s', action=>{
     test.each([['explicit',{projectId:'A'}],['legacy',{}],['null project',{projectId:null}]])('undo restores %s owner after changing worksite',(_label,ownership)=>{
         const {changed,restored,opts}=run({...present,...ownership},action);
         expect(changed.present).toBe(false);
-        expect(restored).toMatchObject({present:true,hoursWorked:8,notes:'Original',deletedAt:null});
+        expect(restored).toMatchObject({
+            present: true, hoursWorked: 8, overtimeHours: 2, notes: 'Original', deletedAt: null,
+            selectedPosition: present.selectedPosition, positionHours: present.positionHours
+        });
+        expect(restored.updatedAt).toBeGreaterThan(present.updatedAt);
         expect(effectiveProjectId(restored,opts.attendanceScope)).toBe('A');
         expect(opts.attendanceScope.projectId).toBe('A');
     });

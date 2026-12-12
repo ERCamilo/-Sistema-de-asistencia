@@ -1,3 +1,6 @@
+import { createAttendanceVirtualList } from './AttendanceVirtualList.js';
+import { eventBus } from '../core/Events.js';
+import { attendanceSyncTracker } from '../services/AttendanceSyncTracker.js';
 import { DOMDiff } from '../utils/DOMDiff.js';
 import { effectivePositionLeaderId, resolveEmployeePositionTerms } from '../features/employees/EmployeePositionAssignments.js';
 /**
@@ -6,7 +9,7 @@ import { effectivePositionLeaderId, resolveEmployeePositionTerms } from '../feat
  */
 
 import { getActivePayrollSettings, getActiveDayHours } from '../features/payroll/ActivePayrollSettings.js';
-import { state, calculateStats, toFiniteNumber } from '../core/AppState.js';
+import { state, stateManager, calculateStats, toFiniteNumber } from '../core/AppState.js';
 import { shellIcon } from './IconSystem.js';
 import { entityInScope, peekEntityScope } from '../features/projects/ProjectContext.js';
 import { formatDateShort, getDateKey, wasEmployeeActiveInRange, wasEmployeeActiveOnDate, isEmployeeVisibleOnDate, parseDate, isDayHoliday, getWeekRangeText, getPeriodRangeText, DateUtils } from '../utils/DateUtils.js';
@@ -22,7 +25,8 @@ import {
     safePositionColor
 } from '../features/employees/PositionVisuals.js';
 import {
-    buildAttendanceCardPeriodMetrics,
+    createAttendanceCardMetricsCache,
+    prepareCardMetricsContext,
     formatAttendanceDecimal,
     formatAttendanceDayNumber,
     formatAttendanceDeficit
@@ -51,6 +55,7 @@ function workRestDayFactor(employee, position, record) {
 // 🎯 EVENT DELEGATION (data-action)
 // ============================================
 const _ACTION_MAP = {
+    'toggle-attendance-virtual': () => virtualAttendance.toggle(),
     'change-date': (delta) => window.changeDate?.(parseFloat(delta)),
     'change-period-page': (delta) => window.changePeriodPage?.(parseInt(delta, 10)),
     'change-view-mode': (mode) => window.changeViewMode?.(mode),
@@ -132,14 +137,68 @@ attachAttendanceDelegation();
 // --------------------------------------------------------------------------
 // 📅 COMPONENTE: DateControlsCompact
 // --------------------------------------------------------------------------
-export function shouldShowCompactDayControls({
-    scrollY,
-    activationScrollY = 200,
-    safeTop,
-    protectedBottom
-}) {
-    return Number(scrollY) > Number(activationScrollY)
-        && Number(protectedBottom) <= Number(safeTop);
+export function shouldShowCompactDayControls({ stepperBottom, headerBottom }) {
+    return Number.isFinite(stepperBottom) && stepperBottom <= headerBottom;
+}
+
+// Laboratorio 4.7.6. Los dígitos conservan su texto y el separador decimal real.
+function controlText(value) {
+    return String(value).split(/(\s+)/).map(word => {
+        if (!word.trim()) return word;
+        if (!/^\d/.test(word)) return '<span class="att-word">' + escapeHTML(word) + '</span>';
+        const digits = Array.from(word, char => /\d/.test(char)
+            ? '<span class="att-digit">' + char + '</span>' : escapeHTML(char));
+        return '<span class="att-number">' + digits.join('') + '</span>';
+    }).join('');
+}
+
+function previousHourDigits(previous, next) {
+    const [whole, fraction = '0'] = String(previous).split('.');
+    const [target, decimals] = String(next).split('.');
+    const aligned = whole.padStart(target.length).slice(-target.length);
+    return decimals ? aligned + fraction : aligned;
+}
+
+function rollControl(element, direction, previous = '') {
+    if (!direction || !element?.animate) return;
+    const parts = element.querySelectorAll('.att-digit, .att-word');
+    parts.forEach((part, index) => {
+        const vertical = part.classList.contains('att-digit');
+        const axis = vertical ? 'translateY' : 'translateX';
+        const shift = distance => axis + '(' + direction * distance + '%)';
+        part.getAnimations().forEach(animation => animation.cancel());
+        const oldDigit = previous[index]?.trim();
+        if (oldDigit) part.dataset.previous = oldDigit;
+        else delete part.dataset.previous;
+        part.toggleAttribute('data-down', !!oldDigit && direction < 0);
+        const motion = part.animate([
+            { transform: shift(vertical ? 100 : 28), opacity: oldDigit ? 1 : 0 },
+            { transform: shift(vertical ? -9 : -4), opacity: 1, offset: 0.72 },
+            { transform: shift(0), opacity: 1 }
+        ], { duration: 320, delay: index * 15, easing: 'cubic-bezier(.2,.7,.3,1)', fill: 'backwards' });
+        motion.addEventListener('finish', () => {
+            delete part.dataset.previous;
+            part.removeAttribute('data-down');
+        }, { once: true });
+    });
+}
+
+let previousControls;
+function animateAttendanceControls() {
+    const prior = previousControls;
+    previousControls = undefined;
+    if (state.activeTab !== 'attendance' || !state.selectedDate) return;
+    const root = document.querySelector('.date-controls-compact.visible') || document.querySelector('.attendance-toolbar');
+    if (!root) return;
+    const hours = root.querySelector('.att-stepper-value');
+    const day = getDateKey(state.selectedDate);
+    const value = parseFloat(hours?.textContent);
+    previousControls = { day, value, mode: state.viewMode };
+    if (!prior || prior.mode !== state.viewMode || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    rollControl(root.querySelector('.att-date-value'), day.localeCompare(prior.day));
+    if (Number.isFinite(value) && Number.isFinite(prior.value) && value !== prior.value) {
+        rollControl(hours, Math.sign(value - prior.value), previousHourDigits(prior.value, value));
+    }
 }
 
 export function DateControlsCompact() {
@@ -181,7 +240,7 @@ export function DateControlsCompact() {
 
                         <div class="att-date-picker-anchor"><button type="button" class="att-pill-display ${isToday ? 'is-today' : ''} pill-display" data-att-action="toggle-date-picker" data-value="compact">
                             ${shellIcon('calendar', { size: 14 })}
-                            <span class="att-date-value ${isToday ? 'is-today' : ''}">${dateText}</span>
+                            <span class="att-date-value ${isToday ? 'is-today' : ''}">${controlText(dateText)}</span>
                         </button>
                             ${datePickerHTML}</div>
 
@@ -194,7 +253,7 @@ export function DateControlsCompact() {
                     <div class="attendance-floating-hours" aria-label="Horas a asignar para este día">
                         <div class="stepper-container" title="Horas a asignar para este día">
                             <button class="stepper-btn" type="button" data-att-action="change-base-hours" data-value="-0.5" aria-label="Reducir horas">−</button>
-                            <div class="att-stepper-value ${hourTone} stepper-value">${dayHours}h</div>
+                            <div class="att-stepper-value ${hourTone} stepper-value">${controlText(dayHours + 'h')}</div>
                             <button class="stepper-btn" type="button" data-att-action="change-base-hours" data-value="0.5" aria-label="Aumentar horas">+</button>
                         </div>
                     </div>
@@ -274,7 +333,7 @@ function navPillSelectorDeFecha(isToday, displayText, datePickerHTML) {
                 <button class="pill-btn" type="button" data-att-action="change-date" data-value="-1" aria-label="Fecha anterior">${flechaIzquierda}</button>
                 <div class="att-date-picker-anchor"><button type="button" class="att-pill-display ${isToday ? 'is-today' : ''} pill-display" data-att-action="toggle-date-picker" data-value="full">
                     ${iconoCalendario}
-                    <span class="att-date-value ${isToday ? 'is-today' : ''}">${displayText}</span>
+                    <span class="att-date-value ${isToday ? 'is-today' : ''}">${controlText(displayText)}</span>
                 </button>
                     ${datePickerHTML}</div>
                 <button class="pill-btn" type="button" data-att-action="change-date" data-value="1" aria-label="Fecha siguiente">${flechaDerecha}</button>
@@ -319,7 +378,7 @@ function ControlesAsistenciaHorasBase(hourTone, dayHours, dates) {
                     <div class="control-section-label">Horas a Asignar</div>
                     <div class="stepper-container" title="${escapeHTML(title)}">
                         <button class="stepper-btn" type="button" data-att-action="change-base-hours" data-value="-0.5" aria-label="Reducir horas">-</button>
-                        <div class="att-stepper-value ${hourTone} stepper-value">${mixed ? 'Varían' : `${dayHours}h`}</div>
+                        <div class="att-stepper-value ${hourTone} stepper-value">${mixed ? 'Varían' : controlText(dayHours + 'h')}</div>
                         <button class="stepper-btn" type="button" data-att-action="change-base-hours" data-value="0.5" aria-label="Aumentar horas">+</button>
                     </div>
                     ${weekly ? `<span class="attendance-base-hours-range">${escapeHTML(range)}</span>` : ''}
@@ -906,21 +965,28 @@ function renderAttendanceCardStatus(status) {
     return '';
 }
 
-export function EmployeeRow(emp) {
+const cardMetricsCache = createAttendanceCardMetricsCache();
+
+function prepareDailyCardMetrics() {
+    const raw = stateManager.getState();
+    return prepareCardMetricsContext({
+        selectedDate: state.selectedDate,
+        attendance: raw.attendance,
+        positions: raw.positions,
+        settings: getActivePayrollSettings(state),
+        dayHoursConfig: getActiveDayHours(state),
+        scopeKey: [window.currentUser?.uid, peekEntityScope()]
+    });
+}
+
+export function EmployeeRow(emp, metricsContext = prepareDailyCardMetrics()) {
     const dateKey = getDateKey(state.selectedDate);
     const attKey = `${emp.id}-${dateKey}`;
     const att = state.attendance[attKey];
     const isDetailSelected = getEffectiveAttendanceDetailEmployeeId() === emp.id;
     const watermarkModel = getAttendanceWatermarkModel(emp, att);
     const cardStatus = getAttendanceCardStatus(emp, dateKey, state.attendance);
-    const periodMetrics = buildAttendanceCardPeriodMetrics({
-        employee: emp,
-        selectedDate: state.selectedDate,
-        attendance: state.attendance,
-        positions: state.positions,
-        settings: getActivePayrollSettings(state),
-        dayHoursConfig: getActiveDayHours(state)
-    });
+    const periodMetrics = cardMetricsCache.get(metricsContext, emp._isProxy ? emp._rawTarget : emp);
 
     // ⚡ P4-OPT: Solo regenerar si algo relevante cambió
     // - att.updatedAt: cambia cuando se registra/modifica asistencia de este empleado
@@ -1183,12 +1249,33 @@ export function EmployeeRowCompact(emp) {
  * 📅 Vista Diaria Principal (DayView)
  * Se eliminó el uso de setTimeout + renderInChunks para prevenir parpadeos en renderizado reactivo.
  */
+const virtualAttendance = createAttendanceVirtualList({
+    onMount: () => attendanceSyncTracker.reapplyPending(),
+    onModeChange: () => window.render?.()
+});
+eventBus.on('render:complete', () => virtualAttendance.mount());
+eventBus.on('render:complete', animateAttendanceControls);
+
+export function revealVirtualAttendanceEmployee(employeeId) {
+    if (!document.getElementById('emp-row-' + employeeId)) virtualAttendance.showAll();
+}
+
+function renderDailyRows(employees, compact) {
+    const metricsContext = compact ? null : prepareDailyCardMetrics();
+    return employees.map(emp => compact ? EmployeeRowCompact(emp) : EmployeeRow(emp, metricsContext)).join('');
+}
+
 export function DayView() {
     const isHoliday = isDayHoliday(state.selectedDate, getActivePayrollSettings(state).holidays);
     const filtered = getFilteredEmployeesForDay();
     const columns = Number(state.attendanceListColumns) === 2 ? 2 : 1;
-    const listHTML = filtered.length > 0
-        ? filtered.map(emp => state.listDisplayMode === 'compact' ? EmployeeRowCompact(emp) : EmployeeRow(emp)).join('')
+    const compact = state.listDisplayMode === 'compact';
+    const virtual = virtualAttendance.prepare({
+        employees: filtered, columns, compact, scope: peekEntityScope(),
+        date: getDateKey(state.selectedDate), renderRows: employees => renderDailyRows(employees, compact)
+    });
+    const listHTML = virtual.active ? virtual.html : filtered.length > 0
+        ? renderDailyRows(filtered, compact)
         : EmptyState.render({
             icon: 'personnel',
             title: 'No hay resultados',
@@ -1207,8 +1294,9 @@ export function DayView() {
             </div>
             ${PositionFilters()}
 
+            ${virtual.available ? `<button type="button" class="att-virtual-toggle btn" data-att-action="toggle-attendance-virtual" aria-controls="day-view-list">${virtual.active ? 'Mostrar lista completa' : 'Activar lista optimizada'}</button>` : ''}
             <div id="day-view-list-parent" class="att-list-parent">
-                <div id="day-view-list" data-preserve-scroll="attendance-day-list" class="employee-list employee-list-cols-${columns} ${state.listDisplayMode === 'compact' ? 'compact-list' : ''} sticky-table-container modern-scroll">
+                <div id="day-view-list" data-preserve-scroll="attendance-day-list" tabindex="0" role="region" aria-label="Lista de empleados de asistencia" class="employee-list ${virtual.active ? 'att-virtual-list' : ''} employee-list-cols-${columns} ${state.listDisplayMode === 'compact' ? 'compact-list' : ''} sticky-table-container modern-scroll">
                     ${listHTML}
                 </div>
                 ${ScrollService.renderIndicators(filtered, true)}

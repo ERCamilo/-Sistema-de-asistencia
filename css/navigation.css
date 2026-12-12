@@ -600,3 +600,10 @@ body.bnav-sub-tucked .bnav-sub {
 
 /* REQ-5A: el botón circular conserva un objetivo independiente de las pestañas. */
 .bnav-center { flex: 0 0 48px; width: 48px; height: 48px; margin-top: -12px; }
+
+/* Keep the capture target separate from the section bar, including enlarged text. */
+.bnav .bnav-center-slot { z-index: 3; }
+.bnav .bnav-sub { transition: none; background: #111827; }
+.bnav .bnav-sub-item { transition: none; }
+body.bnav-sub-tucked .bnav-sub { visibility: hidden; }
+.bnav .bnav-sub-item.is-current { background: #67e8f9; color: #06202a; }

@@ -75,7 +75,7 @@ testRunner.addSuite("AttendanceRecordWriter — contrato de ruteo en app.js (Fas
             if (!isAssignment && !isDelete) return;
             if (/state\.attendance\[[^\]]+\]\s*=\s*=/.test(line)) return; // comparación, no asignación
             if (/delete\s+state\.attendance\[shortKey\]/.test(line)) return; // limpieza de claves malformadas (bare employeeId), no un unmark de usuario
-            if (/(?:stamp|tombstone)AttendanceWrite\s*\(/.test(line)) return; // ruteado ✅
+            if (/(?:stamp|tombstone|restore)AttendanceWrite\s*\(/.test(line)) return; // ruteado ✅
             offenders.push(`app.js:${i + 1}: ${line.trim()}`);
         });
         testRunner.assertEquals(offenders.length, 0,
@@ -97,7 +97,7 @@ testRunner.addSuite("AttendanceRecordWriter — contrato de ruteo en app.js (Fas
         const mergeLines = APP_SRC.split('\n').filter(l => /state\.attendance\s*=\s*mergeAttendanceRecords\s*\(/.test(l));
         testRunner.assert(mergeLines.length >= 3, 'deben existir los 3 sitios de merge entrante rutedos por mergeAttendanceRecords');
         mergeLines.forEach(l => {
-            testRunner.assert(!/(?:stamp|tombstone)AttendanceWrite/.test(l),
+            testRunner.assert(!/(?:stamp|tombstone|restore)AttendanceWrite/.test(l),
                 'el merge entrante NO debe re-estampar — mergeAttendanceRecords ya decide por updatedAt');
         });
     }
