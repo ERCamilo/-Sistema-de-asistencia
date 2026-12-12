@@ -1,6 +1,14 @@
 {
-  "version": "1.7.186",
+  "version": "1.7.187",
   "changelog": [
+    {
+      "version": "1.7.187",
+      "date": "2026-12-12",
+      "title": "Deshacer asistencia conserva la obra de origen",
+      "items": [
+        "Al deshacer una marca o eliminación se restauran la obra y los puestos de la asistencia original, incluso si cambió la obra activa."
+      ]
+    },
     {
       "version": "1.7.186",
       "date": "2026-12-12",

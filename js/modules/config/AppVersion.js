@@ -1,6 +1,7 @@
 // Release logic: pure data and injected IO, without browser globals.
-const APP_VERSION = '1.7.186';
+const APP_VERSION = '1.7.187';
 const CHANGELOG = [
+    { version: '1.7.187', date: '2026-12-12', title: 'Deshacer asistencia conserva la obra de origen', items: ['Al deshacer una marca o eliminación se restauran la obra y los puestos de la asistencia original, incluso si cambió la obra activa.'] },
     { version: '1.7.186', date: '2026-12-12', title: 'Navegación diaria sin saltos', items: ['Al aparecer y desaparecer la barra flotante, los empleados conservan su posición.', 'Al cargar una fecha se muestra el casco de la app en la esquina inferior derecha sin tapar la fecha.'] },
     { version: '1.7.185', date: '2026-12-12', title: 'Fecha y horas en Asistencia', items: ['Los filtros tienen iconos más visibles y el calendario muestra los siete días sin tapar el mes.', 'La barra flotante aparece al ocultarse el selector de horas. La fecha y las horas se animan al cambiar, salvo con movimiento reducido.'] },
     { version: '1.7.184', date: '2026-12-11', title: 'Controles de asistencia más accesibles', items: ['Se corrigen bordes, alineación y contraste de los controles flotantes, y se facilita llegar a los empleados en móvil.', 'Cambiar de fecha conserva la pantalla y muestra un aviso discreto solo al cargar un rango pendiente.'] },

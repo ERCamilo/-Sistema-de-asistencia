@@ -134,7 +134,7 @@ import { Employee } from './modules/features/employees/Employee.js';
 import { Position } from './modules/features/employees/Position.js';
 import { Leader } from './modules/features/employees/Leader.js';
 import { Attendance } from './modules/features/attendance/Attendance.js';
-import { stampAttendanceWrite as stampBaseAttendanceWrite, attendanceNoteFields, tombstoneAttendanceWrite } from './modules/features/attendance/AttendanceRecordWriter.js';
+import { stampAttendanceWrite as stampBaseAttendanceWrite, attendanceNoteFields, tombstoneAttendanceWrite, restoreAttendanceWrite } from './modules/features/attendance/AttendanceRecordWriter.js';
 import {
     buildBulkUndoPlan,
     buildClearVisibleAttendancePlan,
@@ -2592,7 +2592,7 @@ function commitAttendanceCheck(emp, dateKey, key, record, previousAtt) {
     UndoManager.push(previousAtt, `Asistencia de ${emp.name} (${dateKey})`, () => {
         stateManager.batchSetState(() => {
             if (previousAtt) {
-                state.attendance[key] = stampAttendanceWrite(previousAtt);
+                state.attendance[key] = restoreAttendanceWrite(previousAtt, saveOptions.attendanceScope);
             } else {
                 state.attendance[key] = tombstoneAttendanceWrite(state.attendance[key]);
             }
@@ -3744,19 +3744,8 @@ window.removeAttendance = (empId, dateStr) => {
         ? { ...state.attendance[key], positionHours: [...(state.attendance[key].positionHours || [])] }
         : null;
 
-    // ⚡ Fase 4 Paso 5: batchear la baja in-place + la coherencia + el cierre
-    // del contextMenu → 1 repintado (antes: uno por cada campo + el manual del final). La
-    // coherencia (financiera: present:false cambia las stats) va DENTRO del
-    // batch para que el repintado del cierre lea statsCache ya fresco.
-    // Judgment Day Fase 1 R1: antes esto era una mutación in-place sin tombstone
-    // (deletedAt nunca se seteaba) — mismo intento del usuario que toggleAttendance
-    // (uncheck) y deleteCurrentAttendance, que SÍ tombstonean. Sin deletedAt, las
-    // notas seguían visibles (NotesCenter/detalle del día filtran por deletedAt, no
-    // por .present — U2c) y el registro nunca entraba a la compactación de 60 días
-    // (U2d, que sólo mira deletedAt != null). tombstoneAttendanceWrite no zerea
-    // hoursWorked/overtimeHours/positionHours a propósito — un registro tombstoneado
-    // (present:false + deletedAt) ya se filtra como ausente en todos lados, igual
-    // que el patrón existente en toggleAttendance (línea ~1932).
+    // Agrupar baja, coherencia y cierre del menú. El tombstone conserva las
+    // horas y notas históricas, pero las excluye de los cálculos/listados activos.
     stateManager.batchSetState(() => {
         if (state.attendance[key]) {
             state.attendance[key] = tombstoneAttendanceWrite(state.attendance[key]);
@@ -3772,7 +3761,7 @@ window.removeAttendance = (empId, dateStr) => {
         prevRemoveAtt,
         `Eliminación de ${emp?.name || empId} (${dateStr})`,
         () => {
-            if (prevRemoveAtt) state.attendance[key] = stampAttendanceWrite(prevRemoveAtt); // U1b
+            if (prevRemoveAtt) state.attendance[key] = restoreAttendanceWrite(prevRemoveAtt, saveOptions.attendanceScope); // U1b
             invalidateEmployeeStats(empId);
             buildAttendanceIndex(dateStr);
         },
