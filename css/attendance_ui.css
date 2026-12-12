@@ -5023,14 +5023,29 @@ button:is(.employee-name, .employee-compact-name, .week-employee-name, .week-che
 .attendance-date-status {
     position: fixed;
     z-index: 1600;
-    top: calc(var(--header-height) + 8px);
-    left: 50%;
-    transform: translateX(-50%);
-    padding: 8px 16px;
-    border-radius: 12px;
-    background: #1e293b;
-    color: #f8fafc;
+    right: max(16px, env(safe-area-inset-right));
+    bottom: calc(24px + env(safe-area-inset-bottom));
+    padding: 5px;
+    border-radius: 50%;
+    background: #0f172a;
+    box-shadow: 0 4px 14px #0005;
     pointer-events: none;
+}
+@media (max-width: 1023px) {
+    .attendance-date-status { bottom: calc(158px + env(safe-area-inset-bottom)); }
+    body.bnav-sub-tucked .attendance-date-status { bottom: calc(88px + env(safe-area-inset-bottom)); }
+}
+.attendance-date-status .loader-dots { width: 44px; height: 44px; margin: 0; }
+.attendance-date-status .loader-ring { width: 100%; height: 100%; }
+.attendance-date-status .loader-logo { width: 28px; height: 28px; }
+.attendance-date-status .loader-ring-progress { stroke-width: 5; }
+.attendance-date-status .att-loading-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
 }
 
 .date-controls-compact:not(.visible):not(.date-picker-open) { visibility: hidden; }
@@ -5114,12 +5129,26 @@ button:is(.employee-name, .employee-compact-name, .week-employee-name, .week-che
 .stats-combined .stat-item[data-value="overtime"] .stat-icon { color: #fde68a; }
 .stats-combined .stat-icon svg { width: 1.125rem; height: 1.125rem; stroke-width: 2.4; }
 
-/* Al relevar al selector fijo, reservar el alto real antes de los filtros. */
-.date-controls-compact.visible:not(.at-bottom) {
-    max-height: none;
-    margin-bottom: 12px;
+/* La barra diaria no participa en la altura de la lista, ni al entrar ni al salir. */
+.date-controls-compact:not(.at-bottom) {
+    height: 0;
+    max-height: 0;
+    margin-bottom: 0;
+    transform: translateY(-6px);
+    pointer-events: none;
 }
-.attendance-main:has(.date-controls-compact:not(.at-bottom)) { overflow-anchor: none; }
+.date-controls-compact.visible:not(.at-bottom) { transform: translateY(0); }
+.date-controls-compact.visible:not(.at-bottom) > * { pointer-events: auto; }
+.date-controls-compact:not(.at-bottom) > * { flex-shrink: 0; }
+.date-controls-compact:not(.at-bottom) .attendance-floating-hours {
+    width: max-content;
+    background: #0b111ff5;
+    border-radius: 0 0 22px 22px;
+    margin-top: -10px;
+    padding: 8px 16px 4px;
+}
+.date-controls-compact .attendance-floating-hours .stepper-container { width: max-content; }
+.stats-combined, .attendance-bulk-bar { scroll-margin-top: calc(var(--header-height) + 144px); }
 .date-controls-compact.date-picker-open .attendance-floating-hours { visibility: hidden; }
 .date-controls-compact.date-picker-open .attendance-floating-date { position: relative; z-index: 1; }
 #day-view-list, #day-view-list .employee-row {
@@ -5183,17 +5212,12 @@ button:is(.employee-name, .employee-compact-name, .week-employee-name, .week-che
 }
 .att-digit[data-down]::before { bottom: -100%; }
 @media (prefers-reduced-motion: no-preference) {
-    .date-controls-compact.visible:not(.at-bottom) .attendance-floating-date,
-    .date-controls-compact.visible .attendance-floating-hours {
-        animation: att-controls-in 180ms ease-out;
+    .date-controls-compact:not(.at-bottom) {
+        transition: opacity 150ms ease, transform 180ms ease-out, visibility 180ms;
     }
     :is(.attendance-toolbar, .date-controls-compact) :is(.stepper-btn, .pill-btn):active {
         transform: scale(.91);
     }
-}
-@keyframes att-controls-in {
-    from { opacity: 0; transform: translateY(-6px); }
-    to { opacity: 1; transform: translateY(0); }
 }
 @media (prefers-reduced-motion: reduce) {
     :is(.attendance-toolbar, .date-controls-compact) :is(.calendar-picker, .stepper-btn, .pill-btn) {

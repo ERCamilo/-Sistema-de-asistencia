@@ -1,6 +1,15 @@
 {
-  "version": "1.7.185",
+  "version": "1.7.186",
   "changelog": [
+    {
+      "version": "1.7.186",
+      "date": "2026-12-12",
+      "title": "Navegación diaria sin saltos",
+      "items": [
+        "Al aparecer y desaparecer la barra flotante, los empleados conservan su posición.",
+        "Al cargar una fecha se muestra el casco de la app en la esquina inferior derecha sin tapar la fecha."
+      ]
+    },
     {
       "version": "1.7.185",
       "date": "2026-12-12",

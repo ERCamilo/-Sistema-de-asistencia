@@ -181,3 +181,12 @@ Segundo Día del Juicio (autorizado) — dos jueces Luna independientes: Integri
 - Chromium local con 140 empleados, anchos 320, 356, 390 y 1440 px, texto 100 % y 200 %, más 356 × 640 al 100 %. Pasaron 18 aperturas de calendario fijo y flotante con las siete columnas, el título y los límites visibles, y las cuatro combinaciones de movimiento normal/reducido y barra fija/flotante. También pasaron el calendario de detalle, registros enriquecidos y los botones de fecha con 560 empleados y CPU 4×.
 - Versión local 1.7.185. Jest pasó 8225/8225 en 800 suites, con aviso de cierre forzado de un worker. La repetición focalizada con detección de recursos abiertos pasó 57/57 sin aviso, incluido Run4CodeSplitting. Pasaron lint de estado, precaché, build, límite de 60 líneas por función modificada y manifiesto local frente a origin/pre-produccion. HEAD sigue en 1.7.184 hasta el commit autorizado.
 - Las 19 comprobaciones de Chromium del workflow se ejecutaron en A2 y pasaron. La comprobación de Asistencia con el calendario abierto incluye la pantalla corta adicional.
+
+## Barra flotante y carga de fechas — 12 dic 2026
+
+La prueba de cruce del selector fijo reprodujo un desplazamiento de 160 px con texto al 200 %. Se eliminó el cambio de altura y margen en la vista diaria. La entrada y salida cambian únicamente opacidad, posición visual y visibilidad. Al tabular desde el control de horas se muestra el filtro que recibe el foco.
+
+Para rangos pendientes se reutilizan el casco y el anillo de la pantalla inicial en la esquina inferior derecha. Se conserva el estado anunciado a lectores de pantalla y se respeta movimiento reducido. Las fechas en caché siguen sin mostrar el indicador.
+
+Chromium midió 0 px de desplazamiento adicional de los filtros y del primer empleado en nueve combinaciones de pantalla y escala, al bajar, subir y volver a bajar. Los cuatro anchos pasaron la comprobación del logo y su retirada. Se comprobó además en 356 px con demora simulada de tres segundos. Pasaron las 8225 pruebas de Jest con el aviso de cierre de un worker. La repetición con detección de recursos abiertos pasó 17/17 sin aviso. Versión 1.7.186.
+- Las 19 comprobaciones de Chromium del workflow pasaron en A2.

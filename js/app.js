@@ -2368,7 +2368,12 @@ function setAttendanceDateBusy(busy, showStatus = busy) {
     status.id = 'attendance-date-status';
     status.className = 'attendance-date-status';
     status.setAttribute('role', 'status');
-    status.textContent = 'Cargando fecha…';
+    const logo = document.querySelector('#app-loader .loader-dots');
+    if (logo) status.append(logo.cloneNode(true));
+    const label = document.createElement('span');
+    label.className = 'att-loading-label';
+    label.textContent = 'Cargando fecha…';
+    status.append(label);
     split.before(status);
 }
 
@@ -7075,6 +7080,17 @@ function syncBackToTopForCurrentScroll() {
     const scrollY = Math.max(window.scrollY, getAttendanceScrollOffset(document));
     syncBackToTop(document, { enabled: state.settings?.scrollTopButton === true, scrollY });
 }
+
+// Al tabular, un filtro o una fila pueden quedar detrás de la barra superpuesta.
+document.addEventListener('focusin', event => {
+    const target = event.target;
+    if (!target.closest?.('.attendance-main') || target.closest('.date-controls-compact')) return;
+    const hours = document.querySelector('.date-controls-compact.visible .attendance-floating-hours');
+    if (!hours || !target.matches(':focus-visible')) return;
+    const clearance = hours.getBoundingClientRect().bottom + 8;
+    const top = target.getBoundingClientRect().top;
+    if (top < clearance) window.scrollBy({ top: top - clearance, behavior: 'instant' });
+});
 
 window.addEventListener('scroll', scheduleCompactControls, { passive: true });
 window.addEventListener('resize', scheduleCompactControls, { passive: true });

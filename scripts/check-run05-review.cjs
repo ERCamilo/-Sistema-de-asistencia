@@ -140,6 +140,29 @@ async function checkPickerFit(page, root, width, scale) {
     await page.waitForSelector(root + ' .calendar-picker', { hidden: true });
 }
 
+async function checkScrollStability(page) {
+    const drift = await page.evaluate(async () => {
+        const top = sel => document.querySelector(sel).getBoundingClientRect().top + scrollY;
+        const position = () => [top('#day-stats'), top('#emp-row-emp-1')];
+        const start = position();
+        let change = 0;
+        for (const delta of [5, -5, 5]) {
+            window.scrollBy({ top: delta, behavior: 'instant' });
+            for (let frame = 0; frame < 6; frame++) {
+                await new Promise(requestAnimationFrame);
+                position().forEach((y, i) => { change = Math.max(change, Math.abs(y - start[i])); });
+            }
+            assertVisible(delta > 0);
+        }
+        function assertVisible(expected) {
+            if (Boolean(document.querySelector('.date-controls-compact.visible')) !== expected) throw Error('Floating threshold');
+        }
+        return change;
+    });
+    console.log('SCROLL_DRIFT_PX', drift);
+    assert.ok(drift < 1, 'the floating controls must not push the filters or employees');
+}
+
 async function checkFloating(page, width, scale = 100) {
     await page.evaluate(zoom => {
         document.documentElement.style.fontSize = zoom + '%';
@@ -152,7 +175,7 @@ async function checkFloating(page, width, scale = 100) {
     });
     await sleep(200);
     assert.equal(await page.$('.date-controls-compact.visible'), null);
-    await page.evaluate(() => window.scrollBy({ top: 5, behavior: 'instant' }));
+    await checkScrollStability(page);
     await page.waitForSelector('.date-controls-compact.visible', { timeout: 4000 });
     await sleep(220);
     assert.ok(await page.evaluate(() => {
@@ -208,6 +231,36 @@ async function checkControlMotion(page, root) {
         console.log('CONTROL_MOTION_PASS', root, reduced ? 'reduced' : 'normal');
     }
     await page.emulateMediaFeatures([]);
+}
+
+async function checkLoadingLogo(page) {
+    const result = await page.evaluate(async () => {
+        const pending = window.selectDate('2023-05-01');
+        const status = document.getElementById('attendance-date-status');
+        const box = status.getBoundingClientRect();
+        const date = document.querySelector('.date-controls-compact.visible .att-date-value').getBoundingClientRect();
+        const logo = status.querySelector('.loader-logo .loader-helmet');
+        const ring = status.querySelector('.loader-ring-progress');
+        const hidden = status.querySelector('.att-loading-label').offsetWidth <= 1;
+        await pending;
+        const removed = !document.getElementById('attendance-date-status');
+        await window.goToToday();
+        return { logo: !!logo && !!ring, hidden, removed, clear: box.top > date.bottom && box.bottom <= innerHeight };
+    });
+    assert.deepEqual(result, { logo: true, hidden: true, removed: true, clear: true });
+    console.log('LOADING_LOGO_PASS');
+}
+
+async function checkFilterFocus(page) {
+    await page.focus('.date-controls-compact .stepper-btn[data-value="0.5"]');
+    await page.keyboard.press('Tab');
+    await sleep(250);
+    assert.ok(await page.evaluate(() => {
+        const target = document.activeElement;
+        const r = target.getBoundingClientRect();
+        return target.matches('#day-stats button') && target.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    }), 'Tab from the floating stepper must reveal the first filter');
+    console.log('FILTER_FOCUS_PASS');
 }
 
 async function checkDates(page) {
@@ -400,6 +453,8 @@ async function checkRichRecords(browser, origin) {
             await checkFloating(page, width, 200);
             await checkFloating(page, width);
             if (width === 356) await checkControlMotion(page, '.date-controls-compact');
+            await checkLoadingLogo(page);
+            if (width === 356) await checkFilterFocus(page);
             await checkDates(page);
             await checkCalendar(page);
             if (width === 356) {
