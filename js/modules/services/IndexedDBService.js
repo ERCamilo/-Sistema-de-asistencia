@@ -1,3 +1,4 @@
+import {getLocalOwnerUid} from './LocalDataOwner.js';
 import { preparePettyCashBackupForRestore, sanitizePettyCashForSnapshot } from './SnapshotSanitizer.js';
 import { sameMigrationCopy } from './SchemaMigration.js';
 import { payrollClosureRestoreOptions, resolveRestoredPayrollClosure } from '../features/payroll/PayrollClosureBackup.js';
@@ -408,8 +409,29 @@ export class IndexedDBService {
 
     // Restore admission is atomic across all its planned outbox rows.
     // ACKs replace the row with a small receipt in the same transaction.
+    _withRestoreDependencies(rows){
+        const projects=new Map(),periods=new Map(),entities=[],settings=[];
+        rows.forEach((row,index)=>{
+            if(row.kind==='restoreCash'&&row.col==='projects')projects.set(String(row.record?.id),index);
+            if(row.kind==='restoreCash'&&row.col==='periods')periods.set(String(row.record?.id),index);
+            if(row.kind==='entities')entities.push(index);
+            if(row.kind==='settings')settings.push(index);
+        });
+        return rows.map(row=>{
+            const deps=[];
+            if(row.kind==='restoreCash'&&row.col!=='projects'){
+                if(projects.has(String(row.record?.projectId)))deps.push(projects.get(String(row.record.projectId)));
+                if(row.col==='movements'&&periods.has(String(row.record?.periodId)))deps.push(periods.get(String(row.record.periodId)));
+            }
+            if(row.kind==='restorePayroll')deps.push(...entities);
+            if(row.kind==='mirror')deps.push(...settings);
+            return {...row,restoreDependencies:[...new Set(deps)]};
+        });
+    }
+
     async enqueueRestoreBatch(rows,ownerUid,restoreId,localMutation=null){
         if(!ownerUid||!restoreId||!Array.isArray(rows)||!rows.length)throw new TypeError('Invalid restore batch');
+        rows=this._withRestoreDependencies(rows);
         if(localMutation){
             const result=await this.saveRestoreMainState(localMutation.state,{...localMutation.options,
                 restoreAdmission:{rows,ownerUid,restoreId}});
@@ -1200,26 +1222,27 @@ export class IndexedDBService {
 
     /** Read local cash + pending writes and replace only after a synchronous merge.
      * A read/merge/write failure or stale-session guard aborts the transaction, preserving the old collection. */
-    async reconcilePettyCashSnapshot(storeName, merge, { isCurrent = null } = {}) {
+    async reconcilePettyCashSnapshot(storeName, merge, { isCurrent = null, expectedUid = null } = {}) {
         if (!['pettyCashProjects', 'pettyCashPeriods', 'pettyCashMovements'].includes(storeName)) {
             throw new TypeError('Unsupported cash collection');
         }
         const staleError = () => Object.assign(new Error('Cash merge aborted: stale session'), { code: 'stale-session' });
+        const restoreOwner=getLocalOwnerUid();
         await this.init();
         if (typeof isCurrent === 'function' && !isCurrent()) {
             throw staleError();
         }
         return new Promise((resolve, reject) => {
-            const tx = this.db.transaction([storeName, 'pettyCashOutbox'], 'readwrite');
+            const tx = this.db.transaction([storeName, 'pettyCashOutbox','mainSyncOutbox'], 'readwrite');
             const store = tx.objectStore(storeName);
-            let local, queued, result, failure;
-            let pending = 2;
+            let local, queued, restoring, result, failure;
+            let pending = 3;
             const abort = error => {
                 failure = error;
                 try { tx.abort(); } catch (_) {}
             };
             const checkCurrent = () => {
-                if (typeof isCurrent === 'function' && !isCurrent()) {
+                if ((typeof isCurrent === 'function' && !isCurrent())||getLocalOwnerUid()!==restoreOwner) {
                     abort(staleError());
                     return false;
                 }
@@ -1240,6 +1263,19 @@ export class IndexedDBService {
                     if (!checkCurrent()) return;
                     result = merge(local, queued);
                     if (!Array.isArray(result)) throw new TypeError('Cash merge must return an array');
+                    // A recovery candidate may be divergent or blocked. Preserve
+                    // the existing durable row, not the candidate in the outbox.
+                    // Both the recovery admission and this listener read the
+                    // same stores in a transaction, eliminating a TOCTOU gap.
+                    const col={pettyCashProjects:'projects',pettyCashPeriods:'periods',pettyCashMovements:'movements'}[storeName];
+                    const protectedIds=new Set(restoring.filter(row=>row.kind==='restoreCash'&&row.col===col&&
+                        row.restoreId&&restoreOwner&&row.ownerUid===restoreOwner&&(!expectedUid||expectedUid===restoreOwner)&&['pending','dead'].includes(row.status)).map(row=>String(row.record?.id)));
+                    if(protectedIds.size){
+                        const merged=new Map(result.map(row=>[String(row.id),row]));
+                        for(const id of protectedIds)merged.delete(id);
+                        for(const row of local)if(protectedIds.has(String(row.id)))merged.set(String(row.id),row);
+                        result=[...merged.values()];
+                    }
                     if (!checkCurrent()) return;
                     attachWriteGuard(store.clear());
                     for (const record of result) attachWriteGuard(store.put(record));
@@ -1247,8 +1283,11 @@ export class IndexedDBService {
             };
             const records = store.getAll();
             const outbox = tx.objectStore('pettyCashOutbox').getAll();
+            const restoreRows=tx.objectStore('mainSyncOutbox').getAll();
             records.onsuccess = () => { local = records.result; ready(); };
             outbox.onsuccess = () => { queued = outbox.result; ready(); };
+            restoreRows.onsuccess=()=>{restoring=restoreRows.result;ready();};
+            restoreRows.onerror=()=>abort(restoreRows.error);
             records.onerror = () => abort(records.error);
             outbox.onerror = () => abort(outbox.error);
             tx.oncomplete = () => resolve(result);
@@ -1476,6 +1515,13 @@ export class IndexedDBService {
         const conflict=()=>Object.assign(Error('La restauración financiera requiere revisar registros divergentes o pendientes.'),{code:'failed-precondition'});
         let cursor=0;
         const next=()=>{verifyContext();const task=tasks[cursor++];if(task)task(next);else onDone();};
+        const blocked=new Set();
+        const key=(col,id)=>JSON.stringify([col,String(id)]);
+        const block=(col,id)=>{
+            if(!plan.isolate)throw conflict();
+            blocked.add(key(col,id));
+            plan.conflicts.add(key(col,id));
+        };
         if(plan.payrollClosures?.length){
             tasks.push(done=>all('mainSyncOutbox',pending=>{
                 const ids=new Set(plan.payrollClosures.map(c=>c.id));
@@ -1495,37 +1541,41 @@ export class IndexedDBService {
             const mapping={projects:'pettyCashProjects',periods:'pettyCashPeriods',movements:'pettyCashMovements'};
             const ids=new Set(Object.keys(mapping).flatMap(col=>plan.pettyCash[col].map(row=>JSON.stringify([col,row.id]))));
             tasks.push(done=>all('pettyCashMirrorOutbox',pending=>{
-                if(pending.some(row=>['pending','dead'].includes(row.status)&&plan.pettyCash.movements.some(m=>String(m.id)===String(row.id))))throw conflict();
+                for(const row of pending)if(['pending','dead'].includes(row.status)&&ids.has(key('movements',row.id)))block('movements',row.id);
                 done();
             }));
             tasks.push(done=>all('pettyCashOutbox',pending=>{
-                if(pending.some(row=>['pending','dead'].includes(row.status)&&ids.has(JSON.stringify([row.col,String(row.id)]))))throw conflict();
+                for(const row of pending)if(['pending','dead'].includes(row.status)&&ids.has(key(row.col,row.id)))block(row.col,row.id);
                 done();
             }));
             for(const [col,store] of Object.entries(mapping)){
                 for(let i=0;i<plan.pettyCash[col].length;i++){
                     const row=plan.pettyCash[col][i],original=plan.rawPettyCash[col][i];
                     tasks.push(done=>{
+                        const rejectRecord=()=>{block(col,row.id);done();};
+                        if(blocked.has(key(col,row.id)))return done();
+                        if((col!=='projects'&&blocked.has(key('projects',row.projectId)))||
+                           (col==='movements'&&blocked.has(key('periods',row.periodId))))return rejectRecord();
                         const merge=()=>read(store,row.id,existing=>{
                             if(existing){
                                 // Identical backups are idempotent; never replace an
                                 // existing financial revision or erase a local attachment.
                                 const comparable=sanitizePettyCashForSnapshot({[col]:[existing]})[col][0];
                                 const stripRecovery=value=>{const {receiptRecovery,...rest}=value;return rest;};
-                                if(!sameMigrationCopy(stripRecovery(comparable),stripRecovery(original)))throw conflict();
+                                if(!sameMigrationCopy(stripRecovery(comparable),stripRecovery(original)))return rejectRecord();
                             }else tx.objectStore(store).put(this._serializeForIDB(row));
                             done();
                         });
                         if(col==='projects')merge();
                         else{
-                            if(typeof row.projectId!=='string'||!row.projectId)throw conflict();
+                            if(typeof row.projectId!=='string'||!row.projectId)return rejectRecord();
                             read(mapping.projects,row.projectId,project=>{
-                                if(!project)throw conflict();
+                                if(!project)return rejectRecord();
                                 if(col==='periods')merge();
                                 else{
-                                    if(typeof row.periodId!=='string'||!row.periodId)throw conflict();
+                                    if(typeof row.periodId!=='string'||!row.periodId)return rejectRecord();
                                     read(mapping.periods,row.periodId,period=>{
-                                        if(!period||period.projectId!==row.projectId)throw conflict();
+                                        if(!period||period.projectId!==row.projectId)return rejectRecord();
                                         merge();
                                     });
                                 }
@@ -1542,7 +1592,11 @@ export class IndexedDBService {
         const scope=options.entityScope||captureEntityProjectScope();
         if(options.restoreFinancialSurface!==undefined&&(typeof options.ensureRestoreCurrent!=='function'||!options.ensureRestoreCurrent()))throw Error('No se verificó el contexto de restauración financiera.');
         const financial=options.restoreFinancialSurface===undefined?null:this._prepareSnapshotFinancialRestore(options.restoreFinancialSurface);
-        if(financial)financial.requireExactAdmission=!!options.restoreAdmission;
+        if(financial){
+            financial.requireExactAdmission=!!options.restoreAdmission;
+            financial.isolate=!!options.restoreAdmission&&options.restoreConflictPolicy==='isolate';
+            financial.conflicts=new Set();
+        }
         await this.init();
         const fields=['employees','positions','leaders','attendance','settings'];
         const stores=scope.enabled?[...fields,'projects']:fields;
@@ -1570,8 +1624,10 @@ export class IndexedDBService {
                     const keys=new Array(batch.rows.length);
                     result.admission={restoreId:batch.restoreId,keys};
                     batch.rows.forEach((row,index)=>{
+                        const blocked=row.kind==='restoreCash'&&financial?.conflicts.has(JSON.stringify([row.col,String(row.record?.id)]));
                         const request=tx.objectStore('mainSyncOutbox').add(this._serializeForIDB({...row,ownerUid:batch.ownerUid,
-                            restoreId:batch.restoreId,restoreIndex:index,restoreCount:batch.rows.length,status:'pending'}));
+                            restoreId:batch.restoreId,restoreIndex:index,restoreCount:batch.rows.length,status:blocked?'dead':'pending',
+                            ...(blocked?{restoreLocalConflict:true,lastError:'La revisión local requiere reconciliación explícita.'}:{})}));
                         request.onsuccess=()=>{keys[index]=request.result;};
                     });
                 }catch(error){fail(error);}
@@ -1606,7 +1662,7 @@ export class IndexedDBService {
                     req.onsuccess=()=>apply(new Set((req.result||[]).map(row=>String(row.id))));
                 }else apply(new Set());
             };
-            if(financial){
+            if(financial||options.restoreAdmission){
                 const incoming=new Map(state.employees.map(row=>[String(row.id),row]));
                 const economic=row=>Object.fromEntries(['loans','advances','bonuses','deductions','loanAgreements','deletedItemIds'].map(key=>[key,row?.[key]??null]));
                 const req=tx.objectStore('mainSyncOutbox').getAll();

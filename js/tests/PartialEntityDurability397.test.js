@@ -592,18 +592,59 @@ test('restore local commit includes roster and all dates even when dateKeys were
     expect(await db.getAll('employees')).toEqual(expect.arrayContaining(dataset.employees));
 });
 
-test('financial restore outbox never confirms a later closure while an earlier financial dependency is dead',async()=>{
-    const receipt=await db.enqueueRestoreBatch([{kind:'settings',settings:{a:1}},{kind:'restoreCash',col:'movements',record:{id:'m1'}},{kind:'restorePayroll',closure:{id:'c1'}}],'fixture-A','finance-dependency');
-    const g={...guards(),saveSettings:jest.fn().mockResolvedValue(),saveRestoreCash:jest.fn().mockRejectedValue(Object.assign(Error('conflict'),{code:'failed-precondition'})),saveRestorePayroll:jest.fn().mockResolvedValue()};
+test('financial restore outbox blocks payroll on failed entity evidence, not on independent cash',async()=>{
+    const receipt=await db.enqueueRestoreBatch([{kind:'entities',employees:[{id:'e1'}],positions:[],leaders:[],schemaVersion:4},
+        {kind:'restoreCash',col:'movements',record:{id:'m1'}},{kind:'restorePayroll',closure:{id:'c1'}}],'fixture-A','finance-dependency');
+    const g={...guards(),saveEntities:jest.fn().mockRejectedValue(Object.assign(Error('conflict'),{code:'failed-precondition'})),
+        saveRestoreCash:jest.fn().mockResolvedValue(),saveRestorePayroll:jest.fn().mockResolvedValue()};
     await MainSyncStore.flush(g);
     expect(g.saveRestoreCash).toHaveBeenCalledTimes(1);
     expect(g.saveRestorePayroll).not.toHaveBeenCalled();
     expect(await MainSyncStore.confirmRestoreOperation(receipt.restoreId,'fixture-A')).toBe(false);
-    expect((await db.getAll(OUTBOX)).map(row=>row.status)).toEqual(['confirmed','dead','pending']);
+    expect((await db.getAll(OUTBOX)).map(row=>row.status)).toEqual(['dead','confirmed','pending']);
 });
 test('financial restore without a remote writer fails closed',async()=>{
     const receipt=await db.enqueueRestoreBatch([{kind:'restoreCash',col:'projects',record:{id:'pc1'}}],'fixture-A','finance-no-writer');
     await MainSyncStore.flush(guards());
     expect(await MainSyncStore.confirmRestoreOperation(receipt.restoreId,'fixture-A')).toBe(false);
     expect((await db.getAll(OUTBOX))[0].status).toBe('dead');
+});
+
+test('main restore admission commits two catalogued projects and receipts in one transaction',async()=>{
+    const dataset={employees:[{id:'e1',projectId:'A'},{id:'e2',projectId:'B'}],positions:[],leaders:[],
+        attendance:{'e1-2026-12-01':{employeeId:'e1',date:'2026-12-01',projectId:'A',hoursWorked:8},
+        'e2-2026-12-01':{employeeId:'e2',date:'2026-12-01',projectId:'B',hoursWorked:10}},settings:{schemaVersion:4}};
+    const scope={enabled:true,projectId:'A',defaultProjectId:'A'};
+    const options={restoreAllProjects:true,entityScope:{...scope,projectId:null},ensureRestoreCurrent:()=>true};
+    await db.update('projects',{id:'A'});await db.update('projects',{id:'B'});
+    const receipt=await MainSyncStore.enqueueRestoreBatch(dataset,scope,'fixture-A',{state:dataset,options});
+    expect(receipt.keys).toHaveLength(5);
+    expect(await db.getAll('employees')).toEqual(dataset.employees);
+    expect((await db.getAll('attendance')).map(r=>r.hoursWorked)).toEqual([8,10]);
+    const rows=await db.getAll(OUTBOX);
+    expect(rows.filter(r=>r.kind==='daily').map(r=>r.scope.projectId)).toEqual(['A','B']);
+    const invalid={...dataset,employees:[...dataset.employees,{id:'bad',projectId:'unknown'}]};
+    await expect(MainSyncStore.enqueueRestoreBatch(invalid,scope,'fixture-A',{state:invalid,options})).rejects.toThrow();
+    expect(await db.getAll('employees')).toEqual(dataset.employees);
+    expect(await db.getAll(OUTBOX)).toEqual(rows);
+});
+test('cash remote reconciliation retains existing local recovery revision and never publishes blocked candidate',async()=>{
+    const current={id:'m1',projectId:'p1',periodId:'period1',amount:900};
+    await db.update('pettyCashMovements',current);
+    const admitted=await db.enqueueRestoreBatch([{kind:'restoreCash',col:'movements',record:{...current,amount:250}},
+        {kind:'restoreCash',col:'movements',record:{id:'missing',amount:100}}],'fixture-A','listener-protection');
+    const row=await db.get(OUTBOX,admitted.keys[0]);
+    await db.update(OUTBOX,{...row,status:'dead',restoreLocalConflict:true});
+    expect(await MainSyncStore.requeueDeadEntries('fixture-A')).toBe(0);
+    const remote=[{...current,amount:555},{id:'missing',amount:222},{id:'unrelated',amount:8}];
+    const merged=await db.reconcilePettyCashSnapshot('pettyCashMovements',()=>remote);
+    expect(merged).toEqual(expect.arrayContaining([current,{id:'unrelated',amount:8}]));
+    expect(merged.some(r=>r.id==='missing')).toBe(false);
+    expect(await db.get('pettyCashMovements','m1')).toEqual(current);
+    expect(await db.get(OUTBOX,admitted.keys[0])).toMatchObject({status:'dead',record:{amount:250}});
+});
+test('foreign recovery queue cannot shield the current account from a valid cash listener update',async()=>{
+    await db.update('pettyCashMovements',{id:'same',amount:100});
+    await db.enqueueRestoreBatch([{kind:'restoreCash',col:'movements',record:{id:'same',amount:250}}],'fixture-B','foreign-listener');
+    expect(await db.reconcilePettyCashSnapshot('pettyCashMovements',()=>[{id:'same',amount:300}],{expectedUid:'fixture-A'})).toEqual([{id:'same',amount:300}]);
 });

@@ -25,7 +25,7 @@ import {
     validatePayrollClosureSummaryForScopedRead,
     validatePayrollClosureForScopedWrite
 } from './PayrollClosure.js';
-import { resolvePayrollClosureMutation } from './PayrollClosureMerge.js';
+import { resolvePayrollClosureMutation,assertPayrollPaymentEvidence } from './PayrollClosureMerge.js';
 import { assertPayrollClosureSize } from './PayrollClosureSize.js';
 import { isProjectsEnabled } from '../../config/FeatureFlags.js';
 import {
@@ -381,7 +381,17 @@ async function promoteLegacyCloudClosure(legacy, scope) {
     return result ? clone(result) : null;
 }
 
-async function saveOneScoped(closure, scope = captureScopedScope(), ensureCurrent=null, restoreExact=false) {
+async function verifyBundlePayments(transaction,context,evidence,check){
+    if(!evidence?.size)return;
+    for(const [id,refs] of evidence){
+        await check();
+        const snap=await transaction.get(doc(db,'users',context.expectedUid,'employees',id));
+        await check();
+        assertPayrollPaymentEvidence(snap.exists()?snap.data():null,refs);
+    }
+}
+
+async function saveOneScoped(closure, scope = captureScopedScope(), ensureCurrent=null, restoreExact=false,paymentEvidence=null) {
     const context=captureWriterAuth();
     const check=async()=>{assertWriterAuth(context);if(ensureCurrent&&!await ensureCurrent())throw Object.assign(Error("Payroll context changed"),{code:"aborted"});assertWriterAuth(context);ensureNotStale(scope);};
     if (!scope) throw new Error('A canonical project is required for scoped payroll closure writes');
@@ -427,6 +437,7 @@ async function saveOneScoped(closure, scope = captureScopedScope(), ensureCurren
         const sourceSnapshot = sourceRef ? await transaction.get(sourceRef) : null;
         const snapshot = await transaction.get(ref);
         await check();
+        await verifyBundlePayments(transaction,context,paymentEvidence,check);
         if (sourceSnapshot?.exists?.()) {
             const source = { ...clone(sourceSnapshot.data()), id: recoverySourceId };
             // Solo la promoción crea el conflicto; un v3 de una obra borrada sigue
@@ -477,7 +488,7 @@ async function saveOneScoped(closure, scope = captureScopedScope(), ensureCurren
             }
         }
         const mutation = resolvePayrollClosureMutation(existing, incoming);
-        if(restoreExact&&!sameMigrationCopy(mutation.value,incoming))throw Object.assign(Error("El cierre remoto difiere del respaldo."),{code:"failed-precondition"});
+        if((restoreExact&&!sameMigrationCopy(mutation.value,incoming))||(paymentEvidence&&mutation.value.status!==incoming.status))throw Object.assign(Error("El cierre remoto difiere de la revisión esperada."),{code:"failed-precondition"});
         if (mutation.write) transaction.set(ref, mutation.value);
         if (mutation.write && recoveryClaim) transaction.set(...recoveryClaim);
         return { written: mutation.write, closure: clone(mutation.value) };
@@ -585,8 +596,8 @@ export const PayrollClosureRepository = {
         }
         return this.saveOne(closure,{ensureCurrent,restoreExact:true});
     },
-    async saveOne(closure,{ensureCurrent=null,restoreExact=false}={}) {
-        if (isProjectsEnabled()) return saveOneScoped(closure,undefined,ensureCurrent,restoreExact);
+    async saveOne(closure,{ensureCurrent=null,restoreExact=false,paymentEvidence=null}={}) {
+        if (isProjectsEnabled()) return saveOneScoped(closure,undefined,ensureCurrent,restoreExact,paymentEvidence);
         const context=captureWriterAuth();
         const check=async()=>{assertWriterAuth(context);if(ensureCurrent&&!await ensureCurrent())throw Object.assign(Error("Payroll context changed"),{code:"aborted"});assertWriterAuth(context);};
         assertClosure(closure);
@@ -599,8 +610,9 @@ export const PayrollClosureRepository = {
             const snapshot = await transaction.get(ref);
             await check();
             const existing = snapshot.exists() ? snapshot.data() : null;
+            await verifyBundlePayments(transaction,context,paymentEvidence,check);
             const mutation = resolvePayrollClosureMutation(existing, incoming);
-            if(restoreExact&&!sameMigrationCopy(mutation.value,incoming))throw Object.assign(Error("El cierre remoto difiere del respaldo."),{code:"failed-precondition"});
+            if((restoreExact&&!sameMigrationCopy(mutation.value,incoming))||(paymentEvidence&&mutation.value.status!==incoming.status))throw Object.assign(Error("El cierre remoto difiere de la revisión esperada."),{code:"failed-precondition"});
             if (mutation.write) transaction.set(ref, mutation.value);
             return {
                 written: mutation.write,

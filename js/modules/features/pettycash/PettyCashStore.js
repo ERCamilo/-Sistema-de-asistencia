@@ -532,8 +532,8 @@ export const PettyCashStore = {
 
                 return [...merged.values()];
             };
-            return typeof scope.isCurrent === 'function'
-                ? await indexedDBService.reconcilePettyCashSnapshot(STORE[col], mergeFn, { isCurrent: scope.isCurrent })
+            return typeof scope.isCurrent === 'function'||expectedUid
+                ? await indexedDBService.reconcilePettyCashSnapshot(STORE[col], mergeFn, { isCurrent: scope.isCurrent, ...(expectedUid?{expectedUid}:{}) })
                 : await indexedDBService.reconcilePettyCashSnapshot(STORE[col], mergeFn);
         } catch (error) {
             if (error?.code === 'stale-session') return null;

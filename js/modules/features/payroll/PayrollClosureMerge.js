@@ -1,3 +1,4 @@
+import {sameMigrationCopy} from '../../services/SchemaMigration.js';
 import {
     isSamePayrollClosureContent,
     PAYROLL_CLOSURE_STATUS
@@ -36,3 +37,51 @@ export function resolvePayrollClosureMutation(existing, incoming) {
 }
 
 export default resolvePayrollClosureMutation;
+
+// The payload of a payroll bundle is the expected evidence, not the employee
+// ID returned by saveMany. Compare only referenced payments, retaining
+// unrelated loans and revisions.
+export function payrollPaymentEvidence(closure,employees){
+    const fail=()=>Object.assign(Error('No se confirmó el abono exacto de la nómina.'),{code:'failed-precondition'});
+    const evidence=new Map();
+    const refs=closure?.paymentRefs||[];
+    if(!Array.isArray(refs)||!Array.isArray(employees))throw fail();
+    const seen=new Set();
+    for(const ref of refs){
+        const id=String(ref?.employeeId??''),loanId=String(ref?.loanId??''),paymentId=String(ref?.paymentId??'');
+        const key=JSON.stringify([id,loanId,paymentId]);
+        if(!id||!loanId||!paymentId||seen.has(key))throw fail();
+        seen.add(key);
+        const matches=employees.filter(e=>String(e?.id)===id);
+        if(matches.length!==1)throw fail();
+        const employee=matches[0],loans=(employee.loans||[]).filter(l=>String(l.id)===loanId);
+        const loan=loans[0],payments=(loan?.payments||[]).filter(p=>String(p.id)===paymentId);
+        const payment=payments[0];
+        if(loans.length!==1||payments.length!==1||typeof payment.amount!=='number'||!Number.isFinite(payment.amount)||
+            (ref.amount!=null&&Number(ref.amount)!==payment.amount)||
+            (closure.status==='closed'&&payment.voided===true))throw fail();
+        if(!evidence.has(id))evidence.set(id,[]);
+        evidence.get(id).push({loanId,paymentId,payment,projectId:employee.projectId});
+    }
+    return evidence;
+}
+
+export function assertPayrollPaymentEvidence(employee,expected){
+    const fail=()=>Object.assign(Error('Un abono de la nómina tiene una revisión remota incompatible.'),{code:'failed-precondition'});
+    if(!Array.isArray(expected)||!expected.length)return;
+    if(!employee||Number.isFinite(employee.deletedAt))throw fail();
+    for(const ref of expected){
+        const loans=(employee.loans||[]).filter(l=>String(l.id)===ref.loanId);
+        const loan=loans[0],payments=(loan?.payments||[]).filter(p=>String(p.id)===ref.paymentId);
+        const payment=payments[0],original=ref.payment;
+        if(loans.length!==1||payments.length!==1||loan?.status==='voided'||loan?.voided===true||
+            (employee.deletedItemIds?.loans||[]).map(String).includes(ref.loanId)||
+            (ref.projectId!=null&&employee.projectId!==ref.projectId)||
+            payment.amount!==original.amount||!!payment.voided!==!!original.voided)throw fail();
+        for(const field of ['date','source','payrollIdempotencyKey','payrollClosureId','payrollSettlementBatchId','payrollBatchId','payrollPeriodStart','payrollPeriodEnd','payrollSupersedesClosureId']){
+            if((payment[field]??null)!==(original[field]??null))throw fail();
+        }
+        const chargeKeys=p=>Array.isArray(p.payrollChargeKeys)?[...new Set(p.payrollChargeKeys.map(String))].sort():[];
+        if(!sameMigrationCopy(chargeKeys(payment),chargeKeys(original)))throw fail();
+    }
+}

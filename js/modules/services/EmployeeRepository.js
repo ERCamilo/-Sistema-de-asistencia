@@ -175,6 +175,7 @@ export const EmployeeRepository = {
                     // volvía en el siguiente snapshot, la validación la quitaba otra
                     // vez y los dispositivos entraban en un bucle de re-subidas.
                     if(opts.restoreExact)verifyRestoreFields(merged,normalized);
+                    if(opts.verifyMerged)opts.verifyMerged(merged);
                     transaction.set(ref, merged);
                 });
             } else {

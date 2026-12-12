@@ -38,6 +38,7 @@ suite('F02.4d: real Firestore transaction fence and account rules',()=>{
                 leaders:require('../../modules/services/LeaderRepository.js').LeaderRepository,
                 service:require('../../modules/services/FirebaseService.js').default,
                 payroll:require('../../modules/features/payroll/PayrollClosureRepository.js').PayrollClosureRepository,
+                payrollEvidence:require('../../modules/features/payroll/PayrollClosureMerge.js').payrollPaymentEvidence,
                 cash:require('../../modules/services/PettyCashRepository.js').PettyCashRepository,
                 voidClosure:require('../../modules/features/payroll/PayrollClosure.js').voidPayrollClosure,
                 closureSnapshot:require('../../modules/features/payroll/PayrollClosure.js').buildPayrollClosureSnapshot,
@@ -149,6 +150,22 @@ suite('F02.4d: real Firestore transaction fence and account rules',()=>{
         a.fb.__hooks.afterTransactionGet=null;
         expect(await a.payroll.saveOne(closure)).toMatchObject({written:true});
         expect((await sdk.getDocFromServer(target)).exists()).toBe(true);
+    });
+    test('payroll exact evidence in closure transaction rejects concurrent changed amount, preserves unrelated loans',async()=>{
+        const a=client(),b=client();
+        const employee={id:'e1',updatedAt:100,loans:[{id:'l1',amount:1000,payments:[{id:'p1',amount:250,date:'2026-08-15',voided:false,source:'payroll',payrollChargeKeys:['charge1']}]}]};
+        const closure=a.buildClosure({periodStart:'2026-08-01',periodEnd:'2026-08-15',rows:[{_employeeId:'e1',_employeeName:'Synthetic',_number:'1',_brutoOriginal:1000,_loans:250,monto:750}],
+            paymentRefs:[{employeeId:'e1',loanId:'l1',paymentId:'p1'}],fingerprint:'exact-payroll-evidence',closedAt:100});
+        const evidence=a.payrollEvidence(closure,[employee]);
+        const empRef=sdk.doc(b.firestore,'users',OWNER,'employees','e1');
+        const target=sdk.doc(b.firestore,'users',OWNER,'payrollClosures',closure.id);
+        const changed=JSON.parse(JSON.stringify(employee));changed.loans[0].payments[0].amount=300;
+        await sdk.setDoc(empRef,changed);
+        await expect(a.payroll.saveOne(closure,{paymentEvidence:evidence})).rejects.toMatchObject({code:'failed-precondition'});
+        expect((await sdk.getDocFromServer(target)).exists()).toBe(false);
+        await sdk.setDoc(empRef,{...employee,loans:[...employee.loans,{id:'other',amount:500,payments:[]}]});
+        expect(await a.payroll.saveOne(closure,{paymentEvidence:evidence})).toMatchObject({written:true});
+        expect((await sdk.getDocFromServer(empRef)).data().loans).toHaveLength(2);
     });
     test('migration conflict retains legacy authority and confirmed copies; exact retry completes',async()=>{
         const a=client(),b=client();

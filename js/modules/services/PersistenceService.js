@@ -11,6 +11,7 @@ import FirebaseService from './FirebaseService.js';
 import { auth } from '../data/firebase.js';
 import { getLocalOwnerUid } from './LocalDataOwner.js';
 import { PayrollClosureRepository } from '../features/payroll/PayrollClosureRepository.js';
+import {payrollPaymentEvidence,assertPayrollPaymentEvidence} from '../features/payroll/PayrollClosureMerge.js';
 import indexedDBService from './IndexedDBService.js';
 import dataService from './DataService.js';
 import { EmployeeRepository } from './EmployeeRepository.js';
@@ -472,16 +473,17 @@ export function isVerifiedEntityContextCurrent(context) {
         !isDetachedRestoreSyncBlocked();
 }
 
-async function savePayrollEmployeesVerified(employees,schemaVersion,ensureCurrent=null){
+async function savePayrollEmployeesVerified(employees,schemaVersion,ensureCurrent=null,closure=null){
     if(Number(schemaVersion)<2)throw new TypeError('Unsupported payroll employee schema');
     if(!Array.isArray(employees))throw new TypeError('Invalid payroll employees');
     const ids=employees.map(employee=>String(employee?.id||'').trim());
     if(ids.some(id=>!id)||new Set(ids).size!==ids.length)throw Object.assign(Error('Identificadores de nómina inválidos.'),{code:'invalid-argument'});
+    const evidence=payrollPaymentEvidence(closure,employees);
     if(!ids.length)return;
     if(ensureCurrent&&!await ensureCurrent())throw Object.assign(Error('Payroll context changed'),{code:'aborted'});
-    const result=await EmployeeRepository.saveMany(employees,{mergeRemote:true,suppressSyncStatus:true,...(ensureCurrent?{ensureCurrent}:{})});
+    const result=await EmployeeRepository.saveMany(employees,{mergeRemote:true,suppressSyncStatus:true,...(ensureCurrent?{ensureCurrent}:{}),...(evidence.size?{verifyMerged:employee=>assertPayrollPaymentEvidence(employee,evidence.get(String(employee.id)))}:{})});
     const savedIds=new Set((result?.saved||[]).map(employee=>String(employee?.id||'')));
-    if(result?.failed?.length||ids.some(id=>!savedIds.has(id)))throw Error('No se pudo sincronizar el estado de pagos de la nómina');
+    if(result?.failed?.length||ids.some(id=>!savedIds.has(id)))throw Object.assign(Error('No se pudo sincronizar el estado de pagos de la nómina'),{code:result?.failed?.[0]?.code||'failed-precondition'});
 }
 function _mainSyncGuards() {
     const REPO_BY_ENTITY = { employee: EmployeeRepository, position: PositionRepository, leader: LeaderRepository };
@@ -524,7 +526,7 @@ function _mainSyncGuards() {
         savePayrollEmployees: savePayrollEmployeesVerified,
         savePayrollEmployeesGuarded: savePayrollEmployeesVerified,
         savePayrollClosure: (closure) => PayrollClosureRepository.saveOne(closure),
-        savePayrollClosureGuarded:(closure,ensureCurrent)=>PayrollClosureRepository.saveOne(closure,{ensureCurrent}),
+        savePayrollClosureGuarded:(closure,ensureCurrent,employees)=>PayrollClosureRepository.saveOne(closure,{ensureCurrent,...(employees?{paymentEvidence:payrollPaymentEvidence(closure,employees)}:{})}),
         savePayrollRecoveredClosure: (closure) => PayrollClosureRepository.saveRecoveredClosure(closure),
         savePayrollRecoveredClosureGuarded:(closure,ensureCurrent)=>PayrollClosureRepository.saveRecoveredClosure(closure,{ensureCurrent}),
         deleteEntity: (entity, id, deletedAt, mergedIntoId) => {
@@ -1218,17 +1220,17 @@ async function _executeSave(options = {}) {
         try{restoreSnapshot=JSON.parse(JSON.stringify(stateManager.getState()));sanitizeExportConfig(restoreSnapshot);validateRestorableState(restoreSnapshot);restoreScope={...peekEntityScope()};}
         catch(_){return {localOk:false,cloudRequested:false,cloudEnqueueOk:false};}
     }
-    const atomicFinancial=options.restoreAllProjects===true&&options.restoreFinancialSurface!==undefined;
+    const atomicRestore=options.restoreAllProjects===true;
     if (_requireLocal) {
         if(restoreSnapshot){
             // Freeze the scope and the identity before the local transaction.
             options.entityScope={...restoreScope,projectId:null};
             options.ensureRestoreCurrent=()=>isVerifiedEntityContextCurrent(entityContext);
         }
-        if(atomicFinancial){
+        if(atomicRestore){
             try{
                 if(!_canSyncFirebase||_hasOutgoingConflict||!state.useIndexedDB||!isVerifiedEntityContextCurrent(entityContext))throw Error('No se puede admitir la restauración financiera.');
-                const financial=JSON.parse(JSON.stringify(options.restoreFinancialSurface));
+                const financial=options.restoreFinancialSurface===undefined?undefined:JSON.parse(JSON.stringify(options.restoreFinancialSurface));
                 _stampDatasetEpoch(options);
                 const admission=await MainSyncStore.enqueueRestoreBatch(restoreSnapshot,restoreScope,entityContext.expectedUid,
                     {state:restoreSnapshot,options:{...options,restoreFinancialSurface:financial}});
@@ -1268,18 +1270,8 @@ async function _executeSave(options = {}) {
         !isDatasetMutationIsolationInProgress() &&
         (!_requireLocal || _localOk) &&
         (!options.awaitOutboxEnqueue || isVerifiedEntityContextCurrent(entityContext));
-    if(atomicFinancial){
+    if(atomicRestore){
         if(_cloudEnqueueOk&&_cloudAttempted)void MainSyncStore.flush(_mainSyncGuards()).catch(e=>console.warn('No se pudo procesar la restauración financiera.',e));
-    } else if (_cloudAttempted && options.restoreAllProjects===true) {
-        try{
-            if(!isVerifiedEntityContextCurrent(entityContext))throw Error('No se verificó el dueño.');
-            const admission=await MainSyncStore.enqueueRestoreBatch(restoreSnapshot,restoreScope,entityContext.expectedUid);
-            _cloudEnqueueOk=!!admission?.restoreId&&isVerifiedEntityContextCurrent(entityContext);
-            if(_cloudEnqueueOk){
-                _restoreOperationId=admission.restoreId;
-                void MainSyncStore.flush(_mainSyncGuards()).catch(e=>console.warn('No se pudo procesar la restauración.',e));
-            }
-        }catch(_){_notifySyncError(Error('No se pudo confirmar la admisión completa de la restauración.'));}
     } else if (_cloudAttempted) {
         // 1+2. U7 — Bandeja de pendientes hacia la nube (MainSyncStore) en vez
         // de llamar a Firestore directo. Si la pestaña se cierra antes de que

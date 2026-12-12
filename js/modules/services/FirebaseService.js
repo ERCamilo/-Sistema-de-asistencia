@@ -775,6 +775,11 @@ class FirebaseService {
                 }
                 const employees=new Map((cleanState.employees||[]).map(employee=>[String(employee.id),employee]));
                 const storedEmployees=new Map((durable.employees||[]).map(employee=>[String(employee.id),employee]));
+                const financialFields=row=>Object.fromEntries(['loans','advances','bonuses','deductions','loanAgreements','deletedItemIds'].map(key=>[key,row?.[key]??null]));
+                for(const [id,employee] of employees){
+                    const stored=storedEmployees.get(id);
+                    if(stored&&!sameMigrationCopy(financialFields(employee),financialFields(stored)))throw Object.assign(Error('El respaldo contiene revisiones económicas distintas entre memoria y almacenamiento.'),{code:'failed-precondition'});
+                }
                 for(const closure of durable.payrollClosures){
                     for(const ref of closure.paymentRefs||[]){
                         const employee=employees.get(String(ref.employeeId));

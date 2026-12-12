@@ -153,10 +153,10 @@ function _resolveCloudCall(entry, guards) {
                 throw new TypeError('Payroll employee sync guard is required');
             }
             if(fence&&!await fence())throw Object.assign(Error('Payroll context changed'),{code:'aborted'});
-            if(guards.savePayrollEmployeesGuarded)await guards.savePayrollEmployeesGuarded(entry.employees || [],schemaVersion,fence);
+            if(guards.savePayrollEmployeesGuarded)await guards.savePayrollEmployeesGuarded(entry.employees || [],schemaVersion,fence,entry.closure);
             else await guards.savePayrollEmployees(entry.employees || [], schemaVersion);
             if(fence&&!await fence())throw Object.assign(Error('Payroll context changed'),{code:'aborted'});
-            if(guards.savePayrollClosureGuarded)await guards.savePayrollClosureGuarded(entry.closure,fence);
+            if(guards.savePayrollClosureGuarded)await guards.savePayrollClosureGuarded(entry.closure,fence,entry.employees || []);
             else await guards.savePayrollClosure(entry.closure);
         };
     }
@@ -495,12 +495,17 @@ export const MainSyncStore = {
                             claimed={...entry,started:true};
                         }
                         if(!await current())break;
-                        if(entry.kind==='restoreCash'||entry.kind==='restorePayroll'){
+                        if(entry.restoreId){
+                            if(entry.restoreLocalConflict)continue;
                             const operationRows=await indexedDBService.getAll(OUTBOX);
                             if(!Array.isArray(operationRows))throw Error('No se verificaron las dependencias de restauración.');
-                            const prior=operationRows.filter(row=>row.restoreId===entry.restoreId&&row.ownerUid===entry.ownerUid&&row.restoreIndex<entry.restoreIndex);
-                            if(prior.length!==entry.restoreIndex||new Set(prior.map(row=>row.restoreIndex)).size!==entry.restoreIndex||
-                                prior.some(row=>row.kind!=='restoreReceipt'||row.status!=='confirmed'||row.restoreCount!==entry.restoreCount))continue;
+                            const own=operationRows.filter(row=>row.restoreId===entry.restoreId);
+                            if(own.length!==entry.restoreCount||own.some(row=>row.ownerUid!==entry.ownerUid||row.restoreCount!==entry.restoreCount)||
+                               new Set(own.map(row=>row.restoreIndex)).size!==entry.restoreCount||
+                               own.some(row=>!Number.isInteger(row.restoreIndex)||row.restoreIndex<0||row.restoreIndex>=entry.restoreCount))continue;
+                            const deps=Array.isArray(entry.restoreDependencies)?entry.restoreDependencies:
+                                (entry.kind==='restoreCash'||entry.kind==='restorePayroll'?Array.from({length:entry.restoreIndex},(_,i)=>i):[]);
+                            if(deps.some(index=>!own.some(row=>row.restoreIndex===index&&row.kind==='restoreReceipt'&&row.status==='confirmed')))continue;
                         }
                         const reviewState={...entry.entityReview};
                         await cloudCall(entityEntry?async (field,remaining,reasons=null)=>{
@@ -639,7 +644,7 @@ export const MainSyncStore = {
         const all = await _getAll();
         let revived = 0;
         for (const e of all) {
-            if (!e || e.status !== 'dead') continue;
+            if (!e || e.status !== 'dead' || e.restoreLocalConflict) continue;
             try {
                 const patch={status:'pending',attempts:0,lastError:null};
                 if(e.kind==='entities'){
