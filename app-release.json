@@ -1,6 +1,15 @@
 {
-  "version": "1.7.184",
+  "version": "1.7.185",
   "changelog": [
+    {
+      "version": "1.7.185",
+      "date": "2026-12-12",
+      "title": "Fecha y horas en Asistencia",
+      "items": [
+        "Los filtros tienen iconos más visibles y el calendario muestra los siete días sin tapar el mes.",
+        "La barra flotante aparece al ocultarse el selector de horas. La fecha y las horas se animan al cambiar, salvo con movimiento reducido."
+      ]
+    },
     {
       "version": "1.7.184",
       "date": "2026-12-11",

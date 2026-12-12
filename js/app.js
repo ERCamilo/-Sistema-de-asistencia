@@ -7049,29 +7049,21 @@ document.addEventListener('click', function (e) {
 
 // REQ-5C: los controles flotantes cambian su visibilidad sin repintar la lista.
 let compactScrollFrame = null;
-let compactScrollY = 0;
 
 function updateCompactControlsOnScroll() {
     compactScrollFrame = null;
-    const list = document.getElementById('day-view-list');
-    const listY = list?.scrollTop || 0;
-    const scrollY = window.scrollY + listY;
+    const compact = document.querySelector('.date-controls-compact');
     const onAttendance = state.activeTab === 'attendance';
-    const compactControls = document.querySelector('.date-controls-compact');
-    let show = scrollY > 200;
-
-    if (show && onAttendance && state.viewMode === 'day' && !(state.isScrolled && scrollY >= compactScrollY)) {
-        const bulkBottom = document.querySelector('.attendance-bulk-bar')?.getBoundingClientRect().bottom ?? -Infinity;
-        const firstBottom = listY > 0
-            ? list.getBoundingClientRect().top
-            : list?.querySelector('.employee-row')?.getBoundingClientRect().bottom ?? -Infinity;
-        const safeTop = compactControls ? parseFloat(getComputedStyle(compactControls).top) || 0 : 0;
-        show = shouldShowCompactDayControls({ scrollY, safeTop, protectedBottom: Math.max(bulkBottom, firstBottom) });
+    let show = window.scrollY > 200;
+    if (onAttendance && state.viewMode === 'day') {
+        const stepper = document.querySelector('.attendance-toolbar .stepper-container');
+        show = shouldShowCompactDayControls({
+            stepperBottom: stepper?.getBoundingClientRect().bottom,
+            headerBottom: document.querySelector('.header')?.getBoundingClientRect().bottom ?? 0
+        });
     }
-
     stateManager.getState().isScrolled = show;
-    compactControls?.classList.toggle('visible', show && onAttendance);
-    compactScrollY = scrollY;
+    compact?.classList.toggle('visible', show && onAttendance);
     syncBackToTopForCurrentScroll();
 }
 

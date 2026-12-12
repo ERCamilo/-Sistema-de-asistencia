@@ -100,31 +100,67 @@ async function audit(page, origin, width, scale) {
     console.log('FULL_PAGE_AXE', width, scale, JSON.stringify(result));
     assert.deepEqual(result.violations, []);
     assert.equal(result.overflow, false);
-    if (width < 600) {
-        assert.equal(result.centerHit, true);
-        await page.click('.att-jump-to-list');
-        await sleep(350);
-        const firstVisible = await page.evaluate(() => {
-            const row = document.querySelector('#emp-row-emp-1');
-            const rect = row.getBoundingClientRect();
-            return row.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
-        });
-        assert.equal(firstVisible, true, 'jump must expose first employee');
-    }
+    if (width < 600) assert.equal(result.centerHit, true);
+    assert.equal(await page.$('.att-jump-to-list'), null);
+    assert.equal(await page.$eval('.attendance-toolbar .att-pill-display', el => getComputedStyle(el).borderTopWidth), '0px');
+    const icons = await page.$$eval('#day-stats .stat-icon svg', nodes => nodes.map(el => getComputedStyle(el).color));
+    assert.equal(new Set(icons).size, 4);
+    assert.ok(!icons.includes('rgb(0, 0, 0)'));
+    await checkPickerFit(page, '.attendance-toolbar', width, scale);
+}
+
+async function checkPickerFit(page, root, width, scale) {
+    const trigger = root + ' .att-pill-display';
+    await page.click(trigger);
+    await page.waitForSelector(root + ' .calendar-picker', { visible: true, timeout: 4000 });
+    await sleep(380);
+    const geometry = await page.$eval(root + ' .calendar-picker', picker => {
+        const visible = el => {
+            const box = el.getBoundingClientRect();
+            return el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+        };
+        const box = picker.getBoundingClientRect();
+        const cells = Array.from(picker.querySelectorAll('.calendar-day'));
+        const firstWeek = cells.slice(0, 7);
+        return {
+            fits: box.left >= 0 && box.right <= innerWidth && picker.scrollWidth <= picker.clientWidth + 1,
+            bottom: box.bottom <= innerHeight + 1,
+            title: visible(picker.querySelector('.calendar-title')),
+            columns: firstWeek.filter(visible).length,
+            targets: cells.every(el => el.offsetWidth >= 24 && el.offsetHeight >= 24)
+        };
+    });
+    const issues = await page.evaluate(async () => (await axe.run('.calendar-picker', {
+        runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22a', 'wcag22aa'] }
+    })).violations.map(v => [v.id, v.nodes[0].failureSummary]));
+    assert.deepEqual(issues, []);
+    console.log('CALENDAR_FIT', root, width, scale, geometry);
+    assert.deepEqual(geometry, { fits: true, bottom: true, title: true, columns: 7, targets: true });
+    await page.click(trigger);
+    await page.waitForSelector(root + ' .calendar-picker', { hidden: true });
 }
 
 async function checkFloating(page, width, scale = 100) {
     await page.evaluate(zoom => {
         document.documentElement.style.fontSize = zoom + '%';
-        document.getElementById('emp-row-emp-1').scrollIntoView({ block: 'start', behavior: 'instant' });
+        window.scrollTo({ top: 0, behavior: 'instant' });
     }, scale);
-    await sleep(350);
-    if (width >= 1024) {
-        await page.evaluate(() => { document.getElementById('day-view-list').scrollTop = 240; });
-    } else {
-        await page.evaluate(() => { document.getElementById('emp-row-emp-3').scrollIntoView({ block: 'start', behavior: 'instant' }); });
-    }
-    await page.waitForSelector('.date-controls-compact.visible');
+    await sleep(220);
+    await page.evaluate(() => {
+        const bottom = sel => document.querySelector(sel).getBoundingClientRect().bottom;
+        window.scrollBy({ top: bottom('.attendance-toolbar .stepper-container') - bottom('.header') - 3, behavior: 'instant' });
+    });
+    await sleep(200);
+    assert.equal(await page.$('.date-controls-compact.visible'), null);
+    await page.evaluate(() => window.scrollBy({ top: 5, behavior: 'instant' }));
+    await page.waitForSelector('.date-controls-compact.visible', { timeout: 4000 });
+    await sleep(220);
+    assert.ok(await page.evaluate(() => {
+        const row = document.querySelector('#emp-row-emp-1');
+        const hours = document.querySelector('.attendance-floating-hours');
+        return row.getBoundingClientRect().top >= hours.getBoundingClientRect().bottom;
+    }), 'the floating toolbar appears before the first employee scrolls underneath it');
+    await checkPickerFit(page, '.date-controls-compact', width, scale);
     const result = await page.evaluate(() => {
         const compact = document.querySelector('.date-controls-compact');
         const pill = compact.querySelector('.pill-nav');
@@ -143,6 +179,35 @@ async function checkFloating(page, width, scale = 100) {
     assert.ok(result.buttons.every(([w, h]) => w >= 44 && h >= 44));
     const violations = await page.evaluate(async () => (await axe.run(document, { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22a', 'wcag22aa'] } })).violations.map(v => ({ id: v.id, nodes: v.nodes.map(n => n.target) })));
     assert.deepEqual(violations, []);
+}
+
+async function checkControlMotion(page, root) {
+    for (const reduced of [false, true]) {
+        await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: reduced ? 'reduce' : 'no-preference' }]);
+        for (const delta of [0.5, -0.5, -1, 1]) {
+            const hours = Math.abs(delta) < 1;
+            const value = root + (hours ? ' .att-stepper-value' : ' .att-date-value');
+            const button = root + (hours ? ' .stepper-btn' : ' .pill-btn') + '[data-value="' + delta + '"]';
+            const before = await page.$eval(value, el => el.textContent);
+            await page.click(button);
+            await page.waitForFunction((sel, old) => document.querySelector(sel)?.textContent !== old &&
+                !document.querySelector('.attendance-split').inert, { timeout: 5000 }, value, before);
+            const result = await page.$eval(value, el => ({
+                text: el.textContent,
+                motions: el.getAnimations({ subtree: true }).map(a => a.effect.getKeyframes()[0].transform)
+            }));
+            if (hours) assert.equal(result.text, (parseFloat(before) + delta) + 'h');
+            if (reduced) assert.deepEqual(result.motions, []);
+            else {
+                const sign = delta < 0 ? '-' : '';
+                assert.ok(result.motions.includes('translateY(' + sign + '100%)'), JSON.stringify(result));
+                if (!hours) assert.ok(result.motions.includes('translateX(' + sign + '28%)'));
+            }
+            await sleep(480);
+        }
+        console.log('CONTROL_MOTION_PASS', root, reduced ? 'reduced' : 'normal');
+    }
+    await page.emulateMediaFeatures([]);
 }
 
 async function checkDates(page) {
@@ -326,7 +391,7 @@ async function checkRichRecords(browser, origin) {
     });
     try {
         const origin = 'http://127.0.0.1:' + server.address().port;
-        for (const width of [1440, 390, 320]) {
+        for (const width of [356, 320, 390, 1440]) {
             const context = await browser.createBrowserContext();
             const { page, errors } = await openApp(context, origin, {width, height: 844});
             await page.waitForFunction(() => window.appBootLoader?.getState() === 'ready');
@@ -334,8 +399,15 @@ async function checkRichRecords(browser, origin) {
             for (const scale of [100, 200]) await audit(page, origin, width, scale);
             await checkFloating(page, width, 200);
             await checkFloating(page, width);
+            if (width === 356) await checkControlMotion(page, '.date-controls-compact');
             await checkDates(page);
             await checkCalendar(page);
+            if (width === 356) {
+                await checkControlMotion(page, '.attendance-toolbar');
+                await page.setViewport({ width, height: 640, isMobile: true, hasTouch: true });
+                await checkPickerFit(page, '.attendance-toolbar', width, 100);
+                await checkFloating(page, width);
+            }
             if (width === 1440) await checkDetailCalendar(page);
             if (width === 390) await checkNavigationMenus(page);
             assert.deepEqual(errors, []);

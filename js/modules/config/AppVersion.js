@@ -1,6 +1,7 @@
 // Release logic: pure data and injected IO, without browser globals.
-const APP_VERSION = '1.7.184';
+const APP_VERSION = '1.7.185';
 const CHANGELOG = [
+    { version: '1.7.185', date: '2026-12-12', title: 'Fecha y horas en Asistencia', items: ['Los filtros tienen iconos más visibles y el calendario muestra los siete días sin tapar el mes.', 'La barra flotante aparece al ocultarse el selector de horas. La fecha y las horas se animan al cambiar, salvo con movimiento reducido.'] },
     { version: '1.7.184', date: '2026-12-11', title: 'Controles de asistencia más accesibles', items: ['Se corrigen bordes, alineación y contraste de los controles flotantes, y se facilita llegar a los empleados en móvil.', 'Cambiar de fecha conserva la pantalla y muestra un aviso discreto solo al cargar un rango pendiente.'] },
     { version: '1.7.183', date: '2026-12-11', title: 'Desplazamiento adaptativo de Asistencia', items: ['Las listas diarias grandes de dos columnas en escritorio montan solo las tarjetas cercanas a la zona visible.', 'Se conserva la lista completa en móvil y para la navegación por teclado o voz.'] },
     { version: '1.7.182', date: '2026-12-10', title: 'Métricas de asistencia más ágiles', items: ['La vista diaria reutiliza los cálculos de métricas que no cambian, manteniendo la actualización al modificar registros, jornada, fechas u obra.'] },

@@ -4214,9 +4214,8 @@ select[aria-invalid="true"] {
     }
     
     .control-section.center-control {
-        flex: 1.2 1 105px !important;
-        min-width: 95px !important;
-        max-width: 120px !important;
+        min-width: 0;
+        max-width: 100%;
     }
     
     .control-section-label {
@@ -4865,7 +4864,6 @@ select[aria-invalid="true"] {
 }
 
 .att-pill-display { position: relative; }
-.att-pill-display.is-today { border-color: color-mix(in oklch, var(--accent) 50%, transparent); }
 .att-date-value.is-today,
 .att-today-label.is-today { color: var(--accent); }
 .att-stepper-value.is-base { color: var(--good); }
@@ -4920,11 +4918,11 @@ button:is(.pill-display, .holiday-control, .stat-item, .employee-name, .employee
 
 /* REQ-5B: controles nativos con contraste y texto adaptable. */
 button.att-pill-display {
-    background: var(--panel-2);
     color: var(--text);
-    border: 1px solid var(--border);
+    background: transparent;
+    border: 0;
+    min-height: 44px;
 }
-button.att-pill-display.is-today { border-color: var(--accent); }
 button:is(.employee-name, .employee-compact-name, .week-employee-name, .week-check-wrapper) {
     color: var(--text);
 }
@@ -4963,15 +4961,6 @@ button:is(.employee-name, .employee-compact-name, .week-employee-name, .week-che
 
 @media (max-width: 340px) {
     .attendance-main { min-width: 0; overflow-x: clip; }
-    .attendance-toolbar .view-controls-row {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-    .attendance-toolbar .center-control {
-        grid-column: 1 / -1;
-        grid-row: 1;
-        justify-self: center;
-    }
     .stats-combined .stats-row {
         display: grid;
         grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -5005,11 +4994,6 @@ button:is(.employee-name, .employee-compact-name, .week-employee-name, .week-che
     box-shadow: none;
     padding: 0;
     margin: 0 auto !important;
-}
-.date-controls-compact button.att-pill-display {
-    background: transparent;
-    border: 0;
-    min-height: 44px;
 }
 .date-controls-compact .pill-btn { min-width: 44px; min-height: 44px; }
 .attendance-floating-hours { width: max-content; }
@@ -5049,14 +5033,172 @@ button:is(.employee-name, .employee-compact-name, .week-employee-name, .week-che
     pointer-events: none;
 }
 
-.att-jump-to-list { display: none; }
-@media (max-width: 1023px) {
-    .att-jump-to-list {
-        display: block;
-        min-height: 44px;
-        margin: 0 auto 8px;
+.date-controls-compact:not(.visible):not(.date-picker-open) { visibility: hidden; }
+
+/* El foco de teclado se mantiene en el botón, sin un segundo marco permanente. */
+.attendance-toolbar .att-date-nav {
+    border: 0;
+    box-shadow: none;
+    max-width: 100%;
+}
+.attendance-toolbar .pill-btn { min-width: 44px; min-height: 44px; }
+.attendance-toolbar .stepper-container {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    padding: 0;
+}
+.attendance-toolbar .stepper-container .stepper-btn {
+    justify-self: center;
+    padding: 0;
+}
+.attendance-toolbar .stepper-value { padding-inline: 2px; }
+.attendance-toolbar { container-type: inline-size; }
+.attendance-toolbar .view-controls-row {
+    display: grid;
+    grid-template-columns: minmax(0, 110px) max(136px, 88px + 3.8rem) minmax(0, 110px);
+    justify-items: center;
+}
+.attendance-toolbar .control-section { width: 100%; }
+@media (max-width: 480px) {
+    .attendance-toolbar .view-controls-row {
+        grid-template-columns: minmax(0, 105px) max(136px, 88px + 3rem) minmax(0, 105px);
     }
-    #day-view-list { scroll-margin-top: calc(var(--header-height) + 12px); }
+}
+@container (width < 19.5rem) {
+    .attendance-toolbar .view-controls-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .attendance-toolbar .center-control {
+        grid-column: 1 / -1;
+        grid-row: 1;
+        width: max(136px, 88px + 3.8rem);
+    }
+}
+.attendance-toolbar button.att-pill-display { min-width: 0; padding-inline: 8px; }
+.stats-combined .stats-row { gap: 6px; }
+.stats-combined { container-type: inline-size; }
+@container (width < 18rem) {
+    .stats-combined .stats-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.stats-combined button.stat-item {
+    display: grid;
+    grid-template-columns: auto auto;
+    justify-content: center;
+    align-content: center;
+    align-items: center;
+    column-gap: 3px;
+    padding: 8px 2px;
+}
+.stats-combined button.stat-item > span { margin: 0; }
+.stats-combined .stat-item .stat-label {
+    grid-column: 1 / -1;
+    margin-top: 3px;
+    letter-spacing: .25px;
+    font-size: .66rem;
+    color: #cbd5e1;
+    text-align: center;
+}
+.stats-combined .stat-item :is(.stat-value, .stat-value-clock) {
+    font-size: 1.25rem;
+    font-variant-numeric: tabular-nums;
+}
+@container (width < 9rem) {
+    .stats-combined .stats-row { grid-template-columns: minmax(0, 1fr); }
+}
+.stats-combined .stat-item .stat-icon {
+    color: #67e8f9;
+    display: inline-flex;
+    align-items: center;
+    opacity: 1;
+}
+.stats-combined .stat-item[data-value="present"] .stat-icon { color: #6ee7b7; }
+.stats-combined .stat-item[data-value="absent"] .stat-icon { color: #fda4af; }
+.stats-combined .stat-item[data-value="overtime"] .stat-icon { color: #fde68a; }
+.stats-combined .stat-icon svg { width: 1.125rem; height: 1.125rem; stroke-width: 2.4; }
+
+/* Al relevar al selector fijo, reservar el alto real antes de los filtros. */
+.date-controls-compact.visible:not(.at-bottom) {
+    max-height: none;
+    margin-bottom: 12px;
+}
+.attendance-main:has(.date-controls-compact:not(.at-bottom)) { overflow-anchor: none; }
+.date-controls-compact.date-picker-open .attendance-floating-hours { visibility: hidden; }
+.date-controls-compact.date-picker-open .attendance-floating-date { position: relative; z-index: 1; }
+#day-view-list, #day-view-list .employee-row {
+    scroll-margin-top: calc(var(--header-height) + 144px);
 }
 
-.date-controls-compact:not(.visible):not(.date-picker-open) { visibility: hidden; }
+.att-date-picker-anchor .calendar-picker {
+    width: min(356px, calc(100vw - 24px));
+    padding: 10px;
+    background: #0f172a;
+}
+.att-date-picker-anchor :is(.calendar-days, .calendar-weekdays) {
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: 3px;
+}
+.att-date-picker-anchor .calendar-days .calendar-day {
+    box-sizing: border-box;
+    min-width: 0 !important;
+    width: 100%;
+    aspect-ratio: auto;
+    min-height: 44px;
+    padding: 0;
+    font-variant-numeric: tabular-nums;
+}
+.att-date-picker-anchor .calendar-title {
+    padding-inline: 4px;
+    min-width: 0;
+    text-align: center;
+    overflow-wrap: anywhere;
+}
+.att-date-picker-anchor .calendar-weekday {
+    color: #cbd5e1;
+    font-size: min(.75rem, 3.6vw);
+}
+.att-date-picker-anchor .calendar-nav { flex-shrink: 0; }
+@media (max-width: 600px) and (max-height: 740px) {
+    .att-date-picker-anchor .calendar-header { margin-bottom: 4px; }
+    .att-date-picker-anchor .calendar-weekdays { margin-bottom: 4px; }
+    .attendance-toolbar.date-picker-open .calendar-picker,
+    .date-controls-compact.date-picker-open .calendar-picker {
+        padding-block: 6px;
+        max-height: max(140px, calc(100dvh - var(--header-height, 85px) - 164px));
+    }
+}
+.att-date-picker-anchor .calendar-day-other { color: #94a3b8; opacity: 1; }
+
+.att-date-value .att-number, .att-stepper-value .att-number {
+    display: inline-block;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+    vertical-align: bottom;
+    overflow: hidden;
+}
+.att-digit, .att-word { display: inline-block; }
+.att-digit[data-previous] { position: relative; }
+.att-digit[data-previous]::before {
+    content: attr(data-previous) / "";
+    position: absolute;
+    inset-inline-start: 0;
+    bottom: 100%;
+}
+.att-digit[data-down]::before { bottom: -100%; }
+@media (prefers-reduced-motion: no-preference) {
+    .date-controls-compact.visible:not(.at-bottom) .attendance-floating-date,
+    .date-controls-compact.visible .attendance-floating-hours {
+        animation: att-controls-in 180ms ease-out;
+    }
+    :is(.attendance-toolbar, .date-controls-compact) :is(.stepper-btn, .pill-btn):active {
+        transform: scale(.91);
+    }
+}
+@keyframes att-controls-in {
+    from { opacity: 0; transform: translateY(-6px); }
+    to { opacity: 1; transform: translateY(0); }
+}
+@media (prefers-reduced-motion: reduce) {
+    :is(.attendance-toolbar, .date-controls-compact) :is(.calendar-picker, .stepper-btn, .pill-btn) {
+        animation: none;
+        transition: none;
+    }
+    :is(.attendance-toolbar, .date-controls-compact) :is(.stepper-btn, .pill-btn):active { transform: none; }
+}
