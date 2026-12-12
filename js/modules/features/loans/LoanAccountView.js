@@ -178,6 +178,7 @@ export function LoanAccountDetail(emp) {
                 <span class="la-hub__lab">Debe en total · ${summary.count} préstamo${summary.count === 1 ? '' : 's'} abierto${summary.count === 1 ? '' : 's'}</span>
                 ${chip || '<span></span>'}
                 <span class="la-hub__big">${M(summary.balance)}</span>
+                ${summary.unallocatedCredit>0?`<div class="la-t-warn" role="note"><b>Crédito no aplicado: ${M(summary.unallocatedCredit)}</b><small>Requiere revisión; no reduce otras deudas automáticamente.</small></div>`:''}
                 <div class="la-hub__bar">${splitBar(paid, summary, { big: true })}</div>
                 ${historyDays ? `<button type="button" class="la-link la-hub__hist" data-app-fn="toggleLoanHistory" data-arg="${escapeAttr(historyScope)}" aria-expanded="${historyOpen}">${historyOpen ? '▾ Ocultar historial' : `▸ Ver historial (${historyDays})`}</button>` : ''}
             </div>

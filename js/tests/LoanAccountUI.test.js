@@ -431,3 +431,31 @@ describe('Alcance de movimientos agrupados', () => {
         expect(JSON.stringify(emp)).toBe(snapshot);
     });
 });
+
+test('the real account form retains request identity and rejects a retried submitted draft',()=>{
+    const {emp}=seed();
+    laOpen('pay');laField('amount','3000');
+    const draft=JSON.parse(JSON.stringify(state.loansLedger.account.modal));
+    expect(draft.requestId).toEqual(expect.any(String));
+    laSave();
+    expect(emp.loans.flatMap(l=>l.payments).filter(p=>p.accountTxId===draft.requestId)).toHaveLength(5);
+    const before=JSON.parse(JSON.stringify(emp.loans));
+    state.loansLedger.account.modal=draft;
+    laSave();
+    expect(window.showAlert).toHaveBeenCalledWith(expect.stringContaining('ya está registrada'),'error');
+    expect(JSON.parse(JSON.stringify(emp.loans))).toEqual(before);
+    expect(state.loansLedger.account.modal.requestId).toBe(draft.requestId);
+    laClose();laOpen('pay');
+    expect(state.loansLedger.account.modal.requestId).not.toBe(draft.requestId);
+});
+test('credit is visible separately from outstanding debt in the actual account view',()=>{
+    const {emp}=seed();
+    const disputed=createLoan(emp,{principal:1000,interestRate:0,startDate:'2026-08-01'});
+    const stored=emp.loans.find(l=>l.id===disputed.id);
+    stored.status='paid';
+    stored.payments=[{id:'a',amount:700,date:'2026-08-15'},{id:'b',amount:600,date:'2026-08-16'}];
+    const t=text();
+    expect(t).toContain('Crédito no aplicado: $300.00');
+    expect(t).toContain('no reduce otras deudas automáticamente');
+    expect(t).toContain('$12,600.00');
+});

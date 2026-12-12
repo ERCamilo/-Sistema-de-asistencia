@@ -127,6 +127,30 @@ function mergeLoan(winnerLoan, loserLoan, serverLoan, localLoan) {
         const l = localLoan?.[field];
         out[field] = unionById(s, l);
     });
+    // Keep this writer pure and independent of payroll UI initialization.
+    // Only derive a settlement for a simple, unchanged contract whose
+    // complete positive, dated payment evidence reaches its original due.
+    // Refinancing, edits, adjustments and historical closures need a more
+    // specific conflict policy; do not infer a new close in those cases.
+    const terms=['principal','interestRate','interestIncluded','startDate','installmentMode'];
+    const sameTerms=terms.every(key=>(serverLoan[key]??null)===(localLoan[key]??null));
+    const live=out.payments.filter(p=>!p.voided);
+    if(out.status==='active'&&sameTerms&&!out.deletionConflict&&!out.closure&&!out.consolidatedIntoLoanId&&
+        !out.consolidatedFromLoanIds?.length&&!out.consolidationUndone&&!out.closureHistory?.length&&
+        !out.refinancings.length&&!out.edits.length&&Number.isFinite(out.principal)&&out.principal>0&&
+        Number.isFinite(out.interestRate)&&out.interestRate>=0&&/^\d{4}-\d{2}-\d{2}$/.test(out.startDate||'')&&live.length&&
+        live.every(p=>!p.adjustment&&!p.convertedFrom&&Number.isFinite(p.amount)&&p.amount>0&&
+            /^\d{4}-\d{2}-\d{2}$/.test(p.date||'')&&p.date>=out.startDate)){
+        const cents=value=>Math.round((value+Number.EPSILON)*100);
+        const due=cents(out.principal+(out.interestIncluded?0:out.principal*out.interestRate/100));
+        const paid=live.reduce((sum,p)=>sum+cents(p.amount),0);
+        if(Number.isSafeInteger(due)&&Number.isSafeInteger(paid)&&due>0&&paid>=due){
+            out.status='paid';
+            const settledAt=live.reduce((latest,p)=>Math.max(latest,Number(p.recordedAt)||0),0);
+            out.closedAt=settledAt>0?settledAt:null;
+            out.closedBy=null; // merged facts, not a new human action
+        }
+    }
     return out;
 }
 

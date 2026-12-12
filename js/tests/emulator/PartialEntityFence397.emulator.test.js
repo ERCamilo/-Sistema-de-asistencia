@@ -11,7 +11,8 @@ if(HOST){
     globalThis.__SA_FIRESTORE_SDK__=sdk;sdk.setLogLevel('silent');
 }
 // Browser-only UI modules attach their singleton here; no DOM is rendered.
-if(!globalThis.window)globalThis.window={location:{host:HOST}};
+// Node EventTarget provides real listener semantics for the account domain imports.
+if(!globalThis.window)globalThis.window=Object.assign(new EventTarget(),{location:{host:HOST}});
 if(!globalThis.crypto?.subtle)globalThis.crypto=require('node:crypto').webcrypto;
 if(!globalThis.localStorage){
     const values=new Map();
@@ -39,6 +40,7 @@ suite('F02.4d: real Firestore transaction fence and account rules',()=>{
                 service:require('../../modules/services/FirebaseService.js').default,
                 payroll:require('../../modules/features/payroll/PayrollClosureRepository.js').PayrollClosureRepository,
                 payrollEvidence:require('../../modules/features/payroll/PayrollClosureMerge.js').payrollPaymentEvidence,
+                loanAccount:require('../../modules/features/loans/LoanAccount.js'),
                 cash:require('../../modules/services/PettyCashRepository.js').PettyCashRepository,
                 voidClosure:require('../../modules/features/payroll/PayrollClosure.js').voidPayrollClosure,
                 closureSnapshot:require('../../modules/features/payroll/PayrollClosure.js').buildPayrollClosureSnapshot,
@@ -202,6 +204,27 @@ suite('F02.4d: real Firestore transaction fence and account rules',()=>{
         await a.employees.saveOne(paid,{mergeRemote:true});
         expect((await sdk.getDocFromServer(ref(b,'employees'))).data().loans.find(l=>l.id==='l1')).toEqual(result.loans.find(l=>l.id==='l1'));
         expect((await sdk.getDocFromServer(ref(other,'employees',OTHER))).data().name).toBe('Other owner');
+    });
+    test.each([false,true])('two real clients merge payments with exact separate credit, reject recorded request after reload, reverse=%s',async reverse=>{
+        const a=client(),b=client();
+        const base={id:'e1',name:'Fixture',updatedAt:100,loans:[{id:'l1',principal:1000,interestRate:0,startDate:'2026-08-01',status:'active',payments:[],updatedAt:100},
+            {id:'l2',principal:500,interestRate:0,startDate:'2026-08-01',status:'active',payments:[],updatedAt:100}]};
+        const x=JSON.parse(JSON.stringify(base)),y=JSON.parse(JSON.stringify(base));
+        a.loanAccount.recordAccountPayment(x,{amount:700.12,date:'2026-08-15',accountTxId:'request-a'});
+        b.loanAccount.recordAccountPayment(y,{amount:600.34,date:'2026-08-16',accountTxId:'request-b'});
+        await sdk.setDoc(ref(b,'employees'),reverse?x:y);
+        await a.employees.saveOne(reverse?y:x,{mergeRemote:true});
+        const stored=(await sdk.getDocFromServer(ref(b,'employees'))).data();
+        expect(stored.loans.find(l=>l.id==='l1').status).toBe('paid');
+        expect(stored.loans.find(l=>l.id==='l1').payments).toHaveLength(2);
+        expect(b.loanAccount.getAccountSummary(stored)).toMatchObject({balance:500,unallocatedCredit:300.46});
+        const before=JSON.parse(JSON.stringify(stored));
+        expect(()=>b.loanAccount.recordAccountPayment(stored,{amount:100,date:'2026-08-16',accountTxId:'request-a'})).toThrow();
+        expect(stored).toEqual(before);
+        await a.employees.saveOne(reverse?y:x,{mergeRemote:true});
+        const retried=(await sdk.getDocFromServer(ref(b,'employees'))).data();
+        expect(b.loanAccount.getAccountSummary(retried)).toMatchObject({balance:500,unallocatedCredit:300.46});
+        expect(retried.loans.find(l=>l.id==='l2').payments).toEqual([]);
     });
     test('migration conflict retains legacy authority and confirmed copies; exact retry completes',async()=>{
         const a=client(),b=client();

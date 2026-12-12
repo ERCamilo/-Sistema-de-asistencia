@@ -256,7 +256,11 @@ export function getAccountSummary(emp, options = {}) {
         .filter(item => item.balance > 0.004)
         .sort((a, b) => String(a.loan.startDate || '').localeCompare(String(b.loan.startDate || '')) || a.number - b.number);
     const sum = key => round2(loans.reduce((total, item) => total + item[key], 0));
-    return { loans, count: loans.length, capital: sum('capital'), interest: sum('interest'), balance: sum('balance') };
+    // Credit is reported separately from debt. Never apply it to another loan
+    // merely because the account contains an outstanding balance.
+    const unallocatedCredit=round2(all.filter(loan=>loan.status!==LOAN_STATUS.WRITTEN_OFF||loan.deletionConflict)
+        .reduce((total,loan)=>total+replayLoan(loan).credit,0));
+    return { loans, count: loans.length, capital: sum('capital'), interest: sum('interest'), balance: sum('balance'), unallocatedCredit };
 }
 
 // ─── Abonos ──────────────────────────────────────────────────────────────────
@@ -302,6 +306,25 @@ function paymentParams(params, part, txId, origin) {
     return out;
 }
 
+// A request is an identity, not a date/amount similarity. Retain the
+// protection even when every original part was voided or reallocated.
+export function newPaymentRequestId(){
+    const random=globalThis.crypto;
+    if(!random?.getRandomValues)throw Error('No se pudo generar la identidad del abono.');
+    return 'ACCT-'+Array.from(random.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+}
+
+function assertUnusedPaymentRequest(emp,requestId){
+    if(typeof requestId!=='string'||!requestId.trim()||requestId.trim()!==requestId)
+        throw Object.assign(Error('Identificador del abono inválido.'),{code:'failed-precondition'});
+    for(const loan of emp?.loans||[]){
+        for(const item of [...(loan.payments||[]),...(loan.refinancings||[])]){
+            if(String(item.id)===requestId||String(item.accountTxId??'')===requestId)
+                throw Object.assign(Error('Esta operación ya está registrada o requiere revisión. No se ha creado otro abono.'),{code:'failed-precondition'});
+        }
+    }
+}
+
 /**
  * Abono a la cuenta. Crea un abono por préstamo tocado, todos con el mismo
  * accountTxId. No acepta más de lo que debe (el saldo a favor llega después).
@@ -311,10 +334,11 @@ export function recordAccountPayment(emp, params = {}, options = {}) {
     const amount = round2(Number(params.amount));
     if (!(amount > 0)) throw new Error('El abono debe ser mayor a 0');
     if (!ISO_DAY.test(String(params.date || ''))) throw new Error('La fecha del abono es obligatoria');
+    const txId = params.accountTxId ?? newPaymentRequestId();
+    assertUnusedPaymentRequest(emp,txId);
     const { parts, excess } = previewAccountPayment(emp, amount, options);
     if (!parts.length) throw new Error('La cuenta no tiene saldo pendiente');
     if (excess > 0.01) throw new Error(`El abono pasa de lo que debe por ${excess.toFixed(2)}`);
-    const txId = params.accountTxId || genId('ACCT');
     const payments = withRollback(emp, () => parts.map(part =>
         recordPayment(emp, part.loanId, paymentParams(params, part, txId, MOVEMENT_ORIGIN.ACCOUNT), options)));
     return { accountTxId: txId, payments, parts };
@@ -322,13 +346,15 @@ export function recordAccountPayment(emp, params = {}, options = {}) {
 
 /** Abono hecho en un solo préstamo: guarda su reparto y el origen «directo». */
 export function recordDirectPayment(emp, loanId, params = {}, options = {}) {
+    assertLoanEmployeeInScope(emp, scopeOf(options), 'LoanAccount.recordDirectPayment');
+    if(params.id!=null)assertUnusedPaymentRequest(emp,params.id);
     const loan = findLoan(emp, loanId);
     const pending = getLoanPending(findLoan(readLoanEmployee(emp), loanId));
     const amount = round2(Number(params.amount));
     const interest = round2(Math.min(amount, pending.interest));
     const part = { loanId: loan.id, amount, interest, capital: round2(Math.max(0, amount - interest)) };
     const origin = params.source === 'payroll' ? MOVEMENT_ORIGIN.PAYROLL : MOVEMENT_ORIGIN.DIRECT;
-    return recordPayment(emp, loan.id, paymentParams(params, part, null, origin), options);
+    return recordPayment(emp, loan.id, {...paymentParams(params, part, null, origin),...(params.id!=null?{id:params.id}:{})}, options);
 }
 
 // ─── Refinanciamiento ────────────────────────────────────────────────────────
