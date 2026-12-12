@@ -56,6 +56,7 @@ function workRestDayFactor(employee, position, record) {
 // ============================================
 const _ACTION_MAP = {
     'toggle-attendance-virtual': () => virtualAttendance.toggle(),
+    'jump-to-attendance-list': () => focusAttendanceList(),
     'change-date': (delta) => window.changeDate?.(parseFloat(delta)),
     'change-period-page': (delta) => window.changePeriodPage?.(parseInt(delta, 10)),
     'change-view-mode': (mode) => window.changeViewMode?.(mode),
@@ -85,6 +86,13 @@ const _ACTION_MAP = {
     'clear-visible-attendance': () => window.clearVisibleAttendance?.(),
     'open-mini-attendance-import': () => window.openMiniAttendanceImport?.()
 };
+
+function focusAttendanceList() {
+    const list = document.getElementById('day-view-list');
+    if (!list) return;
+    list.focus({ preventScroll: true });
+    list.scrollIntoView({ block: 'start', behavior: 'instant' });
+}
 
 function _handleAttendanceClick(e) {
     if (e.target.closest('.calendar-picker')) return;
@@ -401,6 +409,7 @@ export function DateControls() {
         <div class="att-attendance-toolbar attendance-toolbar glass-effect ${showPicker ? 'date-picker-open' : ''}">
 
             ${renderAttendanceModeSelector()}
+            ${state.viewMode === 'day' ? '<button type="button" class="btn att-jump-to-list" data-att-action="jump-to-attendance-list" aria-controls="day-view-list">Ir a empleados</button>' : ''}
 
             <!-- 2. NIVEL MEDIO: Nav Pill (Fecha) -->
                 ${navPillSelectorDeFecha(isToday, displayText, datePickerHTML)}

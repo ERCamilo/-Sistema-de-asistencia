@@ -4997,3 +4997,66 @@ button:is(.employee-name, .employee-compact-name, .week-employee-name, .week-che
 }
 .att-virtual-spacer[data-height="0"] { display: none; }
 .att-virtual-toggle { margin-block: 6px; justify-self: start; min-height: 44px; }
+
+/* Run 5 review: one floating surface, centered accessible hour controls. */
+.date-controls-compact .attendance-floating-date .pill-nav {
+    background: transparent;
+    border: 0;
+    box-shadow: none;
+    padding: 0;
+    margin: 0 auto !important;
+}
+.date-controls-compact button.att-pill-display {
+    background: transparent;
+    border: 0;
+    min-height: 44px;
+}
+.date-controls-compact .pill-btn { min-width: 44px; min-height: 44px; }
+.attendance-floating-hours { width: max-content; }
+.attendance-floating-hours .stepper-container {
+    display: grid;
+    grid-template-columns: 44px minmax(50px, auto) 44px;
+    height: auto;
+    min-height: 50px;
+    background: #1e293b;
+}
+.attendance-floating-hours .stepper-btn {
+    width: 44px !important;
+    height: 44px !important;
+}
+.attendance-floating-hours .stepper-value {
+    padding: 0 6px !important;
+    min-width: 50px !important;
+}
+.attendance-floating-hours .att-stepper-value.is-base { color: #6ee7b7; }
+.attendance-floating-hours .att-stepper-value.is-above { color: #67e8f9; }
+.attendance-floating-hours .att-stepper-value.is-below { color: #fca5a5; }
+.attendance-bulk-btn-present > .attendance-bulk-count {
+    color: #fff;
+    background: #14532d;
+}
+
+.attendance-date-status {
+    position: fixed;
+    z-index: 1600;
+    top: calc(var(--header-height) + 8px);
+    left: 50%;
+    transform: translateX(-50%);
+    padding: 8px 16px;
+    border-radius: 12px;
+    background: #1e293b;
+    color: #f8fafc;
+    pointer-events: none;
+}
+
+.att-jump-to-list { display: none; }
+@media (max-width: 1023px) {
+    .att-jump-to-list {
+        display: block;
+        min-height: 44px;
+        margin: 0 auto 8px;
+    }
+    #day-view-list { scroll-margin-top: calc(var(--header-height) + 12px); }
+}
+
+.date-controls-compact:not(.visible):not(.date-picker-open) { visibility: hidden; }

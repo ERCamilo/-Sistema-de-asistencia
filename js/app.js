@@ -553,7 +553,7 @@ const attendanceDateManager = new AttendanceDateManager(state, saveApplicationDa
 // PUENTES GLOBALES PARA ASISTENCIA
 window.toggleDatePicker = (target, force) => attendanceDateManager.togglePicker(target, force);
 window.changeDate = (delta) => attendanceDateManager.changeDate(delta);
-window.selectAttendanceDate = (date) => attendanceDateManager.selectDate(date);
+window.selectAttendanceDate = (date) => navigateAttendanceDate(getDateKey(date), { closePicker: true });
 window.goToToday = () => attendanceDateManager.setToday();
 
 window.DatePicker = (target) => {
@@ -2291,96 +2291,141 @@ window.restoreSnapshot = async (snapshotId) => {
 };
 
 
-async function _ensureSelectedAttendanceRange() {
-    const selected = getDateKey(state.selectedDate);
+function selectedAttendanceRange(date) {
+    const selected = getDateKey(date);
     const days = state.viewMode === 'week' ? getPeriodViewDates(selected).dates : [selected];
     const detailStart = usesAttendanceDetailPanel(window.innerWidth)
         ? resolveAttendanceDetailRange(getActivePayrollSettings(state).payPeriod, selected).periodStart
         : selected;
     const startDate = days[0] < detailStart ? days[0] : detailStart;
     const endDate = days[days.length - 1];
+    return { startDate, endDate };
+}
+
+function isSelectedAttendanceRangeCached({ startDate, endDate }) {
     const [cachedStart, cachedEnd] = String(state._currentSubRange || '').split('_');
-    if (cachedStart && startDate >= cachedStart && endDate <= cachedEnd) return true;
+    return cachedStart && startDate >= cachedStart && endDate <= cachedEnd;
+}
+
+async function _ensureSelectedAttendanceRange(date = state.selectedDate) {
+    const range = selectedAttendanceRange(date);
+    if (isSelectedAttendanceRangeCached(range)) return true;
+    const { startDate, endDate } = range;
 
     try {
         await ensureAttendanceRange(startDate, endDate);
         return true;
     } catch (error) {
         console.warn('No se pudo cargar el rango histórico solicitado:', error);
-        showNotification('No se pudo cargar el período completo. Se muestran los datos disponibles en este dispositivo.', 'error');
+        showNotification('No se pudo cargar el período completo. Se conserva la fecha y los datos disponibles.', 'error');
         return false;
     }
 }
 
-window.changeDate = async (days) => {
-    window.showLoader?.(true);
-
-    // Delay de 50ms para asegurar que el navegador pinte el loader antes del bloqueo de JS
-    setTimeout(async () => {
-        let nextDate;
-        // Si estamos en vista semanal/período, avanzar por el bloque correspondiente
-        if (state.viewMode === 'week') {
-            const periodInfo = typeof window.getPeriodViewDates === 'function' ? window.getPeriodViewDates(state.selectedDate) : null;
-            if (periodInfo?.isPeriodSubdivision) {
-                const currentIdx = periodInfo.subdivisionIndex || 0;
-                const targetIdx = currentIdx + days;
-                if (targetIdx >= 0 && targetIdx < periodInfo.totalSubdivisions) {
-                    // Dentro del mismo período: saltar al inicio de la subdivisión destino
-                    nextDate = DateUtils.addDays(periodInfo.cycleStart, targetIdx * 7);
-                } else if (days > 0) {
-                    // Fin del período: avanzar a la primera subdivisión del siguiente ciclo de nómina
-                    nextDate = DateUtils.addDays(periodInfo.cycleStart, periodInfo.totalPeriodDays);
-                } else {
-                    // Inicio del período: retroceder a la última subdivisión del período anterior
-                    const prevCycleLastDay = DateUtils.addDays(periodInfo.cycleStart, -1);
-                    const prevInfo = typeof window.getPeriodViewDates === 'function' ? window.getPeriodViewDates(prevCycleLastDay) : null;
-                    nextDate = prevInfo?.periodStart || prevCycleLastDay;
-                }
+function resolveNextAttendanceDate(days) {
+    let nextDate;
+    // Si estamos en vista semanal/período, avanzar por el bloque correspondiente
+    if (state.viewMode === 'week') {
+        const periodInfo = typeof window.getPeriodViewDates === 'function' ? window.getPeriodViewDates(state.selectedDate) : null;
+        if (periodInfo?.isPeriodSubdivision) {
+            const currentIdx = periodInfo.subdivisionIndex || 0;
+            const targetIdx = currentIdx + days;
+            if (targetIdx >= 0 && targetIdx < periodInfo.totalSubdivisions) {
+                // Dentro del mismo período: saltar al inicio de la subdivisión destino
+                nextDate = DateUtils.addDays(periodInfo.cycleStart, targetIdx * 7);
+            } else if (days > 0) {
+                // Fin del período: avanzar a la primera subdivisión del siguiente ciclo de nómina
+                nextDate = DateUtils.addDays(periodInfo.cycleStart, periodInfo.totalPeriodDays);
             } else {
-                const stepDays = periodInfo?.hasPagination ? 21 : (periodInfo?.dates?.length || 7);
-                nextDate = DateUtils.addDays(state.selectedDate, days * stepDays);
+                // Inicio del período: retroceder a la última subdivisión del período anterior
+                const prevCycleLastDay = DateUtils.addDays(periodInfo.cycleStart, -1);
+                const prevInfo = typeof window.getPeriodViewDates === 'function' ? window.getPeriodViewDates(prevCycleLastDay) : null;
+                nextDate = prevInfo?.periodStart || prevCycleLastDay;
             }
         } else {
-            nextDate = DateUtils.addDays(state.selectedDate, days);
+            const stepDays = periodInfo?.hasPagination ? 21 : (periodInfo?.dates?.length || 7);
+            nextDate = DateUtils.addDays(state.selectedDate, days * stepDays);
         }
+    } else {
+        nextDate = DateUtils.addDays(state.selectedDate, days);
+    }
 
+    return nextDate;
+}
+
+let attendanceDatePending = false;
+let attendanceDateLoading = false;
+
+function setAttendanceDateBusy(busy, showStatus = busy) {
+    const split = document.querySelector('.attendance-split');
+    const previous = document.getElementById('attendance-date-status');
+    if (!split) { previous?.remove(); return; }
+    split.inert = busy;
+    split.setAttribute('aria-busy', String(busy));
+    if (!busy || !showStatus) { previous?.remove(); return; }
+    if (previous) return;
+    const status = document.createElement('div');
+    status.id = 'attendance-date-status';
+    status.className = 'attendance-date-status';
+    status.setAttribute('role', 'status');
+    status.textContent = 'Cargando fecha…';
+    split.before(status);
+}
+
+function renderAttendanceDate() {
+    return new Promise(resolve => {
+        eventBus.once('render:complete', resolve);
+        render();
+    });
+}
+
+async function navigateAttendanceDate(nextDate, { closePicker = false, today = false, detail = false } = {}) {
+    if (attendanceDatePending) return;
+    const context = JSON.stringify([auth.currentUser?.uid, peekEntityScope(), state.activeTab, state.viewMode, state.selectedDate]);
+    const needsRange = !isSelectedAttendanceRangeCached(selectedAttendanceRange(nextDate));
+    const focused = document.activeElement;
+    attendanceDatePending = true;
+    attendanceDateLoading = needsRange;
+    let locked = needsRange;
+    try {
+        if (needsRange) setAttendanceDateBusy(true);
+        const ok = await _ensureSelectedAttendanceRange(nextDate);
+        if (!ok || context !== JSON.stringify([auth.currentUser?.uid, peekEntityScope(), state.activeTab, state.viewMode, state.selectedDate])) return;
+        locked = true;
+        setAttendanceDateBusy(true, needsRange);
         stateManager.batchSetState(() => {
             state.selectedDate = nextDate;
+            if (today) state.today = nextDate;
+            if (detail) {
+                state.attendanceDetailCalendarMonth = new Date(nextDate.getFullYear(), nextDate.getMonth(), 1);
+                state.attendanceDetailPanelTab = 'hours';
+            }
+            if (closePicker) {
+                state.showDatePicker = false;
+                state.datePickerTarget = null;
+            }
         });
-
-        // ✅ Guardar cambios
         saveApplicationData();
-
-        await _ensureSelectedAttendanceRange();
-        // ⚡ OPTIMIZACIÓN ZONAL: Actualizar suscripción por rango
         window.updateAttendanceSubscription?.();
+        attendanceDateLoading = false;
+        await renderAttendanceDate();
+    } finally {
+        attendanceDatePending = false;
+        attendanceDateLoading = false;
+        if (locked) {
+            setAttendanceDateBusy(false);
+            if (focused?.isConnected && state.activeTab === 'attendance' && document.activeElement === document.body) {
+                focused.focus({ preventScroll: true });
+            }
+        }
+    }
+}
 
-        render();
-        
-        // Liberar bloqueo tras el renderizado
-        window._isNavigating = false;
-        window.hideLoader?.();
-    });
-};
+window.changeDate = async (days) => navigateAttendanceDate(resolveNextAttendanceDate(days));
 
 window.changePeriodPage = async (delta) => {
-    window.showLoader?.(true);
-
-    setTimeout(async () => {
-        const isMobile = typeof window !== 'undefined' && typeof window.innerWidth === 'number' && window.innerWidth < 1024;
-        const jumpDays = (parseInt(delta, 10) || 0) * (isMobile ? 7 : 21);
-        stateManager.batchSetState(() => {
-            state.selectedDate = DateUtils.addDays(state.selectedDate, jumpDays);
-        });
-
-        saveApplicationData();
-        await _ensureSelectedAttendanceRange();
-        window.updateAttendanceSubscription?.();
-
-        render();
-        window._isNavigating = false;
-        window.hideLoader?.();
-    });
+    const jumpDays = (parseInt(delta, 10) || 0) * (window.innerWidth < 1024 ? 7 : 21);
+    return navigateAttendanceDate(DateUtils.addDays(state.selectedDate, jumpDays));
 };
 
 window.changeAttendanceWeekSpan = async (val) => {
@@ -2398,27 +2443,7 @@ window.changeAttendanceWeekSpan = async (val) => {
     });
 };
 
-window.goToToday = () => {
-    window.showLoader?.(true);
-
-    setTimeout(async () => {
-        state.selectedDate = DateUtils.today();
-        state.today = DateUtils.today(); // Actualizar today también
-
-        // ✅ Guardar cambios
-        saveApplicationData();
-
-        await _ensureSelectedAttendanceRange();
-        // ⚡ OPTIMIZACIÓN ZONAL: Actualizar suscripción por rango
-        window.updateAttendanceSubscription?.();
-
-        render();
-        
-        // Liberar bloqueo tras el renderizado
-        window._isNavigating = false;
-        window.hideLoader?.();
-    });
-};
+window.goToToday = () => navigateAttendanceDate(DateUtils.today(), { today: true });
 
 window.changeViewMode = (mode) => {
     window.showLoader?.(true);
@@ -2466,24 +2491,7 @@ window.changeDatePickerMonth = (delta) => {
     render();
 };
 
-window.selectDate = async (isoDate) => {
-    // Convertir ISO string a YYYY-MM-DD
-    const dateStr = isoDate.split('T')[0];
-    state.selectedDate = dateStr;
-    state.showDatePicker = false;
-    state.datePickerTarget = null;
-
-    // ✅ Guardar cambios
-    saveApplicationData();
-
-    await _ensureSelectedAttendanceRange();
-    // ⚡ OPTIMIZACIÓN ZONAL: Actualizar suscripción por rango
-    window.updateAttendanceSubscription?.();
-
-    // Si estamos en vista semanal, mantener en esa vista
-    // La fecha seleccionada se usará para mostrar su semana
-    render();
-};
+window.selectDate = async (isoDate) => navigateAttendanceDate(isoDate.split('T')[0], { closePicker: true });
 
 // ⚡ NUEVO: Funciones para date picker de fecha de contratación
 window.changeHireDatePickerMonth = (delta) => {
@@ -4269,12 +4277,7 @@ window.changeAttendanceDetailMonth = (delta) => {
 
 window.selectAttendanceDetailDate = async (dateKey) => {
     if (!dateKey) return;
-    const selected = parseDate(dateKey);
-    state.selectedDate = selected;
-    state.attendanceDetailCalendarMonth = new Date(selected.getFullYear(), selected.getMonth(), 1);
-    state.attendanceDetailPanelTab = 'hours';
-    await _ensureSelectedAttendanceRange();
-    if (typeof window.render === 'function') window.render();
+    return navigateAttendanceDate(parseDate(dateKey), { detail: true });
 };
 
 window.updateAttendanceDetailHoursTotal = (empId) => {
@@ -7050,21 +7053,20 @@ let compactScrollY = 0;
 
 function updateCompactControlsOnScroll() {
     compactScrollFrame = null;
-    const scrollY = window.scrollY;
+    const list = document.getElementById('day-view-list');
+    const listY = list?.scrollTop || 0;
+    const scrollY = window.scrollY + listY;
     const onAttendance = state.activeTab === 'attendance';
     const compactControls = document.querySelector('.date-controls-compact');
     let show = scrollY > 200;
 
     if (show && onAttendance && state.viewMode === 'day' && !(state.isScrolled && scrollY >= compactScrollY)) {
-        const protectedElements = [
-            document.querySelector('.attendance-bulk-bar'),
-            document.querySelector('#day-view-list .employee-row')
-        ].filter(Boolean);
-        const protectedBottom = protectedElements.length
-            ? Math.max(...protectedElements.map(element => element.getBoundingClientRect().bottom))
-            : Number.NEGATIVE_INFINITY;
+        const bulkBottom = document.querySelector('.attendance-bulk-bar')?.getBoundingClientRect().bottom ?? -Infinity;
+        const firstBottom = listY > 0
+            ? list.getBoundingClientRect().top
+            : list?.querySelector('.employee-row')?.getBoundingClientRect().bottom ?? -Infinity;
         const safeTop = compactControls ? parseFloat(getComputedStyle(compactControls).top) || 0 : 0;
-        show = shouldShowCompactDayControls({ scrollY, safeTop, protectedBottom });
+        show = shouldShowCompactDayControls({ scrollY, safeTop, protectedBottom: Math.max(bulkBottom, firstBottom) });
     }
 
     stateManager.getState().isScrolled = show;
@@ -7073,14 +7075,17 @@ function updateCompactControlsOnScroll() {
     syncBackToTopForCurrentScroll();
 }
 
+function scheduleCompactControls() {
+    if (compactScrollFrame === null) compactScrollFrame = requestAnimationFrame(updateCompactControlsOnScroll);
+}
+
 function syncBackToTopForCurrentScroll() {
     const scrollY = Math.max(window.scrollY, getAttendanceScrollOffset(document));
     syncBackToTop(document, { enabled: state.settings?.scrollTopButton === true, scrollY });
 }
 
-window.addEventListener('scroll', () => {
-    if (compactScrollFrame === null) compactScrollFrame = requestAnimationFrame(updateCompactControlsOnScroll);
-}, { passive: true });
+window.addEventListener('scroll', scheduleCompactControls, { passive: true });
+window.addEventListener('resize', scheduleCompactControls, { passive: true });
 
 // [LEGACY ONBOARDING REMOVED — v2 live: ver modules/ui/onboarding/OnboardingPreview.js]
 
@@ -8244,8 +8249,9 @@ function initBackToTop() {
     document.body.appendChild(btn);
     // Oculto salvo que el ajuste `scrollTopButton` esté activo.
     document.addEventListener('scroll', event => {
-        if (event.target.id === 'day-view-list') syncBackToTopForCurrentScroll();
+        if (event.target.id === 'day-view-list') scheduleCompactControls();
     }, { capture: true, passive: true });
-    eventBus.on('render:complete', syncBackToTopForCurrentScroll);
+    eventBus.on('render:complete', scheduleCompactControls);
+    eventBus.on('render:complete', () => { if (attendanceDateLoading) setAttendanceDateBusy(true); });
     syncBackToTopForCurrentScroll();
 }

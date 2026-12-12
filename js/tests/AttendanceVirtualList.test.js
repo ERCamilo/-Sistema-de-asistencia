@@ -4,6 +4,9 @@ describe('S9 adaptive window', () => {
     test('only large two-column desktop lists with supported CSS are eligible', () => {
         const base = { count: 560, columns: 2, desktop: true, supported: true };
         expect(virtualAttendanceEligible(base)).toBe(true);
+        for (const count of [239, 240, 241]) {
+            expect(virtualAttendanceEligible({ ...base, count })).toBe(count >= 240);
+        }
         for (const override of [{ count: 140 }, { columns: 1 }, { desktop: false }, { supported: false }]) {
             expect(virtualAttendanceEligible({ ...base, ...override })).toBe(false);
         }

@@ -259,8 +259,8 @@ test('carga los días visibles y el inicio del ciclo si la tabla está en una p�
     raw.selectedDate = '2026-12-01';
     raw.settings.payPeriod = { periodStart: '2026-11-04', periodLength: 31 };
     raw._currentSubRange = '2026-12-01_2026-12-31';
-    const start = source.indexOf('async function _ensureSelectedAttendanceRange()');
-    const end = source.indexOf('window.changeDate =', start);
+    const start = source.indexOf('function selectedAttendanceRange(');
+    const end = source.indexOf('function resolveNextAttendanceDate(', start);
     const fetchRange = jest.fn();
     const deps = {
         state, getDateKey, getPeriodViewDates, usesAttendanceDetailPanel,

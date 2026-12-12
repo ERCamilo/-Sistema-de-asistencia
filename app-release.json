@@ -1,6 +1,15 @@
 {
-  "version": "1.7.183",
+  "version": "1.7.184",
   "changelog": [
+    {
+      "version": "1.7.184",
+      "date": "2026-12-11",
+      "title": "Controles de asistencia más accesibles",
+      "items": [
+        "Se corrigen bordes, alineación y contraste de los controles flotantes, y se facilita llegar a los empleados en móvil.",
+        "Cambiar de fecha conserva la pantalla y muestra un aviso discreto solo al cargar un rango pendiente."
+      ]
+    },
     {
       "version": "1.7.183",
       "date": "2026-12-11",
