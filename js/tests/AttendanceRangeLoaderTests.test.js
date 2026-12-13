@@ -72,26 +72,6 @@ describe('AttendanceRangeLoader', () => {
         expect(deps.writeAttendance).not.toHaveBeenCalled();
     });
 
-    test('does not mutate state or IndexedDB when the cloud read fails', async () => {
-        const { loader, deps, getAttendance } = makeHarness({
-            fetchRange: jest.fn().mockRejectedValue(new Error('offline'))
-        });
-
-        await expect(loader.ensureRange('2026-01-01', '2026-01-31')).rejects.toThrow('offline');
-
-        expect(getAttendance()['e1-2026-01-10'].lastAccessed).toBe(100);
-        expect(deps.writeAttendance).not.toHaveBeenCalled();
-        expect(deps.persistRecords).not.toHaveBeenCalled();
-    });
-
-    test('can load the complete history for destructive integrity checks', async () => {
-        const { loader, deps } = makeHarness();
-        await loader.ensureAll();
-        expect(deps.fetchRange).toHaveBeenCalledWith(null, null);
-        expect(deps.persistRecords).toHaveBeenCalledWith([
-            expect.objectContaining({ key: 'e1-2026-01-10', lastAccessed: 500 })
-        ]);
-    });
 });
 
 test('does not change memory or indices when IndexedDB aborts the range write', async () => {
@@ -122,4 +102,25 @@ test('publishes durable records without overwriting a concurrent in-memory edit'
     await pending;
     expect(getAttendance()[key]).toMatchObject({ updatedAt: 99, hoursWorked: 10, lastAccessed: 500 });
     expect(deps.onApplied).toHaveBeenCalledTimes(1);
+});
+
+test('can load the complete history for destructive integrity checks', async () => {
+    const { loader, deps } = makeHarness();
+    await loader.ensureAll();
+    expect(deps.fetchRange).toHaveBeenCalledWith(null, null, { requireComplete: true, allowLocalHistory: false });
+    expect(deps.persistRecords).toHaveBeenCalledWith([
+        expect.objectContaining({ key: 'e1-2026-01-10', lastAccessed: 500 })
+    ]);
+});
+
+test('does not mutate state or IndexedDB when the cloud read fails', async () => {
+    const { loader, deps, getAttendance } = makeHarness({
+        fetchRange: jest.fn().mockRejectedValue(new Error('offline'))
+    });
+
+    await expect(loader.ensureRange('2026-01-01', '2026-01-31')).rejects.toThrow('offline');
+
+    expect(getAttendance()['e1-2026-01-10'].lastAccessed).toBe(100);
+    expect(deps.writeAttendance).not.toHaveBeenCalled();
+    expect(deps.persistRecords).not.toHaveBeenCalled();
 });

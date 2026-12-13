@@ -394,7 +394,16 @@ export async function deleteEmployeeHandler(employeeId) {
     try {
         await ensureAllAttendanceHistory();
     } catch (_) {
-        window.showAlert?.('No se puede verificar el historial completo. Conéctate a Internet antes de eliminar el empleado.', 'warning');
+        Modal.confirm({
+            title: 'No se pudo verificar el historial de asistencia',
+            message: 'Comprueba la conexión o reanuda la descarga si está pausada. Después, vuelve a verificar el historial antes de eliminar el empleado.',
+            confirmText: 'Reintentar verificación',
+            cancelText: 'Cancelar',
+            type: 'warning',
+            onConfirm: () => {
+                if (state.employees.includes(emp)) void deleteEmployeeHandler(employeeId);
+            }
+        });
         return;
     }
 
@@ -404,46 +413,48 @@ export async function deleteEmployeeHandler(employeeId) {
         confirmText: 'Sí, eliminar definitivamente',
         cancelText: 'Cancelar',
         type: 'danger',
-        onConfirm: () => {
-            const empId = emp.id;
-            // Modal.confirm es async: LiveSync pudo reemplazar state.employees
-            // mientras el diálogo estaba abierto (otro dispositivo agregó un
-            // préstamo). El guard de saldo debe validar sobre datos frescos.
-            const freshEmp = state.employees.find(e => e.id === empId) || emp;
-            const r = deleteEmployeePermanently(freshEmp, {
-                enqueueTombstone: (id, deletedAt) => enqueueEmployeeTombstone(id, deletedAt),
-                removeFromState: (id) => {
-                    stateManager.batchSetState(() => {
-                        state.employees = state.employees.filter(e => e.id !== id);
-                    });
-                },
-                persist: () => saveApplicationData({ immediate: true })
-            });
-            if (!r.ok) {
-                if (window.showAlert) window.showAlert(`No se pudo eliminar: ${r.reason}`, 'warning');
-                return;
-            }
-            if (window.showAlert) window.showAlert(`${icons.get('info')} Empleado ${escapeHTML(emp.name)} eliminado`, 'success');
-            render();
-
-            // Modal EXTRA: preguntar por el historial de asistencia. Si el
-            // empleado tenía asistencia, ofrecer borrarla también (queda como
-            // registro si el usuario elige conservarla).
-            const attCount = countLiveAttendance(state.attendance, empId);
-            if (attCount > 0) {
-                Modal.confirm({
-                    title: html`${unsafeHtml(icons.get('delete'), 'IconSystem SVG')} ¿Eliminar también su historial?`,
-                    message: html`<strong>${emp.name}</strong> tiene <strong>${attCount}</strong> registro${attCount === 1 ? '' : 's'} de asistencia.<br><br>¿Querés eliminar también su historial? Si elegís "No", el empleado se elimina pero su asistencia queda como registro histórico.`,
-                    confirmText: 'Sí, eliminar historial',
-                    cancelText: 'No, conservar historial',
-                    type: 'warning'
-                }).then((alsoHistory) => {
-                    if (!alsoHistory) return;
-                    const removed = purgeEmployeeAttendanceHistory(empId);
-                    if (window.showAlert) window.showAlert(`${icons.get('info')} ${removed} registro(s) de asistencia eliminados`, 'success');
-                    render();
-                });
-            }
-        }
+        onConfirm: () => removeEmployee(emp)
     });
+}
+
+function removeEmployee(emp) {
+    const empId = emp.id;
+    // Modal.confirm es async: LiveSync pudo reemplazar state.employees
+    // mientras el diálogo estaba abierto (otro dispositivo agregó un
+    // préstamo). El guard de saldo debe validar sobre datos frescos.
+    const freshEmp = state.employees.find(e => e.id === empId) || emp;
+    const r = deleteEmployeePermanently(freshEmp, {
+        enqueueTombstone: (id, deletedAt) => enqueueEmployeeTombstone(id, deletedAt),
+        removeFromState: (id) => {
+            stateManager.batchSetState(() => {
+                state.employees = state.employees.filter(e => e.id !== id);
+            });
+        },
+        persist: () => saveApplicationData({ immediate: true })
+    });
+    if (!r.ok) {
+        if (window.showAlert) window.showAlert(`No se pudo eliminar: ${r.reason}`, 'warning');
+        return;
+    }
+    if (window.showAlert) window.showAlert(`${icons.get('info')} Empleado ${escapeHTML(emp.name)} eliminado`, 'success');
+    render();
+
+    // Modal EXTRA: preguntar por el historial de asistencia. Si el
+    // empleado tenía asistencia, ofrecer borrarla también (queda como
+    // registro si el usuario elige conservarla).
+    const attCount = countLiveAttendance(state.attendance, empId);
+    if (attCount > 0) {
+        Modal.confirm({
+            title: html`${unsafeHtml(icons.get('delete'), 'IconSystem SVG')} ¿Eliminar también su historial?`,
+            message: html`<strong>${emp.name}</strong> tiene <strong>${attCount}</strong> registro${attCount === 1 ? '' : 's'} de asistencia.<br><br>¿Querés eliminar también su historial? Si elegís "No", el empleado se elimina pero su asistencia queda como registro histórico.`,
+            confirmText: 'Sí, eliminar historial',
+            cancelText: 'No, conservar historial',
+            type: 'warning'
+        }).then((alsoHistory) => {
+            if (!alsoHistory) return;
+            const removed = purgeEmployeeAttendanceHistory(empId);
+            if (window.showAlert) window.showAlert(`${icons.get('info')} ${removed} registro(s) de asistencia eliminados`, 'success');
+            render();
+        });
+    }
 }

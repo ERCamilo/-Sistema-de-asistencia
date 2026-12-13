@@ -174,3 +174,13 @@ test('a strict navigation read does not reuse a partial read or apply a stale re
     await expect(optional).rejects.toThrow('contexto del rango');
     expect(write).not.toHaveBeenCalled();
 });
+
+
+test('full remote history rejects tentative writes and accepts a confirmed empty snapshot', async () => {
+    const pending = { ...snapshot(false), metadata: { fromCache: false, hasPendingWrites: true } };
+    const read = jest.fn().mockResolvedValueOnce(pending).mockResolvedValueOnce(snapshot(false));
+    const { service } = wireFirebase({ read });
+    const options = { requireComplete: true };
+    await expect(service.getAttendanceRange(null, null, options)).rejects.toThrow('no confirmó');
+    await expect(service.getAttendanceRange(null, null, options)).resolves.toEqual({});
+});

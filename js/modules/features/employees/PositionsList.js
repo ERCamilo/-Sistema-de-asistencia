@@ -308,24 +308,13 @@ export function cleanupPositionReferences(positionId) {
 export async function deletePosition(positionId) {
     const pos = state.positions.find(p => p.id === positionId);
     if (!pos) return;
-
-    if (pos.active) {
-        Modal.confirm({
-            title: html`${unsafeHtml(icons.get('alert'), 'IconSystem SVG')} No se puede eliminar`,
-            message: html`La posición "${pos.name}" está activa. Desactívala primero para poder eliminarla.`,
-            confirmText: 'Aceptar',
-            cancelText: 'Cerrar',
-            type: 'warning',
-            onConfirm: () => {}
-        });
-        return;
-    }
-
     const hasAssigned = state.employees.some(e => (e.positions || []).includes(pos.id));
-    if (hasAssigned) {
+    if (pos.active || hasAssigned) {
         Modal.confirm({
             title: html`${unsafeHtml(icons.get('alert'), 'IconSystem SVG')} No se puede eliminar`,
-            message: html`La posición "${pos.name}" tiene empleados asignados.`,
+            message: pos.active
+                ? html`La posición "${pos.name}" está activa. Desactívala primero para poder eliminarla.`
+                : html`La posición "${pos.name}" tiene empleados asignados.`,
             confirmText: 'Aceptar',
             cancelText: 'Cerrar',
             type: 'warning',
@@ -333,11 +322,19 @@ export async function deletePosition(positionId) {
         });
         return;
     }
-
     try {
         await ensureAllAttendanceHistory();
     } catch (_) {
-        window.showAlert?.('No se puede verificar el historial completo. Conéctate a Internet antes de eliminar la posición.', 'warning');
+        Modal.confirm({
+            title: 'No se pudo verificar el historial de asistencia',
+            message: 'Comprueba la conexión o reanuda la descarga si está pausada. Después, vuelve a verificar el historial antes de eliminar la posición.',
+            confirmText: 'Reintentar verificación',
+            cancelText: 'Cancelar',
+            type: 'warning',
+            onConfirm: () => {
+                if (state.positions.includes(pos)) void deletePosition(positionId);
+            }
+        });
         return;
     }
 
@@ -365,22 +362,24 @@ export async function deletePosition(positionId) {
         confirmText: 'Sí, eliminar',
         cancelText: 'Cancelar',
         type: 'danger',
-        onConfirm: () => {
-            // 🛡️ Clear references in historical attendance BEFORE deleting
-            // (prevents orphans flagged by validateDataIntegrity)
-            const cleaned = cleanupPositionReferences(pos.id);
-            if (cleaned > 0 && window.debug) {
-                window.debug.log(`🛡️ Limpiadas ${cleaned} referencia(s) histórica(s) de "${pos.name}" antes de eliminar`);
-            }
-
-            state.positions = state.positions.filter(p => p.id !== pos.id);
-            // 🗑️ Schema v3: borrar también el doc remoto en positions/{id}
-            // (saveMany solo hace upsert; sin esto el live-sync lo resucita).
-            enqueueCloudPositionDelete(pos.id);
-            saveApplicationData();
-            render();
-        }
+        onConfirm: () => removePosition(pos)
     });
+}
+
+function removePosition(pos) {
+    // 🛡️ Clear references in historical attendance BEFORE deleting
+    // (prevents orphans flagged by validateDataIntegrity)
+    const cleaned = cleanupPositionReferences(pos.id);
+    if (cleaned > 0 && window.debug) {
+        window.debug.log(`🛡️ Limpiadas ${cleaned} referencia(s) histórica(s) de "${pos.name}" antes de eliminar`);
+    }
+
+    state.positions = state.positions.filter(p => p.id !== pos.id);
+    // 🗑️ Schema v3: borrar también el doc remoto en positions/{id}
+    // (saveMany solo hace upsert; sin esto el live-sync lo resucita).
+    enqueueCloudPositionDelete(pos.id);
+    saveApplicationData();
+    render();
 }
 
 // Deprecated — kept as a stub for backwards-compat with app.js's

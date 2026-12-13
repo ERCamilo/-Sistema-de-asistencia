@@ -1241,7 +1241,8 @@ class FirebaseService {
             const querySnapshot = await (typeof getDocs.withPurpose==='function'?getDocs.withPurpose('attendance-range',attendanceRef):getDocs(attendanceRef));
 
             if (!_isCapturedAuthCurrent(identity)) throw new Error('La sesión de asistencia cambió durante la lectura.');
-            if (requireComplete && querySnapshot.metadata?.fromCache !== false) {
+            const unconfirmedHistory = !startDate && !endDate && querySnapshot.metadata?.hasPendingWrites;
+            if (requireComplete && (querySnapshot.metadata?.fromCache !== false || unconfirmedHistory)) {
                 throw new Error('Firebase no confirmó el rango de asistencia.');
             }
 

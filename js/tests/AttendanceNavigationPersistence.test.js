@@ -5,7 +5,7 @@ import FirebaseService from '../modules/services/FirebaseService.js';
 import indexedDB from '../modules/services/IndexedDBService.js';
 import { auth } from '../modules/data/firebase.js';
 import { stateManager } from '../modules/core/AppState.js';
-import { ensureAttendanceRange } from '../modules/services/PersistenceService.js';
+import { ensureAllAttendanceHistory, ensureAttendanceRange } from '../modules/services/PersistenceService.js';
 
 const start = '2026-12-01';
 const end = '2026-12-02';
@@ -175,5 +175,64 @@ test('the real IndexedDB transaction preserves a newer edit and rolls back every
     } finally {
         db.db?.close();
         globalThis.structuredClone = originalClone;
+    }
+});
+
+
+test.each([false, true])('complete history fails on a local read error (signed in=%s)', async signedIn => {
+    const user = auth.currentUser;
+    auth.currentUser = signedIn ? { uid: 'A' } : null;
+    FirebaseService.getAttendanceRange.mockClear();
+    indexedDB.getAttendanceByDateRange.mockRejectedValueOnce(new Error('Historial ilegible'));
+    try {
+        await expect(ensureAllAttendanceHistory()).rejects.toThrow('Historial ilegible');
+        expect(FirebaseService.getAttendanceRange).not.toHaveBeenCalled();
+    } finally { auth.currentUser = user; }
+});
+
+test.each([false, true])('complete history distinguishes confirmed empty from unconfirmed cloud (%s)', async serverFails => {
+    const user = auth.currentUser;
+    auth.currentUser = { uid: 'A' };
+    indexedDB.getAttendanceByDateRange.mockResolvedValueOnce([]);
+    if (serverFails) FirebaseService.getAttendanceRange.mockRejectedValueOnce(new Error('Servidor no confirmó el historial'));
+    else FirebaseService.getAttendanceRange.mockResolvedValueOnce({});
+    try {
+        if (serverFails) await expect(ensureAllAttendanceHistory()).rejects.toThrow('Servidor no confirmó');
+        else await expect(ensureAllAttendanceHistory()).resolves.toMatchObject({ count: 0 });
+        expect(FirebaseService.getAttendanceRange).toHaveBeenLastCalledWith(null, null, { requireComplete: true });
+    } finally { auth.currentUser = user; }
+});
+
+test('paused downloads permit local note history while destructive checks require cloud confirmation', async () => {
+    const user = auth.currentUser;
+    const original = stateManager.getState().attendance;
+    auth.currentUser = { uid: 'A' };
+    FirebaseService.getAttendanceRange.mockClear();
+    try {
+        await pauseCloudDownload();
+        await expect(ensureAllAttendanceHistory()).rejects.toThrow('Reanuda la descarga');
+        indexedDB.getAttendanceByDateRange.mockResolvedValueOnce([partial]);
+        await expect(ensureAllAttendanceHistory({ allowLocalHistory: true })).resolves.toMatchObject({ count: 1 });
+        expect(FirebaseService.getAttendanceRange).not.toHaveBeenCalled();
+    } finally {
+        await resumeCloudDownload();
+        auth.currentUser = user;
+        stateManager.silentSetState({ attendance: original });
+    }
+});
+
+
+test('notes can read verified local history while the signed-in device is offline', async () => {
+    const user = auth.currentUser;
+    const original = stateManager.getState().attendance;
+    auth.currentUser = { uid: 'A' };
+    indexedDB.getAttendanceByDateRange.mockResolvedValueOnce([partial]);
+    FirebaseService.getAttendanceRange.mockRejectedValueOnce(new Error('Servidor inaccesible'));
+    try {
+        await expect(ensureAllAttendanceHistory({ allowLocalHistory: true })).resolves.toMatchObject({ count: 1 });
+        expect(stateManager.getState().attendance[partial.key]).toMatchObject(partial);
+    } finally {
+        auth.currentUser = user;
+        stateManager.silentSetState({ attendance: original });
     }
 });

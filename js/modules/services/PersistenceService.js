@@ -126,6 +126,38 @@ function mergeDurableAttendanceRecord(stored, incoming) {
     return { ...merged[key], lastAccessed: Math.max(stored?.lastAccessed || 0, incoming.lastAccessed) };
 }
 
+async function fetchAttendanceForRange(startDate, endDate, options = {}, paused, isCurrent) {
+    const { requireComplete = false, remoteAlreadyApplied = false, allowLocalHistory = false } = options;
+    const wholeHistory = startDate == null && endDate == null;
+    const hasSession = Boolean(auth?.currentUser);
+    if (wholeHistory && paused && hasSession && !allowLocalHistory) {
+        throw new Error('Reanuda la descarga para verificar el historial completo.');
+    }
+
+    const local = {};
+    try {
+        const records = await indexedDBService.getAttendanceByDateRange(startDate, endDate);
+        for (const record of records || []) {
+            if (record?.key) local[record.key] = record;
+        }
+    } catch (error) {
+        if (requireComplete) throw error;
+    }
+    if (!isCurrent()) throw new Error('Cambió el contexto del rango de asistencia.');
+    if (paused || remoteAlreadyApplied || (wholeHistory && !hasSession)) return local;
+
+    let remote = {};
+    const requireConfirmedRemote = requireComplete && !(wholeHistory && allowLocalHistory);
+    try {
+        remote = requireConfirmedRemote
+            ? await FirebaseService.getAttendanceRange(startDate, endDate, { requireComplete })
+            : await FirebaseService.getAttendanceRange(startDate, endDate);
+    } catch (error) {
+        if (requireConfirmedRemote || !Object.keys(local).length) throw error;
+    }
+    return mergeAttendanceRecords(local, remote);
+}
+
 function _getAttendanceRangeLoader() {
     const currentEpoch = _datasetEpochRef.value;
     const account = getAttendanceReadContext();
@@ -144,29 +176,7 @@ function _getAttendanceRangeLoader() {
             // IndexedDB y puede ser la única copia (dispositivo sin sincronizar).
             // Se lee primero lo local y la nube se combina cuando responde.
             isCurrent,
-            fetchRange: async (startDate, endDate, { requireComplete = false, remoteAlreadyApplied = false } = {}) => {
-                const local = {};
-                let localRecords = [];
-                try {
-                    localRecords = await indexedDBService.getAttendanceByDateRange(startDate, endDate);
-                } catch (error) {
-                    if (requireComplete) throw error;
-                }
-                for (const record of localRecords || []) {
-                    if (record?.key) local[record.key] = record;
-                }
-                if (!isCurrent()) throw new Error('Cambió el contexto del rango de asistencia.');
-                if (paused || remoteAlreadyApplied) return local;
-                let remote = {};
-                try {
-                    remote = requireComplete
-                        ? await FirebaseService.getAttendanceRange(startDate, endDate, { requireComplete })
-                        : await FirebaseService.getAttendanceRange(startDate, endDate);
-                } catch (error) {
-                    if (requireComplete || !Object.keys(local).length) throw error;
-                }
-                return mergeAttendanceRecords(local, remote);
-            },
+            fetchRange: (startDate, endDate, options) => fetchAttendanceForRange(startDate, endDate, options, paused, isCurrent),
             readAttendance: () => state.attendance || {},
             writeAttendance: attendance => {
                 if (!isCurrent()) return;
@@ -188,8 +198,8 @@ export function ensureAttendanceRange(startDate, endDate, options) {
     return _getAttendanceRangeLoader().ensureRange(startDate, endDate, options);
 }
 
-export function ensureAllAttendanceHistory() {
-    return _getAttendanceRangeLoader().ensureAll();
+export function ensureAllAttendanceHistory(options) {
+    return _getAttendanceRangeLoader().ensureAll(options);
 }
 
 const _attendanceCachePruner = createAttendanceCachePruner({

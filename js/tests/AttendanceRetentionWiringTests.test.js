@@ -22,11 +22,11 @@ describe('twelve-month attendance retention wiring', () => {
     });
 
     test('range loading reads local history first and merges the cloud when it answers', () => {
-        const loader = PERSISTENCE.match(/createAttendanceRangeLoader\(\{[\s\S]*?\n        }\);/)?.[0] || '';
+        const loader = PERSISTENCE.match(/async function fetchAttendanceForRange\([\s\S]*?\n\}/)?.[0] || '';
         expect(loader).toContain('await indexedDBService.getAttendanceByDateRange(startDate, endDate)');
         expect(loader).toContain('FirebaseService.getAttendanceRange(startDate, endDate)');
         expect(loader).toContain('mergeAttendanceRecords(local, remote)');
-        expect(loader).toMatch(/if \(requireComplete \|\| !Object\.keys\(local\)\.length\) throw error;/);
+        expect(loader).toMatch(/if \(requireConfirmedRemote \|\| !Object\.keys\(local\)\.length\) throw error;/);
         const method = IDB.match(/async getAttendanceByDateRange\([\s\S]*?\n    }/)?.[0] || '';
         expect(method).toContain(".index('date')");
         expect(method).toContain('IDBKeyRange.bound(startDate, endDate)');
@@ -47,6 +47,6 @@ describe('twelve-month attendance retention wiring', () => {
     test('destructive employee and position checks load complete history first', () => {
         expect(EMPLOYEES).toMatch(/export async function deleteEmployeeHandler[\s\S]*?await ensureAllAttendanceHistory\(\)/);
         expect(POSITIONS).toMatch(/export async function deletePosition[\s\S]*?await ensureAllAttendanceHistory\(\)/);
-        expect(PERSISTENCE).toMatch(/export function ensureAllAttendanceHistory\(\)/);
+        expect(PERSISTENCE).toMatch(/export function ensureAllAttendanceHistory\(options\)/);
     });
 });

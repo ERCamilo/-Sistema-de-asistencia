@@ -533,6 +533,68 @@ async function checkFailedLocalAttendanceRead(browser, origin) {
     }
 }
 
+async function prepareHistoryDeletion(page) {
+    await page.evaluate(async () => {
+        const { default: db } = await import('/js/modules/services/IndexedDBService.js');
+        const { stateManager } = await import('/js/modules/core/AppState.js');
+        const state = window.App.state;
+        const position = id => ({ id, name: id, active: false, hourlyRate: 120 });
+        stateManager.silentSetState({
+            positions: [...state.positions, position('puesto-con-historial'), position('puesto-sin-historial')],
+            employees: [...state.employees, { id: 'empleado-pausado', name: 'Empleado en pausa', active: false,
+                lastStatusChange: '2024-01-01', positions: [], loans: [] }]
+        });
+        const date = '2024-01-12';
+        await db.update('attendance', { date, key: 'empleado-pausado-' + date, employeeId: 'empleado-pausado',
+            present: true, hoursWorked: 10, overtimeHours: 2, selectedPosition: 'puesto-con-historial', notes: 'Historial durable' });
+        const read = db.getAttendanceByDateRange;
+        window.failFullHistory = () => {
+            db.getAttendanceByDateRange = (a, b) => a == null && b == null
+                ? Promise.reject(new Error('Fallo de lectura del historial inyectado')) : read.call(db, a, b);
+        };
+        window.restoreHistoryRead = () => { db.getAttendanceByDateRange = read; };
+    });
+}
+
+async function checkHistoryDeletionGuard(browser, origin) {
+    const context = await browser.createBrowserContext();
+    const { page, errors } = await openApp(context, origin, { width: 800, height: 844 });
+    try {
+        await prepareHistoryDeletion(page);
+        for (const entity of ['position', 'employee']) {
+            await page.evaluate(async entity => {
+                window.failFullHistory();
+                if (entity === 'position') await window.deletePosition('puesto-con-historial');
+                else await window.deleteEmployeeHandler('empleado-pausado');
+            }, entity);
+            const modal = '[data-modal-overlay]:not([data-modal-closing])';
+            const retry = page.locator(modal + ' button::-p-text(Reintentar verificación)');
+            await retry.wait();
+            assert.equal(await page.$('[data-modal-overlay]:not([data-modal-closing]) .btn-danger'), null);
+            await page.evaluate(() => window.restoreHistoryRead());
+            await retry.click();
+            const message = entity === 'position' ? 'tiene 1 día de asistencia registrado' : 'Sí, eliminar definitivamente';
+            await page.waitForSelector('::-p-text(' + message + ')');
+            const close = entity === 'position' ? 'Entendido' : 'Cancelar';
+            await page.locator(modal + ' button::-p-text(' + close + ')').click();
+            await page.waitForFunction(() => !document.querySelector('[data-modal-overlay]'));
+        }
+        await page.evaluate(() => window.deletePosition('puesto-sin-historial'));
+        await page.waitForSelector('::-p-text(Sí, eliminar)');
+        assert.deepEqual(await page.evaluate(async () => {
+            const { default: db } = await import('/js/modules/services/IndexedDBService.js');
+            const state = window.App.state;
+            const [record] = await db.getAttendanceByDateRange('2024-01-12', '2024-01-12');
+            return [state.employees.some(row => row.id === 'empleado-pausado'),
+                state.positions.some(row => row.id === 'puesto-con-historial'), record.hoursWorked, record.overtimeHours, record.notes];
+        }), [true, true, 10, 2, 'Historial durable']);
+        assert.deepEqual(errors, []);
+        console.log('DESTRUCTIVE_HISTORY_GUARD_RETRY_PASS');
+    } finally {
+        await context.close();
+    }
+}
+
 async function checkDates(page) {
     const result = await page.evaluate(async () => {
         const { getDateKey } = await import('/js/modules/utils/DateUtils.js');
@@ -867,6 +929,7 @@ async function checkRichRecords(browser, origin) {
         }
         await checkAttendanceResize(browser, origin);
         await checkFailedLocalAttendanceRead(browser, origin);
+        await checkHistoryDeletionGuard(browser, origin);
         await checkRichRecords(browser, origin);
         await checkDateButtons560(browser, origin);
     } finally {

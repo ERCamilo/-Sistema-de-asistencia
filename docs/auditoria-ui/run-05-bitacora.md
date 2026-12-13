@@ -226,3 +226,12 @@ Verificación final en A2 con la versión 1.7.191 y build actualizado. Pasaron 8
 - La prueba de Chromium guardó las 10 h, 2 h extras y la nota «Solo local» únicamente en IndexedDB. La lectura fallida conservó la fecha anterior y no lanzó la consulta a Firebase. El botón de reintento recuperó la asistencia presente y las comprobaciones después de recargar confirmaron el registro durable íntegro. Se usó una sesión sintética y una respuesta remota simulada.
 
 El build 2026.1213.043006 de la versión 1.7.191 pasó 8280 pruebas de Jest y las 19 comprobaciones Chromium del workflow. Axe-core no detectó infracciones en Asistencia a 320, 390 y 1440 px con texto al 100 % y al 200 %. El catálogo conserva 100 entradas y fue aceptado por el validador instalado en preproducción.
+
+### Cuarta revisión del PR #493
+
+- **H15-H.** Antes de ofrecer eliminar un puesto o un empleado, la lectura completa exige IndexedDB válido y, con sesión, una respuesta confirmada del servidor sin escrituras pendientes. Si falta una fuente, aparece «Reintentar verificación» y no se ofrece eliminar. Sin cuenta, IndexedDB es suficiente. Con sesión y descarga pausada, borrar requiere reanudar la descarga; las notas siguen consultando su historial local.
+- Chromium verificó los flujos reales de puesto y empleado. Ante el fallo solo se mostró la opción de reintentar. Tras recuperar la lectura, se bloqueó el puesto con historial y se pudo abrir la confirmación del puesto sin historial. Se conservaron el empleado, el puesto histórico y las 10 h, 2 extras y nota en IndexedDB. Las pruebas no ejecutaron eliminaciones.
+
+El build 2026.1213.191517 pasó 8287 pruebas de Jest, 19 comprobaciones de Chromium y axe-core de Asistencia a 320, 390 y 1440 px con texto al 100 % y al 200 %.
+
+Repetición de diagnóstico S9 con Chromium a CPU 4×, 560 empleados, 1440×844 y dos columnas. En tres recorridos por modo, las medianas fueron 36,3 FPS para tarjetas normales y 39,3 FPS para compactas. No se muestrearon cuadros vacíos en los seis recorridos. Se alcanzó la última ficha y su marca persistió tras recargar. Esta medición confirma que aún falta cumplir 60 FPS sostenidos.

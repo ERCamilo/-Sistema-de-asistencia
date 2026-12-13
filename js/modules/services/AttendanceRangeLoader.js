@@ -33,7 +33,7 @@ export function createAttendanceRangeLoader({
     const inFlight = new Map();
 
     async function load(startDate, endDate, options) {
-        const remote = options?.requireComplete
+        const remote = options
             ? await fetchRange(startDate, endDate, options)
             : await fetchRange(startDate, endDate);
         if (!isCurrent()) throw new Error('Cambió el contexto del rango de asistencia.');
@@ -67,15 +67,15 @@ export function createAttendanceRangeLoader({
             }
             const key = `${startDate}:${endDate}:${requireComplete}:${remoteAlreadyApplied}`;
             if (inFlight.has(key)) return inFlight.get(key);
-            const options = remoteAlreadyApplied ? { requireComplete, remoteAlreadyApplied } : { requireComplete };
+            const options = requireComplete ? (remoteAlreadyApplied ? { requireComplete, remoteAlreadyApplied } : { requireComplete }) : undefined;
             const request = load(startDate, endDate, options).finally(() => inFlight.delete(key));
             inFlight.set(key, request);
             return request;
         },
-        ensureAll() {
-            const key = '*';
+        ensureAll({ allowLocalHistory = false } = {}) {
+            const key = '*:' + allowLocalHistory;
             if (inFlight.has(key)) return inFlight.get(key);
-            const request = load(null, null).finally(() => inFlight.delete(key));
+            const request = load(null, null, { requireComplete: true, allowLocalHistory }).finally(() => inFlight.delete(key));
             inFlight.set(key, request);
             return request;
         }
