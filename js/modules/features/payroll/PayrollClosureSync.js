@@ -1,3 +1,5 @@
+import {captureWriterAuth,_isCapturedAuthCurrent} from '../../services/WriterAuthContext.js';
+import {getLocalOwnerUid} from '../../services/LocalDataOwner.js';
 import { MainSyncStore } from '../../services/MainSyncStore.js';
 import payrollClosureStore from './PayrollClosureStore.js';
 import { PayrollClosureConflictError } from './PayrollClosureMerge.js';
@@ -13,6 +15,16 @@ import { isProjectsEnabled } from '../../config/FeatureFlags.js';
 import { assertTandaBBlockedWhenScoped } from '../../config/TandaBGate.js';
 
 const { captureScopedScope, ensureNotStale } = _payrollClosureRepositoryInternals;
+
+function captureImportFence(isCurrent=()=>true){
+    const identity=captureWriterAuth(),owner=getLocalOwnerUid();
+    return ()=>isCurrent()&&getLocalOwnerUid()===owner&&
+        (!owner||owner===identity.expectedUid)&&
+        (identity.expectedUid?_isCapturedAuthCurrent(identity):captureWriterAuth().expectedUid==null);
+}
+function assertImportCurrent(isCurrent){
+    if(!isCurrent())throw Object.assign(new Error('Payroll closure sync cancelled'),{code:'PAYROLL_CLOSURE_SYNC_CANCELLED'});
+}
 
 function normalizedPageSize(value) {
     return Math.max(1, Math.min(10, Math.trunc(Number(value) || 10)));
@@ -146,7 +158,10 @@ export class PayrollClosureSync {
 
     async pullDetail(id) {
         const scope = captureRemoteScope();
+        const isCurrent=captureImportFence();
+        assertImportCurrent(isCurrent);
         const closure = await this.remoteRepository.loadById(id, { scope });
+        assertImportCurrent(isCurrent);
         if (scope) ensureNotStale(scope);
         if (!closure) return null;
         if (scope) {
@@ -155,13 +170,16 @@ export class PayrollClosureSync {
                 throw new Error('Payroll closure detail does not match the requested id');
             }
         }
-        const saved = await this.localStore.importRemote(closure, { scope });
+        const saved = await this.localStore.importRemote(closure, { scope,isCurrent });
+        assertImportCurrent(isCurrent);
         ensureNotStale(scope);
         return saved;
     }
 
     async pullPeriod(periodStart, periodEnd) {
         const scope = captureRemoteScope();
+        const isCurrent=captureImportFence();
+        assertImportCurrent(isCurrent);
         const closures = await this.remoteRepository.loadByPeriod(periodStart, periodEnd, { scope });
         if (scope) ensureNotStale(scope);
         const admitted = validateAll(closures, scope, validatePayrollClosureForScopedWrite);
@@ -170,12 +188,15 @@ export class PayrollClosureSync {
             closure.periodEnd !== String(periodEnd || ''))) {
             throw new Error('Payroll closure detail does not match the requested period');
         }
-        const imported = await this.importClosures(admitted, { scope });
+        const imported = await this.importClosures(admitted, { scope,isCurrent });
+        assertImportCurrent(isCurrent);
         if (scope) ensureNotStale(scope);
         return { closures: admitted, ...imported };
     }
 
-    async importClosures(closures = [], { scope = undefined } = {}) {
+    async importClosures(closures = [], { scope = undefined,isCurrent:captureCurrent = undefined } = {}) {
+        const isCurrent=captureImportFence(captureCurrent);
+        assertImportCurrent(isCurrent);
         const capturedScope = isProjectsEnabled()
             ? (scope === undefined ? captureScopedScope() : scope)
             : null;
@@ -185,10 +206,13 @@ export class PayrollClosureSync {
         let imported = 0;
         for (const closure of admitted) {
             try {
-                await this.localStore.importRemote(closure, { scope: capturedScope });
+                assertImportCurrent(isCurrent);
+                await this.localStore.importRemote(closure, { scope: capturedScope,isCurrent });
+                assertImportCurrent(isCurrent);
                 if (capturedScope) ensureNotStale(capturedScope);
                 imported++;
             } catch (error) {
+                assertImportCurrent(isCurrent);
                 if (capturedScope) ensureNotStale(capturedScope);
                 if (!(error instanceof PayrollClosureConflictError)) throw error;
                 conflicts.push({ id: closure?.id || null, error });
@@ -199,7 +223,7 @@ export class PayrollClosureSync {
 
     subscribeRecent(onApply = null, options = {}) {
         const scope = captureRemoteScope();
-        const isCurrent = typeof options.isCurrent === 'function' ? options.isCurrent : () => true;
+        const isCurrent = captureImportFence(typeof options.isCurrent === 'function' ? options.isCurrent : undefined);
         const onError = typeof options.onError === 'function'
             ? options.onError
             : error => console.error('Payroll closure live sync failed:', error);
@@ -217,7 +241,7 @@ export class PayrollClosureSync {
             if (!isCurrent()) throw cancelledError();
         }
         const wrappedOnError = error => {
-            if (isSilent(error)) return;
+            if (isSilent(error)||!isCurrent()) return;
             onError(error);
         };
         let pending = Promise.resolve();
@@ -237,7 +261,7 @@ export class PayrollClosureSync {
                     details.push(detail);
                 }
                 throwIfCancelled();
-                const result = await this.importClosures(details, { scope });
+                const result = await this.importClosures(details, { scope,isCurrent });
                 throwIfCancelled();
                 if (scope) ensureNotStale(scope);
                 throwIfCancelled();

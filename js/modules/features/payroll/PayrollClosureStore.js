@@ -1,4 +1,6 @@
 import { auth } from '../../data/firebase.js';
+import { captureWriterAuth,_isCapturedAuthCurrent } from '../../services/WriterAuthContext.js';
+import { sameMigrationCopy } from '../../services/SchemaMigration.js';
 import { getLocalOwnerUid } from '../../services/LocalDataOwner.js';
 import indexedDBService from '../../services/IndexedDBService.js';
 import {
@@ -133,30 +135,45 @@ export class PayrollClosureStore {
         return clone(saved);
     }
 
-    async importRemote(closure, { scope = undefined } = {}) {
-        if (!isProjectsEnabled()) return this.save(closure);
-        const capturedPid = scope === undefined ? captureScopedProjectId() :
-            String(scope?.projectId || '').trim() || null;
-        if (capturedPid == null) {
-            throw new Error('A canonical project is required for scoped payroll closure imports');
-        }
-        ensureNotStale(capturedPid);
-        validatePayrollClosureForScopedWrite(closure, capturedPid);
-        assertPayrollClosureSize(closure);
-        const incoming = { ...clone(closure), periodKey: periodKey(closure.periodStart, closure.periodEnd) };
-        if (isPromotedLegacy(incoming) || recoverySource(incoming)) {
-            const duplicate = recoveryDuplicate(incoming, await this.db.getAll(PAYROLL_CLOSURE_STORE));
-            if (duplicate) throw new PayrollClosureConflictError(duplicate, incoming);
-        }
-        const saved = await this.db.atomicMutate(
-            PAYROLL_CLOSURE_STORE,
-            incoming.id,
-            existing => {
-                ensureNotStale(capturedPid);
-                return resolvePayrollClosureMutation(existing, incoming);
+    async importRemote(closure, { scope = undefined, isCurrent = null } = {}) {
+        const scoped=isProjectsEnabled();
+        const capturedPid=!scoped?null:scope===undefined?captureScopedProjectId():String(scope?.projectId||'').trim()||null;
+        if(scoped&&capturedPid==null)throw new Error('A canonical project is required for scoped payroll closure imports');
+        const identity=captureWriterAuth(),owner=getLocalOwnerUid();
+        const ensureCurrent=()=>{
+            if((isCurrent&&!isCurrent())||getLocalOwnerUid()!==owner||
+                (identity.expectedUid?!_isCapturedAuthCurrent(identity):auth.currentUser?.uid!=null)||
+                (owner&&owner!==identity.expectedUid)){
+                throw Object.assign(new Error('Payroll closure sync cancelled'),{code:'PAYROLL_CLOSURE_SYNC_CANCELLED'});
             }
-        );
-        ensureNotStale(capturedPid);
+            if(scoped)ensureNotStale(capturedPid);
+            else if(isProjectsEnabled())throw Object.assign(new Error('Payroll closure scope changed'),{code:'PAYROLL_CLOSURE_STALE_READ'});
+        };
+        ensureCurrent();
+        if(scoped)validatePayrollClosureForScopedWrite(closure,capturedPid);
+        else assertClosure(closure);
+        assertPayrollClosureSize(closure);
+        const incoming={...clone(closure),periodKey:periodKey(closure.periodStart,closure.periodEnd)};
+        if(scoped&&(isPromotedLegacy(incoming)||recoverySource(incoming))){
+            const duplicate=recoveryDuplicate(incoming,await this.db.getAll(PAYROLL_CLOSURE_STORE));
+            ensureCurrent();
+            if(duplicate)throw new PayrollClosureConflictError(duplicate,incoming);
+        }
+        const saved=await this.db.atomicMutate(PAYROLL_CLOSURE_STORE,incoming.id,(existing,queued=[])=>{
+            ensureCurrent();
+            const protectedRow=queued.find(row=>row.restoreId&&row.kind==='restorePayroll'&&
+                ['pending','dead'].includes(row.status)&&String(row.closure?.id)===String(incoming.id)&&
+                (!owner||!row.ownerUid||row.ownerUid===owner));
+            if(protectedRow){
+                // A listener cannot admit a withheld candidate, change a protected
+                // revision, or ACK the restore. An identical existing echo is a no-op.
+                const normalized=existing&&{...clone(existing),periodKey:periodKey(existing.periodStart,existing.periodEnd)};
+                if(normalized&&sameMigrationCopy(normalized,incoming))return {write:false,value:existing};
+                throw new PayrollClosureConflictError(existing??null,incoming);
+            }
+            return resolvePayrollClosureMutation(existing,incoming);
+        },{readRestoreQueue:true,ensureCurrent});
+        ensureCurrent();
         return clone(saved);
     }
 

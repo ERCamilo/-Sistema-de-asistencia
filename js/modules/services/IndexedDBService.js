@@ -1136,42 +1136,48 @@ export class IndexedDBService {
      * Reads and conditionally replaces one record inside the same transaction.
      * The mutator must be synchronous and return { write, value }.
      */
-    async atomicMutate(storeName, key, mutator) {
+    async atomicMutate(storeName, key, mutator, { readRestoreQueue=false, ensureCurrent=null } = {}) {
         if (typeof mutator !== 'function') {
             throw new TypeError('atomicMutate requires a synchronous mutator');
         }
+        const check=()=>{if(ensureCurrent)ensureCurrent();};
+        check();
         await this.init();
+        check();
         return new Promise((resolve, reject) => {
-            const transaction = this.db.transaction([storeName], 'readwrite');
+            const transaction = this.db.transaction(readRestoreQueue?[storeName,'mainSyncOutbox']:[storeName], 'readwrite');
             const store = transaction.objectStore(storeName);
-            const request = store.get(key);
-            let result;
-            let mutationError = null;
-
-            request.onsuccess = () => {
+            let result, existing, queued=[], mutationError=null, pending=readRestoreQueue?2:1;
+            const abort=error=>{mutationError=error;try{transaction.abort();}catch(_){}};
+            const ready=()=>{
+                if(--pending)return;
                 try {
-                    result = mutator(request.result);
-                    if (!result || typeof result.write !== 'boolean' || !('value' in result)) {
+                    check();
+                    result=mutator(existing,queued);
+                    if(!result||typeof result.write!=='boolean'||!('value' in result)){
                         throw new TypeError('atomicMutate mutator must return { write, value }');
                     }
-                    if (result.write) {
-                        store.put(this._serializeForIDB(result.value));
+                    check();
+                    if(result.write){
+                        const write=store.put(this._serializeForIDB(result.value));
+                        write.onsuccess=()=>{try{check();}catch(error){abort(error);}};
+                        write.onerror=()=>abort(write.error);
                     }
-                } catch (error) {
-                    mutationError = error;
-                    transaction.abort();
-                }
+                }catch(error){abort(error);}
             };
-            request.onerror = () => {
-                mutationError = request.error;
+            const request=store.get(key);
+            request.onsuccess=()=>{existing=request.result;ready();};
+            request.onerror=()=>abort(request.error);
+            if(readRestoreQueue){
+                const read=transaction.objectStore('mainSyncOutbox').getAll();
+                read.onsuccess=()=>{queued=read.result;ready();};
+                read.onerror=()=>abort(read.error);
+            }
+            transaction.oncomplete=()=>{
+                try{check();resolve(result.value);}catch(error){reject(error);}
             };
-            transaction.oncomplete = () => resolve(result.value);
-            transaction.onerror = () => reject(
-                mutationError || transaction.error || new Error(`Atomic mutation failed for ${storeName}`)
-            );
-            transaction.onabort = () => reject(
-                mutationError || transaction.error || new Error(`Atomic mutation aborted for ${storeName}`)
-            );
+            transaction.onerror=()=>reject(mutationError||transaction.error||new Error(`Atomic mutation failed for ${storeName}`));
+            transaction.onabort=()=>reject(mutationError||transaction.error||new Error(`Atomic mutation aborted for ${storeName}`));
         });
     }
 
@@ -1456,7 +1462,8 @@ export class IndexedDBService {
         const staleError = () => Object.assign(new Error('Cash merge aborted: stale session'), { code: 'stale-session' });
         const restoreOwner=getLocalOwnerUid();
         await this.init();
-        if (typeof isCurrent === 'function' && !isCurrent()) {
+        if ((expectedUid&&expectedUid!==restoreOwner)||getLocalOwnerUid()!==restoreOwner||
+            (typeof isCurrent === 'function' && !isCurrent())) {
             throw staleError();
         }
         return new Promise((resolve, reject) => {
@@ -1517,7 +1524,10 @@ export class IndexedDBService {
             restoreRows.onerror=()=>abort(restoreRows.error);
             records.onerror = () => abort(records.error);
             outbox.onerror = () => abort(outbox.error);
-            tx.oncomplete = () => resolve(result);
+            tx.oncomplete = () => {
+                if(getLocalOwnerUid()!==restoreOwner||(typeof isCurrent==='function'&&!isCurrent()))reject(staleError());
+                else resolve(result);
+            };
             tx.onabort = () => reject(failure || tx.error || new Error('Cash merge aborted'));
             tx.onerror = () => { failure = failure || tx.error; };
         });

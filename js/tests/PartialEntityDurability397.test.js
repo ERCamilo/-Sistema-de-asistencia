@@ -1232,3 +1232,119 @@ test('B2c absent exact writer never falls back to ordinary daily writer',async()
     expect(g.saveDaily.mock.calls.map(c=>c[0])).toEqual(['2026-08-16']);
     expect(await db.get(OUTBOX,daily.key)).toMatchObject({status:'dead',restoreFailureCode:'failed-precondition'});
 });
+
+test('C1 payroll remote import cannot void a protected closure, independent closure imports normally',async()=>{
+    const {PayrollClosureStore}=await import('../modules/features/payroll/PayrollClosureStore.js');
+    const {voidPayrollClosure}=await import('../modules/features/payroll/PayrollClosure.js');
+    const {setProjectsEnabled}=await import('../modules/config/FeatureFlags.js');
+    setProjectsEnabled(false);
+    const f=await b2Fixture(),store=new PayrollClosureStore({db});
+    await db.update('payrollClosures',f.dependent);
+    const receipt=await db.enqueueRestoreBatch([{kind:'restorePayroll',closure:f.dependent}],'fixture-A','protected-payroll');
+    const remote=voidPayrollClosure(f.dependent,{voidedAt:500,voidedBy:'fixture'});
+    await expect(store.importRemote(remote)).rejects.toMatchObject({name:'PayrollClosureConflictError'});
+    expect(await db.get('payrollClosures',f.dependent.id)).toEqual(f.dependent);
+    await store.importRemote(f.independent);
+    expect(await db.get('payrollClosures',f.independent.id)).toMatchObject({id:f.independent.id});
+    expect(await db.get(OUTBOX,receipt.keys[0])).toMatchObject({status:'pending'});
+});
+test('C1 withheld payroll candidate stays absent under remote import, even if identical',async()=>{
+    const {PayrollClosureStore}=await import('../modules/features/payroll/PayrollClosureStore.js');
+    const {setProjectsEnabled}=await import('../modules/config/FeatureFlags.js');
+    setProjectsEnabled(false);
+    const f=await b2Fixture(),store=new PayrollClosureStore({db});
+    const receipt=await db.enqueueRestoreBatch([{kind:'restorePayroll',closure:f.dependent}],'fixture-A','withheld-payroll');
+    const row=await db.get(OUTBOX,receipt.keys[0]);
+    await db.update(OUTBOX,{...row,status:'dead',restoreLocalConflict:true});
+    await expect(store.importRemote(f.dependent)).rejects.toMatchObject({name:'PayrollClosureConflictError'});
+    expect(await db.get('payrollClosures',f.dependent.id)).toBeUndefined();
+});
+test('C1 stopped payroll listener cannot commit after entering IDB import',async()=>{
+    const {PayrollClosureStore}=await import('../modules/features/payroll/PayrollClosureStore.js');
+    const {setProjectsEnabled}=await import('../modules/config/FeatureFlags.js');
+    setProjectsEnabled(false);
+    const f=await b2Fixture(),store=new PayrollClosureStore({db});
+    let current=true;
+    const init=db.init.bind(db);
+    jest.spyOn(db,'init').mockImplementationOnce(async()=>{await init();current=false;});
+    await expect(store.importRemote(f.independent,{isCurrent:()=>current})).rejects.toMatchObject({code:'PAYROLL_CLOSURE_SYNC_CANCELLED'});
+    expect(await db.get('payrollClosures',f.independent.id)).toBeUndefined();
+});
+test('C1 foreign cash callback must not mutate current local owner data',async()=>{
+    const original={id:'local',amount:900};
+    await db.update('pettyCashMovements',original);
+    await expect(db.reconcilePettyCashSnapshot('pettyCashMovements',()=>[{id:'foreign',amount:250}],{expectedUid:'fixture-B'})).rejects.toMatchObject({code:'stale-session'});
+    expect(await db.getAll('pettyCashMovements')).toEqual([original]);
+});
+test('C1 protected identical echo does not ACK, normal void is accepted after real receipt',async()=>{
+    const {PayrollClosureStore}=await import('../modules/features/payroll/PayrollClosureStore.js');
+    const {voidPayrollClosure}=await import('../modules/features/payroll/PayrollClosure.js');
+    const {setProjectsEnabled}=await import('../modules/config/FeatureFlags.js');
+    setProjectsEnabled(false);
+    const f=await b2Fixture(),store=new PayrollClosureStore({db});
+    await db.update('payrollClosures',f.dependent);
+    const receipt=await db.enqueueRestoreBatch([{kind:'restorePayroll',closure:f.dependent}],'fixture-A','echo-payroll');
+    expect(await store.importRemote(f.dependent)).toEqual(f.dependent);
+    expect(await MainSyncStore.confirmRestoreOperation(receipt.restoreId,'fixture-A')).toBe(false);
+    await MainSyncStore.flush({...guards(),saveRestorePayroll:jest.fn().mockResolvedValue()});
+    expect(await MainSyncStore.confirmRestoreOperation(receipt.restoreId,'fixture-A')).toBe(true);
+    const remote=voidPayrollClosure(f.dependent,{voidedAt:500,voidedBy:'fixture'});
+    expect(await store.importRemote(remote)).toMatchObject({status:'voided'});
+});
+test('C1 foreign restore queue does not block current owner payroll',async()=>{
+    const {PayrollClosureStore}=await import('../modules/features/payroll/PayrollClosureStore.js');
+    const {setProjectsEnabled}=await import('../modules/config/FeatureFlags.js');
+    setProjectsEnabled(false);
+    const f=await b2Fixture(),store=new PayrollClosureStore({db});
+    await db.enqueueRestoreBatch([{kind:'restorePayroll',closure:f.dependent}],'fixture-B','foreign-payroll');
+    await store.importRemote(f.dependent);
+    expect(await db.get('payrollClosures',f.dependent.id)).toMatchObject({id:f.dependent.id});
+});
+test('C1 payroll listener reports protected conflict but imports independent detail in same batch',async()=>{
+    const {PayrollClosureStore}=await import('../modules/features/payroll/PayrollClosureStore.js');
+    const {PayrollClosureSync}=await import('../modules/features/payroll/PayrollClosureSync.js');
+    const {setProjectsEnabled}=await import('../modules/config/FeatureFlags.js');
+    setProjectsEnabled(false);
+    const f=await b2Fixture();
+    await db.enqueueRestoreBatch([{kind:'restorePayroll',closure:f.dependent}],'fixture-A','listener-batch');
+    let notify;
+    const remoteRepository={subscribeRecent:jest.fn(cb=>{notify=cb;return ()=>{};}),loadById:jest.fn(async id=>id===f.dependent.id?f.dependent:f.independent)};
+    const sync=new PayrollClosureSync({localStore:new PayrollClosureStore({db}),remoteRepository});
+    const result=new Promise((resolve,reject)=>sync.subscribeRecent(resolve,{onError:reject}));
+    notify([f.dependent,f.independent]);
+    expect(await result).toMatchObject({imported:1,conflicts:[{id:f.dependent.id}]});
+    expect(await db.get('payrollClosures',f.dependent.id)).toBeUndefined();
+    expect(await db.get('payrollClosures',f.independent.id)).toMatchObject({id:f.independent.id});
+});
+test('C1 manual pull under ABA rejects before importing old detail',async()=>{
+    const {PayrollClosureStore}=await import('../modules/features/payroll/PayrollClosureStore.js');
+    const {PayrollClosureSync}=await import('../modules/features/payroll/PayrollClosureSync.js');
+    const {setProjectsEnabled}=await import('../modules/config/FeatureFlags.js');
+    setProjectsEnabled(false);
+    const f=await b2Fixture();
+    const remoteRepository={loadById:jest.fn(async()=>{
+        auth.currentUser={uid:'fixture-B'};auth.currentUser={uid:'fixture-A'};
+        return f.independent;
+    })};
+    const sync=new PayrollClosureSync({localStore:new PayrollClosureStore({db}),remoteRepository});
+    await expect(sync.pullDetail(f.independent.id)).rejects.toMatchObject({code:'PAYROLL_CLOSURE_SYNC_CANCELLED'});
+    expect(await db.get('payrollClosures',f.independent.id)).toBeUndefined();
+});
+test('C1 restore admitted while listener waits for IDB must protect exact closure',async()=>{
+    const {PayrollClosureStore}=await import('../modules/features/payroll/PayrollClosureStore.js');
+    const {voidPayrollClosure}=await import('../modules/features/payroll/PayrollClosure.js');
+    const {setProjectsEnabled}=await import('../modules/config/FeatureFlags.js');
+    setProjectsEnabled(false);
+    const f=await b2Fixture(),store=new PayrollClosureStore({db});
+    await db.update('payrollClosures',f.dependent);
+    const peer=new IndexedDBService(dbName);await peer.init();
+    const init=db.init.bind(db);
+    jest.spyOn(db,'init').mockImplementationOnce(async()=>{
+        await init();
+        await peer.enqueueRestoreBatch([{kind:'restorePayroll',closure:f.dependent}],'fixture-A','cross-tab-listener');
+    });
+    try{
+        await expect(store.importRemote(voidPayrollClosure(f.dependent,{voidedAt:500,voidedBy:'fixture'}))).rejects.toMatchObject({name:'PayrollClosureConflictError'});
+        expect(await db.get('payrollClosures',f.dependent.id)).toEqual(f.dependent);
+    }finally{peer.db.close();}
+});

@@ -588,6 +588,54 @@ suite('F02.4d: real Firestore transaction fence and account rules',()=>{
             local.db?.close();if(oldOwner===null)localStorage.removeItem(ownerKey);else localStorage.setItem(ownerKey,oldOwner);
         }
     });
+    test('real remote payroll detail cannot change protected local closure; independent detail remains importable',async()=>{
+        const {IDBFactory,IDBKeyRange}=require('fake-indexeddb');
+        globalThis.indexedDB=new IDBFactory();globalThis.IDBKeyRange=IDBKeyRange;
+        const a=client(),b=client();
+        let local,sync,queue,g;
+        jest.isolateModules(()=>{
+            const fb=require('../../modules/data/firebase.js');fb.__useDevice({firestore:a.firestore,uid:OWNER});
+            local=require('../../modules/services/IndexedDBService.js').indexedDBService;
+            sync=require('../../modules/features/payroll/PayrollClosureSync.js').payrollClosureSync;
+            queue=require('../../modules/services/MainSyncStore.js').MainSyncStore;
+            const context=require('../../modules/services/WriterAuthContext.js');
+            const payroll=require('../../modules/features/payroll/PayrollClosureRepository.js').PayrollClosureRepository;
+            require('../../modules/config/FeatureFlags.js').setProjectsEnabled(false);
+            local.dbName='restore-c1-payroll-'+serial;
+            g={hasSession:()=>true,isApplyingRemote:()=>false,isPaused:()=>false,requireVerifiedOwner:true,
+                captureEntityContext:context.captureWriterAuth,isEntityContextCurrent:context._isCapturedAuthCurrent,
+                saveRestorePayroll:(closure,fence,evidence)=>payroll.saveRestoreExact(closure,fence,evidence),onCloudResult:jest.fn()};
+        });
+        const ownerKey='asistencia_local_owner_uid',oldOwner=localStorage.getItem(ownerKey);
+        localStorage.setItem(ownerKey,OWNER);
+        const originalClone=globalThis.structuredClone;
+        globalThis.structuredClone=value=>JSON.parse(JSON.stringify(value));
+        try{
+            const make=(id,end)=>{
+                const opts={periodStart:'2026-08-01',periodEnd:end,closedAt:100,
+                    rows:[{_employeeId:id,_number:id,_employeeName:'Fixture',_brutoOriginal:1000,_loans:0,monto:1000}]};
+                return a.buildClosure({...opts,fingerprint:JSON.stringify(a.closureSnapshot(opts))});
+            };
+            const protectedClosure=make('a','2026-08-15'),independent=make('b','2026-08-16');
+            const voided=b.voidClosure(protectedClosure,{voidedAt:200,voidedBy:'fixture',voidReason:'Fixture'});
+            await local.update('payrollClosures',protectedClosure);
+            const receipt=await local.enqueueRestoreBatch([{kind:'restorePayroll',closure:protectedClosure}],OWNER,'c1-payroll');
+            await b.payroll.saveRestoreExact(voided,()=>true);
+            await b.payroll.saveRestoreExact(independent,()=>true);
+            await expect(sync.pullDetail(protectedClosure.id)).rejects.toMatchObject({name:'PayrollClosureConflictError'});
+            expect(await local.get('payrollClosures',protectedClosure.id)).toEqual(protectedClosure);
+            await sync.pullDetail(independent.id);
+            expect(await local.get('payrollClosures',independent.id)).toMatchObject({status:'closed'});
+            expect(await queue.confirmRestoreOperation(receipt.restoreId,OWNER)).toBe(false);
+            // The real remote writer must reject the divergent remote revision.
+            await queue.flush(g);
+            expect(await queue.confirmRestoreOperation(receipt.restoreId,OWNER)).toBe(false);
+            expect((await sdk.getDocFromServer(sdk.doc(b.firestore,'users',OWNER,'payrollClosures',protectedClosure.id))).data().status).toBe('voided');
+        }finally{
+            globalThis.structuredClone=originalClone;
+            local.db?.close();if(oldOwner===null)localStorage.removeItem(ownerKey);else localStorage.setItem(ownerKey,oldOwner);
+        }
+    });
     test('financial restore cash writer is idempotent, checks parent relations and rejects divergent amounts',async()=>{
         const a=client(),b=client();
         const p={id:'pc1',name:'Fixture'},period={id:'period1',projectId:p.id};
