@@ -6,8 +6,10 @@ import './SettingsDomActions.js';
  * borradores (SettingsDraftBar) y compatibilidad con DOMDiff.
  */
 import { escapeHTML, escapeAttr } from '../../utils/Sanitize.js';
+import { APP_CONFIG } from '../../config/Config.js';
 import { normalizeHelpMode } from '../../components/HelpController.js';
 import { SettingsVoiceCard } from './SettingsVoiceCard.js';
+import { SettingsAppCard } from './SettingsAppCard.js';
 import {
     GENERAL_SECTION_GROUPS,
     buildGeneralSubtitles,
@@ -32,13 +34,14 @@ function renderSubpageHeader(section) {
     `;
 }
 
-function renderSubpage(section, activeSection, body) {
+function renderSubpage(section, activeSection, body, split = false) {
     const isActive = activeSection === section.id;
+    const panelAttr = isActive ? (split ? '' : 'data-history-layer="on"') : 'hidden';
     return `
         <section class="stg-subpage"
                  data-settings-panel="${section.id}"
                  aria-labelledby="stg-title-${section.id}"
-                 ${isActive ? 'data-history-layer="on"' : 'hidden'}>
+                 ${panelAttr}>
             ${renderSubpageHeader(section)}
             <div class="stg-subpage-body">
                 ${body}
@@ -88,14 +91,15 @@ export function SettingsGeneralTab(context) {
         .map(set => `<option value="${set}" ${state.settings.iconSet === set ? 'selected' : ''}>${set}</option>`)
         .join('');
 
-    const subtitles = buildGeneralSubtitles(state);
+    const split = Boolean(context?.split);
+    const subtitles = buildGeneralSubtitles(state, APP_CONFIG.VERSION);
     const sectionsById = new Map();
     for (const group of GENERAL_SECTION_GROUPS) {
         for (const item of group.items) sectionsById.set(item.id, item);
     }
 
     const hubHTML = `
-        <div class="stg-hub" data-settings-hub="general" ${activeSection && !context?.split ? 'hidden' : ''}>
+        <div class="stg-hub" data-settings-hub="general" ${activeSection && !split ? 'hidden' : ''}>
             ${GENERAL_SECTION_GROUPS.map(group => `
                 <section class="stg-m3-section" aria-label="${escapeAttr(group.title)}">
                     <div class="stg-m3-section-title">${escapeHTML(group.title)}</div>
@@ -104,7 +108,7 @@ export function SettingsGeneralTab(context) {
                             <button type="button"
                                     class="stg-m3-row"
                                     data-settings-action="open-settings-section"
-                                    data-value="${item.id}">
+                                    data-value="${item.id}"${split && activeSection === item.id ? ' aria-current="true"' : ''}>
                                 <span class="stg-m3-icon is-${item.tone}">${settingsIcon(item.icon, { size: 20 })}</span>
                                 <span class="stg-m3-copy">
                                     <strong>${escapeHTML(item.title)}</strong>
@@ -120,7 +124,9 @@ export function SettingsGeneralTab(context) {
         </div>
     `;
 
-    const companyPanel = renderSubpage(sectionsById.get('company'), activeSection, `
+    const page = (id, body) => renderSubpage(sectionsById.get(id), activeSection, body, split);
+
+    const companyPanel = page('company', `
         <div class="stg-m3-section">
             <div class="stg-m3-section-title">Empresa</div>
             <div class="stg-m3-group stg-m3-group--padded">
@@ -151,7 +157,7 @@ export function SettingsGeneralTab(context) {
         </div>
     `);
 
-    const appearancePanel = renderSubpage(sectionsById.get('appearance'), activeSection, `
+    const appearancePanel = page('appearance', `
         <div class="stg-m3-section">
             <div class="stg-m3-section-title">Tema de Ajustes</div>
             <div class="stg-m3-group stg-m3-group--padded">
@@ -297,7 +303,7 @@ export function SettingsGeneralTab(context) {
         </div>
     `);
 
-    const attendancePanel = renderSubpage(sectionsById.get('attendance'), activeSection, `
+    const attendancePanel = page('attendance', `
         <div class="stg-m3-section">
             <div class="stg-m3-section-title">Tarjetas de asistencia</div>
             <div class="stg-m3-group">
@@ -378,7 +384,7 @@ export function SettingsGeneralTab(context) {
         </div>
     `);
 
-    const loansPanel = renderSubpage(sectionsById.get('loans'), activeSection, `
+    const loansPanel = page('loans', `
         <div class="stg-m3-section" id="settings-loans-capacity">
             <div class="stg-m3-section-title">Capacidad de Préstamos</div>
             <div class="stg-m3-group stg-m3-group--padded">
@@ -442,7 +448,7 @@ export function SettingsGeneralTab(context) {
         </div>
     `);
 
-    const maintenancePanel = renderSubpage(sectionsById.get('maintenance'), activeSection, `
+    const maintenancePanel = page('maintenance', `
         <div class="stg-m3-section">
             <div class="stg-m3-section-title">Ayuda Contextual (Tooltips)</div>
             <div class="stg-m3-group stg-m3-group--padded">
@@ -528,6 +534,13 @@ export function SettingsGeneralTab(context) {
         </section>
     `);
 
+    const appPanel = renderSubpage(
+        sectionsById.get('app'),
+        activeSection,
+        SettingsAppCard({ state, developerMode: Boolean(context.developerMode), hidden: false }),
+        split
+    );
+
     return `
         ${hubHTML}
         ${companyPanel}
@@ -535,5 +548,6 @@ export function SettingsGeneralTab(context) {
         ${attendancePanel}
         ${loansPanel}
         ${maintenancePanel}
+        ${appPanel}
     `;
 }

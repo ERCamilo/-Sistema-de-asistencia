@@ -86,6 +86,13 @@ export const GENERAL_SECTION_GROUPS = Object.freeze([
                 icon: 'wrench',
                 tone: 'slate',
                 desc: 'Tooltips, revisión de Mini, log de errores y dirección de SA'
+            },
+            {
+                id: 'app',
+                title: 'Aplicación y actualizaciones',
+                icon: 'smartphone',
+                tone: 'cyan',
+                desc: 'Versión, instalación, actualizaciones y reparación de interfaz'
             }
         ]
     }
@@ -207,7 +214,7 @@ export const TESTS_SECTION_BY_ID = new Map(
     TESTS_SECTION_GROUPS.flatMap(group => group.items.map(item => [item.id, item]))
 );
 
-export function buildGeneralSubtitles(state = {}) {
+export function buildGeneralSubtitles(state = {}, appVersion = '') {
     const s = state.settings || {};
     const companyName = String(s.companyName || '').trim() || 'Sin nombre';
     const navLabel = s.legacyNavigation ? 'Menú superior' : 'Barra inferior';
@@ -226,13 +233,15 @@ export function buildGeneralSubtitles(state = {}) {
     const helpMode = normalizeHelpMode(s.helpMode);
     const helpLabel = helpMode === 'first-time' ? 'Una vez' : helpMode === 'off' ? 'Apagada' : 'Siempre';
     const miniLabel = s.miniConnectedReviewMode === 'compare' ? 'Comparar lista' : 'Revisión guiada';
+    const versionPrefix = appVersion ? `v${appVersion} · ` : '';
 
     return {
         company: `${companyName} · Configurar proyecto`,
         appearance: `${themePrefix}${navLabel} · Iconos ${iconLabel} · Clima ${weatherLabel}`,
         attendance: `Marca de agua: ${watermarksOn ? watermarkContent : 'Oculta'} · Déficit: ${showDeficit ? deficitUnit : 'Oculto'}`,
         loans: `${loansStyle} · ${loansDensity}`,
-        maintenance: `Ayuda: ${helpLabel} · Mini: ${miniLabel}`
+        maintenance: `Ayuda: ${helpLabel} · Mini: ${miniLabel}`,
+        app: `${versionPrefix}Instalar, actualizar y reparar`
     };
 }
 
@@ -469,10 +478,10 @@ export const SETTINGS_SEARCH_ITEMS = Object.freeze([
         id: 'install-app',
         title: 'Instalar aplicación (PWA)',
         subtitle: 'Instala la app en tu pantalla de inicio o consulta pasos manuales',
-        category: 'Ajustes · Aplicación y versión',
+        category: 'General · Aplicación y actualizaciones',
         icon: 'download',
         tab: 'general',
-        section: null,
+        section: 'app',
         focusId: 'install-pwa-button',
         keywords: 'instalar instalacion app pwa pantalla inicio escritorio telefono'
     },
@@ -480,10 +489,10 @@ export const SETTINGS_SEARCH_ITEMS = Object.freeze([
         id: 'about-updates',
         title: 'Versión, actualizaciones y modo Pruebas',
         subtitle: 'Consulta la versión actual, novedades, actualizaciones o activa Pruebas',
-        category: 'Ajustes · Aplicación y versión',
+        category: 'General · Aplicación y actualizaciones',
         icon: 'info',
         tab: 'general',
-        section: null,
+        section: 'app',
         focusId: 'settings-check-updates-btn',
         keywords: 'version novedades actualizar actualizacion actualizaciones sw desarrollador pruebas tests 7 toques'
     },
@@ -491,10 +500,10 @@ export const SETTINGS_SEARCH_ITEMS = Object.freeze([
         id: 'repair-interface',
         title: 'Reparar interfaz',
         subtitle: 'Renueva los archivos de la app conservando tus datos',
-        category: 'Ajustes · Aplicación y versión',
+        category: 'General · Aplicación y actualizaciones',
         icon: 'wrench',
         tab: 'general',
-        section: null,
+        section: 'app',
         focusId: 'settings-repair-app-btn',
         keywords: 'reparar cache interfaz ui pantalla archivos'
     },

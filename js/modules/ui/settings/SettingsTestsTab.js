@@ -44,13 +44,14 @@ function testsSubpageHeader(section) {
     `;
 }
 
-function renderTestsSubpage(section, activeSection, body) {
+function renderTestsSubpage(section, activeSection, body, split = false) {
     const isActive = activeSection === section.id;
+    const panelAttr = isActive ? (split ? '' : 'data-history-layer="on"') : 'hidden';
     return `
         <section class="stg-subpage"
                  data-settings-panel="${section.id}"
                  aria-labelledby="stg-title-${section.id}"
-                 ${isActive ? 'data-history-layer="on"' : 'hidden'}>
+                 ${panelAttr}>
             ${testsSubpageHeader(section)}
             <div class="stg-subpage-body">
                 ${body}
@@ -391,7 +392,7 @@ export function SettingsTestsTab(context) {
                             <button type="button"
                                     class="stg-m3-row"
                                     data-settings-action="open-settings-section"
-                                    data-value="${item.id}">
+                                    data-value="${item.id}"${context?.split && activeSection === item.id ? ' aria-current="true"' : ''}>
                                 <span class="stg-m3-icon is-${item.tone}">${settingsIcon(item.icon, { size: 20 })}</span>
                                 <span class="stg-m3-copy">
                                     <strong>${escapeHTML(item.title)}</strong>
@@ -406,24 +407,26 @@ export function SettingsTestsTab(context) {
         </div>
     `;
 
-    const navigationPanel = renderTestsSubpage(sectionsById.get('navigation'), activeSection, `
+    const split = Boolean(context?.split);
+    const page = (id, body) => renderTestsSubpage(sectionsById.get(id), activeSection, body, split);
+    const navigationPanel = page('navigation', `
         ${SettingsNfcReadTestCard(NfcSettingsFields())}
         ${newBottomNavCard(state.settings)}
     `);
 
-    const cameraPanel = renderTestsSubpage(sectionsById.get('camera'), activeSection, `
+    const cameraPanel = page('camera', `
         ${newReceiptCameraCard(state.settings)}
         ${receiptCamera21Card(state.settings)}
         ${receiptAutoCropCard(state.settings)}
         ${receiptStraightenCard(state.settings)}
     `);
 
-    const pettycashPanel = renderTestsSubpage(sectionsById.get('pettycash'), activeSection, `
+    const pettycashPanel = page('pettycash', `
         ${newPettyCashScreenCard(state.settings)}
         ${pettyCashReadConfidenceCard(state.settings)}
     `);
 
-    const diagnosticsPanel = renderTestsSubpage(sectionsById.get('diagnostics'), activeSection, `
+    const diagnosticsPanel = page('diagnostics', `
         <section class="stg-card stg-test-card" aria-labelledby="onboarding-preview-title">
             <h4 id="onboarding-preview-title" class="stg-test-card-heading">Guía de inicio</h4>
             <p class="stg-test-copy">
@@ -442,7 +445,7 @@ export function SettingsTestsTab(context) {
         ${toolGroup('settings-diagnostics-tools', 'Comprobar la aplicación', 'Pruebas automáticas y simulación de carga', diagnostics)}
     `);
 
-    const devtoolsPanel = renderTestsSubpage(sectionsById.get('devtools'), activeSection, `
+    const devtoolsPanel = page('devtools', `
         ${toolGroup('settings-development-tools', 'Herramientas de desarrollo', 'SplitX y muestras de ventanas y avisos', development)}
     `);
 

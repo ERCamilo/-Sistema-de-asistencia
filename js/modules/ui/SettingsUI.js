@@ -33,7 +33,6 @@ import { getLocalOwnerUid } from '../services/LocalDataOwner.js';
 import { escapeAttr, escapeHTML } from '../utils/Sanitize.js';
 import { cancelPushTransition as _cancelPushTransition, transitionSectionPush, prefersReducedMotion as _prefersReducedMotion, isSplitLayout, SPLIT_LAYOUT_QUERY } from './settings/SettingsTransitions.js';
 import { searchResultsMarkup } from './settings/SettingsSearch.js';
-import { SettingsAppCard } from './settings/SettingsAppCard.js';
 import { DOMDiff } from '../utils/DOMDiff.js';
 import { clearSettingsFormErrors, refreshSettingsFormErrors, showSettingsFormError } from './settings/SettingsFormFeedback.js';
 import { StorageSummary, SyncCard, SyncSummary, getSettingsSyncStatus, attachSettingsDiagnostics, refreshDeviceSettingsDiagnostics } from './settings/SettingsDiagnostics.js';
@@ -125,9 +124,6 @@ function _syncSectionView(tab, sectionId, doc = document) {
         const status = doc.getElementById('settings-device-status');
         if (status) status.hidden = searching || (!split && Boolean(activeSection));
     }
-
-    const appCard = screen.querySelector('[data-settings-app-card]');
-    if (appCard) appCard.hidden = searching || (!split && Boolean(activeSection));
 }
 
 
@@ -872,35 +868,38 @@ export function SettingsTab() {
                      data-settings-draft-tab="${activeTab}"
                      data-settings-draft-scope="${escapeAttr(JSON.stringify([activeTab, activeTab === 'calendar' ? calendarContext.payrollProjectId || 'global' : 'global']))}"
                      data-settings-view="${activeSection ? 'section' : 'hub'}"
+                     data-settings-layout="${splitView ? 'split' : 'stack'}"
                      data-settings-active-section="${escapeAttr(activeSection || '')}"
                      data-settings-theme="${visualTheme}">
-                    <div class="stg-header stg-shell-header">
-                        <div>
-                            <h3>
-                                <span>${settingsIcon('settings', { size: 22 })}</span>
-                                <span>Ajustes</span>
-                            </h3>
-                            <p>Preferencias, sincronización y configuración de tu obra.</p>
+                    <div class="stg-shell-top">
+                        <div class="stg-header stg-shell-header">
+                            <div>
+                                <h3>
+                                    <span>${settingsIcon('settings', { size: 22 })}</span>
+                                    <span>Ajustes</span>
+                                </h3>
+                                <p>Preferencias, sincronización y configuración de tu obra.</p>
+                            </div>
                         </div>
-                    </div>
 
-                    <div class="stg-search-wrap">
-                        <div class="stg-search-bar">
-                            <span class="stg-search-icon">${settingsIcon('search', { size: 18 })}</span>
-                            <input type="search"
-                                   id="settingsSearchInput"
-                                   class="stg-search-input"
-                                   value="${escapeAttr(_nav.searchQuery)}"
-                                   placeholder="Buscar en ajustes…"
-                                   aria-label="Buscar en ajustes"
-                                   autocomplete="off">
-                            <button type="button"
-                                    class="stg-search-clear"
-                                    data-settings-action="clear-settings-search"
-                                    aria-label="Limpiar búsqueda"
-                                    ${searching ? '' : 'hidden'}>
-                                ${settingsIcon('close', { size: 16 })}
-                            </button>
+                        <div class="stg-search-wrap">
+                            <div class="stg-search-bar">
+                                <span class="stg-search-icon">${settingsIcon('search', { size: 18 })}</span>
+                                <input type="search"
+                                       id="settingsSearchInput"
+                                       class="stg-search-input"
+                                       value="${escapeAttr(_nav.searchQuery)}"
+                                       placeholder="Buscar en ajustes…"
+                                       aria-label="Buscar en ajustes"
+                                       autocomplete="off">
+                                <button type="button"
+                                        class="stg-search-clear"
+                                        data-settings-action="clear-settings-search"
+                                        aria-label="Limpiar búsqueda"
+                                        ${searching ? '' : 'hidden'}>
+                                    ${settingsIcon('close', { size: 16 })}
+                                </button>
+                            </div>
                         </div>
                     </div>
 
@@ -929,19 +928,17 @@ export function SettingsTab() {
                     </div>
 
                     <div class="stg-search-results" data-settings-search-results${searching ? '' : ' hidden'}>
-                        ${searching ? _searchResultsMarkup(_nav.searchQuery) : ''}
+                        ${searching ? searchResultsMarkup(_nav.searchQuery, { developerMode, signedIn: Boolean(context.currentUser) }) : ''}
                     </div>
 
                     <!-- Contenido de las Pestañas -->
                     <div data-settings-tab-body${searching ? ' hidden' : ''}>
                         ${activeTab === 'calendar' ? '<p class="settings-save-guide">Automático: se guarda al cambiar. Al guardar: confirma los cambios en la barra inferior.</p>' : ''}
-                        ${activeTab === 'general' ? SettingsGeneralTab({ ...context, activeSection, split: splitView }) : ''}
+                        ${activeTab === 'general' ? SettingsGeneralTab({ ...context, activeSection, split: splitView, developerMode }) : ''}
                         ${activeTab === 'data' ? SettingsDataTab({ ...context, activeSection, split: splitView, deviceStatusHTML }) : ''}
                         ${activeTab === 'calendar' ? SettingsTabCalendar(calendarContext) : ''}
                         ${activeTab === 'tests' ? SettingsTestsTab({ ...context, activeSection, split: splitView }) : ''}
                     </div>
-
-                    ${SettingsAppCard({ state, developerMode, hidden: searching || (!splitView && Boolean(activeSection)) })}
                 </div>
             `);
 }

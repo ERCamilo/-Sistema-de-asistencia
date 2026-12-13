@@ -32,13 +32,14 @@ function renderDataSubpageHeader(section) {
     `;
 }
 
-function renderDataSubpage(section, activeSection, body) {
+function renderDataSubpage(section, activeSection, body, split = false) {
     const isActive = activeSection === section.id;
+    const panelAttr = isActive ? (split ? '' : 'data-history-layer="on"') : 'hidden';
     return `
         <section class="stg-subpage"
                  data-settings-panel="${section.id}"
                  aria-labelledby="stg-title-${section.id}"
-                 ${isActive ? 'data-history-layer="on"' : 'hidden'}>
+                 ${panelAttr}>
             ${renderDataSubpageHeader(section)}
             <div class="stg-subpage-body">
                 ${body}
@@ -111,7 +112,7 @@ export function SettingsDataTab(context) {
                                 <button type="button"
                                         class="stg-m3-row"
                                         data-settings-action="open-settings-section"
-                                        data-value="${item.id}">
+                                        data-value="${item.id}"${context?.split && activeSection === item.id ? ' aria-current="true"' : ''}>
                                     <span class="stg-m3-icon is-${item.tone}">${settingsIcon(item.icon, { size: 20 })}</span>
                                     <span class="stg-m3-copy">
                                         <strong>${escapeHTML(item.title)}</strong>
@@ -127,7 +128,9 @@ export function SettingsDataTab(context) {
         </div>
     `;
 
-    const cloudPanel = currentUser ? renderDataSubpage(sectionsById.get('cloud'), activeSection, `
+    const split = Boolean(context?.split);
+    const page = (id, body) => renderDataSubpage(sectionsById.get(id), activeSection, body, split);
+    const cloudPanel = currentUser ? page('cloud', `
         <div class="stg-m3-section">
             <div class="stg-m3-section-title">Respaldos en la nube</div>
             <div class="stg-m3-group stg-m3-group--padded">
@@ -182,7 +185,7 @@ export function SettingsDataTab(context) {
         </div>
     `) : '';
 
-    const snapshotsPanel = currentUser ? renderDataSubpage(sectionsById.get('snapshots'), activeSection, `
+    const snapshotsPanel = currentUser ? page('snapshots', `
         <div id="settings-snapshots-panel">
             ${SnapshotHistory(context)}
         </div>
@@ -205,7 +208,7 @@ export function SettingsDataTab(context) {
         </div>
     `) : '';
 
-    const storagePanel = renderDataSubpage(sectionsById.get('storage'), activeSection, `
+    const storagePanel = page('storage', `
         <div class="stg-m3-section">
             <div class="stg-m3-section-title">Datos Locales (Este dispositivo)</div>
             <div class="stg-m3-group stg-m3-group--padded" data-settings-storage-section>
@@ -250,7 +253,7 @@ export function SettingsDataTab(context) {
         </div>
     `);
 
-    const healthPanel = renderDataSubpage(sectionsById.get('health'), activeSection, `
+    const healthPanel = page('health', `
         <div class="stg-m3-section">
             <div class="stg-m3-section-title">Salud de los Datos</div>
             <div class="stg-m3-group stg-m3-group--padded">
@@ -283,7 +286,7 @@ export function SettingsDataTab(context) {
         </div>
     `);
 
-    const dangerPanel = renderDataSubpage(sectionsById.get('danger'), activeSection, `
+    const dangerPanel = page('danger', `
         ${currentUser ? `
             <div class="stg-m3-section">
                 <div class="stg-m3-section-title">Gestión de Nube (Google Account)</div>

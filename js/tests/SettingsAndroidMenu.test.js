@@ -133,7 +133,7 @@ describe('Ajustes estilo Android — Hub y subpantallas en General', () => {
         expect(sections).toEqual(GENERAL_SECTION_GROUPS.map(g => g.title));
 
         const rows = [...hub.querySelectorAll('[data-settings-action="open-settings-section"]')].map(el => el.dataset.value);
-        expect(rows).toEqual(['company', 'appearance', 'attendance', 'loans', 'maintenance']);
+        expect(rows).toEqual(['company', 'appearance', 'attendance', 'loans', 'maintenance', 'app']);
 
         expect(hub.querySelector('[data-settings-action="open-voice-settings"]')).not.toBeNull();
         expect(hub.textContent).toContain('Constructora Horizonte');
@@ -468,44 +468,38 @@ describe('Ajustes estilo Android — Pruebas (modo desarrollador)', () => {
     });
 });
 
-describe('Ajustes estilo Android — Tarjeta unificada de aplicación, versión e instalación', () => {
-    test('muestra una sola tarjeta en los hubs (General, Datos, Calendario, Pruebas) y la oculta al abrir subpantallas o buscar', () => {
-        for (const tab of ['general', 'data', 'calendar', 'tests']) {
-            if (tab === 'tests') localStorage.setItem(DEV_MODE_KEY, '1');
-            else localStorage.removeItem(DEV_MODE_KEY);
-            setupSettings(tab);
-
-            const cards = document.querySelectorAll('#settings-app-card[data-settings-app-card]');
-            expect(cards).toHaveLength(1);
-            const card = cards[0];
-            expect(card.hidden).toBe(false);
-            expect(card.textContent).toContain(`Versión ${APP_CONFIG.VERSION}`);
-            expect(card.querySelector('#settings-version-tap-btn')).not.toBeNull();
-            expect(card.querySelector('#install-pwa-button')).not.toBeNull();
-            expect(card.querySelector('#settings-check-updates-btn')).not.toBeNull();
-            expect(card.querySelector('#settings-repair-app-btn')).not.toBeNull();
-            expect(card.querySelector('#settings-whats-new-btn')).not.toBeNull();
-            expect(card.querySelector('#install-pwa-status')).not.toBeNull();
-            expect(card.querySelector('#app-update-status')).not.toBeNull();
-            expect(card.querySelector('#settings-install-manual')).not.toBeNull();
-        }
-
+describe('Ajustes estilo Android — Submenú Aplicación y actualizaciones', () => {
+    test('muestra el acceso en el hub de General y abre el submenú con versión, instalación, actualización y reparación', () => {
         setupSettings('general');
-        const card = document.getElementById('settings-app-card');
-        document.querySelector('[data-settings-hub="general"] [data-value="company"]').click();
-        expect(card.hidden).toBe(true);
-        document.querySelector('[data-settings-panel="company"] [data-settings-action="settings-back"]').click();
-        expect(card.hidden).toBe(false);
 
-        const search = document.getElementById('settingsSearchInput');
-        search.value = 'clima';
-        search.dispatchEvent(new Event('input', { bubbles: true }));
-        expect(card.hidden).toBe(true);
-        document.querySelector('[data-settings-action="clear-settings-search"]').click();
-        expect(card.hidden).toBe(false);
+        const appRow = document.querySelector('[data-settings-hub="general"] [data-value="app"]');
+        expect(appRow).not.toBeNull();
+        expect(appRow.textContent).toContain('Aplicación y actualizaciones');
+
+        const appPanel = document.querySelector('[data-settings-panel="app"]');
+        expect(appPanel).not.toBeNull();
+        expect(appPanel.hidden).toBe(true);
+
+        appRow.click();
+        expect(appPanel.hidden).toBe(false);
+
+        const card = appPanel.querySelector('#settings-app-card[data-settings-app-card]');
+        expect(card).not.toBeNull();
+        expect(card.textContent).toContain(`Versión ${APP_CONFIG.VERSION}`);
+        expect(card.querySelector('#settings-version-tap-btn')).not.toBeNull();
+        expect(card.querySelector('#install-pwa-button')).not.toBeNull();
+        expect(card.querySelector('#settings-check-updates-btn')).not.toBeNull();
+        expect(card.querySelector('#settings-repair-app-btn')).not.toBeNull();
+        expect(card.querySelector('#settings-whats-new-btn')).not.toBeNull();
+        expect(card.querySelector('#install-pwa-status')).not.toBeNull();
+        expect(card.querySelector('#app-update-status')).not.toBeNull();
+        expect(card.querySelector('#settings-install-manual')).not.toBeNull();
+
+        appPanel.querySelector('[data-settings-action="settings-back"]').click();
+        expect(appPanel.hidden).toBe(true);
     });
 
-    test('tocar 7 veces la versión desde Datos abre Pruebas y volver a tocar 7 veces desde Pruebas la oculta', () => {
+    test('tocar 7 veces la versión en Aplicación y actualizaciones abre Pruebas y volver a tocar 7 veces la oculta', () => {
         const notify = jest.fn();
         window.showNotification = notify;
         window.changeSettingsTab = jest.fn((nextTab) => {
@@ -514,7 +508,8 @@ describe('Ajustes estilo Android — Tarjeta unificada de aplicación, versión 
         });
 
         try {
-            setupSettings('data');
+            setupSettings('general');
+            document.querySelector('[data-settings-hub="general"] [data-value="app"]').click();
             for (let i = 0; i < 7; i++) {
                 document.getElementById('settings-version-tap-btn').click();
             }
@@ -522,11 +517,13 @@ describe('Ajustes estilo Android — Tarjeta unificada de aplicación, versión 
             expect(window.changeSettingsTab).toHaveBeenLastCalledWith('tests');
             expect(document.querySelector('[data-settings-hub="tests"]')).not.toBeNull();
 
+            setupSettings('general');
+            document.querySelector('[data-settings-hub="general"] [data-value="app"]').click();
             for (let i = 0; i < 7; i++) {
                 document.getElementById('settings-version-tap-btn').click();
             }
             expect(localStorage.getItem(DEV_MODE_KEY)).toBeNull();
-            expect(window.changeSettingsTab).toHaveBeenLastCalledWith('general');
+            document.body.innerHTML = SettingsTab();
             expect(document.querySelector('[data-settings-action="change-settings-tab"][data-value="tests"]')).toBeNull();
         } finally {
             delete window.showNotification;
@@ -535,6 +532,7 @@ describe('Ajustes estilo Android — Tarjeta unificada de aplicación, versión 
 
     test('Instalar app delega a handleInstallPWA si existe y abre los pasos manuales como respaldo si no está', () => {
         setupSettings('general');
+        document.querySelector('[data-settings-hub="general"] [data-value="app"]').click();
         const installBtn = document.getElementById('install-pwa-button');
         const manual = document.getElementById('settings-install-manual');
         expect(manual.open).toBe(false);
@@ -554,11 +552,11 @@ describe('Ajustes estilo Android — Tarjeta unificada de aplicación, versión 
         }
     });
 
-    test('buscar instalar, actualizar, reparar o pruebas apunta a la tarjeta unificada y Dirección de SA vive en Ayuda, Mini y soporte', () => {
-        expect(searchSettings('instalar', { developerMode: false }).some(i => i.focusId === 'install-pwa-button' && i.section === null)).toBe(true);
-        expect(searchSettings('actualizar', { developerMode: false }).some(i => i.focusId === 'settings-check-updates-btn' && i.section === null)).toBe(true);
-        expect(searchSettings('reparar', { developerMode: false }).some(i => i.focusId === 'settings-repair-app-btn' && i.section === null)).toBe(true);
-        expect(searchSettings('pruebas', { developerMode: false }).some(i => i.focusId === 'settings-check-updates-btn' && i.section === null)).toBe(true);
+    test('buscar instalar, actualizar, reparar o pruebas apunta al submenú app y Dirección de SA vive en Ayuda, Mini y soporte', () => {
+        expect(searchSettings('instalar', { developerMode: false }).some(i => i.focusId === 'install-pwa-button' && i.section === 'app')).toBe(true);
+        expect(searchSettings('actualizar', { developerMode: false }).some(i => i.focusId === 'settings-check-updates-btn' && i.section === 'app')).toBe(true);
+        expect(searchSettings('reparar', { developerMode: false }).some(i => i.focusId === 'settings-repair-app-btn' && i.section === 'app')).toBe(true);
+        expect(searchSettings('pruebas', { developerMode: false }).some(i => i.focusId === 'settings-check-updates-btn' && i.section === 'app')).toBe(true);
 
         setupSettings('general');
         document.querySelector('[data-settings-hub="general"] [data-value="maintenance"]').click();
