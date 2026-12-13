@@ -112,6 +112,12 @@ function _resolveCloudCall(entry, guards) {
             else await writer(entry.closure,fence,entry.paymentEvidenceEmployees);
         };
     }
+    if(entry.restoreId&&entry.kind==='daily'&&entry.restoreResolution?.store==='attendance'){
+        return (_p,_c,fence)=>{
+            if(typeof guards.saveRestoreDaily!=='function')throw Object.assign(Error('Falta escritor exacto de asistencia.'),{code:'failed-precondition'});
+            return guards.saveRestoreDaily(entry.dateKey,entry.records,entry.scope,fence,{exact:true});
+        };
+    }
     if(entry.restoreId&&guards.requireVerifiedOwner){
         if(entry.kind==='daily')return (_p,_c,fence)=>guards.saveRestoreDaily(entry.dateKey,entry.records,entry.scope,fence);
         if(entry.kind==='settings')return (_p,_c,fence)=>guards.saveRestoreSettings(entry.settings,fence,false);
@@ -305,7 +311,8 @@ export const MainSyncStore = {
             const plan=inspectRestorePlan(all.filter(r=>r.restoreId===operationId),ownerUid,operationId);
             const row=plan?.byIndex.get(index);
             const evidence=row?.restoreConflictEvidence;
-            if(!row||row.status!=='dead'||!row.restoreLocalConflict||!evidence||!Number.isInteger(evidence.version))return {verified:false};
+            const rechecking=row?.status==='pending'&&!row.started&&row.restoreResolution?.store==='employees'&&row.restoreDecision?.kind==='resume-exact';
+            if(!row||(!rechecking&&(row.status!=='dead'||!row.restoreLocalConflict))||!evidence||!Number.isInteger(evidence.version))return {verified:false};
             const employee=row.kind==='entities'&&row.employees?.length===1&&
                 ['employee-revision','pending-employee'].includes(evidence.reason)?row.employees[0]:null;
             const closure=row.kind==='restorePayroll'&&['closure-revision','dependent-employee'].includes(evidence.reason)?row.closure:null;
@@ -316,6 +323,9 @@ export const MainSyncStore = {
             const latest=await indexedDBService.get(OUTBOX,row.key);
             if(!current()||!sameMigrationCopy(latest,row))return {verified:false};
             const stale=!sameMigrationCopy(durable??null,evidence.original);
+            if(rechecking)return {verified:true,version:evidence.version,reason:evidence.reason,original:evidence.original,
+                candidate,stale,canDecide:false,canResumeExact:false,canReopen:!sameMigrationCopy(durable??null,candidate),
+                decision:row.restoreDecision};
             const eligible=!row.started&&row.restoreDecision?.kind!=='exclude';
             const dependenciesReady=plan.deps.get(index).every(i=>plan.byIndex.get(i).status==='confirmed');
             return {verified:true,version:evidence.version,reason:evidence.reason,original:evidence.original,

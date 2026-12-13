@@ -499,7 +499,7 @@ function _mainSyncGuards() {
             return PettyCashRepository[col].saveRestoreExact(record,fence);
         },
         saveRestorePayroll:(closure,fence,paymentEvidenceEmployees)=>PayrollClosureRepository.saveRestoreExact(closure,fence,paymentEvidenceEmployees),
-        saveRestoreDaily:(date,records,scope,fence)=>FirebaseService.saveRestoreDaily(date,records,scope,fence),
+        saveRestoreDaily:(date,records,scope,fence,options)=>FirebaseService.saveRestoreDaily(date,records,scope,fence,options),
         saveRestoreSettings:(settings,fence,mirror)=>FirebaseService.saveRestoreSettings(settings,fence,mirror),
         saveRestoreEntities:(employees,positions,leaders,schemaVersion,context,progress,review,fence)=>FirebaseService.saveEntities(employees,positions,leaders,schemaVersion,context,progress,review,fence,true),
         captureEntityContext: captureVerifiedEntityContext,

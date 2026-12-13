@@ -1124,3 +1124,111 @@ test('B2b3 dependent closure does not overwrite a newer local closure even with 
     expect(await db.get('payrollClosures',c.closure.id)).toEqual(voided);
     expect(await db.get(OUTBOX,c.key)).toEqual(c);
 });
+
+async function resumeAttendanceFixture(){
+    const f=await b2Fixture();
+    const receipt=await MainSyncStore.enqueueRestoreBatch(f.snapshot,{enabled:false},'fixture-A',{state:f.snapshot,options:f.options});
+    const rows=await db.getAll(OUTBOX),a=rows.find(r=>r.employees?.[0]?.id==='a'),daily=rows.find(r=>r.kind==='daily'&&r.dateKey==='2026-08-15');
+    const decide=row=>MainSyncStore.recordRestoreDecision(receipt.restoreId,row.restoreIndex,'fixture-A',1,'resume-exact','fixture');
+    const g={...guards(),saveEntities:jest.fn().mockResolvedValue(),saveRestorePayroll:jest.fn().mockResolvedValue(),saveDaily:jest.fn().mockResolvedValue(),saveSettings:jest.fn().mockResolvedValue(),saveMirror:jest.fn().mockResolvedValue()};
+    g.saveRestoreDaily=g.saveDaily;
+    await db.update('employees',f.candidate);expect(await decide(a)).toBe(true);
+    await MainSyncStore.flush(g);
+    return {f,receipt,daily,decide,g};
+}
+test('B2c retained attendance resumes after employee ACK without resending independent days',async()=>{
+    const {receipt,daily,decide,g}=await resumeAttendanceFixture();
+    expect(await decide(daily)).toBe(true);
+    expect(await db.get('attendance','a-2026-08-15')).toMatchObject({hoursWorked:8});
+    db.db.close();db=new IndexedDBService(dbName);await db.init();bind(db);
+    await MainSyncStore.flush(g);
+    expect(g.saveDaily.mock.calls.map(c=>c[0])).toEqual(['2026-08-16','2026-08-15']);
+    expect(await db.get(OUTBOX,daily.key)).toMatchObject({status:'confirmed',restoreDecision:{kind:'resume-exact'}});
+    expect(await MainSyncStore.confirmRestoreOperation(receipt.restoreId,'fixture-A')).toBe(false);
+});
+test('B2c existing different attendance prevents whole group readmission',async()=>{
+    const {daily,decide}=await resumeAttendanceFixture();
+    const existing={...daily.records['a-2026-08-15'],key:'a-2026-08-15',hoursWorked:10,recoveryProtected:true};
+    await db.update('attendance',existing);
+    expect(await decide(daily)).toBe(false);
+    expect(await db.get('attendance',existing.key)).toEqual(existing);
+    expect(await db.get(OUTBOX,daily.key)).toEqual(daily);
+});
+test('B2c local attendance change after resume prevents obsolete publication',async()=>{
+    const {daily,decide,g}=await resumeAttendanceFixture();
+    expect(await decide(daily)).toBe(true);
+    await db.update('attendance',{...daily.records['a-2026-08-15'],key:'a-2026-08-15',hoursWorked:10});
+    await MainSyncStore.flush(g);
+    expect(g.saveDaily.mock.calls.map(c=>c[0])).toEqual(['2026-08-16']);
+    expect(await db.get(OUTBOX,daily.key)).toMatchObject({status:'pending'});
+});
+test('B2c competing daily write blocks readmission even with absent local record',async()=>{
+    const {daily,decide}=await resumeAttendanceFixture();
+    await db.update(OUTBOX,{kind:'daily',dateKey:daily.dateKey,records:daily.records,ownerUid:'fixture-A',status:'pending'});
+    expect(await decide(daily)).toBe(false);
+    expect(await db.get('attendance','a-2026-08-15')).toBeUndefined();
+});
+
+test('B2c stale unstarted resumed employee can reopen review without modifying either record',async()=>{
+    const f=await b2Fixture();
+    const receipt=await MainSyncStore.enqueueRestoreBatch(f.snapshot,{enabled:false},'fixture-A',{state:f.snapshot,options:f.options});
+    const a=(await db.getAll(OUTBOX)).find(r=>r.restoreId===receipt.restoreId&&r.employees?.[0]?.id==='a');
+    const decide=(v,k,owner='fixture-A')=>MainSyncStore.recordRestoreDecision(receipt.restoreId,a.restoreIndex,owner,v,k,'fixture');
+    await db.update('employees',f.candidate);
+    expect(await decide(1,'resume-exact')).toBe(true);
+    expect(await decide(2,'reopen')).toBe(false);
+    const changed={...f.existing,name:'another revision'};
+    await db.update('employees',changed);
+    expect(await MainSyncStore.getRestoreReview(receipt.restoreId,a.restoreIndex,'fixture-A')).toMatchObject({verified:true,canReopen:true,version:2});
+    expect(await decide(1,'reopen')).toBe(false);
+    expect(await decide(2,'reopen','fixture-B')).toBe(false);
+    expect(await decide(2,'reopen')).toBe(true);
+    expect(await db.get('employees','a')).toEqual(changed);
+    expect(await db.get(OUTBOX,a.key)).toMatchObject({status:'dead',restoreLocalConflict:true,employees:[f.candidate],
+        restoreConflictEvidence:{version:3,original:changed},restoreDecision:{kind:'reopen'},
+        restoreDecisionHistory:[{kind:'resume-exact'}],restoreResolutionHistory:[{original:f.existing,candidate:f.candidate}]});
+    expect(await decide(2,'resume-exact')).toBe(false);
+    expect(await decide(3,'resume-exact')).toBe(false);
+    await db.update('employees',f.candidate);
+    expect(await decide(3,'resume-exact')).toBe(true);
+});
+test('B2c attempted resumed employee cannot reset claim through reopen',async()=>{
+    const f=await b2Fixture();
+    const receipt=await MainSyncStore.enqueueRestoreBatch(f.snapshot,{enabled:false},'fixture-A',{state:f.snapshot,options:f.options});
+    const a=(await db.getAll(OUTBOX)).find(r=>r.restoreId===receipt.restoreId&&r.employees?.[0]?.id==='a');
+    await db.update('employees',f.candidate);
+    expect(await MainSyncStore.recordRestoreDecision(receipt.restoreId,a.restoreIndex,'fixture-A',1,'resume-exact','fixture')).toBe(true);
+    const row=await db.get(OUTBOX,a.key);
+    await db.update(OUTBOX,{...row,started:true});
+    await db.update('employees',f.existing);
+    expect(await MainSyncStore.recordRestoreDecision(receipt.restoreId,a.restoreIndex,'fixture-A',2,'reopen','fixture')).toBe(false);
+    expect(await db.get(OUTBOX,a.key)).toEqual({...row,started:true});
+});
+test('B2c technical failure rolls back newly admitted attendance and decision together',async()=>{
+    const {daily,decide}=await resumeAttendanceFixture();
+    const original=db._serializeForIDB.bind(db);
+    const spy=jest.spyOn(db,'_serializeForIDB').mockImplementation(row=>{
+        if(row?.restoreResolution?.store==='attendance')throw new DOMException('quota fixture','QuotaExceededError');
+        return original(row);
+    });
+    try{expect(await decide(daily)).toBe(false);}finally{spy.mockRestore();}
+    expect(await db.get('attendance','a-2026-08-15')).toBeUndefined();
+    expect(await db.get(OUTBOX,daily.key)).toEqual(daily);
+});
+test('B2c identical existing protected attendance retains protection when resumed',async()=>{
+    const {daily,decide,g}=await resumeAttendanceFixture();
+    const existing={...daily.records['a-2026-08-15'],key:'a-2026-08-15',recoveryProtected:true};
+    await db.update('attendance',existing);
+    expect(await decide(daily)).toBe(true);
+    await MainSyncStore.flush(g);
+    expect(await db.get('attendance',existing.key)).toEqual(existing);
+    expect(await db.get(OUTBOX,daily.key)).toMatchObject({status:'confirmed'});
+});
+test('B2c absent exact writer never falls back to ordinary daily writer',async()=>{
+    const {daily,decide,g}=await resumeAttendanceFixture();
+    expect(await decide(daily)).toBe(true);
+    delete g.saveRestoreDaily;
+    await MainSyncStore.flush(g);
+    expect(g.saveDaily.mock.calls.map(c=>c[0])).toEqual(['2026-08-16']);
+    expect(await db.get(OUTBOX,daily.key)).toMatchObject({status:'dead',restoreFailureCode:'failed-precondition'});
+});

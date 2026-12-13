@@ -522,6 +522,7 @@ suite('F02.4d: real Firestore transaction fence and account rules',()=>{
                 captureEntityContext:context.captureWriterAuth,isEntityContextCurrent:context._isCapturedAuthCurrent,
                 saveRestoreEntities:jest.fn((e,p,l,v,c,progress,review,fence)=>service.saveEntities(e,p,l,v,c,progress,review,fence,true)),
                 saveRestoreSettings:(settings,fence,mirror)=>service.saveRestoreSettings(settings,fence,mirror),
+                saveRestoreDaily:jest.fn((date,records,scope,fence,options)=>service.saveRestoreDaily(date,records,scope,fence,options)),
                 saveRestorePayroll:jest.fn((closure,fence,evidence)=>payroll.saveRestoreExact(closure,fence,evidence)),
                 onCloudResult:jest.fn()};
         });
@@ -545,7 +546,7 @@ suite('F02.4d: real Firestore transaction fence and account rules',()=>{
             await local.update('employees',existing);
             await sdk.setDoc(sdk.doc(b.firestore,'users',OWNER,'employees','a'),existing);
             await sdk.setDoc(sdk.doc(b.firestore,'users',OWNER,'data','current'),{schemaVersion:4,settings:{schemaVersion:4}});
-            const snapshot={employees:[candidate,safe],positions:[],leaders:[],attendance:{},settings:{schemaVersion:4}};
+            const snapshot={employees:[candidate,safe],positions:[],leaders:[],attendance:{'a-2026-08-15':{employeeId:'a',date:'2026-08-15',hoursWorked:8,updatedAt:100},'b-2026-08-16':{employeeId:'b',date:'2026-08-16',hoursWorked:9,updatedAt:100}},settings:{schemaVersion:4}};
             const options={restoreAllProjects:true,entityScope:{enabled:false},ensureRestoreCurrent:()=>true,restoreConflictPolicy:'isolate',
                 restoreFinancialSurface:{payrollClosures:[dependent,independent]}};
             const receipt=await sync.enqueueRestoreBatch(snapshot,{enabled:false},OWNER,{state:snapshot,options});
@@ -568,10 +569,16 @@ suite('F02.4d: real Firestore transaction fence and account rules',()=>{
             await sync.flush(g);
             expect(await local.get('mainSyncOutbox',row.key)).toMatchObject({status:'confirmed',restoreResolution:{original:existing,candidate}});
             expect(await decide(closureRow)).toBe(true);
+            const daily=(await local.getAll('mainSyncOutbox')).find(r=>r.kind==='daily'&&r.dateKey==='2026-08-15');
+            expect(await decide(daily)).toBe(true);
+            expect(await local.get('attendance','a-2026-08-15')).toMatchObject({hoursWorked:8});
             local.db.close();local.db=null;local.isInitialized=false;await local.init();
             await sync.flush(g);
             expect((await sdk.getDocFromServer(sdk.doc(b.firestore,'users',OWNER,'payrollClosures',dependent.id))).exists()).toBe(true);
             expect(await sync.confirmRestoreOperation(receipt.restoreId,OWNER)).toBe(true);
+            expect((await sdk.getDocFromServer(sdk.doc(b.firestore,'users',OWNER,'attendance','2026-08-15'))).data().records['a-2026-08-15'].hoursWorked).toBe(8);
+            expect(g.saveRestoreDaily.mock.calls.map(args=>args[0])).toEqual(['2026-08-16','2026-08-15']);
+            expect(g.saveRestoreDaily.mock.calls[1][4]).toEqual({exact:true});
             expect(g.saveRestorePayroll.mock.calls.map(args=>args[0].id)).toEqual([independent.id,dependent.id]);
             const calls=g.saveRestorePayroll.mock.calls.length;await sync.flush(g);
             expect(g.saveRestorePayroll).toHaveBeenCalledTimes(calls);
@@ -612,6 +619,19 @@ suite('F02.4d: real Firestore transaction fence and account rules',()=>{
         await a.payroll.saveRestoreExact(voided,()=>true);
         await expect(a.payroll.saveRestoreExact(closure,()=>true)).rejects.toMatchObject({code:'failed-precondition'});
         expect((await sdk.getDocFromServer(sdk.doc(b.firestore,'users',OWNER,'payrollClosures',closure.id))).data().status).toBe('voided');
+    });
+    test('resumed attendance exact remote writer preserves older divergent record and never partially writes a group',async()=>{
+        const a=client(),b=client(),date='2026-08-15',scope={enabled:false};
+        const old={employeeId:'a',date,hoursWorked:10,updatedAt:100};
+        const incoming={...old,hoursWorked:8,updatedAt:200};
+        const independent={employeeId:'b',date,hoursWorked:9,updatedAt:200};
+        const target=sdk.doc(b.firestore,'users',OWNER,'attendance',date);
+        await sdk.setDoc(target,{date,records:{a:old}});
+        await expect(a.service.saveRestoreDaily(date,{b:independent,a:incoming},scope,()=>true,{exact:true})).rejects.toMatchObject({code:'failed-precondition'});
+        expect((await sdk.getDocFromServer(target)).data().records).toEqual({a:old});
+        await a.service.saveRestoreDaily(date,{b:independent,a:old},scope,()=>true,{exact:true});
+        await a.service.saveRestoreDaily(date,{b:independent,a:old},scope,()=>true,{exact:true});
+        expect((await sdk.getDocFromServer(target)).data().records).toEqual({a:old,b:independent});
     });
     test('strict multi-project recovery preserves remote-only records and rejects a newer conflicting record',async()=>{
         const a=client(),b=client();

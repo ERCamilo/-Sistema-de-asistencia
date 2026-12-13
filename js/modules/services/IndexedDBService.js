@@ -42,6 +42,49 @@ function hasCompetingRestoreWrite(rows,row,store,id){
                 String(other.closureId??other.closure?.id)===String(id)));
 }
 
+// A withheld day is admitted atomically: only missing or identical rows.
+// Compare business content separately from the local primary key and
+// recovery-protection marker; never clear an existing protection marker.
+function inspectWithheldAttendance(tx,all,row,allowMissing,verify,onReady,onError){
+    const entries=Object.entries(row.records||{});
+    if(!row.dateKey||!entries.length||!row.scope||row.scope.enabled&&(!row.scope.projectId||!Object.hasOwn(row.scope,'defaultProjectId')))return;
+    const ids=new Set(entries.map(([,record])=>String(record?.employeeId??'')));
+    if(ids.has('')||entries.some(([key,record])=>!key||record?.date!==row.dateKey||
+        (record.key!==undefined&&record.key!==key)||
+        (row.scope.enabled&&effectiveProjectId(record,row.scope)!==row.scope.projectId)))return;
+    const competing=all.some(other=>other.key!==row.key&&(!other.ownerUid||other.ownerUid===row.ownerUid)&&
+        ['pending','dead'].includes(other.status)&&other.kind==='daily'&&other.dateKey===row.dateKey&&
+        (!other.scope?.enabled||!row.scope.enabled||!other.scope.projectId||other.scope.projectId===row.scope.projectId||
+            entries.some(([key])=>Object.hasOwn(other.records||{},key))));
+    if(competing||[...ids].some(id=>hasCompetingRestoreWrite(all,row,'employees',id)))return;
+    const clean=record=>{const {key,recoveryProtected,...content}=record;return content;};
+    const originals=Object.create(null),writes=[];
+    const checked=fn=>()=>{try{if(verify())fn();}catch(error){onError(error);}};
+    const employees=tx.objectStore('employees'),attendance=tx.objectStore('attendance');
+    const people=employees.getAll();
+    people.onsuccess=checked(()=>{
+        for(const id of ids){
+            const matches=people.result.filter(e=>String(e.id)===id);
+            if(matches.length!==1||Number.isFinite(matches[0].deletedAt)||
+                (row.scope.enabled&&effectiveProjectId(matches[0],row.scope)!==row.scope.projectId))return;
+        }
+        const next=index=>{
+            if(index===entries.length){onReady(originals,writes);return;}
+            const [key,record]=entries[index],read=attendance.get(key);
+            read.onsuccess=checked(()=>{
+                const existing=read.result;
+                if(!existing&&!allowMissing)return;
+                if(existing&&(!sameMigrationCopy(clean(existing),clean(record))||(!allowMissing&&record.recoveryProtected===true&&existing.recoveryProtected!==true)))return;
+                originals[key]=existing??null;
+                if(!existing)writes.push({...record,key});
+                else if(record.recoveryProtected===true&&existing.recoveryProtected!==true)writes.push({...existing,recoveryProtected:true});
+                next(index+1);
+            });
+        };
+        next(0);
+    });
+}
+
 // Recovery-protection metadata lives beside app settings under a separate key.
 // It is not part of state.settings and therefore is neither UI configuration
 // nor ordinary cloud settings. FULL replacement writes it atomically with the
@@ -457,12 +500,12 @@ export class IndexedDBService {
     // Never replace an incompatible financial record here.
     async recordRestoreDecision(operationId,index,ownerUid,expectedVersion,decision,reason,ensureCurrent){
         if(!ownerUid||!operationId||!Number.isInteger(index)||!Number.isInteger(expectedVersion)||
-            !['defer','exclude','resume-exact'].includes(decision)||typeof reason!=='string'||!reason.trim()||reason.length>1000||
+            !['defer','exclude','resume-exact','reopen'].includes(decision)||typeof reason!=='string'||!reason.trim()||reason.length>1000||
             typeof ensureCurrent!=='function'||!ensureCurrent())return false;
         await this.init();
         if(!ensureCurrent())return false;
         return new Promise((resolve,reject)=>{
-            const tx=this.db.transaction(['mainSyncOutbox','employees','payrollClosures'],'readwrite');
+            const tx=this.db.transaction(['mainSyncOutbox','employees','payrollClosures','attendance','settings','projects'],'readwrite');
             const outbox=tx.objectStore('mainSyncOutbox');
             let applied=false,failure;
             const current=()=>ensureCurrent()&&getLocalOwnerUid()===ownerUid;
@@ -475,11 +518,59 @@ export class IndexedDBService {
                     if(!current())return;
                     const plan=inspectRestorePlan(read.result.filter(row=>row.restoreId===operationId),ownerUid,operationId);
                     const row=plan?.byIndex.get(index),evidence=row?.restoreConflictEvidence;
+                    if(decision==='reopen'){
+                        if(!row||row.status!=='pending'||row.started||row.restoreLocalConflict||
+                            row.restoreDecision?.kind!=='resume-exact'||evidence?.version!==expectedVersion||
+                            row.kind!=='entities'||row.employees?.length!==1||row.restoreResolution?.store!=='employees'||
+                            !this._sameOutboxRevision(row.employees[0],row.restoreResolution.candidate))return;
+                        const candidate=row.employees[0],local=tx.objectStore('employees').get(candidate.id);
+                        local.onsuccess=()=>{
+                            try{
+                                if(!current()||this._sameOutboxRevision(local.result,candidate))return;
+                                const {restoreResolution,...retained}=row;
+                                outbox.put(this._serializeForIDB({...retained,status:'dead',restoreLocalConflict:true,
+                                    lastError:'La revisión local cambió antes de publicar.',restoreFailureCode:null,
+                                    restoreConflictEvidence:{reason:'employee-revision',version:expectedVersion+1,original:local.result??null},
+                                    restoreResolutionHistory:[...(row.restoreResolutionHistory||[]),restoreResolution],
+                                    restoreDecisionHistory:[...(row.restoreDecisionHistory||[]),row.restoreDecision],
+                                    restoreDecision:{kind:decision,reason:reason.trim(),at:Date.now(),by:ownerUid,reviewedVersion:expectedVersion}}));
+                                applied=true;
+                            }catch(error){abort(error);}
+                        };
+                        return;
+                    }
                     if(!row||row.status!=='dead'||!row.restoreLocalConflict||row.started||
                         evidence?.version!==expectedVersion||row.restoreDecision?.kind==='exclude')return;
                     const employee=row.kind==='entities'&&row.employees?.length===1&&
                         ['employee-revision','pending-employee'].includes(evidence.reason)?row.employees[0]:null;
                     const closure=row.kind==='restorePayroll'&&(evidence.reason==='closure-revision'||(decision==='resume-exact'&&evidence.reason==='dependent-employee'))?row.closure:null;
+                    if(row.kind==='daily'&&evidence.reason==='dependent-employee'&&decision==='resume-exact'){
+                        if(plan.deps.get(index).some(i=>plan.byIndex.get(i).status!=='confirmed'))return;
+                        const admit=()=>{
+                            inspectWithheldAttendance(tx,read.result,row,true,current,(originals,writes)=>{
+                                const protectedRead=tx.objectStore('settings').get(ATTENDANCE_RECOVERY_PROTECTION_KEY);
+                                protectedRead.onsuccess=()=>{
+                                    try{
+                                        if(!current())return;
+                                        const protectedKeys=new Set(protectedRead.result?.recordKeys||[]);
+                                        for(const item of writes)tx.objectStore('attendance').put(this._serializeForIDB({...item,
+                                            ...(protectedKeys.has(item.key)||item.recoveryProtected?{recoveryProtected:true}:{})}));
+                                        outbox.put(this._serializeForIDB({...row,status:'pending',attempts:0,lastError:null,restoreFailureCode:null,restoreLocalConflict:false,
+                                            restoreConflictEvidence:{...evidence,version:expectedVersion+1},
+                                            restoreDecisionHistory:[...(row.restoreDecisionHistory||[]),...(row.restoreDecision?[row.restoreDecision]:[])],
+                                            restoreDecision:{kind:decision,reason:reason.trim(),at:Date.now(),by:ownerUid,reviewedVersion:expectedVersion},
+                                            restoreResolution:{store:'attendance',original:originals,candidate:row.records}}));
+                                        applied=true;
+                                    }catch(error){abort(error);}
+                                };
+                            },abort);
+                        };
+                        if(row.scope?.enabled){
+                            const project=tx.objectStore('projects').get(row.scope.projectId);
+                            project.onsuccess=()=>{try{if(current()&&project.result)admit();}catch(error){abort(error);}};
+                        }else admit();
+                        return;
+                    }
                     if(!employee&&!closure)return;
                     const local=tx.objectStore(employee?'employees':'payrollClosures').get((employee||closure).id);
                     local.onsuccess=()=>{
@@ -580,7 +671,7 @@ export class IndexedDBService {
                 ...(row.restorePlanVersion!==undefined?{restorePlanVersion:row.restorePlanVersion,restoreGroup:row.restoreGroup,
                     restoreDependencies:row.restoreDependencies}:{}),
                 ...(row.restoreResolution?{restoreResolution:row.restoreResolution,restoreDecision:row.restoreDecision,
-                    restoreDecisionHistory:row.restoreDecisionHistory||[],restoreConflictEvidence:row.restoreConflictEvidence}:{})});
+                    restoreDecisionHistory:row.restoreDecisionHistory||[],restoreResolutionHistory:row.restoreResolutionHistory||[],restoreConflictEvidence:row.restoreConflictEvidence}:{})});
         }else store.delete(row.key);
     }
 
@@ -633,7 +724,7 @@ export class IndexedDBService {
         await this.init();
         return new Promise((resolve,reject)=>{
             const stores=lease?['mainSyncOutbox','syncLocks']:['mainSyncOutbox'];
-            if(expectedRows?.some(row=>row.restoreResolution))stores.push('employees','payrollClosures');
+            if(expectedRows?.some(row=>row.restoreResolution))stores.push('employees','payrollClosures','attendance','projects');
             const tx=this.db.transaction(stores,'readwrite');
             const store=tx.objectStore('mainSyncOutbox');
             let applied=false,failure;
@@ -667,14 +758,25 @@ export class IndexedDBService {
                                 const accept=()=>{verified.push(row);next();};
                                 const resolution=row.restoreResolution;
                                 if(!resolution){accept();return;}
-                                if(!['employees','payrollClosures'].includes(resolution.store)||!resolution.candidate?.id)return;
+                                if(!['employees','payrollClosures','attendance'].includes(resolution.store)||
+                                    (resolution.store!=='attendance'&&!resolution.candidate?.id))return;
                                 const all=store.getAll();
                                 all.onsuccess=()=>{
                                     try{
                                         const plan=inspectRestorePlan(all.result.filter(item=>item.restoreId===row.restoreId),row.ownerUid,row.restoreId);
                                         if(getLocalOwnerUid()!==row.ownerUid||!plan||
                                             plan.deps.get(row.restoreIndex).some(i=>plan.byIndex.get(i).status!=='confirmed')||
-                                            hasCompetingRestoreWrite(all.result,row,resolution.store,resolution.candidate.id))return;
+                                            (resolution.store!=='attendance'&&hasCompetingRestoreWrite(all.result,row,resolution.store,resolution.candidate.id)))return;
+                                        if(resolution.store==='attendance'){
+                                            if(row.kind!=='daily'||!this._sameOutboxRevision(resolution.candidate,row.records))return;
+                                            const verify=()=>getLocalOwnerUid()===row.ownerUid;
+                                            const check=()=>inspectWithheldAttendance(tx,all.result,row,false,verify,accept,error=>{failure=error;tx.abort();});
+                                            if(row.scope?.enabled){
+                                                const project=tx.objectStore('projects').get(row.scope.projectId);
+                                                project.onsuccess=()=>{try{if(verify()&&project.result)check();}catch(error){failure=error;tx.abort();}};
+                                            }else check();
+                                            return;
+                                        }
                                         const local=tx.objectStore(resolution.store).get(resolution.candidate.id);
                                         local.onsuccess=()=>{
                                             try{

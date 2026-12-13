@@ -1278,7 +1278,7 @@ class FirebaseService {
      *   cambió de proyecto entre el enqueue y el flush. Sin estampa, fallback
      *   al snapshot síncrono actual (peekEntityScope).
      */
-    async saveRestoreDaily(dateKey,records,scope,ensureCurrent){
+    async saveRestoreDaily(dateKey,records,scope,ensureCurrent,{exact=false}={}){
         const context=_captureAuthIdentity();
         const check=()=>assertWriterCurrent(context,ensureCurrent);
         const incoming=JSON.parse(JSON.stringify(records||{}));
@@ -1295,7 +1295,7 @@ class FirebaseService {
             for(const [key,row] of Object.entries(incoming)){
                 const old=remote[key];
                 if(old&&sameMigrationCopy(old,row))continue;
-                if(old&&(!entityInScope(old,scope)||(old.updatedAt||0)>=(row.updatedAt||0)))throw conflict();
+                if(old&&(exact||!entityInScope(old,scope)||(old.updatedAt||0)>=(row.updatedAt||0)))throw conflict();
                 // Preserve a more recent independently versioned note/card.
                 const merged=mergeAttendanceRecords({[key]:row},old?{[key]:old}:{});
                 if(!sameMigrationCopy(merged[key],row))throw conflict();
