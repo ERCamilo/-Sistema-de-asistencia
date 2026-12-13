@@ -40,15 +40,15 @@ describe('attendance range loading wiring', () => {
     });
 
     test('attendance navigation awaits an uncached selected range before rendering', () => {
-        expect(APP).toMatch(/async function _ensureSelectedAttendanceRange\(date = state.selectedDate\)/);
+        expect(APP).toMatch(/async function _ensureSelectedAttendanceRange\(range\)/);
         expect(APP).toContain('attendanceSubscription.covers(range)');
         expect(APP).toContain('{ requireComplete: true }');
         const block = APP.slice(APP.indexOf('async function navigateAttendanceDate('), APP.indexOf('window.changePeriodPage', APP.indexOf('async function navigateAttendanceDate(')));
-        expect(block).toContain('await _ensureSelectedAttendanceRange(nextDate)');
-        expect(block.indexOf('await _ensureSelectedAttendanceRange(nextDate)')).toBeLessThan(block.indexOf('applyAttendanceDate(nextDate, options)'));
+        expect(block).toContain('await _ensureSelectedAttendanceRange(range)');
+        expect(block.indexOf('await _ensureSelectedAttendanceRange(range)')).toBeLessThan(block.indexOf('applyAttendanceDate(nextDate, options)'));
         expect(block).not.toContain('showLoader');
         expect(block).toContain('setAttendanceDateBusy(Boolean(attendanceDateRecovery), false)');
-        for (const name of ['changeDate', 'goToToday', 'selectDate', 'selectAttendanceDate', 'changePeriodPage', 'selectAttendanceDetailDate']) {
+        for (const name of ['changeDate', 'changeViewMode', 'changeAttendanceWeekSpan', 'goToToday', 'selectDate', 'selectAttendanceDate', 'changePeriodPage', 'selectAttendanceDetailDate']) {
             const start = APP.lastIndexOf('window.' + name + ' =');
             expect(APP.slice(start, start + 400)).toContain('navigateAttendanceDate');
         }

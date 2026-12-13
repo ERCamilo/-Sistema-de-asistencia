@@ -1,6 +1,14 @@
 {
-  "version": "1.7.190",
+  "version": "1.7.191",
   "changelog": [
+    {
+      "version": "1.7.191",
+      "date": "2026-12-12",
+      "title": "Recuperación de la vista semanal de asistencia",
+      "items": [
+        "Asistencia conserva el modo y el período anterior si falla la carga, protege la vista semanal hasta recuperarse y respeta la pausa de descarga al consultar fechas."
+      ]
+    },
     {
       "version": "1.7.190",
       "date": "2026-12-12",

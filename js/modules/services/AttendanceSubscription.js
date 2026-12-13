@@ -27,7 +27,10 @@ export function createAttendanceSubscription({ subscribe, context }) {
                     if (!current(entry)) return false;
                     try {
                         const applied = await onInitialLoad(records, () => current(entry));
-                        if (current(entry)) entry.ready = applied === true;
+                        if (current(entry)) {
+                            if (applied === true) entry.ready = true;
+                            else stop();
+                        }
                         return applied === true && current(entry);
                     } catch (error) {
                         failed(error);

@@ -52,6 +52,18 @@ test('failed initial load remains unavailable and a listener error allows a retr
     expect(x.subscribe).toHaveBeenCalledTimes(2);
 });
 
+test('a refused initial response can be retried for the same range against a stable server', async () => {
+    const x = setup();
+    x.start({ onInitialLoad: async () => false });
+    expect(await x.callbacks().onInitialLoad({})).toBe(false);
+    expect(x.cancel).toHaveBeenCalledTimes(1);
+    expect(x.subscription.covers(mustCover)).toBe(false);
+    x.start({ onInitialLoad: async () => true });
+    expect(x.subscribe).toHaveBeenCalledTimes(2);
+    expect(await x.callbacks().onInitialLoad({})).toBe(true);
+    expect(x.subscription.covers(mustCover)).toBe(true);
+});
+
 test.each(['different account', 'replaced dataset'])('drops callbacks from a %s', async context => {
     const x = setup();
     x.start();

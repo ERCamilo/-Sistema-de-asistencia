@@ -1374,141 +1374,48 @@ export function getFilteredEmployeesForDay({ includeStatus = true } = {}) {
  * 📅 Obtiene las fechas del período visible para la matriz de asistencia en Desktop
  * mostrando el alcance seleccionado (1, 2, 3 semanas o período de nómina activo).
  */
-export function getPeriodViewDates(selectedDateInput = state.selectedDate) {
+export function getPeriodViewDates(selectedDateInput = state.selectedDate, weekSpan = state.attendanceWeekSpan) {
     const isMobile = typeof window !== 'undefined' && typeof window.innerWidth === 'number' && window.innerWidth < 1024;
     const selectedKey = getDateKey(selectedDateInput);
-    let span = state.attendanceWeekSpan || 'period';
-
-    // En móvil nunca se permiten 2 o 3 semanas simultáneas (límite estricto: 1 semana a la vez)
-    if (isMobile && (span === '2' || span === 2 || span === '3' || span === 3)) {
-        span = 'period';
+    if (weekSpan === '1' || weekSpan === 1) {
+        return describeAttendancePeriod(DateUtils.getWeekDates(selectedKey));
+    }
+    if (!isMobile && ['2', 2, '3', 3].includes(weekSpan)) {
+        const weekStart = DateUtils.getWeekStart(selectedKey);
+        const dates = Array.from({ length: Number(weekSpan) * 7 }, (_, i) => DateUtils.addDays(weekStart, i));
+        return describeAttendancePeriod(dates);
     }
 
-    // 1. Si el usuario seleccionó un número fijo de semanas (1 semana = 7 días):
-    if (span === '1' || span === 1) {
-        const weekDates = DateUtils.getWeekDates(selectedKey);
-        return {
-            dates: weekDates,
-            page: 0,
-            totalPages: 1,
-            periodStart: weekDates[0],
-            periodEnd: weekDates[weekDates.length - 1],
-            hasPagination: false,
-            totalPeriodDays: 7
-        };
-    }
-
-    // 2. Si el usuario seleccionó 2 semanas (14 días):
-    if (span === '2' || span === 2) {
-        const startStr = DateUtils.getWeekStart(selectedKey);
-        const dates = [];
-        for (let i = 0; i < 14; i++) {
-            dates.push(DateUtils.addDays(startStr, i));
-        }
-        return {
-            dates,
-            page: 0,
-            totalPages: 1,
-            periodStart: dates[0],
-            periodEnd: dates[dates.length - 1],
-            hasPagination: false,
-            totalPeriodDays: 14
-        };
-    }
-
-    // 3. Si el usuario seleccionó 3 semanas (21 días):
-    if (span === '3' || span === 3) {
-        const startStr = DateUtils.getWeekStart(selectedKey);
-        const dates = [];
-        for (let i = 0; i < 21; i++) {
-            dates.push(DateUtils.addDays(startStr, i));
-        }
-        return {
-            dates,
-            page: 0,
-            totalPages: 1,
-            periodStart: dates[0],
-            periodEnd: dates[dates.length - 1],
-            hasPagination: false,
-            totalPeriodDays: 21
-        };
-    }
-
-    // 4. Modo 'period': Período de nómina configurado
-    const settingsPp = getActivePayrollSettings(state).payPeriod;
-    const exportPp = state.exportConfig?.payPeriod;
-    const payPeriod = (settingsPp?.periodStart && Number(settingsPp?.periodLength) > 0)
-        ? settingsPp
-        : ((exportPp?.periodStart && Number(exportPp?.periodLength) > 0) ? exportPp : (settingsPp || exportPp));
+    const settingsPeriod = getActivePayrollSettings(state).payPeriod;
+    const exportPeriod = state.exportConfig?.payPeriod;
+    const isConfigured = period => period?.periodStart && Number(period?.periodLength) > 0;
+    const payPeriod = isConfigured(settingsPeriod) ? settingsPeriod
+        : isConfigured(exportPeriod) ? exportPeriod : settingsPeriod || exportPeriod;
     const cycle = resolvePayrollCycle(payPeriod, selectedKey);
-    if (cycle) {
-        const allPeriodDates = Array.from({ length: cycle.length }, (_, i) => DateUtils.addDays(cycle.periodStart, i));
+    if (!cycle) return describeAttendancePeriod(DateUtils.getWeekDates(selectedKey));
+    const dates = Array.from({ length: cycle.length }, (_, i) => DateUtils.addDays(cycle.periodStart, i));
+    return pageAttendancePeriod(dates, selectedKey, isMobile);
+}
 
-        // --- EN MÓVIL: SUBDIVISIONES DE 7 DÍAS DEL PERÍODO ---
-        if (isMobile) {
-            const totalSubdivisions = Math.max(1, Math.ceil(allPeriodDates.length / 7));
-            const selectedIndex = allPeriodDates.indexOf(selectedKey);
-            const activeIndex = selectedIndex >= 0 ? selectedIndex : 0;
-            const subdivisionIndex = Math.floor(activeIndex / 7);
-            const subDates = allPeriodDates.slice(subdivisionIndex * 7, (subdivisionIndex + 1) * 7);
-
-            return {
-                dates: subDates,
-                page: subdivisionIndex,
-                totalPages: totalSubdivisions,
-                subdivisionIndex,
-                totalSubdivisions,
-                isPeriodSubdivision: true,
-                periodStart: subDates[0],
-                periodEnd: subDates[subDates.length - 1],
-                cycleStart: allPeriodDates[0],
-                cycleEnd: allPeriodDates[allPeriodDates.length - 1],
-                hasPagination: totalSubdivisions > 1,
-                totalPeriodDays: allPeriodDates.length
-            };
-        }
-
-        // Si el período entra en 21 días (ej. 7, 14, 15 o 21 días), se muestra únicamente este período:
-        if (allPeriodDates.length <= 21) {
-            return {
-                dates: allPeriodDates,
-                page: 0,
-                totalPages: 1,
-                periodStart: allPeriodDates[0],
-                periodEnd: allPeriodDates[allPeriodDates.length - 1],
-                hasPagination: false,
-                totalPeriodDays: allPeriodDates.length
-            };
-        }
-
-        // Si supera los 21 días (ej. período mensual de 30 o 31 días), se pagina en bloques de hasta 21 días:
-        const selectedIndex = allPeriodDates.indexOf(selectedKey);
-        const activeIndex = selectedIndex >= 0 ? selectedIndex : 0;
-        const page = Math.floor(activeIndex / 21);
-        const totalPages = Math.ceil(allPeriodDates.length / 21);
-        const pageDates = allPeriodDates.slice(page * 21, (page + 1) * 21);
-
-        return {
-            dates: pageDates,
-            page,
-            totalPages,
-            periodStart: pageDates[0],
-            periodEnd: pageDates[pageDates.length - 1],
-            hasPagination: true,
-            totalPeriodDays: allPeriodDates.length
-        };
-    }
-
-    // Fallback si no hay período configurado: la semana de 7 días de la fecha seleccionada
-    const weekDates = DateUtils.getWeekDates(selectedKey);
+function describeAttendancePeriod(dates, page = 0, totalPages = 1, totalPeriodDays = dates.length) {
     return {
-        dates: weekDates,
-        page: 0,
-        totalPages: 1,
-        periodStart: weekDates[0],
-        periodEnd: weekDates[weekDates.length - 1],
-        hasPagination: false,
-        totalPeriodDays: 7
+        dates, page, totalPages, periodStart: dates[0], periodEnd: dates[dates.length - 1],
+        hasPagination: totalPages > 1, totalPeriodDays
+    };
+}
+
+function pageAttendancePeriod(dates, selectedKey, isMobile) {
+    // Móvil muestra subdivisiones del ciclo; escritorio pagina períodos de más de 21 días.
+    const pageSize = isMobile ? 7 : 21;
+    const selectedIndex = Math.max(0, dates.indexOf(selectedKey));
+    const page = Math.floor(selectedIndex / pageSize);
+    const totalPages = Math.max(1, Math.ceil(dates.length / pageSize));
+    const visible = dates.slice(page * pageSize, (page + 1) * pageSize);
+    const period = describeAttendancePeriod(visible, page, totalPages, dates.length);
+    if (!isMobile) return period;
+    return {
+        ...period, subdivisionIndex: page, totalSubdivisions: totalPages, isPeriodSubdivision: true,
+        cycleStart: dates[0], cycleEnd: dates[dates.length - 1]
     };
 }
 

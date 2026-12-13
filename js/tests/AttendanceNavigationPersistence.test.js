@@ -1,3 +1,4 @@
+import { pauseCloudDownload, resumeCloudDownload } from '../modules/services/SyncPauseService.js';
 import FirebaseService from '../modules/services/FirebaseService.js';
 import indexedDB from '../modules/services/IndexedDBService.js';
 import { auth } from '../modules/data/firebase.js';
@@ -35,5 +36,55 @@ test('a device without an account can navigate with its local IndexedDB data', a
     } finally {
         auth.currentUser = user;
         stateManager.silentSetState({ attendance: original });
+    }
+});
+
+
+test('download pause permits reading local history and a same-range read revalidates after resume', async () => {
+    const original = stateManager.getState().attendance;
+    const user = auth.currentUser;
+    auth.currentUser = { uid: 'A' };
+    FirebaseService.getAttendanceRange.mockClear();
+    indexedDB.getAttendanceByDateRange.mockResolvedValue([partial]);
+    try {
+        await pauseCloudDownload();
+        await expect(ensureAttendanceRange(start, end, { requireComplete: true })).resolves.toMatchObject({ count: 1 });
+        expect(FirebaseService.getAttendanceRange).not.toHaveBeenCalled();
+        expect(stateManager.getState().attendance[partial.key]).toMatchObject({ hoursWorked: 8 });
+        await resumeCloudDownload();
+        FirebaseService.getAttendanceRange.mockResolvedValueOnce({});
+        await expect(ensureAttendanceRange(start, end, { requireComplete: true })).resolves.toMatchObject({ count: 1 });
+        expect(FirebaseService.getAttendanceRange).toHaveBeenCalledWith(start, end, { requireComplete: true });
+    } finally {
+        await resumeCloudDownload();
+        indexedDB.getAttendanceByDateRange.mockReset();
+        auth.currentUser = user;
+        stateManager.silentSetState({ attendance: original });
+    }
+});
+
+test('a cloud response started before a pause is rejected even if the download resumes before it arrives', async () => {
+    const original = stateManager.getState().attendance;
+    const user = auth.currentUser;
+    auth.currentUser = { uid: 'A' };
+    let resolveRead;
+    let signalStarted;
+    const started = new Promise(resolve => { signalStarted = resolve; });
+    FirebaseService.getAttendanceRange.mockImplementationOnce(() => {
+        signalStarted();
+        return new Promise(resolve => { resolveRead = resolve; });
+    });
+    indexedDB.getAttendanceByDateRange.mockResolvedValueOnce([]);
+    try {
+        const load = ensureAttendanceRange(start, end, { requireComplete: true });
+        await started;
+        await pauseCloudDownload();
+        await resumeCloudDownload();
+        resolveRead({ [partial.key]: partial });
+        await expect(load).rejects.toThrow('Cambió el contexto');
+        expect(stateManager.getState().attendance).toBe(original);
+    } finally {
+        await resumeCloudDownload();
+        auth.currentUser = user;
     }
 });

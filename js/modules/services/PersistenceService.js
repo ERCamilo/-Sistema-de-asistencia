@@ -20,7 +20,7 @@ import { backfillNestedIds } from './LoanIdBackfill.js';
 import { SyncStatus } from './SyncStatus.js';
 import { recordEntitiesSyncOk } from './EntitiesSyncStamp.js';
 import { saveOutcomeNotifier } from './SaveOutcomeNotifier.js';
-import { SYNC_PAUSE_ENABLED, isSyncPaused } from './SyncPauseService.js';
+import { SYNC_PAUSE_ENABLED, isSyncPaused, isDownloadPaused, getDownloadPauseRevision } from './SyncPauseService.js';
 import { shouldAttemptAutoSnapshot } from './AutoSnapshotPolicy.js';
 import { MainSyncStore, initMainSyncLifecycle } from './MainSyncStore.js';
 import { createMirrorCadence, getMirrorCadenceMs } from './MirrorCadence.js';
@@ -124,12 +124,15 @@ function _getAttendanceRangeLoader() {
     const currentEpoch = _datasetEpochRef.value;
     const account = getAttendanceReadContext();
     const hasSession = Boolean(auth?.currentUser);
+    const paused = isDownloadPaused();
+    const pauseRevision = getDownloadPauseRevision();
     const project = JSON.stringify(peekEntityScope());
-    const key = JSON.stringify([currentEpoch, account, project]);
+    const key = JSON.stringify([currentEpoch, account, project, paused, pauseRevision]);
     if (!_attendanceRangeLoader || _attendanceRangeLoaderKey !== key) {
         _attendanceRangeLoaderKey = key;
         const isCurrent = () => currentEpoch === _datasetEpochRef.value && account === getAttendanceReadContext()
             && project === JSON.stringify(peekEntityScope())
+            && paused === isDownloadPaused() && pauseRevision === getDownloadPauseRevision()
             && !isDatasetMutationIsolationInProgress() && !isLocalDataWipeInProgress();
         _attendanceRangeLoader = createAttendanceRangeLoader({
             // La retención solo libera memoria: el historial local sigue en
@@ -142,12 +145,13 @@ function _getAttendanceRangeLoader() {
                 try {
                     localRecords = await indexedDBService.getAttendanceByDateRange(startDate, endDate);
                 } catch (error) {
-                    if (requireComplete && !hasSession) throw error;
+                    if (requireComplete && (!hasSession || paused)) throw error;
                 }
                 for (const record of localRecords || []) {
                     if (record?.key) local[record.key] = record;
                 }
                 if (!isCurrent()) throw new Error('Cambió el contexto del rango de asistencia.');
+                if (paused) return local;
                 let remote = {};
                 try {
                     remote = requireComplete

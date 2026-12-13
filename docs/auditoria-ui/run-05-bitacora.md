@@ -199,3 +199,11 @@ Chromium midió 0 px de desplazamiento adicional de los filtros y del primer emp
 - El cálculo de la fecha siguiente usa una clave de fecha para evitar que la utilidad de calendario modifique el objeto Date de la selección actual.
 
 La versión 1.7.190 pasó 8258 pruebas de Jest y las 19 comprobaciones de Chromium del workflow. Axe-core no detectó infracciones en Asistencia a 320, 390 y 1440 px con texto al 100 % y al 200 %. La lectura remota se verificó con Firebase simulado. La recuperación se probó en Chromium inyectando un fallo de actualización del DOM y usando el botón de reintento.
+
+### Seguimiento de la revisión del PR #493
+
+- Los cambios de modo y de extensión calculan y cargan el rango destino antes de cambiar la selección. Si falla el renderizado, restauran la selección anterior. La superficie de Asistencia y el menú contextual se protegen también en la vista semanal.
+- Un snapshot inicial que no se aplicó deja el rango disponible para reintentar. Pausar la descarga detiene la suscripción de Asistencia y las consultas navegan con IndexedDB, sin aplicar datos de Firebase. Al reanudar se comprueba el rango con una nueva escucha. Una lectura iniciada antes de pausar queda invalidada aunque se reanude antes de recibirla.
+- La cobertura en memoria no se usa para fechas que ya pueden haber sido retiradas por retención. El dispositivo vuelve a leer el historial necesario con su política de descarga vigente.
+
+La versión 1.7.191 conserva las 100 entradas del catálogo. Su validación admite hasta 200, de modo que la siguiente publicación puede agregar novedades al historial vigente. La instalación de una versión posterior se verificó en Chromium con el service worker real.

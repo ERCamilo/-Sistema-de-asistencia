@@ -214,7 +214,7 @@ async function checkControlMotion(page, root) {
             const before = await page.$eval(value, el => el.textContent);
             await page.click(button);
             await page.waitForFunction((sel, old) => document.querySelector(sel)?.textContent !== old &&
-                !document.querySelector('.attendance-split').inert, { timeout: 5000 }, value, before);
+                !document.querySelector('[data-attendance-surface]').inert, { timeout: 5000 }, value, before);
             const result = await page.$eval(value, el => ({
                 text: el.textContent,
                 motions: el.getAnimations({ subtree: true }).map(a => a.effect.getKeyframes()[0].transform)
@@ -260,7 +260,7 @@ async function checkFilterFocus(page) {
             behavior: 'instant' });
     });
     const stepper = '.date-controls-compact.visible .stepper-btn[data-value="0.5"]';
-    await page.waitForFunction(sel => document.querySelector(sel) && !document.querySelector('.attendance-split').inert,
+    await page.waitForFunction(sel => document.querySelector(sel) && !document.querySelector('[data-attendance-surface]').inert,
         { timeout: 4000 }, stepper);
     await page.$eval(stepper, el => el.focus({ preventScroll: true }));
     assert.ok(await page.$eval(stepper, el => document.activeElement === el), 'the floating stepper must receive focus');
@@ -293,13 +293,93 @@ async function checkDateRenderRecovery(page) {
         } else {
             DOMDiff.apply = original;
         }
-        return { restored: date() === previous, inert: document.querySelector('.attendance-split').inert, retry: Boolean(retry) };
+        return { restored: date() === previous, inert: document.querySelector('[data-attendance-surface]').inert, retry: Boolean(retry) };
     });
     assert.deepEqual(state, { restored: true, inert: true, retry: true });
     await page.click('.attendance-date-recovery button');
     await page.waitForFunction(() => !document.querySelector('.attendance-date-recovery')
-        && !document.querySelector('.attendance-split').inert);
+        && !document.querySelector('[data-attendance-surface]').inert);
     console.log('DATE_RENDER_RECOVERY_PASS');
+}
+
+async function checkWeeklyRangeFailure(page) {
+    const result = await page.evaluate(async () => {
+        const { default: db } = await import('/js/modules/services/IndexedDBService.js');
+        const original = db.getAttendanceByDateRange;
+        db.getAttendanceByDateRange = async () => { throw new Error('Fallo de lectura inyectado'); };
+        try {
+            const initial = window.App.state.attendanceWeekSpan;
+            await window.changeViewMode('week');
+            return { day: Boolean(document.querySelector('#day-view-list')),
+                mode: window.App.state.viewMode, span: window.App.state.attendanceWeekSpan === initial };
+        } finally { db.getAttendanceByDateRange = original; }
+    });
+    assert.deepEqual(result, { day: true, mode: 'day', span: true });
+    const week = await page.evaluate(async () => {
+        await window.changeViewMode('week');
+        await window.changeAttendanceWeekSpan('1');
+        const { default: db } = await import('/js/modules/services/IndexedDBService.js');
+        const original = db.getAttendanceByDateRange;
+        let rejectRead;
+        db.getAttendanceByDateRange = () => new Promise((_, reject) => { rejectRead = reject; });
+        try {
+            const pending = window.changeAttendanceWeekSpan('3');
+            const surface = document.querySelector('[data-attendance-surface]');
+            const locked = surface.inert && surface.getAttribute('aria-busy') === 'true';
+            const loading = Boolean(document.getElementById('attendance-date-status'));
+            rejectRead(new Error('Fallo de ampliación inyectado'));
+            await pending;
+            return { locked, loading, unlocked: !surface.inert,
+                span: window.App.state.attendanceWeekSpan, columns: document.querySelector('.week-view-table').dataset.dayCount };
+        } finally { db.getAttendanceByDateRange = original; }
+    });
+    assert.deepEqual(week, { locked: true, loading: true, unlocked: true, span: '1', columns: '7' });
+    await page.evaluate(() => window.changeViewMode('day'));
+    console.log('WEEKLY_RANGE_FAILURE_PASS');
+}
+
+async function injectWeeklyRenderFailure(page) {
+    return page.evaluate(async () => {
+        const { DOMDiff } = await import('/js/modules/utils/DOMDiff.js');
+        const original = DOMDiff.apply;
+        let failures = 0;
+        DOMDiff.apply = function (root, ...args) {
+            if (root.id !== 'root') return original.call(this, root, ...args);
+            // Leave the destination DOM visible, then fail before applying the rollback.
+            if (failures++ === 0) original.call(this, root, ...args);
+            throw new Error('Fallo de render semanal inyectado');
+        };
+        await window.changeAttendanceWeekSpan('3');
+        const retry = document.querySelector('.attendance-date-recovery button');
+        const cell = document.querySelector('button[data-att-action="handle-week-check"]');
+        cell.focus();
+        if (retry) retry.addEventListener('click', () => { DOMDiff.apply = original; }, { once: true, capture: true });
+        else DOMDiff.apply = original;
+        return { span: window.App.state.attendanceWeekSpan, columns: Number(document.querySelector('.week-view-table').dataset.dayCount),
+            locked: cell.closest('[inert]')?.getAttribute('aria-busy') === 'true',
+            focusBlocked: document.activeElement === retry, retry: Boolean(retry) };
+    });
+}
+
+async function checkWeeklyRenderRecovery(page) {
+    await page.evaluate(() => window.changeViewMode('week'));
+    await page.evaluate(() => window.changeAttendanceWeekSpan('1'));
+    assert.deepEqual(await injectWeeklyRenderFailure(page), {
+        span: '1', columns: 21, locked: true, focusBlocked: true, retry: true
+    });
+    const cell = 'button[data-att-action="handle-week-check"]';
+    const before = await page.evaluate(() => JSON.stringify(window.App.state.attendance));
+    const bounds = await page.$eval(cell, button => {
+        const rect = button.getBoundingClientRect();
+        return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+    });
+    await page.mouse.click(bounds.x, bounds.y);
+    assert.equal(await page.evaluate(() => JSON.stringify(window.App.state.attendance)), before);
+    await page.click('.attendance-date-recovery button');
+    await page.waitForFunction(() => document.querySelector('.week-view-table')?.dataset.dayCount === '7' &&
+        !document.querySelector('[data-attendance-surface]').inert);
+    await page.evaluate(() => window.changeViewMode('day'));
+    console.log('WEEKLY_RENDER_RECOVERY_PASS');
 }
 
 async function checkDates(page) {
@@ -322,7 +402,7 @@ async function checkDates(page) {
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         running = false;
         return { before, prev, after: getDateKey(window.App.state.selectedDate), visibleFrames,
-            busy: document.querySelector('.attendance-split').inert };
+            busy: document.querySelector('[data-attendance-surface]').inert };
     });
     console.log('DATE_NAVIGATION', result);
     assert.notEqual(result.prev, result.before);
@@ -349,10 +429,10 @@ async function checkCalendar(page) {
     await page.waitForFunction(async expected => {
         const { getDateKey } = await import('/js/modules/utils/DateUtils.js');
         return getDateKey(window.App.state.selectedDate) === expected && !window.App.state.showDatePicker
-            && !document.querySelector('.attendance-split')?.inert;
+            && !document.querySelector('[data-attendance-surface]')?.inert;
     }, {}, date);
     await page.evaluate(() => window.goToToday());
-    assert.equal(await page.evaluate(() => document.querySelector('.attendance-split').inert), false);
+    assert.equal(await page.evaluate(() => document.querySelector('[data-attendance-surface]').inert), false);
     assert.equal(await page.evaluate(async () => {
         const { getDateKey } = await import('/js/modules/utils/DateUtils.js');
         return getDateKey(window.App.state.selectedDate) === getDateKey(new Date());
@@ -380,7 +460,7 @@ async function checkDetailCalendar(page) {
         const { getDateKey } = await import('/js/modules/utils/DateUtils.js');
         const state = window.App.state;
         return getDateKey(state.selectedDate) === expected && state.attendanceDetailPanelTab === 'hours'
-            && !document.querySelector('.attendance-split')?.inert;
+            && !document.querySelector('[data-attendance-surface]')?.inert;
     }, {}, date);
     await page.evaluate(() => window.goToToday());
     console.log('DETAIL_CALENDAR_PASS');
@@ -422,7 +502,7 @@ async function checkDateButtons560(browser, origin) {
         const started = Date.now();
         await page.click('.attendance-toolbar [data-att-action="change-date"][data-value="' + delta + '"]');
         await page.waitForFunction(old => document.querySelector('.attendance-toolbar .att-date-value')?.textContent !== old &&
-            !document.querySelector('.attendance-split')?.inert, { timeout: 30000 }, old);
+            !document.querySelector('[data-attendance-surface]')?.inert, { timeout: 30000 }, old);
         await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
         console.log('DATE_BUTTON_560_CPU4', delta, Date.now() - started, 'ms');
     }
@@ -625,7 +705,11 @@ async function checkRichRecords(browser, origin) {
                 await checkDrawerMotion(page, width);
                 await checkDrawerInterruptedOpening(page);
             }
-            if (width === 1440) await checkDetailCalendar(page);
+            if (width === 1440) {
+                await checkDetailCalendar(page);
+                await checkWeeklyRangeFailure(page);
+                await checkWeeklyRenderRecovery(page);
+            }
             if (width === 390) await checkNavigationMenus(page);
             assert.deepEqual(errors, []);
             await context.close();

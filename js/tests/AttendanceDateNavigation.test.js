@@ -4,12 +4,12 @@ const source = fs.readFileSync(path.resolve(__dirname, '../app.js'), 'utf8');
 const block = source.slice(source.indexOf('let attendanceDatePending = false;'),
     source.indexOf('window.changeDate = async (days) => navigateAttendanceDate'));
 
-function setup({ cached = false, deferRender = false, renderFailures = 0 } = {}) {
-    const state = { selectedDate: '2026-12-11', activeTab: 'attendance', viewMode: 'day',
+function setup({ cached = false, deferRender = false, renderFailures = 0, viewMode = 'day' } = {}) {
+    const state = { selectedDate: '2026-12-11', activeTab: 'attendance', viewMode, attendanceWeekSpan: '1', isScrolled: true,
         attendanceDetailPanelTab: 'calendar', attendanceDetailCalendarMonth: new Date(2026, 11, 1) };
     let scope = { projectId: 'A' };
     const split = document.createElement('div');
-    split.className = 'attendance-split';
+    split.setAttribute('data-attendance-surface', '');
     document.body.appendChild(split);
     const listeners = new Map();
     const emit = (event, value) => [...(listeners.get(event) || [])].forEach(fn => fn(value));
@@ -34,7 +34,7 @@ function setup({ cached = false, deferRender = false, renderFailures = 0 } = {})
         eventBus: bus, getDateKey: date => date instanceof Date ? date.toISOString().slice(0, 10) : date,
         attendanceSubscriptionContext: () => 'session-and-dataset', showNotification: toast,
         auth: { currentUser: { uid: 'U' } }, peekEntityScope: () => scope,
-        selectedAttendanceRange: date => ({ date }), isSelectedAttendanceRangeCached: () => cached,
+        selectedAttendanceRange: (date, selection) => ({ date, ...selection }), isSelectedAttendanceRangeCached: () => cached,
         _ensureSelectedAttendanceRange: ensure, stateManager: { batchSetState: callback => callback(), silentSetState: updates => Object.assign(state, updates) },
         saveApplicationData: save, render
     };
@@ -190,4 +190,45 @@ test('calculating the next date does not mutate the initial Date object before l
         source.slice(start, end) + '\nreturn resolveNextAttendanceDate(-1);')(state, DateUtils, getDateKey);
     expect(nextDate).toBe('2026-12-11');
     expect(getDateKey(initial)).toBe('2026-12-12');
+});
+
+
+test.each([
+    ['day', { viewMode: 'week' }, true],
+    ['week', { viewMode: 'day' }, true],
+    ['week', { attendanceWeekSpan: '3' }, true],
+    ['day', { viewMode: 'week' }, false],
+    ['week', { attendanceWeekSpan: '3' }, false]
+])('validates the destination before publishing the mode or span (%s to %j)', async (viewMode, options, loaded) => {
+    const x = setup({ viewMode });
+    const previous = { ...x.state };
+    const pending = x.navigate(previous.selectedDate, options);
+    expect(x.state).toEqual(previous);
+    expect(x.save).not.toHaveBeenCalled();
+    expect(x.ensure).toHaveBeenCalledWith({ date: previous.selectedDate, viewMode, attendanceWeekSpan: '1', ...options });
+    await x.navigate(previous.selectedDate, { attendanceWeekSpan: '2' });
+    expect(x.ensure).toHaveBeenCalledTimes(1);
+    x.finish(loaded);
+    await pending;
+    expect(x.state).toEqual(loaded ? { ...previous, ...options, isScrolled: options.viewMode ? false : previous.isScrolled } : previous);
+    expect(x.save).toHaveBeenCalledTimes(loaded ? 1 : 0);
+    expect(x.update).toHaveBeenCalledTimes(loaded ? 1 : 0);
+});
+
+test('a failed weekly transition restores its span and locks the contextual actions until retry', async () => {
+    const x = setup({ viewMode: 'week', renderFailures: 2 });
+    const menu = document.createElement('div');
+    menu.classList.add('context-menu');
+    document.body.append(menu);
+    const pending = x.navigate(x.state.selectedDate, { attendanceWeekSpan: '3' });
+    expect(menu.inert).toBe(true);
+    x.finish(true);
+    await pending;
+    expect(x.state.attendanceWeekSpan).toBe('1');
+    expect(x.split.getAttribute('aria-busy')).toBe('true');
+    expect(menu.inert).toBe(true);
+    expect(x.save).not.toHaveBeenCalled();
+    document.querySelector('.attendance-date-recovery button').click();
+    expect(menu.inert).toBe(false);
+    expect(x.split.getAttribute('aria-busy')).toBe('false');
 });
