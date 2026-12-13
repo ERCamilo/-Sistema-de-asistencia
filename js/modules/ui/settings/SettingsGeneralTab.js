@@ -52,10 +52,8 @@ function renderSubpage(section, activeSection, body, split = false) {
 
 function renderSwitchRow({ id, checked, title, desc }) {
     return `
-        <label class="stg-switch-row ${checked ? 'is-active' : ''}"
-               role="switch"
-               aria-checked="${checked ? 'true' : 'false'}">
-            <input type="checkbox" id="${id}" ${checked ? 'checked' : ''}>
+        <label class="stg-switch-row ${checked ? 'is-active' : ''}">
+            <input type="checkbox" role="switch" id="${id}" ${checked ? 'checked' : ''}>
             <span class="stg-switch-copy">
                 <strong>${title}</strong>
                 <small>${desc}</small>
@@ -364,20 +362,19 @@ export function SettingsGeneralTab(context) {
                     title: 'Mostrar déficit en las tarjetas',
                     desc: 'Agrega el faltante al resumen compacto de cada trabajador.'
                 })}
-            </div>
-        </div>
 
-        <div class="stg-m3-section">
-            <div class="stg-m3-section-title">Unidad de déficit</div>
-            <div class="stg-m3-group stg-m3-group--padded">
-                <div class="form-group stg-fg-flush">
-                    <label class="form-label" for="attendanceDeficitUnit">Mostrar déficit de asistencia en</label>
-                    <select id="attendanceDeficitUnit" class="form-input">
-                        <option value="days" ${state.settings.attendanceDeficitUnit !== 'hours' ? 'selected' : ''}>Días</option>
-                        <option value="hours" ${state.settings.attendanceDeficitUnit === 'hours' ? 'selected' : ''}>Horas</option>
-                    </select>
-                    <div class="stg-field-hint">
-                        Cambia la unidad compacta del déficit en las tarjetas de asistencia.
+                <div id="attendanceDeficitConfigPanel"
+                     class="stg-card stg-m3-nested-card"
+                     ${state.settings.showAttendanceCardDeficit === true ? '' : 'hidden'}>
+                    <div class="form-group stg-fg-flush">
+                        <label class="form-label" for="attendanceDeficitUnit">Mostrar déficit de asistencia en</label>
+                        <select id="attendanceDeficitUnit" class="form-input">
+                            <option value="days" ${state.settings.attendanceDeficitUnit !== 'hours' ? 'selected' : ''}>Días</option>
+                            <option value="hours" ${state.settings.attendanceDeficitUnit === 'hours' ? 'selected' : ''}>Horas</option>
+                        </select>
+                        <div class="stg-field-hint">
+                            Cambia la unidad compacta del déficit en las tarjetas de asistencia.
+                        </div>
                     </div>
                 </div>
             </div>
@@ -388,62 +385,68 @@ export function SettingsGeneralTab(context) {
         <div class="stg-m3-section" id="settings-loans-capacity">
             <div class="stg-m3-section-title">Capacidad de Préstamos</div>
             <div class="stg-m3-group stg-m3-group--padded">
-                <p class="stg-sub-desc">
-                    Selecciona el estilo del indicador de salud financiera y retención en nómina:
-                </p>
-                <div class="stg-choice-group">
-                    <label class="stg-choice-option ${(state.settings.loansCapacityStyle || 'gauge') === 'gauge' ? 'is-selected' : ''}">
-                        <input type="radio"
-                               name="loansCapacityStyle"
-                               value="gauge"
-                               ${(state.settings.loansCapacityStyle || 'gauge') === 'gauge' ? 'checked' : ''}>
-                        <span class="stg-choice-copy">
-                            <strong>Gauge Analítico (Medidor Circular)</strong>
-                            <small>Velocímetro financiero de 180° con balance contable (Bruto, Retención y Neto disponible).</small>
-                        </span>
-                    </label>
-                    <label class="stg-choice-option ${state.settings.loansCapacityStyle === 'stacked' ? 'is-selected' : ''}">
-                        <input type="radio"
-                               name="loansCapacityStyle"
-                               value="stacked"
-                               ${state.settings.loansCapacityStyle === 'stacked' ? 'checked' : ''}>
-                        <span class="stg-choice-copy">
-                            <strong>Barra Multicapa con Asistencia Activa</strong>
-                            <small>Barra segmentada a 3 colores con leyendas y sugerencia de cuotas seguras en un clic.</small>
-                        </span>
-                    </label>
-                </div>
+                <fieldset class="stg-choice-fieldset">
+                    <legend class="stg-choice-legend">Estilo del indicador de capacidad</legend>
+                    <p class="stg-sub-desc">
+                        Selecciona cómo ver la salud financiera y retención en nómina:
+                    </p>
+                    <div class="stg-choice-group">
+                        <label class="stg-choice-option ${(state.settings.loansCapacityStyle || 'gauge') === 'gauge' ? 'is-selected' : ''}">
+                            <input type="radio"
+                                   name="loansCapacityStyle"
+                                   value="gauge"
+                                   ${(state.settings.loansCapacityStyle || 'gauge') === 'gauge' ? 'checked' : ''}>
+                            <span class="stg-choice-copy">
+                                <strong>Gauge Analítico (Medidor Circular)</strong>
+                                <small>Velocímetro financiero de 180° con balance contable (Bruto, Retención y Neto disponible).</small>
+                            </span>
+                        </label>
+                        <label class="stg-choice-option ${state.settings.loansCapacityStyle === 'stacked' ? 'is-selected' : ''}">
+                            <input type="radio"
+                                   name="loansCapacityStyle"
+                                   value="stacked"
+                                   ${state.settings.loansCapacityStyle === 'stacked' ? 'checked' : ''}>
+                            <span class="stg-choice-copy">
+                                <strong>Barra Multicapa con Asistencia Activa</strong>
+                                <small>Barra segmentada a 3 colores con leyendas y sugerencia de cuotas seguras en un clic.</small>
+                            </span>
+                        </label>
+                    </div>
+                </fieldset>
             </div>
         </div>
 
         <div class="stg-m3-section" id="settings-loans-kpi">
             <div class="stg-m3-section-title">Métricas Rápidas de Préstamos</div>
             <div class="stg-m3-group stg-m3-group--padded">
-                <p class="stg-sub-desc">
-                    Controla la densidad y cantidad de tarjetas resumen mostradas en el detalle de cuenta del empleado:
-                </p>
-                <div class="stg-choice-group">
-                    <label class="stg-choice-option ${(state.settings.loansKpiDensity || 'full') === 'full' ? 'is-selected' : ''}">
-                        <input type="radio"
-                               name="loansKpiDensity"
-                               value="full"
-                               ${(state.settings.loansKpiDensity || 'full') === 'full' ? 'checked' : ''}>
-                        <span class="stg-choice-copy">
-                            <strong>Vista Completa (4 tarjetas)</strong>
-                            <small>Saldo pendiente, Total abonado, Próximo descuento e Historial completo de préstamos.</small>
-                        </span>
-                    </label>
-                    <label class="stg-choice-option ${state.settings.loansKpiDensity === 'compact' ? 'is-selected' : ''}">
-                        <input type="radio"
-                               name="loansKpiDensity"
-                               value="compact"
-                               ${state.settings.loansKpiDensity === 'compact' ? 'checked' : ''}>
-                        <span class="stg-choice-copy">
-                            <strong>Vista Minimalista (2 tarjetas clave)</strong>
-                            <small>Únicamente Saldo pendiente y Próximo descuento a retener, reduciendo la saturación en pantalla.</small>
-                        </span>
-                    </label>
-                </div>
+                <fieldset class="stg-choice-fieldset">
+                    <legend class="stg-choice-legend">Densidad de tarjetas resumen</legend>
+                    <p class="stg-sub-desc">
+                        Controla la cantidad de tarjetas mostradas en el detalle de cuenta del empleado:
+                    </p>
+                    <div class="stg-choice-group">
+                        <label class="stg-choice-option ${(state.settings.loansKpiDensity || 'full') === 'full' ? 'is-selected' : ''}">
+                            <input type="radio"
+                                   name="loansKpiDensity"
+                                   value="full"
+                                   ${(state.settings.loansKpiDensity || 'full') === 'full' ? 'checked' : ''}>
+                            <span class="stg-choice-copy">
+                                <strong>Vista Completa (4 tarjetas)</strong>
+                                <small>Saldo pendiente, Total abonado, Próximo descuento e Historial completo de préstamos.</small>
+                            </span>
+                        </label>
+                        <label class="stg-choice-option ${state.settings.loansKpiDensity === 'compact' ? 'is-selected' : ''}">
+                            <input type="radio"
+                                   name="loansKpiDensity"
+                                   value="compact"
+                                   ${state.settings.loansKpiDensity === 'compact' ? 'checked' : ''}>
+                            <span class="stg-choice-copy">
+                                <strong>Vista Minimalista (2 tarjetas clave)</strong>
+                                <small>Únicamente Saldo pendiente y Próximo descuento a retener, reduciendo la saturación en pantalla.</small>
+                            </span>
+                        </label>
+                    </div>
+                </fieldset>
             </div>
         </div>
     `);

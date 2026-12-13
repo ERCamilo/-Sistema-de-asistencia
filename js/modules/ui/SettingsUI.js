@@ -642,11 +642,15 @@ function _toggleAttendanceWatermarkPanel(visible) {
     if (configPanel) configPanel.hidden = !visible;
 }
 
+function _toggleAttendanceDeficitPanel(visible) {
+    const configPanel = document.getElementById('attendanceDeficitConfigPanel');
+    if (configPanel) configPanel.hidden = !visible;
+}
+
 function _handleSettingsSwitch(target) {
     const row = target.closest('.stg-switch-row');
     if (!row) return;
     row.classList.toggle('is-active', target.checked);
-    row.setAttribute('aria-checked', target.checked ? 'true' : 'false');
     commitAutoSaveSwitch({ id: target.id, checked: target.checked });
     if (target.id === 'weatherEnabled') _toggleWeatherPanel(target.checked);
     if (target.id === 'scrollTopButton') {
@@ -654,6 +658,9 @@ function _handleSettingsSwitch(target) {
     }
     if (target.id === 'attendancePositionWatermarks') {
         _toggleAttendanceWatermarkPanel(target.checked);
+    }
+    if (target.id === 'showAttendanceCardDeficit') {
+        _toggleAttendanceDeficitPanel(target.checked);
     }
 }
 

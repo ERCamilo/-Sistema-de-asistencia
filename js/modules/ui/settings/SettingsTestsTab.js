@@ -66,7 +66,7 @@ function newBottomNavCard(settings = {}) {
     const style = NAV_STYLES.some(([value]) => value === settings.navStyle) ? settings.navStyle : 'subbar';
     const centerChoice = `
                 <strong class="stg-test-subheading">Cómo navegar entre secciones</strong>
-                <div class="stg-choice-group">
+                <div class="stg-choice-group stg-choice-group--three">
                     ${NAV_STYLES.map(([value, label, hint]) => `
                     <label class="stg-choice-option ${style === value ? 'is-selected' : ''}">
                         <input type="radio" name="navStyle" value="${value}" ${style === value ? 'checked' : ''}>
@@ -89,10 +89,10 @@ function newBottomNavCard(settings = {}) {
                     </label>`).join('')}
                 </div>`;
     return `
-            <section class="stg-card stg-test-card" aria-labelledby="new-bottom-nav-test-title">
-                <h3 id="new-bottom-nav-test-title">Barra inferior nueva</h3>
+            <div class="stg-card stg-test-card">
+                <h5 id="new-bottom-nav-test-title" class="stg-test-card-heading">Barra inferior nueva</h5>
                 ${centerChoice}
-            </section>`;
+            </div>`;
 }
 
 // Diagnóstico de la cámara (solo números, en este teléfono) para ajustarla con uso real.
@@ -129,17 +129,17 @@ function cameraDiagnosticsBlock() {
 function newReceiptCameraCard(settings = {}) {
     const on = receiptCameraEnabled(settings);
     return `
-            <section class="stg-card stg-test-card" aria-labelledby="new-receipt-camera-test-title">
-                <h3 id="new-receipt-camera-test-title">Cámara de facturas</h3>
-                <label class="stg-switch-row ${on ? 'is-active' : ''}" role="switch" aria-checked="${on}">
-                    <input type="checkbox" id="newReceiptCamera" ${on ? 'checked' : ''}>
+            <div class="stg-card stg-test-card">
+                <h5 id="new-receipt-camera-test-title" class="stg-test-card-heading">Cámara de facturas</h5>
+                <label class="stg-switch-row ${on ? 'is-active' : ''}">
+                    <input type="checkbox" role="switch" id="newReceiptCamera" ${on ? 'checked' : ''}>
                     <span class="stg-switch-copy">
                         <strong>Cámara a pantalla completa en Caja chica</strong>
                         <small>Activa por defecto (versión 2.0). Varias fotos seguidas, con las facturas en una pila junto al disparador y vista previa de cada una. Apágala para usar la cámara del teléfono; si el navegador no la permite, también se usa la del teléfono.</small>
                     </span>
                     <span class="stg-switch-track" aria-hidden="true"><span class="stg-switch-handle"></span></span>
                 </label>${on ? cameraDiagnosticsBlock() : ''}
-            </section>`;
+            </div>`;
 }
 
 // Cámara de facturas 2.1 (PettyCashCameraProfile.js): prueba, apagada por defecto.
@@ -147,85 +147,85 @@ function receiptCamera21Card(settings = {}) {
     const on = settings.receiptCamera21 === true;
     const off = !receiptCameraEnabled(settings);
     return `
-            <section class="stg-card stg-test-card" aria-labelledby="receipt-camera-21-title">
-                <h3 id="receipt-camera-21-title">Cámara de facturas 2.1</h3>
-                <label class="stg-switch-row ${on ? 'is-active' : ''}" role="switch" aria-checked="${on}">
-                    <input type="checkbox" id="receiptCamera21" ${on ? 'checked' : ''}>
+            <div class="stg-card stg-test-card">
+                <h5 id="receipt-camera-21-title" class="stg-test-card-heading">Cámara de facturas 2.1</h5>
+                <label class="stg-switch-row ${on ? 'is-active' : ''}">
+                    <input type="checkbox" role="switch" id="receiptCamera21" ${on ? 'checked' : ''}>
                     <span class="stg-switch-copy">
                         <strong>Probar la versión 2.1 de la cámara</strong>
                         <small>Fotos con más resolución sin pesar más (las facturas largas y angostas conservan su ancho), y más resolución para el lector y la vista previa. El recorte deja menos fondo. Al tocar el visor enfoca y mide la luz en ese punto en más teléfonos, y si disparas enseguida espera a que enfoque. En la revisión rápida, botones de fecha, total y NCF que llevan a cada dato en la foto, además del RNC y el ITBIS.${off ? ' <b>La cámara de la app está apagada:</b> enciéndela arriba para usar esta versión.' : ''}</small>
                     </span>
                     <span class="stg-switch-track" aria-hidden="true"><span class="stg-switch-handle"></span></span>
                 </label>
-            </section>`;
+            </div>`;
 }
 
 // Recorte automático del fondo en la cámara de facturas.
 function receiptAutoCropCard(settings = {}) {
     const on = settings.receiptAutoCrop === true;
     return `
-            <section class="stg-card stg-test-card" aria-labelledby="receipt-auto-crop-title">
-                <h3 id="receipt-auto-crop-title">Recorte automático</h3>
-                <label class="stg-switch-row ${on ? 'is-active' : ''}" role="switch" aria-checked="${on}">
-                    <input type="checkbox" id="receiptAutoCrop" ${on ? 'checked' : ''}>
+            <div class="stg-card stg-test-card">
+                <h5 id="receipt-auto-crop-title" class="stg-test-card-heading">Recorte automático</h5>
+                <label class="stg-switch-row ${on ? 'is-active' : ''}">
+                    <input type="checkbox" role="switch" id="receiptAutoCrop" ${on ? 'checked' : ''}>
                     <span class="stg-switch-copy">
                         <strong>Recortar la factura automáticamente</strong>
                         <small>En la cámara de facturas, recorta la mesa o el fondo alrededor del papel claro. Ante la duda no recorta. No endereza ni corrige la perspectiva, y no se aplica a la factura larga.</small>
                     </span>
                     <span class="stg-switch-track" aria-hidden="true"><span class="stg-switch-handle"></span></span>
                 </label>
-            </section>`;
+            </div>`;
 }
 
 // Enderezar la factura (giro y perspectiva) en la cámara de facturas.
 function receiptStraightenCard(settings = {}) {
     const on = settings.receiptStraighten === true;
     return `
-            <section class="stg-card stg-test-card" aria-labelledby="receipt-straighten-title">
-                <h3 id="receipt-straighten-title">Enderezar facturas</h3>
-                <label class="stg-switch-row ${on ? 'is-active' : ''}" role="switch" aria-checked="${on}">
-                    <input type="checkbox" id="receiptStraighten" ${on ? 'checked' : ''}>
+            <div class="stg-card stg-test-card">
+                <h5 id="receipt-straighten-title" class="stg-test-card-heading">Enderezar facturas</h5>
+                <label class="stg-switch-row ${on ? 'is-active' : ''}">
+                    <input type="checkbox" role="switch" id="receiptStraighten" ${on ? 'checked' : ''}>
                     <span class="stg-switch-copy">
                         <strong>Enderezar la factura al tomar la foto</strong>
                         <small>En la cámara de facturas, busca las cuatro esquinas del papel, lo deja recto aunque lo hayas tomado girado o en ángulo y recorta la mesa alrededor (aunque el recorte automático esté apagado). Ante la duda no toca la foto; si ya está recta tampoco. No se aplica a la factura larga ni a fotos de la galería.</small>
                     </span>
                     <span class="stg-switch-track" aria-hidden="true"><span class="stg-switch-handle"></span></span>
                 </label>
-            </section>`;
+            </div>`;
 }
 
 // Pantalla nueva de Caja chica (lista con saldo, tarjetas y editor de factura).
 function newPettyCashScreenCard(settings = {}) {
     const on = settings.newPettyCashScreen === true;
     return `
-            <section class="stg-card stg-test-card" aria-labelledby="new-petty-cash-screen-title">
-                <h3 id="new-petty-cash-screen-title">Caja chica renovada</h3>
-                <label class="stg-switch-row ${on ? 'is-active' : ''}" role="switch" aria-checked="${on}">
-                    <input type="checkbox" id="newPettyCashScreen" ${on ? 'checked' : ''}>
+            <div class="stg-card stg-test-card">
+                <h5 id="new-petty-cash-screen-title" class="stg-test-card-heading">Caja chica renovada</h5>
+                <label class="stg-switch-row ${on ? 'is-active' : ''}">
+                    <input type="checkbox" role="switch" id="newPettyCashScreen" ${on ? 'checked' : ''}>
                     <span class="stg-switch-copy">
                         <strong>Pantalla nueva de Caja chica</strong>
                         <small>Saldo y botón de foto arriba, gastos en tarjetas con su estado, y un editor de factura que muestra la imagen junto a los datos. Los datos guardados no cambian.</small>
                     </span>
                     <span class="stg-switch-track" aria-hidden="true"><span class="stg-switch-handle"></span></span>
                 </label>
-            </section>`;
+            </div>`;
 }
 
 // Nivel de seguridad de la lectura: solo se ve si el lector de facturas lo envía.
 function pettyCashReadConfidenceCard(settings = {}) {
     const on = settings.pettyCashReadConfidence === true;
     return `
-            <section class="stg-card stg-test-card" aria-labelledby="petty-cash-confidence-title">
-                <h3 id="petty-cash-confidence-title">Seguridad de la lectura</h3>
-                <label class="stg-switch-row ${on ? 'is-active' : ''}" role="switch" aria-checked="${on}">
-                    <input type="checkbox" id="pettyCashReadConfidence" ${on ? 'checked' : ''}>
+            <div class="stg-card stg-test-card">
+                <h5 id="petty-cash-confidence-title" class="stg-test-card-heading">Seguridad de la lectura</h5>
+                <label class="stg-switch-row ${on ? 'is-active' : ''}">
+                    <input type="checkbox" role="switch" id="pettyCashReadConfidence" ${on ? 'checked' : ''}>
                     <span class="stg-switch-copy">
                         <strong>Mostrar qué tan seguro está el lector</strong>
                         <small>Añade un panel en el editor de factura con el porcentaje por dato y marca los dudosos. El lector actual aún no envía este dato; se verá cuando lo haga.</small>
                     </span>
                     <span class="stg-switch-track" aria-hidden="true"><span class="stg-switch-handle"></span></span>
                 </label>
-            </section>`;
+            </div>`;
 }
 
 function toolGroup(id, title, hint, content) {
@@ -378,7 +378,7 @@ export function SettingsTestsTab(context) {
                     <span class="stg-m3-icon is-amber">${settingsIcon('flask', { size: 20 })}</span>
                     <div>
                         <h3 id="developer-mode-title">Modo desarrollador</h3>
-                        <p>Esta pestaña solo se ve en este dispositivo. Puedes ocultarla aquí o tocar 7 veces la versión al pie.</p>
+                        <p>Esta pestaña solo se ve en este dispositivo. Puedes ocultarla aquí o tocar 7 veces la versión en General → Aplicación y actualizaciones.</p>
                     </div>
                 </div>
                 <button type="button" class="btn btn-secondary stg-full-btn" data-settings-action="exit-developer-mode">Ocultar pestaña Pruebas</button>

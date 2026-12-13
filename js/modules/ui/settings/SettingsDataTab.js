@@ -355,12 +355,6 @@ function SnapshotHistory(context) {
 
     return `
         <div class="stg-panel">
-            <div class="stg-header">
-                <div>
-                    <h3>Versiones de respaldo</h3>
-                </div>
-            </div>
-
             ${isLoading ? `
                 <div class="stg-snap-state">
                     <div class="spinner stg-snap-spinner"></div>
