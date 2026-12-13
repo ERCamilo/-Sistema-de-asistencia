@@ -263,7 +263,7 @@ window._maintenanceUI = new MaintenanceUI();
 window._attendanceBatchedSaver = new BatchedSaver({
     flush: async (dateKeys, _meta) => {
         try {
-            await saveToIndexedDB({ skipValidation: true });
+            await saveToIndexedDB({ skipValidation: true,remoteApply:true });
             if (window.debug?.log) {
                 window.debug.log(`💾 IndexedDB: batch de ${dateKeys.length} día(s) guardado en una sola escritura`);
             }
@@ -8650,8 +8650,8 @@ function _initOutgoingConflictGuard() {
                         window._isApplyingRemoteData = false;
                         if (window._pendingRemoteSave) {
                             window._pendingRemoteSave = false;
-                            saveToIndexedDB()
-                                .then(() => purgeMergedPositionsFromLocalStore())
+                            saveToIndexedDB({remoteApply:true,ensureRemoteCurrent:_isCurrentAuthCallback})
+                                .then(ok => {if(ok&&_isCurrentAuthCallback())return purgeMergedPositionsFromLocalStore();})
                                 .catch(e => console.warn('⚠️ Error persistiendo datos remotos localmente:', e));
                         }
 

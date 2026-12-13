@@ -1,3 +1,4 @@
+import {captureWriterAuth,_isCapturedAuthCurrent} from './WriterAuthContext.js';
 import {payrollPaymentEvidence,assertPayrollPaymentEvidence} from '../features/payroll/PayrollClosureMerge.js';
 import {createRestorePlan,inspectRestorePlan} from './RestorePlan.js';
 import {getLocalOwnerUid} from './LocalDataOwner.js';
@@ -40,6 +41,25 @@ function hasCompetingRestoreWrite(rows,row,store,id){
                 (other.kind==='delete'&&other.entity==='employee'&&String(other.id)===String(id)):
             ['payrollClosure','payrollClosureBundle','payrollRecoveredClosure','restorePayroll'].includes(other.kind)&&
                 String(other.closureId??other.closure?.id)===String(id)));
+}
+
+// Protect durable records, not the unadmitted candidate payload. Match
+// attendance by business identity as well as primary key (legacy aliases).
+function protectedRestoreRecords(rows,storeName,owner){
+    const keys=new Set(),identities=new Set();
+    const attendanceIdentity=record=>JSON.stringify([String(record?.employeeId??''),String(record?.date??'')]);
+    for(const row of rows){
+        if(!row.restoreId||!['pending','dead'].includes(row.status)||(owner&&row.ownerUid&&row.ownerUid!==owner))continue;
+        if(row.kind==='entities'&&['employees','positions','leaders'].includes(storeName)){
+            for(const item of row[storeName]||[])keys.add(String(item.id));
+        }else if(row.kind==='daily'&&storeName==='attendance'){
+            for(const [key,item] of Object.entries(row.records||{})){
+                keys.add(key);identities.add(attendanceIdentity(item));
+            }
+        }else if(storeName==='settings'&&['settings','mirror'].includes(row.kind))keys.add('app');
+    }
+    return record=>keys.has(String(storeName==='attendance'||storeName==='settings'?record.key:record.id))||
+        (storeName==='attendance'&&identities.has(attendanceIdentity(record)));
 }
 
 // A withheld day is admitted atomically: only missing or identical rows.
@@ -1077,6 +1097,43 @@ export class IndexedDBService {
      * @param {string} storeName - Nombre del store
      * @param {Array} records - Registros a guardar
      */
+    // Deferred remote persistence shares the restore queue transaction.
+    // A read-then-write outside this transaction would race another tab's
+    // recovery admission. Ordinary local edits retain their existing path.
+    async batchUpdateRemote(storeName,records,ensureCurrent=null){
+        if(!records?.length||this._isDatasetEpochStale())return 0;
+        const owner=getLocalOwnerUid();
+        const check=()=>getLocalOwnerUid()===owner&&!this._isDatasetEpochStale()&&(!ensureCurrent||ensureCurrent());
+        const stale=()=>Object.assign(Error('Remote persistence session changed'),{code:'stale-session'});
+        if(!check())throw stale();
+        await this.init();
+        if(!check())throw stale();
+        return new Promise((resolve,reject)=>{
+            const tx=this.db.transaction([storeName,'mainSyncOutbox'],'readwrite');
+            let count=0,failure;
+            const abort=error=>{failure=error;try{tx.abort();}catch(_){}};
+            tx.onabort=()=>reject(failure||tx.error||Error('Remote persistence aborted'));
+            tx.onerror=()=>{failure=failure||tx.error;};
+            tx.oncomplete=()=>check()?resolve(count):reject(stale());
+            const request=tx.objectStore('mainSyncOutbox').getAll();
+            request.onerror=()=>abort(request.error);
+            request.onsuccess=()=>{
+                try{
+                    if(!check())throw stale();
+                    const protectedRecord=protectedRestoreRecords(request.result,storeName,owner);
+                    const store=tx.objectStore(storeName);
+                    for(const record of records){
+                        if(protectedRecord(record))continue;
+                        const write=store.put(this._serializeForIDB(record));
+                        write.onsuccess=()=>{if(!check())abort(stale());};
+                        write.onerror=()=>abort(write.error);
+                        count++;
+                    }
+                }catch(error){abort(error);}
+            };
+        });
+    }
+
     async batchUpdate(storeName, records) {
         if (isSaveStateOwnedStore(storeName) && this._isDatasetEpochStale()) return 0;
         if (!records || records.length === 0) return 0;
@@ -2006,6 +2063,14 @@ export class IndexedDBService {
 
     async saveState(state, options = {}) {
         if(options.restoreAllProjects===true)return this.saveRestoreMainState(state,options);
+        if(options.remoteApply&&(options.clearFirst||options.clearAttendance))throw Error('Remote persistence cannot clear local stores');
+        const remoteIdentity=options.remoteApply?captureWriterAuth():null;
+        const remoteOwner=options.remoteApply?getLocalOwnerUid():null;
+        const ensureRemoteCurrent=()=>getLocalOwnerUid()===remoteOwner&&
+            (!remoteOwner||remoteOwner===remoteIdentity.expectedUid)&&
+            (remoteIdentity.expectedUid?_isCapturedAuthCurrent(remoteIdentity):captureWriterAuth().expectedUid==null)&&
+            (!options.ensureRemoteCurrent||options.ensureRemoteCurrent());
+        const writeBatch=(store,records)=>options.remoteApply?this.batchUpdateRemote(store,records,ensureRemoteCurrent):this.batchUpdate(store,records);
         const stats = { employees: 0, positions: 0, leaders: 0, attendance: 0, deduplicated: 0, orphanWritesSkipped: 0 };
         const orphanWriteExclusions = { employees: new Set(), positions: new Set(), leaders: new Set(), attendance: new Set() };
         const writable = (storeName, keyOf) => record => !orphanWriteExclusions[storeName].has(keyOf(record));
@@ -2182,7 +2247,7 @@ export class IndexedDBService {
                 });
 
                 // GUARDADO DE METADATOS
-                stats.employees = await this.batchUpdate('employees', [...empMap.values()].filter(writable('employees', e => e?.id)));
+                stats.employees = await writeBatch('employees', [...empMap.values()].filter(writable('employees', e => e?.id)));
                 // 🛡️ C02-NEW-1: re-verificar la época tras CADA await — si un
                 // mutación durable del dataset comprometió durante el vuelo, no emitir los
                 // writes restantes (silencioso, sin lanzar: un throw caería al
@@ -2192,12 +2257,12 @@ export class IndexedDBService {
                     console.warn('🛡️ IndexedDB: guardado local obsoleto — mutación durable del dataset comprometió durante el vuelo; se detiene el guardado (employees).');
                     return stats;
                 }
-                stats.positions = await this.batchUpdate('positions', (state.positions || []).filter(writable('positions', p => p?.id)));
+                stats.positions = await writeBatch('positions', (state.positions || []).filter(writable('positions', p => p?.id)));
                 if (this._isDatasetEpochStale()) {
                     console.warn('🛡️ IndexedDB: guardado local obsoleto — mutación durable del dataset comprometió durante el vuelo; se detiene el guardado (positions).');
                     return stats;
                 }
-                stats.leaders = await this.batchUpdate('leaders', [...leadMap.values()].filter(writable('leaders', l => l?.id)));
+                stats.leaders = await writeBatch('leaders', [...leadMap.values()].filter(writable('leaders', l => l?.id)));
                 if (this._isDatasetEpochStale()) {
                     console.warn('🛡️ IndexedDB: guardado local obsoleto — mutación durable del dataset comprometió durante el vuelo; se detiene el guardado (leaders).');
                     return stats;
@@ -2257,7 +2322,7 @@ export class IndexedDBService {
                 return true;
             });
 
-            stats.attendance = await this.batchUpdate('attendance', attToSave.filter(writable('attendance', r => r?.key)));
+            stats.attendance = await writeBatch('attendance', attToSave.filter(writable('attendance', r => r?.key)));
 
             // 🛡️ C02-NEW-1: misma re-verificación de época antes de pisar
             // settings — es el upsert final del vuelo y el más persistente
@@ -2269,7 +2334,8 @@ export class IndexedDBService {
             if (state.settings) {
                 // L3: key:'app' va DESPUÉS del spread para que un eventual
                 // state.settings.key no pise el keyPath del store.
-                await this.update('settings', { ...state.settings, key: 'app' });
+                if(options.remoteApply)await writeBatch('settings',[{...state.settings,key:'app'}]);
+                else await this.update('settings', { ...state.settings, key: 'app' });
             }
 
             const extras = computeSaveStatsExtras(state);

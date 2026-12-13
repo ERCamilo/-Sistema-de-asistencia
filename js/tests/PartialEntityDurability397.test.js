@@ -1348,3 +1348,74 @@ test('C1 restore admitted while listener waits for IDB must protect exact closur
         expect(await db.get('payrollClosures',f.dependent.id)).toEqual(f.dependent);
     }finally{peer.db.close();}
 });
+
+test('C1b deferred remote full save cannot overwrite protected employee or materialize withheld attendance',async()=>{
+    const f=await b2Fixture();
+    const receipt=await MainSyncStore.enqueueRestoreBatch(f.snapshot,{enabled:false},'fixture-A',{state:f.snapshot,options:f.options});
+    const remote={...f.snapshot,employees:[f.candidate,{...f.safe,name:'independent remote'}],attendance:{...f.snapshot.attendance,'b-2026-08-16':{...f.snapshot.attendance['b-2026-08-16'],hoursWorked:11}}};
+    await db.saveState(remote,{entityScope:{enabled:false},remoteApply:true});
+    expect(await db.get('employees','a')).toEqual(f.existing);
+    expect(await db.get('attendance','a-2026-08-15')).toBeUndefined();
+    // Both independently admitted records are still pending too.
+    expect(await db.get('employees','b')).toEqual(f.safe);
+    expect(await db.get('attendance','b-2026-08-16')).toMatchObject({hoursWorked:9});
+    expect(await MainSyncStore.confirmRestoreOperation(receipt.restoreId,'fixture-A')).toBe(false);
+});
+test('C1b remote granular save retains protected attendance even with legacy alternate key',async()=>{
+    const record={key:'a-2026-08-15',employeeId:'a',date:'2026-08-15',hoursWorked:8};
+    await db.update('attendance',record);
+    await db.enqueueRestoreBatch([{kind:'daily',dateKey:record.date,records:{[record.key]:record},scope:{enabled:false}}],'fixture-A','remote-day');
+    await db.saveState({attendance:{'a_2026-08-15':{...record,key:'a_2026-08-15',hoursWorked:1},'b-2026-08-15':{employeeId:'b',date:record.date,hoursWorked:9}}},{dateKey:record.date,entityScope:{enabled:false},remoteApply:true});
+    expect(await db.get('attendance',record.key)).toEqual(record);
+    expect(await db.get('attendance','a_2026-08-15')).toBeUndefined();
+    expect(await db.get('attendance','b-2026-08-15')).toMatchObject({hoursWorked:9});
+});
+test('C1b remote persistence permits independent catalog but preserves pending catalog and settings',async()=>{
+    await db.update('positions',{id:'p',name:'local'});
+    await db.update('settings',{key:'app',baseHours:10});
+    await db.enqueueRestoreBatch([{kind:'entities',employees:[],positions:[{id:'p',name:'local'}],leaders:[],schemaVersion:4},{kind:'settings',settings:{baseHours:10}}],'fixture-A','remote-catalog');
+    await db.saveState({employees:[],positions:[{id:'p',name:'remote'},{id:'q',name:'independent'}],leaders:[],attendance:{},settings:{baseHours:8}},{entityScope:{enabled:false},remoteApply:true});
+    expect(await db.get('positions','p')).toEqual({id:'p',name:'local'});
+    expect(await db.get('positions','q')).toEqual({id:'q',name:'independent'});
+    expect(await db.get('settings','app')).toEqual({key:'app',baseHours:10});
+});
+test('C1b remote save admission in another connection wins before batch write',async()=>{
+    const original={id:'a',name:'original',loans:[]};
+    await db.update('employees',original);
+    const peer=new IndexedDBService(dbName);await peer.init();
+    const init=db.init.bind(db);
+    jest.spyOn(db,'init').mockImplementationOnce(async()=>{
+        await init();
+        await peer.enqueueRestoreBatch([{kind:'entities',employees:[original],positions:[],leaders:[],schemaVersion:4}],'fixture-A','remote-race');
+    });
+    try{
+        await db.saveState({employees:[{...original,name:'stale'}, {id:'b',name:'safe'}],positions:[],leaders:[],attendance:{}},{entityScope:{enabled:false},remoteApply:true});
+        expect(await db.get('employees','a')).toEqual(original);
+        expect(await db.get('employees','b')).toEqual({id:'b',name:'safe'});
+    }finally{peer.db.close();}
+});
+test('C1b auth ABA during remote save prevents persistence',async()=>{
+    await db.update('employees',{id:'a',name:'original'});
+    const init=db.init.bind(db);
+    jest.spyOn(db,'init').mockImplementationOnce(async()=>{
+        await init();auth.currentUser={uid:'fixture-B'};auth.currentUser={uid:'fixture-A'};
+    });
+    await expect(db.saveState({employees:[{id:'a',name:'stale'}],positions:[],leaders:[],attendance:{}},{entityScope:{enabled:false},remoteApply:true})).rejects.toMatchObject({code:'stale-session'});
+    expect(await db.get('employees','a')).toEqual({id:'a',name:'original'});
+});
+test('C1b foreign recovery rows do not shield current owner and confirmed rows no longer shield',async()=>{
+    await db.update('employees',{id:'a',name:'original'});
+    await db.enqueueRestoreBatch([{kind:'entities',employees:[{id:'a'}],positions:[],leaders:[],schemaVersion:4}],'fixture-B','foreign-remote');
+    const save=name=>db.saveState({employees:[{id:'a',name}],positions:[],leaders:[],attendance:{}},{entityScope:{enabled:false},remoteApply:true});
+    await save('remote');expect(await db.get('employees','a')).toEqual({id:'a',name:'remote'});
+    const receipt=await db.enqueueRestoreBatch([{kind:'entities',employees:[{id:'a',name:'remote'}],positions:[],leaders:[],schemaVersion:4}],'fixture-A','remote-confirm');
+    await save('blocked');expect(await db.get('employees','a')).toEqual({id:'a',name:'remote'});
+    await MainSyncStore.flush({...guards(),saveEntities:jest.fn().mockResolvedValue()});
+    expect(await MainSyncStore.confirmRestoreOperation(receipt.restoreId,'fixture-A')).toBe(true);
+    await save('new remote');expect(await db.get('employees','a')).toEqual({id:'a',name:'new remote'});
+});
+test('C1b remote persistence never clears protected local data',async()=>{
+    const original={id:'a',name:'original'};await db.update('employees',original);
+    await expect(db.saveState({employees:[],positions:[],leaders:[],attendance:{}},{entityScope:{enabled:false},remoteApply:true,clearFirst:true})).rejects.toThrow();
+    expect(await db.get('employees','a')).toEqual(original);
+});
