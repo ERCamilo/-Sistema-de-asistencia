@@ -31,6 +31,9 @@ import {
 } from '../services/MiniAttendanceAliasStore.js';
 import { getLocalOwnerUid } from '../services/LocalDataOwner.js';
 import { escapeAttr, escapeHTML } from '../utils/Sanitize.js';
+import { cancelPushTransition as _cancelPushTransition, transitionSectionPush, prefersReducedMotion as _prefersReducedMotion } from './settings/SettingsTransitions.js';
+import { searchResultsMarkup } from './settings/SettingsSearch.js';
+import { SettingsAppCard } from './settings/SettingsAppCard.js';
 import { DOMDiff } from '../utils/DOMDiff.js';
 import { clearSettingsFormErrors, refreshSettingsFormErrors, showSettingsFormError } from './settings/SettingsFormFeedback.js';
 import { StorageSummary, SyncCard, SyncSummary, getSettingsSyncStatus, attachSettingsDiagnostics, refreshDeviceSettingsDiagnostics } from './settings/SettingsDiagnostics.js';
@@ -61,43 +64,6 @@ function _hasDrilldownHub(tab) {
     return tab === 'general' || tab === 'data' || tab === 'tests';
 }
 
-const _PUSH_DURATION_MS = 280;
-const _PUSH_EASING = 'cubic-bezier(0.2, 0, 0, 1)';
-let _activePushCleanup = null;
-
-function _prefersReducedMotion() {
-    return Boolean(typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
-}
-
-function _cancelPushTransition() {
-    if (typeof _activePushCleanup === 'function') {
-        const fn = _activePushCleanup;
-        _activePushCleanup = null;
-        fn();
-    }
-}
-
-function _stripGhostAttrs(root) {
-    const ATTRS = ['id', 'for', 'name', 'data-settings-panel', 'data-settings-hub', 'data-history-layer', 'data-history-close', 'data-settings-action'];
-    const queue = [root];
-    while (queue.length) {
-        const node = queue.shift();
-        if (node?.removeAttribute) {
-            for (const attr of ATTRS) node.removeAttribute(attr);
-        }
-        if (node?.children) queue.push(...node.children);
-    }
-}
-
-function _resolveSurfaceBg(el) {
-    let cur = el;
-    while (cur && cur.nodeType === 1) {
-        const bg = typeof window !== 'undefined' && window.getComputedStyle?.(cur)?.backgroundColor;
-        if (bg && bg !== 'transparent' && bg !== 'rgba(0, 0, 0, 0)') return bg;
-        cur = cur.parentElement;
-    }
-    return '#000000';
-}
 
 export function _resetSettingsNavState() {
     _cancelPushTransition();
@@ -143,106 +109,6 @@ function _syncSectionView(tab, sectionId, doc = document) {
     if (appCard) appCard.hidden = searching || Boolean(activeSection);
 }
 
-function _transitionSectionPush(tab, targetSection, direction, doc = document, { onSettled } = {}) {
-    _cancelPushTransition();
-    const screen = doc.getElementById('settings-screen');
-    const tabBody = screen?.querySelector('[data-settings-tab-body]');
-    const outgoingEl = direction === 'forward'
-        ? screen?.querySelector(`[data-settings-hub="${tab}"]`)
-        : [...(screen?.querySelectorAll('[data-settings-panel]') || [])].find(el => !el.hidden);
-
-    const canAnimate = Boolean(
-        !_prefersReducedMotion()
-        && tabBody
-        && outgoingEl
-        && !outgoingEl.hidden
-        && typeof outgoingEl.animate === 'function'
-        && (outgoingEl.getBoundingClientRect?.().height || 0) > 0
-    );
-
-    if (!canAnimate) {
-        _syncSectionView(tab, targetSection, doc);
-        onSettled?.();
-        return;
-    }
-
-    const outH = outgoingEl.getBoundingClientRect().height;
-    const beforeTop = tabBody.getBoundingClientRect().top;
-    if ((screen.getBoundingClientRect?.().top ?? 0) < 0) {
-        screen.scrollIntoView?.({ block: 'start', behavior: 'auto' });
-    }
-    const afterTop = tabBody.getBoundingClientRect().top;
-    const offsetY = Math.min(0, beforeTop - afterTop);
-
-    const isForward = direction === 'forward';
-    const ghost = doc.createElement('div');
-    ghost.className = `stg-push-ghost ${isForward ? 'is-under' : 'is-over'}`;
-    ghost.setAttribute('aria-hidden', 'true');
-    ghost.inert = true;
-    ghost.style.top = `${offsetY}px`;
-    const clone = outgoingEl.cloneNode(true);
-    _stripGhostAttrs(clone);
-    ghost.appendChild(clone);
-    tabBody.appendChild(ghost);
-
-    _syncSectionView(tab, targetSection, doc);
-
-    const incomingEl = isForward
-        ? [...(screen?.querySelectorAll('[data-settings-panel]') || [])].find(el => el.dataset.settingsPanel === targetSection)
-        : screen?.querySelector(`[data-settings-hub="${tab}"]`);
-
-    if (!incomingEl || typeof incomingEl.animate !== 'function') {
-        ghost.remove();
-        onSettled?.();
-        return;
-    }
-
-    const inH = incomingEl.getBoundingClientRect?.().height || 0;
-    const visibleOutH = Math.max(0, outH + offsetY);
-    const stageH = Math.ceil(Math.max(visibleOutH, inH));
-    const surfaceBg = _resolveSurfaceBg(screen);
-
-    tabBody.classList.add('is-pushing');
-    if (stageH > 0) tabBody.style.minHeight = `${stageH}px`;
-    incomingEl.classList.add('stg-push-active', isForward ? 'is-over' : 'is-under');
-
-    if (isForward) {
-        if (stageH > 0) incomingEl.style.minHeight = `${stageH}px`;
-        incomingEl.style.background = surfaceBg;
-    } else {
-        ghost.style.minHeight = `${Math.ceil(Math.max(outH, stageH - offsetY))}px`;
-        ghost.style.background = surfaceBg;
-    }
-
-    const ghostFrames = isForward
-        ? [{ transform: 'translateX(0%)', opacity: 1 }, { transform: 'translateX(-26%)', opacity: 0.45 }]
-        : [{ transform: 'translateX(0%)' }, { transform: 'translateX(100%)' }];
-    const incomingFrames = isForward
-        ? [{ transform: 'translateX(100%)' }, { transform: 'translateX(0%)' }]
-        : [{ transform: 'translateX(-26%)', opacity: 0.45 }, { transform: 'translateX(0%)', opacity: 1 }];
-
-    const timing = { duration: _PUSH_DURATION_MS, easing: _PUSH_EASING, fill: 'both' };
-    const animGhost = ghost.animate(ghostFrames, timing);
-    const animIncoming = incomingEl.animate(incomingFrames, timing);
-
-    let cleaned = false;
-    const cleanup = (fromCancel = false) => {
-        if (cleaned) return;
-        cleaned = true;
-        if (_activePushCleanup === cleanup) _activePushCleanup = null;
-        try { animGhost.cancel(); } catch (_) { /* ignore */ }
-        try { animIncoming.cancel(); } catch (_) { /* ignore */ }
-        ghost.remove();
-        tabBody.classList.remove('is-pushing');
-        tabBody.style.minHeight = '';
-        incomingEl.classList.remove('stg-push-active', 'is-over', 'is-under');
-        incomingEl.style.minHeight = '';
-        incomingEl.style.background = '';
-        if (!fromCancel) onSettled?.();
-    };
-    _activePushCleanup = cleanup;
-    Promise.allSettled([animGhost.finished, animIncoming.finished]).then(() => cleanup(false));
-}
 
 function _refreshHubSubtitles(tab, doc = document) {
     const screen = doc.getElementById('settings-screen');
@@ -280,39 +146,6 @@ function _focusAndHighlight(id, doc = document) {
     setTimeout(() => highlightTarget.classList?.remove('stg-search-highlight'), 1400);
 }
 
-function _searchResultsMarkup(query) {
-    const developerMode = isDeveloperMode();
-    const signedIn = Boolean(context.currentUser);
-    const results = searchSettings(query, { developerMode, signedIn });
-    if (!results.length) {
-        return `
-            <div class="stg-search-empty" role="status">
-                No se encontraron ajustes para «${escapeHTML(query.trim())}».
-            </div>
-        `;
-    }
-    return `
-        <div class="stg-m3-section-title">Resultados (${results.length})</div>
-        <div class="stg-m3-group">
-            ${results.map(item => `
-                <button type="button"
-                        class="stg-m3-row stg-search-result-row"
-                        data-settings-action="jump-settings-result"
-                        data-tab="${item.tab}"
-                        data-section="${item.section || ''}"
-                        data-focus-id="${item.focusId || ''}"
-                        data-target-action="${item.action || ''}">
-                    <span class="stg-m3-icon is-cyan">${settingsIcon(item.icon, { size: 20 })}</span>
-                    <span class="stg-m3-copy">
-                        <strong>${escapeHTML(item.title)}</strong>
-                        <small>${escapeHTML(item.category)} · ${escapeHTML(item.subtitle)}</small>
-                    </span>
-                    <span class="stg-m3-chevron">${settingsIcon('chevronRight', { size: 18 })}</span>
-                </button>
-            `).join('')}
-        </div>
-    `;
-}
 
 function _renderSearchResults(doc = document) {
     _cancelPushTransition();
@@ -326,7 +159,7 @@ function _renderSearchResults(doc = document) {
     const resultsHost = screen.querySelector('[data-settings-search-results]');
     if (resultsHost) {
         resultsHost.hidden = !searching;
-        resultsHost.innerHTML = searching ? _searchResultsMarkup(query) : '';
+        resultsHost.innerHTML = searching ? searchResultsMarkup(query, { developerMode: isDeveloperMode(), signedIn: Boolean(context.currentUser) }) : '';
     }
 
     const tab = _currentSettingsTab(doc);
@@ -390,7 +223,8 @@ const _SETTINGS_ACTION_MAP = {
         const tab = _currentSettingsTab();
         if (!_hasDrilldownHub(tab)) return;
         _nav.sections[tab] = sectionId || null;
-        _transitionSectionPush(tab, _nav.sections[tab], 'forward', document, {
+        transitionSectionPush(tab, _nav.sections[tab], 'forward', document, {
+            syncSectionView: _syncSectionView,
             onSettled: () => {
                 const panel = [...document.querySelectorAll('[data-settings-panel]')]
                     .find(el => el.dataset.settingsPanel === sectionId);
@@ -404,7 +238,8 @@ const _SETTINGS_ACTION_MAP = {
         const prev = _nav.sections[tab];
         _nav.sections[tab] = null;
         _refreshHubSubtitles(tab, document);
-        _transitionSectionPush(tab, null, 'backward', document, {
+        transitionSectionPush(tab, null, 'backward', document, {
+            syncSectionView: _syncSectionView,
             onSettled: () => {
                 if (!prev) return;
                 const hubRow = [...document.querySelectorAll(`[data-settings-hub="${tab}"] [data-settings-action="open-settings-section"]`)]
@@ -946,77 +781,6 @@ function addSettingsSaveModes(html) {
 // SETTINGS TAB (entry point)
 // ============================================
 
-function SettingsAppCard({ developerMode = false, hidden = false } = {}) {
-    const state = getState();
-    const manualOpen = typeof document !== 'undefined' && document.getElementById('settings-install-manual')?.open === true;
-    const updateStatus = typeof document !== 'undefined'
-        ? (document.getElementById('app-update-status')?.textContent || '')
-        : '';
-
-    return `
-                <section id="settings-app-card"
-                         class="stg-app-card"
-                         data-settings-app-card
-                         aria-labelledby="settings-app-card-title"${hidden ? ' hidden' : ''}>
-                    <div class="stg-app-card-head">
-                        <div class="stg-about-badge">${settingsIcon('smartphone', { size: 22 })}</div>
-                        <div class="stg-app-card-copy">
-                            <strong id="settings-app-card-title">Control de Asistencia</strong>
-                            <div class="stg-about-meta">
-                                <button type="button"
-                                        id="settings-version-tap-btn"
-                                        class="stg-version-tap"
-                                        data-settings-action="version-tap"
-                                        aria-label="Versión ${escapeAttr(APP_CONFIG.VERSION)}">
-                                    <strong>Versión ${escapeHTML(APP_CONFIG.VERSION)}</strong>
-                                </button>
-                                <span class="stg-app-meta-detail">
-                                    <span title="Versión del Service Worker (caché PWA)">SW <strong>${escapeHTML(state?.swVersion || '…')}</strong></span>
-                                    <span aria-hidden="true">·</span>
-                                    <span>Actualizado: ${escapeHTML(APP_CONFIG.LAST_UPDATED)}</span>
-                                </span>
-                            </div>
-                            <small class="stg-app-dev-hint">${developerMode
-                                ? 'Modo desarrollador activo · Toca 7 veces la versión para ocultar Pruebas.'
-                                : 'Toca 7 veces la versión para abrir Pruebas (modo desarrollador).'}</small>
-                        </div>
-                    </div>
-
-                    <div id="install-pwa-status" class="stg-pwa-status" aria-live="polite"></div>
-                    <p id="app-update-status" class="stg-update-status" role="status" aria-live="polite">${escapeHTML(updateStatus)}</p>
-
-                    <div class="stg-app-actions">
-                        <button type="button" id="install-pwa-button" class="btn btn-secondary stg-app-btn" data-settings-action="install-pwa">
-                            ${settingsIcon('download', { size: 17 })}
-                            <span>Instalar app</span>
-                        </button>
-                        <button type="button" id="settings-check-updates-btn" class="btn btn-primary stg-app-btn" data-settings-action="check-app-updates">
-                            ${settingsIcon('refresh', { size: 17 })}
-                            <span>Buscar actualizaciones</span>
-                        </button>
-                        <button type="button" id="settings-repair-app-btn" class="btn btn-secondary stg-app-btn" data-settings-action="clear-cache">
-                            ${settingsIcon('wrench', { size: 17 })}
-                            <span>Reparar interfaz</span>
-                        </button>
-                        <button type="button" id="settings-whats-new-btn" class="btn btn-secondary stg-app-btn" data-settings-action="whats-new">
-                            ${settingsIcon('info', { size: 17 })}
-                            <span>Novedades</span>
-                        </button>
-                    </div>
-                    <small class="stg-app-safety-note">Reparar interfaz renueva los archivos de la app. Conserva tus datos, fotos y comprobantes.</small>
-
-                    <details id="settings-install-manual" class="stg-install-help"${manualOpen ? ' open' : ''}>
-                        <summary><span>¿Cómo instalar manualmente?</span></summary>
-                        <ul class="stg-install-steps">
-                            <li><strong>Android (Chrome):</strong> menú ⋮ arriba a la derecha → «Instalar aplicación» o «Agregar a pantalla principal».</li>
-                            <li><strong>iPhone / iPad (Safari):</strong> botón «Compartir» → «Agregar a inicio».</li>
-                            <li><strong>PC (Chrome / Edge):</strong> icono de instalar en la barra de direcciones.</li>
-                        </ul>
-                    </details>
-                </section>
-            `;
-}
-
 export function SettingsTab() {
     _cancelPushTransition();
     const state = getState();
@@ -1153,7 +917,7 @@ export function SettingsTab() {
                         ${activeTab === 'tests' ? SettingsTestsTab({ ...context, activeSection }) : ''}
                     </div>
 
-                    ${SettingsAppCard({ developerMode, hidden: searching || Boolean(activeSection) })}
+                    ${SettingsAppCard({ state, developerMode, hidden: searching || Boolean(activeSection) })}
                 </div>
             `);
 }
