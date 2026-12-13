@@ -302,12 +302,13 @@ export const MainSyncStore = {
         try{
             const all=await indexedDBService.getAll(OUTBOX);
             if(!current()||!Array.isArray(all))return {verified:false};
-            const row=inspectRestorePlan(all.filter(r=>r.restoreId===operationId),ownerUid,operationId)?.byIndex.get(index);
+            const plan=inspectRestorePlan(all.filter(r=>r.restoreId===operationId),ownerUid,operationId);
+            const row=plan?.byIndex.get(index);
             const evidence=row?.restoreConflictEvidence;
             if(!row||row.status!=='dead'||!row.restoreLocalConflict||!evidence||!Number.isInteger(evidence.version))return {verified:false};
             const employee=row.kind==='entities'&&row.employees?.length===1&&
                 ['employee-revision','pending-employee'].includes(evidence.reason)?row.employees[0]:null;
-            const closure=row.kind==='restorePayroll'&&evidence.reason==='closure-revision'?row.closure:null;
+            const closure=row.kind==='restorePayroll'&&['closure-revision','dependent-employee'].includes(evidence.reason)?row.closure:null;
             if(!employee&&!closure)return {verified:false};
             const candidate=employee||closure;
             const durable=await indexedDBService.get(employee?'employees':'payrollClosures',candidate.id);
@@ -315,8 +316,12 @@ export const MainSyncStore = {
             const latest=await indexedDBService.get(OUTBOX,row.key);
             if(!current()||!sameMigrationCopy(latest,row))return {verified:false};
             const stale=!sameMigrationCopy(durable??null,evidence.original);
+            const eligible=!row.started&&row.restoreDecision?.kind!=='exclude';
+            const dependenciesReady=plan.deps.get(index).every(i=>plan.byIndex.get(i).status==='confirmed');
             return {verified:true,version:evidence.version,reason:evidence.reason,original:evidence.original,
-                candidate,stale,canDecide:!stale&&!row.started&&row.restoreDecision?.kind!=='exclude',
+                candidate,stale,canDecide:!stale&&eligible&&evidence.reason!=='dependent-employee',
+                canResumeExact:eligible&&dependenciesReady&&sameMigrationCopy(durable??null,candidate),
+                canRevalidateDependent:eligible&&dependenciesReady&&evidence.reason==='dependent-employee'&&durable==null&&evidence.original===null,
                 decision:row.restoreDecision??null};
         }catch(_){return {verified:false};}
     },

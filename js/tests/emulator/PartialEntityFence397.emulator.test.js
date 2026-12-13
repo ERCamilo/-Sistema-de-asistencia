@@ -428,6 +428,159 @@ suite('F02.4d: real Firestore transaction fence and account rules',()=>{
             local.db?.close();if(oldOwner===null)localStorage.removeItem(ownerKey);else localStorage.setItem(ownerKey,oldOwner);
         }
     });
+    test('exact resume rejects remote divergence without certifying dependent closure',async()=>{
+        const {IDBFactory,IDBKeyRange}=require('fake-indexeddb');
+        globalThis.indexedDB=new IDBFactory();globalThis.IDBKeyRange=IDBKeyRange;
+        const a=client(),b=client();
+        let local,sync,g;
+        jest.isolateModules(()=>{
+            const fb=require('../../modules/data/firebase.js');
+            fb.__useDevice({firestore:a.firestore,uid:OWNER});
+            local=require('../../modules/services/IndexedDBService.js').indexedDBService;
+            sync=require('../../modules/services/MainSyncStore.js').MainSyncStore;
+            const context=require('../../modules/services/WriterAuthContext.js');
+            const service=require('../../modules/services/FirebaseService.js').default;
+            const payroll=require('../../modules/features/payroll/PayrollClosureRepository.js').PayrollClosureRepository;
+            require('../../modules/config/FeatureFlags.js').setProjectsEnabled(false);
+            local.dbName='restore-b2-resume-emulator-'+serial;
+            g={hasSession:()=>true,isApplyingRemote:()=>false,isPaused:()=>false,requireVerifiedOwner:true,
+                captureEntityContext:context.captureWriterAuth,isEntityContextCurrent:context._isCapturedAuthCurrent,
+                saveRestoreEntities:jest.fn((e,p,l,v,c,progress,review,fence)=>service.saveEntities(e,p,l,v,c,progress,review,fence,true)),
+                saveRestoreSettings:(settings,fence,mirror)=>service.saveRestoreSettings(settings,fence,mirror),
+                saveRestorePayroll:jest.fn((closure,fence,evidence)=>payroll.saveRestoreExact(closure,fence,evidence)),
+                onCloudResult:jest.fn()};
+        });
+        const ownerKey='asistencia_local_owner_uid',oldOwner=localStorage.getItem(ownerKey);
+        localStorage.setItem(ownerKey,OWNER);
+        // Jest's Node VM exposes structuredClone from a different realm.
+        // All fixture values are JSON records; clone in this realm so the
+        // real SDK receives ordinary arrays, as in a browser.
+        const originalClone=globalThis.structuredClone;
+        globalThis.structuredClone=value=>JSON.parse(JSON.stringify(value));
+        try{
+            const person=(id,amount)=>({id,name:'Fixture '+id,updatedAt:2000,loans:[{id:'l',principal:1000,interestRate:0,status:'active',startDate:'2026-08-01',payments:[{id:'p',amount,date:'2026-08-15'}]}]});
+            const existing=person('a',900),candidate=person('a',250),safe=person('b',100);
+            const closure=(id,amount,end)=>{
+                const opts={periodStart:'2026-08-01',periodEnd:end,closedAt:100,
+                    rows:[{_employeeId:id,_number:id,_employeeName:'Fixture',_brutoOriginal:1000,_loans:amount,monto:1000-amount}],
+                    paymentRefs:[{employeeId:id,loanId:'l',paymentId:'p'}]};
+                return a.buildClosure({...opts,fingerprint:JSON.stringify(a.closureSnapshot(opts))});
+            };
+            const dependent=closure('a',250,'2026-08-15'),independent=closure('b',100,'2026-08-16');
+            await local.update('employees',existing);
+            await sdk.setDoc(sdk.doc(b.firestore,'users',OWNER,'employees','a'),existing);
+            await sdk.setDoc(sdk.doc(b.firestore,'users',OWNER,'data','current'),{schemaVersion:4,settings:{schemaVersion:4}});
+            const snapshot={employees:[candidate,safe],positions:[],leaders:[],attendance:{},settings:{schemaVersion:4}};
+            const options={restoreAllProjects:true,entityScope:{enabled:false},ensureRestoreCurrent:()=>true,restoreConflictPolicy:'isolate',
+                restoreFinancialSurface:{payrollClosures:[dependent,independent]}};
+            const receipt=await sync.enqueueRestoreBatch(snapshot,{enabled:false},OWNER,{state:snapshot,options});
+            await sync.flush(g);
+            const storedA=(await sdk.getDocFromServer(sdk.doc(b.firestore,'users',OWNER,'employees','a'))).data();
+            expect(storedA.loans[0].payments[0].amount).toBe(900);
+            expect((await sdk.getDocFromServer(sdk.doc(b.firestore,'users',OWNER,'employees','b'))).data().loans[0].payments[0].amount).toBe(100);
+            expect((await sdk.getDocFromServer(sdk.doc(b.firestore,'users',OWNER,'payrollClosures',dependent.id))).exists()).toBe(false);
+            expect((await sdk.getDocFromServer(sdk.doc(b.firestore,'users',OWNER,'payrollClosures',independent.id))).exists()).toBe(true);
+            const row=(await local.getAll('mainSyncOutbox')).find(r=>r.employees?.[0]?.id==='a');
+            expect(row.restoreConflictEvidence.original.loans[0].payments[0].amount).toBe(900);
+            expect(row.employees[0].loans[0].payments[0].amount).toBe(250);
+            const closureRow=(await local.getAll('mainSyncOutbox')).find(r=>r.closure?.id===dependent.id);
+            const decide=target=>sync.recordRestoreDecision(receipt.restoreId,target.restoreIndex,OWNER,1,'resume-exact','synthetic explicit reconciliation');
+            expect(await decide(row)).toBe(false);
+            expect(await decide(closureRow)).toBe(false);
+            // Synthetic external authorized reconciliation, not the restore API.
+            await local.update('employees',candidate);
+            expect(await decide(row)).toBe(true);
+            await sync.flush(g);
+            // The remote original is still divergent: no false ACK and no overwrite.
+            expect((await sdk.getDocFromServer(sdk.doc(b.firestore,'users',OWNER,'employees','a'))).data().loans[0].payments[0].amount).toBe(900);
+            expect((await local.get('mainSyncOutbox',row.key)).status).not.toBe('confirmed');
+            expect(await decide(closureRow)).toBe(false);
+            // The rejected row retains its evidence and is not revived by retry.
+            expect(await sync.requeueDeadEntries(OWNER)).toBe(0);
+            expect((await sdk.getDocFromServer(sdk.doc(b.firestore,'users',OWNER,'payrollClosures',dependent.id))).exists()).toBe(false);
+        }finally{
+            globalThis.structuredClone=originalClone;
+            local.db?.close();if(oldOwner===null)localStorage.removeItem(ownerKey);else localStorage.setItem(ownerKey,oldOwner);
+        }
+    });
+    test('exact reconciled employee and dependent closure resume across real SDK and local reopen',async()=>{
+        const {IDBFactory,IDBKeyRange}=require('fake-indexeddb');
+        globalThis.indexedDB=new IDBFactory();globalThis.IDBKeyRange=IDBKeyRange;
+        const a=client(),b=client();
+        let local,sync,g;
+        jest.isolateModules(()=>{
+            const fb=require('../../modules/data/firebase.js');
+            fb.__useDevice({firestore:a.firestore,uid:OWNER});
+            local=require('../../modules/services/IndexedDBService.js').indexedDBService;
+            sync=require('../../modules/services/MainSyncStore.js').MainSyncStore;
+            const context=require('../../modules/services/WriterAuthContext.js');
+            const service=require('../../modules/services/FirebaseService.js').default;
+            const payroll=require('../../modules/features/payroll/PayrollClosureRepository.js').PayrollClosureRepository;
+            require('../../modules/config/FeatureFlags.js').setProjectsEnabled(false);
+            local.dbName='restore-b2-success-emulator-'+serial;
+            g={hasSession:()=>true,isApplyingRemote:()=>false,isPaused:()=>false,requireVerifiedOwner:true,
+                captureEntityContext:context.captureWriterAuth,isEntityContextCurrent:context._isCapturedAuthCurrent,
+                saveRestoreEntities:jest.fn((e,p,l,v,c,progress,review,fence)=>service.saveEntities(e,p,l,v,c,progress,review,fence,true)),
+                saveRestoreSettings:(settings,fence,mirror)=>service.saveRestoreSettings(settings,fence,mirror),
+                saveRestorePayroll:jest.fn((closure,fence,evidence)=>payroll.saveRestoreExact(closure,fence,evidence)),
+                onCloudResult:jest.fn()};
+        });
+        const ownerKey='asistencia_local_owner_uid',oldOwner=localStorage.getItem(ownerKey);
+        localStorage.setItem(ownerKey,OWNER);
+        // Jest's Node VM exposes structuredClone from a different realm.
+        // All fixture values are JSON records; clone in this realm so the
+        // real SDK receives ordinary arrays, as in a browser.
+        const originalClone=globalThis.structuredClone;
+        globalThis.structuredClone=value=>JSON.parse(JSON.stringify(value));
+        try{
+            const person=(id,amount)=>({id,name:'Fixture '+id,updatedAt:2000,loans:[{id:'l',principal:1000,interestRate:0,status:'active',startDate:'2026-08-01',payments:[{id:'p',amount,date:'2026-08-15'}]}]});
+            const existing=person('a',900),candidate=person('a',250),safe=person('b',100);
+            const closure=(id,amount,end)=>{
+                const opts={periodStart:'2026-08-01',periodEnd:end,closedAt:100,
+                    rows:[{_employeeId:id,_number:id,_employeeName:'Fixture',_brutoOriginal:1000,_loans:amount,monto:1000-amount}],
+                    paymentRefs:[{employeeId:id,loanId:'l',paymentId:'p'}]};
+                return a.buildClosure({...opts,fingerprint:JSON.stringify(a.closureSnapshot(opts))});
+            };
+            const dependent=closure('a',250,'2026-08-15'),independent=closure('b',100,'2026-08-16');
+            await local.update('employees',existing);
+            await sdk.setDoc(sdk.doc(b.firestore,'users',OWNER,'employees','a'),existing);
+            await sdk.setDoc(sdk.doc(b.firestore,'users',OWNER,'data','current'),{schemaVersion:4,settings:{schemaVersion:4}});
+            const snapshot={employees:[candidate,safe],positions:[],leaders:[],attendance:{},settings:{schemaVersion:4}};
+            const options={restoreAllProjects:true,entityScope:{enabled:false},ensureRestoreCurrent:()=>true,restoreConflictPolicy:'isolate',
+                restoreFinancialSurface:{payrollClosures:[dependent,independent]}};
+            const receipt=await sync.enqueueRestoreBatch(snapshot,{enabled:false},OWNER,{state:snapshot,options});
+            await sync.flush(g);
+            const storedA=(await sdk.getDocFromServer(sdk.doc(b.firestore,'users',OWNER,'employees','a'))).data();
+            expect(storedA.loans[0].payments[0].amount).toBe(900);
+            expect((await sdk.getDocFromServer(sdk.doc(b.firestore,'users',OWNER,'employees','b'))).data().loans[0].payments[0].amount).toBe(100);
+            expect((await sdk.getDocFromServer(sdk.doc(b.firestore,'users',OWNER,'payrollClosures',dependent.id))).exists()).toBe(false);
+            expect((await sdk.getDocFromServer(sdk.doc(b.firestore,'users',OWNER,'payrollClosures',independent.id))).exists()).toBe(true);
+            const row=(await local.getAll('mainSyncOutbox')).find(r=>r.employees?.[0]?.id==='a');
+            expect(row.restoreConflictEvidence.original.loans[0].payments[0].amount).toBe(900);
+            expect(row.employees[0].loans[0].payments[0].amount).toBe(250);
+            const closureRow=(await local.getAll('mainSyncOutbox')).find(r=>r.closure?.id===dependent.id);
+            const decide=target=>sync.recordRestoreDecision(receipt.restoreId,target.restoreIndex,OWNER,1,'resume-exact','synthetic explicit reconciliation');
+            expect(await decide(row)).toBe(false);
+            await local.update('employees',candidate);
+            await sdk.setDoc(sdk.doc(b.firestore,'users',OWNER,'employees','a'),candidate);
+            expect(await decide(row)).toBe(true);
+            expect(await decide(closureRow)).toBe(false);
+            await sync.flush(g);
+            expect(await local.get('mainSyncOutbox',row.key)).toMatchObject({status:'confirmed',restoreResolution:{original:existing,candidate}});
+            expect(await decide(closureRow)).toBe(true);
+            local.db.close();local.db=null;local.isInitialized=false;await local.init();
+            await sync.flush(g);
+            expect((await sdk.getDocFromServer(sdk.doc(b.firestore,'users',OWNER,'payrollClosures',dependent.id))).exists()).toBe(true);
+            expect(await sync.confirmRestoreOperation(receipt.restoreId,OWNER)).toBe(true);
+            expect(g.saveRestorePayroll.mock.calls.map(args=>args[0].id)).toEqual([independent.id,dependent.id]);
+            const calls=g.saveRestorePayroll.mock.calls.length;await sync.flush(g);
+            expect(g.saveRestorePayroll).toHaveBeenCalledTimes(calls);
+            expect(await local.get('mainSyncOutbox',row.key)).toMatchObject({restoreDecision:{kind:'resume-exact'},restoreResolution:{original:existing,candidate}});
+        }finally{
+            globalThis.structuredClone=originalClone;
+            local.db?.close();if(oldOwner===null)localStorage.removeItem(ownerKey);else localStorage.setItem(ownerKey,oldOwner);
+        }
+    });
     test('financial restore cash writer is idempotent, checks parent relations and rejects divergent amounts',async()=>{
         const a=client(),b=client();
         const p={id:'pc1',name:'Fixture'},period={id:'period1',projectId:p.id};

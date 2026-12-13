@@ -1,3 +1,4 @@
+import {payrollPaymentEvidence,assertPayrollPaymentEvidence} from '../features/payroll/PayrollClosureMerge.js';
 import {createRestorePlan,inspectRestorePlan} from './RestorePlan.js';
 import {getLocalOwnerUid} from './LocalDataOwner.js';
 import { preparePettyCashBackupForRestore, sanitizePettyCashForSnapshot } from './SnapshotSanitizer.js';
@@ -29,6 +30,17 @@ import {
 // tipados para que app.js pueda mostrar un diálogo accionable.
 export const IDB_OPEN_TIMEOUT_MS = 8000;
 export const IDB_BLOCKED_GRACE_MS = 4000;
+
+// Unowned rows are ambiguous, not evidence that the current owner can
+// discard them. Explicitly foreign rows never authorize/block this owner.
+function hasCompetingRestoreWrite(rows,row,store,id){
+    return rows.some(other=>other.key!==row.key&&(!other.ownerUid||other.ownerUid===row.ownerUid)&&
+        ['pending','dead'].includes(other.status)&&(store==='employees'?
+            (other.employees||[]).some(e=>String(e.id)===String(id))||
+                (other.kind==='delete'&&other.entity==='employee'&&String(other.id)===String(id)):
+            ['payrollClosure','payrollClosureBundle','payrollRecoveredClosure','restorePayroll'].includes(other.kind)&&
+                String(other.closureId??other.closure?.id)===String(id)));
+}
 
 // Recovery-protection metadata lives beside app settings under a separate key.
 // It is not part of state.settings and therefore is neither UI configuration
@@ -439,13 +451,13 @@ export class IndexedDBService {
         });
     }
 
-    // A decision records the user's intent but never certifies a candidate as
-    // uploaded. Accept/replace requires a separate financial reconciliation.
-    // Limit this primitive to direct local employee/closure conflicts with a
-    // captured original; dependent groups remain blocked.
+    // A decision records intent, never an upload ACK. Resume only if an
+    // external reconciliation already established the exact local revision,
+    // or a withheld new closure is safe to admit with verified dependencies.
+    // Never replace an incompatible financial record here.
     async recordRestoreDecision(operationId,index,ownerUid,expectedVersion,decision,reason,ensureCurrent){
         if(!ownerUid||!operationId||!Number.isInteger(index)||!Number.isInteger(expectedVersion)||
-            !['defer','exclude'].includes(decision)||typeof reason!=='string'||!reason.trim()||reason.length>1000||
+            !['defer','exclude','resume-exact'].includes(decision)||typeof reason!=='string'||!reason.trim()||reason.length>1000||
             typeof ensureCurrent!=='function'||!ensureCurrent())return false;
         await this.init();
         if(!ensureCurrent())return false;
@@ -467,17 +479,60 @@ export class IndexedDBService {
                         evidence?.version!==expectedVersion||row.restoreDecision?.kind==='exclude')return;
                     const employee=row.kind==='entities'&&row.employees?.length===1&&
                         ['employee-revision','pending-employee'].includes(evidence.reason)?row.employees[0]:null;
-                    const closure=row.kind==='restorePayroll'&&evidence.reason==='closure-revision'?row.closure:null;
+                    const closure=row.kind==='restorePayroll'&&(evidence.reason==='closure-revision'||(decision==='resume-exact'&&evidence.reason==='dependent-employee'))?row.closure:null;
                     if(!employee&&!closure)return;
                     const local=tx.objectStore(employee?'employees':'payrollClosures').get((employee||closure).id);
                     local.onsuccess=()=>{
                         try{
-                            if(!current()||!sameMigrationCopy(local.result??null,evidence.original))return;
-                            outbox.put(this._serializeForIDB({...row,
-                                restoreConflictEvidence:{...evidence,version:expectedVersion+1},
-                                restoreDecisionHistory:[...(row.restoreDecisionHistory||[]),...(row.restoreDecision?[row.restoreDecision]:[])],
-                                restoreDecision:{kind:decision,reason:reason.trim(),at:Date.now(),by:ownerUid,reviewedVersion:expectedVersion}}));
-                            applied=true;
+                            if(!current())return;
+                            const candidate=employee||closure;
+                            const durable=local.result??null;
+                            const saveDecision=(extra={})=>{
+                                if(!current())return;
+                                outbox.put(this._serializeForIDB({...row,...extra,
+                                    restoreConflictEvidence:{...evidence,version:expectedVersion+1},
+                                    restoreDecisionHistory:[...(row.restoreDecisionHistory||[]),...(row.restoreDecision?[row.restoreDecision]:[])],
+                                    restoreDecision:{kind:decision,reason:reason.trim(),at:Date.now(),by:ownerUid,reviewedVersion:expectedVersion}}));
+                                applied=true;
+                            };
+                            if(decision!=='resume-exact'){
+                                if(sameMigrationCopy(durable,evidence.original))saveDecision();
+                                return;
+                            }
+                            if(plan.deps.get(index).some(i=>plan.byIndex.get(i).status!=='confirmed'))return;
+                            // Never turn a concurrent delete or another pending financial
+                            // revision into an implicit approval of this candidate.
+                            if(hasCompetingRestoreWrite(read.result,row,employee?'employees':'payrollClosures',candidate.id))return;
+                            const exact=this._sameOutboxRevision(durable,candidate);
+                            const admitNewClosure=closure&&evidence.reason==='dependent-employee'&&durable===null&&evidence.original===null;
+                            if(!exact&&!admitNewClosure)return;
+                            const resume=()=>{
+                                if(!current())return;
+                                if(admitNewClosure){
+                                    const merged=resolveRestoredPayrollClosure(null,closure);
+                                    if(!this._sameOutboxRevision(merged.value,closure))return;
+                                    tx.objectStore('payrollClosures').put(this._serializeForIDB(closure));
+                                }
+                                saveDecision({status:'pending',attempts:0,lastError:null,restoreFailureCode:null,restoreLocalConflict:false,
+                                    restoreResolution:{store:employee?'employees':'payrollClosures',original:evidence.original,candidate}});
+                            };
+                            if(employee){resume();return;}
+                            if(row.restoreEvidenceUnavailable||!Array.isArray(row.paymentEvidenceEmployees))return;
+                            const people=tx.objectStore('employees').getAll();
+                            people.onsuccess=()=>{
+                                try{
+                                    if(!current())return;
+                                    const expected=payrollPaymentEvidence(closure,row.paymentEvidenceEmployees);
+                                    for(const [id,refs] of expected){
+                                        const matches=people.result.filter(e=>String(e.id)===id);
+                                        if(matches.length!==1)return;
+                                        assertPayrollPaymentEvidence(matches[0],refs);
+                                        // Pending employee changes may invalidate the proof.
+                                        if(hasCompetingRestoreWrite(read.result,row,'employees',id))return;
+                                    }
+                                    resume();
+                                }catch(error){if(error?.code!=='failed-precondition')abort(error);}
+                            };
                         }catch(error){abort(error);}
                     };
                 }catch(error){abort(error);}
@@ -523,7 +578,9 @@ export class IndexedDBService {
             store.put({key:row.key,kind:'restoreReceipt',status:'confirmed',ownerUid:row.ownerUid,
                 restoreId:row.restoreId,restoreIndex:row.restoreIndex,restoreCount:row.restoreCount,
                 ...(row.restorePlanVersion!==undefined?{restorePlanVersion:row.restorePlanVersion,restoreGroup:row.restoreGroup,
-                    restoreDependencies:row.restoreDependencies}:{})});
+                    restoreDependencies:row.restoreDependencies}:{}),
+                ...(row.restoreResolution?{restoreResolution:row.restoreResolution,restoreDecision:row.restoreDecision,
+                    restoreDecisionHistory:row.restoreDecisionHistory||[],restoreConflictEvidence:row.restoreConflictEvidence}:{})});
         }else store.delete(row.key);
     }
 
@@ -575,7 +632,9 @@ export class IndexedDBService {
     async commitEntityOutbox(key,patch,ownerUid,expectedStatus='pending',lease=null,expectedRows=null) {
         await this.init();
         return new Promise((resolve,reject)=>{
-            const tx=this.db.transaction(lease?['mainSyncOutbox','syncLocks']:['mainSyncOutbox'],'readwrite');
+            const stores=lease?['mainSyncOutbox','syncLocks']:['mainSyncOutbox'];
+            if(expectedRows?.some(row=>row.restoreResolution))stores.push('employees','payrollClosures');
+            const tx=this.db.transaction(stores,'readwrite');
             const store=tx.objectStore('mainSyncOutbox');
             let applied=false,failure;
             tx.oncomplete=()=>resolve(applied);
@@ -605,7 +664,40 @@ export class IndexedDBService {
                                 const row=request.result;
                                 if(!row||(row.kind==='entities'&&!row.restoreId)||row.status!==expectedStatus||
                                     !this._sameOutboxRevision(row,expected))return;
-                                verified.push(row);next();
+                                const accept=()=>{verified.push(row);next();};
+                                const resolution=row.restoreResolution;
+                                if(!resolution){accept();return;}
+                                if(!['employees','payrollClosures'].includes(resolution.store)||!resolution.candidate?.id)return;
+                                const all=store.getAll();
+                                all.onsuccess=()=>{
+                                    try{
+                                        const plan=inspectRestorePlan(all.result.filter(item=>item.restoreId===row.restoreId),row.ownerUid,row.restoreId);
+                                        if(getLocalOwnerUid()!==row.ownerUid||!plan||
+                                            plan.deps.get(row.restoreIndex).some(i=>plan.byIndex.get(i).status!=='confirmed')||
+                                            hasCompetingRestoreWrite(all.result,row,resolution.store,resolution.candidate.id))return;
+                                        const local=tx.objectStore(resolution.store).get(resolution.candidate.id);
+                                        local.onsuccess=()=>{
+                                            try{
+                                                if(getLocalOwnerUid()!==row.ownerUid||!this._sameOutboxRevision(local.result,resolution.candidate))return;
+                                                if(resolution.store==='employees'){accept();return;}
+                                                const expected=payrollPaymentEvidence(row.closure,row.paymentEvidenceEmployees);
+                                                const people=tx.objectStore('employees').getAll();
+                                                people.onsuccess=()=>{
+                                                    try{
+                                                        if(getLocalOwnerUid()!==row.ownerUid)return;
+                                                        for(const [id,refs] of expected){
+                                                            const matches=people.result.filter(e=>String(e.id)===id);
+                                                            if(matches.length!==1||hasCompetingRestoreWrite(all.result,row,'employees',id))return;
+                                                            assertPayrollPaymentEvidence(matches[0],refs);
+                                                        }
+                                                        accept();
+                                                    }catch(error){if(error?.code!=='failed-precondition'){failure=error;tx.abort();}}
+                                                };
+                                            }catch(error){if(error?.code!=='failed-precondition'){failure=error;tx.abort();}}
+                                        };
+                                    }catch(error){failure=error;tx.abort();}
+                                };
+
                             }catch(error){failure=error;tx.abort();}
                         };
                     };

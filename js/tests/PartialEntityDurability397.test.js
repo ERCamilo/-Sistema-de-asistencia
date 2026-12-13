@@ -1031,3 +1031,96 @@ test('B2b2 key-only legacy checkpoint cannot acknowledge a restore entity',async
     expect(await db.commitEntityOutbox(key,{employees:[]},'fixture-A')).toBe(false);
     expect(await db.get(OUTBOX,key)).toEqual(row);
 });
+
+test('B2b3 exact reconciled employee resumes, then dependent closure is safely admitted without replaying independent groups',async()=>{
+    const f=await b2Fixture();
+    const receipt=await MainSyncStore.enqueueRestoreBatch(f.snapshot,{enabled:false},'fixture-A',{state:f.snapshot,options:f.options});
+    const rows=await db.getAll(OUTBOX),a=rows.find(r=>r.employees?.[0]?.id==='a'),c=rows.find(r=>r.closure?.id===f.dependent.id);
+    const decide=(row,version=1,owner='fixture-A')=>MainSyncStore.recordRestoreDecision(receipt.restoreId,row.restoreIndex,owner,version,'resume-exact','synthetic reconciliation');
+    const g={...guards(),saveEntities:jest.fn().mockResolvedValue(),saveRestorePayroll:jest.fn().mockResolvedValue(),saveDaily:jest.fn().mockResolvedValue(),saveSettings:jest.fn().mockResolvedValue(),saveMirror:jest.fn().mockResolvedValue()};
+    await MainSyncStore.flush(g);
+    expect(await decide(a)).toBe(false);
+    expect(await decide(c)).toBe(false);
+    expect(await db.get('employees','a')).toEqual(f.existing);
+    // Reconciliation is an external, authorized action, not performed by resume.
+    await db.update('employees',f.candidate);
+    expect(await MainSyncStore.getRestoreReview(receipt.restoreId,a.restoreIndex,'fixture-A')).toMatchObject({canResumeExact:true,stale:true});
+    expect(await decide(a,2)).toBe(false);
+    expect(await decide(a,1,'fixture-B')).toBe(false);
+    expect(await decide(a)).toBe(true);
+    expect(await decide(c)).toBe(false);
+    await MainSyncStore.flush(g);
+    expect(await db.get(OUTBOX,a.key)).toMatchObject({status:'confirmed',restoreResolution:{original:f.existing,candidate:f.candidate},restoreDecision:{kind:'resume-exact',reviewedVersion:1}});
+    expect(await decide(c)).toBe(true);
+    expect(await db.get('payrollClosures',f.dependent.id)).toEqual(f.dependent);
+    db.db.close();db=new IndexedDBService(dbName);await db.init();bind(db);
+    await MainSyncStore.flush(g);
+    expect(g.saveEntities.mock.calls.flatMap(args=>args[0]).map(e=>e.id)).toEqual(['b','a']);
+    expect(g.saveRestorePayroll.mock.calls.map(args=>args[0].id)).toEqual([f.independent.id,f.dependent.id]);
+    expect(await db.get(OUTBOX,c.key)).toMatchObject({status:'confirmed',restoreDecision:{kind:'resume-exact'}});
+    expect(await MainSyncStore.confirmRestoreOperation(receipt.restoreId,'fixture-A')).toBe(false);
+    expect(await db.get('attendance','a-2026-08-15')).toBeUndefined();
+});
+test('B2b3 dependent closure rejects changed payment evidence after parent ACK, never materializes candidate',async()=>{
+    const f=await b2Fixture();
+    const receipt=await MainSyncStore.enqueueRestoreBatch(f.snapshot,{enabled:false},'fixture-A',{state:f.snapshot,options:f.options});
+    const rows=await db.getAll(OUTBOX),a=rows.find(r=>r.employees?.[0]?.id==='a'),c=rows.find(r=>r.closure?.id===f.dependent.id);
+    const decide=row=>MainSyncStore.recordRestoreDecision(receipt.restoreId,row.restoreIndex,'fixture-A',1,'resume-exact','fixture');
+    const g={...guards(),saveEntities:jest.fn().mockResolvedValue(),saveRestorePayroll:jest.fn().mockResolvedValue(),saveDaily:jest.fn().mockResolvedValue(),saveSettings:jest.fn().mockResolvedValue(),saveMirror:jest.fn().mockResolvedValue()};
+    await db.update('employees',f.candidate);expect(await decide(a)).toBe(true);
+    await MainSyncStore.flush(g);
+    await db.update('employees',f.existing);
+    expect(await decide(c)).toBe(false);
+    expect(await db.get('payrollClosures',f.dependent.id)).toBeUndefined();
+    expect(await db.get(OUTBOX,c.key)).toEqual(c);
+});
+test('B2b3 exact resume is blocked by competing unresolved operation and exclusion remains final',async()=>{
+    const f=await b2Fixture({pending:true});
+    const receipt=await MainSyncStore.enqueueRestoreBatch(f.snapshot,{enabled:false},'fixture-A',{state:f.snapshot,options:f.options});
+    const a=(await db.getAll(OUTBOX)).find(r=>r.restoreId===receipt.restoreId&&r.employees?.[0]?.id==='a');
+    const decide=(version,kind)=>MainSyncStore.recordRestoreDecision(receipt.restoreId,a.restoreIndex,'fixture-A',version,kind,'fixture');
+    await db.update('employees',f.candidate);
+    expect(await decide(1,'resume-exact')).toBe(false);
+    await db.update('employees',f.existing);expect(await decide(1,'exclude')).toBe(true);
+    await db.update('employees',f.candidate);expect(await decide(2,'resume-exact')).toBe(false);
+    expect(await db.get(OUTBOX,a.key)).toMatchObject({status:'dead',restoreDecision:{kind:'exclude'}});
+});
+test('B2b3 resume cannot publish after reconciled local revision changes again',async()=>{
+    const f=await b2Fixture();
+    const receipt=await MainSyncStore.enqueueRestoreBatch(f.snapshot,{enabled:false},'fixture-A',{state:f.snapshot,options:f.options});
+    const a=(await db.getAll(OUTBOX)).find(r=>r.restoreId===receipt.restoreId&&r.employees?.[0]?.id==='a');
+    await db.update('employees',f.candidate);
+    expect(await MainSyncStore.recordRestoreDecision(receipt.restoreId,a.restoreIndex,'fixture-A',1,'resume-exact','fixture')).toBe(true);
+    await db.update('employees',f.existing);
+    const g={...guards(),saveEntities:jest.fn().mockResolvedValue(),saveRestorePayroll:jest.fn().mockResolvedValue(),saveDaily:jest.fn().mockResolvedValue(),saveSettings:jest.fn().mockResolvedValue(),saveMirror:jest.fn().mockResolvedValue()};
+    await MainSyncStore.flush(g);
+    expect(g.saveEntities.mock.calls.flatMap(args=>args[0]).map(e=>e.id)).not.toContain('a');
+    expect(await db.get(OUTBOX,a.key)).toMatchObject({status:'pending',restoreResolution:{candidate:f.candidate}});
+    expect(await db.get('employees','a')).toEqual(f.existing);
+});
+test('B2b3 queued deletion after explicit resume blocks even an otherwise identical local revision',async()=>{
+    const f=await b2Fixture();
+    const receipt=await MainSyncStore.enqueueRestoreBatch(f.snapshot,{enabled:false},'fixture-A',{state:f.snapshot,options:f.options});
+    const a=(await db.getAll(OUTBOX)).find(r=>r.restoreId===receipt.restoreId&&r.employees?.[0]?.id==='a');
+    await db.update('employees',f.candidate);
+    expect(await MainSyncStore.recordRestoreDecision(receipt.restoreId,a.restoreIndex,'fixture-A',1,'resume-exact','fixture')).toBe(true);
+    await db.update(OUTBOX,{kind:'delete',ownerUid:'fixture-A',entity:'employee',id:'a',status:'pending',schemaVersion:4});
+    const g={...guards(),saveEntities:jest.fn().mockResolvedValue(),saveRestorePayroll:jest.fn().mockResolvedValue(),saveDaily:jest.fn().mockResolvedValue(),saveSettings:jest.fn().mockResolvedValue(),saveMirror:jest.fn().mockResolvedValue()};
+    await MainSyncStore.flush(g);
+    expect(g.saveEntities.mock.calls.flatMap(args=>args[0]).map(e=>e.id)).not.toContain('a');
+    expect(await db.get(OUTBOX,a.key)).toMatchObject({status:'pending',restoreResolution:{candidate:f.candidate}});
+});
+test('B2b3 dependent closure does not overwrite a newer local closure even with confirmed parent',async()=>{
+    const f=await b2Fixture();
+    const receipt=await MainSyncStore.enqueueRestoreBatch(f.snapshot,{enabled:false},'fixture-A',{state:f.snapshot,options:f.options});
+    const rows=await db.getAll(OUTBOX),a=rows.find(r=>r.employees?.[0]?.id==='a'),c=rows.find(r=>r.closure?.id===f.dependent.id);
+    await db.update('employees',f.candidate);
+    expect(await MainSyncStore.recordRestoreDecision(receipt.restoreId,a.restoreIndex,'fixture-A',1,'resume-exact','fixture')).toBe(true);
+    const g={...guards(),saveEntities:jest.fn().mockResolvedValue(),saveRestorePayroll:jest.fn().mockResolvedValue(),saveDaily:jest.fn().mockResolvedValue(),saveSettings:jest.fn().mockResolvedValue(),saveMirror:jest.fn().mockResolvedValue()};
+    await MainSyncStore.flush(g);
+    const voided={...f.dependent,status:'voided',voidedAt:200};
+    await db.update('payrollClosures',voided);
+    expect(await MainSyncStore.recordRestoreDecision(receipt.restoreId,c.restoreIndex,'fixture-A',1,'resume-exact','fixture')).toBe(false);
+    expect(await db.get('payrollClosures',c.closure.id)).toEqual(voided);
+    expect(await db.get(OUTBOX,c.key)).toEqual(c);
+});
