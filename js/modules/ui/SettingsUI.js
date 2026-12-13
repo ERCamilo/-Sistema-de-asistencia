@@ -31,7 +31,7 @@ import {
 } from '../services/MiniAttendanceAliasStore.js';
 import { getLocalOwnerUid } from '../services/LocalDataOwner.js';
 import { escapeAttr, escapeHTML } from '../utils/Sanitize.js';
-import { cancelPushTransition as _cancelPushTransition, transitionSectionPush, prefersReducedMotion as _prefersReducedMotion } from './settings/SettingsTransitions.js';
+import { cancelPushTransition as _cancelPushTransition, transitionSectionPush, prefersReducedMotion as _prefersReducedMotion, isSplitLayout, SPLIT_LAYOUT_QUERY } from './settings/SettingsTransitions.js';
 import { searchResultsMarkup } from './settings/SettingsSearch.js';
 import { SettingsAppCard } from './settings/SettingsAppCard.js';
 import { DOMDiff } from '../utils/DOMDiff.js';
@@ -81,32 +81,53 @@ function _currentSettingsTab(doc = document) {
     return screen?.dataset.settingsDraftTab || getState()?.settingsActiveTab || 'general';
 }
 
+function _defaultSection(tab) {
+    const map = tab === 'general' ? GENERAL_SECTION_BY_ID
+        : tab === 'data' ? DATA_SECTION_BY_ID
+            : tab === 'tests' ? TESTS_SECTION_BY_ID
+                : null;
+    if (!map) return null;
+    for (const id of map.keys()) {
+        if (tab === 'data' && !context.currentUser && (id === 'cloud' || id === 'snapshots')) continue;
+        return id;
+    }
+    return null;
+}
+
 function _syncSectionView(tab, sectionId, doc = document) {
     const screen = doc.getElementById('settings-screen');
     if (!screen) return;
-    const activeSection = sectionId || null;
+    const split = isSplitLayout() && _hasDrilldownHub(tab);
+    const activeSection = sectionId || (split ? _defaultSection(tab) : null);
     const searching = Boolean(_nav.searchQuery.trim());
+    screen.dataset.settingsLayout = split ? 'split' : 'stack';
 
     screen.dataset.settingsView = activeSection ? 'section' : 'hub';
     screen.dataset.settingsActiveSection = activeSection || '';
 
     const hub = screen.querySelector(`[data-settings-hub="${tab}"]`);
-    if (hub) hub.hidden = searching || Boolean(activeSection);
+    if (hub) {
+        hub.hidden = searching || (!split && Boolean(activeSection));
+        for (const row of hub.querySelectorAll('[data-settings-action="open-settings-section"]')) {
+            if (split && row.dataset.value === activeSection) row.setAttribute('aria-current', 'true');
+            else row.removeAttribute('aria-current');
+        }
+    }
 
     for (const panel of screen.querySelectorAll('[data-settings-panel]')) {
         const isTarget = !searching && panel.dataset.settingsPanel === activeSection;
         panel.hidden = !isTarget;
-        if (isTarget) panel.setAttribute('data-history-layer', 'on');
+        if (isTarget && !split) panel.setAttribute('data-history-layer', 'on');
         else panel.removeAttribute('data-history-layer');
     }
 
     if (tab === 'data') {
         const status = doc.getElementById('settings-device-status');
-        if (status) status.hidden = searching || Boolean(activeSection);
+        if (status) status.hidden = searching || (!split && Boolean(activeSection));
     }
 
     const appCard = screen.querySelector('[data-settings-app-card]');
-    if (appCard) appCard.hidden = searching || Boolean(activeSection);
+    if (appCard) appCard.hidden = searching || (!split && Boolean(activeSection));
 }
 
 
@@ -808,7 +829,10 @@ export function SettingsTab() {
         _nav.sections.data = null;
     }
 
-    const activeSection = _hasDrilldownHub(activeTab) ? (_nav.sections[activeTab] || null) : null;
+    const splitView = isSplitLayout() && _hasDrilldownHub(activeTab);
+    const activeSection = _hasDrilldownHub(activeTab)
+        ? (_nav.sections[activeTab] || (splitView ? _defaultSection(activeTab) : null))
+        : null;
     const searching = Boolean(_nav.searchQuery.trim());
     const focusAfterRender = _nav.pendingFocusId;
     _nav.pendingFocusId = null;
@@ -841,7 +865,7 @@ export function SettingsTab() {
     }
 
     const visualTheme = state.settings?.settingsVisualTheme === 'high-contrast' ? 'high-contrast' : 'm3-dark';
-    const deviceStatusHTML = activeTab === 'data' ? SettingsDashboard({ hidden: searching || Boolean(activeSection) }) : '';
+    const deviceStatusHTML = activeTab === 'data' ? SettingsDashboard({ hidden: searching || (!splitView && Boolean(activeSection)) }) : '';
 
     return addSettingsSaveModes(`
                 <div id="settings-screen"
@@ -911,13 +935,13 @@ export function SettingsTab() {
                     <!-- Contenido de las Pestañas -->
                     <div data-settings-tab-body${searching ? ' hidden' : ''}>
                         ${activeTab === 'calendar' ? '<p class="settings-save-guide">Automático: se guarda al cambiar. Al guardar: confirma los cambios en la barra inferior.</p>' : ''}
-                        ${activeTab === 'general' ? SettingsGeneralTab({ ...context, activeSection }) : ''}
-                        ${activeTab === 'data' ? SettingsDataTab({ ...context, activeSection, deviceStatusHTML }) : ''}
+                        ${activeTab === 'general' ? SettingsGeneralTab({ ...context, activeSection, split: splitView }) : ''}
+                        ${activeTab === 'data' ? SettingsDataTab({ ...context, activeSection, split: splitView, deviceStatusHTML }) : ''}
                         ${activeTab === 'calendar' ? SettingsTabCalendar(calendarContext) : ''}
-                        ${activeTab === 'tests' ? SettingsTestsTab({ ...context, activeSection }) : ''}
+                        ${activeTab === 'tests' ? SettingsTestsTab({ ...context, activeSection, split: splitView }) : ''}
                     </div>
 
-                    ${SettingsAppCard({ state, developerMode, hidden: searching || Boolean(activeSection) })}
+                    ${SettingsAppCard({ state, developerMode, hidden: searching || (!splitView && Boolean(activeSection)) })}
                 </div>
             `);
 }

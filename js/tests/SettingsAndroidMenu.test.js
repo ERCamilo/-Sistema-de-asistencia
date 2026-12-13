@@ -572,3 +572,23 @@ describe('Ajustes estilo Android — Tarjeta unificada de aplicación, versión 
 
 
 
+describe('Ajustes estilo Android — escritorio (maestro-detalle)', () => {
+    afterEach(() => { delete window.matchMedia; });
+
+    test('en ≥1024 px el hub queda visible, abre la primera sección y marca la fila activa', () => {
+        window.matchMedia = query => ({ matches: query.includes('min-width: 1024px'), addEventListener() {}, removeEventListener() {} });
+        setupSettings('general');
+        const hub = document.querySelector('[data-settings-hub="general"]');
+        expect(hub.hidden).toBe(false);
+        const visiblePanels = [...document.querySelectorAll('[data-settings-panel]')].filter(p => !p.hidden);
+        expect(visiblePanels).toHaveLength(1);
+
+        const rows = [...hub.querySelectorAll('[data-settings-action="open-settings-section"]')];
+        const other = rows.find(r => r.dataset.value !== visiblePanels[0].dataset.settingsPanel);
+        other.click();
+        expect(hub.hidden).toBe(false);
+        expect(document.querySelector(`[data-settings-panel="${other.dataset.value}"]`).hidden).toBe(false);
+        expect(document.querySelector('[aria-current="true"]')?.dataset.value).toBe(other.dataset.value);
+        expect(document.getElementById('settings-screen').dataset.settingsLayout).toBe('split');
+    });
+});

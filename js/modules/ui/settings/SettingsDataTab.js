@@ -96,7 +96,7 @@ export function SettingsDataTab(context) {
     `;
 
     const hubHTML = `
-        <div class="stg-hub" data-settings-hub="data" ${activeSection ? 'hidden' : ''}>
+        <div class="stg-hub" data-settings-hub="data" ${activeSection && !context?.split ? 'hidden' : ''}>
             ${deviceStatusHTML}
             ${accountHeroHTML}
             ${DATA_SECTION_GROUPS.map(group => {

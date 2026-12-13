@@ -5,6 +5,13 @@ const _PUSH_DURATION_MS = 280;
 const _PUSH_EASING = 'cubic-bezier(0.2, 0, 0, 1)';
 let _activePushCleanup = null;
 
+export const SPLIT_LAYOUT_QUERY = '(min-width: 1024px)';
+
+/** Escritorio ≥1024 px: lista de secciones a la izquierda y detalle a la derecha. */
+export function isSplitLayout() {
+    return Boolean(typeof window !== 'undefined' && window.matchMedia?.(SPLIT_LAYOUT_QUERY)?.matches);
+}
+
 export function prefersReducedMotion() {
     return Boolean(typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
 }
@@ -49,6 +56,7 @@ export function transitionSectionPush(tab, targetSection, direction, doc = docum
 
     const canAnimate = Boolean(
         !prefersReducedMotion()
+        && !isSplitLayout()
         && tabBody
         && outgoingEl
         && !outgoingEl.hidden

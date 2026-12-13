@@ -95,7 +95,7 @@ export function SettingsGeneralTab(context) {
     }
 
     const hubHTML = `
-        <div class="stg-hub" data-settings-hub="general" ${activeSection ? 'hidden' : ''}>
+        <div class="stg-hub" data-settings-hub="general" ${activeSection && !context?.split ? 'hidden' : ''}>
             ${GENERAL_SECTION_GROUPS.map(group => `
                 <section class="stg-m3-section" aria-label="${escapeAttr(group.title)}">
                     <div class="stg-m3-section-title">${escapeHTML(group.title)}</div>

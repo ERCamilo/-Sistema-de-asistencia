@@ -371,7 +371,7 @@ export function SettingsTestsTab(context) {
 `;
 
     const hubHTML = `
-        <div class="stg-hub" data-settings-hub="tests" ${activeSection ? 'hidden' : ''}>
+        <div class="stg-hub" data-settings-hub="tests" ${activeSection && !context?.split ? 'hidden' : ''}>
             <section class="stg-panel stg-dev-banner" aria-labelledby="developer-mode-title" data-developer-mode>
                 <div class="stg-dev-banner-head">
                     <span class="stg-m3-icon is-amber">${settingsIcon('flask', { size: 20 })}</span>
