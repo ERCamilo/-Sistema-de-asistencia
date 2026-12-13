@@ -1,3 +1,4 @@
+import {sameMigrationCopy} from './SchemaMigration.js';
 /**
  * MainSyncStore.js — bandeja de pendientes para la nube (asistencia/empleados/
  * puestos/líderes/settings). Copia el patrón ya probado de PettyCashStore.js:
@@ -291,6 +292,32 @@ export const MainSyncStore = {
                 if(!report.complete)report.verificationBlocked=true;
             }
             return current()?report:{verified:false};
+        }catch(_){return {verified:false};}
+    },
+
+    async getRestoreReview(operationId,index,ownerUid){
+        const context=captureWriterAuth();
+        const current=()=>ownerUid&&context.expectedUid===ownerUid&&_isCapturedAuthCurrent(context)&&getLocalOwnerUid()===ownerUid;
+        if(!current()||!Number.isInteger(index))return {verified:false};
+        try{
+            const all=await indexedDBService.getAll(OUTBOX);
+            if(!current()||!Array.isArray(all))return {verified:false};
+            const row=inspectRestorePlan(all.filter(r=>r.restoreId===operationId),ownerUid,operationId)?.byIndex.get(index);
+            const evidence=row?.restoreConflictEvidence;
+            if(!row||row.status!=='dead'||!row.restoreLocalConflict||!evidence||!Number.isInteger(evidence.version))return {verified:false};
+            const employee=row.kind==='entities'&&row.employees?.length===1&&
+                ['employee-revision','pending-employee'].includes(evidence.reason)?row.employees[0]:null;
+            const closure=row.kind==='restorePayroll'&&evidence.reason==='closure-revision'?row.closure:null;
+            if(!employee&&!closure)return {verified:false};
+            const candidate=employee||closure;
+            const durable=await indexedDBService.get(employee?'employees':'payrollClosures',candidate.id);
+            if(!current())return {verified:false};
+            const latest=await indexedDBService.get(OUTBOX,row.key);
+            if(!current()||!sameMigrationCopy(latest,row))return {verified:false};
+            const stale=!sameMigrationCopy(durable??null,evidence.original);
+            return {verified:true,version:evidence.version,reason:evidence.reason,original:evidence.original,
+                candidate,stale,canDecide:!stale&&!row.started&&row.restoreDecision?.kind!=='exclude',
+                decision:row.restoreDecision??null};
         }catch(_){return {verified:false};}
     },
 

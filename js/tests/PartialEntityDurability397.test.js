@@ -895,3 +895,47 @@ test('B2 previously admitted unresolved restore for same employee cannot be bypa
     expect(await db.get('employees','a')).toEqual(f.existing);
     expect(await MainSyncStore.confirmRestoreOperation(first.restoreId,'fixture-A')).toBe(false);
 });
+
+test('B2b historical closure without paymentRefs depends on included employee, not unrelated employees',async()=>{
+    const f=await b2Fixture();
+    const {buildPayrollClosure,buildPayrollClosureSnapshot}=await import('../modules/features/payroll/PayrollClosure.js');
+    const closure=(id,end)=>{
+        const opts={periodStart:'2026-08-01',periodEnd:end,closedAt:100,
+            rows:[{_employeeId:id,_number:id,_employeeName:'Fixture',_brutoOriginal:1000,_loans:0,monto:1000}],paymentRefs:[]};
+        return buildPayrollClosure({...opts,fingerprint:JSON.stringify(buildPayrollClosureSnapshot(opts))});
+    };
+    const a=closure('a','2026-08-20'),b=closure('b','2026-08-21'),historical=closure('deleted-old','2026-08-22');
+    f.options.restoreFinancialSurface.payrollClosures=[a,b,historical];
+    const receipt=await MainSyncStore.enqueueRestoreBatch(f.snapshot,{enabled:false},'fixture-A',{state:f.snapshot,options:f.options});
+    const rows=(await db.getAll(OUTBOX)).filter(r=>r.restoreId===receipt.restoreId);
+    const empA=rows.find(r=>r.employees?.[0]?.id==='a'),empB=rows.find(r=>r.employees?.[0]?.id==='b');
+    expect(rows.find(r=>r.closure?.id===a.id)).toMatchObject({restoreDependencies:[empA.restoreIndex],status:'dead'});
+    expect(rows.find(r=>r.closure?.id===b.id)).toMatchObject({restoreDependencies:[empB.restoreIndex],status:'pending'});
+    expect(await db.get('payrollClosures',a.id)).toBeUndefined();
+    expect(await db.get('payrollClosures',b.id)).toEqual(b);
+    expect(await db.get('payrollClosures',historical.id)).toEqual(historical);
+});
+
+test('B2b review details expose only exact owner candidate and original, stale review cannot decide',async()=>{
+    const f=await b2Fixture();
+    const receipt=await MainSyncStore.enqueueRestoreBatch(f.snapshot,{enabled:false},'fixture-A',{state:f.snapshot,options:f.options});
+    const row=(await db.getAll(OUTBOX)).find(r=>r.restoreId===receipt.restoreId&&r.employees?.[0]?.id==='a');
+    const get=owner=>MainSyncStore.getRestoreReview(receipt.restoreId,row.restoreIndex,owner);
+    expect(await get('fixture-B')).toEqual({verified:false});
+    expect(await get('fixture-A')).toMatchObject({verified:true,version:1,original:f.existing,candidate:f.candidate,canDecide:true});
+    await db.update('employees',{...f.existing,name:'changed'});
+    expect(await get('fixture-A')).toMatchObject({verified:true,canDecide:false,stale:true,original:f.existing,candidate:f.candidate});
+    expect(await MainSyncStore.recordRestoreDecision(receipt.restoreId,row.restoreIndex,'fixture-A',1,'exclude','stale')).toBe(false);
+    expect(await db.get(OUTBOX,row.key)).toEqual(row);
+});
+test('B2b review details fail closed on ABA while reading original',async()=>{
+    const f=await b2Fixture();
+    const receipt=await MainSyncStore.enqueueRestoreBatch(f.snapshot,{enabled:false},'fixture-A',{state:f.snapshot,options:f.options});
+    const row=(await db.getAll(OUTBOX)).find(r=>r.restoreId===receipt.restoreId&&r.employees?.[0]?.id==='a');
+    indexedDBService.get.mockImplementationOnce(async(...args)=>{
+        const value=await db.get(...args);
+        auth.currentUser={uid:'fixture-B'};auth.currentUser={uid:'fixture-A'};
+        return value;
+    });
+    expect(await MainSyncStore.getRestoreReview(receipt.restoreId,row.restoreIndex,'fixture-A')).toEqual({verified:false});
+});

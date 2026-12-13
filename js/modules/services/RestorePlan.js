@@ -38,6 +38,7 @@ export function createRestorePlan(rows){
             // Unknown/missing references retain conservative dependency on the
             // complete entity surface. The remote writer must prove the abonos.
             deps.push(...(known&&targets.every(i=>i!==undefined)?targets:entities));
+            if(Array.isArray(row.closure?.rows))deps.push(...row.closure.rows.map(item=>employees.get(id(item?.employeeId))).filter(i=>i!==undefined));
         }
         if(row.kind==='settings'){const previous=settings.filter(i=>i<index).at(-1);if(previous!==undefined)deps.push(previous);}
         if(row.kind==='daily'&&row.restoreProgressive){
@@ -114,6 +115,7 @@ export function inspectRestorePlan(rows,ownerUid,operationId){
             const known=Array.isArray(refs)&&(linked===undefined||Array.isArray(linked));
             const targets=known?[...refs,...(linked||[])].map(ref=>employeeGroups.get(id(ref?.employeeId))):[];
             list.push(...(known&&targets.every(i=>i!==undefined)?targets:entityGroups));
+            if(Array.isArray(row.closure?.rows))list.push(...row.closure.rows.map(item=>employeeGroups.get(id(item?.employeeId))).filter(i=>i!==undefined));
         }
         if(row.kind==='daily'&&row.restoreProgressive){
             const targets=Object.values(row.records||{}).map(record=>employeeGroups.get(id(record?.employeeId)));
