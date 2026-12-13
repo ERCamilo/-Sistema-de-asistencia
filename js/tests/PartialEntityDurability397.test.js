@@ -14,7 +14,7 @@ const employees=Array.from({length:5},(_,i)=>({id:'e'+i,updatedAt:1000}));
 const success=items=>({written:items.length,saved:items,failed:[]});
 let db,dbName,seq=0;
 function bind(service){
-    for(const method of ['getAll','get','update','delete','clear','atomicMutate','replacePendingOutbox','enqueueRestoreBatch','consumeRestoreReceipt','commitEntityOutbox','clearOutboxForAuthTransition','acquireLease','renewLease','releaseLease']){
+    for(const method of ['getAll','get','update','delete','clear','atomicMutate','replacePendingOutbox','enqueueRestoreBatch','consumeRestoreReceipt','recordRestoreDecision','commitEntityOutbox','clearOutboxForAuthTransition','acquireLease','renewLease','releaseLease']){
         indexedDBService[method].mockImplementation((...args)=>service[method](...args));
     }
     if(indexedDBService.enqueueEntityOutbox)indexedDBService.enqueueEntityOutbox.mockImplementation((...args)=>service.enqueueEntityOutbox(...args));
@@ -781,4 +781,117 @@ test('B1 A/B/A during progress read never returns old operation details',async()
     });
     expect(await MainSyncStore.getRestoreProgress(receipt.restoreId,'fixture-A')).toEqual({verified:false});
     expect(await MainSyncStore.getRestoreProgress(receipt.restoreId,'fixture-A')).toMatchObject({verified:true,total:1});
+});
+
+async function b2Fixture({pending=false,strict=false}={}){
+    const {buildPayrollClosure,buildPayrollClosureSnapshot}=await import('../modules/features/payroll/PayrollClosure.js');
+    const person=(id,amount)=>({id,loans:[{id:'l',payments:[{id:'p',amount,date:'2026-08-15'}]}]});
+    const closure=(id,amount,periodEnd='2026-08-15')=>{
+        const opts={periodStart:'2026-08-01',periodEnd,closedAt:100,
+            rows:[{_employeeId:id,_number:id,_employeeName:'Fixture',_brutoOriginal:1000,_loans:amount,monto:1000-amount}],
+            paymentRefs:[{employeeId:id,loanId:'l',paymentId:'p'}]};
+        return buildPayrollClosure({...opts,fingerprint:JSON.stringify(buildPayrollClosureSnapshot(opts))});
+    };
+    const existing=person('a',900),candidate=person('a',250),safe=person('b',100),dependent=closure('a',250),independent=closure('b',100,'2026-08-16');
+    await db.update('employees',existing);
+    if(pending)await db.update(OUTBOX,{kind:'entities',ownerUid:'fixture-A',employees:[existing],positions:[],leaders:[],status:'pending'});
+    const snapshot={employees:[candidate,safe],positions:[],leaders:[],attendance:{
+        'a-2026-08-15':{employeeId:'a',date:'2026-08-15',hoursWorked:8},
+        'b-2026-08-16':{employeeId:'b',date:'2026-08-16',hoursWorked:9}},settings:{schemaVersion:4}};
+    const options={restoreAllProjects:true,entityScope:{enabled:false},ensureRestoreCurrent:()=>true,
+        restoreFinancialSurface:{payrollClosures:[dependent,independent]},...(strict?{}:{restoreConflictPolicy:'isolate'})};
+    return {snapshot,options,existing,candidate,safe,dependent,independent};
+}
+test.each([false,true])('B2 employee conflict isolates local dependents and admits safe employee and closure; pending=%s',async pending=>{
+    const f=await b2Fixture({pending});
+    const receipt=await MainSyncStore.enqueueRestoreBatch(f.snapshot,{enabled:false},'fixture-A',{state:f.snapshot,options:f.options});
+    const rows=(await db.getAll(OUTBOX)).filter(row=>row.restoreId===receipt.restoreId);
+    const a=rows.find(row=>row.employees?.[0]?.id==='a'),b=rows.find(row=>row.employees?.[0]?.id==='b');
+    expect(await db.get('employees','a')).toEqual(f.existing);
+    expect(await db.get('employees','b')).toEqual(f.safe);
+    expect(a).toMatchObject({status:'dead',restoreLocalConflict:true,employees:[f.candidate],restoreConflictEvidence:{original:f.existing}});
+    expect(b.status).toBe('pending');
+    expect(await db.get('attendance','a-2026-08-15')).toBeUndefined();
+    expect(await db.get('attendance','b-2026-08-16')).toMatchObject({hoursWorked:9});
+    expect(await db.get('payrollClosures',f.dependent.id)).toBeUndefined();
+    expect(await db.get('payrollClosures',f.independent.id)).toEqual(f.independent);
+    expect(rows.find(row=>row.closure?.id===f.dependent.id)).toMatchObject({restoreLocalConflict:true});
+    const report=await MainSyncStore.getRestoreProgress(receipt.restoreId,'fixture-A');
+    expect(report.complete).toBe(false);
+});
+test('B2 conflicting existing closure retains both revisions, independent employee and cash continue',async()=>{
+    const f=await b2Fixture();
+    // Same identity and valid shape, but different immutable content.
+    const old={...f.independent,fingerprint:'different-valid-fingerprint'};
+    await db.update('payrollClosures',old);
+    f.options.restoreFinancialSurface.pettyCash={projects:[{id:'pc'}],periods:[{id:'per',projectId:'pc'}],
+        movements:[{id:'m',projectId:'pc',periodId:'per',amount:123.45}]};
+    const receipt=await MainSyncStore.enqueueRestoreBatch(f.snapshot,{enabled:false},'fixture-A',{state:f.snapshot,options:f.options});
+    const rows=(await db.getAll(OUTBOX)).filter(row=>row.restoreId===receipt.restoreId);
+    expect(await db.get('payrollClosures',old.id)).toEqual(old);
+    expect(rows.find(row=>row.closure?.id===old.id)).toMatchObject({status:'dead',restoreLocalConflict:true,
+        closure:f.independent,restoreConflictEvidence:{original:old}});
+    expect(await db.get('employees','b')).toEqual(f.safe);
+    expect(await db.get('pettyCashMovements','m')).toMatchObject({amount:123.45});
+});
+test('B2 strict mode preserves all original state and admits nothing on employee conflict',async()=>{
+    const f=await b2Fixture({strict:true});
+    await expect(MainSyncStore.enqueueRestoreBatch(f.snapshot,{enabled:false},'fixture-A',{state:f.snapshot,options:f.options})).rejects.toThrow();
+    expect(await db.get('employees','a')).toEqual(f.existing);
+    expect(await db.get('employees','b')).toBeUndefined();
+    expect(await db.getAll(OUTBOX)).toEqual([]);
+});
+
+test('B2 defer and explicit exclusion preserve the candidate and original, reject stale decision versions and never report full recovery',async()=>{
+    const f=await b2Fixture();
+    const receipt=await MainSyncStore.enqueueRestoreBatch(f.snapshot,{enabled:false},'fixture-A',{state:f.snapshot,options:f.options});
+    const row=(await db.getAll(OUTBOX)).find(row=>row.restoreId===receipt.restoreId&&row.employees?.[0]?.id==='a');
+    const decide=(version,kind,owner='fixture-A')=>MainSyncStore.recordRestoreDecision(receipt.restoreId,row.restoreIndex,owner,version,kind,'fixture review');
+    expect(await decide(1,'defer','fixture-B')).toBe(false);
+    expect(await decide(1,'defer')).toBe(true);
+    expect(await decide(1,'exclude')).toBe(false);
+    db.db.close();db=new IndexedDBService(dbName);await db.init();bind(db);
+    expect(await decide(2,'exclude')).toBe(true);
+    expect(await decide(3,'defer')).toBe(false);
+    const retained=await db.get(OUTBOX,row.key);
+    expect(retained).toMatchObject({status:'dead',employees:[f.candidate],restoreConflictEvidence:{version:3,original:f.existing},
+        restoreDecision:{kind:'exclude',by:'fixture-A',reason:'fixture review',reviewedVersion:2},restoreDecisionHistory:[{kind:'defer',reviewedVersion:1}]});
+    expect(await db.get('employees','a')).toEqual(f.existing);
+    expect(await MainSyncStore.getRestoreProgress(receipt.restoreId,'fixture-A')).toMatchObject({verified:true,excluded:1,complete:false});
+    expect(await MainSyncStore.requeueDeadEntries('fixture-A')).toBe(0);
+    expect(await MainSyncStore.confirmRestoreOperation(receipt.restoreId,'fixture-A')).toBe(false);
+});
+test('B2 a decision against a changed local revision is rejected without losing either version',async()=>{
+    const f=await b2Fixture();
+    const receipt=await MainSyncStore.enqueueRestoreBatch(f.snapshot,{enabled:false},'fixture-A',{state:f.snapshot,options:f.options});
+    const row=(await db.getAll(OUTBOX)).find(row=>row.restoreId===receipt.restoreId&&row.employees?.[0]?.id==='a');
+    await db.update('employees',{...f.existing,name:'changed after review'});
+    expect(await MainSyncStore.recordRestoreDecision(receipt.restoreId,row.restoreIndex,'fixture-A',1,'exclude','fixture')).toBe(false);
+    expect(await db.get(OUTBOX,row.key)).toEqual(row);
+    expect(await db.get('employees','a')).toMatchObject({name:'changed after review'});
+});
+test('B2 quota error during isolated admission still rolls back independent writes and evidence',async()=>{
+    const f=await b2Fixture();
+    const before=await db.getAll('employees'),serialize=db._serializeForIDB.bind(db);
+    const spy=jest.spyOn(db,'_serializeForIDB').mockImplementation(row=>{
+        if(row?.restoreConflictEvidence)throw new DOMException('fixture quota','QuotaExceededError');
+        return serialize(row);
+    });
+    try{await expect(MainSyncStore.enqueueRestoreBatch(f.snapshot,{enabled:false},'fixture-A',{state:f.snapshot,options:f.options})).rejects.toThrow();}
+    finally{spy.mockRestore();}
+    expect(await db.getAll('employees')).toEqual(before);
+    expect(await db.getAll(OUTBOX)).toEqual([]);
+    expect(await db.getAll('attendance')).toEqual([]);
+    expect(await db.getAll('payrollClosures')).toEqual([]);
+});
+
+test('B2 previously admitted unresolved restore for same employee cannot be bypassed by another exact candidate',async()=>{
+    const f=await b2Fixture();
+    const first=await MainSyncStore.enqueueRestoreBatch(f.snapshot,{enabled:false},'fixture-A',{state:f.snapshot,options:f.options});
+    const second=await MainSyncStore.enqueueRestoreBatch(f.snapshot,{enabled:false},'fixture-A',{state:f.snapshot,options:f.options});
+    const rows=(await db.getAll(OUTBOX)).filter(row=>row.restoreId===second.restoreId);
+    expect(rows.find(row=>row.employees?.[0]?.id==='a')).toMatchObject({status:'dead',restoreConflictEvidence:{reason:'pending-employee',original:f.existing}});
+    expect(rows.find(row=>row.employees?.[0]?.id==='b')).toMatchObject({status:'dead'});
+    expect(await db.get('employees','a')).toEqual(f.existing);
+    expect(await MainSyncStore.confirmRestoreOperation(first.restoreId,'fixture-A')).toBe(false);
 });

@@ -294,6 +294,15 @@ export const MainSyncStore = {
         }catch(_){return {verified:false};}
     },
 
+    async recordRestoreDecision(operationId,index,ownerUid,expectedVersion,decision,reason){
+        const context=captureWriterAuth();
+        const current=()=>ownerUid&&context.expectedUid===ownerUid&&_isCapturedAuthCurrent(context)&&getLocalOwnerUid()===ownerUid;
+        if(!current())return false;
+        try{
+            return await indexedDBService.recordRestoreDecision(operationId,index,ownerUid,expectedVersion,decision,reason,current)&&current();
+        }catch(_){return false;}
+    },
+
     async retryRestoreGroup(operationId,index,ownerUid){
         const context=captureWriterAuth();
         const current=()=>ownerUid&&context.expectedUid===ownerUid&&_isCapturedAuthCurrent(context)&&getLocalOwnerUid()===ownerUid;

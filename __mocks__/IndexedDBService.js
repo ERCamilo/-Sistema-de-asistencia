@@ -53,6 +53,7 @@ const mockService = {
     clearOutboxForAuthTransition: jest.fn().mockResolvedValue(true),
     enqueueRestoreBatch: jest.fn(),
     consumeRestoreReceipt: jest.fn().mockResolvedValue(false),
+    recordRestoreDecision: jest.fn().mockResolvedValue(false),
     commitEntityOutbox: jest.fn().mockImplementation(async (key,patch,_owner,_status,_lease,expectedRows)=>{
         if(expectedRows){
             for(const row of expectedRows){

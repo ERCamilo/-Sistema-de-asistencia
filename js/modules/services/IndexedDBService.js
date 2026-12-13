@@ -439,6 +439,52 @@ export class IndexedDBService {
         });
     }
 
+    // A decision records the user's intent but never certifies a candidate as
+    // uploaded. Accept/replace requires a separate financial reconciliation.
+    // Limit this primitive to direct local employee/closure conflicts with a
+    // captured original; dependent groups remain blocked.
+    async recordRestoreDecision(operationId,index,ownerUid,expectedVersion,decision,reason,ensureCurrent){
+        if(!ownerUid||!operationId||!Number.isInteger(index)||!Number.isInteger(expectedVersion)||
+            !['defer','exclude'].includes(decision)||typeof reason!=='string'||!reason.trim()||reason.length>1000||
+            typeof ensureCurrent!=='function'||!ensureCurrent())return false;
+        await this.init();
+        if(!ensureCurrent())return false;
+        return new Promise((resolve,reject)=>{
+            const tx=this.db.transaction(['mainSyncOutbox','employees','payrollClosures'],'readwrite');
+            const outbox=tx.objectStore('mainSyncOutbox');
+            let applied=false,failure;
+            const current=()=>ensureCurrent()&&getLocalOwnerUid()===ownerUid;
+            const abort=error=>{failure=error;try{tx.abort();}catch(_){}};
+            tx.oncomplete=()=>resolve(applied);
+            tx.onabort=tx.onerror=()=>reject(failure||tx.error||Error('No se guardó la decisión de recuperación.'));
+            const read=outbox.getAll();
+            read.onsuccess=()=>{
+                try{
+                    if(!current())return;
+                    const plan=inspectRestorePlan(read.result.filter(row=>row.restoreId===operationId),ownerUid,operationId);
+                    const row=plan?.byIndex.get(index),evidence=row?.restoreConflictEvidence;
+                    if(!row||row.status!=='dead'||!row.restoreLocalConflict||row.started||
+                        evidence?.version!==expectedVersion||row.restoreDecision?.kind==='exclude')return;
+                    const employee=row.kind==='entities'&&row.employees?.length===1&&
+                        ['employee-revision','pending-employee'].includes(evidence.reason)?row.employees[0]:null;
+                    const closure=row.kind==='restorePayroll'&&evidence.reason==='closure-revision'?row.closure:null;
+                    if(!employee&&!closure)return;
+                    const local=tx.objectStore(employee?'employees':'payrollClosures').get((employee||closure).id);
+                    local.onsuccess=()=>{
+                        try{
+                            if(!current()||!sameMigrationCopy(local.result??null,evidence.original))return;
+                            outbox.put(this._serializeForIDB({...row,
+                                restoreConflictEvidence:{...evidence,version:expectedVersion+1},
+                                restoreDecisionHistory:[...(row.restoreDecisionHistory||[]),...(row.restoreDecision?[row.restoreDecision]:[])],
+                                restoreDecision:{kind:decision,reason:reason.trim(),at:Date.now(),by:ownerUid,reviewedVersion:expectedVersion}}));
+                            applied=true;
+                        }catch(error){abort(error);}
+                    };
+                }catch(error){abort(error);}
+            };
+        });
+    }
+
     // Verification is repeatable by default for the operation API. Explicit
     // legacy consume retains its one-shot contract.
     async consumeRestoreReceipt(receipt,ownerUid){
@@ -1504,32 +1550,52 @@ export class IndexedDBService {
         const next=()=>{verifyContext();const task=tasks[cursor++];if(task)task(next);else onDone();};
         const blocked=new Set();
         const key=(col,id)=>JSON.stringify([col,String(id)]);
-        const block=(col,id)=>{
+        const block=(col,id,reason='financial-conflict',original=undefined)=>{
             if(!plan.isolate)throw conflict();
-            blocked.add(key(col,id));
-            plan.conflicts.add(key(col,id));
+            const k=key(col,id);
+            blocked.add(k);
+            plan.conflicts.add(k);
+            if(!plan.evidence.has(k))plan.evidence.set(k,{reason,original:original??null});
         };
         if(plan.payrollClosures?.length){
             tasks.push(done=>all('mainSyncOutbox',pending=>{
                 const ids=new Set(plan.payrollClosures.map(c=>c.id));
-                if(pending.some(row=>['pending','dead'].includes(row.status)&&
-                    ['payrollClosure','payrollClosureBundle','payrollRecoveredClosure'].includes(row.kind)&&
-                    ids.has(row.closureId??row.closure?.id)))throw conflict();
+                for(const row of pending){
+                    if(!['pending','dead'].includes(row.status)||!['payrollClosure','payrollClosureBundle','payrollRecoveredClosure','restorePayroll'].includes(row.kind))continue;
+                    const id=row.closureId??row.closure?.id;
+                    if(ids.has(id))block('payrollClosures',id,'pending-closure');
+                }
                 done();
             }));
-            for(const closure of plan.payrollClosures)tasks.push(done=>{
-                if(plan.unverifiedClosureIds?.has(String(closure.id))){block('payrollClosures',closure.id);return done();}
-                read('payrollClosures',closure.id,existing=>{
-                const merged=resolveRestoredPayrollClosure(existing,closure);
-                if(plan.requireExactAdmission&&!sameMigrationCopy(merged.value,closure))throw conflict();
+            for(const closure of plan.payrollClosures)tasks.push(done=>read('payrollClosures',closure.id,existing=>{
+                const k=key('payrollClosures',closure.id);
+                const prior=plan.evidence.get(k);
+                if(blocked.has(k)||plan.unverifiedClosureIds?.has(String(closure.id))||plan.dependentClosureIds?.has(String(closure.id))){
+                    block('payrollClosures',closure.id,prior?.reason|| (plan.dependentClosureIds?.has(String(closure.id))?'dependent-employee':'missing-payment-evidence'),existing);
+                    plan.evidence.set(k,{...plan.evidence.get(k),original:existing??null});
+                    return done();
+                }
+                let merged;
+                try{merged=resolveRestoredPayrollClosure(existing,closure);}
+                catch(error){
+                    if(!plan.isolate||error?.name!=='PayrollClosureConflictError')throw error;
+                    block('payrollClosures',closure.id,'closure-revision',existing);return done();
+                }
+                if(plan.requireExactAdmission&&!sameMigrationCopy(merged.value,closure)){
+                    block('payrollClosures',closure.id,'closure-revision',existing);return done();
+                }
                 if(merged.write)tx.objectStore('payrollClosures').put(this._serializeForIDB(merged.value));
                 done();
-                });
-            });
+            }));
         }
         if(plan.pettyCash){
             const mapping={projects:'pettyCashProjects',periods:'pettyCashPeriods',movements:'pettyCashMovements'};
             const ids=new Set(Object.keys(mapping).flatMap(col=>plan.pettyCash[col].map(row=>JSON.stringify([col,row.id]))));
+            tasks.push(done=>all('mainSyncOutbox',pending=>{
+                for(const row of pending)if(row.kind==='restoreCash'&&['pending','dead'].includes(row.status)&&ids.has(key(row.col,row.record?.id)))
+                    block(row.col,row.record.id,'pending-restore-cash');
+                done();
+            }));
             tasks.push(done=>all('pettyCashMirrorOutbox',pending=>{
                 for(const row of pending)if(['pending','dead'].includes(row.status)&&ids.has(key('movements',row.id)))block('movements',row.id);
                 done();
@@ -1552,7 +1618,7 @@ export class IndexedDBService {
                                 // existing financial revision or erase a local attachment.
                                 const comparable=sanitizePettyCashForSnapshot({[col]:[existing]})[col][0];
                                 const stripRecovery=value=>{const {receiptRecovery,...rest}=value;return rest;};
-                                if(!sameMigrationCopy(stripRecovery(comparable),stripRecovery(original)))return rejectRecord();
+                                if(!sameMigrationCopy(stripRecovery(comparable),stripRecovery(original))){block(col,row.id,'cash-revision',comparable);return done();}
                             }else tx.objectStore(store).put(this._serializeForIDB(row));
                             done();
                         });
@@ -1586,6 +1652,8 @@ export class IndexedDBService {
             financial.requireExactAdmission=!!options.restoreAdmission;
             financial.isolate=!!options.restoreAdmission&&options.restoreConflictPolicy==='isolate';
             financial.conflicts=new Set();
+            financial.evidence=new Map();
+            financial.dependentClosureIds=new Set();
             financial.unverifiedClosureIds=new Set((options.restoreAdmission?.rows||[]).filter(row=>row.kind==='restorePayroll'&&row.restoreEvidenceUnavailable===true).map(row=>String(row.closure?.id)));
         }
         await this.init();
@@ -1597,6 +1665,9 @@ export class IndexedDBService {
         return new Promise((resolve,reject)=>{
             const tx=this.db.transaction(stores,'readwrite');
             let failure;
+            const isolate=!!options.restoreAdmission&&options.restoreConflictPolicy==='isolate';
+            const employeeConflicts=new Map(),blockedGroups=new Map();
+            const batchRows=options.restoreAdmission?.rows||[];
             const result={employees:state.employees.length,positions:state.positions.length,leaders:state.leaders.length,
                 attendance:Object.keys(state.attendance).length,deduplicated:0,orphanWritesSkipped:0};
             if(financial)result.financialRestore={localOnly:true,unrecoverableReceiptCount:financial.unrecoverableReceiptCount||0};
@@ -1612,13 +1683,22 @@ export class IndexedDBService {
                     verifyContext();
                     const batch=options.restoreAdmission;
                     if(!batch)return;
+                    if(isolate){
+                        result.employees-=employeeConflicts.size;
+                        result.attendance-=batchRows.filter((row,index)=>row.kind==='daily'&&blockedGroups.has(index))
+                            .reduce((sum,row)=>sum+Object.keys(row.records||{}).length,0);
+                    }
                     const keys=new Array(batch.rows.length);
+                    const cashKey=row=>JSON.stringify([row.col,String(row.record?.id)]);
+                    const payrollKey=row=>JSON.stringify(['payrollClosures',String(row.closure?.id)]);
                     result.admission={restoreId:batch.restoreId,keys};
                     batch.rows.forEach((row,index)=>{
-                        const blocked=(row.kind==='restoreCash'&&financial?.conflicts.has(JSON.stringify([row.col,String(row.record?.id)])))||(row.kind==='restorePayroll'&&financial?.conflicts.has(JSON.stringify(['payrollClosures',String(row.closure?.id)])));
+                        const evidence=blockedGroups.get(index)||
+                            (row.kind==='restoreCash'?financial?.evidence.get(cashKey(row)):row.kind==='restorePayroll'?financial?.evidence.get(payrollKey(row)):null);
+                        const blocked=!!evidence;
                         const request=tx.objectStore('mainSyncOutbox').add(this._serializeForIDB({...row,ownerUid:batch.ownerUid,
                             restoreId:batch.restoreId,restoreIndex:index,restoreCount:batch.rows.length,status:blocked?'dead':'pending',
-                            ...(blocked?{restoreLocalConflict:true,lastError:'La revisión local requiere reconciliación explícita.'}:{})}));
+                            ...(blocked?{restoreLocalConflict:true,restoreConflictEvidence:{version:1,...evidence},lastError:'La revisión local requiere reconciliación explícita.'}:{})}));
                         request.onsuccess=()=>{keys[index]=request.result;};
                     });
                 }catch(error){fail(error);}
@@ -1629,8 +1709,35 @@ export class IndexedDBService {
                     const verifyProject=row=>{
                         if(scope.enabled&&!validProjects.has(String(effectiveProjectId(row,scope)??'')))throw Error('La obra del respaldo no está disponible localmente.');
                     };
+                    // Scope validation applies even to withheld candidates.
                     for(const field of ['employees','positions','leaders']){
-                        for(const row of state[field]){verifyProject(row);tx.objectStore(field).put(this._serializeForIDB(row));}
+                        for(const row of state[field]){
+                            verifyProject(row);
+                            if(field==='employees'&&employeeConflicts.has(String(row.id)))continue;
+                            tx.objectStore(field).put(this._serializeForIDB(row));
+                        }
+                    }
+                    const withheldAttendance=new Set();
+                    if(isolate){
+                        batchRows.forEach((row,index)=>{
+                            if(row.kind==='entities'){
+                                const affected=(row.employees||[]).filter(e=>employeeConflicts.has(String(e.id)));
+                                if(affected.length){
+                                    // The progressive producer uses one employee per group.
+                                    if(affected.length!==row.employees.length||row.positions?.length||row.leaders?.length||affected.length!==1)throw Error('Grupo de empleados no aislable.');
+                                    blockedGroups.set(index,employeeConflicts.get(String(affected[0].id)));
+                                }
+                            }
+                        });
+                        batchRows.forEach((row,index)=>{
+                            const depends=(row.restoreDependencies||[]).some(i=>blockedGroups.has(i));
+                            if(!depends)return;
+                            if(row.kind==='daily'){
+                                Object.keys(row.records||{}).forEach(key=>withheldAttendance.add(key));
+                                blockedGroups.set(index,{reason:'dependent-employee',original:null});
+                            }
+                            if(row.kind==='restorePayroll')financial?.dependentClosureIds.add(String(row.closure?.id));
+                        });
                     }
                     const protectedRead=tx.objectStore('settings').get(ATTENDANCE_RECOVERY_PROTECTION_KEY);
                     protectedRead.onsuccess=()=>{
@@ -1639,6 +1746,7 @@ export class IndexedDBService {
                             const keys=new Set(protectedRead.result?.recordKeys||[]);
                             for(const [key,row] of Object.entries(state.attendance)){
                                 verifyProject(row);
+                                if(withheldAttendance.has(key))continue;
                                 tx.objectStore('attendance').put(this._serializeForIDB({...row,key,...(keys.has(key)||row.recoveryProtected?{recoveryProtected:true}:{})}));
                             }
                             tx.objectStore('settings').put(this._serializeForIDB({...state.settings,key:'app'}));
@@ -1664,7 +1772,10 @@ export class IndexedDBService {
                             if(!['pending','dead'].includes(pending.status))continue;
                             for(const employee of pending.employees||[]){
                                 const restored=incoming.get(String(employee.id));
-                                if(restored&&!sameMigrationCopy(economic(employee),economic(restored)))throw Error('Hay una revisión financiera pendiente incompatible con el respaldo.');
+                                if(restored&&(pending.restoreId||!sameMigrationCopy(economic(employee),economic(restored)))){
+                                    if(!isolate)throw Error('Hay una revisión financiera pendiente incompatible con el respaldo.');
+                                    employeeConflicts.set(String(employee.id),{reason:'pending-employee',original:null});
+                                }
                             }
                         }
                         if(options.restoreAdmission){
@@ -1674,7 +1785,10 @@ export class IndexedDBService {
                                     verifyContext();
                                     for(const employee of current.result){
                                         const restored=incoming.get(String(employee.id));
-                                        if(restored&&!sameMigrationCopy(economic(employee),economic(restored)))throw Error('La revisión económica local requiere reconciliación explícita.');
+                                        if(restored&&(!sameMigrationCopy(economic(employee),economic(restored))||employeeConflicts.has(String(employee.id)))){
+                                            if(!isolate)throw Error('La revisión económica local requiere reconciliación explícita.');
+                                            employeeConflicts.set(String(employee.id),{reason:employeeConflicts.get(String(employee.id))?.reason||'employee-revision',original:employee});
+                                        }
                                     }
                                     start();
                                 }catch(error){fail(error);}

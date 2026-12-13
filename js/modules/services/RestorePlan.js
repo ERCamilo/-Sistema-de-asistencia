@@ -148,14 +148,16 @@ export function inspectRestorePlan(rows,ownerUid,operationId){
 }
 
 export function restoreProgress(plan){
-    const groups=[];let confirmed=0,review=0,pending=0,blocked=0;
+    const groups=[];let confirmed=0,review=0,pending=0,blocked=0,excluded=0;
     for(const [index,row] of [...plan.byIndex].sort(([a],[b])=>a-b)){
         const dependencies=plan.deps.get(index);
         const waiting=dependencies.some(i=>plan.byIndex.get(i).status!=='confirmed');
-        const status=row.status==='confirmed'?'confirmed':row.status==='dead'?'review':waiting?'blocked':'pending';
-        if(status==='confirmed')confirmed++;else if(status==='review')review++;else if(status==='blocked')blocked++;else pending++;
+        const status=row.status==='confirmed'?'confirmed':row.status==='dead'?(row.restoreDecision?.kind==='exclude'?'excluded':'review'):waiting?'blocked':'pending';
+        if(status==='confirmed')confirmed++;else if(status==='review')review++;else if(status==='blocked')blocked++;else if(status==='excluded')excluded++;else pending++;
         groups.push({index,group:row.restoreGroup??null,status,dependencies:[...dependencies],
-            reason:row.restoreLocalConflict?'local-conflict':row.restoreFailureCode??null});
+            reason:row.restoreConflictEvidence?.reason??(row.restoreLocalConflict?'local-conflict':row.restoreFailureCode??null),
+            ...(row.restoreConflictEvidence?{reviewVersion:row.restoreConflictEvidence.version}:{}),
+            ...(row.restoreDecision?{decision:row.restoreDecision.kind}:{})});
     }
-    return {verified:true,legacy:!plan.modern,total:groups.length,confirmed,review,pending,blocked,complete:confirmed===groups.length,groups};
+    return {verified:true,legacy:!plan.modern,total:groups.length,confirmed,review,pending,blocked,excluded,complete:confirmed===groups.length,groups};
 }
