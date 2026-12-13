@@ -600,6 +600,7 @@ export const MainSyncStore = {
                     if (!cloudCall) continue; // diferido (watermark/schemaVersion) — no es un fallo
 
                     const entityEntry=entry.kind==='entities';
+                    const exactEntity=entityEntry&&!!entry.restoreId;
                     // Foreign rows and explicitly unverified rows stay local.
                     // Historical non-destructive rows retain their legacy policy.
                     if(!allowed(entry))continue;
@@ -612,7 +613,7 @@ export const MainSyncStore = {
                             const plan=inspectRestorePlan(operationRows.filter(row=>row.restoreId===entry.restoreId),entry.ownerUid,entry.restoreId);
                             if(!plan||plan.deps.get(entry.restoreIndex).some(i=>plan.byIndex.get(i).status!=='confirmed'))continue;
                         }
-                        if(entityEntry){
+                        if(entityEntry&&!exactEntity){
                             if(!await indexedDBService.commitEntityOutbox(entry.key,{started:true},entry.ownerUid,'pending',lock.lease))continue;
                         }else{
                             if(!await cas([entry],{started:true}))continue;
@@ -622,13 +623,15 @@ export const MainSyncStore = {
                         const reviewState={...entry.entityReview};
                         await cloudCall(entityEntry?async (field,remaining,reasons=null)=>{
                             reviewState[field]=reasons;
+                            const patch={[field]:remaining,entityReview:{...reviewState}};
                             if(!await lock.isCurrent()||generationAtStart!==_purgeGeneration||!entityContextCurrent()||
-                                !await indexedDBService.commitEntityOutbox(entry.key,{[field]:remaining,entityReview:{...reviewState}},entry.ownerUid,'pending',lock.lease)){
+                                !(exactEntity?await cas([claimed],patch):await indexedDBService.commitEntityOutbox(entry.key,patch,entry.ownerUid,'pending',lock.lease))){
                                 throw Object.assign(new Error('El pendiente cambió durante la sincronización.'),{code:'aborted'});
                             }
-                        }:undefined, entityEntry?entityContext:undefined, entityEntry?async()=>await current()&&entityContextCurrent():async()=>await current()&&allowed(claimed)&&await cas([claimed],undefined));
+                            if(exactEntity)claimed={...claimed,...patch};
+                        }:undefined, entityEntry?entityContext:undefined, entityEntry&&!exactEntity?async()=>await current()&&entityContextCurrent():async()=>await current()&&allowed(claimed)&&await cas([claimed],undefined)&&await current());
                         if(!await current())break;
-                        if(entityEntry){
+                        if(entityEntry&&!exactEntity){
                             if(generationAtStart!==_purgeGeneration||!entityContextCurrent()||!await indexedDBService.commitEntityOutbox(entry.key,null,entry.ownerUid,'pending',lock.lease))break;
                             if(!entityContextCurrent())break;
                         }else if(!await cas([claimed],null)||!await current())break;
@@ -649,7 +652,7 @@ export const MainSyncStore = {
                         if (generationAtStart !== _purgeGeneration) break;
                         const next = nextEntryState(entry, err, MAX_FLUSH_ATTEMPTS);
                         if(entry.restoreId)next.restoreFailureCode=entityFailureCode(err);
-                        if(entityEntry){
+                        if(entityEntry&&!exactEntity){
                             if(!await indexedDBService.commitEntityOutbox(entry.key,next,entry.ownerUid,'pending',lock.lease))break;
                         }else if(!await cas([claimed],next))break;
                         if(!await current())break;

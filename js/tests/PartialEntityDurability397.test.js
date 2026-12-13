@@ -939,3 +939,95 @@ test('B2b review details fail closed on ABA while reading original',async()=>{
     });
     expect(await MainSyncStore.getRestoreReview(receipt.restoreId,row.restoreIndex,'fixture-A')).toEqual({verified:false});
 });
+
+test.each(['ack','error','checkpoint'])('B2b2 stale restore entity %s cannot change a replacement at the same key',async mode=>{
+    const receipt=await db.enqueueRestoreBatch([{kind:'entities',employees:[{id:'a',updatedAt:1}],positions:[],leaders:[],schemaVersion:4}],'fixture-A','exact-entity-'+mode);
+    const peer=new IndexedDBService(dbName);await peer.init();
+    const key=receipt.keys[0], original=await db.get(OUTBOX,key);
+    const replacement={...original,employees:[{id:'a',updatedAt:2}],started:true};
+    const g={...guards(),saveEntities:jest.fn(async(_e,_p,_l,_v,_context,progress,_review,fence)=>{
+        expect(await fence()).toBe(true);
+        await peer.update(OUTBOX,replacement);
+        if(mode==='checkpoint')await progress('employees',[],[]);
+        if(mode==='error')throw Object.assign(Error('offline'),{code:'unavailable'});
+    })};
+    try{
+        await MainSyncStore.flush(g);
+        expect(await db.get(OUTBOX,key)).toEqual(replacement);
+        expect(g.onCloudResult).not.toHaveBeenCalled();
+        expect(await MainSyncStore.confirmRestoreOperation(receipt.restoreId,'fixture-A')).toBe(false);
+    }finally{peer.db.close();}
+});
+test('B2b2 restore entity remote fence rejects a changed row and leaves replacement intact',async()=>{
+    const receipt=await db.enqueueRestoreBatch([{kind:'entities',employees:[{id:'a',updatedAt:1}],positions:[],leaders:[],schemaVersion:4}],'fixture-A','exact-fence');
+    const key=receipt.keys[0],original=await db.get(OUTBOX,key);
+    const replacement={...original,employees:[{id:'a',updatedAt:2}],started:true};
+    const g={...guards(),saveEntities:jest.fn(async(_e,_p,_l,_v,_ctx,_progress,_review,fence)=>{
+        await db.update(OUTBOX,replacement);
+        if(!await fence())throw Object.assign(Error('stale'),{code:'aborted'});
+    })};
+    await MainSyncStore.flush(g);
+    expect(await db.get(OUTBOX,key)).toEqual(replacement);
+    expect(g.onCloudResult).not.toHaveBeenCalled();
+});
+test('B2b2 exact checkpoint updates expected revision and permits subsequent ACK',async()=>{
+    const receipt=await db.enqueueRestoreBatch([{kind:'entities',employees:[{id:'a',updatedAt:1}],positions:[{id:'p'}],leaders:[],schemaVersion:4}],'fixture-A','checkpoint-exact');
+    const g={...guards(),saveEntities:jest.fn(async(_e,_p,_l,_v,_ctx,progress,_review,fence)=>{
+        expect(await fence()).toBe(true);
+        await progress('employees',[],[]);
+        expect(await fence()).toBe(true);
+        await progress('positions',[],[]);
+        expect(await fence()).toBe(true);
+    })};
+    await MainSyncStore.flush(g);
+    expect(await MainSyncStore.confirmRestoreOperation(receipt.restoreId,'fixture-A')).toBe(true);
+    await MainSyncStore.flush(g);
+    expect(g.saveEntities).toHaveBeenCalledTimes(1);
+});
+
+test('B2b2 replacement before claim is never sent using the stale captured payload',async()=>{
+    const receipt=await db.enqueueRestoreBatch([{kind:'entities',employees:[{id:'a',updatedAt:1}],positions:[],leaders:[],schemaVersion:4}],'fixture-A','before-claim');
+    const key=receipt.keys[0],original=await db.get(OUTBOX,key);
+    const replacement={...original,employees:[{id:'a',updatedAt:2}]};
+    const read=db.getAll.bind(db);
+    indexedDBService.getAll.mockImplementationOnce(async(...args)=>{
+        const rows=await read(...args);
+        await db.update(OUTBOX,replacement);
+        return rows;
+    });
+    const g={...guards(),saveEntities:jest.fn().mockResolvedValue()};
+    await MainSyncStore.flush(g);
+    expect(g.saveEntities).not.toHaveBeenCalled();
+    expect(await db.get(OUTBOX,key)).toEqual(replacement);
+    await MainSyncStore.flush(g);
+    expect(g.saveEntities.mock.calls[0][0]).toEqual(replacement.employees);
+    expect(await MainSyncStore.confirmRestoreOperation(receipt.restoreId,'fixture-A')).toBe(true);
+});
+
+test('B2b2 partial exact checkpoint survives transport failure and reload without replaying confirmed employees',async()=>{
+    const receipt=await db.enqueueRestoreBatch([{kind:'entities',employees:[{id:'a',updatedAt:1}],positions:[{id:'p'}],leaders:[],schemaVersion:4}],'fixture-A','partial-exact');
+    const g={...guards(),saveEntities:jest.fn(async(emps,pos,_l,_v,_ctx,progress,_review,fence)=>{
+        expect(await fence()).toBe(true);
+        if(emps.length){
+            await progress('employees',[],[]);
+            throw Object.assign(Error('offline after employees'),{code:'unavailable'});
+        }
+        expect(pos).toEqual([{id:'p'}]);
+        await progress('positions',[],[]);
+    })};
+    await MainSyncStore.flush(g);
+    expect(await db.get(OUTBOX,receipt.keys[0])).toMatchObject({employees:[],positions:[{id:'p'}],status:'pending',attempts:1});
+    expect(await MainSyncStore.confirmRestoreOperation(receipt.restoreId,'fixture-A')).toBe(false);
+    db.db.close();db=new IndexedDBService(dbName);await db.init();bind(db);
+    await MainSyncStore.flush(g);
+    expect(g.saveEntities.mock.calls.map(c=>c[0])).toEqual([[{id:'a',updatedAt:1}],[]]);
+    expect(await MainSyncStore.confirmRestoreOperation(receipt.restoreId,'fixture-A')).toBe(true);
+});
+
+test('B2b2 key-only legacy checkpoint cannot acknowledge a restore entity',async()=>{
+    const receipt=await db.enqueueRestoreBatch([{kind:'entities',employees:[{id:'a'}],positions:[],leaders:[],schemaVersion:4}],'fixture-A','no-key-only');
+    const key=receipt.keys[0],row=await db.get(OUTBOX,key);
+    expect(await db.commitEntityOutbox(key,null,'fixture-A')).toBe(false);
+    expect(await db.commitEntityOutbox(key,{employees:[]},'fixture-A')).toBe(false);
+    expect(await db.get(OUTBOX,key)).toEqual(row);
+});

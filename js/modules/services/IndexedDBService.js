@@ -603,7 +603,7 @@ export class IndexedDBService {
                         request.onsuccess=()=>{
                             try{
                                 const row=request.result;
-                                if(!row||(row.kind==='entities'&&!(row.restoreId&&expectedStatus==='dead'&&patch?.status==='pending'))||row.status!==expectedStatus||
+                                if(!row||(row.kind==='entities'&&!row.restoreId)||row.status!==expectedStatus||
                                     !this._sameOutboxRevision(row,expected))return;
                                 verified.push(row);next();
                             }catch(error){failure=error;tx.abort();}
@@ -613,7 +613,7 @@ export class IndexedDBService {
                 }
                 const read=store.get(key);
                 read.onsuccess=()=>{
-                    if(!ownerUid||read.result?.ownerUid!==ownerUid||read.result?.kind!=='entities'||read.result.status!==expectedStatus)return;
+                    if(!ownerUid||read.result?.ownerUid!==ownerUid||read.result?.kind!=='entities'||read.result.restoreId||read.result.status!==expectedStatus)return;
                     try{
                         if(patch===null)this._ackOutboxRow(store,read.result);
                         else store.put(this._serializeForIDB({...read.result,...patch,key}));
