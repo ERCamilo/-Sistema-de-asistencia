@@ -2267,17 +2267,20 @@ function attendanceRangeContext() {
 
 function isSelectedAttendanceRangeCached(range) {
     const context = attendanceRangeContext();
-    if (verifiedAttendanceContext === context && verifiedAttendanceRanges.some(confirmed =>
-        confirmed.expires > Date.now() && attendanceRangeContains(confirmed, range))) return true;
-    // La retención puede retirar de memoria fechas que solo cubre la suscripción.
-    return !isDownloadPaused() && range.startDate >= attendanceRetentionStart() && attendanceSubscription.covers(range);
+    return verifiedAttendanceContext === context && verifiedAttendanceRanges.some(confirmed =>
+        confirmed.expires > Date.now() && attendanceRangeContains(confirmed, range));
 }
 
-async function _ensureSelectedAttendanceRange(range) {
+async function _ensureSelectedAttendanceRange(range, retry) {
     if (isSelectedAttendanceRangeCached(range)) return true;
     const context = attendanceRangeContext();
     try {
-        await ensureAttendanceRange(range.startDate, range.endDate, { requireComplete: true });
+        // La escucha ya puede haber aportado los datos remotos, pero el historial local
+        // debe leerse de todos modos. Fuera de retención se vuelve a comprobar la nube.
+        const remoteAlreadyApplied = !isDownloadPaused() && range.startDate >= attendanceRetentionStart()
+            && attendanceSubscription.covers(range);
+        const options = remoteAlreadyApplied ? { requireComplete: true, remoteAlreadyApplied } : { requireComplete: true };
+        await ensureAttendanceRange(range.startDate, range.endDate, options);
         if (context !== attendanceRangeContext()) return false;
         if (verifiedAttendanceContext !== context) verifiedAttendanceRanges = [];
         verifiedAttendanceContext = context;
@@ -2287,7 +2290,10 @@ async function _ensureSelectedAttendanceRange(range) {
         return true;
     } catch (error) {
         console.warn('No se pudo confirmar el rango de asistencia:', error);
-        showNotification('No se pudo cargar el período completo. Se conserva la fecha y los datos disponibles.', 'error');
+        if (context === attendanceRangeContext()) {
+            showNotification('No se pudo cargar el período completo. Se conserva la fecha y los datos disponibles.', 'error',
+                retry ? { duration: 10000, actions: [{ label: 'Reintentar carga', onClick: retry }] } : undefined);
+        }
         return false;
     }
 }
@@ -2464,9 +2470,9 @@ function attendanceRangeContains(confirmed, range) {
     return confirmed.startDate <= range.startDate && confirmed.endDate >= range.endDate;
 }
 
-async function confirmVisibleAttendanceRange(date, selection, matches, range) {
+async function confirmVisibleAttendanceRange(date, selection, matches, range, retry) {
     while (matches()) {
-        if (!await _ensureSelectedAttendanceRange(range) || !matches()) return null;
+        if (!await _ensureSelectedAttendanceRange(range, retry) || !matches()) return null;
         const visible = selectedAttendanceRange(date, selection);
         if (attendanceRangeContains(range, visible)) return range;
         range = visible;
@@ -2476,13 +2482,13 @@ async function confirmVisibleAttendanceRange(date, selection, matches, range) {
     return null;
 }
 
-async function renderConfirmedAttendanceView(date, selection, matches, confirmed) {
+async function renderConfirmedAttendanceView(date, selection, matches, confirmed, retry) {
     while (matches()) {
         await renderAttendanceDate();
         if (!matches()) return false;
         const visible = selectedAttendanceRange(date, selection);
         if (attendanceRangeContains(confirmed, visible)) return true;
-        confirmed = await confirmVisibleAttendanceRange(date, selection, matches, visible);
+        confirmed = await confirmVisibleAttendanceRange(date, selection, matches, visible, retry);
         attendanceDateLoading = false;
         if (!confirmed) return false;
     }
@@ -2498,6 +2504,7 @@ async function navigateAttendanceDate(nextDate, options = {}) {
     const matches = (date, selection) => context === attendanceDateContext()
         && getDateKey(state.selectedDate) === getDateKey(date)
         && state.viewMode === selection.viewMode && state.attendanceWeekSpan === selection.attendanceWeekSpan;
+    const retry = () => { if (matches(previous.selectedDate, previous)) void navigateAttendanceDate(nextDate, options); };
     const range = selectedAttendanceRange(nextDate, target);
     const needsRange = !isSelectedAttendanceRangeCached(range);
     const focused = document.activeElement;
@@ -2506,14 +2513,14 @@ async function navigateAttendanceDate(nextDate, options = {}) {
     attendanceDateLocked = needsRange;
     try {
         if (needsRange) setAttendanceDateBusy(true);
-        const confirmed = await confirmVisibleAttendanceRange(nextDate, target, () => matches(previous.selectedDate, previous), range);
+        const confirmed = await confirmVisibleAttendanceRange(nextDate, target, () => matches(previous.selectedDate, previous), range, retry);
         if (!confirmed) return;
         attendanceDateLocked = true;
         setAttendanceDateBusy(true, needsRange);
         applyAttendanceDate(nextDate, options);
         attendanceDateLoading = false;
         try {
-            const rendered = await renderConfirmedAttendanceView(nextDate, target, () => matches(nextDate, target), confirmed);
+            const rendered = await renderConfirmedAttendanceView(nextDate, target, () => matches(nextDate, target), confirmed, retry);
             if (!rendered) {
                 if (matches(nextDate, target)) await recoverAttendanceDate(previous, () => matches(nextDate, target));
                 return;

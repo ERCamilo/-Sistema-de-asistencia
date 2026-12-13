@@ -129,7 +129,6 @@ function mergeDurableAttendanceRecord(stored, incoming) {
 function _getAttendanceRangeLoader() {
     const currentEpoch = _datasetEpochRef.value;
     const account = getAttendanceReadContext();
-    const hasSession = Boolean(auth?.currentUser);
     const paused = isDownloadPaused();
     const pauseRevision = getDownloadPauseRevision();
     const project = JSON.stringify(peekEntityScope());
@@ -145,19 +144,19 @@ function _getAttendanceRangeLoader() {
             // IndexedDB y puede ser la única copia (dispositivo sin sincronizar).
             // Se lee primero lo local y la nube se combina cuando responde.
             isCurrent,
-            fetchRange: async (startDate, endDate, { requireComplete = false } = {}) => {
+            fetchRange: async (startDate, endDate, { requireComplete = false, remoteAlreadyApplied = false } = {}) => {
                 const local = {};
                 let localRecords = [];
                 try {
                     localRecords = await indexedDBService.getAttendanceByDateRange(startDate, endDate);
                 } catch (error) {
-                    if (requireComplete && (!hasSession || paused)) throw error;
+                    if (requireComplete) throw error;
                 }
                 for (const record of localRecords || []) {
                     if (record?.key) local[record.key] = record;
                 }
                 if (!isCurrent()) throw new Error('Cambió el contexto del rango de asistencia.');
-                if (paused) return local;
+                if (paused || remoteAlreadyApplied) return local;
                 let remote = {};
                 try {
                     remote = requireComplete

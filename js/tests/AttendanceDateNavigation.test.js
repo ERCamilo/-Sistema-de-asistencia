@@ -206,7 +206,7 @@ test.each([
     const pending = x.navigate(previous.selectedDate, options);
     expect(x.state).toEqual(previous);
     expect(x.save).not.toHaveBeenCalled();
-    expect(x.ensure).toHaveBeenCalledWith(expect.objectContaining({ date: previous.selectedDate, viewMode, attendanceWeekSpan: '1', ...options }));
+    expect(x.ensure).toHaveBeenCalledWith(expect.objectContaining({ date: previous.selectedDate, viewMode, attendanceWeekSpan: '1', ...options }), expect.any(Function));
     await x.navigate(previous.selectedDate, { attendanceWeekSpan: '2' });
     expect(x.ensure).toHaveBeenCalledTimes(1);
     x.finish(loaded);

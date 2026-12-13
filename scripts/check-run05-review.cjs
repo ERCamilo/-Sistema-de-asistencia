@@ -446,6 +446,93 @@ async function checkAttendanceResize(browser, origin) {
     }
 }
 
+async function injectLocalAttendanceReadFailure(page) {
+    await page.evaluate(async () => {
+        const { default: db } = await import('/js/modules/services/IndexedDBService.js');
+        const { default: firebase } = await import('/js/modules/services/FirebaseService.js');
+        const { auth } = await import('/js/modules/data/firebase.js');
+        const date = '2026-10-15';
+        const key = 'emp-1-' + date;
+        await db.update('attendance', { key, date, employeeId: 'emp-1', present: true, hoursWorked: 10,
+            overtimeHours: 2, notes: 'Solo local', selectedPosition: 'pos-1', updatedAt: Date.now() });
+        const read = db.getAttendanceByDateRange;
+        const remote = firebase.getAttendanceRange;
+        const originalUser = auth.currentUser;
+        const fixture = { date, key, remoteCalls: 0, scopedReads: 0, reject: null };
+        auth.currentUser = { uid: 'synthetic-local-read' };
+        db.getAttendanceByDateRange = (start, end) => {
+            if (start <= date && end >= date) {
+                fixture.scopedReads++;
+                return new Promise((_, reject) => { fixture.reject = reject; });
+            }
+            return read.call(db, start, end);
+        };
+        firebase.getAttendanceRange = async (start, end) => {
+            if (start <= date && end >= date) fixture.remoteCalls++;
+            return {};
+        };
+        fixture.resume = () => { db.getAttendanceByDateRange = read; };
+        fixture.cleanup = () => { fixture.resume(); firebase.getAttendanceRange = remote; auth.currentUser = originalUser; };
+        window.localReadFixture = fixture;
+    });
+}
+
+async function checkFailedLocalAttendanceRead(browser, origin) {
+    const context = await browser.createBrowserContext();
+    const { page, errors } = await openApp(context, origin, { width: 800, height: 844 });
+    try {
+        await injectLocalAttendanceReadFailure(page);
+        await page.evaluate(() => { void window.selectDate(window.localReadFixture.date); });
+        await page.waitForFunction(() => window.localReadFixture.reject);
+        const before = await page.evaluate(async () => {
+            const { getDateKey } = await import('/js/modules/utils/DateUtils.js');
+            const surface = document.querySelector('[data-attendance-surface]');
+            return { date: getDateKey(window.App.state.selectedDate), locked: surface.inert };
+        });
+        assert.equal(before.locked, true);
+        assert.notEqual(before.date, '2026-10-15');
+        const box = await page.$eval('#emp-row-emp-1 .check-input', input => {
+            input.scrollIntoView({ block: 'center', behavior: 'instant' });
+            const rect = input.getBoundingClientRect();
+            return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+        });
+        await page.mouse.click(box.x, box.y);
+        assert.equal(await page.evaluate(date => Boolean(window.App.state.attendance['emp-1-' + date]), before.date), false);
+        await page.evaluate(() => window.localReadFixture.reject(new Error('Fallo de lectura inyectado')));
+        const retry = '.notification-action';
+        await page.waitForFunction(sel => [...document.querySelectorAll(sel)].some(button => button.textContent === 'Reintentar carga'), {}, retry);
+        assert.deepEqual(await page.evaluate(async () => {
+            const { getDateKey } = await import('/js/modules/utils/DateUtils.js');
+            const fixture = window.localReadFixture;
+            return { date: getDateKey(window.App.state.selectedDate), calls: fixture.remoteCalls,
+                leaked: Boolean(window.App.state.attendance[fixture.key]), scopedReads: fixture.scopedReads };
+        }), { date: before.date, calls: 0, leaked: false, scopedReads: 1 });
+        await page.evaluate(() => window.localReadFixture.resume());
+        const retryButton = await page.waitForSelector('::-p-text(Reintentar carga)');
+        await retryButton.click();
+        await page.waitForFunction(() => !document.querySelector('[data-attendance-surface]')?.inert &&
+            document.querySelector('#emp-row-emp-1 .check-input')?.checked && window.localReadFixture.remoteCalls === 1);
+        const expected = [10, 2, 'Solo local', true];
+        assert.deepEqual(await page.evaluate(() => {
+            const record = window.App.state.attendance[window.localReadFixture.key];
+            return [record.hoursWorked, record.overtimeHours, record.notes, record.present];
+        }), expected);
+        await page.evaluate(() => window.localReadFixture.cleanup());
+        await page.reload({ waitUntil: 'networkidle2' });
+        await page.waitForFunction(() => window.App?.state?.isDataLoaded);
+        assert.deepEqual(await page.evaluate(async () => {
+            const { default: db } = await import('/js/modules/services/IndexedDBService.js');
+            const records = await db.getAttendanceByDateRange('2026-10-15', '2026-10-15');
+            const record = records.find(row => row.employeeId === 'emp-1');
+            return [record.hoursWorked, record.overtimeHours, record.notes, record.present];
+        }), expected);
+        assert.deepEqual(errors, []);
+        console.log('ATTENDANCE_LOCAL_READ_RETRY_PRESERVES_RECORD_PASS');
+    } finally {
+        await context.close();
+    }
+}
+
 async function checkDates(page) {
     const result = await page.evaluate(async () => {
         const { getDateKey } = await import('/js/modules/utils/DateUtils.js');
@@ -779,6 +866,7 @@ async function checkRichRecords(browser, origin) {
             await context.close();
         }
         await checkAttendanceResize(browser, origin);
+        await checkFailedLocalAttendanceRead(browser, origin);
         await checkRichRecords(browser, origin);
         await checkDateButtons560(browser, origin);
     } finally {

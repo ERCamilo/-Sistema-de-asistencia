@@ -26,6 +26,70 @@ test('an authenticated date change rejects a local partial range when the server
     }
 });
 
+test.each(['empty server', 'nonempty server', 'server failure', 'already confirmed by listener'])(
+    'an authenticated strict range rejects unread local data (%s)', async scenario => {
+        const original = stateManager.getState().attendance;
+        const user = auth.currentUser;
+        const remoteAlreadyApplied = scenario === 'already confirmed by listener';
+        auth.currentUser = { uid: 'A' };
+        indexedDB.getAttendanceByDateRange.mockRejectedValueOnce(new Error('Lectura local fallida'));
+        indexedDB.mergeAttendanceRange.mockClear();
+        FirebaseService.getAttendanceRange.mockClear();
+        FirebaseService.getAttendanceRange.mockImplementation(async () => {
+            if (scenario === 'server failure') throw new Error('Servidor inaccesible');
+            return scenario === 'nonempty server' ? { [partial.key]: partial } : {};
+        });
+        try {
+            const options = { requireComplete: true, remoteAlreadyApplied };
+            await expect(ensureAttendanceRange(start, end, options)).rejects.toThrow('Lectura local fallida');
+            expect(FirebaseService.getAttendanceRange).not.toHaveBeenCalled();
+            expect(indexedDB.mergeAttendanceRange).not.toHaveBeenCalled();
+            expect(stateManager.getState().attendance).toBe(original);
+        } finally {
+            FirebaseService.getAttendanceRange.mockReset().mockResolvedValue({});
+            auth.currentUser = user;
+        }
+    }
+);
+
+test.each([false, true])('a retry distinguishes a valid local read from an earlier error (had local record=%s)', async hasRecord => {
+    const original = stateManager.getState().attendance;
+    const user = auth.currentUser;
+    const local = { ...partial, hoursWorked: 10, overtimeHours: 2, notes: 'Solo local' };
+    const options = { requireComplete: true };
+    auth.currentUser = { uid: 'A' };
+    indexedDB.getAttendanceByDateRange
+        .mockRejectedValueOnce(new Error('Lectura local fallida'))
+        .mockResolvedValueOnce(hasRecord ? [local] : []);
+    FirebaseService.getAttendanceRange.mockResolvedValueOnce({});
+    try {
+        await expect(ensureAttendanceRange(start, end, options)).rejects.toThrow('Lectura local fallida');
+        await expect(ensureAttendanceRange(start, end, options)).resolves.toMatchObject({ count: hasRecord ? 1 : 0 });
+        if (hasRecord) expect(stateManager.getState().attendance[partial.key]).toMatchObject(local);
+        else expect(stateManager.getState().attendance[partial.key]).toBeUndefined();
+    } finally {
+        auth.currentUser = user;
+        stateManager.silentSetState({ attendance: original });
+    }
+});
+
+test('a confirmed listener saves the remote request but does not skip the local merge', async () => {
+    const original = stateManager.getState().attendance;
+    const user = auth.currentUser;
+    auth.currentUser = { uid: 'A' };
+    FirebaseService.getAttendanceRange.mockClear();
+    indexedDB.getAttendanceByDateRange.mockResolvedValueOnce([partial]);
+    try {
+        await expect(ensureAttendanceRange(start, end, { requireComplete: true, remoteAlreadyApplied: true }))
+            .resolves.toMatchObject({ count: 1 });
+        expect(FirebaseService.getAttendanceRange).not.toHaveBeenCalled();
+        expect(stateManager.getState().attendance[partial.key]).toMatchObject(partial);
+    } finally {
+        auth.currentUser = user;
+        stateManager.silentSetState({ attendance: original });
+    }
+});
+
 test('a device without an account can navigate with its local IndexedDB data', async () => {
     const user = auth.currentUser;
     const original = stateManager.getState().attendance;

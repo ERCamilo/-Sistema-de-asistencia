@@ -8,7 +8,8 @@
       "items": [
         "Asistencia conserva el modo y el período anterior si falla la carga, protege la vista semanal hasta recuperarse y respeta la pausa de descarga al consultar fechas.",
         "Antes de editar fechas adicionales, Asistencia las carga al ampliar la pantalla. Conserva horas extras y notas existentes.",
-        "Las lecturas se aplican después de guardar. La sincronización recupera los cambios recibidos durante una escritura pendiente."
+        "Las lecturas se aplican después de guardar. La sincronización recupera los cambios recibidos durante una escritura pendiente.",
+        "Si falla la lectura del equipo, Asistencia conserva la selección anterior y permite reintentar sin sobrescribir registros guardados solo en ese dispositivo."
       ]
     },
     {

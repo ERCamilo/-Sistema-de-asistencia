@@ -40,11 +40,11 @@ describe('attendance range loading wiring', () => {
     });
 
     test('attendance navigation awaits an uncached selected range before rendering', () => {
-        expect(APP).toMatch(/async function _ensureSelectedAttendanceRange\(range\)/);
+        expect(APP).toMatch(/async function _ensureSelectedAttendanceRange\(range, retry\)/);
         expect(APP).toContain('attendanceSubscription.covers(range)');
         expect(APP).toContain('{ requireComplete: true }');
         const block = APP.slice(APP.indexOf('async function navigateAttendanceDate('), APP.indexOf('window.changePeriodPage', APP.indexOf('async function navigateAttendanceDate(')));
-        expect(APP).toContain('await _ensureSelectedAttendanceRange(range)');
+        expect(APP).toContain('await _ensureSelectedAttendanceRange(range, retry)');
         expect(block.indexOf('await confirmVisibleAttendanceRange(')).toBeLessThan(block.indexOf('applyAttendanceDate(nextDate, options)'));
         expect(block).not.toContain('showLoader');
         expect(block).toContain('setAttendanceDateBusy(Boolean(attendanceDateRecovery), false)');
