@@ -932,30 +932,53 @@ class FirebaseService {
         if (endDate) constraints.push(where(documentId(), '<=', endDate));
         if (constraints.length) attendanceRef = query(attendanceRef, ...constraints);
 
-        let initial = false;
+        let initial = !onInitialLoad;
         let applying = false;
-        return onSnapshot(attendanceRef, { includeMetadataChanges: true }, snapshot => {
-            if (!_isCapturedAuthCurrent(identity) || snapshot.metadata.hasPendingWrites) return;
-            if (onInitialLoad && !initial && !applying && !snapshot.metadata.fromCache) {
-                applying = true;
-                const records = {};
-                snapshot.forEach(doc => Object.assign(records, readZonalAttendance(doc)));
-                Promise.resolve().then(() => _isCapturedAuthCurrent(identity) && onInitialLoad(records))
-                    .then(applied => { initial = applied !== false; })
-                    .catch(error => onError?.(error))
-                    .finally(() => { applying = false; });
+        let active = true;
+        let latest;
+        const skipped = new Set();
+        const current = () => active && _isCapturedAuthCurrent(identity);
+        const publish = snapshot => {
+            const replay = new Set(skipped);
+            skipped.clear();
+            for (const { doc, type } of snapshot.docChanges()) {
+                if (replay.has(doc.id) || doc.data().deviceId === getDeviceId()) continue;
+                if (type === 'removed') onRemoved?.(doc.id);
+                else onModified?.(doc.id, readZonalAttendance(doc));
+            }
+            if (!replay.size) return;
+            // Use confirmed document values, including records merged into a local write.
+            snapshot.forEach(doc => {
+                if (replay.delete(doc.id)) onModified?.(doc.id, readZonalAttendance(doc));
+            });
+            replay.forEach(dateKey => onRemoved?.(dateKey));
+        };
+        const isConfirmed = snapshot => !snapshot.metadata.hasPendingWrites && !snapshot.metadata.fromCache;
+        const unsubscribe = onSnapshot(attendanceRef, { includeMetadataChanges: true }, snapshot => {
+            if (!current()) return;
+            if (applying || !isConfirmed(snapshot)) {
+                latest = snapshot;
+                if (initial || applying) snapshot.docChanges().forEach(({ doc }) => skipped.add(doc.id));
                 return;
             }
-            for (const change of snapshot.docChanges()) {
-                if (change.doc.data().deviceId === getDeviceId()) continue;
-                const dateKey = change.doc.id;
-                if (change.type === 'removed') onRemoved?.(dateKey);
-                else onModified?.(dateKey, readZonalAttendance(change.doc));
-            }
+            if (initial) { publish(snapshot); return; }
+            applying = true;
+            latest = null;
+            const records = {};
+            snapshot.forEach(doc => Object.assign(records, readZonalAttendance(doc)));
+            Promise.resolve().then(() => current() && onInitialLoad(records))
+                .then(applied => {
+                    initial = applied !== false;
+                    if (current() && initial && latest && isConfirmed(latest)) publish(latest);
+                }).catch(error => { if (current()) onError?.(error); })
+                .finally(() => { applying = false; });
         }, error => {
-            console.error('❌ Error en suscripción zonal de asistencia:', error);
-            onError?.(error);
+            if (current()) onError?.(error);
         });
+        return () => {
+            active = false;
+            unsubscribe();
+        };
     }
 
     /**

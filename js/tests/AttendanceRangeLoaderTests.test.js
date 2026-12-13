@@ -93,3 +93,33 @@ describe('AttendanceRangeLoader', () => {
         ]);
     });
 });
+
+test('does not change memory or indices when IndexedDB aborts the range write', async () => {
+    const { loader, deps, getAttendance } = makeHarness({
+        persistRecords: jest.fn().mockRejectedValue(new Error('disk failure'))
+    });
+    const before = getAttendance();
+    await expect(loader.ensureRange('2026-01-01', '2026-01-31')).rejects.toThrow('disk failure');
+    expect(getAttendance()).toBe(before);
+    expect(deps.onApplied).not.toHaveBeenCalled();
+});
+
+test('publishes durable records without overwriting a concurrent in-memory edit', async () => {
+    const key = 'e1-2026-01-10';
+    let finish;
+    let begin;
+    const started = new Promise(resolve => { begin = resolve; });
+    const { loader, deps, getAttendance } = makeHarness({
+        persistRecords: jest.fn(records => {
+            begin();
+            return new Promise(resolve => { finish = () => resolve(records); });
+        })
+    });
+    const pending = loader.ensureRange('2026-01-01', '2026-01-31');
+    await started;
+    deps.writeAttendance({ [key]: { ...getAttendance()[key], updatedAt: 99, hoursWorked: 10 } });
+    finish();
+    await pending;
+    expect(getAttendance()[key]).toMatchObject({ updatedAt: 99, hoursWorked: 10, lastAccessed: 500 });
+    expect(deps.onApplied).toHaveBeenCalledTimes(1);
+});

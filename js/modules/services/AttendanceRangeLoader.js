@@ -12,6 +12,14 @@ function recordDate(key, record) {
     return record?.date || String(key).slice(-10);
 }
 
+function publishDurableAttendance(latest, committed) {
+    const applied = mergeAttendanceRecords(latest, committed);
+    for (const key of Object.keys(committed)) {
+        applied[key] = { ...applied[key], lastAccessed: Math.max(latest?.[key]?.lastAccessed || 0, committed[key].lastAccessed) };
+    }
+    return applied;
+}
+
 /** Loads an explicit attendance range and marks only that user request as access. */
 export function createAttendanceRangeLoader({
     fetchRange,
@@ -43,9 +51,10 @@ export function createAttendanceRangeLoader({
             if (date) dateKeys.add(date);
         }
 
-        writeAttendance(merged);
-        await persistRecords(touched);
+        const persisted = await persistRecords(touched);
         if (!isCurrent()) throw new Error('Cambió el contexto del rango de asistencia.');
+        const committed = Object.fromEntries((Array.isArray(persisted) ? persisted : touched).map(record => [record.key, record]));
+        writeAttendance(publishDurableAttendance(readAttendance(), committed));
         const sortedDateKeys = [...dateKeys].sort();
         onApplied(sortedDateKeys);
         return { count: touched.length, dateKeys: sortedDateKeys };

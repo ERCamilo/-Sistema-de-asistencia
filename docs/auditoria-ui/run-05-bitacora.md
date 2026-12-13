@@ -207,3 +207,15 @@ La versión 1.7.190 pasó 8258 pruebas de Jest y las 19 comprobaciones de Chromi
 - La cobertura en memoria no se usa para fechas que ya pueden haber sido retiradas por retención. El dispositivo vuelve a leer el historial necesario con su política de descarga vigente.
 
 La versión 1.7.191 conserva las 100 entradas del catálogo. Su validación admite hasta 200, de modo que la siguiente publicación puede agregar novedades al historial vigente. La instalación de una versión posterior se verificó en Chromium con el service worker real.
+
+### Segunda revisión del PR #493
+
+- **H15-D.** La vista comprueba el rango que corresponde a la fecha, el modo, el ancho y la configuración de nómina actuales. Si el rango se amplía durante la lectura, carga el rango ampliado antes de mostrar sus celdas. Una ampliación directa tampoco presenta fechas editables mientras falten datos. Si falla la lectura, ofrece reintentar.
+- **H15-E.** Las lecturas se aplican en memoria y actualizan índices y estadísticas después de confirmar la transacción de IndexedDB. La transacción compara versiones antes de sobrescribir, y la aplicación en memoria conserva ediciones simultáneas más recientes.
+- **H15-F.** La escucha recuerda los días omitidos mientras Firebase reporta escrituras pendientes. Con la siguiente respuesta confirmada, toma los valores vigentes incluso si la notificación solo cambia metadatos.
+
+Chromium reprodujo la ampliación de 7 a 21 días durante la lectura con un registro histórico sintético. Al pulsar su celda después de la carga, se conservaron las 10 horas, las 2 horas extras y la nota en memoria y en IndexedDB. Dos clientes del SDK de Firebase 10.8.0 conectados al emulador local confirmaron la entrega única del cambio remoto tras el acuse de recibo sin cambios de documentos.
+
+El borrador conserva la versión 1.7.191 con un build nuevo. El catálogo tiene 100 entradas para que la versión instalada en preproducción pueda reconocer la actualización. Se ampliaron las novedades de esta versión aún sin fusionar y se conservó el historial de la rama de destino.
+
+Verificación final en A2 con la versión 1.7.191 y build actualizado. Pasaron 8273 pruebas de Jest y las 19 comprobaciones Chromium del workflow. Axe-core no reportó infracciones en Asistencia a 320, 390 y 1440 px con texto al 100 % y al 200 %. El validador de la versión 1.7.189 instalada en preproducción aceptó este catálogo.

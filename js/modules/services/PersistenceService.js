@@ -120,6 +120,12 @@ function isDatasetMutationIsolationInProgress() {
 let _attendanceRangeLoaderKey;
 let _attendanceRangeLoader = null;
 
+function mergeDurableAttendanceRecord(stored, incoming) {
+    const { key } = incoming;
+    const merged = mergeAttendanceRecords(stored ? { [key]: stored } : {}, { [key]: incoming });
+    return { ...merged[key], lastAccessed: Math.max(stored?.lastAccessed || 0, incoming.lastAccessed) };
+}
+
 function _getAttendanceRangeLoader() {
     const currentEpoch = _datasetEpochRef.value;
     const account = getAttendanceReadContext();
@@ -167,10 +173,7 @@ function _getAttendanceRangeLoader() {
                 if (!isCurrent()) return;
                 stateManager.silentSetState({ attendance });
             },
-            persistRecords: records => {
-                if (!isCurrent()) return;
-                return indexedDBService.batchUpdate('attendance', records);
-            },
+            persistRecords: records => indexedDBService.mergeAttendanceRange(records, mergeDurableAttendanceRecord, isCurrent),
             onApplied: () => {
                 if (!isCurrent()) return;
                 invalidateAllStats();

@@ -27,7 +27,7 @@ describe('attendance range loading wiring', () => {
     test('PersistenceService merges explicit ranges and re-caches them in attendance IndexedDB', () => {
         expect(PERSISTENCE).toContain('createAttendanceRangeLoader({');
         expect(PERSISTENCE).toContain('FirebaseService.getAttendanceRange(startDate, endDate)');
-        expect(PERSISTENCE).toContain("indexedDBService.batchUpdate('attendance', records)");
+        expect(PERSISTENCE).toContain('indexedDBService.mergeAttendanceRange(records');
         expect(PERSISTENCE).toMatch(/export function ensureAttendanceRange\(startDate, endDate, options\)/);
     });
 
@@ -44,8 +44,8 @@ describe('attendance range loading wiring', () => {
         expect(APP).toContain('attendanceSubscription.covers(range)');
         expect(APP).toContain('{ requireComplete: true }');
         const block = APP.slice(APP.indexOf('async function navigateAttendanceDate('), APP.indexOf('window.changePeriodPage', APP.indexOf('async function navigateAttendanceDate(')));
-        expect(block).toContain('await _ensureSelectedAttendanceRange(range)');
-        expect(block.indexOf('await _ensureSelectedAttendanceRange(range)')).toBeLessThan(block.indexOf('applyAttendanceDate(nextDate, options)'));
+        expect(APP).toContain('await _ensureSelectedAttendanceRange(range)');
+        expect(block.indexOf('await confirmVisibleAttendanceRange(')).toBeLessThan(block.indexOf('applyAttendanceDate(nextDate, options)'));
         expect(block).not.toContain('showLoader');
         expect(block).toContain('setAttendanceDateBusy(Boolean(attendanceDateRecovery), false)');
         for (const name of ['changeDate', 'changeViewMode', 'changeAttendanceWeekSpan', 'goToToday', 'selectDate', 'selectAttendanceDate', 'changePeriodPage', 'selectAttendanceDetailDate']) {

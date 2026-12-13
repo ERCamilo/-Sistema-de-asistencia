@@ -1,3 +1,5 @@
+import 'fake-indexeddb/auto';
+import { IndexedDBService } from 'actual/services/IndexedDBService.js';
 import { pauseCloudDownload, resumeCloudDownload } from '../modules/services/SyncPauseService.js';
 import FirebaseService from '../modules/services/FirebaseService.js';
 import indexedDB from '../modules/services/IndexedDBService.js';
@@ -86,5 +88,28 @@ test('a cloud response started before a pause is rejected even if the download r
     } finally {
         await resumeCloudDownload();
         auth.currentUser = user;
+    }
+});
+
+
+test('the real IndexedDB transaction preserves a newer edit and rolls back every put on failure', async () => {
+    const db = new IndexedDBService('attendance-range-atomic-' + Math.random());
+    const originalClone = globalThis.structuredClone;
+    if (!originalClone) globalThis.structuredClone = value => JSON.parse(JSON.stringify(value));
+    const newer = { ...partial, updatedAt: 200, hoursWorked: 10, overtimeHours: 2, notes: 'nota' };
+    const stale = { ...partial, updatedAt: 100 };
+    const second = { ...partial, key: 'second-' + start, employeeId: 'second' };
+    try {
+        await db.update('attendance', newer);
+        await expect(db.mergeAttendanceRange([stale], (stored, incoming) =>
+            stored.updatedAt > incoming.updatedAt ? stored : incoming, () => true)).resolves.toEqual([newer]);
+        await expect(db.mergeAttendanceRange([stale, second], (_, incoming) => {
+            if (incoming.key === second.key) throw new Error('second record failed');
+            return incoming;
+        }, () => true)).rejects.toThrow('second record failed');
+        expect(await db.getAttendanceByDateRange(start, end)).toEqual([newer]);
+    } finally {
+        db.db?.close();
+        globalThis.structuredClone = originalClone;
     }
 });

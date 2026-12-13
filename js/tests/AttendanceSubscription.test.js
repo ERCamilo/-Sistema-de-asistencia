@@ -83,12 +83,12 @@ const source = fs.readFileSync('js/modules/services/FirebaseService.js', 'utf8')
 function wireFirebase({ read = jest.fn() } = {}) {
     const methods = source.slice(source.indexOf('    subscribeToAttendanceZonal('), source.indexOf('    /**\n     * Recupera el estado actual'));
     const range = source.slice(source.indexOf('    async getAttendanceRange('), source.indexOf('    /** Recupera TODOS'));
-    const onSnapshot = jest.fn();
+    const onSnapshot = jest.fn(() => jest.fn());
     const auth = { currentUser: { uid: 'A' } };
     const deps = { auth, db: {}, collection: jest.fn(), query: jest.fn(), where: jest.fn(), documentId: jest.fn(),
         onSnapshot, getDocs: read, _captureAuthIdentity: () => auth.currentUser.uid,
         _isCapturedAuthCurrent: id => auth.currentUser.uid === id, getDeviceId: () => 'this-device',
-        readZonalAttendance: () => ({}) };
+        readZonalAttendance: doc => doc.data().records || {} };
     const service = new Function(...Object.keys(deps), 'return {' + methods + ',' + range + '};')(...Object.values(deps));
     return { service, onSnapshot, auth };
 }
@@ -106,6 +106,44 @@ test('Firebase initial listener ignores cache coverage and accepts a confirmed e
     deliver(snapshot(false));
     await Promise.resolve();
     expect(onInitialLoad).toHaveBeenCalledWith({});
+});
+
+function zonalSnapshot({ pending = false, docs = [], changes = [] } = {}) {
+    return { metadata: { fromCache: false, hasPendingWrites: pending },
+        forEach: fn => docs.forEach(fn), docChanges: () => changes };
+}
+
+test.each(['remote-device', 'this-device'])('replays a skipped change from confirmed contents (%s)', async deviceId => {
+    const { service, onSnapshot } = wireFirebase();
+    const initial = deferred();
+    const onModified = jest.fn();
+    service.subscribeToAttendanceZonal({ ...dates, onInitialLoad: () => initial.promise, onModified });
+    const deliver = onSnapshot.mock.calls[0][2];
+    deliver(zonalSnapshot());
+    const date = '2026-12-12';
+    const unconfirmed = { id: date, data: () => ({ deviceId, records: { e: { hoursWorked: 8 } } }) };
+    const confirmed = { id: date, data: () => ({ deviceId, records: { e: { hoursWorked: 10, notes: 'Histórica' } } }) };
+    deliver(zonalSnapshot({ pending: true, docs: [unconfirmed], changes: [{ type: 'added', doc: unconfirmed }] }));
+    expect(onModified).not.toHaveBeenCalled();
+    deliver(zonalSnapshot({ docs: [confirmed] }));
+    initial.resolve(true);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(onModified).toHaveBeenCalledTimes(1);
+    expect(onModified).toHaveBeenCalledWith(date, { e: { hoursWorked: 10, notes: 'Histórica' } });
+    deliver(zonalSnapshot({ docs: [confirmed] }));
+    expect(onModified).toHaveBeenCalledTimes(1);
+});
+
+test('a deferred removal is only delivered after the confirmed snapshot', () => {
+    const { service, onSnapshot } = wireFirebase();
+    const onRemoved = jest.fn();
+    service.subscribeToAttendanceZonal({ ...dates, onRemoved });
+    const deliver = onSnapshot.mock.calls[0][2];
+    const doc = { id: '2026-12-12', data: () => ({ deviceId: 'remote-device' }) };
+    deliver(zonalSnapshot({ pending: true, changes: [{ type: 'removed', doc }] }));
+    expect(onRemoved).not.toHaveBeenCalled();
+    deliver(zonalSnapshot());
+    expect(onRemoved).toHaveBeenCalledWith(doc.id);
 });
 
 test('a bounded Firebase read rejects partial cached results and stale sessions', async () => {

@@ -304,6 +304,8 @@ async function checkDateRenderRecovery(page) {
 
 async function checkWeeklyRangeFailure(page) {
     const result = await page.evaluate(async () => {
+        await window.selectDate('2026-11-16');
+        await window.changeAttendanceWeekSpan('1');
         const { default: db } = await import('/js/modules/services/IndexedDBService.js');
         const original = db.getAttendanceByDateRange;
         db.getAttendanceByDateRange = async () => { throw new Error('Fallo de lectura inyectado'); };
@@ -380,6 +382,68 @@ async function checkWeeklyRenderRecovery(page) {
         !document.querySelector('[data-attendance-surface]').inert);
     await page.evaluate(() => window.changeViewMode('day'));
     console.log('WEEKLY_RENDER_RECOVERY_PASS');
+}
+
+async function beginResizeAttendanceRead(page) {
+    await page.setViewport({ width: 800, height: 844 });
+    await page.evaluate(async () => {
+        await window.selectDate('2026-11-16');
+        await window.changeAttendanceWeekSpan('3');
+        const { default: db } = await import('/js/modules/services/IndexedDBService.js');
+        const key = 'emp-1-2026-11-30';
+        const date = '2026-11-30';
+        await db.update('attendance', { key, employeeId: 'emp-1', date, present: true, hoursWorked: 10,
+            overtimeHours: 2, notes: 'Nota histórica protegida', selectedPosition: 'pos-1', updatedAt: Date.now() });
+        const read = db.getAttendanceByDateRange;
+        const pendingReads = [];
+        const reads = [];
+        db.getAttendanceByDateRange = (start, end) => {
+            reads.push([start, end]);
+            return new Promise((resolve, reject) => pendingReads.push(() => read.call(db, start, end).then(resolve, reject)));
+        };
+        window.resizeAttendanceTest = { db, read, reads, pendingReads, key, date, pending: window.changeViewMode('week') };
+    });
+}
+
+async function readProtectedAttendance(page) {
+    return page.evaluate(async () => {
+        const { db, read, key, date } = window.resizeAttendanceTest;
+        const stored = (await read.call(db, date, date)).find(record => record.key === key);
+        const memory = window.App.state.attendance[key];
+        const fields = record => [record?.hoursWorked, record?.overtimeHours, record?.notes, record?.present];
+        return { stored: fields(stored), memory: fields(memory) };
+    });
+}
+
+async function checkAttendanceResize(browser, origin) {
+    const context = await browser.createBrowserContext();
+    const { page, errors } = await openApp(context, origin, { width: 800, height: 844 });
+    try {
+        await beginResizeAttendanceRead(page);
+        await page.waitForFunction(() => window.resizeAttendanceTest.pendingReads.length === 1);
+        await page.setViewport({ width: 1440, height: 844 });
+        await page.evaluate(() => { window.resizeAttendanceTest.pendingReads.shift()(); });
+        await page.waitForFunction(() => window.resizeAttendanceTest.pendingReads.length === 1);
+        const cell = '[data-att-action="handle-week-check"][data-emp-id="emp-1"][data-date-key="2026-11-30"]';
+        assert.equal(await page.$(cell), null, 'an unloaded historical date has no editable cell');
+        assert.equal(await page.$eval('[data-attendance-surface]', surface => surface.inert), true);
+        await page.evaluate(async () => {
+            const test = window.resizeAttendanceTest;
+            test.pendingReads.shift()();
+            await test.pending;
+            test.db.getAttendanceByDateRange = test.read;
+        });
+        await page.waitForSelector(cell);
+        assert.match(await page.$eval(cell, button => button.getAttribute('aria-label')), /^Opciones de asistencia/);
+        await page.$eval(cell, button => button.scrollIntoView({ block: 'center', inline: 'center' }));
+        await page.click(cell);
+        const original = [10, 2, 'Nota histórica protegida', true];
+        assert.deepEqual(await readProtectedAttendance(page), { stored: original, memory: original });
+        assert.deepEqual(errors, []);
+        console.log('ATTENDANCE_RESIZE_HISTORICAL_RECORD_PASS');
+    } finally {
+        await context.close();
+    }
 }
 
 async function checkDates(page) {
@@ -714,6 +778,7 @@ async function checkRichRecords(browser, origin) {
             assert.deepEqual(errors, []);
             await context.close();
         }
+        await checkAttendanceResize(browser, origin);
         await checkRichRecords(browser, origin);
         await checkDateButtons560(browser, origin);
     } finally {

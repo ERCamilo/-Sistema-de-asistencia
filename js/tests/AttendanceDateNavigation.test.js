@@ -34,7 +34,7 @@ function setup({ cached = false, deferRender = false, renderFailures = 0, viewMo
         eventBus: bus, getDateKey: date => date instanceof Date ? date.toISOString().slice(0, 10) : date,
         attendanceSubscriptionContext: () => 'session-and-dataset', showNotification: toast,
         auth: { currentUser: { uid: 'U' } }, peekEntityScope: () => scope,
-        selectedAttendanceRange: (date, selection) => ({ date, ...selection }), isSelectedAttendanceRangeCached: () => cached,
+        selectedAttendanceRange: (date, selection) => ({ date, startDate: '2026-12-10', endDate: '2026-12-12', ...selection }), isSelectedAttendanceRangeCached: () => cached,
         _ensureSelectedAttendanceRange: ensure, stateManager: { batchSetState: callback => callback(), silentSetState: updates => Object.assign(state, updates) },
         saveApplicationData: save, render
     };
@@ -113,6 +113,7 @@ test.each([false, true])('controls stay inert until the scheduled DOM render com
     const x = setup({ cached, deferRender: true });
     const pending = x.navigate('2026-12-10');
     x.finish(true);
+    await Promise.resolve();
     await Promise.resolve();
     expect(x.state.selectedDate).toBe('2026-12-10');
     expect(x.split.inert).toBe(true);
@@ -205,7 +206,7 @@ test.each([
     const pending = x.navigate(previous.selectedDate, options);
     expect(x.state).toEqual(previous);
     expect(x.save).not.toHaveBeenCalled();
-    expect(x.ensure).toHaveBeenCalledWith({ date: previous.selectedDate, viewMode, attendanceWeekSpan: '1', ...options });
+    expect(x.ensure).toHaveBeenCalledWith(expect.objectContaining({ date: previous.selectedDate, viewMode, attendanceWeekSpan: '1', ...options }));
     await x.navigate(previous.selectedDate, { attendanceWeekSpan: '2' });
     expect(x.ensure).toHaveBeenCalledTimes(1);
     x.finish(loaded);

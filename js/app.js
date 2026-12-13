@@ -93,8 +93,8 @@ import { purgeOrphanAttendance } from './modules/services/AttendanceCleanupRunne
 import { detectIncomingChanges } from './modules/services/IncomingChangeDetector.js';
 import { IncomingChangeModal } from './modules/ui/IncomingChangeModal.js';
 import { OutgoingConflictModal } from './modules/ui/OutgoingConflictModal.js';
-import { attendanceRetentionStart } from './modules/services/AttendanceRetentionPolicy.js';
-import { pauseCloudUpload, resumeCloudUpload, isSyncPaused, SYNC_PAUSE_ENABLED, isDownloadPaused, pauseCloudDownload, resumeCloudDownload, markRestoreDownloadPause, clearRestoreDownloadPause, healOrphanedRestorePause } from './modules/services/SyncPauseService.js';
+import { attendanceRetentionStart, HISTORICAL_ACCESS_RETENTION_MS } from './modules/services/AttendanceRetentionPolicy.js';
+import { pauseCloudUpload, resumeCloudUpload, isSyncPaused, SYNC_PAUSE_ENABLED, isDownloadPaused, pauseCloudDownload, resumeCloudDownload, getDownloadPauseRevision, markRestoreDownloadPause, clearRestoreDownloadPause, healOrphanedRestorePause } from './modules/services/SyncPauseService.js';
 import { prepareRestoredState } from './modules/services/RestorePrepare.js';
 import { mergeIncomingPositions, mergeIncomingLeaders } from './modules/services/CatalogIncomingMerge.js';
 import { mergeMainDataFromCloud } from './modules/services/MainDataCloudMerge.js';
@@ -2258,15 +2258,31 @@ function attendanceSubscriptionContext() {
     return JSON.stringify([getAttendanceReadContext(), stampDatasetEpochOptions().__datasetEpoch]);
 }
 
+let verifiedAttendanceRanges = [];
+let verifiedAttendanceContext;
+
+function attendanceRangeContext() {
+    return JSON.stringify([attendanceDateContext(), getDownloadPauseRevision(), isDownloadPaused()]);
+}
+
 function isSelectedAttendanceRangeCached(range) {
-    // La retención puede haber retirado de memoria un rango histórico ya confirmado.
+    const context = attendanceRangeContext();
+    if (verifiedAttendanceContext === context && verifiedAttendanceRanges.some(confirmed =>
+        confirmed.expires > Date.now() && attendanceRangeContains(confirmed, range))) return true;
+    // La retención puede retirar de memoria fechas que solo cubre la suscripción.
     return !isDownloadPaused() && range.startDate >= attendanceRetentionStart() && attendanceSubscription.covers(range);
 }
 
 async function _ensureSelectedAttendanceRange(range) {
     if (isSelectedAttendanceRangeCached(range)) return true;
+    const context = attendanceRangeContext();
     try {
         await ensureAttendanceRange(range.startDate, range.endDate, { requireComplete: true });
+        if (context !== attendanceRangeContext()) return false;
+        if (verifiedAttendanceContext !== context) verifiedAttendanceRanges = [];
+        verifiedAttendanceContext = context;
+        verifiedAttendanceRanges = [{ ...range, expires: Date.now() + HISTORICAL_ACCESS_RETENTION_MS },
+            ...verifiedAttendanceRanges].slice(0, 4);
         if (isDownloadPaused()) showNotification('Descarga pausada. Se muestran los datos guardados en este equipo.', 'info');
         return true;
     } catch (error) {
@@ -2444,6 +2460,35 @@ async function recoverAttendanceDate(previous, matches) {
     }
 }
 
+function attendanceRangeContains(confirmed, range) {
+    return confirmed.startDate <= range.startDate && confirmed.endDate >= range.endDate;
+}
+
+async function confirmVisibleAttendanceRange(date, selection, matches, range) {
+    while (matches()) {
+        if (!await _ensureSelectedAttendanceRange(range) || !matches()) return null;
+        const visible = selectedAttendanceRange(date, selection);
+        if (attendanceRangeContains(range, visible)) return range;
+        range = visible;
+        attendanceDateLocked = attendanceDateLoading = true;
+        setAttendanceDateBusy(true);
+    }
+    return null;
+}
+
+async function renderConfirmedAttendanceView(date, selection, matches, confirmed) {
+    while (matches()) {
+        await renderAttendanceDate();
+        if (!matches()) return false;
+        const visible = selectedAttendanceRange(date, selection);
+        if (attendanceRangeContains(confirmed, visible)) return true;
+        confirmed = await confirmVisibleAttendanceRange(date, selection, matches, visible);
+        attendanceDateLoading = false;
+        if (!confirmed) return false;
+    }
+    return false;
+}
+
 async function navigateAttendanceDate(nextDate, options = {}) {
     if (attendanceDatePending || attendanceDateRecovery) return;
     const context = attendanceDateContext();
@@ -2461,14 +2506,18 @@ async function navigateAttendanceDate(nextDate, options = {}) {
     attendanceDateLocked = needsRange;
     try {
         if (needsRange) setAttendanceDateBusy(true);
-        const ok = await _ensureSelectedAttendanceRange(range);
-        if (!ok || !matches(previous.selectedDate, previous)) return;
+        const confirmed = await confirmVisibleAttendanceRange(nextDate, target, () => matches(previous.selectedDate, previous), range);
+        if (!confirmed) return;
         attendanceDateLocked = true;
         setAttendanceDateBusy(true, needsRange);
         applyAttendanceDate(nextDate, options);
         attendanceDateLoading = false;
         try {
-            await renderAttendanceDate();
+            const rendered = await renderConfirmedAttendanceView(nextDate, target, () => matches(nextDate, target), confirmed);
+            if (!rendered) {
+                if (matches(nextDate, target)) await recoverAttendanceDate(previous, () => matches(nextDate, target));
+                return;
+            }
         } catch (error) {
             console.warn('No se pudo dibujar la selección de asistencia:', error);
             setAttendanceDateBusy(true, false);
@@ -2486,6 +2535,7 @@ async function navigateAttendanceDate(nextDate, options = {}) {
         if (wasLocked) setAttendanceDateBusy(Boolean(attendanceDateRecovery), false);
         if (!attendanceDateRecovery && focused?.isConnected && state.activeTab === 'attendance'
             && document.activeElement === document.body) focused.focus({ preventScroll: true });
+        if (document.querySelector('[data-attendance-range-status]')) render();
     }
 }
 
@@ -6953,21 +7003,55 @@ function App() {
         <button type="button" class="landscape-toggle-btn" data-app-fn="toggleBottomNav"
                 aria-label="Mostrar u ocultar menú">${shellIcon('menu')}</button>
         ${employeeFloatingCard.render()}${withFeatureCss('profile', EmployeeProfileModal())}
-        ${modal}${ContextMenu()}${ExportMenu()}${ImportFullModal()}
+        ${modal}${state.activeTab !== 'attendance' || isSelectedAttendanceRangeCached(selectedAttendanceRange(state.selectedDate)) ? ContextMenu() : ''}${ExportMenu()}${ImportFullModal()}
         ${withFeatureCss('voice-notes', NotesCenter() + NoteEditorModal())}`;
+}
+
+let requestedAttendanceView;
+let failedAttendanceView;
+
+function attendanceViewRequest(range) {
+    return JSON.stringify([attendanceRangeContext(), range.startDate, range.endDate]);
+}
+
+async function refreshVisibleAttendanceRange() {
+    if (attendanceDatePending || attendanceDateRecovery || requestedAttendanceView
+        || !state.isDataLoaded || state.activeTab !== 'attendance') return;
+    const range = selectedAttendanceRange(state.selectedDate);
+    const key = attendanceViewRequest(range);
+    if (failedAttendanceView === key || isSelectedAttendanceRangeCached(range)) return;
+    requestedAttendanceView = key;
+    try {
+        if (!await _ensureSelectedAttendanceRange(range)) failedAttendanceView = key;
+    } finally {
+        requestedAttendanceView = null;
+        render();
+    }
+}
+
+window.retryAttendanceViewRange = () => {
+    failedAttendanceView = null;
+    return refreshVisibleAttendanceRange();
+};
+
+function renderAttendanceTab() {
+    const range = selectedAttendanceRange(state.selectedDate);
+    if (state.isDataLoaded && !isSelectedAttendanceRangeCached(range)) {
+        const failed = failedAttendanceView === attendanceViewRequest(range);
+        if (!failed) queueMicrotask(refreshVisibleAttendanceRange);
+        return failed
+            ? '<div data-attendance-range-status><p role="alert">No se pudo cargar la asistencia del período visible.</p><button type="button" class="btn btn-primary" data-app-fn="retryAttendanceViewRange">Reintentar carga</button></div>'
+            : '<p data-attendance-range-status role="status">Cargando el período de asistencia…</p>';
+    }
+    const pageHeader = AttendancePageTitle();
+    if (state.viewMode === 'week') return `${pageHeader}${AttendanceTab()}`;
+    return `${pageHeader}<div class="attendance-split"><div class="attendance-main">${AttendanceTab()}</div>${usesAttendanceDetailPanel(window.innerWidth) ? AttendanceDetailPanel(payrollService) : ''}</div>`;
 }
 
 function renderActiveTab() {
     // ⚡ OPTIMIZACIÓN: Lazy loading con mapeo de tabs
     const tabMap = {
-        'attendance': () => {
-            // Split view (day view only — week view already uses full width).
-            // CSS in sidebar-shell.css makes this a 6fr/4fr grid at ≥1024px
-            // and stacks vertically (with the detail panel hidden) below.
-            const pageHeader = AttendancePageTitle();
-            if (state.viewMode === 'week') return `${pageHeader}${AttendanceTab()}`;
-            return `${pageHeader}<div class="attendance-split"><div class="attendance-main">${AttendanceTab()}</div>${usesAttendanceDetailPanel(window.innerWidth) ? AttendanceDetailPanel(payrollService) : ''}</div>`;
-        },
+        'attendance': renderAttendanceTab,
         'employees': () => EmployeesUI.EmployeesTab(),
         'positions': () => {
             state.employeeViewMode = 'positions';
@@ -7124,6 +7208,14 @@ document.addEventListener('focusin', event => {
 
 window.addEventListener('scroll', scheduleCompactControls, { passive: true });
 window.addEventListener('resize', scheduleCompactControls, { passive: true });
+window.matchMedia('(min-width: 1024px)').addEventListener('change', () => {
+    if (state.activeTab !== 'attendance') return;
+    if (state.isDataLoaded && !isSelectedAttendanceRangeCached(selectedAttendanceRange(state.selectedDate))) {
+        setAttendanceDateBusy(true, false);
+    }
+    render();
+});
+
 
 // [LEGACY ONBOARDING REMOVED — v2 live: ver modules/ui/onboarding/OnboardingPreview.js]
 
@@ -7330,8 +7422,7 @@ function applyZonalAttendanceChange(dateKey, records) {
             if (record.employeeId) window.updateEmployeeRow?.(record.employeeId);
         });
     } else if (state.activeTab === 'attendance' && state.viewMode === 'week') {
-        const week = getWeekDates(new Date(state.selectedDate));
-        if (week.some(d => getDateKey(d) === dateKey)) {
+        if (getPeriodViewDates().dates.includes(dateKey)) {
             recordList.forEach(record => {
                 if (record.employeeId) window.updateWeekRow?.(record.employeeId);
             });
@@ -8237,7 +8328,7 @@ function initBackToTop() {
     });
     eventBus.on('render:complete', () => {
         if (attendanceDateRecovery) finishAttendanceDateRecovery();
-        if (attendanceDateLocked) setAttendanceDateBusy(true, attendanceDateLoading);
+        setAttendanceDateBusy(attendanceDateLocked, attendanceDateLoading);
     });
     syncBackToTopForCurrentScroll();
 }
