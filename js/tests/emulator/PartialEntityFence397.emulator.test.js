@@ -636,6 +636,38 @@ suite('F02.4d: real Firestore transaction fence and account rules',()=>{
             local.db?.close();if(oldOwner===null)localStorage.removeItem(ownerKey);else localStorage.setItem(ownerKey,oldOwner);
         }
     });
+    test('remote employee snapshot projection preserves durable recovery and independently shows safe cloud employee',async()=>{
+        const {IDBFactory,IDBKeyRange}=require('fake-indexeddb');
+        globalThis.indexedDB=new IDBFactory();globalThis.IDBKeyRange=IDBKeyRange;
+        const a=client(),b=client();
+        let local,merge;
+        jest.isolateModules(()=>{
+            require('../../modules/data/firebase.js').__useDevice({firestore:a.firestore,uid:OWNER});
+            local=require('../../modules/services/IndexedDBService.js').indexedDBService;
+            merge=require('../../modules/services/EmployeesIncomingMerge.js').mergeIncomingEmployees;
+            local.dbName='restore-c1-projection-'+serial;
+        });
+        const ownerKey='asistencia_local_owner_uid',oldOwner=localStorage.getItem(ownerKey);
+        localStorage.setItem(ownerKey,OWNER);
+        try{
+            const person=(id,amount)=>({id,name:'Fixture '+id,updatedAt:2000,loans:[{id:'l',principal:1000,interestRate:0,status:'active',startDate:'2026-08-01',payments:[{id:'p',amount,date:'2026-08-15'}]}]});
+            const original=person('a',900),candidate=person('a',250),safe=person('b',100),missing=person('c',200);
+            await local.update('employees',original);
+            await local.enqueueRestoreBatch([{kind:'entities',employees:[candidate,missing],positions:[],leaders:[],schemaVersion:4}],OWNER,'projection-real');
+            for(const row of [candidate,safe,missing])await sdk.setDoc(sdk.doc(b.firestore,'users',OWNER,'employees',row.id),row);
+            const snapshot=await sdk.getDocsFromServer(sdk.collection(a.firestore,'users',OWNER,'employees'));
+            const remote=snapshot.docs.map(doc=>doc.data());
+            let projected;
+            await local.withRemoteRestoreProjection(['employees'],p=>{projected=p.entities('employees',[candidate,missing],remote,merge);});
+            expect(projected.find(e=>e.id==='a').loans[0].payments[0].amount).toBe(900);
+            expect(projected.find(e=>e.id==='b').loans[0].payments[0].amount).toBe(100);
+            expect(projected.some(e=>e.id==='c')).toBe(false);
+            expect(await local.get('employees','a')).toEqual(original);
+            expect(await local.get('employees','c')).toBeUndefined();
+        }finally{
+            local.db?.close();if(oldOwner===null)localStorage.removeItem(ownerKey);else localStorage.setItem(ownerKey,oldOwner);
+        }
+    });
     test('financial restore cash writer is idempotent, checks parent relations and rejects divergent amounts',async()=>{
         const a=client(),b=client();
         const p={id:'pc1',name:'Fixture'},period={id:'period1',projectId:p.id};

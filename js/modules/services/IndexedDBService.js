@@ -58,8 +58,10 @@ function protectedRestoreRecords(rows,storeName,owner){
             }
         }else if(storeName==='settings'&&['settings','mirror'].includes(row.kind))keys.add('app');
     }
-    return record=>keys.has(String(storeName==='attendance'||storeName==='settings'?record.key:record.id))||
+    const matches=record=>keys.has(String(storeName==='attendance'||storeName==='settings'?record.key:record.id))||
         (storeName==='attendance'&&identities.has(attendanceIdentity(record)));
+    matches.active=keys.size>0||identities.size>0;
+    return matches;
 }
 
 // A withheld day is admitted atomically: only missing or identical rows.
@@ -1097,6 +1099,77 @@ export class IndexedDBService {
      * @param {string} storeName - Nombre del store
      * @param {Array} records - Registros a guardar
      */
+    // Apply the synchronous memory projection while the readonly transaction
+    // still owns the queue/store snapshot. No awaited UI work in the callback.
+    async withRemoteRestoreProjection(fields,apply,{isCurrent=()=>true}={}){
+        if(!Array.isArray(fields)||fields.some(field=>!['employees','positions','leaders','settings'].includes(field))||
+            typeof apply!=='function')throw TypeError('Invalid remote projection');
+        const identity=captureWriterAuth(),owner=getLocalOwnerUid();
+        const current=()=>isCurrent()&&getLocalOwnerUid()===owner&&(!owner||owner===identity.expectedUid)&&
+            (identity.expectedUid?_isCapturedAuthCurrent(identity):captureWriterAuth().expectedUid==null);
+        const stale=()=>Object.assign(Error('Remote projection session changed'),{code:'stale-session'});
+        if(!current())throw stale();
+        await this.init();
+        if(!current())throw stale();
+        return new Promise((resolve,reject)=>{
+            const tx=this.db.transaction(['mainSyncOutbox',...new Set(fields)],'readonly');
+            let failure;
+            const abort=error=>{failure=error;try{tx.abort();}catch(_){}};
+            tx.onabort=()=>reject(failure||tx.error||Error('Remote projection aborted'));
+            tx.onerror=()=>{failure=failure||tx.error;};
+            tx.oncomplete=()=>current()?resolve():reject(stale());
+            const queue=tx.objectStore('mainSyncOutbox').getAll();
+            queue.onerror=()=>abort(queue.error);
+            queue.onsuccess=()=>{
+                try{
+                    if(!current())throw stale();
+                    const active=queue.result.some(row=>row.restoreId&&['pending','dead'].includes(row.status)&&
+                        (!owner||!row.ownerUid||row.ownerUid===owner));
+                    const predicates=new Map(fields.map(field=>[field,protectedRestoreRecords(queue.result,field,owner)]));
+                    const durable=new Map(),needed=[...predicates].filter(([,matches])=>matches.active);
+                    let remaining=needed.length;
+                    const publish=()=>{
+                        if(!current())throw stale();
+                        const projection={
+                            active,
+                            protects:(field,record)=>predicates.get(field)?.(record)===true,
+                            entities:(field,local,incoming,merge=(_local,remote)=>remote,{deferIds=new Set()}={})=>{
+                                const protectedRecord=predicates.get(field);
+                                if(!protectedRecord)throw Error('Unrequested projection field');
+                                const deferred=record=>deferIds.has(String(record?.id));
+                                const safe=record=>record&&!protectedRecord(record)&&!deferred(record);
+                                const merged=merge((local||[]).filter(safe),(incoming||[]).filter(safe));
+                                const byId=new Map(merged.filter(safe).map(item=>[String(item.id),item]));
+                                for(const item of local||[])if(deferred(item)&&!protectedRecord(item))byId.set(String(item.id),item);
+                                for(const item of durable.get(field)||[])if(!Number.isFinite(item.deletedAt))byId.set(String(item.id),item);
+                                return [...byId.values()];
+                            },
+                            settings:(local,incoming)=>{
+                                if(!predicates.get('settings')?.active)return {...local,...incoming};
+                                const row=durable.get('settings')?.find(item=>item.key==='app');
+                                if(!row)throw Error('Protected settings missing from durable storage');
+                                const {key,...settings}=row;return settings;
+                            },
+                            settingsProtected:predicates.get('settings')?.active===true
+                        };
+                        const result=apply(projection);
+                        if(result&&typeof result.then==='function')throw Error('Remote projection callback must be synchronous');
+                    };
+                    if(!remaining){publish();return;}
+                    for(const [field,matches] of needed){
+                        const read=tx.objectStore(field).getAll();
+                        read.onerror=()=>abort(read.error);
+                        read.onsuccess=()=>{try{
+                            if(!current())throw stale();
+                            durable.set(field,read.result.filter(matches));
+                            if(!--remaining)publish();
+                        }catch(error){abort(error);}};
+                    }
+                }catch(error){abort(error);}
+            };
+        });
+    }
+
     // Deferred remote persistence shares the restore queue transaction.
     // A read-then-write outside this transaction would race another tab's
     // recovery admission. Ordinary local edits retain their existing path.
@@ -2061,16 +2134,19 @@ export class IndexedDBService {
         });
     }
 
-    async saveState(state, options = {}) {
-        if(options.restoreAllProjects===true)return this.saveRestoreMainState(state,options);
-        if(options.remoteApply&&(options.clearFirst||options.clearAttendance))throw Error('Remote persistence cannot clear local stores');
-        const remoteIdentity=options.remoteApply?captureWriterAuth():null;
-        const remoteOwner=options.remoteApply?getLocalOwnerUid():null;
-        const ensureRemoteCurrent=()=>getLocalOwnerUid()===remoteOwner&&
-            (!remoteOwner||remoteOwner===remoteIdentity.expectedUid)&&
-            (remoteIdentity.expectedUid?_isCapturedAuthCurrent(remoteIdentity):captureWriterAuth().expectedUid==null)&&
+    _captureSaveBatchWriter(options){
+        if(!options.remoteApply)return (store,records)=>this.batchUpdate(store,records);
+        if(options.clearFirst||options.clearAttendance||options.restoreAllProjects)throw Error('Remote persistence cannot clear local stores or admit a restore');
+        const identity=captureWriterAuth(),owner=getLocalOwnerUid();
+        const current=()=>getLocalOwnerUid()===owner&&(!owner||owner===identity.expectedUid)&&
+            (identity.expectedUid?_isCapturedAuthCurrent(identity):captureWriterAuth().expectedUid==null)&&
             (!options.ensureRemoteCurrent||options.ensureRemoteCurrent());
-        const writeBatch=(store,records)=>options.remoteApply?this.batchUpdateRemote(store,records,ensureRemoteCurrent):this.batchUpdate(store,records);
+        return (store,records)=>this.batchUpdateRemote(store,records,current);
+    }
+
+    async saveState(state, options = {}) {
+        const writeBatch=this._captureSaveBatchWriter(options);
+        if(options.restoreAllProjects===true)return this.saveRestoreMainState(state,options);
         const stats = { employees: 0, positions: 0, leaders: 0, attendance: 0, deduplicated: 0, orphanWritesSkipped: 0 };
         const orphanWriteExclusions = { employees: new Set(), positions: new Set(), leaders: new Set(), attendance: new Set() };
         const writable = (storeName, keyOf) => record => !orphanWriteExclusions[storeName].has(keyOf(record));

@@ -1417,5 +1417,110 @@ test('C1b foreign recovery rows do not shield current owner and confirmed rows n
 test('C1b remote persistence never clears protected local data',async()=>{
     const original={id:'a',name:'original'};await db.update('employees',original);
     await expect(db.saveState({employees:[],positions:[],leaders:[],attendance:{}},{entityScope:{enabled:false},remoteApply:true,clearFirst:true})).rejects.toThrow();
+    await expect(db.saveState({employees:[],positions:[],leaders:[],attendance:{}},{entityScope:{enabled:false},remoteApply:true,restoreAllProjects:true})).rejects.toThrow();
     expect(await db.get('employees','a')).toEqual(original);
+});
+
+test('C1b2a projection keeps durable employee instead of candidate, protects absence and remote tombstone, permits independent record',async()=>{
+    const f=await b2Fixture();
+    await MainSyncStore.enqueueRestoreBatch(f.snapshot,{enabled:false},'fixture-A',{state:f.snapshot,options:f.options});
+    await db.enqueueRestoreBatch([{kind:'entities',employees:[{id:'missing',name:'withheld'}],positions:[],leaders:[],schemaVersion:4}],'fixture-A','withheld-memory');
+    const {mergeIncomingEmployees,resetIncomingMergeBaseline}=await import('../modules/services/EmployeesIncomingMerge.js');
+    resetIncomingMergeBaseline();
+    let projected;
+    await db.withRemoteRestoreProjection(['employees'],p=>{
+        projected=p.entities('employees',[f.candidate,{id:'missing',name:'provisional'}],
+            [{...f.candidate,deletedAt:999},{id:'missing',name:'remote'},{id:'c',name:'independent'}],mergeIncomingEmployees);
+    });
+    expect(projected).toEqual(expect.arrayContaining([f.existing,f.safe,{id:'c',name:'independent'}]));
+    expect(projected.some(e=>e.id==='missing')).toBe(false);
+    expect(projected.find(e=>e.id==='a').loans[0].payments[0].amount).toBe(900);
+});
+test('C1b2a protected omission preserves durable record even with empty mirror snapshot',async()=>{
+    await db.update('positions',{id:'p',name:'local'});
+    await db.update('settings',{key:'app',baseHours:10});
+    await db.enqueueRestoreBatch([{kind:'entities',employees:[],positions:[{id:'p',name:'candidate'}],leaders:[],schemaVersion:4},{kind:'settings',settings:{baseHours:8}}],'fixture-A','protected-projection');
+    await db.withRemoteRestoreProjection(['positions','settings'],p=>{
+        expect(p.entities('positions',[{id:'p',name:'stale'}],[])).toEqual([{id:'p',name:'local'}]);
+        expect(p.settings({baseHours:1},{baseHours:8})).toEqual({baseHours:10});
+        expect(p.active).toBe(true);
+    });
+});
+test('C1b2a projection rejects auth ABA before calling memory apply',async()=>{
+    const apply=jest.fn(),init=db.init.bind(db);
+    jest.spyOn(db,'init').mockImplementationOnce(async()=>{await init();auth.currentUser={uid:'fixture-B'};auth.currentUser={uid:'fixture-A'};});
+    await expect(db.withRemoteRestoreProjection(['employees'],apply)).rejects.toMatchObject({code:'stale-session'});
+    expect(apply).not.toHaveBeenCalled();
+});
+test('C1b2a projection reads latest recovery admitted by another connection before applying',async()=>{
+    const local={id:'a',name:'original'},peer=new IndexedDBService(dbName);
+    await db.update('employees',local);await peer.init();
+    const init=db.init.bind(db);
+    jest.spyOn(db,'init').mockImplementationOnce(async()=>{await init();await peer.enqueueRestoreBatch([{kind:'entities',employees:[local],positions:[],leaders:[],schemaVersion:4}],'fixture-A','cross-tab-projection');});
+    try{
+        await db.withRemoteRestoreProjection(['employees'],p=>expect(p.entities('employees',[],[{id:'a',name:'remote'}])).toEqual([local]));
+    }finally{peer.db.close();}
+});
+test('C1b2a projection defers merge marker without reviving missing protected record or hiding independent update',async()=>{
+    await db.update('employees',{id:'target',name:'durable'});
+    await db.enqueueRestoreBatch([{kind:'entities',employees:[{id:'target',name:'candidate'}],positions:[],leaders:[],schemaVersion:4}],'fixture-A','merge-marker-projection');
+    const local=[{id:'source',name:'local copy'},{id:'target',name:'stale memory'}];
+    const remote=[{id:'source',mergedIntoId:'target',deletedAt:100},{id:'target',name:'remote'},{id:'b',name:'safe'}];
+    await db.withRemoteRestoreProjection(['employees'],p=>{
+        const merge=jest.fn((_local,incoming)=>incoming);
+        const result=p.entities('employees',local,remote,merge,{deferIds:new Set(['source'])});
+        expect(merge).toHaveBeenCalledWith([], [{id:'b',name:'safe'}]);
+        expect(result).toEqual([{id:'b',name:'safe'},{id:'source',name:'local copy'},{id:'target',name:'durable'}]);
+    });
+});
+test('C1b2a projection releases after ACK and ignores foreign protected rows',async()=>{
+    const local={id:'a',name:'local'};
+    await db.update('employees',local);
+    await db.enqueueRestoreBatch([{kind:'entities',employees:[local],positions:[],leaders:[],schemaVersion:4}],'fixture-B','foreign-projection');
+    const project=()=>db.withRemoteRestoreProjection(['employees'],p=>{
+        expect(p.active).toBe(false);
+        expect(p.entities('employees',[local],[{id:'a',name:'remote'}])).toEqual([{id:'a',name:'remote'}]);
+    });
+    await project();
+    const receipt=await db.enqueueRestoreBatch([{kind:'entities',employees:[local],positions:[],leaders:[],schemaVersion:4}],'fixture-A','confirmed-projection');
+    await MainSyncStore.flush({...guards(),saveEntities:jest.fn().mockResolvedValue()});
+    expect(await MainSyncStore.confirmRestoreOperation(receipt.restoreId,'fixture-A')).toBe(true);
+    await project();
+});
+test('C1b2a pending settings without durable original fail closed',async()=>{
+    await db.enqueueRestoreBatch([{kind:'settings',settings:{baseHours:8}}],'fixture-A','missing-settings-projection');
+    await expect(db.withRemoteRestoreProjection(['settings'],p=>p.settings({baseHours:10},{baseHours:8}))).rejects.toThrow('Protected settings missing');
+});
+test.each(['Employees','Positions','Leaders'])('C1b2a %s listener invalidates old callback and stale asynchronous apply',async kind=>{
+    const services={
+        Employees:()=>import('../modules/services/EmployeesLiveSync.js'),
+        Positions:()=>import('../modules/services/PositionsLiveSync.js'),
+        Leaders:()=>import('../modules/services/LeadersLiveSync.js')
+    };
+    const live=(await services[kind]())[kind+'LiveSync'];live.stop();
+    let oldCallback,newCallback,release;
+    const gate=new Promise(resolve=>{release=resolve;});
+    const applied=[];
+    try{
+        live.start({subscribe:cb=>{oldCallback=cb;return ()=>{};},onApply:async(data,current)=>{await gate;if(current())applied.push(data);}});
+        oldCallback('old');
+        live.stop();
+        live.start({subscribe:cb=>{newCallback=cb;return ()=>{};},onApply:(data,current)=>{if(current())applied.push(data);}});
+        oldCallback('late');newCallback('new');release();
+        await gate;await Promise.resolve();
+        expect(applied).toEqual(['new']);
+    }finally{live.stop();}
+});
+test('C1b2a stopping an unresolved asynchronous employee callback releases its echo guard',async()=>{
+    const {EmployeesLiveSync:live}=await import('../modules/services/EmployeesLiveSync.js');
+    jest.useFakeTimers();
+    let callback;
+    try{
+        live.stop();
+        live.start({subscribe:cb=>{callback=cb;return ()=>{};},onApply:()=>new Promise(()=>{})});
+        callback([]);
+        expect(window._isApplyingRemoteData).toBe(true);
+        live.stop();jest.advanceTimersByTime(501);
+        expect(window._isApplyingRemoteData).toBe(false);
+    }finally{live.stop();jest.useRealTimers();}
 });

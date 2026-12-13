@@ -23,6 +23,7 @@
  */
 
 let _unsubscribe = null;
+let _generation=0,_applySequence=0,_guardActive=false;
 
 // Ventana de "ignorar mis propias escrituras" tras aplicar un cambio remoto.
 // El listener parent (mirror sync) ya usa 500ms; nos alineamos con ese valor.
@@ -49,25 +50,24 @@ export const EmployeesLiveSync = {
             return true;
         }
 
+        const generation=++_generation;
         try {
             _unsubscribe = subscribe((employees) => {
-                // Activar guard para que la siguiente escritura no rebote.
+                if(generation!==_generation)return;
+                const sequence=++_applySequence;
+                const current=()=>generation===_generation&&sequence===_applySequence;
+                const release=()=>{
+                    if(typeof window!=='undefined')setTimeout(()=>{
+                        if(sequence===_applySequence){window._isApplyingRemoteData=false;_guardActive=false;}
+                    },ECHO_GUARD_MS);
+                };
+                const failed=e=>{if(current())console.error('EmployeesLiveSync.onApply error:',e);};
                 try {
-                    if (typeof window !== 'undefined') {
-                        window._isApplyingRemoteData = true;
-                    }
-                    onApply(employees);
-                } catch (e) {
-                    console.error('❌ EmployeesLiveSync.onApply error:', e);
-                } finally {
-                    // Devolver flag a false tras un margen — alineado con el
-                    // listener parent del mirror sync.
-                    if (typeof window !== 'undefined') {
-                        setTimeout(() => {
-                            window._isApplyingRemoteData = false;
-                        }, ECHO_GUARD_MS);
-                    }
-                }
+                    if(typeof window!=='undefined'){window._isApplyingRemoteData=true;_guardActive=true;}
+                    const result=onApply(employees,current);
+                    if(result&&typeof result.then==='function')Promise.resolve(result).catch(failed).finally(release);
+                    else release();
+                }catch(e){failed(e);release();}
             });
             return true;
         } catch (e) {
@@ -81,6 +81,13 @@ export const EmployeesLiveSync = {
      * Cancela la suscripción activa, si la hay.
      */
     stop() {
+        _generation++;
+        if(_guardActive&&typeof window!=='undefined'){
+            const sequence=_applySequence;
+            setTimeout(()=>{
+                if(sequence===_applySequence&&_guardActive){window._isApplyingRemoteData=false;_guardActive=false;}
+            },ECHO_GUARD_MS);
+        }
         if (typeof _unsubscribe === 'function') {
             try { _unsubscribe(); } catch (e) { console.warn('Error al desuscribir:', e); }
         }

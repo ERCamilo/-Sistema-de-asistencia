@@ -81,7 +81,9 @@ import { sanitizeExportConfig } from './modules/services/ExportConfigSanitizer.j
 import { buildProjectBackupManifest, diagnoseProjectBackup } from './modules/services/ProjectBackupManifest.js';
 import { EmployeesLiveSync } from './modules/services/EmployeesLiveSync.js';
 import { handleRemoteSettings } from './modules/services/SettingsLiveSync.js';
-import { mergeIncomingEmployees } from './modules/services/EmployeesIncomingMerge.js';
+import { isDetachedRestoreSyncBlocked } from './modules/services/DetachedRestoreGuard.js';
+import { isMergedAway } from './modules/features/employees/EmployeeMergeRegistry.js';
+import { mergeIncomingEmployees, resetIncomingMergeBaseline } from './modules/services/EmployeesIncomingMerge.js';
 import { translateError } from './modules/services/ErrorTranslator.js';
 import { logError, getAllErrors, formatErrorLogAsText } from './modules/services/ErrorLog.js';
 import { recordSanitizeRound } from './modules/services/SanitizeLoopBreaker.js';
@@ -8267,7 +8269,7 @@ function _initOutgoingConflictGuard() {
                 });
             }
             // A0.5 G2–G5: aislamiento por uid — limpiar scope/colas/listeners al cambiar de cuenta o cerrar sesión
-            { const _prevUid=_lastAuthUid; const _nextUid=user?String(user.uid):null; const _isSwitch=!!(_prevUid&&_nextUid&&_prevUid!==_nextUid); const _isLogout=!!(_prevUid&&!_nextUid); if(_isSwitch||_isLogout){ try{PayrollClosureLiveSync.stop()}catch(_){} try{resetEntityScope()}catch(_){} try{await MainSyncStore.clearForAuthTransition()}catch(_){} if(!_isCurrentAuthCallback())return; try{if(typeof _mirrorUnsub==='function')_mirrorUnsub()}catch(_){} try{if(typeof _settingsUnsub==='function')_settingsUnsub()}catch(_){} try{if(typeof window._attendanceUnsubscribe==='function')window._attendanceUnsubscribe()}catch(_){} try{if(typeof EmployeesLiveSync.stop==='function')EmployeesLiveSync.stop()}catch(_){} try{if(typeof PositionsLiveSync.stop==='function')PositionsLiveSync.stop()}catch(_){} try{if(typeof LeadersLiveSync.stop==='function')LeadersLiveSync.stop()}catch(_){} try{stopProjectCatalogLiveSync()}catch(_){} try{await window.stopPettyCashSync?.()}catch(_){} if(!_isCurrentAuthCallback())return; _mirrorUnsub=null;_settingsUnsub=null; if(typeof window._attendanceUnsubscribe!=='undefined')window._attendanceUnsubscribe=null; if(typeof window._currentSubRange!=='undefined')window._currentSubRange=null; if(_isSwitch){ try{localStorage.removeItem('asistencia_default_project_id')}catch(_){} try{localStorage.removeItem('asistencia_active_project_id')}catch(_){} try{localStorage.removeItem('migration.projectAdoption.v1')}catch(_){} } } _lastAuthUid=_nextUid; if(!user) try{PayrollClosureLiveSync.stop()}catch(_){} }
+            { const _prevUid=_lastAuthUid; const _nextUid=user?String(user.uid):null; const _isSwitch=!!(_prevUid&&_nextUid&&_prevUid!==_nextUid); const _isLogout=!!(_prevUid&&!_nextUid); if(_isSwitch||_isLogout){ try{PayrollClosureLiveSync.stop()}catch(_){} try{resetEntityScope()}catch(_){} try{await MainSyncStore.clearForAuthTransition()}catch(_){} if(!_isCurrentAuthCallback())return; try{if(typeof _mirrorUnsub==='function')_mirrorUnsub()}catch(_){} try{if(typeof _settingsUnsub==='function')_settingsUnsub()}catch(_){} try{if(typeof window._attendanceUnsubscribe==='function')window._attendanceUnsubscribe()}catch(_){} try{if(typeof EmployeesLiveSync.stop==='function')EmployeesLiveSync.stop(); resetIncomingMergeBaseline(); mergeIncomingPositions.resetBaseline(); mergeIncomingLeaders.resetBaseline()}catch(_){} try{if(typeof PositionsLiveSync.stop==='function')PositionsLiveSync.stop()}catch(_){} try{if(typeof LeadersLiveSync.stop==='function')LeadersLiveSync.stop()}catch(_){} try{stopProjectCatalogLiveSync()}catch(_){} try{await window.stopPettyCashSync?.()}catch(_){} if(!_isCurrentAuthCallback())return; _mirrorUnsub=null;_settingsUnsub=null; if(typeof window._attendanceUnsubscribe!=='undefined')window._attendanceUnsubscribe=null; if(typeof window._currentSubRange!=='undefined')window._currentSubRange=null; if(_isSwitch){ try{localStorage.removeItem('asistencia_default_project_id')}catch(_){} try{localStorage.removeItem('asistencia_active_project_id')}catch(_){} try{localStorage.removeItem('migration.projectAdoption.v1')}catch(_){} } } _lastAuthUid=_nextUid; if(!user) try{PayrollClosureLiveSync.stop()}catch(_){} }
             state.syncStatus = user ? 'synced' : 'idle';
             render(); // Actualización inmediata de UI (Perfil/SyncStatus)
 
@@ -8534,35 +8536,29 @@ function _initOutgoingConflictGuard() {
                         console.warn('⚠️ Migración/carga con error, usando fallback legacy:', loaderResult.error);
                     }
 
-                    // ⚡ FIX: Asegurar instancias correctas de clase
-                    let newEmployees = dedup(loaderResult.employees || state.employees);
-                    if (typeof Employee !== 'undefined') {
-                        newEmployees = newEmployees.map(e => e instanceof Employee ? e : new Employee(e));
-                    }
-
-                    const _prevIconSetMirror = state.settings?.iconSet;
-                    state.settings = { ...state.settings, ...remoteData.settings };
-                    // Mismo motivo que el listener de settings per-doc: el
-                    // registry de iconos vive fuera de state y no se entera
-                    // solo del merge (field test 2026-07-19).
-                    if (state.settings?.iconSet && state.settings.iconSet !== _prevIconSetMirror) {
-                        applyIconSet(state.settings.iconSet);
-                    }
-                    // Propagar schemaVersion al state local para que las escrituras
-                    // (saveFullState) sepan tomar el camino granular.
-                    const effectiveSchemaVersion = loaderResult.migrated
-                        ? TARGET_SCHEMA_VERSION
-                        : (typeof remoteData.schemaVersion === 'number' ? remoteData.schemaVersion : state.settings.schemaVersion);
-                    if (typeof effectiveSchemaVersion === 'number') {
-                        state.settings.schemaVersion = effectiveSchemaVersion;
-                    }
-                    state.employees = newEmployees;
-                    // ⚡ Schema v3: cargos y líderes vienen de su fuente granular
-                    // (subcolección si schemaVersion>=3, arreglo legacy si no),
-                    // resuelta por el loader. NO leer de remoteData directamente:
-                    // a partir de v3 el parent doc ya no recibe estos arreglos.
-                    state.positions = dedup(loaderResult.positions || remoteData.positions || state.positions);
-                    state.leaders = dedup(loaderResult.leaders || remoteData.leaders || state.leaders);
+                    let restoreProjectionActive=false;
+                    const projectionCurrent=()=>_isCurrentAuthCallback()&&!isDownloadPaused()&&!isLocalDataWipeInProgress()&&!isDetachedRestoreSyncBlocked();
+                    await indexedDBService.withRemoteRestoreProjection(['employees','positions','leaders','settings'],projection=>{
+                        restoreProjectionActive=projection.active;
+                        const newEmployees=projection.entities('employees',state.employees,dedup(loaderResult.employees || state.employees));
+                        const newPositions=projection.entities('positions',state.positions,dedup(loaderResult.positions || remoteData.positions || state.positions));
+                        const newLeaders=projection.entities('leaders',state.leaders,dedup(loaderResult.leaders || remoteData.leaders || state.leaders));
+                        const newSettings=projection.settings(state.settings,remoteData.settings);
+                        if(!projection.settingsProtected){
+                            const effectiveSchemaVersion=loaderResult.migrated?TARGET_SCHEMA_VERSION:
+                                (typeof remoteData.schemaVersion==='number'?remoteData.schemaVersion:newSettings.schemaVersion);
+                            if(typeof effectiveSchemaVersion==='number')newSettings.schemaVersion=effectiveSchemaVersion;
+                        }
+                        const previousIconSet=state.settings?.iconSet;
+                        stateManager.batchSetState(()=>{
+                            state.settings=newSettings;
+                            state.employees=typeof Employee!=='undefined'?newEmployees.map(e=>e instanceof Employee?e:new Employee(e)):newEmployees;
+                            state.positions=newPositions;
+                            state.leaders=newLeaders;
+                        });
+                        if(state.settings?.iconSet&&state.settings.iconSet!==previousIconSet)applyIconSet(state.settings.iconSet);
+                    },{isCurrent:projectionCurrent});
+                    if(!projectionCurrent())throw Object.assign(Error('Mirror projection cancelled'),{code:'stale-session'});
 
                     // ⚡ FASE 2.1: si ya migramos al modelo per-doc, abrir el
                     // listener en tiempo real sobre la subcolección de empleados
@@ -8572,31 +8568,30 @@ function _initOutgoingConflictGuard() {
                     if (state.settings.schemaVersion >= 2) {
                         EmployeesLiveSync.start({
                             subscribe: (cb) => EmployeeRepository.subscribe(cb),
-                            onApply: (emps) => {
-                                if (isDownloadPaused()) { debug.log('⏸️ Descarga pausada — LiveSync empleados ignorado.'); return; }
-                                // Fase 2 U2: fusión por-registro en vez de reemplazo mayorista —
-                                // un cambio remoto a OTRO empleado ya no pisa ediciones locales
-                                // (préstamos, adelantos, etc.) todavía no subidas. Ver
-                                // EmployeesIncomingMerge.js para las reglas de LWW + detección
-                                // de borrado remoto.
-                                // Copias ya fusionadas (lápida con mergedIntoId o registro
-                                // local): se unen a su empleado en vez de volver como nuevas.
-                                const { incoming, absorbed } = absorbIncomingMergeMarkers(emps || []);
-                                const merged = mergeIncomingEmployees(state.employees, incoming);
-                                if (absorbed > 0) persistDuplicateResolution().catch(e => console.warn('⚠️ No se pudo guardar la fusión recibida:', e));
-                                state.employees = (typeof Employee !== 'undefined')
-                                    ? merged.map(e => e instanceof Employee ? e : new Employee(e))
-                                    : merged;
-                                debug.log(`📡 LiveSync: aplicada lista de ${state.employees.length} empleado(s) desde la nube (merge por-registro)`);
-                                if (typeof render === 'function') render();
-                                void employeePhotoService.reconcileEmployeePhotoSignals(state.employees)
-                                    .then(results => {
-                                        const changed = results.some(result =>
-                                            result.status === 'fulfilled'
-                                            && ['updated', 'deleted'].includes(result.value?.status)
-                                        );
-                                        if (changed && typeof render === 'function') render();
-                                    });
+                            onApply: async (emps,listenerCurrent=()=>true) => {
+                                const current=()=>projectionCurrent()&&listenerCurrent();
+                                if(!current())return;
+                                let absorbed=0;
+                                await indexedDBService.withRemoteRestoreProjection(['employees'],projection=>{
+                                    // Automatic duplicate absorption can mutate both employees and attendance.
+                                    // Defer merge markers while any recovery group remains unresolved.
+                                    let merged;
+                                    if(projection.active){
+                                        const deferIds=new Set((emps||[]).filter(e=>e?.mergedIntoId||isMergedAway(e?.id)).map(e=>String(e.id)));
+                                        merged=projection.entities('employees',state.employees,emps,mergeIncomingEmployees,{deferIds});
+                                    }else{
+                                        const {incoming,absorbed:count}=absorbIncomingMergeMarkers(emps||[]);
+                                        absorbed=count;
+                                        merged=mergeIncomingEmployees(state.employees,incoming);
+                                    }
+                                    state.employees=typeof Employee!=='undefined'?merged.map(e=>e instanceof Employee?e:new Employee(e)):merged;
+                                },{isCurrent:current});
+                                if(!current())return;
+                                if(absorbed>0)persistDuplicateResolution().catch(e=>console.warn('No se pudo guardar la fusión recibida:',e));
+                                if(typeof render==='function')render();
+                                void employeePhotoService.reconcileEmployeePhotoSignals(state.employees).then(results=>{
+                                    if(current()&&results.some(r=>r.status==='fulfilled'&&['updated','deleted'].includes(r.value?.status))&&typeof render==='function')render();
+                                }).catch(e=>console.warn('No se pudo reconciliar fotos:',e));
                             }
                         });
                     }
@@ -8606,31 +8601,26 @@ function _initOutgoingConflictGuard() {
                     if (state.settings.schemaVersion >= 3) {
                         PositionsLiveSync.start({
                             subscribe: (cb) => PositionRepository.subscribe(cb),
-                            onApply: (positions) => {
-                                if (isDownloadPaused()) { debug.log('⏸️ Descarga pausada — LiveSync cargos ignorado.'); return; }
-                                // Incidente 2026-07-11: el reemplazo mayorista
-                                // (state.positions = lista de la nube) dejaba que
-                                // una nube envenenada/parcial pisara el catálogo
-                                // local sano. Fusión por registro con LWW + línea
-                                // de base (ver CatalogIncomingMerge.js).
-                                const merged = dedup(mergeIncomingPositions(state.positions, positions || []));
-                                state.positions = (typeof Position !== 'undefined')
-                                    ? merged.map(p => p instanceof Position ? p : new Position(p))
-                                    : merged;
-                                debug.log(`📡 LiveSync: aplicada lista de ${state.positions.length} cargo(s) desde la nube (merge por-registro)`);
-                                if (typeof render === 'function') render();
+                            onApply: async (positions,listenerCurrent=()=>true) => {
+                                const current=()=>projectionCurrent()&&listenerCurrent();
+                                if(!current())return;
+                                await indexedDBService.withRemoteRestoreProjection(['positions'],projection=>{
+                                    const merged=dedup(projection.entities('positions',state.positions,positions,(local,incoming)=>mergeIncomingPositions(local,incoming)));
+                                    state.positions=typeof Position!=='undefined'?merged.map(item=>item instanceof Position?item:new Position(item)):merged;
+                                },{isCurrent:current});
+                                if(current()&&typeof render==='function')render();
                             }
                         });
                         LeadersLiveSync.start({
                             subscribe: (cb) => LeaderRepository.subscribe(cb),
-                            onApply: (leaders) => {
-                                if (isDownloadPaused()) { debug.log('⏸️ Descarga pausada — LiveSync líderes ignorado.'); return; }
-                                const merged = dedup(mergeIncomingLeaders(state.leaders, leaders || []));
-                                state.leaders = (typeof Leader !== 'undefined')
-                                    ? merged.map(l => l instanceof Leader ? l : new Leader(l))
-                                    : merged;
-                                debug.log(`📡 LiveSync: aplicada lista de ${state.leaders.length} líder(es) desde la nube (merge por-registro)`);
-                                if (typeof render === 'function') render();
+                            onApply: async (leaders,listenerCurrent=()=>true) => {
+                                const current=()=>projectionCurrent()&&listenerCurrent();
+                                if(!current())return;
+                                await indexedDBService.withRemoteRestoreProjection(['leaders'],projection=>{
+                                    const merged=dedup(projection.entities('leaders',state.leaders,leaders,(local,incoming)=>mergeIncomingLeaders(local,incoming)));
+                                    state.leaders=typeof Leader!=='undefined'?merged.map(item=>item instanceof Leader?item:new Leader(item)):merged;
+                                },{isCurrent:current});
+                                if(current()&&typeof render==='function')render();
                             }
                         });
                     }
@@ -8640,18 +8630,21 @@ function _initOutgoingConflictGuard() {
                     }
 
                     // 🛡️ Sanitización post-sincronización (Evita que la nube traiga basura vieja)
-                    if (sanitizePositions(state)) {
-                        invalidateAllStats(); // positionId remap → stats stale (sin rebuild de índice)
-                        debug.log('🧹 Datos de la nube sanitizados localmente.');
+                    if (!restoreProjectionActive) {
+                        if (sanitizePositions(state)) {
+                            invalidateAllStats(); // positionId remap → stats stale (sin rebuild de índice)
+                            debug.log('🧹 Datos de la nube sanitizados localmente.');
+                        }
                     }
 
                     _applyMirrorTimer = setTimeout(async () => {
                         if (_applyOwner !== _authStartupGuard.getGeneration()) return;
                         window._isApplyingRemoteData = false;
+                        if(!projectionCurrent()){window._pendingRemoteSave=false;return;}
                         if (window._pendingRemoteSave) {
                             window._pendingRemoteSave = false;
-                            saveToIndexedDB({remoteApply:true,ensureRemoteCurrent:_isCurrentAuthCallback})
-                                .then(ok => {if(ok&&_isCurrentAuthCallback())return purgeMergedPositionsFromLocalStore();})
+                            saveToIndexedDB({remoteApply:true,ensureRemoteCurrent:projectionCurrent})
+                                .then(ok => {if(ok&&_isCurrentAuthCallback()&&!restoreProjectionActive)return purgeMergedPositionsFromLocalStore();})
                                 .catch(e => console.warn('⚠️ Error persistiendo datos remotos localmente:', e));
                         }
 
@@ -8666,6 +8659,7 @@ function _initOutgoingConflictGuard() {
                         // recordSanitizeRound corta la re-subida si este guard corrige
                         // sin converger demasiadas rondas seguidas (episodio registrado
                         // en el ErrorLog). Una ronda con 0 correcciones lo resetea.
+                        if(restoreProjectionActive)return;
                         const remoteFixes = await validateDataIntegrity('post-mirror');
                         if (recordSanitizeRound(remoteFixes)) {
                             debug.log(`🛡️ Mirror sync: ${remoteFixes} orphan(s) sanitized after remote apply`);
@@ -8728,34 +8722,25 @@ function _initOutgoingConflictGuard() {
                 // espejo. El filtro de eco (lastChangedBy === deviceId) ya
                 // ocurre DENTRO de FirebaseService.subscribeToSettings, mismo
                 // criterio que subscribeToChanges.
-                _settingsUnsub = FirebaseService.subscribeToSettings((settingsDoc) => {
-                    if (!_isCurrentAuthCallback()) return;
-                    if (!settingsDoc) return;
-                    debug.log('📡 Cambio detectado en settings (doc per-registro)...');
-
-                    // Fase 2B U2 (fix cobertura): la decisión accept/reject +
-                    // el merge whole-object viven en SettingsLiveSync.js,
-                    // testeados de forma aislada (SettingsLiveSyncTests.js).
-                    const _prevIconSet = state.settings?.iconSet;
-                    const result = handleRemoteSettings({
-                        remoteDoc: settingsDoc,
-                        state,
-                        lastKnownMirrorTs: outgoingWatermarkCache.get().mirrorTs,
-                        batchSetState: (cb) => stateManager.batchSetState(cb),
-                        deps: { debugLog: debug.log }
-                    });
-
-                    outgoingWatermarkCache.setSettingsDocTs(result.settingsDocTs);
-
-                    // El registry de iconos vive FUERA de state (IconSystem +
-                    // localStorage): el merge remoto solo escribe
-                    // state.settings.iconSet y el receptor seguiría dibujando
-                    // el set viejo hasta el próximo reload (field test
-                    // 2026-07-19). Sin asignar el retorno: normalizar acá
-                    // sería una escritura directa a state fuera de batch.
-                    if (result.accepted && state.settings?.iconSet && state.settings.iconSet !== _prevIconSet) {
-                        applyIconSet(state.settings.iconSet);
-                    }
+                _settingsUnsub = FirebaseService.subscribeToSettings(async (settingsDoc) => {
+                    const current=()=>_isCurrentAuthCallback()&&!isDownloadPaused()&&!isLocalDataWipeInProgress()&&!isDetachedRestoreSyncBlocked();
+                    if(!settingsDoc||!current())return;
+                    try{
+                        await indexedDBService.withRemoteRestoreProjection(['settings'],projection=>{
+                            const previousIconSet=state.settings?.iconSet;
+                            if(projection.settingsProtected){
+                                stateManager.batchSetState(()=>{state.settings=projection.settings(state.settings,settingsDoc.settings);});
+                            }
+                            const result=handleRemoteSettings({
+                                remoteDoc:settingsDoc,state,
+                                lastKnownMirrorTs:outgoingWatermarkCache.get().mirrorTs,
+                                batchSetState:cb=>stateManager.batchSetState(cb),
+                                deps:{debugLog:debug.log,shouldAcceptRemote:projection.settingsProtected?()=>false:undefined}
+                            });
+                            outgoingWatermarkCache.setSettingsDocTs(result.settingsDocTs);
+                            if(state.settings?.iconSet&&state.settings.iconSet!==previousIconSet)applyIconSet(state.settings.iconSet);
+                        },{isCurrent:current});
+                    }catch(error){if(current())console.warn('No se pudo aplicar settings remotos:',error);}
                 });
 
                 // ⚡ OPTIMIZACIÓN ZONAL & FASE 3: Suscripción Dinámica por Rango
