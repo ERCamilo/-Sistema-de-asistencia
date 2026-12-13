@@ -6,10 +6,12 @@ describe('recursos offline del rediseño de Personal', () => {
 
     test('precarga la hoja de estilos enlazada por la aplicación', () => {
         const indexHtml = fs.readFileSync(path.join(projectRoot, 'index.html'), 'utf8');
-        const serviceWorker = fs.readFileSync(path.join(projectRoot, 'sw.js'), 'utf8');
+        const manifest = fs.readFileSync(path.join(projectRoot, 'sw-precache-manifest.js'), 'utf8');
+        const loader = fs.readFileSync(path.join(projectRoot, 'js/modules/utils/LazyCss.js'), 'utf8');
 
         expect(indexHtml).toContain('href="css/personnel.css"');
-        expect(serviceWorker).toContain("'./css/personnel.css'");
+        expect(manifest).toContain('"./css/personnel.css"');
+        expect(loader).toContain("'personnel.css'");
     });
 
     test('mantiene las rutas del manifest dentro del origen que sirve la aplicación', () => {

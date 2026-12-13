@@ -2,7 +2,7 @@
  * Botón "Ir arriba": oculto por defecto, solo aparece con el ajuste
  * `scrollTopButton` activo y la pantalla desplazada más de 400px.
  */
-import { shouldShowBackToTop, syncBackToTop } from '../modules/ui/BackToTop.js';
+import { shouldShowBackToTop, syncBackToTop, getAttendanceScrollOffset, scrollAttendanceToTop } from '../modules/ui/BackToTop.js';
 
 const buildButton = () => {
     document.body.innerHTML = '<div id="backToTop" class="back-to-top"></div>';
@@ -82,4 +82,19 @@ describe('Configuración → General: interruptor scrollTopButton', () => {
     test('marcado cuando scrollTopButton === true', () => {
         expect(render({ scrollTopButton: true }).checked).toBe(true);
     });
+});
+
+test('volver arriba restablece el scroll de la lista diaria y de la página', () => {
+    const list = document.createElement('div');
+    list.id = 'day-view-list';
+    document.body.append(list);
+    list.scrollTop = 600;
+    list.scrollTo = jest.fn();
+    const win = { scrollTo: jest.fn() };
+    expect(getAttendanceScrollOffset(document)).toBe(600);
+    scrollAttendanceToTop(document, win, 'instant');
+    expect(list.scrollTo).toHaveBeenCalledWith({ top: 0, behavior: 'instant' });
+    expect(win.scrollTo).toHaveBeenCalledWith({ top: 0, behavior: 'instant' });
+    list.remove();
+    expect(getAttendanceScrollOffset(document)).toBe(0);
 });

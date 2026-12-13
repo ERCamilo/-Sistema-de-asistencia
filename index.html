@@ -13,45 +13,7 @@
     <meta name="sa-production-turn" content="full">
     <meta name="description" content="Sistema de control de asistencia para construcción con funcionalidad offline">
     <title>Control de Asistencia</title>
-    <script>
-        // 🛡️ Sistema de Resiliencia Alpha Refactorizer (First Responder)
-        window.onerror = function(message, source, lineno, colno, error) {
-            const errorMsg = `🚨 Error de Sistema: ${message} (${lineno}:${colno})`;
-            console.error(errorMsg, error);
-            
-            // Intentar usar el sistema de notificaciones si está disponible
-            if (window.Notification && typeof window.Notification.error === 'function') {
-                window.Notification.error(errorMsg, 0);
-            } else {
-                // Fallback: Mostrar un mensaje minimalista (esperar a que el DOM esté listo si es necesario)
-                const showFallback = () => {
-                    const errorDiv = document.createElement('div');
-                    errorDiv.id = 'critical-system-error';
-                    errorDiv.style.cssText = 'position:fixed;top:20px;left:50%;transform:translateX(-50%);width:90%;max-width:500px;background:#ef4444;color:white;padding:20px;border-radius:12px;z-index:10001;font-family:Inter,sans-serif;box-shadow:0 10px 15px -3px rgba(0,0,0,0.2);display:flex;flex-direction:column;gap:8px;';
-                    errorDiv.innerHTML = `
-                        <div style="display:flex;align-items:center;gap:12px;">
-                            <span style="font-size:24px;">🚨</span>
-                            <div style="flex:1">
-                                <strong style="display:block;margin-bottom:2px;">Error Crítico del Sistema</strong>
-                                <span style="font-size:13px;opacity:0.9;">${errorMsg}</span>
-                            </div>
-                        </div>
-                        <button onclick="location.reload()" style="margin-top:10px;background:rgba(255,255,255,0.2);border:none;color:white;padding:8px;border-radius:6px;cursor:pointer;font-weight:600;font-size:12px;">Reiniciar Aplicación</button>
-                    `;
-                    document.body.appendChild(errorDiv);
-                };
-                if (document.body) showFallback();
-                else window.addEventListener('DOMContentLoaded', showFallback);
-            }
-        };
-        window.onunhandledrejection = function(event) {
-            const errorMsg = `🚨 Error de Promesa: ${event.reason?.message || event.reason}`;
-            console.error(errorMsg);
-            if (window.Notification && typeof window.Notification.error === 'function') {
-                window.Notification.error(errorMsg, 0);
-            }
-        };
-    </script>
+    <script src="js/boot-error-guard.js"></script>
 
     <!-- PWA Manifest -->
     <link rel="manifest" href="manifest.json">
@@ -63,8 +25,7 @@
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap"
-        rel="stylesheet">
+    <link rel="stylesheet" href="css/tokens.css">
     <!-- All heavy 3rd-party libraries are now lazy-loaded on demand.
          See js/modules/utils/LazyExcelJS.js and js/modules/utils/LazyCDN.js.
          Combined startup saving: ~6-8s on a 4x-throttled CPU. -->
@@ -126,41 +87,10 @@
     <script type="module" src="js/app.js"></script>
     
     <!-- 🧪 Pruebas Unitarias (Carga bajo demanda con ?test=true) -->
-    <script type="module">
-        if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('test')) {
-            const testScripts = [
-                'js/tests/TestRunner.js',
-                'js/tests/BusinessLogicTests.js',
-                'js/tests/BatchedSaverTests.js',
-                'js/tests/ModalTests.js',
-                'js/tests/DataIntegrityTests.js',
-                'js/tests/HelpTooltipTests.js',
-                'js/tests/OnboardingCoreTests.js',
-                'js/tests/OnboardingActionsTests.js',
-                'js/tests/OnboardingPreviewTests.js',
-                'js/tests/OnboardingApplyTests.js',
-                'js/tests/OnboardingDemosTests.js',
-                'js/tests/EmployeeProfileTests.js',
-                'js/tests/AttendanceUITests.js',
-                'js/tests/AnalyticsUITests.js',
-                'js/tests/BrowserWorkflowTests.js'
-            ];
-            for (const src of testScripts) {
-                const s = document.createElement('script');
-                s.src = src;
-                if (src.endsWith('.js') && src !== 'js/tests/TestRunner.js') s.type = 'module';
-                document.body.appendChild(s);
-            }
-        }
-    </script>
+    <script type="module" src="js/test-loader.js"></script>
 
     <!-- Actualizar no recarga la pantalla: AppUpdates gestiona el consentimiento. -->
-    <script type="module">
-        if ('serviceWorker' in navigator) window.addEventListener('load', () => {
-            navigator.serviceWorker.register('./sw.js', { scope: './', updateViaCache: 'none' })
-                .then(registration => registration.update()).catch(error => console.warn('Service Worker:', error));
-        });
-    </script>
+    <script type="module" src="js/sw-register.js"></script>
 </body>
 
 </html>

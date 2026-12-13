@@ -1,6 +1,8 @@
-import { PettyCashTab } from '../modules/features/pettycash/PettyCashUI.js';
+import { loadPettyCashScreen, PettyCashTab } from '../modules/features/pettycash/PettyCashUI.js';
 import { state } from '../modules/core/AppState.js';
 import { setProjectsEnabled } from '../modules/config/FeatureFlags.js';
+
+beforeAll(() => loadPettyCashScreen());
 
 const base = { projectId:'p',periodId:'per',type:'gasto',date:'2026-11-10',amount:100 };
 const records = [

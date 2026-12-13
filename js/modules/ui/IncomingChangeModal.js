@@ -11,6 +11,9 @@
  * (apply, reject, Escape, click X).
  */
 
+import { escapeHTML } from '../utils/Sanitize.js';
+import { safePositionColor } from '../features/employees/PositionVisuals.js';
+
 const MODAL_CLASS = 'incoming-change-modal';
 
 const KIND_ICONS = {
@@ -29,17 +32,20 @@ const ENTITY_LABELS = {
 };
 
 function renderChangeItem(change) {
-    const icon = KIND_ICONS[change.kind] || '•';
-    const entity = ENTITY_LABELS[change.entityType] || change.entityType || '';
+    const icon = Object.hasOwn(KIND_ICONS, change.kind) ? KIND_ICONS[change.kind] : '•';
+    const entity = Object.hasOwn(ENTITY_LABELS, change.entityType)
+        ? ENTITY_LABELS[change.entityType]
+        : (change.entityType || '');
     const severityColor = change.severity === 'significant' ? '#ef4444' : '#94a3b8';
+    const entityIdText = change.entityId ? ` · ${escapeHTML(String(change.entityId).substring(0, 12))}` : '';
     return `
         <li style="display: flex; gap: 8px; padding: 8px 10px; background: rgba(15, 23, 42, 0.5);
                    border-left: 3px solid ${severityColor}; border-radius: 6px; margin-bottom: 6px;
                    font-size: 0.82rem; color: #cbd5e1;">
             <span style="font-size: 0.95rem; line-height: 1;">${icon}</span>
             <div style="flex: 1; min-width: 0;">
-                <div style="font-weight: 600; color: #f1f5f9;">${entity}${change.entityId ? ` · ${change.entityId.substring(0, 12)}` : ''}</div>
-                <div style="color: #94a3b8;">${change.description || change.kind}</div>
+                <div style="font-weight: 600; color: #f1f5f9;">${escapeHTML(entity)}${entityIdText}</div>
+                <div style="color: #94a3b8;">${escapeHTML(change.description || change.kind || '')}</div>
             </div>
         </li>
     `;
@@ -47,12 +53,13 @@ function renderChangeItem(change) {
 
 function renderGroup(title, items, badgeColor) {
     if (items.length === 0) return '';
+    const safeColor = safePositionColor(badgeColor, '#94a3b8');
     return `
         <div style="margin-bottom: 14px;">
             <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 8px;">
-                <span style="display: inline-block; width: 8px; height: 8px; background: ${badgeColor}; border-radius: 50%;"></span>
-                <strong style="color: ${badgeColor}; font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.04em;">
-                    ${title} (${items.length})
+                <span style="display: inline-block; width: 8px; height: 8px; background: ${safeColor}; border-radius: 50%;"></span>
+                <strong style="color: ${safeColor}; font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.04em;">
+                    ${escapeHTML(title)} (${items.length})
                 </strong>
             </div>
             <ul style="list-style: none; padding: 0; margin: 0; max-height: 200px; overflow-y: auto;">

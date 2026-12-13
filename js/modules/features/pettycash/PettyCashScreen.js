@@ -1,3 +1,4 @@
+import './PettyCashDomActions.js';
 /**
  * Pantalla nueva de Caja chica (HTML puro): saldo, acciones, filtros por estado,
  * interruptor «primero en revisión», tarjetas de gastos y columna del editor.
@@ -63,7 +64,7 @@ export function screenHTML(model) {
     const { period, summary, cameraMode, items, counts, filter, reviewFirst, selectedId, editing, editorHTML, slots = {}, hasMore, moreLabel } = model;
     const cerrada = !!period?.cerrada;
     const cta = cameraMode === 'native'
-        ? `<label class="pcn-cta" data-pcn-cta>${CAMERA_ICON} Tomar foto de factura<input type="file" accept="image/*" capture="environment" onchange="window.pcCameraBatchPhoto(this)" style="display:none;"></label>`
+        ? `<label class="pcn-cta" data-pcn-cta>${CAMERA_ICON} Tomar foto de factura<input type="file" accept="image/*" capture="environment" data-ui-change="pcCameraBatchPhoto" style="display:none;"></label>`
         : `<button type="button" class="pcn-cta" data-pcn-cta data-app-fn="pcOpenCamera">${CAMERA_ICON} Tomar foto de factura</button>`;
     const groups = groupReviewFirst(items, { first: reviewFirst, filter });
     const list = groups.length

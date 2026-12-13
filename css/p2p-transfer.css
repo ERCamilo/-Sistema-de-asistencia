@@ -1,3 +1,4 @@
+@layer features {
 /* SA ↔ Mini direct transfer UI — aligned with design.md. */
 .sa-p2p-overlay {
   background: rgba(2, 6, 23, .78) !important;
@@ -30,7 +31,7 @@
   border: 1px solid var(--p2p-border);
   border-radius: 20px;
   box-shadow: 0 24px 60px -24px rgba(0,0,0,.8);
-  font-family: 'IBM Plex Sans', system-ui, sans-serif;
+  font-family: var(--font-sans);
 }
 .sa-p2p-topbar { display:flex;align-items:center;gap:12px;padding:14px 18px;border-bottom:1px solid var(--p2p-border);flex:none; }
 .sa-p2p-topbar-icon { width:36px;height:36px;display:grid;place-items:center;border-radius:10px;background:var(--p2p-panel-2);color:var(--p2p-accent); }
@@ -109,12 +110,12 @@ button.sa-p2p-capability:hover { background:var(--p2p-hover); }
 
 
 .sa-p2p-code-panel { display:grid;gap:14px; }
-.sa-p2p-pair-code,.sa-p2p-pair-key { display:block;margin-top:4px;font-family:'IBM Plex Mono',monospace;color:var(--p2p-text); }
+.sa-p2p-pair-code,.sa-p2p-pair-key { display:block;margin-top:4px;font-family: var(--font-mono);color:var(--p2p-text); }
 .sa-p2p-pair-code { font-size:28px;letter-spacing:3px; }
 .sa-p2p-pair-key { font-size:20px;letter-spacing:1.5px;word-break:break-all; }
 .sa-p2p-confirm { display:grid;gap:10px; }
 .sa-p2p-confirm > span { color:var(--p2p-dim); }
-.sa-p2p-sas { font-family:'IBM Plex Mono',monospace;font-size:28px;letter-spacing:4px;color:var(--p2p-accent); }
+.sa-p2p-sas { font-family: var(--font-mono);font-size:28px;letter-spacing:4px;color:var(--p2p-accent); }
 .sa-p2p-status.is-warning { border-color:color-mix(in oklch,var(--p2p-warn) 50%,var(--p2p-border)); }
 .sa-p2p-status.is-error { border-color:color-mix(in oklch,var(--p2p-bad) 55%,var(--p2p-border)); }
 .sa-p2p-checkbox { min-height:44px;display:flex;align-items:center;gap:9px;color:var(--p2p-dim);font-size:13px; }
@@ -176,7 +177,7 @@ button.sa-p2p-capability:hover { background:var(--p2p-hover); }
 .sa-p2p-activity-details { flex:none;min-height:44px;padding:0 10px;border:1px solid var(--p2p-border);border-radius:8px;background:transparent;color:var(--p2p-dim);font-size:11px;font-weight:600;cursor:pointer; }
 .sa-p2p-activity-popup { margin-top:8px;padding:8px;border:1px solid var(--p2p-border);border-radius:8px;background:var(--p2p-panel);font-size:11px;color:var(--p2p-dim); }
 @media (prefers-reduced-motion: reduce) { .sa-p2p-badge,.sa-p2p-activity-status { transition:none !important;animation:none !important; } }
-.sa-mini-intake { padding:14px;border-radius:14px;background:var(--p2p-panel);color:var(--p2p-text);font-family:'IBM Plex Sans', system-ui, sans-serif; }
+.sa-mini-intake { padding:14px;border-radius:14px;background:var(--p2p-panel);color:var(--p2p-text);font-family: var(--font-sans); }
 .sa-mini-intake-options { display:grid;gap:8px; }
 .sa-mini-intake-option { width:100%;cursor:pointer; }
 .sa-mini-intake-option .sa-p2p-capability-copy strong,.sa-mini-intake-option .sa-p2p-capability-copy small { white-space:normal;overflow:visible;text-overflow:clip; }
@@ -198,3 +199,4 @@ button.sa-p2p-capability:hover { background:var(--p2p-hover); }
   .sa-mini-intake .sa-p2p-device-actions { grid-column:1 / -1;justify-content:flex-end; }
 }
 [data-intake-notification] .sa-p2p-peer-meta { white-space:normal; }
+}

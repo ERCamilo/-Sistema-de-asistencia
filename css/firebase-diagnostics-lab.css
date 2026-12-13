@@ -1,3 +1,4 @@
+@layer features {
 /* ── Tokens → SA (design.md §2) ───────────────────────────
    This component is original, so it asks SA's tokens for what it needs
    instead of mapping someone else's. On its OWN root, so nothing leaks:
@@ -395,7 +396,7 @@
 
 
 /* Firebase 360 panel: local observations only, responsive and independent. */
-.fd-dialog{--bg:#0b1320;--panel:#131d2e;--panel-2:#1b273d;--text:#f4f6fa;--text-dim:#a4b1c7;--text-faint:#9aacc4;--border:#2a3a56;--accent:#22b8cf;color-scheme:dark;width:min(800px,calc(100vw - 16px));max-width:calc(100vw - 16px);max-height:calc(100dvh - 16px);padding:0;border:1px solid var(--border);border-radius:18px;background:var(--bg);color:var(--text);box-sizing:border-box;overflow:auto;font:14px/1.45 system-ui,sans-serif}
+.fd-dialog{--bg:#0b1320;--panel:#131d2e;--panel-2:#1b273d;--text:#f4f6fa;--text-dim:#a4b1c7;--text-faint:#9aacc4;--border:#2a3a56;--accent:#22b8cf;color-scheme:dark;width:min(800px,calc(100vw - 16px));max-width:calc(100vw - 16px);max-height:calc(100dvh - 16px);padding:0;border:1px solid var(--border);border-radius:18px;background:var(--bg);color:var(--text);box-sizing:border-box;overflow:auto;font:14px/1.45 var(--font-sans)}
 .fd-dialog::backdrop{background:rgba(2,6,23,.75)}
 .fd-dialog *{box-sizing:border-box}
 .fd-header{position:sticky;top:0;z-index:5;display:flex;justify-content:space-between;align-items:center;gap:10px;background:var(--panel);border-bottom:1px solid var(--border);padding:12px 14px}
@@ -454,3 +455,19 @@
 @media(max-width:360px){.fd-body{padding-inline:9px}.fd-tools{padding-inline:9px}.fd-card{padding:8px}.fd-kpi{padding:8px}.fd-kpi .fd-number{font-size:18px}.fd-legend-row{gap:5px}}
 @media(prefers-reduced-motion:reduce){.fd-dialog *,.fd-dialog *::before,.fd-dialog *::after{animation-duration:.01ms!important;transition-duration:.01ms!important}}
 .fd-kpi .fd-number.fd-long{font-size:14px;display:block;overflow-wrap:anywhere;height:auto;min-height:30px;line-height:1.35}
+.fd-account{margin:0 14px 10px;overflow-wrap:anywhere}
+.fd-account>p,.fd-aggregate-label{margin:0}
+.fd-account-mode{font-size:12px;font-weight:600;color:var(--accent)}
+.fd-account-counts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.fd-account-count{display:grid;gap:3px;background:var(--panel-2);border-radius:9px;padding:8px;min-width:0}
+.fd-account-count strong{font-size:clamp(14px,4vw,20px);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.fd-account-signal{display:grid;gap:4px;border:1px solid var(--border);border-inline-start:3px solid var(--accent);border-radius:8px;padding:9px;background:var(--panel-2)}
+.fd-account-pattern{border-inline-start-color:#f5b544}
+.fd-aggregate-label{font-weight:600}
+@media(max-width:360px){.fd-account{margin-inline:9px}.fd-account-count{padding:6px}}
+
+.fd-account-observations{display:grid;gap:8px;min-width:0}
+.fd-account-heading{font-size:13px;font-weight:650;margin:0}
+.fd-account-shadow{border-inline-start-color:var(--border);margin-top:5px}
+.fd-account-observations>p{margin:0}
+}

@@ -1,3 +1,4 @@
+import './NotesDomActions.js';
 /**
  * 📝 NoteEditorModal — Template for the single-note edit modal.
  *
@@ -17,6 +18,11 @@ export function NoteEditorModal() {
     if (state.noteModalVoice) return VoiceNoteModal(emp, state);
     const empName = emp ? `${emp.number || ''} - ${emp.name}` : 'Empleado';
 
+    return (renderNoteEditorFields(empName) +
+        renderNoteEditorFooter());
+}
+
+function renderNoteEditorFields(empName) {
     return `
         <div class="modal-overlay animate-fade-in" data-app-close-on-self="close-note-modal" style="background: rgba(0,0,0,0.45); z-index: 10002;">
             <div class="export-menu animate-slide-up"
@@ -45,7 +51,7 @@ export function NoteEditorModal() {
                         <label for="note-modal-date" style="font-size: 0.75rem; color: #94a3b8; display:block; margin-bottom: 6px;">Fecha</label>
                         <input id="note-modal-date" type="date"
                                value="${escapeAttr(state.noteModalDate || getDateKey(new Date()))}"
-                               onchange="setNoteModalDate(this.value)" ${state.noteModalEditing ? 'readonly' : ''}
+                               data-ui-change="setNoteModalDate" ${state.noteModalEditing ? 'readonly' : ''}
                                style="width: 100%;
                                       background: #0f172a;
                                       color: #e2e8f0;
@@ -57,7 +63,7 @@ export function NoteEditorModal() {
                     <div>
                         <label for="note-modal-text" style="font-size: 0.75rem; color: #94a3b8; display:block; margin-bottom: 6px;">Nota</label>
                         <textarea id="note-modal-text"
-                            oninput="setNoteModalText(this.value)"
+                            data-ui-input="setNoteModalText"
                             placeholder="Escribe la nota..."
                             style="width: 100%;
                                    min-height: 160px;
@@ -69,7 +75,11 @@ export function NoteEditorModal() {
                                    padding: 12px;
                                    font-size: 0.8rem;
                                    line-height: 1.4;
-                                   outline: none;"
+`;
+}
+
+function renderNoteEditorFooter() {
+    return `                                   outline: none;"
                         >${escapeHTML(state.noteModalText || '')}</textarea>
                     </div>
                 </div>

@@ -1,84 +1,56 @@
 /**
- * 🧪 ManualGroupExecutionTests (Tarea #24)
- *
- * Contract tests sobre MaintenanceUI.applyManualGroup. La lógica
- * pura (mergeEmployees, executeMergePlan, validateManualGroup) ya
- * está testeada en sus propios módulos; aquí garantizamos que
- * applyManualGroup invoque las piezas en el orden correcto y maneje
- * cascada de reasignaciones.
+ * 🧪 ManualGroupExecutionTests (Tarea #24 — migrado a DuplicatesScreen.applyGroup / EmployeeDuplicateService en Slice 1D)
+ * Trazabilidad SDD: REQ-R1D-02.
  */
 
 import fs from 'fs';
 import path from 'path';
 
-const SRC = fs.readFileSync(
-    path.resolve(__dirname, '../modules/ui/MaintenanceUI.js'),
-    'utf8'
-);
+const SCREEN_SRC = fs.readFileSync(path.resolve(__dirname, '../modules/ui/DuplicatesScreen.js'), 'utf8');
+const DUP_SRC = fs.readFileSync(path.resolve(__dirname, '../modules/features/employees/EmployeeDuplicateService.js'), 'utf8');
 
-// Extrae el cuerpo de applyManualGroup para verificar el orden de llamadas.
-function applyManualGroupBody() {
-    const m = SRC.match(/async\s+applyManualGroup\s*\([\s\S]*?\n\s{4}\}/);
+function applyGroupBody() {
+    const m = SCREEN_SRC.match(/async\s+applyGroup\s*\([\s\S]*?\n\s{4}\}/);
     return m ? m[0] : '';
 }
 
-testRunner.addSuite("MaintenanceUI — applyManualGroup ejecución real (Tarea #24)", {
+function applyPlanBody() {
+    const m = DUP_SRC.match(/export\s+function\s+applyDuplicateGroupPlan\s*\([\s\S]*?\n\}/);
+    return m ? m[0] : '';
+}
 
-    "valida el grupo antes de ejecutar"() {
-        const body = applyManualGroupBody();
-        testRunner.assert(/validateManualGroup\s*\(/.test(body),
-            'Debe correr validateManualGroup antes de aplicar nada');
+testRunner.addSuite("DuplicatesScreen + EmployeeDuplicateService — applyGroup ejecución real (Tarea #24)", {
+
+    "valida el grupo con planGroupDecisions y exige snapshot antes de aplicar"() {
+        const body = applyGroupBody();
+        testRunner.assert(/planGroupDecisions\s*\(/.test(body),
+            'Debe validar y planear con planGroupDecisions antes de aplicar');
+        testRunner.assert(/ensureSnapshot\s*\(/.test(body),
+            'Debe asegurar snapshot previo');
     },
 
-    "invoca executeMergePlan para los absorbs"() {
-        const body = applyManualGroupBody();
-        testRunner.assert(/executeMergePlan\s*\(/.test(body),
-            'Para fusionar absorbs debe invocar executeMergePlan');
+    "delega ejecución en deps.applyPlan y guarda con deps.persist"() {
+        const body = applyGroupBody();
+        testRunner.assert(/this\.deps\.applyPlan\s*\(/.test(body),
+            'Debe invocar applyPlan');
+        testRunner.assert(/await\s+this\.deps\.persist\s*\(/.test(body),
+            'Debe persistir luego de aplicar el plan');
+        testRunner.assert(/this\.view\.resolved\[group\.id\]\s*=\s*true/.test(body),
+            'Debe marcar el grupo resuelto en view.resolved');
     },
 
-    "invoca reassignEmployeeNumber para cada separate"() {
-        const body = applyManualGroupBody();
-        testRunner.assert(/reassignEmployeeNumber\s*\(/.test(body),
-            'Cada separate debe disparar reassignEmployeeNumber');
-    },
-
-    "guarda con saveApplicationData tras aplicar"() {
-        const body = applyManualGroupBody();
-        testRunner.assert(/saveApplicationData\s*\(/.test(body),
-            'Debe guardar después de los cambios');
-    },
-
-    "re-analiza conflictos tras la ejecución (cascada)"() {
-        const body = applyManualGroupBody();
-        testRunner.assert(/analyzeConflicts\s*\(/.test(body),
-            'Debe re-correr analyzeConflicts para detectar nuevos grupos');
-    },
-
-    "recarga la subcolección cloud para re-análisis si schemaVersion>=2"() {
-        const body = applyManualGroupBody();
-        testRunner.assert(/EmployeeRepository\.loadAll/.test(body),
-            'Re-carga cloud para que el re-análisis vea grupos cross-source');
-    },
-
-    "actualiza this.conflicts agregando nuevos grupos detectados"() {
-        const body = applyManualGroupBody();
-        testRunner.assert(/this\.conflicts/.test(body),
-            'Debe modificar this.conflicts (queue de grupos pendientes)');
-    },
-
-    "incrementa currentConflictIndex (avanza al siguiente)"() {
-        const body = applyManualGroupBody();
-        testRunner.assert(/currentConflictIndex\s*\+\+|currentConflictIndex\s*=/.test(body),
-            'Debe avanzar al siguiente grupo');
-    },
-
-    "materializa miembros cloud-only en state.employees antes de operar"() {
-        const body = applyManualGroupBody();
-        // Algún acceso a state.employees con push, find o asignación
-        testRunner.assert(/state\.employees/.test(body),
-            'Debe tocar state.employees (materializar cloud-only)');
+    "applyDuplicateGroupPlan fusiona, reasigna números nuevos y purga eliminados en state.employees"() {
+        const body = applyPlanBody();
+        testRunner.assert(/mergeDuplicateEmployees\s*\(/.test(body),
+            'Debe fusionar absorbidos con mergeDuplicateEmployees');
+        testRunner.assert(/plan\.renumber/.test(body) && /changeEmployeeNumber\s*\(/.test(body),
+            'Debe reasignar fichas nuevas para plan.renumber via changeEmployeeNumber');
+        testRunner.assert(/deleteDuplicateEmployee\s*\(/.test(body),
+            'Debe ejecutar borrados con deleteDuplicateEmployee');
+        testRunner.assert(/state\.employees\.push/.test(body),
+            'Debe materializar miembros cloud-only en state.employees');
     }
 
 });
 
-console.log('🧪 Manual group execution tests cargados.');
+console.log('🧪 Manual group execution tests (migrados a DuplicatesScreen) cargados.');

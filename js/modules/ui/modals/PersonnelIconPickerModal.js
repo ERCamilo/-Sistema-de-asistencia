@@ -1,5 +1,4 @@
 import { Modal } from '../../components/Modal.js';
-import { escapeHTML } from '../../utils/Sanitize.js';
 import {
     POSITION_ICON_OPTIONS,
     renderPositionIconSvg,
@@ -40,7 +39,7 @@ export class PersonnelIconPickerModal {
 
         const modal = new Modal({
             title,
-            subtitle: escapeHTML(subtitle),
+            subtitle,
             content,
             size: 'small',
             buttons: null

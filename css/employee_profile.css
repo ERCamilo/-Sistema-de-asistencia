@@ -1,3 +1,4 @@
+@layer features {
 /* 👤 Modal Employee Profile Styles */
 
 .profile-modal {
@@ -140,7 +141,7 @@
     border: 1px solid rgba(255, 255, 255, 0.05);
     border-radius: 14px;
     padding: 16px;
-    transition: all 0.2s ease;
+    transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease, opacity 0.2s ease;
     display: flex;
     flex-direction: column;
     gap: 12px;
@@ -182,7 +183,7 @@
     border-radius: 8px !important;
     font-size: 0.85rem !important;
     width: 100%;
-    transition: all 0.2s;
+    transition: background-color 0.2s, border-color 0.2s, color 0.2s, box-shadow 0.2s, transform 0.2s, opacity 0.2s;
 }
 
 .advance-input-group input:focus {
@@ -231,7 +232,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    transition: all 0.2s;
+    transition: background-color 0.2s, border-color 0.2s, color 0.2s, box-shadow 0.2s, transform 0.2s, opacity 0.2s;
 }
 
 .btn-delete-advance:hover {
@@ -251,7 +252,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    transition: all 0.2s;
+    transition: background-color 0.2s, border-color 0.2s, color 0.2s, box-shadow 0.2s, transform 0.2s, opacity 0.2s;
 }
 
 .btn-save-advance:hover {
@@ -271,7 +272,7 @@
     border: 1px solid rgba(255, 255, 255, 0.03);
     border-radius: 10px;
     padding: 10px 14px;
-    transition: all 0.2s ease;
+    transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease, opacity 0.2s ease;
     cursor: pointer;
     display: flex;
     flex-direction: column;
@@ -348,7 +349,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    transition: all 0.2s;
+    transition: background-color 0.2s, border-color 0.2s, color 0.2s, box-shadow 0.2s, transform 0.2s, opacity 0.2s;
 }
 
 .btn-edit-advance:hover {
@@ -417,4 +418,4 @@
         font-size: 0.8rem !important;
     }
 }
-
+}

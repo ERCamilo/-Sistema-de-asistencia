@@ -1,3 +1,4 @@
+@layer features {
 /* Personal: desktop-first dark surface. Kept isolated from the future light theme. */
 .personnel-page {
     --personnel-surface: #0b1220;
@@ -534,7 +535,7 @@
 .position-card__rate {
     margin: 0;
     color: #c5cedb;
-    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-family: var(--font-mono);
     font-size: 0.72rem;
 }
 
@@ -653,7 +654,7 @@
 
 .position-person-row span {
     color: #6f8097;
-    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-family: var(--font-mono);
 }
 
 /* Leaders share the compact, independently expanding card language used by positions. */
@@ -769,7 +770,7 @@
     border-radius: 4px;
     background: #263247;
     color: #91a0b5;
-    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-family: var(--font-mono);
     font-size: 0.58rem;
 }
 
@@ -1109,7 +1110,7 @@
 
 .employee-list-row__number {
     color: #a7b5c7;
-    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-family: var(--font-mono);
     font-size: 1rem;
     font-weight: 760;
     letter-spacing: 0.035em;
@@ -1183,7 +1184,7 @@
 
 .employee-list-row__positions small {
     color: #748195;
-    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-family: var(--font-mono);
     font-size: 0.58rem;
     white-space: nowrap;
 }
@@ -2695,3 +2696,4 @@
 .employee-position-editor__metrics-notice { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid #465164; border-radius: 10px; background: #182231; color: #b4c0cf; font-size: .72rem; line-height: 1.5; }
 .employee-position-editor__metrics-notice[hidden] { display: none; }
 .employee-position-editor__metrics-notice button { min-height: 44px; padding: 8px 10px; border: 1px solid #455268; border-radius: 8px; background: #101720; color: #e5ebf2; cursor: pointer; }
+}

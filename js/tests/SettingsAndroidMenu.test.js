@@ -358,13 +358,6 @@ describe('Ajustes estilo Android — Temas visuales (Material 3, Alto contraste 
         expect(screen.dataset.settingsTheme).toBe('high-contrast');
         expect(state.settings.settingsVisualTheme).toBe('high-contrast');
 
-        const soonCard = document.querySelector('.stg-theme-option.is-coming-soon');
-        expect(soonCard).not.toBeNull();
-        expect(soonCard.textContent).toContain('Material You Claro');
-        expect(soonCard.textContent).toContain('Próximamente');
-        soonCard.click();
-        expect(state.settings.settingsVisualTheme).toBe('high-contrast');
-
         document.querySelector('[data-settings-panel="appearance"] [data-settings-action="settings-back"]').click();
         const appearanceSub = document.querySelector('[data-settings-hub="general"] [data-value="appearance"] .m3-sub, [data-settings-hub="general"] [data-value="appearance"] small');
         expect(appearanceSub.textContent).toContain('Alto contraste');

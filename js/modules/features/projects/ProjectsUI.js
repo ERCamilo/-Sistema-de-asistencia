@@ -1,3 +1,4 @@
+import { ensureCss } from '../../utils/LazyCss.js';
 import { projectSetupService } from './ProjectSetupService.js';
 import {
     mountProjectList,
@@ -12,14 +13,19 @@ import {
 } from './ProjectCreateUI.js';
 import { mountProjectOnboarding } from './ProjectOnboarding.js';
 import { attachProjectDialogA11y } from './ProjectDialogA11y.js';
-import { openProjectReconciliation } from './ProjectReconciliationUI.js';
+import { openProjectReconciliation } from './ProjectReconciliationStatus.js';
 import { isSettingsDraftDirty } from '../../ui/settings/SettingsDraftBar.js';
 import { openProjectNameConflicts } from './ProjectNameConflictUI.js';
 import { prepareStoredProjectNameConflicts, PROJECT_NAME_CONFLICT_EVENT } from './ProjectNameConflicts.js';
 import { isProjectsEnabled, isProjectDuplicatesEnabled } from '../../config/FeatureFlags.js';
 import { buildProjectPairReviews } from './ProjectDuplicateReview.js';
-import { openProjectDuplicatesScreen } from '../../ui/ProjectDuplicatesScreenBoot.js';
+import { createLazyModule, openLazyModule } from '../../utils/LazyModule.js';
 import { state as appState } from '../../core/AppState.js';
+
+const projectDuplicates = createLazyModule(() => import('../../ui/ProjectDuplicatesScreenBoot.js'));
+function openProjectDuplicatesScreen(options) {
+    return openLazyModule(projectDuplicates, ui => ui.openProjectDuplicatesScreen(options), 'Obras repetidas');
+}
 
 const MODAL_ID = 'project-setup-modal';
 let detachSetupDialogA11y = null;
@@ -277,6 +283,7 @@ export function closeProjectSetupModal() {
     modal()?.remove();
 }
 export async function openProjectSetupModal() {
+    ensureCss('projects-p2p');
     try { shell(); await renderState(); }
     catch (error) { notify(String(error.message || error), 'error'); }
 }
@@ -285,7 +292,10 @@ export function registerProjectSetupGlobals() {
     window.getProjectSetupState = () => projectSetupService.getState();
     window.openProjectSetupModal = openProjectSetupModal;
     window.closeProjectSetupModal = closeProjectSetupModal;
-    window.openProjectListModal = openProjectListModal;
+    window.openProjectListModal = options => {
+        ensureCss('projects-p2p');
+        return openProjectListModal(options);
+    };
     window.closeProjectListModal = closeProjectListModal;
     window.mountProjectList = mountProjectList;
     window.renderProjectList = mountProjectList;
@@ -294,6 +304,7 @@ export function registerProjectSetupGlobals() {
     window.mountProjectCreateForm = mountProjectCreateForm;
     window.switchActiveProject = (id) => projectSetupService.switchActiveProject(id);
     window.openProjectNameConflicts = openProjectNameConflicts;
+    window.openProjectDuplicatesScreen = openProjectDuplicatesScreen;
     // No resolver/crear un default antes de hidratar la app. Aquí solo se
     // distinguen nombres de las obras que ya existen en el dispositivo.
     if (isProjectsEnabled()) {

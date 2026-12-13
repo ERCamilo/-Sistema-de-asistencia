@@ -10,6 +10,7 @@
 import { getActivePayrollSettings } from '../payroll/ActivePayrollSettings.js';
 import { state } from '../../core/AppState.js';
 import { getDaysInMonth, getDateKey, formatMonthYear } from '../../utils/DateUtils.js';
+import { escapeAttr } from '../../utils/Sanitize.js'; // REQ-R1B-05
 
 export function ProfileStartDatePicker() {
     const days = getDaysInMonth(state.employeeProfile.startPickerMonth);
@@ -75,7 +76,8 @@ export function ProfileEndDatePicker() {
 
 export function ProfileHireDatePicker(emp) {
     if (!state.profileHireDatePickerMonth) {
-        state.profileHireDatePickerMonth = new Date(emp.hireDate + 'T00:00:00');
+        const parsedHire = emp?.hireDate ? new Date(`${emp.hireDate}T00:00:00`) : null;
+        state.profileHireDatePickerMonth = (parsedHire && !Number.isNaN(parsedHire.getTime())) ? parsedHire : new Date();
     }
     const days = getDaysInMonth(state.profileHireDatePickerMonth);
     const monthName = state.profileHireDatePickerMonth.toLocaleDateString('es-DO', { month: 'long', year: 'numeric' });
@@ -91,7 +93,7 @@ export function ProfileHireDatePicker(emp) {
                 ${days.map(({ date, currentMonth }) => {
         const dKey = getDateKey(date);
         const isSelected = dKey === emp.hireDate;
-        return `<div role="button" tabindex="0" data-app-fn="selectProfileHireDate" data-arg="${emp.id}" data-arg2="${dKey}" aria-label="${dKey}"
+        return `<div role="button" tabindex="0" data-app-fn="selectProfileHireDate" data-arg="${escapeAttr(emp.id)}" data-arg2="${dKey}" aria-label="${dKey}"
                                  style="padding:6px; text-align:center; cursor:pointer; border-radius:4px; font-size:0.7rem; transition:all 0.15s; ${isSelected ? 'background:#06b6d4; color:#000; font-weight:700;' : currentMonth ? 'color:#94a3b8; hover:background:rgba(6,182,212,0.1);' : 'color:#4b5563; opacity:0.4;'}">
                         ${date.getDate()}
                     </div>`;

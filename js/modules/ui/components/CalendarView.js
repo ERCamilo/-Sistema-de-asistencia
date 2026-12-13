@@ -4,18 +4,33 @@
  */
 
 import { getActivePayrollSettings, getActiveDayHours } from '../../features/payroll/ActivePayrollSettings.js';
-import { state } from '../../core/AppState.js';
+import { state, toFiniteNumber } from '../../core/AppState.js';
 import { getDateKey, getDaysInMonth, formatMonthYear, isDateInPayPeriod, isPayday, wasEmployeeActiveOnDate } from '../../utils/DateUtils.js';
 import { entityInScope } from '../../features/projects/ProjectContext.js';
 import { getCheckColor } from '../AttendanceUI.js';
 import icons from '../IconSystem.js';
+import { escapeAttr } from '../../utils/Sanitize.js'; // REQ-R1B-05
 
-function escapeAttr(value) {
-    return String(value ?? '')
-        .replace(/&/g, '&amp;')
-        .replace(/"/g, '&quot;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;');
+const _CV_NAV_ACTIONS = {
+    changeFloatingMonth: (delta) => window.changeFloatingMonth?.(delta),
+    'window.changeFloatingMonth': (delta) => window.changeFloatingMonth?.(delta),
+    changeProfileAsistenciaMonth: (delta) => window.changeProfileAsistenciaMonth?.(delta),
+    'window.changeProfileAsistenciaMonth': (delta) => window.changeProfileAsistenciaMonth?.(delta),
+    changeAttendanceDetailMonth: (delta) => window.changeAttendanceDetailMonth?.(delta),
+    'window.changeAttendanceDetailMonth': (delta) => window.changeAttendanceDetailMonth?.(delta)
+};
+
+const _CV_SELECT_ACTIONS = {
+    selectAttendanceDetailDate: (date) => window.selectAttendanceDetailDate?.(date),
+    'window.selectAttendanceDetailDate': (date) => window.selectAttendanceDetailDate?.(date)
+};
+
+function _dispatchCvNav(action, delta) {
+    if (Object.hasOwn(_CV_NAV_ACTIONS, action)) _CV_NAV_ACTIONS[action](delta);
+}
+
+function _dispatchCvSelect(action, date) {
+    if (Object.hasOwn(_CV_SELECT_ACTIONS, action)) _CV_SELECT_ACTIONS[action](date);
 }
 
 function safeColor(value) {
@@ -28,11 +43,11 @@ function _positionWorkSegments(att, employee) {
 
     const segments = Array.isArray(att.positionHours)
         ? att.positionHours
-            .filter(ph => (Number(ph.hours || 0) + Number(ph.overtimeHours || 0)) > 0)
+            .filter(ph => (toFiniteNumber(ph.hours) + toFiniteNumber(ph.overtimeHours)) > 0)
             .map(ph => ({
                 positionId: ph.positionId,
-                hours: Number(ph.hours || 0),
-                overtimeHours: Number(ph.overtimeHours || 0)
+                hours: toFiniteNumber(ph.hours),
+                overtimeHours: toFiniteNumber(ph.overtimeHours)
             }))
         : [];
 
@@ -40,7 +55,7 @@ function _positionWorkSegments(att, employee) {
 
     const fallbackPositionId = att.selectedPosition || employee?.positions?.[0] || employee?.positionId;
     return fallbackPositionId
-        ? [{ positionId: fallbackPositionId, hours: Number(att.hoursWorked || 0), overtimeHours: Number(att.overtimeHours || 0) }]
+        ? [{ positionId: fallbackPositionId, hours: toFiniteNumber(att.hoursWorked), overtimeHours: toFiniteNumber(att.overtimeHours) }]
         : [];
 }
 
@@ -97,22 +112,19 @@ function formatPayPeriodRange(days) {
     })}`;
 }
 
-// Delegación: los botones de CalendarView usan data-cv-nav-action + data-cv-delta
-// para resolver dinámicamente la función global a llamar (preserva la API original).
+// Delegación: los botones de CalendarView usan allowlists seguras para nav/select
 let _cvDelegationAttached = false;
 if (!_cvDelegationAttached) {
     document.addEventListener('click', (e) => {
         const nav = e.target.closest('[data-cv-nav-action]');
         if (nav) {
-            const fn = window[nav.dataset.cvNavAction];
-            if (typeof fn === 'function') fn(parseInt(nav.dataset.cvDelta || '0', 10));
+            _dispatchCvNav(nav.dataset.cvNavAction, parseInt(nav.dataset.cvDelta || '0', 10));
             return;
         }
 
         const day = e.target.closest('[data-cv-select-action]');
         if (!day) return;
-        const fn = window[day.dataset.cvSelectAction];
-        if (typeof fn === 'function') fn(day.dataset.cvDate);
+        _dispatchCvSelect(day.dataset.cvSelectAction, day.dataset.cvDate);
     });
 
     document.addEventListener('keydown', (e) => {
@@ -120,8 +132,7 @@ if (!_cvDelegationAttached) {
         const day = e.target.closest('[data-cv-select-action]');
         if (!day) return;
         e.preventDefault();
-        const fn = window[day.dataset.cvSelectAction];
-        if (typeof fn === 'function') fn(day.dataset.cvDate);
+        _dispatchCvSelect(day.dataset.cvSelectAction, day.dataset.cvDate);
     });
     _cvDelegationAttached = true;
 }
@@ -185,10 +196,9 @@ export function CalendarView({
         const isPresent = att && att.present;
         const checkColor = getCheckColor(att, d.date);
         const positionMarkers = _positionMarkerData(att, employee);
-        const expectedHours = Number(getActiveDayHours(state)?.[dKey])
-            || Number(getActivePayrollSettings(state).regularHoursPerDay)
-            || 8;
-        const workedHours = Number(att?.hoursWorked) || 0;
+        const expectedHours = toFiniteNumber(getActiveDayHours(state)?.[dKey], 0, true)
+            || toFiniteNumber(getActivePayrollSettings(state).regularHoursPerDay, 8, true);
+        const workedHours = toFiniteNumber(att?.hoursWorked);
         const showWorkedHours = isPresent && (
             !hideRegularHours
             || workedHours !== expectedHours
@@ -213,7 +223,7 @@ export function CalendarView({
         ].filter(Boolean).join(' ');
 
         // Tooltip y Marcadores
-        const tooltip = isToday ? 'Hoy (Día Actual)' : (isPresent ? `${att.hoursWorked}h trabajadas` : (isPaid ? 'Día de Pago' : ''));
+        const tooltip = isToday ? 'Hoy (Día Actual)' : (isPresent ? `${workedHours}h trabajadas` : (isPaid ? 'Día de Pago' : ''));
         const todayIcon = isToday ? '<span class="today-marker">🎯</span>' : '';
         const paydayIcon = isPaid ? `<div class="payday-indicator" title="Día de Pago">${icons.get('zap', { size: 10 })}</div>` : '';
         const moneyIcon = isPaid ? `<span class="money-badge">💰</span>` : '';
@@ -223,7 +233,7 @@ export function CalendarView({
         const positionDots = positionMarkers.length ? `
             <span class="calendar-position-dots" aria-hidden="true">
                 ${positionMarkers.slice(0, 3).map(pos => `
-                    <span class="calendar-position-dot" style="--pos-color: ${escapeAttr(pos.color)};" title="${escapeAttr(`${pos.name}: ${pos.hours}h`)}"></span>
+                    <span class="calendar-position-dot" style="--pos-color: ${safeColor(pos.color)};" title="${escapeAttr(`${pos.name}: ${pos.hours}h`)}"></span>
                 `).join('')}
                 ${positionMarkers.length > 3 ? `<span class="calendar-position-more">+${positionMarkers.length - 3}</span>` : ''}
             </span>
@@ -231,9 +241,9 @@ export function CalendarView({
 
         return `
             <div class="${classes}" title="${escapeAttr(enrichedTooltip)}"
-                 ${selectAction && isCurrentMonth ? `role="button" tabindex="0" data-cv-select-action="${selectAction}" data-cv-date="${dKey}"` : ''}>
+                 ${selectAction && isCurrentMonth ? `role="button" tabindex="0" data-cv-select-action="${escapeAttr(selectAction)}" data-cv-date="${dKey}"` : ''}>
                 <span class="day-number">${d.date.getDate()}</span>
-                ${showWorkedHours ? `<span class="hours-dot">${att.hoursWorked}h</span>` : ''}
+                ${showWorkedHours ? `<span class="hours-dot">${workedHours}h</span>` : ''}
                 ${positionDots}
                 ${todayIcon}
                 ${paydayIcon}
@@ -250,11 +260,11 @@ export function CalendarView({
                 </div>
             ` : `
                 <div class="calendar-header" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
-                    <button class="nav-btn" type="button" data-cv-nav-action="${navAction}" data-cv-delta="-1" aria-label="Mes anterior"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg></button>
+                    <button class="nav-btn" type="button" data-cv-nav-action="${escapeAttr(navAction)}" data-cv-delta="-1" aria-label="Mes anterior"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg></button>
                     <div class="calendar-month-title" style="font-weight: 700; color: #f1f5f9; font-size: 0.9rem;">
                         ${formatMonthYear(month)}
                     </div>
-                    <button class="nav-btn" type="button" data-cv-nav-action="${navAction}" data-cv-delta="1" aria-label="Mes siguiente"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>
+                    <button class="nav-btn" type="button" data-cv-nav-action="${escapeAttr(navAction)}" data-cv-delta="1" aria-label="Mes siguiente"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>
                 </div>
             `}
             

@@ -19,6 +19,7 @@ import {
 import { mergeEmployees } from './EmployeeMerge.js';
 import { SyncStatus } from './SyncStatus.js';
 import { normalizeEmployeePhotoField } from '../features/employees/Employee.js';
+import { employeeReconcileFingerprint } from './CloudReconcile.js';
 
 const COLLECTION = 'employees';
 
@@ -39,6 +40,16 @@ function employeeDocRef(employeeId) {
     if (!auth.currentUser) return null;
     if (!employeeId) return null;
     return doc(db, 'users', auth.currentUser.uid, COLLECTION, String(employeeId));
+}
+
+function assertReconcileScope({ expectedUid, verifyScope } = {}) {
+    if ((expectedUid != null && auth.currentUser?.uid !== expectedUid)
+        || (verifyScope && !verifyScope())) {
+        const error = new Error('La cuenta, obra o datos locales cambiaron durante la reconciliación.');
+        error.code = 'failed-precondition';
+        error.reason = 'scope-changed';
+        throw error;
+    }
 }
 
 export const EmployeeRepository = {
@@ -119,6 +130,7 @@ export const EmployeeRepository = {
      * @returns {Promise<void>}
      */
     async saveOne(employee, opts = {}) {
+        assertReconcileScope(opts);
         if (!employee || typeof employee !== 'object') return;
         const id = String(employee.id || '').trim();
         if (!id) return;
@@ -136,7 +148,9 @@ export const EmployeeRepository = {
         try {
             if (opts.mergeRemote) {
                 await runTransaction(db, async transaction => {
+                    assertReconcileScope(opts);
                     const snap = await transaction.get(ref);
+                    assertReconcileScope(opts);
                     const remote = snap.exists() ? snap.data() : null;
                     const merged = normalizeEmployeePhotoField(remote ? mergeEmployees(remote, payload) : payload);
                     // Explicitly clear an old deletion marker when the merge
@@ -232,6 +246,32 @@ export const EmployeeRepository = {
      * Borra el documento de un empleado.
      * No-op si no hay sesión o falta id.
      */
+    async deleteConfirmed(employee, opts = {}) {
+        assertReconcileScope(opts);
+        const id = String(employee?.id ?? '').trim();
+        const ref = employeeDocRef(id);
+        if (!ref || !id) {
+            const error = new Error('No se puede verificar el empleado autorizado.');
+            error.code = 'failed-precondition';
+            throw error;
+        }
+        const expected = employeeReconcileFingerprint(employee);
+        return runTransaction(db, async transaction => {
+            assertReconcileScope(opts);
+            const snap = await transaction.get(ref);
+            assertReconcileScope(opts);
+            if (!snap.exists()) return false;
+            if (employeeReconcileFingerprint(normalizeEmployeePhotoField(snap.data())) !== expected) {
+                const error = new Error('El empleado cambió desde la confirmación.');
+                error.code = 'failed-precondition';
+                error.reason = 'cloud-drift';
+                throw error;
+            }
+            transaction.delete(ref);
+            return true;
+        });
+    },
+
     async deleteOne(employeeId) {
         const id = String(employeeId || '').trim();
         const ref = employeeDocRef(id);

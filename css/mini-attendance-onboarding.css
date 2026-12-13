@@ -1,3 +1,4 @@
+@layer features {
 /* ==========================================================================
    MINI ATTENDANCE IMPORT · DESIGN SYSTEM (ONBOARDING V2 SPECIFICATION)
    Inspirado en Onboarding-funcional.html y especificado en design.md
@@ -65,7 +66,7 @@
     border-radius: 22px !important;
     box-shadow: var(--mini-shadow) !important;
     color: var(--mini-text) !important;
-    font-family: 'IBM Plex Sans', system-ui, -apple-system, sans-serif !important;
+    font-family: var(--font-sans) !important;
     max-width: 680px !important;
     width: min(680px, 95vw) !important;
     height: auto !important;
@@ -209,7 +210,7 @@
 }
 
 .mini-import-topbar-step {
-    font-family: 'IBM Plex Mono', monospace;
+    font-family: var(--font-mono);
     font-size: 14px;
     font-weight: 700;
     color: var(--mini-accent);
@@ -309,7 +310,7 @@
 }
 
 .mini-import-stat-number {
-    font-family: 'IBM Plex Mono', monospace;
+    font-family: var(--font-mono);
     font-size: 24px;
     font-weight: 700;
     line-height: 1;
@@ -336,7 +337,7 @@
     font-size: 13px;
     font-weight: 500;
     cursor: pointer;
-    transition: all 0.2s;
+    transition: background-color 0.2s, border-color 0.2s, color 0.2s, box-shadow 0.2s, transform 0.2s, opacity 0.2s;
 }
 
 .mini-import-inspect-btn:hover {
@@ -403,7 +404,7 @@
     background: transparent;
     border: 1px solid var(--mini-border);
     color: var(--mini-text);
-    transition: all 0.2s;
+    transition: background-color 0.2s, border-color 0.2s, color 0.2s, box-shadow 0.2s, transform 0.2s, opacity 0.2s;
 }
 
 .mini-import-radio-card.is-active,
@@ -440,7 +441,7 @@
     border: 1px solid var(--mini-border);
     padding: 14px 16px;
     color: var(--mini-text);
-    font-family: 'IBM Plex Mono', monospace;
+    font-family: var(--font-mono);
     font-size: 13.5px;
     line-height: 1.5;
     box-sizing: border-box;
@@ -591,7 +592,7 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    font-family: 'IBM Plex Sans', system-ui, -apple-system, sans-serif;
+    font-family: var(--font-sans);
     font-size: 11.5px;
     font-weight: 500;
     letter-spacing: .02em;
@@ -601,7 +602,7 @@
     padding: 3px 10px;
     border-radius: 12px;
     line-height: 1.3;
-    transition: all 0.2s ease;
+    transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, opacity 0.2s ease;
 }
 
 .mini-import-substep-badge.is-confirmed {
@@ -692,7 +693,7 @@
     border: 1px solid var(--mini-border);
     background: var(--mini-panel);
     cursor: pointer;
-    transition: all 0.2s;
+    transition: background-color 0.2s, border-color 0.2s, color 0.2s, box-shadow 0.2s, transform 0.2s, opacity 0.2s;
 }
 
 .mini-import-allocation-card:hover {
@@ -746,6 +747,7 @@
 
 .mini-import-review-status-bar {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
@@ -765,7 +767,7 @@
 
 .mini-import-review-progress strong {
     color: var(--mini-text);
-    font-family: 'IBM Plex Mono', monospace;
+    font-family: var(--font-mono);
     font-weight: 700;
 }
 
@@ -781,7 +783,7 @@
     font-size: 11px;
     color: var(--mini-text-faint);
     margin: 0;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
 }
 
 /* Tarjeta Principal de la Unidad en Revisión */
@@ -839,14 +841,12 @@
     font-size: 13.5px;
     font-weight: 600;
     color: var(--mini-accent);
-    font-family: 'IBM Plex Mono', monospace;
+    font-family: var(--font-mono);
     background: var(--mini-panel-2);
     padding: 6px 10px;
     border-radius: 8px;
     border: 1px solid var(--mini-border);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    overflow-wrap: anywhere;
 }
 
 .mini-import-identity-arrow {
@@ -904,7 +904,7 @@
     background: var(--mini-panel-2);
     border: 1px solid var(--mini-border);
     font-size: 11.5px;
-    font-family: 'IBM Plex Mono', monospace;
+    font-family: var(--font-mono);
     font-weight: 600;
     color: var(--mini-accent);
 }
@@ -949,7 +949,7 @@
     border-radius: 14px;
     padding: 14px 16px;
     background: var(--mini-panel);
-    transition: all 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+    transition: background-color 0.2s cubic-bezier(0.2, 0.8, 0.2, 1), border-color 0.2s cubic-bezier(0.2, 0.8, 0.2, 1), color 0.2s cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 0.2s cubic-bezier(0.2, 0.8, 0.2, 1), transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
     cursor: pointer;
     display: flex;
     flex-direction: column;
@@ -998,7 +998,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    transition: all 0.2s;
+    transition: background-color 0.2s, border-color 0.2s, color 0.2s, opacity 0.2s, transform 0.2s;
     background: var(--mini-panel-2);
 }
 
@@ -1009,7 +1009,7 @@
 }
 
 .mini-import-card-metric {
-    font-family: 'IBM Plex Mono', monospace;
+    font-family: var(--font-mono);
     font-size: 22px;
     font-weight: 700;
     color: var(--mini-text);
@@ -1064,7 +1064,7 @@
     font-size: 12.5px;
     font-weight: 600;
     color: var(--mini-text-dim);
-    transition: all 0.15s;
+    transition: background-color 0.15s, border-color 0.15s, color 0.15s, box-shadow 0.15s, transform 0.15s, opacity 0.15s;
     user-select: none;
 }
 
@@ -1118,7 +1118,7 @@
     background: var(--mini-panel-2);
     border: 1px solid var(--mini-border);
     border-radius: 12px;
-    transition: all 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+    transition: background-color 0.2s cubic-bezier(0.2, 0.8, 0.2, 1), border-color 0.2s cubic-bezier(0.2, 0.8, 0.2, 1), color 0.2s cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 0.2s cubic-bezier(0.2, 0.8, 0.2, 1), transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 .mini-import-position-allocation:has(input[type="checkbox"]:checked) {
@@ -1189,7 +1189,7 @@
     color: var(--mini-text);
     text-align: center;
     font-size: 13px;
-    font-family: 'IBM Plex Mono', monospace;
+    font-family: var(--font-mono);
     font-weight: 700;
     -moz-appearance: textfield;
 }
@@ -1234,7 +1234,9 @@
 
 /* Footer y Navegación de Revisión */
 .mini-import-footer.mini-import-review-navigation {
+    position: static;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 14px;
@@ -1250,7 +1252,8 @@
     color: var(--mini-text-dim) !important;
     font-size: 12px !important;
     padding: 0 10px !important;
-    white-space: nowrap !important;
+    white-space: normal !important;
+    overflow-wrap: anywhere;
     text-align: center !important;
     margin: 0 !important;
 }
@@ -1294,9 +1297,6 @@
 .mini-import-identity-source p {
     min-width: 0 !important;
     max-width: 100% !important;
-    white-space: nowrap !important;
-    overflow: hidden !important;
-    text-overflow: ellipsis !important;
 }
 
 .mini-import-identity-local select {
@@ -1551,13 +1551,6 @@
         gap: 8px !important;
     }
 
-    .mini-import-footer.mini-import-review-navigation {
-        display: grid !important;
-        grid-template-columns: 1fr 1fr !important;
-        gap: 8px !important;
-        padding: 10px 14px !important;
-    }
-
     .mini-import-footer .mini-import-queue-status {
         grid-column: 1 / -1 !important;
         order: -1 !important;
@@ -1575,16 +1568,6 @@
         font-size: 12px !important;
         padding: 0 8px !important;
         height: 38px !important;
-    }
-
-    .mini-import-footer.mini-import-review-navigation > div:last-child {
-        display: flex !important;
-        gap: 6px !important;
-        width: 100% !important;
-    }
-
-    .mini-import-footer.mini-import-review-navigation > div:last-child button {
-        flex: 1 !important;
     }
 
     /* Acciones de la unidad de revisión (botones confirmar, omitir, etc.) */
@@ -1715,7 +1698,7 @@
     font-size: 13px;
     font-weight: 600;
     cursor: pointer;
-    transition: all 0.15s;
+    transition: background-color 0.15s, border-color 0.15s, color 0.15s, box-shadow 0.15s, transform 0.15s, opacity 0.15s;
     font-family: inherit;
 }
 
@@ -1760,7 +1743,7 @@
     background: var(--mini-panel);
     border: 1px solid var(--mini-border);
     color: var(--mini-text);
-    font-family: 'IBM Plex Mono', monospace;
+    font-family: var(--font-mono);
     font-size: 13px;
     box-sizing: border-box;
 }
@@ -2748,7 +2731,7 @@
 }
 .mini-technical-details-row {
     font-size: 11px;
-    font-family: 'IBM Plex Mono', monospace;
+    font-family: var(--font-mono);
     color: var(--mini-text-faint);
     overflow-wrap: anywhere;
 }
@@ -2797,7 +2780,7 @@
     padding: 0 8px;
 }
 .mini-import-topbar-date {
-    font-family: 'IBM Plex Mono', monospace;
+    font-family: var(--font-mono);
     font-size: 13px;
     font-weight: 700;
     color: var(--mini-text);
@@ -2923,7 +2906,7 @@
 }
 .mini-technical-popup .mini-technical-details-row {
     font-size: 11px;
-    font-family: 'IBM Plex Mono', monospace;
+    font-family: var(--font-mono);
     color: var(--mini-text-faint);
     overflow-wrap: anywhere;
     background: var(--mini-panel);
@@ -3685,7 +3668,7 @@
 .mini-summary-tile .mini-summary-sep { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .mini-summary-tile .mini-summary-value {
     order: -1;
-    font-family: 'IBM Plex Mono', monospace;
+    font-family: var(--font-mono);
     font-size: 26px;
     font-weight: 700;
     line-height: 1;
@@ -3859,7 +3842,7 @@
     font-weight: 600;
     white-space: nowrap;
 }
-.mini-row-meta .mini-row-number { font-family: 'IBM Plex Mono', monospace; color: var(--mini-text); }
+.mini-row-meta .mini-row-number { font-family: var(--font-mono); color: var(--mini-text); }
 .mini-row-meta .mini-row-provenance { white-space: normal; height: auto; min-height: 22px; }
 .mini-row-meta .mini-technical-wrap { margin: 0; }
 .mini-row-meta .mini-technical-trigger {
@@ -3876,14 +3859,111 @@
 }
 .mini-row-trail { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 .mini-consolidation-row .mini-row-hours {
-    font-family: 'IBM Plex Mono', monospace;
+    font-family: var(--font-mono);
     font-size: 15px;
     font-weight: 600;
     color: var(--mini-text);
     white-space: nowrap;
 }
 .mini-consolidation-row .mini-row-hours.is-pending { font-family: inherit; font-size: 12.5px; color: var(--mini-text-faint); }
-.mini-row-review-index { font-family: 'IBM Plex Mono', monospace; font-size: 11.5px; color: var(--mini-text-faint); }
+.mini-row-review-index { font-family: var(--font-mono); font-size: 11.5px; color: var(--mini-text-faint); }
+
+.mini-consolidation-row.is-text-comparison .mini-row-head {
+    grid-template-columns: 40px minmax(0, 1fr);
+    align-items: start;
+    column-gap: 10px;
+}
+
+.mini-consolidation-row.is-text-comparison .mini-row-name {
+    font-size: 16px;
+    line-height: 1.25;
+    text-wrap: pretty;
+}
+
+.mini-consolidation-row.is-text-comparison .mini-row-provenance {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.mini-text-row-hours {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 100px), 1fr));
+    gap: 8px;
+}
+
+.mini-text-row-hour {
+    display: grid;
+    align-content: start;
+    gap: 5px;
+    padding: 9px 10px;
+    border: 1px solid var(--mini-border);
+    border-radius: 10px;
+    background: var(--mini-panel-2);
+    color: var(--mini-text-dim);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.3;
+}
+
+.mini-text-row-hour .mini-row-trail {
+    grid-column: auto;
+    align-items: flex-start;
+    justify-content: flex-start;
+    gap: 5px;
+}
+
+.mini-text-row-hour .mini-row-resolved-icon {
+    align-self: center;
+}
+
+.mini-text-row-hour .mini-row-hours {
+    display: block;
+    line-height: 1.3;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+.mini-text-row-hour.is-adjusted {
+    border-color: color-mix(in oklch, var(--mini-accent) 35%, var(--mini-border));
+}
+
+.mini-text-row-hour.is-adjusted .mini-row-hours {
+    color: var(--mini-accent);
+}
+
+.mini-text-row-actions,
+.mini-text-row-secondary {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+}
+
+.mini-text-row-actions > .mini-import-action {
+    min-height: 44px;
+    height: auto;
+    padding: 8px 14px;
+    color: var(--mini-text);
+}
+
+.mini-text-row-secondary .mini-technical-wrap {
+    margin: 0;
+}
+
+.mini-text-row-secondary .mini-technical-trigger,
+.mini-text-row-ignore .mini-import-action {
+    min-height: 44px;
+    height: auto;
+    padding: 6px 8px;
+    background: transparent;
+    color: var(--mini-text-dim);
+    font-size: 12px;
+    white-space: normal;
+}
+
+.mini-text-row-ignore .mini-import-action:hover {
+    color: var(--mini-bad);
+}
 
 /* Elección entre Minis: tarjetas sólidas con la cifra en grande. */
 .mini-hours-resolve-row,
@@ -3923,7 +4003,7 @@
 }
 .mini-source-choice .mini-summary-sep { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .mini-source-choice-name { font-size: 12.5px; font-weight: 600; }
-.mini-source-choice-value { font-family: 'IBM Plex Mono', monospace; font-size: 15px; font-weight: 700; line-height: 1.3; color: var(--mini-text); }
+.mini-source-choice-value { font-family: var(--font-mono); font-size: 15px; font-weight: 700; line-height: 1.3; color: var(--mini-text); }
 .mini-hours-resolve-row .mini-import-action.mini-source-choice:hover { background: var(--mini-hover); }
 .mini-hours-resolve-row .mini-import-action.mini-source-choice.is-selected {
     background: var(--mini-accent);
@@ -4035,6 +4115,8 @@
     }
     .mini-row-head { grid-template-columns: 40px minmax(0, 1fr); }
     .mini-row-trail { grid-column: 2; justify-content: flex-start; }
+    .mini-text-row-actions > .mini-import-action { width: 100%; }
+    .mini-text-row-secondary { width: 100%; justify-content: space-between; }
     .mini-consolidation-group-header h4 { font-size: 19px; }
     .mini-consolidation-footer-decision,
     .mini-consolidation-footer-global { flex: 1 1 auto; }
@@ -4058,6 +4140,130 @@
     .mini-import-topbar-center ~ .mini-import-topbar-right .mini-import-topbar-step { display: inline; font-size: 12px; white-space: nowrap; }
     .mini-import-topbar-subtitle { display: none; }
 }
+
+.mini-import-connected-view-sa-comparison,
+.mini-import-individual-review {
+    container: mini-review / inline-size;
+}
+
+:is(.mini-import-connected-view-sa-comparison, .mini-import-individual-review) .mini-import-topbar-title {
+    max-width: none !important;
+    white-space: normal !important;
+    overflow-wrap: anywhere;
+}
+
+@media (max-width: 640px), (max-height: 560px) {
+    .modal-overlay.mini-attendance-review-overlay:has(
+        .mini-import-connected-view-sa-comparison, .mini-import-individual-review
+    ) {
+        box-sizing: border-box;
+        padding: 8px;
+    }
+}
+
+@media (max-height: 560px) {
+    :is(.mini-import-connected-view-sa-comparison, .mini-import-individual-review) .mini-import-topbar,
+    .mini-import-connected-view-sa-comparison .mini-consolidation-batch-actions {
+        position: static;
+    }
+}
+
+@container mini-review (max-width: 560px) {
+    .mini-import-topbar {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto auto;
+        gap: 4px 8px;
+    }
+
+    .mini-import-topbar-brand {
+        grid-column: 1 / 3;
+        grid-row: 1;
+    }
+
+    .mini-import-topbar-center {
+        display: none;
+    }
+
+    .mini-import-topbar-right {
+        display: contents;
+    }
+
+    .mini-import-topbar-chip {
+        grid-column: 1;
+        grid-row: 2;
+        justify-self: start;
+    }
+
+    .mini-import-topbar-step,
+    .mini-import-topbar-center ~ .mini-import-topbar-right .mini-import-topbar-step {
+        display: block;
+        grid-column: 2 / -1;
+        grid-row: 2;
+        justify-self: end;
+        font-size: 12px;
+        white-space: nowrap;
+    }
+
+    .mini-import-topbar-close {
+        grid-column: 3;
+        grid-row: 1;
+        width: 44px;
+        height: 44px;
+        margin-left: 0;
+    }
+
+    .mini-consolidation-summary-badges[data-mini-executive-status] {
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 104px), 1fr));
+        gap: 8px;
+    }
+
+    .mini-consolidation-summary-badges .mini-badge.mini-summary-tile {
+        min-height: 54px;
+        padding: 8px 10px;
+        overflow-wrap: anywhere;
+    }
+
+    .mini-import-connected-view-sa-comparison .mini-consolidation-batch-actions {
+        position: static;
+    }
+
+    .mini-import-review-status-bar {
+        align-items: flex-start;
+        flex-direction: column;
+        gap: 6px;
+    }
+
+    .mini-import-footer.mini-import-review-navigation {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: 8px;
+    }
+
+    .mini-import-footer.mini-import-review-navigation > .mini-import-queue-status {
+        grid-row: 1;
+    }
+
+    .mini-import-footer.mini-import-review-navigation > div:last-child {
+        display: grid !important;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+    }
+
+    .mini-import-footer.mini-import-review-navigation button {
+        width: 100%;
+        min-width: 0;
+        min-height: 44px;
+        height: auto !important;
+        padding: 6px 8px !important;
+        white-space: normal !important;
+    }
+
+    .mini-import-unit-actions button {
+        min-height: 44px;
+        height: auto !important;
+    }
+}
+
 @media (prefers-reduced-motion: reduce) {
     .mini-hours-resolve-row .mini-import-action.mini-source-choice.is-selected { animation: none; }
 }
@@ -4065,3 +4271,4 @@
 /* El interruptor «Recordar esta asociación» respeta [hidden] (su display:flex lo anulaba). */
 .mini-import-remember[hidden],
 .mini-import-remembered[hidden] { display: none !important; }
+}

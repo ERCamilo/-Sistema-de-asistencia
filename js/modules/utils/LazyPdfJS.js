@@ -7,7 +7,7 @@ let pdfJsPromise = null;
 export async function ensurePdfJsLoaded() {
     if (globalThis.pdfjsLib?.getDocument) return globalThis.pdfjsLib;
     if (!pdfJsPromise) {
-        pdfJsPromise = import(PDFJS_URL).then((pdfjs) => {
+        pdfJsPromise = import('https://cdnjs.cloudflare.com/ajax/libs/pdf.js/5.7.284/pdf.min.mjs').then((pdfjs) => {
             if (pdfjs?.GlobalWorkerOptions) {
                 pdfjs.GlobalWorkerOptions.workerSrc = PDFJS_WORKER_URL;
             }

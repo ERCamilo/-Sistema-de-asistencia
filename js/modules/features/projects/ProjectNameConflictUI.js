@@ -1,3 +1,4 @@
+import { ensureCss } from '../../utils/LazyCss.js';
 import { getProjectNameConflicts, resolveProjectNameConflict, PROJECT_NAME_CONFLICT_EVENT } from './ProjectNameConflicts.js';
 import { firstAvailableProjectName, projectNameKey } from './ProjectNames.js';
 import { attachProjectDialogA11y } from './ProjectDialogA11y.js';
@@ -12,6 +13,7 @@ const fingerprint = rows => rows.map(row => `${row.id}:${JSON.stringify(row.meta
 const esc = value => String(value ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
 
 export async function openProjectNameConflicts({ idb = indexedDBService } = {}) {
+    ensureCss('projects-p2p');
     if (opening) return opening;
     if (document.getElementById(ID)) return;
     opening = mount(idb);

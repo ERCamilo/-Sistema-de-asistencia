@@ -1,3 +1,4 @@
+@layer features {
 /* 🧾 Cuenta de préstamos (ficha del empleado, fase B). Todo bajo .la */
 .la {
     --la-cap: #1fb6ff; --la-int: #ffc61a; --la-refi: #a855f7; --la-pay: #10d98a; --la-payint: #0a8f5b;
@@ -600,3 +601,4 @@
 .lp-mcard[aria-expanded="true"] { background: var(--lp-accent); color: var(--lp-on-accent); }
 .lp-mcard[aria-expanded="true"] .lp-card__t, .lp-mcard[aria-expanded="true"] .lp-card__big,
 .lp-mcard[aria-expanded="true"] small { color: var(--lp-on-accent); }
+}

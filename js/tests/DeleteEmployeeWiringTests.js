@@ -42,8 +42,13 @@ testRunner.addSuite("DeleteEmployeeWiring — botón y handler", {
     "el handler escapa el nombre del empleado en el diálogo (XSS)"() {
         const idx = LIST_SRC.indexOf('export async function deleteEmployeeHandler');
         const block = LIST_SRC.slice(idx, idx + 1400);
-        testRunner.assert(/escapeHTML\s*\(\s*emp\.name\s*\)/.test(block),
-            'el nombre va por Modal.confirm (innerHTML) — debe escaparse');
+        const importsSafeHtml = /from\s+['"]\.\.\/\.\.\/utils\/SafeHtml\.js['"]/.test(LIST_SRC);
+        const usesSafeHtmlTemplate = importsSafeHtml
+            && /message:\s*html`[\s\S]*?\$\{\s*emp\.name\s*\}[\s\S]*?`/.test(block)
+            && !/unsafeHtml\s*\([^)]*emp\.name/.test(block);
+        const usesEscapeHtml = /escapeHTML\s*\(\s*emp\.name\s*\)/.test(block);
+        testRunner.assert(usesSafeHtmlTemplate || usesEscapeHtml,
+            'el nombre va por Modal.confirm — debe ir escapado via SafeHtml (html`...`) o escapeHTML');
     },
 
     // 🐛 Judgment Day Fase 2A: los toasts de showAlert también van por

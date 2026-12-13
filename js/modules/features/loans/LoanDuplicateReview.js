@@ -19,6 +19,7 @@ import { entityInScope, peekEntityScope } from '../projects/ProjectContext.js';
 import { captureEntityProjectScope } from '../projects/EntityProjectScope.js';
 import { formatCurrency } from '../../utils/Formatters.js';
 import { escapeHTML, escapeAttr } from '../../utils/Sanitize.js';
+import { html } from '../../utils/SafeHtml.js';
 import icons from '../../ui/IconSystem.js';
 import { voidPayment, voidRefinancing, round2 } from './LoansService.js';
 import { resolveDuplicateByDeleting } from './LoanDuplicateResolver.js';
@@ -334,9 +335,7 @@ export function deleteDuplicateLoanFromReview(employeeId, loanId) {
     const payments = (loan.payments || []).filter(item => !item.voided).length;
     window.showConfirm({
         title: 'Eliminar préstamo repetido',
-        message: `Se eliminará el préstamo de ${escapeHTML(formatCurrency(loan.principal))} del ${escapeHTML(day(loan.startDate))}` +
-            (payments ? `, junto con sus ${payments} abono${payments === 1 ? '' : 's'}` : '') +
-            '. El otro préstamo queda intacto. Esta acción se propaga a los demás dispositivos y no se puede deshacer. ¿Continuar?',
+        message: html`Se eliminará el préstamo de ${formatCurrency(loan.principal)} del ${day(loan.startDate)}${payments ? `, junto con sus ${payments} abono${payments === 1 ? '' : 's'}` : ''}. El otro préstamo queda intacto. Esta acción se propaga a los demás dispositivos y no se puede deshacer. ¿Continuar?`,
         confirmText: 'Sí, eliminar este',
         cancelText: 'Cancelar',
         type: 'danger',

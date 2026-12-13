@@ -12,6 +12,7 @@
 
 import { Modal } from '../components/Modal.js';
 import icons from './IconSystem.js';
+import { escapeHTML, escapeAttr } from '../utils/Sanitize.js';
 
 // Flujos visuales soportados: [iconoOrigen, flecha?, iconoDestino].
 // 'save' es el disquete (💾) — la representación de "este equipo/lo local".
@@ -22,20 +23,15 @@ const FLOWS = {
     'delete-cloud':    { from: 'cloud', to: 'delete', arrow: false }
 };
 
-function _escapeHtml(s) {
-    return String(s ?? '')
-        .replace(/&/g, '&amp;').replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
-
 function _flowHtml(flowKey) {
+    // REQ-R1C-02: allowlist y escape de flujos DataOps.
+    if (!Object.hasOwn(FLOWS, flowKey)) return '';
     const flow = FLOWS[flowKey];
-    if (!flow) return '';
     const arrow = flow.arrow
         ? '<span class="dataops-flow-arrow" style="font-size: 1.6rem; color: #64748b;">➜</span>'
         : '<span class="dataops-flow-arrow" style="font-size: 1.6rem; color: #ef4444;">✕</span>';
     return `
-        <div class="dataops-flow" data-flow="${flowKey}"
+        <div class="dataops-flow" data-flow="${escapeAttr(flowKey)}"
              style="display: flex; align-items: center; justify-content: center; gap: 18px;
                     padding: 14px 0 18px; font-size: 2.2rem; line-height: 1;">
             <span class="dataops-flow-icon">${icons.get(flow.from)}</span>
@@ -63,24 +59,24 @@ function _flowHtml(flowKey) {
 export function confirmDataOperation(options = {}) {
     return new Promise((resolve) => {
         const bullets = (options.bullets || [])
-            .map(b => `<li style="margin: 4px 0;">${_escapeHtml(b)}</li>`)
+            .map(b => `<li style="margin: 4px 0;">${escapeHTML(b)}</li>`)
             .join('');
 
         const checkboxes = (options.checkboxes || []).map(c => `
             <label class="dataops-check" style="display: flex; align-items: flex-start; gap: 8px;
                    margin: 8px 0; color: #cbd5e1; font-size: 0.9rem; cursor: pointer;">
-                <input type="checkbox" data-check-id="${_escapeHtml(c.id)}" ${c.checked ? 'checked' : ''}
+                <input type="checkbox" data-check-id="${escapeAttr(c.id)}" ${c.checked ? 'checked' : ''}
                        style="margin-top: 3px; accent-color: #3b82f6;">
-                <span>${_escapeHtml(c.label)}</span>
+                <span>${escapeHTML(c.label)}</span>
             </label>
         `).join('');
 
         const typing = options.requireTyping ? `
             <div style="margin-top: 14px;">
                 <div style="color: #f87171; font-size: 0.85rem; margin-bottom: 6px;">
-                    Para confirmar escribe exactamente: <strong>${_escapeHtml(options.requireTyping)}</strong>
+                    Para confirmar escribe exactamente: <strong>${escapeHTML(options.requireTyping)}</strong>
                 </div>
-                <input type="text" class="dataops-typing form-input" placeholder="${_escapeHtml(options.requireTyping)}"
+                <input type="text" class="dataops-typing form-input" placeholder="${escapeAttr(options.requireTyping)}"
                        autocomplete="off"
                        style="width: 100%; padding: 10px 12px; background: #0f172a; border: 1px solid #334155;
                               border-radius: 8px; color: #e2e8f0; font-size: 0.95rem; font-family: monospace;">

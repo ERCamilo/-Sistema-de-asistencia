@@ -6,7 +6,7 @@
  * Formato: YYYY.MMDD.HHmm — NO editar manualmente.
  */
 
-const CACHE_VERSION = '2026.1207.180341'
+const CACHE_VERSION = '2026.1212.223748'
 const CACHE_NAME = `asistencia-v${CACHE_VERSION}`;
 
 // Grafo completo de módulos de arranque, generado por scripts/sw-precache.cjs
@@ -44,21 +44,6 @@ const APP_SHELL = [
     './icon-512.png',
 
     // CSS
-    './css/styles.css',
-    './css/header.css',
-    './css/navigation.css',
-    './css/attendance_ui.css',
-    './css/employee_profile.css',
-    './css/onboarding-v2.css',
-    './css/mini-attendance-onboarding.css',
-    './css/p2p-transfer.css',
-    './css/project-management.css',
-    './css/maintenance.css',
-    './css/sidebar-shell.css',
-    './css/personnel.css',
-    './css/payroll-redesign.css',
-    './css/loan-account.css',
-    './css/settings.css',
 
     // JS principal
     './js/boot-loader.js',
@@ -120,7 +105,6 @@ const APP_SHELL = [
     './js/modules/components/TabComponent.js',
     './js/modules/components/TableComponent.js',
     './js/modules/components/TooltipComponent.js',
-    './js/modules/components/VirtualScroll.js',
 
     // Services
     './js/modules/services/DataService.js',
@@ -161,7 +145,7 @@ const APP_SHELL = [
     './js/modules/ui/AttendanceUI.js',
     './js/modules/ui/Header.js',
     './js/modules/ui/IconSystem.js',
-    './js/modules/ui/MaintenanceUI.js',
+    './js/modules/ui/CloudReconcileModal.js',
     './js/modules/ui/DuplicatesScreen.js',
     './js/modules/ui/DuplicatesScreenBoot.js',
     './js/modules/ui/ModalManager.js',
@@ -169,7 +153,6 @@ const APP_SHELL = [
     './js/modules/ui/RestoreUI.js',
     './js/modules/ui/SettingsUI.js',
     './js/modules/ui/SyncUI.js',
-    './js/modules/ui/VirtualScroll.js',
     './js/modules/ui/components/CalendarView.js',
     './js/modules/ui/components/EmployeeFloatingCard.js',
     './js/modules/ui/modals/AdvancedAttendanceModal.js',
@@ -212,24 +195,17 @@ const APP_SHELL = [
 
     // Data
     './js/modules/data/DemoSeed.js',
-    './js/modules/data/firebase.js',
-
-    // Screenshots (manifest)
-    './screenshots/screenshot_1_attendance.png',
-    './screenshots/screenshot_2_personal.png',
-    './screenshots/screenshot_3_reportes.png',
-    './screenshots/screenshot_4_nomina.png',
-    './screenshots/screenshot_5_weekly.png'
+    './js/modules/data/firebase.js'
 ];
 
-// APP_SHELL aporta íconos, estilos, páginas y capturas; el JavaScript sale SOLO
+// REQ-R3C-03: APP_SHELL aporta íconos y páginas. JS, CSS y fuentes salen
 // del manifiesto generado, que es el grafo exacto que carga este despliegue:
 // los módulos sueltos en desarrollo, o el paquete js/app.js en producción
 // (npm run build). Sin el grafo completo, tras cada deploy la app no podía
 // arrancar offline hasta una segunda visita; con la lista fija de módulos, el
 // paquete obligaría a descargar ~130 archivos que ya no se usan.
 const PRECACHE_URLS = [...new Set([
-    ...APP_SHELL.filter((url) => !url.endsWith('.js')),
+    ...APP_SHELL.filter((url) => !url.endsWith('.js') && !url.endsWith('.css')),
     ...(self.SW_PRECACHE_MANIFEST || [])
 ])];
 
@@ -384,7 +360,7 @@ function isUiAsset(url) {
     if (target.origin !== scope.origin || !target.pathname.startsWith(scope.pathname)) return false;
     if (shellUrls().some(asset => new URL(asset).pathname === target.pathname)) return true;
     const relative = target.pathname.slice(scope.pathname.length);
-    return /^(?:js\/.*\.js|css\/.*\.css|screenshots\/.*|__sa_prepared_shell__)$/.test(relative);
+    return /^(?:js\/.*\.js|css\/.*\.css|__sa_prepared_shell__)$/.test(relative);
 }
 async function confirmApplicationShell(version, sourceId) {
     const state = await readSelectedShell();

@@ -1,3 +1,5 @@
+import { ensureCss } from '../../utils/LazyCss.js';
+import './EmployeesDomActions.js';
 import { effectivePositionLeaderId } from './EmployeePositionAssignments.js';
 import icons from '../../ui/IconSystem.js';
 import { getDateKey } from '../../utils/DateUtils.js';
@@ -99,9 +101,9 @@ function _handleDelegatedClick(e) {
     const target = e.target?.closest?.('[data-action]');
     if (!target) return;
     const action = target.dataset.action;
+    if (!Object.hasOwn(_ACTION_MAP, action)) return;
     const handler = _ACTION_MAP[action];
-    if (!handler) return;
-    const arg = target.dataset.id || target.dataset.value || null;
+    const arg = target.dataset.id ?? target.dataset.value ?? null;
     handler(arg, target, e);
 }
 
@@ -120,6 +122,28 @@ function _handleDelegatedKeydown(e) {
     if (target.getAttribute('role') !== 'button') return;
     e.preventDefault();
     _handleDelegatedClick(e);
+}
+
+// REQ-R1B-03: Delegación sin interpolaciones inline ontoggle/onchange
+const _FILTER_TOGGLE_HANDLERS = {
+    positions: (val, checked) => window.toggleEmployeePositionFilter?.(val, checked),
+    leaders: (val, checked) => window.toggleEmployeeLeaderFilter?.(val, checked)
+};
+
+function _handleDelegatedToggle(e) {
+    const details = e.target;
+    if (!details?.matches?.('details.employee-multifilter[data-filter-kind]')) return;
+    const kind = details.dataset.filterKind;
+    if (kind !== 'positions' && kind !== 'leaders') return;
+    window.setEmployeeFilterMenuOpen?.(kind, Boolean(details.open));
+}
+
+function _handleDelegatedChange(e) {
+    const input = e.target?.closest?.('input[type="checkbox"][data-filter-toggle]');
+    if (!input) return;
+    const kind = input.dataset.filterToggle;
+    if (!Object.hasOwn(_FILTER_TOGGLE_HANDLERS, kind)) return;
+    _FILTER_TOGGLE_HANDLERS[kind](input.value, Boolean(input.checked));
 }
 
 let _delegationAttached = false;
@@ -168,6 +192,8 @@ export function init(ctx) {
     if (!_delegationAttached) {
         document.addEventListener('click', _handleDelegatedClick);
         document.addEventListener('keydown', _handleDelegatedKeydown);
+        document.addEventListener('toggle', _handleDelegatedToggle, true);
+        document.addEventListener('change', _handleDelegatedChange);
         _delegationAttached = true;
     }
 }
@@ -187,18 +213,21 @@ function renderEmployeeMultiFilter({
     searchPlaceholder,
     items,
     selectedIds,
-    toggleHandler,
     iconResolver,
     colorResolver
 }) {
     const selected = new Set(selectedIds);
     const count = selected.size;
     const isOpen = getEmployeeOpenFilter() === kind;
+    return (renderEmployeeMultiFilterHeader(count, kind, isOpen, label) +
+        renderEmployeeMultiFilterChoices({ searchPlaceholder, items, selected, colorResolver, iconResolver, kind }));
+}
+
+function renderEmployeeMultiFilterHeader(count, kind, isOpen, label) {
     return `
         <details class="employee-multifilter${count ? ' has-selection' : ''}"
                  data-filter-kind="${escapeAttr(kind)}"
-                 ${isOpen ? 'open' : ''}
-                 ontoggle="setEmployeeFilterMenuOpen('${kind}', this.open)">
+                 ${isOpen ? 'open' : ''}>
             <summary aria-label="${escapeAttr(`Filtrar por ${label.toLowerCase()}`)}">
                 ${renderPositionUiSvg(kind === 'positions' ? 'filter' : 'leader', { size: 15 })}
                 <span>${escapeHTML(label)}</span>
@@ -220,11 +249,17 @@ function renderEmployeeMultiFilter({
                         ${renderPositionUiSvg('close', { size: 17 })}
                     </button>
                 </div>
-                <label class="employee-multifilter__search">
+`;
+}
+
+function renderEmployeeMultiFilterChoices({
+    searchPlaceholder, items, selected, colorResolver, iconResolver, kind
+}) {
+    return `                <label class="employee-multifilter__search">
                     ${renderPositionUiSvg('search', { size: 15 })}
                     <input type="search"
                            placeholder="${escapeAttr(searchPlaceholder)}"
-                           oninput="filterEmployeeFilterOptions(this)">
+                           data-ui-input="filterEmployeeFilterOptions">
                 </label>
                 <div class="employee-multifilter__options">
                     ${items.map(item => {
@@ -241,7 +276,7 @@ function renderEmployeeMultiFilter({
                                 <input type="checkbox"
                                        value="${escapeAttr(itemId)}"
                                        ${checked ? 'checked' : ''}
-                                       onchange="${toggleHandler}(this.value, this.checked)">
+                                       data-filter-toggle="${escapeAttr(kind)}">
                                 <span class="employee-multifilter__check" aria-hidden="true">
                                     ${renderPositionUiSvg('check', { size: 13 })}
                                 </span>
@@ -260,6 +295,7 @@ function renderEmployeeMultiFilter({
 
 
 export function EmployeesTab() {
+    ensureCss('personnel');
     const state = getState();
     const subTab = state.employeeViewMode || 'employees'; // 'employees', 'leaders', 'positions'
     const isEmployees = subTab === 'employees';
@@ -268,7 +304,152 @@ export function EmployeesTab() {
     const activeEmployees = state.employees.filter(employee => employee.active !== false).length;
     const sectionLabel = isEmployees ? 'Empleados' : isLeaders ? 'Líderes' : 'Puestos';
 
-    const subTabsHTML = `
+    const subTabsHTML = renderPersonnelHeader({
+        sectionLabel, activeEmployees, state, isEmployees, isLeaders, isPositions
+    });
+
+    if (isPositions) return renderPersonnelPositions(state, subTabsHTML);
+
+    // Si es empleados o líderes — usar lógica compartida
+    const {
+        filteredItems,
+        statusFilter,
+        positionFilters,
+        leaderFilters
+    } = getFilteredEmployeesOrLeaders();
+    const employeeFilters = state.employeeFilters || {
+        search: '',
+        positionId: 'all',
+        leaderId: 'all',
+        positionIds: [],
+        leaderIds: [],
+        status: 'active'
+    };
+    // F1.4: los pickers de filtro también respetan el alcance activo.
+    const pickerScope = peekEntityScope();
+    const pickerPositions = state.positions.filter(p => entityInScope(p, pickerScope));
+    const pickerLeaders = state.leaders.filter(l => entityInScope(l, pickerScope));
+
+    if (isLeaders) {
+        const sortBy = state.leaderSortBy || 'employees';
+        scheduleLeaderCardGridLayout();
+
+        return renderPersonnelLeaderList(subTabsHTML, employeeFilters, statusFilter, sortBy);
+    }
+
+    if (isEmployees) {
+        return renderPersonnelEmployees({
+            state, subTabsHTML, employeeFilters, filteredItems, pickerPositions,
+            positionFilters, pickerLeaders, leaderFilters, statusFilter
+        });
+    }
+
+    return renderPersonnelFallback(subTabsHTML, employeeFilters, statusFilter);
+}
+
+function renderPersonnelPositions(state, subTabsHTML) {
+    const positionFilters = state.positionFilters || {
+        search: '',
+        leaderId: 'all',
+        status: state.positionStatusFilter || 'active'
+    };
+    const statusFilter = positionFilters.status || state.positionStatusFilter || 'active';
+    const selectedLeader = positionFilters.leaderId !== 'all'
+        ? state.leaders.find(l => l.id === positionFilters.leaderId)
+        : null;
+    const statusLabel = statusFilter === 'inactive' ? 'Inactivas' : (statusFilter === 'all' ? 'Todas' : 'Activas');
+    const sortBy = state.positionSortBy || 'employees';
+    const activeExtraFilters = (positionFilters.leaderId !== 'all' ? 1 : 0)
+        + (statusFilter !== 'active' ? 1 : 0);
+
+    const positionScope = peekEntityScope();
+    let filteredPositions = state.positions.filter(pos => {
+        if (!entityInScope(pos, positionScope)) return false;
+        if (statusFilter === 'active') return pos.active;
+        if (statusFilter === 'inactive') return !pos.active;
+        return true;
+    });
+
+    const searchValue = (positionFilters.search || '').trim().toLowerCase();
+    if (positionFilters.leaderId && positionFilters.leaderId !== 'all') {
+        filteredPositions = filteredPositions.filter(pos => pos.leaderId === positionFilters.leaderId);
+    }
+    if (searchValue) {
+        filteredPositions = filteredPositions.filter(pos => {
+            const nameMatch = (pos.name || '').toLowerCase().includes(searchValue);
+            const leader = pos.leaderId ? state.leaders.find(l => l.id === pos.leaderId) : null;
+            const leaderMatch = leader && leader.name && leader.name.toLowerCase().includes(searchValue);
+            return nameMatch || leaderMatch;
+        });
+    }
+
+    const employeeCountByPosition = countEmployeesByPosition(state.employees);
+
+    filteredPositions.sort((a, b) => {
+        if (a.active !== b.active) return a.active ? -1 : 1;
+        if (sortBy === 'name') return a.name.localeCompare(b.name);
+        if (sortBy === 'salary') return Number(b.hourlyRate || 0) - Number(a.hourlyRate || 0);
+        if (sortBy === 'employees') {
+            const countDifference = (employeeCountByPosition.get(b.id) || 0)
+                - (employeeCountByPosition.get(a.id) || 0);
+            if (countDifference !== 0) return countDifference;
+        }
+        return (a.name || '').localeCompare(b.name || '');
+    });
+    schedulePositionCardGridLayout();
+
+    return (renderPositionFilters({
+        subTabsHTML, positionFilters, activeExtraFilters, state, positionScope, statusFilter, selectedLeader,
+        statusLabel
+    }) +
+        renderSortedPositionCards(sortBy, filteredPositions, statusFilter));
+}
+
+function countEmployeesByPosition(employees) {
+    const employeeCountByPosition = new Map();
+    employees.forEach(employee => {
+        if (!employee.active) return;
+        (employee.positions || []).forEach(positionId => {
+            employeeCountByPosition.set(
+                positionId,
+                (employeeCountByPosition.get(positionId) || 0) + 1
+            );
+        });
+    });
+    return employeeCountByPosition;
+}
+
+function renderPersonnelEmployees({ state, subTabsHTML, employeeFilters, filteredItems, pickerPositions, positionFilters, pickerLeaders, leaderFilters, statusFilter }) {
+    const host = document.getElementById('employee-editor-panel');
+    const draftId = EmployeeModal.inlineDraftEmployeeId(host);
+    // A synchronized name/status can remove the employee from the list.
+    // Keep their dirty editor until the user selects another employee.
+    const retainDraft = draftId && (!state.selectedPersonnelEmployeeId
+        || EmployeeModal.preserveInlineDraft(host, state.selectedPersonnelEmployeeId));
+    const selectedEmployee = retainDraft
+        ? state.employees.find(employee => employee.id === draftId || employee.key === draftId) || null
+        : filteredItems.find(employee =>
+        employee.id === state.selectedPersonnelEmployeeId
+        || employee.key === state.selectedPersonnelEmployeeId
+    ) || filteredItems[0] || null;
+    const selectedEmployeeId = retainDraft ? draftId : selectedEmployee?.key || selectedEmployee?.id || null;
+    const latestSignature = employeeEditorSignature(state, selectedEmployee);
+    const editorSignature = EmployeeModal.preserveInlineDraft(host, selectedEmployeeId)
+        ? host.getAttribute('data-memo-f')
+        : latestSignature;
+    scheduleEmployeeEditorPanel(selectedEmployeeId, editorSignature);
+
+    return (renderPersonnelEmployeeFilters({
+        subTabsHTML, employeeFilters, pickerPositions, positionFilters, pickerLeaders, leaderFilters,
+        statusFilter
+    }) +
+        renderPersonnelEmployeeList(statusFilter, selectedEmployeeId, editorSignature));
+}
+
+function renderPersonnelHeader({
+    sectionLabel, activeEmployees, state, isEmployees, isLeaders, isPositions
+}) {
+    return `
                 <section class="personnel-page">
                     <header class="personnel-page__header">
                         <div>
@@ -300,183 +481,67 @@ export function EmployeesTab() {
                         </button>
                     </nav>
             `;
+}
 
-    // Si es posiciones, mostrar contenido de posiciones
-    if (isPositions) {
-        const positionFilters = state.positionFilters || {
-            search: '',
-            leaderId: 'all',
-            status: state.positionStatusFilter || 'active'
-        };
-        const statusFilter = positionFilters.status || state.positionStatusFilter || 'active';
-        const selectedLeader = positionFilters.leaderId !== 'all'
-            ? state.leaders.find(l => l.id === positionFilters.leaderId)
-            : null;
-        const statusLabel = statusFilter === 'inactive' ? 'Inactivas' : (statusFilter === 'all' ? 'Todas' : 'Activas');
-        const sortBy = state.positionSortBy || 'employees';
-        const activeExtraFilters = (positionFilters.leaderId !== 'all' ? 1 : 0)
-            + (statusFilter !== 'active' ? 1 : 0);
-
-        const positionScope = peekEntityScope();
-        let filteredPositions = state.positions.filter(pos => {
-            if (!entityInScope(pos, positionScope)) return false;
-            if (statusFilter === 'active') return pos.active;
-            if (statusFilter === 'inactive') return !pos.active;
-            return true;
-        });
-
-        const searchValue = (positionFilters.search || '').trim().toLowerCase();
-        if (positionFilters.leaderId && positionFilters.leaderId !== 'all') {
-            filteredPositions = filteredPositions.filter(pos => pos.leaderId === positionFilters.leaderId);
-        }
-        if (searchValue) {
-            filteredPositions = filteredPositions.filter(pos => {
-                const nameMatch = (pos.name || '').toLowerCase().includes(searchValue);
-                const leader = pos.leaderId ? state.leaders.find(l => l.id === pos.leaderId) : null;
-                const leaderMatch = leader && leader.name && leader.name.toLowerCase().includes(searchValue);
-                return nameMatch || leaderMatch;
-            });
-        }
-
-        const employeeCountByPosition = new Map();
-        state.employees.forEach(employee => {
-            if (!employee.active) return;
-            (employee.positions || []).forEach(positionId => {
-                employeeCountByPosition.set(
-                    positionId,
-                    (employeeCountByPosition.get(positionId) || 0) + 1
-                );
-            });
-        });
-
-        filteredPositions.sort((a, b) => {
-            if (a.active !== b.active) return a.active ? -1 : 1;
-            if (sortBy === 'name') return a.name.localeCompare(b.name);
-            if (sortBy === 'salary') return Number(b.hourlyRate || 0) - Number(a.hourlyRate || 0);
-            if (sortBy === 'employees') {
-                const countDifference = (employeeCountByPosition.get(b.id) || 0)
-                    - (employeeCountByPosition.get(a.id) || 0);
-                if (countDifference !== 0) return countDifference;
-            }
-            return (a.name || '').localeCompare(b.name || '');
-        });
-        schedulePositionCardGridLayout();
-
-        return `
-                    ${subTabsHTML}
-                    <div class="position-toolbar">
-                        <label class="position-toolbar__search">
-                            ${renderPositionUiSvg('search', { size: 17 })}
-                            <input type="search"
-                                   value="${escapeAttr(positionFilters.search || '')}"
-                                   oninput="setPositionSearchFilter(this.value)"
-                                   placeholder="Buscar posición...">
-                            ${positionFilters.search ? `
-                                <button type="button" data-action="clear-search-position"
+function renderPersonnelFallback(subTabsHTML, employeeFilters, statusFilter) {
+    return `
+                ${subTabsHTML}
+                <div class="date-controls" style="margin-bottom: 16px;">
+                    <div class="search-container">
+                        <div class="employee-search${employeeFilters.search ? ' open' : ''}">
+                            <button class="employee-search-btn"
+                                    type="button"
+                                    data-action="open-search"
+                                    aria-label="Buscar líder">
+                                ${icons.get('search')}
+                            </button>
+                            <input type="text"
+                                   value="${escapeAttr(employeeFilters.search || '')}"
+                                   data-ui-input="setEmployeeSearchFilter"
+                                   placeholder="Buscar líder por nombre o código..."
+                                   class="employee-search-input">
+                            ${employeeFilters.search ? `
+                                <button type="button" data-action="clear-search-employee"
+                                        class="employee-search-clear"
                                         aria-label="Limpiar búsqueda">
-                                    ${renderPositionUiSvg('close', { size: 15 })}
+                                    ${icons.get('close')}
                                 </button>
                             ` : ''}
-                        </label>
-
-                        <details class="position-toolbar__filters">
-                            <summary aria-label="Filtros adicionales" title="Filtros">
-                                ${renderPositionUiSvg('filter', { size: 16 })}
-                                ${activeExtraFilters ? `<strong>${activeExtraFilters}</strong>` : ''}
-                            </summary>
-                            <div class="position-toolbar__filter-popover">
-                                <label>
-                                    <span>Líder</span>
-                                    <select onchange="setPositionLeaderFilter(this.value)">
-                                    <option value="all" ${(positionFilters.leaderId || 'all') === 'all' ? 'selected' : ''}>Todos</option>
-                                    ${state.leaders.filter(leader => entityInScope(leader, positionScope)).map(leader => `
-                                            <option value="${escapeAttr(leader.id)}" ${positionFilters.leaderId === leader.id ? 'selected' : ''}>
-                                                ${escapeHTML(leader.name)}
-                                            </option>
-                                        `).join('')}
-                                    </select>
-                                </label>
-                                <label>
-                                    <span>Estado</span>
-                                    <select onchange="setPositionStatusFilter(this.value)">
-                                        <option value="active" ${statusFilter === 'active' ? 'selected' : ''}>Activas</option>
-                                        <option value="inactive" ${statusFilter === 'inactive' ? 'selected' : ''}>Inactivas</option>
-                                        <option value="all" ${statusFilter === 'all' ? 'selected' : ''}>Todas</option>
-                                    </select>
-                                </label>
-                                <p>${selectedLeader ? `Líder: ${escapeHTML(selectedLeader.name)} · ` : ''}${statusLabel}</p>
-                            </div>
-                        </details>
-
-                        <div class="position-toolbar__sort" aria-label="Ordenar puestos">
-                            <button class="${sortBy === 'employees' ? 'active' : ''}" type="button"
-                                    data-action="set-position-sort-by" data-value="employees">
-                                Por empleados
-                            </button>
-                            <button class="${sortBy === 'name' ? 'active' : ''}" type="button"
-                                    data-action="set-position-sort-by" data-value="name">
-                                Por nombre
-                            </button>
-                            <button class="${sortBy === 'salary' ? 'active' : ''}" type="button"
-                                    data-action="set-position-sort-by" data-value="salary">
-                                Por tarifa
-                            </button>
                         </div>
-
-                        <button class="position-toolbar__add" type="button" data-action="open-position-form">
-                            ${renderPositionUiSvg('add', { size: 17 })} Nueva posición
+                        <div class="personnel-segments">
+                        <button class="view-btn ${statusFilter === 'active' ? 'active' : ''}" type="button" data-action="set-employee-status-filter" data-value="active" style="flex: 1;">
+                            Activos
                         </button>
+                        <button class="view-btn ${statusFilter === 'inactive' ? 'active' : ''}" type="button" data-action="set-employee-status-filter" data-value="inactive" style="flex: 1;">
+                            Inactivos
+                        </button>
+                        <button class="view-btn ${statusFilter === 'all' ? 'active' : ''}" type="button" data-action="set-employee-status-filter" data-value="all" style="flex: 1;">
+                            Todos
+                        </button>
+                        </div>
                     </div>
-                    
-                    <div class="position-card-grid">
-                    ${filteredPositions.length === 0 ? EmptyState.render({
-                        icon: 'briefcase',
-                        title: `No hay posiciones ${statusFilter === 'active' ? 'activas' : statusFilter === 'inactive' ? 'inactivas' : ''}`.trim(),
-                        description: statusFilter === 'active' ? 'Crea una posición o cambia el filtro para ver otras.' : 'Cambia el filtro para ver las posiciones disponibles.',
-                        size: 'large'
-                    }) : filteredPositions.map(PositionCard).join('')}
-                    </div>
-                </section>
-                `;
-    }
 
-    // Si es empleados o líderes — usar lógica compartida
-    const {
-        filteredItems,
-        statusFilter,
-        positionFilter,
-        leaderFilter,
-        positionFilters,
-        leaderFilters,
-        selectedPosition,
-        selectedLeader,
-        statusLabel
-    } = getFilteredEmployeesOrLeaders();
-    const employeeFilters = state.employeeFilters || {
-        search: '',
-        positionId: 'all',
-        leaderId: 'all',
-        positionIds: [],
-        leaderIds: [],
-        status: 'active'
-    };
-    // F1.4: los pickers de filtro también respetan el alcance activo.
-    const pickerScope = peekEntityScope();
-    const pickerPositions = state.positions.filter(p => entityInScope(p, pickerScope));
-    const pickerLeaders = state.leaders.filter(l => entityInScope(l, pickerScope));
+                    <button class="view-btn" type="button" data-action="open-leader-form" style="width: 100%; margin-top: 12px; background: #06b6d4; color: #000; border-color: #06b6d4;">
+                        ${icons.get('add')} Nuevo Lider
+                    </button>
+                </div>
 
-    if (isLeaders) {
-        const sortBy = state.leaderSortBy || 'employees';
-        scheduleLeaderCardGridLayout();
+                <div id="employees-list" data-preserve-scroll="employees-list">
+                    ${buildEmployeesListHTML()}
+                </div>
+            </section>
+            `;
+}
 
-        return `
+function renderPersonnelLeaderList(subTabsHTML, employeeFilters, statusFilter, sortBy) {
+    return `
                 ${subTabsHTML}
                 <div class="position-toolbar leader-toolbar">
                     <label class="position-toolbar__search">
                         ${renderPositionUiSvg('search', { size: 17 })}
                         <input type="search"
                                value="${escapeAttr(employeeFilters.search || '')}"
-                               oninput="setEmployeeSearchFilter(this.value)"
+                               data-ui-input="setEmployeeSearchFilter"
                                placeholder="Buscar líder por nombre o código...">
                         ${employeeFilters.search ? `
                             <button type="button" data-action="clear-search-employee"
@@ -522,36 +587,106 @@ export function EmployeesTab() {
                 </div>
             </section>
         `;
-    }
+}
 
-    if (isEmployees) {
-        const host = document.getElementById('employee-editor-panel');
-        const draftId = EmployeeModal.inlineDraftEmployeeId(host);
-        // A synchronized name/status can remove the employee from the list.
-        // Keep their dirty editor until the user selects another employee.
-        const retainDraft = draftId && (!state.selectedPersonnelEmployeeId
-            || EmployeeModal.preserveInlineDraft(host, state.selectedPersonnelEmployeeId));
-        const selectedEmployee = retainDraft
-            ? state.employees.find(employee => employee.id === draftId || employee.key === draftId) || null
-            : filteredItems.find(employee =>
-            employee.id === state.selectedPersonnelEmployeeId
-            || employee.key === state.selectedPersonnelEmployeeId
-        ) || filteredItems[0] || null;
-        const selectedEmployeeId = retainDraft ? draftId : selectedEmployee?.key || selectedEmployee?.id || null;
-        const latestSignature = employeeEditorSignature(state, selectedEmployee);
-        const editorSignature = EmployeeModal.preserveInlineDraft(host, selectedEmployeeId)
-            ? host.getAttribute('data-memo-f')
-            : latestSignature;
-        scheduleEmployeeEditorPanel(selectedEmployeeId, editorSignature);
+function renderPositionFilters({
+    subTabsHTML, positionFilters, activeExtraFilters, state, positionScope, statusFilter, selectedLeader,
+    statusLabel
+}) {
+    return `
+                    ${subTabsHTML}
+                    <div class="position-toolbar">
+                        <label class="position-toolbar__search">
+                            ${renderPositionUiSvg('search', { size: 17 })}
+                            <input type="search"
+                                   value="${escapeAttr(positionFilters.search || '')}"
+                                   data-ui-input="setPositionSearchFilter"
+                                   placeholder="Buscar posición...">
+                            ${positionFilters.search ? `
+                                <button type="button" data-action="clear-search-position"
+                                        aria-label="Limpiar búsqueda">
+                                    ${renderPositionUiSvg('close', { size: 15 })}
+                                </button>
+                            ` : ''}
+                        </label>
 
-        return `
+                        <details class="position-toolbar__filters">
+                            <summary aria-label="Filtros adicionales" title="Filtros">
+                                ${renderPositionUiSvg('filter', { size: 16 })}
+                                ${activeExtraFilters ? `<strong>${activeExtraFilters}</strong>` : ''}
+                            </summary>
+                            <div class="position-toolbar__filter-popover">
+                                <label>
+                                    <span>Líder</span>
+                                    <select data-ui-change="setPositionLeaderFilter">
+                                    <option value="all" ${(positionFilters.leaderId || 'all') === 'all' ? 'selected' : ''}>Todos</option>
+                                    ${state.leaders.filter(leader => entityInScope(leader, positionScope)).map(leader => `
+                                            <option value="${escapeAttr(leader.id)}" ${positionFilters.leaderId === leader.id ? 'selected' : ''}>
+                                                ${escapeHTML(leader.name)}
+                                            </option>
+                                        `).join('')}
+                                    </select>
+                                </label>
+                                <label>
+                                    <span>Estado</span>
+                                    <select data-ui-change="setPositionStatusFilter">
+                                        <option value="active" ${statusFilter === 'active' ? 'selected' : ''}>Activas</option>
+                                        <option value="inactive" ${statusFilter === 'inactive' ? 'selected' : ''}>Inactivas</option>
+                                        <option value="all" ${statusFilter === 'all' ? 'selected' : ''}>Todas</option>
+                                    </select>
+                                </label>
+                                <p>${selectedLeader ? `Líder: ${escapeHTML(selectedLeader.name)} · ` : ''}${statusLabel}</p>
+                            </div>
+                        </details>
+
+`;
+}
+
+function renderSortedPositionCards(sortBy, filteredPositions, statusFilter) {
+    return `                        <div class="position-toolbar__sort" aria-label="Ordenar puestos">
+                            <button class="${sortBy === 'employees' ? 'active' : ''}" type="button"
+                                    data-action="set-position-sort-by" data-value="employees">
+                                Por empleados
+                            </button>
+                            <button class="${sortBy === 'name' ? 'active' : ''}" type="button"
+                                    data-action="set-position-sort-by" data-value="name">
+                                Por nombre
+                            </button>
+                            <button class="${sortBy === 'salary' ? 'active' : ''}" type="button"
+                                    data-action="set-position-sort-by" data-value="salary">
+                                Por tarifa
+                            </button>
+                        </div>
+
+                        <button class="position-toolbar__add" type="button" data-action="open-position-form">
+                            ${renderPositionUiSvg('add', { size: 17 })} Nueva posición
+                        </button>
+                    </div>
+                    
+                    <div class="position-card-grid">
+                    ${filteredPositions.length === 0 ? EmptyState.render({
+                        icon: 'briefcase',
+                        title: `No hay posiciones ${statusFilter === 'active' ? 'activas' : statusFilter === 'inactive' ? 'inactivas' : ''}`.trim(),
+                        description: statusFilter === 'active' ? 'Crea una posición o cambia el filtro para ver otras.' : 'Cambia el filtro para ver las posiciones disponibles.',
+                        size: 'large'
+                    }) : filteredPositions.map(PositionCard).join('')}
+                    </div>
+                </section>
+                `;
+}
+
+function renderPersonnelEmployeeFilters({
+    subTabsHTML, employeeFilters, pickerPositions, positionFilters, pickerLeaders, leaderFilters,
+    statusFilter
+}) {
+    return `
                 ${subTabsHTML}
                 <div class="employee-toolbar">
                     <label class="position-toolbar__search employee-toolbar__search">
                         ${renderPositionUiSvg('search', { size: 17 })}
                         <input type="search"
                                value="${escapeAttr(employeeFilters.search || '')}"
-                               oninput="setEmployeeSearchFilter(this.value)"
+                               data-ui-input="setEmployeeSearchFilter"
                                placeholder="Buscar por nombre, número o posición...">
                         ${employeeFilters.search ? `
                             <button type="button" data-action="clear-search-employee"
@@ -568,7 +703,6 @@ export function EmployeesTab() {
                             searchPlaceholder: 'Buscar puesto...',
                             items: pickerPositions.slice().sort((a, b) => a.name.localeCompare(b.name)),
                             selectedIds: positionFilters,
-                            toggleHandler: 'toggleEmployeePositionFilter',
                             iconResolver: resolvePositionIcon,
                             colorResolver: position => position.color
                         })}
@@ -579,7 +713,6 @@ export function EmployeesTab() {
                             items: pickerLeaders.filter(leader => leader.active)
                                 .sort((a, b) => a.name.localeCompare(b.name)),
                             selectedIds: leaderFilters,
-                            toggleHandler: 'toggleEmployeeLeaderFilter',
                             iconResolver: resolveLeaderIcon,
                             colorResolver: leader => leader.color
                         })}
@@ -595,7 +728,11 @@ export function EmployeesTab() {
                                 data-action="set-employee-status-filter" data-value="inactive">
                             Inactivos
                         </button>
-                        <button class="${statusFilter === 'all' ? 'active' : ''}" type="button"
+`;
+}
+
+function renderPersonnelEmployeeList(statusFilter, selectedEmployeeId, editorSignature) {
+    return `                        <button class="${statusFilter === 'all' ? 'active' : ''}" type="button"
                                 data-action="set-employee-status-filter" data-value="all">
                             Todos
                         </button>
@@ -627,141 +764,6 @@ export function EmployeesTab() {
                 </div>
             </section>
         `;
-    }
-
-    return `
-                ${subTabsHTML}
-                <div class="date-controls" style="margin-bottom: 16px;">
-                    ${isEmployees ? `
-                        <div class="search-container" style="margin-bottom: 12px; display: flex; gap: 10px; width: 100%; flex-wrap: wrap;">
-                            <div class="employee-search${employeeFilters.search ? ' open' : ''}">
-                                <button class="employee-search-btn"
-                                        type="button"
-                                        data-action="open-search" type="button"
-                                        aria-label="Buscar">
-                                    ${icons.get('search')}
-                                </button>
-                                <input type="text"
-                                       value="${employeeFilters.search || ''}"
-                                       oninput="setEmployeeSearchFilter(this.value)"
-                                       onfocus="this.closest('.employee-search').classList.add('open')"
-                                       onblur="if(!this.value){this.closest('.employee-search').classList.remove('open')}"
-                                       placeholder="Buscar por nombre, número o posición..."
-                                       class="employee-search-input">
-                                ${employeeFilters.search ? `
-                                    <button type="button" data-action="clear-search-employee"
-                                            class="employee-search-clear"
-                                            aria-label="Limpiar búsqueda">
-                                        ${icons.get('close')}
-                                    </button>
-                                ` : ''}
-                            </div>
-
-                            <div class="filter-pill ${positionFilter !== 'all' ? 'active take-row' : ''}">
-                                <button class="filter-pill-btn" type="button" data-action="open-filter-pill">
-                                    ${icons.get('briefcase')}
-                                </button>
-                                <span class="filter-pill-label">
-                                    ${selectedPosition ? `${selectedPosition.name}` : 'Posiciones: Todas'}
-                                </span>
-                                <select class="filter-pill-select"
-                                        onchange="setEmployeePositionFilter(this.value)"
-                                        onfocus="this.closest('.filter-pill').classList.add('open')"
-                                        onblur="this.closest('.filter-pill').classList.remove('open')">
-                                    <option value="all" ${(employeeFilters.positionId || 'all') === 'all' ? 'selected' : ''}>Todas las posiciones</option>
-                                    ${state.positions.slice().sort((a, b) => a.name.localeCompare(b.name)).map(p => `
-                                        <option value="${p.id}" ${employeeFilters.positionId === p.id ? 'selected' : ''}>
-                                            ${p.name}
-                                        </option>
-                                    `).join('')}
-                                </select>
-                            </div>
-
-                            <div class="filter-pill ${leaderFilter !== 'all' ? 'active take-row' : ''}">
-                                <button class="filter-pill-btn" type="button" data-action="open-filter-pill">
-                                    ${icons.get('key')}
-                                </button>
-                                <span class="filter-pill-label">
-                                    ${selectedLeader ? `Lider: ${selectedLeader.name}` : 'Lider: Todos'}
-                                </span>
-                                <select class="filter-pill-select"
-                                        onchange="setEmployeeLeaderFilter(this.value)"
-                                        onfocus="this.closest('.filter-pill').classList.add('open')"
-                                        onblur="this.closest('.filter-pill').classList.remove('open')">
-                                    <option value="all" ${(leaderFilter || 'all') === 'all' ? 'selected' : ''}>Todos los lideres</option>
-                                    ${state.leaders.filter(l => l.active && entityInScope(l, peekEntityScope())).sort((a, b) => (a.name || '').localeCompare(b.name || '')).map(l => `
-                                        <option value="${l.id}" ${leaderFilter === l.id ? 'selected' : ''}>
-                                            ${l.name}
-                                        </option>
-                                    `).join('')}
-                                </select>
-                            </div>
-
-                            <div class="filter-pill ${statusFilter !== 'active' ? 'active take-row' : ''}">
-                                <button class="filter-pill-btn" type="button" data-action="open-filter-pill">
-                                    ${icons.get('check')}
-                                </button>
-                                <span class="filter-pill-label">${statusLabel}</span>
-                                <select class="filter-pill-select"
-                                        onchange="setEmployeeStatusFilter(this.value)"
-                                        onfocus="this.closest('.filter-pill').classList.add('open')"
-                                        onblur="this.closest('.filter-pill').classList.remove('open')">
-                                    <option value="active" ${statusFilter === 'active' ? 'selected' : ''}>Activos</option>
-                                    <option value="inactive" ${statusFilter === 'inactive' ? 'selected' : ''}>Desactivados</option>
-                                    <option value="all" ${statusFilter === 'all' ? 'selected' : ''}>Todos</option>
-                                </select>
-                            </div>
-
-                            <button class="view-btn" type="button" data-action="reset-employee-filters" style="height: 40px; padding: 0 12px;" aria-label="Reiniciar filtros">
-                                ${icons.get('refresh')} Reiniciar
-                            </button>
-                        </div>
-                    ` : `
-                        <div class="search-container">
-                            <div class="employee-search${employeeFilters.search ? ' open' : ''}">
-                                <button class="employee-search-btn"
-                                        type="button"
-                                        data-action="open-search"
-                                        aria-label="Buscar líder">
-                                    ${icons.get('search')}
-                                </button>
-                                <input type="text"
-                                       value="${escapeAttr(employeeFilters.search || '')}"
-                                       oninput="setEmployeeSearchFilter(this.value)"
-                                       placeholder="Buscar líder por nombre o código..."
-                                       class="employee-search-input">
-                                ${employeeFilters.search ? `
-                                    <button type="button" data-action="clear-search-employee"
-                                            class="employee-search-clear"
-                                            aria-label="Limpiar búsqueda">
-                                        ${icons.get('close')}
-                                    </button>
-                                ` : ''}
-                            </div>
-                            <div class="personnel-segments">
-                            <button class="view-btn ${statusFilter === 'active' ? 'active' : ''}" type="button" data-action="set-employee-status-filter" data-value="active" style="flex: 1;">
-                                Activos
-                            </button>
-                            <button class="view-btn ${statusFilter === 'inactive' ? 'active' : ''}" type="button" data-action="set-employee-status-filter" data-value="inactive" style="flex: 1;">
-                                Inactivos
-                            </button>
-                            <button class="view-btn ${statusFilter === 'all' ? 'active' : ''}" type="button" data-action="set-employee-status-filter" data-value="all" style="flex: 1;">
-                                Todos
-                            </button>
-                            </div>
-                        </div>
-                    `}
-
-                    <button class="view-btn" type="button" data-action="${isEmployees ? 'open-employee-form' : 'open-leader-form'}" style="width: 100%; margin-top: 12px; background: #06b6d4; color: #000; border-color: #06b6d4;">
-                        ${icons.get('add')} Nuevo ${isEmployees ? 'Empleado' : 'Lider'}
-                    </button>
-                </div>
-                
-                <div id="employees-list" data-preserve-scroll="employees-list">
-                    ${buildEmployeesListHTML()}
-                </div>
-            </section>
-            `;
 }
 
 // ============================================

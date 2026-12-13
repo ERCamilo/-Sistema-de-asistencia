@@ -13,16 +13,18 @@ import { instrumentFirestore } from '../services/diagnostics/TrackedFirestore.js
 import { firestoreTracker } from '../services/diagnostics/FirestoreTracking.js';
 import { firebaseConfig } from '../config/Config.js';
 
-const { getDoc, getDocFromServer, getDocs, setDoc, updateDoc, deleteDoc, query, onSnapshot, writeBatch, runTransaction } = instrumentFirestore({
-    getDoc: sdk_getDoc, getDocFromServer: sdk_getDocFromServer, getDocs: sdk_getDocs, setDoc: sdk_setDoc, updateDoc: sdk_updateDoc, deleteDoc: sdk_deleteDoc, query: sdk_query, onSnapshot: sdk_onSnapshot, writeBatch: sdk_writeBatch, runTransaction: sdk_runTransaction
-}, firestoreTracker);
-
 const app = initializeApp(firebaseConfig);
 // const analytics = getAnalytics(app);  // 🔇 Desactivado — ver nota arriba
 const db = getFirestore(app);
 const auth = getAuth(app);
 const googleProvider = new GoogleAuthProvider();
 const storage = getStorage(app);
+// Local-only account attribution; no additional Firestore operations.
+try { onAuthStateChanged(auth, user => firestoreTracker.setAuthenticatedAccount(user?.uid ?? null)); } catch (_) {}
+
+const { getDoc, getDocFromServer, getDocs, setDoc, updateDoc, deleteDoc, query, onSnapshot, writeBatch, runTransaction } = instrumentFirestore({
+    getDoc: sdk_getDoc, getDocFromServer: sdk_getDocFromServer, getDocs: sdk_getDocs, setDoc: sdk_setDoc, updateDoc: sdk_updateDoc, deleteDoc: sdk_deleteDoc, query: sdk_query, onSnapshot: sdk_onSnapshot, writeBatch: sdk_writeBatch, runTransaction: sdk_runTransaction
+}, firestoreTracker, Date.now, {getCurrentUid:()=>auth.currentUser?.uid ?? null});
 
 
 export { 

@@ -325,7 +325,7 @@ export const SETTINGS_SEARCH_ITEMS = Object.freeze([
     {
         id: 'visual-theme',
         title: 'Tema visual y alto contraste',
-        subtitle: 'Material 3 Oscuro, Alto contraste y modo claro (próximamente)',
+        subtitle: 'Material 3 Oscuro y Alto contraste (solo en Ajustes)',
         category: 'General · Apariencia e interfaz',
         icon: 'palette',
         tab: 'general',

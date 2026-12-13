@@ -1,3 +1,4 @@
+import './LoansDomActions.js';
 import { VoicePaymentModal } from './VoicePaymentModal.js';
 import { readLoanEmployee } from './LoanChronology.js';
 /**
@@ -309,7 +310,7 @@ function MovementsPanel(emp, movements) {
     const list = movements.filter(m => ui.showVoid || !m.voided);
     return `
         <div class="la-toolbar"><span>Del más reciente al más viejo. La ✕ anula el movimiento; lo que está en un cierre de nómina (🔒) se corrige con un ajuste.</span>
-            <label><input type="checkbox" ${ui.showVoid ? 'checked' : ''} onchange="laToggleShowVoid()"> Mostrar anulados</label></div>
+            <label><input type="checkbox" ${ui.showVoid ? 'checked' : ''} data-ui-change="laToggleShowVoid"> Mostrar anulados</label></div>
         <div class="la-list">${list.map(m => MovementRow(m)).join('') || '<div class="la-empty la-empty--inline">Sin movimientos.</div>'}</div>`;
 }
 
@@ -432,7 +433,7 @@ function ConfirmBox(m, key) {
                 <div class="la-fix__row"><button type="button" class="la-btn la-btn--sm" data-app-fn="laAdjust" data-arg="${escapeAttr(key)}" data-arg2="${escapeAttr(open ? open.payDate : today)}">Crear ajuste</button></div></div>
             <div class="la-fix"><b>2 · Corregir el cierre (fue un error)</b>
                 <small>Se quita como si no hubiera existido y lo posterior se vuelve a repartir. Queda marcado «quitado del cierre» con el motivo, el saldo antes y el resultado.</small>
-                <div class="la-fix__row"><input type="text" class="la-input" placeholder="Motivo (obligatorio): ej. se registró dos veces" value="${escapeAttr(ui.fixWhy || '')}" oninput="laFixWhy(this.value)" aria-label="Motivo de la corrección">
+                <div class="la-fix__row"><input type="text" class="la-input" placeholder="Motivo (obligatorio): ej. se registró dos veces" value="${escapeAttr(ui.fixWhy || '')}" data-ui-input="laFixWhy" aria-label="Motivo de la corrección">
                 <button type="button" class="la-btn la-btn--sm la-btn--danger" data-app-fn="laFix" data-arg="${escapeAttr(key)}">Corregir el cierre</button></div></div>
             <div class="la-fix__row"><button type="button" class="la-btn la-btn--sm la-btn--ghost" data-app-fn="laCancelAsk">Cancelar</button></div>
         </div>`;
@@ -466,10 +467,10 @@ function AccountModal(emp, modal, ctx) {
 }
 
 const head = (tone, title, sub) => `<div class="la-md__h"><h2 id="la-modal-title"><span class="la-tag la-c-${tone}"></span>${escapeHTML(title)}${sub ? `<small>${escapeHTML(sub)}</small>` : ''}</h2><button type="button" class="la-closex" data-app-fn="laClose" aria-label="Cerrar">✕</button></div>`;
-const numInput = (field, value, { big = false, label = '', id = '' } = {}) => `<label class="la-fl" for="la-${id || field}">${label}<input id="la-${id || field}" class="la-input${big ? ' la-input--big' : ''}" type="text" inputmode="decimal" autocomplete="off" value="${escapeAttr(value ?? '')}" oninput="laField('${field}', this.value)"></label>`;
-const textInput = (field, value, label, placeholder = '') => `<label class="la-fl" for="la-${field}">${label}<input id="la-${field}" class="la-input" type="text" value="${escapeAttr(value ?? '')}" placeholder="${escapeAttr(placeholder)}" oninput="laFieldQuiet('${field}', this.value)"></label>`;
-const dateInput = (field, value, label) => `<label class="la-fl" for="la-${field}">${label}<input id="la-${field}" class="la-input" type="date" value="${escapeAttr(value || '')}" onchange="laField('${field}', this.value)"></label>`;
-const select = (field, value, label, options) => `<label class="la-fl" for="la-${field}">${label}<select id="la-${field}" class="la-input" onchange="laField('${field}', this.value)">${options.map(o => `<option value="${escapeAttr(o.value)}" ${String(o.value) === String(value) ? 'selected' : ''} ${o.disabled ? 'disabled' : ''}>${escapeHTML(o.label)}</option>`).join('')}</select></label>`;
+const numInput = (field, value, { big = false, label = '', id = '' } = {}) => `<label class="la-fl" for="la-${id || field}">${label}<input id="la-${id || field}" class="la-input${big ? ' la-input--big' : ''}" type="text" inputmode="decimal" autocomplete="off" value="${escapeAttr(value ?? '')}" data-ui-input="laField" data-ui-arg="${escapeAttr(field)}"></label>`;
+const textInput = (field, value, label, placeholder = '') => `<label class="la-fl" for="la-${field}">${label}<input id="la-${field}" class="la-input" type="text" value="${escapeAttr(value ?? '')}" placeholder="${escapeAttr(placeholder)}" data-ui-input="laFieldQuiet" data-ui-arg="${escapeAttr(field)}"></label>`;
+const dateInput = (field, value, label) => `<label class="la-fl" for="la-${field}">${label}<input id="la-${field}" class="la-input" type="date" value="${escapeAttr(value || '')}" data-ui-change="laField" data-ui-arg="${escapeAttr(field)}"></label>`;
+const select = (field, value, label, options) => `<label class="la-fl" for="la-${field}">${label}<select id="la-${field}" class="la-input" data-ui-change="laField" data-ui-arg="${escapeAttr(field)}">${options.map(o => `<option value="${escapeAttr(o.value)}" ${String(o.value) === String(value) ? 'selected' : ''} ${o.disabled ? 'disabled' : ''}>${escapeHTML(o.label)}</option>`).join('')}</select></label>`;
 const seg = (field, value, options) => `<span class="la-seg">${options.map(o => `<button type="button" aria-pressed="${String(o.value) === String(value)}" data-app-fn="laField" data-arg="${escapeAttr(field)}" data-arg2="${escapeAttr(o.value)}">${escapeHTML(o.label)}</button>`).join('')}</span>`;
 const footer = (left, okLabel, okTone, enabled) => `<div class="la-md__f"><span class="la-md__tot">${left}</span><div class="la-md__acts"><button type="button" class="la-btn la-btn--ghost" data-app-fn="laClose">Cancelar</button><button type="button" class="la-btn la-btn--${okTone}" data-app-fn="laSave" ${enabled ? '' : 'disabled'}>${escapeHTML(okLabel)}</button></div></div>`;
 
@@ -523,7 +524,7 @@ function PayModal(emp, m, { periods, today, summary, salary, agreement }) {
     <div class="la-md__b">
         <div class="la-row3">${numInput('amount', m.amount, { big: true, label: 'Monto' })}${dateInput('date', m.date, 'Fecha')}${select('channel', m.channel, 'Forma de pago', Object.entries(CHANNEL_LABEL).map(([value, label]) => ({ value, label })))}</div>
         <div class="la-row2b"><div class="la-chips"><button type="button" data-app-fn="laField" data-arg="amount" data-arg2="${owed}">Todo ${M(owed, 0)}</button>${intOwed > 0 ? `<button type="button" data-app-fn="laField" data-arg="amount" data-arg2="${intOwed}" title="Paga solo el interés pendiente; el capital queda igual">Solo interés ${M(intOwed, 0)}</button>` : ''}${!target && agreement ? `<button type="button" data-app-fn="laField" data-arg="amount" data-arg2="${Math.min(agreement.amount, owed)}">Acordado ${M(agreement.amount, 0)}</button>` : ''}${!target && thirty > 0 ? `<button type="button" data-app-fn="laField" data-arg="amount" data-arg2="${Math.min(thirty, owed)}">30 % sueldo ${M(thirty, 0)}</button>` : ''}</div>
-            ${m.channel === 'payroll' && recent.length ? `<label class="la-inl" for="la-period">Nómina<select id="la-period" class="la-input" onchange="laField('period', this.value)">${periodOptions(recent, { closed }).map(o => `<option value="${escapeAttr(o.value)}" ${o.value === m.period ? 'selected' : ''} ${o.disabled ? 'disabled' : ''}>${escapeHTML(o.label)}</option>`).join('')}</select></label>` : ''}</div>
+            ${m.channel === 'payroll' && recent.length ? `<label class="la-inl" for="la-period">Nómina<select id="la-period" class="la-input" data-ui-change="laField" data-ui-arg="period">${periodOptions(recent, { closed }).map(o => `<option value="${escapeAttr(o.value)}" ${o.value === m.period ? 'selected' : ''} ${o.disabled ? 'disabled' : ''}>${escapeHTML(o.label)}</option>`).join('')}</select></label>` : ''}</div>
         ${breakdown}
         ${plan.excess > 0.01 ? `<div class="la-warnbox">Pasa de lo que debe por <b>${M(plan.excess)}</b>. Corrige el monto (todavía no se puede dejar saldo a favor).</div>` : ''}
         ${textInput('note', m.note, 'Nota (opcional)', 'Ej.: abono acordado en la obra')}
@@ -552,7 +553,7 @@ function RefiModal(emp, m, { periods, today, summary }) {
             ${noInterest ? '' : select('basis', m.basis, 'Sobre', [{ value: 'balance', label: 'Saldo (con el interés pendiente)' }, { value: 'capital', label: 'Solo capital' }])}</div>
         <div class="la-fl"><span>¿Cobrar interés por refinanciar?</span>${seg('charge', m.charge || 'yes', [{ value: 'yes', label: 'Sí' }, { value: 'no', label: 'No, solo pasar el cobro (para aliviar al empleado)' }])}</div>
         <div class="la-tbl"><table><thead><tr><th>${m.only ? 'Solo este préstamo' : 'Incluidos · todo lo vencido'}</th><th>Cobro</th><th>${m.basis === 'capital' ? 'Capital' : 'Saldo'}</th><th>Cargo</th><th>Interés pend.</th></tr></thead><tbody>
-            ${rows.map(r => `<tr><td><label class="la-check"><input type="checkbox" ${r.on ? 'checked' : ''} ${m.only ? 'disabled' : ''} onchange="laToggleSel('${escapeAttr(r.x.loan.id)}')"><b>#${r.x.number}</b> ${dm(r.x.loan.startDate)}</label></td><td>${r.x.dueDate ? dm(r.x.dueDate) : '—'}</td><td>${M(r.base, 0)}</td><td class="la-t-refi">${r.on ? '+' + M(r.charge, 0) : '—'}</td><td>${r.on ? `<span class="la-t-faint">${M(r.x.interest, 0)}</span> → <b class="la-t-int">${M(r.x.interest + r.charge, 0)}</b>` : `<span class="la-t-faint">${M(r.x.interest, 0)}</span>`}</td></tr>`).join('')}
+            ${rows.map(r => `<tr><td><label class="la-check"><input type="checkbox" ${r.on ? 'checked' : ''} ${m.only ? 'disabled' : ''} data-ui-change="laToggleSel" data-ui-arg="${escapeAttr(r.x.loan.id)}"><b>#${r.x.number}</b> ${dm(r.x.loan.startDate)}</label></td><td>${r.x.dueDate ? dm(r.x.dueDate) : '—'}</td><td>${M(r.base, 0)}</td><td class="la-t-refi">${r.on ? '+' + M(r.charge, 0) : '—'}</td><td>${r.on ? `<span class="la-t-faint">${M(r.x.interest, 0)}</span> → <b class="la-t-int">${M(r.x.interest + r.charge, 0)}</b>` : `<span class="la-t-faint">${M(r.x.interest, 0)}</span>`}</td></tr>`).join('')}
             <tr class="la-tot"><td>${count} préstamo${count === 1 ? '' : 's'}</td><td></td><td>${M(rows.filter(r => r.on).reduce((t, r) => t + r.base, 0), 0)}</td><td class="la-t-refi">+${M(total)}</td><td></td></tr>
         </tbody></table></div>
         <div class="la-line">Pasan a cobrarse en la nómina ${next ? `del <b>${dm(next.payDate)}</b> (${escapeHTML(next.short)})` : 'siguiente'}.</div>
@@ -617,7 +618,7 @@ function EditModal(emp, m, { periods, today }) {
             ${newTotal !== oldTotal ? `<tr class="la-tot"><td>Saldo del préstamo</td><td>${M(balance)}</td><td>${M(Math.max(0, newBalance))}</td></tr>` : ''}
         </tbody></table></div>
         ${lock ? '<div class="la-warnbox la-warnbox--lock">🔒 Este préstamo tiene movimientos en un cierre de nómina. Corregirlo edita ese cierre: el motivo es obligatorio y queda marcado «cierre editado» con el antes y el resultado.</div>' : ''}
-        <label class="la-fl" for="la-reason">${lock ? 'Por qué se corrige (obligatorio)' : 'Por qué se corrige'}<input id="la-reason" class="la-input" type="text" value="${escapeAttr(m.reason || '')}" placeholder="Ej.: se anotó $3,000 y fueron $2,000" oninput="laField('reason', this.value)"></label>
+        <label class="la-fl" for="la-reason">${lock ? 'Por qué se corrige (obligatorio)' : 'Por qué se corrige'}<input id="la-reason" class="la-input" type="text" value="${escapeAttr(m.reason || '')}" placeholder="Ej.: se anotó $3,000 y fueron $2,000" data-ui-input="laField" data-ui-arg="reason"></label>
     </div>
     ${footer(changes.length ? `${changes.length} cambio${changes.length === 1 ? '' : 's'}${newTotal !== oldTotal ? ` · saldo <b>${M(Math.max(0, newBalance))}</b>` : ''}` : 'Sin cambios', 'Guardar cambios', 'cap', ok)}`;
 }
@@ -628,7 +629,7 @@ function CloseModal(emp, m) {
     const n = getLoanNumbers(emp.loans || []).get(loan.id);
     const pending = getLoanPending(loan);
     const touched = (loan.payments || []).some(p => !p.voided) || (loan.refinancings || []).some(r => !r.voided);
-    const opt = (value, title, text, disabled) => `<label class="la-opt${m.reason === value ? ' is-on' : ''}${disabled ? ' is-dis' : ''}"><input type="radio" name="la-close" ${m.reason === value ? 'checked' : ''} ${disabled ? 'disabled' : ''} onchange="laField('reason', '${value}')"><span>${escapeHTML(title)}</span><small>${escapeHTML(text)}</small></label>`;
+    const opt = (value, title, text, disabled) => `<label class="la-opt${m.reason === value ? ' is-on' : ''}${disabled ? ' is-dis' : ''}"><input type="radio" name="la-close" ${m.reason === value ? 'checked' : ''} ${disabled ? 'disabled' : ''} data-ui-change="laSelectReason" data-ui-arg2="${escapeAttr(value)}"><span>${escapeHTML(title)}</span><small>${escapeHTML(text)}</small></label>`;
     const ok = m.reason && !(m.reason === CLOSE_REASON.ERROR && touched) && (m.reason !== CLOSE_REASON.OTHER || String(m.note || '').trim().length >= 3);
     return `${head('bad', `Anular préstamo #${n}`, `${dmy(loan.startDate)} · ${M(loan.principal, 0)} al ${loan.interestRate} %`)}
     <div class="la-md__b">

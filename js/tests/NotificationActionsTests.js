@@ -283,9 +283,13 @@ testRunner.addSuite("Notification — update() acepta options.actions (U11)", {
 
 testRunner.addSuite("Registro del Service Worker", {
     "el documento registra el worker sin crear un segundo aviso de actualización"() {
-        testRunner.assert(INDEX_SRC.includes("updateViaCache: 'none'"), 'comprueba el worker sin caché HTTP');
-        testRunner.assert(!INDEX_SRC.includes("variant: 'update'"), 'AppUpdates ofrece un único diálogo con las novedades');
-        testRunner.assert(!INDEX_SRC.includes('queryWorkerVersion(newWorker)'), 'el registro no compite con AppUpdates');
+        testRunner.assert(INDEX_SRC.includes('src="js/sw-register.js"'), 'carga el registro externo');
+        const registration = fs.readFileSync(path.resolve(__dirname, '../sw-register.js'), 'utf8');
+        testRunner.assert(registration.includes("updateViaCache: 'none'"), 'comprueba el worker sin caché HTTP');
+        for (const source of [INDEX_SRC, registration]) {
+            testRunner.assert(!source.includes("variant: 'update'"), 'AppUpdates ofrece un único diálogo con las novedades');
+            testRunner.assert(!source.includes('queryWorkerVersion(newWorker)'), 'el registro no compite con AppUpdates');
+        }
     }
 });
 
@@ -308,19 +312,14 @@ testRunner.addSuite("Identidad visual — icono SVG", {
             'no debe esconder un bitmap dentro del SVG');
     },
 
-    "el shell offline incluye el icono y los estilos directos del documento"() {
-        [
-            './icon.svg',
-            './css/sidebar-shell.css',
-            './css/personnel.css',
-            './css/payroll-redesign.css',
-            './css/settings.css'
-        ].forEach((asset) => {
-            testRunner.assert(
-                SERVICE_WORKER_SRC.includes(`'${asset}'`),
-                `${asset} debe estar disponible desde la primera apertura offline`
-            );
-        });
+    "REQ-R3C-04: el shell offline conserva el icono y toma estilos y fuentes del manifiesto"() {
+        const devManifest = fs.readFileSync(path.join(__dirname, '../../sw-precache-manifest.js'), 'utf8');
+        testRunner.assert(SERVICE_WORKER_SRC.includes("'./icon.svg'"), 'el icono debe estar en el shell');
+        for (const asset of ['css/sidebar-shell.css', 'css/personnel.css', 'css/payroll-redesign.css',
+            'css/settings.css', 'css/tokens.css', 'fonts/ibm-plex-sans-400.woff2']) {
+            testRunner.assert(devManifest.includes('"./' + asset + '"'), asset + ' debe estar en el manifiesto dev');
+            testRunner.assert(!SERVICE_WORKER_SRC.includes("'./" + asset + "'"), asset + ' se resuelve desde el manifiesto');
+        }
     }
 
 });

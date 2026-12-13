@@ -373,3 +373,43 @@ class IconSystem {
 const icons = new IconSystem();
 export default icons;
 window.icons = icons;
+
+// Iconos de interfaz que deben ser SVG locales con cualquier tema de iconos.
+const shellPaths = {
+    attendance: 'M9 4H5v17h14V4h-4 M9 2h6v5H9z M8 11h8 M8 15h8',
+    personnel: 'M15 21v-2a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v2 M17 15a5 5 0 0 1 4 5 M9 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8 M17 4a4 4 0 0 1 0 7',
+    user: 'M4 21v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2 M12 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8',
+    key: 'M14 3a5 5 0 1 1-3 9L4 19H2v-3l8-8a5 5 0 0 1 4-5z M16 8h.01',
+    briefcase: 'M3 7h18v13H3z M8 7V4h8v3 M3 12h18 M10 12v3h4v-3',
+    calculator: 'M5 3h14v18H5z M8 7h8 M8 11h1 M15 11h1 M8 15h1 M15 15h1 M8 18h1 M15 18h1',
+    dollar: 'M12 2v20 M17 6H9a3 3 0 0 0 0 6h6a3 3 0 0 1 0 6H6',
+    'credit-card': 'M3 5h18v14H3z M3 9h18 M7 15h4',
+    history: 'M3 12a9 9 0 1 1 2 6 M3 5v7h7 M12 7v5l3 2',
+    reports: 'M3 3v18h18 M7 16v-4 M12 16V8 M17 16V5',
+    settings: 'M4 6h16 M4 12h16 M4 18h16 M8 4v4 M16 10v4 M10 16v4',
+    calendar: 'M4 5h16v16H4z M8 3v4 M16 3v4 M4 10h16',
+    save: 'M4 3h13l3 3v15H4z M8 3v6h8V3 M8 21v-8h8v8',
+    chevron: 'm9 18 6-6-6-6',
+    menu: 'M4 6h16 M4 12h16 M4 18h16',
+    'chevron-left': 'm15 18-6-6 6-6',
+    'chevron-right': 'm9 18 6-6-6-6',
+    palmtree: 'M12 22V10 M12 10C11 5 7 3 3 8c5-1 7 1 9 2 M12 10c1-5 5-7 9-2-5-1-7 1-9 2 M12 10c3 0 6 2 7 6',
+    target: 'M12 2v4 M12 18v4 M2 12h4 M18 12h4 M12 5a7 7 0 1 0 0 14 7 7 0 0 0 0-14z M12 11v2',
+    filter: 'M3 4h18l-7 8v6l-4 2v-8z',
+    close: 'm6 6 12 12 M6 18 18 6',
+    check: 'm5 12 4 4L19 6',
+    delete: 'M4 6h16 M9 6V3h6v3 M6 6l1 15h10l1-15 M10 10v7 M14 10v7',
+    import: 'M12 3v12 M8 11l4 4 4-4 M4 15v6h16v-6',
+    alert: 'M12 3 2 21h20z M12 9v5 M12 17h.01',
+    file: 'M5 3h10l4 4v14H5z M14 3v5h5 M8 12h8 M8 16h8',
+    search: 'M10 4a6 6 0 1 0 0 12 6 6 0 0 0 0-12z M14.5 14.5 20 20',
+    clock: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z M12 7v5l3 2',
+    bolt: 'm13 2-9 12h7l-1 8 10-12h-7z',
+    repeat: 'M3 10V7h17 M17 4l3 3-3 3 M21 14v3H4 M7 14l-3 3 3 3'
+};
+
+export function shellIcon(name, { size = 18 } = {}) {
+    if (!Object.hasOwn(shellPaths, name)) return '';
+    const dimension = Number.isFinite(size) ? size : 18;
+    return `<svg width="${dimension}" height="${dimension}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${shellPaths[name]}"/></svg>`;
+}

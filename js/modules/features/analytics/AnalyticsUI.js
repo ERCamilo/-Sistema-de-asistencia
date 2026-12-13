@@ -5,6 +5,23 @@ import { renderPayrollLeaderAdjustments } from '../payroll/PayrollLeaderAdjustme
 import { getActivePayrollSettings, getActiveDayHours } from '../payroll/ActivePayrollSettings.js';
 import icons from '../../ui/IconSystem.js';
 import { EmptyState } from '../../components/EmptyState.js';
+import { escapeHTML, escapeAttr } from '../../utils/Sanitize.js'; // REQ-R1B-04
+import { safePositionColor } from '../employees/PositionVisuals.js';
+
+const _DATE_PICKER_FN_MAP = {
+    'AnalyticsUI.selectStartDate': (arg) => window.AnalyticsUI?.selectStartDate?.(arg),
+    'AnalyticsUI.changeStartDatePickerMonth': (arg) => window.AnalyticsUI?.changeStartDatePickerMonth?.(arg),
+    'AnalyticsUI.selectEndDate': (arg) => window.AnalyticsUI?.selectEndDate?.(arg),
+    'AnalyticsUI.changeEndDatePickerMonth': (arg) => window.AnalyticsUI?.changeEndDatePickerMonth?.(arg),
+    'AnalyticsUI.selectEmployeeReportStartDate': (arg) => window.AnalyticsUI?.selectEmployeeReportStartDate?.(arg),
+    'AnalyticsUI.changeEmployeeReportStartPickerMonth': (arg) => window.AnalyticsUI?.changeEmployeeReportStartPickerMonth?.(arg),
+    'AnalyticsUI.selectEmployeeReportEndDate': (arg) => window.AnalyticsUI?.selectEmployeeReportEndDate?.(arg),
+    'AnalyticsUI.changeEmployeeReportEndPickerMonth': (arg) => window.AnalyticsUI?.changeEmployeeReportEndPickerMonth?.(arg)
+};
+
+function _dispatchDatePickerFn(fnName, arg) {
+    if (Object.hasOwn(_DATE_PICKER_FN_MAP, fnName)) _DATE_PICKER_FN_MAP[fnName](arg);
+}
 
 // ============================================
 // 🎯 EVENT DELEGATION (data-analytics-action)
@@ -37,10 +54,9 @@ const _ANALYTICS_ACTION_MAP = {
         window.AnalyticsUI?.selectPastPeriodRange?.(start, end);
     },
     'toggle-position-collapse': (id) => window.AnalyticsUI?.togglePositionCollapse?.(id),
-    // DatePicker dinámico — el nombre de la fn viene en data-fn
-    'date-picker-prev': (_, el, e) => { e?.stopPropagation(); const fn = window[el.dataset.fn]; if (typeof fn === 'function') fn(-1); },
-    'date-picker-next': (_, el, e) => { e?.stopPropagation(); const fn = window[el.dataset.fn]; if (typeof fn === 'function') fn(1); },
-    'date-picker-select': (_, el, e) => { e?.stopPropagation(); const fn = window[el.dataset.fn]; if (typeof fn === 'function') fn(el.dataset.date); },
+    'date-picker-prev': (_, el, e) => { e?.stopPropagation(); _dispatchDatePickerFn(el.dataset.fn, -1); },
+    'date-picker-next': (_, el, e) => { e?.stopPropagation(); _dispatchDatePickerFn(el.dataset.fn, 1); },
+    'date-picker-select': (_, el, e) => { e?.stopPropagation(); _dispatchDatePickerFn(el.dataset.fn, el.dataset.date); },
     'stop-propagation': (_, _el, e) => { e?.stopPropagation(); }
 };
 
@@ -48,8 +64,8 @@ function _handleAnalyticsClick(e) {
     const target = e.target.closest('[data-analytics-action]');
     if (!target) return;
     const action = target.dataset.analyticsAction;
+    if (!Object.hasOwn(_ANALYTICS_ACTION_MAP, action)) return;
     const handler = _ANALYTICS_ACTION_MAP[action];
-    if (!handler) return;
     const arg = target.dataset.id ?? target.dataset.value ?? null;
     handler(arg, target, e);
 }
@@ -74,8 +90,8 @@ function _handleAnalyticsChange(e) {
     const target = e.target.closest('[data-analytics-change]');
     if (!target) return;
     const action = target.dataset.analyticsChange;
+    if (!Object.hasOwn(_ANALYTICS_CHANGE_MAP, action)) return;
     const handler = _ANALYTICS_CHANGE_MAP[action];
-    if (!handler) return;
     handler(target.value, target, e);
 }
 
@@ -90,7 +106,7 @@ function _attachAnalyticsDelegation() {
 _attachAnalyticsDelegation();
 
 import { memoCache } from '../../utils/MemoCache.js';
-import { stateManager } from '../../core/AppState.js';
+import { stateManager, toFiniteNumber } from '../../core/AppState.js';
 import { entityInScope, peekEntityScope } from '../projects/ProjectContext.js';
 import { getDateKey, parseDate, formatDate, formatDateShort, isDayHoliday, formatMonthYear, formatDateRangeWithMonth, wasEmployeeActiveInRange, isDateInPayPeriod, isPayday } from '../../utils/DateUtils.js';
 import { buildEmployeeReportData } from './EmployeeReportData.js';
@@ -402,11 +418,13 @@ function getHoursChartData() {
                 const key = `${ emp.id }-${ dateKey }`;
                 const att = state.attendance[key];
                 if (att && att.present) {
-                    const regularHours = Math.min(att.hoursWorked, getActivePayrollSettings(state).regularHoursPerDay);
-                    if (isHoliday || att.isHoliday) weeks[weekKey].holiday += att.hoursWorked;
+                    const hrs = toFiniteNumber(att.hoursWorked);
+                    const regDay = toFiniteNumber(getActivePayrollSettings(state).regularHoursPerDay, 8, true);
+                    const regularHours = Math.min(hrs, regDay);
+                    if (isHoliday || att.isHoliday) weeks[weekKey].holiday += hrs;
                     else {
                         weeks[weekKey].regular += regularHours;
-                        if (att.hoursWorked > getActivePayrollSettings(state).regularHoursPerDay) weeks[weekKey].overtime += att.hoursWorked - getActivePayrollSettings(state).regularHoursPerDay;
+                        if (hrs > regDay) weeks[weekKey].overtime += hrs - regDay;
                     }
                 }
             });
@@ -503,9 +521,11 @@ function getTop10ChartData() {
             const key = `${ emp.id }-${ getDateKey(new Date(d))}`;
     const att = state.attendance[key];
     if (att && att.present) {
-        const regHours = Math.min(att.hoursWorked, getActivePayrollSettings(state).regularHoursPerDay);
+        const hrs = toFiniteNumber(att.hoursWorked);
+        const regDay = toFiniteNumber(getActivePayrollSettings(state).regularHoursPerDay, 8, true);
+        const regHours = Math.min(hrs, regDay);
         regular += regHours;
-        if (att.hoursWorked > getActivePayrollSettings(state).regularHoursPerDay) overtime += att.hoursWorked - getActivePayrollSettings(state).regularHoursPerDay;
+        if (hrs > regDay) overtime += hrs - regDay;
     }
 }
 return { name: `[${emp.number}] ${emp.name}`, regular, overtime, total: regular + overtime };
@@ -888,12 +908,12 @@ function EmployeeReportGeneralSection(reportData) {
     const allEmployees = Array.from(allEmployeesMap.values()).map(emp => {
         emp.totalDays = Object.values(emp.dayValues).reduce((sum, val) => sum + val, 0);
         reportData.days.forEach(day => {
-            const att = state.attendance[`${ emp.id }-${ getDateKey(day.date)}`];
-    if (att && att.present) emp.totalHours += (att.hoursWorked || 0);
-});
-return emp;
+            const att = state.attendance[`${emp.id}-${getDateKey(day.date)}`];
+            if (att && att.present) emp.totalHours += toFiniteNumber(att.hoursWorked);
+        });
+        return emp;
     });
-    allEmployees.sort((a, b) => a.number.localeCompare(b.number, undefined, { numeric: true }));
+    allEmployees.sort((a, b) => String(a.number ?? '').localeCompare(String(b.number ?? ''), undefined, { numeric: true }));
 
     const totalDaysWorked = allEmployees.reduce((sum, e) => sum + (e.totalDays || 0), 0);
     const totalHoursWorked = allEmployees.reduce((sum, e) => sum + (e.totalHours || 0), 0);
@@ -957,8 +977,8 @@ export function EmployeeReportGeneralTable(employees, days) {
                 <tbody>
                     ${employees.map((emp, idx) => `
                         <tr style="background: ${idx % 2 === 0 ? '#0f172a' : '#1e293b'};">
-                            <td class="sticky-column" style="padding: 10px 8px; color: #94a3b8; border-bottom: 1px solid #334155; background: inherit; width: 32px; min-width: 32px;">${emp.number}</td>
-                            <td class="sticky-column-2" style="padding: 10px 8px; color: #f1f5f9; border-bottom: 1px solid #334155; background: inherit; width: 130px; min-width: 130px; max-width: 130px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${emp.name}">${emp.name}</td>
+                            <td class="sticky-column" style="padding: 10px 8px; color: #94a3b8; border-bottom: 1px solid #334155; background: inherit; width: 32px; min-width: 32px;">${escapeHTML(String(emp.number ?? ''))}</td>
+                            <td class="sticky-column-2" style="padding: 10px 8px; color: #f1f5f9; border-bottom: 1px solid #334155; background: inherit; width: 130px; min-width: 130px; max-width: 130px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${escapeAttr(emp.name)}">${escapeHTML(emp.name)}</td>
                             ${days.map(d => {
                                 const dateKey = getDateKey(d.date);
                                 const val = emp.dayValues[dateKey];
@@ -1008,13 +1028,15 @@ function EmployeeReportPositionSection(posData, days) {
     const collapses = state.collapsedPositions || {};
     const isCollapsed = collapses[posData.position.id] !== false; // Colapsado por defecto si es undefined o true
     const totalPositionDays = posData.employees.reduce((acc, emp) => acc + (emp.total || 0), 0);
+    const safePosId = escapeAttr(posData.position.id);
+    const safeColor = safePositionColor(posData.position.color, '#64748b');
 
     return `<div class="report-section-card">
-                <div role="button" tabindex="0" data-analytics-action="toggle-position-collapse" data-value="${posData.position.id}" class="report-section-header ${isCollapsed ? '' : 'is-open'}">
+                <div role="button" tabindex="0" data-analytics-action="toggle-position-collapse" data-value="${safePosId}" class="report-section-header ${isCollapsed ? '' : 'is-open'}">
                     <div class="report-section-title-wrap">
-                        <div class="report-position-dot" style="background: ${posData.position.color}; color: ${posData.position.color};"></div>
+                        <div class="report-position-dot" style="background: ${safeColor}; color: ${safeColor};"></div>
                         <div class="report-section-title-col">
-                            <h3 class="report-section-title">${posData.position.name}</h3>
+                            <h3 class="report-section-title">${escapeHTML(posData.position.name)}</h3>
                             <div class="report-section-subtitle">${posData.employees.length} ${posData.employees.length === 1 ? 'empleado' : 'empleados'} &bull; ${Number(totalPositionDays.toFixed(2))} jornadas</div>
                         </div>
                     </div>
@@ -1025,7 +1047,7 @@ function EmployeeReportPositionSection(posData, days) {
                         </span>
                     </div>
                 </div>
-                ${ isCollapsed ? '' : `<div class="report-table-collapse-body sticky-table-container modern-scroll" data-preserve-scroll="analytics-pos-${posData.position.id}">${EmployeeReportTable(posData, days)}</div>` }
+                ${ isCollapsed ? '' : `<div class="report-table-collapse-body sticky-table-container modern-scroll" data-preserve-scroll="analytics-pos-${safePosId}">${EmployeeReportTable(posData, days)}</div>` }
             </div>`;
 }
 
@@ -1046,8 +1068,8 @@ function EmployeeReportTable(posData, days) {
                 <tbody>
                     ${posData.employees.map(emp => `
                         <tr style="border-bottom: 1px solid #334155;">
-                            <td class="sticky-column" style="padding: 12px 8px; color: #f1f5f9; background: inherit; width: 32px; min-width: 32px;">${emp.number}</td>
-                            <td class="sticky-column-2" style="padding: 12px 8px; color: #f1f5f9; background: inherit; width: 130px; min-width: 130px; max-width: 130px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${emp.name}">${emp.name}</td>
+                            <td class="sticky-column" style="padding: 12px 8px; color: #f1f5f9; background: inherit; width: 32px; min-width: 32px;">${escapeHTML(String(emp.number ?? ''))}</td>
+                            <td class="sticky-column-2" style="padding: 12px 8px; color: #f1f5f9; background: inherit; width: 130px; min-width: 130px; max-width: 130px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${escapeAttr(emp.name)}">${escapeHTML(emp.name)}</td>
                             ${days.map(d => {
                                 const dateKey = getDateKey(d.date);
                                 const val = emp.dayValues[dateKey] || 0;
@@ -1151,9 +1173,9 @@ function generateDatePicker(month, selectedDate, selectFunc, changeMonthFunc) {
 
     return `<div class="date-picker" data-analytics-action="stop-propagation">
         <div class="date-picker-header">
-            <button type="button" class="date-btn" style="width:32px;height:32px;font-size:1rem;" data-analytics-action="date-picker-prev" data-fn="${changeMonthFunc}" aria-label="Mes anterior">${icons.get('chevron-left')}</button>
+            <button type="button" class="date-btn" style="width:32px;height:32px;font-size:1rem;" data-analytics-action="date-picker-prev" data-fn="${escapeAttr(changeMonthFunc)}" aria-label="Mes anterior">${icons.get('chevron-left')}</button>
             <div class="date-picker-month">${formatMonthYear(month)}</div>
-            <button type="button" class="date-btn" style="width:32px;height:32px;font-size:1rem;" data-analytics-action="date-picker-next" data-fn="${changeMonthFunc}" aria-label="Mes siguiente">${icons.get('chevron-right')}</button>
+            <button type="button" class="date-btn" style="width:32px;height:32px;font-size:1rem;" data-analytics-action="date-picker-next" data-fn="${escapeAttr(changeMonthFunc)}" aria-label="Mes siguiente">${icons.get('chevron-right')}</button>
         </div>
         <div class="date-picker-grid">
             ${['D', 'L', 'M', 'X', 'J', 'V', 'S'].map(d => `<div class="date-picker-day-label">${d}</div>`).join('')}
@@ -1174,7 +1196,7 @@ function generateDatePicker(month, selectedDate, selectFunc, changeMonthFunc) {
 
         const paydayIconHTML = isWorkPayday ? `<span class="payday-icon" style="top:2px; right:2px;" aria-label="Día de pago">${icons.get('dollar', { size: 10 }) || '·'}</span>` : '';
 
-        return `<div role="button" tabindex="0" class="${cls.join(' ')}" data-analytics-action="date-picker-select" data-fn="${selectFunc}" data-date="${dateKey}" aria-label="${dateKey}">
+        return `<div role="button" tabindex="0" class="${cls.join(' ')}" data-analytics-action="date-picker-select" data-fn="${escapeAttr(selectFunc)}" data-date="${dateKey}" aria-label="${dateKey}">
                     ${d.date.getDate()}
                     ${paydayIconHTML}
                 </div>`;
@@ -1531,8 +1553,9 @@ export async function exportEmployeeReportExcel() {
                 Object.keys(emp.dayValues).forEach(dateKey => {
                     const att = state.attendance[`${emp.id}-${dateKey}`];
                     if (att && att.present) {
-                        const hours = att.hoursWorked || 0;
-                        const dayLimit = getActiveDayHours(state)[dateKey] ?? getActivePayrollSettings(state).regularHoursPerDay ?? 8;
+                        const hours = toFiniteNumber(att.hoursWorked);
+                        const dayLimit = toFiniteNumber(getActiveDayHours(state)?.[dateKey], 0, true)
+                            || toFiniteNumber(getActivePayrollSettings(state).regularHoursPerDay, 8, true);
                         const extra = Math.max(0, hours - dayLimit);
                         
                         globalMetrics.totalHours += hours;
@@ -1684,7 +1707,7 @@ export async function exportEmployeeReportExcel() {
             emp.totalDays = Object.values(emp.dayValues).reduce((sum, v) => sum + v, 0);
             reportData.days.forEach(day => {
                 const att = state.attendance[`${emp.id}-${getDateKey(day.date)}`];
-                if (att && att.present) emp.totalHours += (att.hoursWorked || 0);
+                if (att && att.present) emp.totalHours += toFiniteNumber(att.hoursWorked);
             });
         });
         allEmployees.sort((a, b) => String(a.number || '').localeCompare(String(b.number || ''), 'es', { numeric: true }));
@@ -2150,6 +2173,7 @@ export function getPastPeriodsList(state, closures = []) {
             if (!c.periodStart || !c.periodEnd) return;
             const key = `${c.periodStart}:${c.periodEnd}`;
             seen.add(key);
+            const empCount = toFiniteNumber(c.employeeCount, 0);
             list.push({
                 type: 'closure',
                 id: c.id,
@@ -2157,7 +2181,7 @@ export function getPastPeriodsList(state, closures = []) {
                 end: c.periodEnd,
                 status: c.status || 'closed',
                 closedAt: c.closedAt,
-                employeeCount: c.employeeCount || 0,
+                employeeCount: empCount,
                 label: formatPeriodRange(c.periodStart, c.periodEnd),
                 badgeText: 'CERRADO',
                 badgeColor: 'emerald',
@@ -2170,8 +2194,8 @@ export function getPastPeriodsList(state, closures = []) {
                             text = 'Cierre formal de nómina';
                         }
                     }
-                    if (c.employeeCount) {
-                        text += ` • ${c.employeeCount} empleados`;
+                    if (empCount > 0) {
+                        text += ` • ${empCount} empleados`;
                     }
                     return text;
                 })()
@@ -2254,24 +2278,24 @@ function _renderPastPeriodCard(item, currentStart, currentEnd) {
         <div role="button" tabindex="0" 
              class="past-period-card ${isCurrent ? 'is-active' : ''} ${isClosed ? 'is-closed' : ''}"
              data-analytics-action="select-past-period"
-             data-start="${item.start}"
-             data-end="${item.end}">
+             data-start="${escapeAttr(item.start)}"
+             data-end="${escapeAttr(item.end)}">
             <div style="display: flex; align-items: center; gap: 12px; min-width: 0;">
                 <div style="font-size: 1.1rem; flex-shrink: 0;">
                     ${isClosed ? '🔒' : (item.type === 'month' ? '🗓️' : '⏱️')}
                 </div>
                 <div style="min-width: 0;">
                     <div style="color: #f1f5f9; font-size: 0.875rem; font-weight: 600; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-                        <span>${item.label}</span>
+                        <span>${escapeHTML(item.label)}</span>
                         ${isCurrent ? '<span style="background: #8b5cf6; color: white; font-size: 0.65rem; padding: 1px 6px; border-radius: 4px; font-weight: 700;">ACTIVO</span>' : ''}
                     </div>
                     <div style="color: #94a3b8; font-size: 0.75rem; margin-top: 2px;">
-                        ${item.subtext}
+                        ${escapeHTML(item.subtext)}
                     </div>
                 </div>
             </div>
             <div class="past-period-meta" style="flex-shrink: 0;">
-                <span class="past-period-badge badge-${item.badgeColor}">${item.badgeText}</span>
+                <span class="past-period-badge badge-${escapeAttr(item.badgeColor)}">${escapeHTML(item.badgeText)}</span>
             </div>
         </div>
     `;

@@ -4,7 +4,7 @@
  * no toca nada; volver a leer la factura trae recuadros nuevos que ganan; y el visor, la descarga
  * y el compartir usan la foto grande, no la miniatura.
  */
-import { PettyCashTab, registerPettyCashGlobals } from '../modules/features/pettycash/PettyCashUI.js';
+import { loadPettyCashScreen, PettyCashTab, registerPettyCashGlobals } from '../modules/features/pettycash/PettyCashUI.js';
 import { state } from '../modules/core/AppState.js';
 import { indexedDBService } from '../modules/services/IndexedDBService.js';
 import { auth } from '../modules/data/firebase.js';
@@ -58,6 +58,8 @@ const stage = (d = state.pettyCash) => {
     d._editBoxes = JSON.parse(JSON.stringify(STAGED_BOXES));
     d._editorUi = { field: 'total', view: null, viewKey: null, split: null, more: null, itemsOpen: false, secOpen: null, draft: {} };
 };
+beforeAll(() => loadPettyCashScreen());
+
 const paint = () => { document.body.innerHTML = PettyCashTab(); };
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 const original = () => new Blob(['original'], { type: 'image/jpeg' });

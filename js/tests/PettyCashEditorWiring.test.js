@@ -3,7 +3,7 @@
  * solo aparece con el interruptor «Pantalla nueva de Caja chica», conserva el
  * guardado de siempre y no reescribe lo que la persona no tocó.
  */
-import { PettyCashTab, registerPettyCashGlobals } from '../modules/features/pettycash/PettyCashUI.js';
+import { loadPettyCashScreen, PettyCashTab, registerPettyCashGlobals } from '../modules/features/pettycash/PettyCashUI.js';
 import { state } from '../modules/core/AppState.js';
 import { indexedDBService } from '../modules/services/IndexedDBService.js';
 
@@ -25,6 +25,8 @@ const seed = (movements = [mismatch()], settings = { newPettyCashScreen: true })
         receiptQueueHiddenIds: [], form: null, periodForm: null, editMov: null
     };
 };
+beforeAll(() => loadPettyCashScreen());
+
 const paint = () => { document.body.innerHTML = PettyCashTab(); };
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 

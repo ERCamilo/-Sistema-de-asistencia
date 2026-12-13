@@ -102,6 +102,9 @@ class StateManager {
         
         // 🧹 Sanitizar actualizaciones para evitar filtración de Proxies
         const sanitizedUpdates = toRaw(updates);
+        if (Object.hasOwn(sanitizedUpdates, 'settings')) {
+            sanitizedUpdates.settings = migrateNavigationSettings(sanitizedUpdates.settings);
+        }
         // Objects are cloned by toRaw and remain real updates. Avoid a deep
         // comparison or suppressing callers that intentionally replace them.
         const changed = Object.keys(sanitizedUpdates).some(key =>
@@ -125,14 +128,14 @@ class StateManager {
     /**
      * ⚡ BATCH UPDATE: Ejecuta múltiples actualizaciones y solo dispara un render al final.
      */
-    batchSetState(callback) {
+    batchSetState(callback, { render: shouldRender = true } = {}) {
         const oldSilent = this._silent;
         this._silent = true;
         try {
             callback(this._state);
         } finally {
             this._silent = oldSilent;
-            if (!this._silent && window.render) renderOptimizer.scheduleRender(window.render);
+            if (shouldRender && !this._silent && window.render) renderOptimizer.scheduleRender(window.render);
         }
     }
 }
@@ -238,6 +241,23 @@ const initialState = {
 export const stateManager = new StateManager(initialState);
 window.stateManager = stateManager;
 
+// REQ-5A-MIG: Local loads, backups and remote snapshots all replace root settings.
+export function migrateNavigationSettings(settings) {
+    if (!settings || typeof settings !== 'object') return settings;
+    if (!Object.hasOwn(settings, 'legacyNavigation') && !Object.hasOwn(settings, 'newBottomNav')) {
+        return settings;
+    }
+    const migrated = { ...settings };
+    delete migrated.legacyNavigation;
+    delete migrated.newBottomNav;
+    return migrated;
+}
+
+function normalizeAssignedValue(target, prop, value) {
+    const raw = toRaw(value);
+    return target === stateManager._state && prop === 'settings' ? migrateNavigationSettings(raw) : raw;
+}
+
 const proxyCache = new WeakMap();
 
 const createRecursiveProxy = (obj) => {
@@ -269,7 +289,7 @@ const createRecursiveProxy = (obj) => {
             const hadOwn = Object.prototype.hasOwnProperty.call(target, prop);
             const oldValue = target[prop];
             // 🧹 Desenvolver el valor si es un proxy antes de guardarlo en el target real
-            const rawValue = toRaw(value);
+            const rawValue = normalizeAssignedValue(target, prop, value);
             // Importante: Reflect.set sin receiver previene problemas en arrays y herencia
             const result = Reflect.set(target, prop, rawValue);
 
@@ -360,7 +380,7 @@ export function buildAttendanceIndex(specificDate = null) {
 }
 window.buildAttendanceIndex = buildAttendanceIndex;
 
-export function calculateStats() {
+export function calculateStats(visibleEmployees = null) {
     // ⚡ P3-OPT: Reconstrucción lazy si los datos están sucios
     if (stateManager.isAttendanceDirty()) {
         if (window.debug) window.debug.log('🔄 Reconstruyendo índice de asistencia (Auto)...');
@@ -373,33 +393,46 @@ export function calculateStats() {
     // resolver ⇒ entityInScope es true ⇒ cero filtrado (paridad legacy). El
     // ESTADO crudo y attendanceByDate siguen COMPLETOS: el filtro es de vista.
     const scope = peekEntityScope();
-    const todayAtt = (state.attendanceByDate[dKey] || []).filter(a => entityInScope(a, scope));
+    const visibleIds = visibleEmployees && new Set(visibleEmployees.map(employee => employee.id));
+    const todayAtt = (state.attendanceByDate[dKey] || []).filter(a =>
+        a.deletedAt == null && (!visibleIds || visibleIds.has(a.employeeId)) && entityInScope(a, scope)
+    );
     const present = todayAtt.filter(a => a.present).length;
 
     // Filtrar empleados activos usando la utilidad centralizada
-    const activeEmps = state.employees.filter(e =>
+    const activeEmps = (visibleEmployees ?? state.employees).filter(e =>
         entityInScope(e, scope) &&
         wasEmployeeActiveOnDate(e, state.selectedDate, state.attendance)
     ).length;
     const absent = Math.max(0, activeEmps - present);
     
-    const totalHours = todayAtt.reduce((sum, a) => sum + (a.present ? (a.hoursWorked || 0) : 0), 0);
+    // REQ-R1B-02: Coerción numérica explícita ante strings corruptos/Infinity de sync/backup
+    const totalHours = todayAtt.reduce((sum, a) => sum + (a.present ? toFiniteNumber(a.hoursWorked) : 0), 0);
     const overtimeHours = todayAtt.reduce((sum, a) => {
         if (!a.present) return sum;
         
         // ⚡ REGLA: Si es multiposición, ya tenemos las extras calculadas manualmente (prioridad)
-        if (a.multiPosition && typeof a.overtimeHours === 'number') {
+        if (a.multiPosition && typeof a.overtimeHours === 'number' && Number.isFinite(a.overtimeHours)) {
             return sum + a.overtimeHours;
         }
 
         // Cálculo automático basado en el umbral global de ajustes (no el selector diario)
         const threshold = normalizeRegularHoursPerDay(resolvePayrollSettings(state).regularHoursPerDay);
-        return sum + Math.max(0, (a.hoursWorked || 0) - threshold);
+        return sum + Math.max(0, toFiniteNumber(a.hoursWorked) - threshold);
     }, 0);
     
     return { present, absent, totalHours, overtimeHours };
 }
 window.calculateStats = calculateStats;
+
+export function toFiniteNumber(value, fallback = 0, positiveOnly = false) {
+    if (value === null || value === undefined || typeof value === 'boolean') return fallback;
+    if (typeof value === 'string' && value.trim() === '') return fallback;
+    const n = Number(value);
+    if (!Number.isFinite(n)) return fallback;
+    if (positiveOnly && n <= 0) return fallback;
+    return n;
+}
 
 // getEmployeeTotalHours movido a js/modules/features/stats/EmployeeStatsService.js
 
@@ -440,8 +473,8 @@ export function getEmployeeMTDStats(empId, dateInput) {
         const att = stateManager._state.attendance[key];
         if (att && att.present) {
             days++;
-            hours += (att.hoursWorked || 0);
-            overtime += (att.overtimeHours || 0);
+            hours += toFiniteNumber(att.hoursWorked);
+            overtime += toFiniteNumber(att.overtimeHours);
         }
     }
 
@@ -454,7 +487,7 @@ export function getEmployeeMTDStats(empId, dateInput) {
 
 export function getHoursWorked(empId, dateKey) {
     const att = stateManager._state.attendance[`${empId}-${dateKey}`];
-    return (att && att.present) ? (att.hoursWorked || 0) : 0;
+    return (att && att.present) ? toFiniteNumber(att.hoursWorked) : 0;
 }
 
 export function getEmployeeTotalHours(empId, start, end) {

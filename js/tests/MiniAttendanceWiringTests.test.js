@@ -49,7 +49,7 @@ describe('Mini attendance day-view integration', () => {
 
     test('app bridge opens the modal with current attendance dependencies', () => {
         expect(appSource).toMatch(
-            /import\s+\{\s*MiniAttendanceImportModal\s*\}\s+from\s+['"]\.\/modules\/ui\/modals\/MiniAttendanceImportModal\.js['"]/
+            /import\(\s*['"]\.\/modules\/ui\/modals\/MiniAttendanceImportModal\.js['"]\s*\)/
         );
         expect(appSource).toMatch(/window\.openMiniAttendanceImport\s*=\s*async\s*\(\)\s*=>/);
         expect(appSource).toMatch(/employees:\s*state\.employees/);
@@ -68,13 +68,13 @@ describe('Mini attendance day-view integration', () => {
             './js/modules/features/attendance/MiniAttendanceDraft.js',
             './js/modules/features/attendance/MiniAttendanceImportService.js',
             './js/modules/ui/modals/MiniAttendanceImportModal.js',
-            './js/modules/services/MiniAttendanceAliasStore.js',
-            './css/mini-attendance-onboarding.css'
+            './js/modules/services/MiniAttendanceAliasStore.js'
         ];
 
         requiredModules.forEach(modulePath => {
             expect(serviceWorkerSource).toContain(`'${modulePath}'`);
         });
+        expect(readSource('../sw-precache-manifest.js')).toContain('"./css/mini-attendance-onboarding.css"');
     });
 
     test('keeps the Mini review and remembered matches available without Google login', () => {

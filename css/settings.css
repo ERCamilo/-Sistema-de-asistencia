@@ -1,3 +1,4 @@
+@layer features {
 /* ============================================================
    settings.css — Estilo visual Android / Material 3 para Ajustes
    Basado en tokens OKLCH de design.md (sobre #0b1320 / #131d2e).
@@ -810,7 +811,7 @@
 .stg-access-address code {
     display: block;
     color: var(--stg-text-primary);
-    font-family: 'IBM Plex Mono', monospace;
+    font-family: var(--font-mono);
     font-size: 0.8rem;
     line-height: 1.5;
     white-space: normal;
@@ -2064,4 +2065,102 @@
     .stg-calendar-grid > * { padding: 4px !important; }
     .stg-m3-group--padded { padding: 14px 12px; }
     .stg-panel { padding: 14px 12px; }
+}
+#settings-screen .form-input::placeholder { color: var(--text-dim); opacity: 1; }
+
+#settings-screen .btn-secondary {
+    background: var(--panel-2) !important;
+    color: var(--text) !important;
+    border-color: var(--border) !important;
+}
+
+#settings-screen .form-label { flex-wrap: wrap; }
+#settings-screen .form-label .settings-save-mode { flex-shrink: 0; max-width: 100%; }
+#settings-screen [hidden] { display: none !important; }
+
+#settings-screen .stg-storage-summary .stg-value { font-size: 1.1rem; }
+#settings-screen .stg-storage-summary .btn { margin-top: 8px; font-size: 0.8rem; }
+#settings-screen [data-settings-storage-section] > [data-settings-storage-card] {
+    padding: 0 0 16px;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 16px;
+}
+
+#settings-screen .settings-device-status { margin: 0 0 16px; }
+#settings-screen .settings-device-status > summary { font-size: 0.9rem; }
+#settings-screen .settings-sync-summary.warning,
+#settings-screen .settings-sync-summary.danger { font-weight: 700; }
+
+/* ═══ Clases semánticas (sustituyen estilos inline; issue #435) ═══ */
+#settings-screen .stg-hub,
+#settings-screen .stg-subpage-body { display: flex; flex-direction: column; gap: 16px; }
+#settings-screen .stg-fg-sm { margin-bottom: 8px; }
+#settings-screen .stg-fg-md { margin-bottom: 12px; }
+#settings-screen .stg-fg-flush { margin-bottom: 0; }
+#settings-screen .stg-panel--flush { margin: 0; }
+#settings-screen .stg-hint-top { margin-top: 8px; }
+#settings-screen .stg-hint-flush { margin: 0; }
+#settings-screen .stg-card-title--spaced { margin-bottom: 12px; }
+#settings-screen .stg-text-secondary { color: var(--stg-text-secondary); }
+#settings-screen .stg-visually-hidden-file { display: none; }
+#settings-screen .stg-danger-zone--flush { margin: 0; }
+#settings-screen .stg-account-hero { display: flex; align-items: center; gap: 14px; }
+#settings-screen .stg-danger-outline-btn {
+    white-space: nowrap; padding: 8px 16px; font-size: 0.8rem;
+    background: none; border: 1px solid rgba(239, 68, 68, 0.4); color: #fca5a5;
+}
+#settings-screen .stg-search-result-row { width: 100%; text-align: left; }
+
+/* Snapshots */
+#settings-screen .stg-snap-state { padding: 20px; text-align: center; color: #94a3b8; }
+#settings-screen .stg-snap-state.is-empty { color: var(--stg-text-secondary); font-style: italic; }
+#settings-screen .stg-snap-spinner { margin: 0 auto 10px; }
+#settings-screen .stg-snap-list { display: flex; flex-direction: column; gap: 10px; }
+#settings-screen .stg-snap-info { flex: 1; min-width: 0; }
+#settings-screen .stg-snap-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px; }
+#settings-screen .stg-snap-badge {
+    font-size: 0.65rem; font-weight: 700; padding: 2px 8px; border-radius: 999px;
+    background: rgba(148, 163, 184, 0.18); color: #cbd5e1;
+}
+#settings-screen .stg-snap-badge.is-protected { background: rgba(34, 197, 94, 0.18); color: #86efac; }
+#settings-screen .stg-snap-date { font-size: 0.8rem; font-weight: 600; }
+#settings-screen .stg-snap-reason { display: flex; align-items: center; gap: 6px; font-size: 0.8rem; }
+#settings-screen .stg-snap-reason-label { color: var(--stg-text-secondary); }
+#settings-screen .stg-snap-note { font-size: 0.75rem; font-style: italic; color: var(--stg-text-secondary); margin-top: 2px; }
+#settings-screen .stg-snap-counts { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; font-size: 0.7rem; color: var(--stg-text-secondary); margin-top: 4px; }
+#settings-screen .stg-snap-sep { opacity: 0.5; }
+#settings-screen .stg-snap-footnote { margin: 8px 0 0; font-size: 0.7rem; color: var(--stg-text-secondary); }
+#settings-screen .stg-snapshot-delete-btn,
+#settings-screen .stg-snapshot-restore-btn { min-height: 44px; min-width: 44px; padding: 6px 12px; font-size: 0.8rem; }
+
+/* Pruebas */
+#settings-screen .stg-test-card { display: flex; flex-direction: column; gap: 10px; padding: 14px; border-radius: var(--stg-radius-sm); background: var(--stg-card-bg); border: 1px solid var(--border); }
+#settings-screen .stg-test-card--top { margin-top: 14px; }
+#settings-screen .stg-test-card-heading,
+#settings-screen .stg-test-diag-title,
+#settings-screen .stg-test-subheading,
+#settings-screen .stg-test-strong { font-weight: 700; }
+#settings-screen .stg-test-card-heading { font-size: 0.95rem; }
+#settings-screen .stg-test-subheading,
+#settings-screen .stg-test-diag-title { font-size: 0.85rem; }
+#settings-screen .stg-test-copy,
+#settings-screen .stg-test-diag-desc,
+#settings-screen .stg-test-subhint,
+#settings-screen .stg-test-inline-hint { font-size: 0.78rem; line-height: 1.5; color: var(--stg-text-secondary); margin: 0; }
+#settings-screen .stg-pcam-diag { display: flex; flex-direction: column; gap: 8px; }
+#settings-screen .stg-test-diag-list { margin: 0; padding-left: 18px; font-size: 0.78rem; line-height: 1.5; }
+#settings-screen .stg-test-btn-row,
+#settings-screen .stg-test-action-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+#settings-screen .stg-test-header,
+#settings-screen .stg-test-title-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+#settings-screen .stg-test-run-btn { min-height: 44px; padding: 10px 16px; }
+#settings-screen .stg-test-compact-btn { min-height: 44px; padding: 6px 12px; font-size: 0.78rem; }
+#settings-screen .stg-test-results { display: flex; flex-direction: column; gap: 6px; font-size: 0.8rem; }
+#settings-screen .stg-test-results-empty { color: var(--stg-text-secondary); font-style: italic; text-align: center; padding: 12px; }
+#settings-screen .stg-test-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
+#settings-screen .stg-test-field-label { display: block; font-size: 0.75rem; color: var(--stg-text-secondary); margin-bottom: 4px; }
+#settings-screen .stg-test-check-label { display: flex; align-items: center; gap: 8px; font-size: 0.82rem; min-height: 44px; }
+#settings-screen .stg-test-splitx-box { padding: 12px; border: 1px dashed var(--border); border-radius: var(--stg-radius-sm); }
+#settings-screen .stg-test-url-input { width: 100%; }
+#settings-screen .stg-test-accent { color: var(--stg-accent); }
 }

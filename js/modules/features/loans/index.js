@@ -11,11 +11,10 @@
 
 export * from './LoansService.js';
 export * from './LoanPaymentPlan.js';
-export { LoansLedger } from './LoansLedger.js';
+export { renderLoansLedger as LoansLedger, registerLoansGlobals as registerLegacyGlobals } from './LoansRuntime.js';
+export { migrateAllAdvances } from './LoanAdvanceMigration.js';
+export { selectLoansEmployee, clearLoansEmployee, openLoansLedgerFor } from './LoansSelection.js';
 export {
-    migrateAllAdvances,
-    selectLoansEmployee,
-    clearLoansEmployee,
     setLoansSearch,
     toggleAddLoanForm,
     setLoanDraftField,
@@ -32,7 +31,6 @@ export {
     setLoansPickerSearch,
     openProfileForLoan,
     pickEmployeeForNewLoan,
-    openLoansLedgerFor,
     setLoansFilterView,
     setLoansSortBy,
     setLoansSortOrder,
@@ -51,5 +49,4 @@ export {
     toggleLoansKpiCard,
     moveLoansKpiCard,
     resetLoansKpiCards,
-    registerLegacyGlobals
-} from './LoansController.js';
+} from './LoansRuntime.js';

@@ -7,6 +7,7 @@ import { effectivePositionLeaderId } from './EmployeePositionAssignments.js';
 
 import icons from '../../ui/IconSystem.js';
 import { escapeHTML, escapeAttr } from '../../utils/Sanitize.js';
+import { html, unsafeHtml } from '../../utils/SafeHtml.js';
 import { state, stateManager } from '../../core/AppState.js';
 import { render } from '../../core/RenderManager.js';
 import { saveApplicationData } from '../../services/PersistenceService.js';
@@ -175,8 +176,10 @@ export function toggleLeaderStatus(leaderId) {
     const actionPast = ldr.active ? 'desactivado' : 'activado';
 
     Modal.confirm({
-        title: ldr.active ? `${icons.get('x-circle')} Desactivar Lider` : `${icons.get('info')} Activar Lider`,
-        message: `¿Estás seguro de ${action} al líder ${escapeHTML(ldr.name)}?`,
+        title: ldr.active
+            ? html`${unsafeHtml(icons.get('x-circle'), 'IconSystem SVG')} Desactivar Lider`
+            : html`${unsafeHtml(icons.get('info'), 'IconSystem SVG')} Activar Lider`,
+        message: html`¿Estás seguro de ${action} al líder ${ldr.name}?`,
         confirmText: action === 'desactivar' ? 'Sí, desactivar' : 'Sí, activar',
         cancelText: 'Cancelar',
         type: ldr.active ? 'warning' : 'info',

@@ -1,3 +1,4 @@
+import './PayrollDomActions.js';
 import { formatCurrency } from '../../utils/Formatters.js';
 import { escapeHTML } from '../../utils/Sanitize.js';
 import { renderPayrollStatus } from './PayrollStatus.js';
@@ -427,7 +428,7 @@ function renderPlanEdit(item, reference, kind) {
     return `
         <details class="payroll-plan-edit">
             <summary class="payroll-adjustment-button">Editar</summary>
-            <form class="payroll-plan-edit__form" onsubmit="return false">
+            <form class="payroll-plan-edit__form" data-prevent-submit>
                 <label><span>Concepto</span><input name="name" type="text" autocomplete="off" value="${safe(item.planName)}"></label>
                 <label><span>${hasLocked ? 'Monto pendiente por repartir' : 'Monto total'}</span>
                     <input name="amount" type="text" inputmode="decimal" autocomplete="off" value="${hasLocked ? e.pendingAmount : item.totalAmount}"></label>

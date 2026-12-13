@@ -1,3 +1,4 @@
+import { ensureCss } from '../../utils/LazyCss.js';
 import { confirmProjectAction } from './ProjectActionDialog.js';
 import { PROJECT_STATUS } from './Project.js';
 import { projectDeletionPolicy } from './ProjectDeletionPolicy.js';
@@ -176,6 +177,7 @@ function renderSectionGroup(title, status, items, options) {
 }
 
 export function renderProjectListHTML({ projects = [], activeProjectId = null, defaultProjectId = null, currentFilter = PROJECT_FILTERS.ALL, allowSwitch = false, usage = {}, confirmDeleteId = null, confirmRequestId = null, deletingId = null, now = Date.now() } = {}) {
+    ensureCss('projects-p2p');
     const list = Array.isArray(projects) ? projects : [];
     const stats = calculateProjectStats(list);
     const options = { activeProjectId, defaultProjectId, allowSwitch, usage, confirmDeleteId, confirmRequestId, deletingId, now };

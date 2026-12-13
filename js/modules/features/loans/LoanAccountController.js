@@ -17,6 +17,7 @@ import { render } from '../../core/RenderManager.js';
 import { saveApplicationData } from '../../services/PersistenceService.js';
 import { getDateKey } from '../../utils/DateUtils.js';
 import { escapeHTML } from '../../utils/Sanitize.js';
+import { html } from '../../utils/SafeHtml.js';
 import { entityInScope, peekEntityScope } from '../projects/ProjectContext.js';
 import { captureEntityProjectScope } from '../projects/EntityProjectScope.js';
 import { createLoan, validateLoanInput, LOAN_STATUS, INSTALLMENT_MODE, round2 } from './LoansService.js';
@@ -264,7 +265,7 @@ export async function registerNewAccountLoan(employeeId, draft, { period = null,
         const message = `Este empleado ya tiene un préstamo por el mismo monto con fecha cercana (${similar.concept || 'Préstamo'}, ${similar.startDate}). ¿Registrar de todas formas?`;
         if (confirmDuplicate) { if (!await confirmDuplicate(message)) return null; }
         else if (typeof window.showConfirm === 'function') {
-            const accepted = await new Promise(resolve => window.showConfirm({ title: 'Préstamo parecido ya registrado', message: escapeHTML(message), confirmText: 'Sí, registrar igual', cancelText: 'Cancelar', type: 'warning', onConfirm: () => resolve(true), onCancel: () => resolve(false) }));
+            const accepted = await new Promise(resolve => window.showConfirm({ title: 'Préstamo parecido ya registrado', message: html`${message}`, confirmText: 'Sí, registrar igual', cancelText: 'Cancelar', type: 'warning', onConfirm: () => resolve(true), onCancel: () => resolve(false) }));
             if (!accepted) return null;
         }
     }
@@ -449,7 +450,7 @@ export function laApplyBackfill() {
     if (typeof window !== 'undefined' && typeof window.showConfirm === 'function') {
         window.showConfirm({
             title: 'Completar datos de préstamos',
-            message: `Solo se rellenan datos que faltan; no cambian montos ni saldos.<br>· ${plan.numbers} préstamos reciben su número fijo<br>· ${plan.dueDates} préstamos reciben su nómina de cobro (la del periodo en que se entregaron) y ${plan.refinancings} refinanciamientos la nómina siguiente<br>· ${plan.payrollPayments} abonos quedan como descuento de nómina (caen junto al día de pago)${plan.directPayments ? `<br>· ${plan.directPayments} abonos anulados quedan como directos` : ''}<br>· ${plan.reviewPayments} abonos fuera de los días de pago quedan para revisar uno por uno`,
+            message: html`Solo se rellenan datos que faltan; no cambian montos ni saldos.<br>· ${plan.numbers} préstamos reciben su número fijo<br>· ${plan.dueDates} préstamos reciben su nómina de cobro (la del periodo en que se entregaron) y ${plan.refinancings} refinanciamientos la nómina siguiente<br>· ${plan.payrollPayments} abonos quedan como descuento de nómina (caen junto al día de pago)${plan.directPayments ? html`<br>· ${plan.directPayments} abonos anulados quedan como directos` : ''}<br>· ${plan.reviewPayments} abonos fuera de los días de pago quedan para revisar uno por uno`,
             confirmText: 'Completar', cancelText: 'Cancelar', type: 'info', onConfirm: run
         });
         return;

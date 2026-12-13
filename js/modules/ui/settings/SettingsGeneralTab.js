@@ -1,43 +1,45 @@
+import './SettingsDomActions.js';
 /**
- * SettingsGeneralTab.js - Componente de la pestaña General (menú estilo Android)
- * Estilo visual: Material 3 / Android Settings sobre tokens de design.md
+ * SettingsGeneralTab.js - Componente de la pestaña General de Ajustes
+ * Arquitectura: Hub agrupado estilo Android (Material 3) + subpantallas enfocadas.
+ * Todos los paneles permanecen montados en el DOM con [hidden] para preservar
+ * borradores (SettingsDraftBar) y compatibilidad con DOMDiff.
  */
+import { escapeHTML, escapeAttr } from '../../utils/Sanitize.js';
 import { normalizeHelpMode } from '../../components/HelpController.js';
-import { escapeAttr, escapeHTML } from '../../utils/Sanitize.js';
+import { SettingsVoiceCard } from './SettingsVoiceCard.js';
 import {
     GENERAL_SECTION_GROUPS,
     buildGeneralSubtitles,
     settingsIcon
 } from './SettingsNavigationModel.js';
-import { SettingsVoiceCard } from './SettingsVoiceCard.js';
 
-function subpageHeader(section) {
+function renderSubpageHeader(section) {
     return `
-        <div class="stg-subpage-header">
+        <header class="stg-subpage-header">
             <button type="button"
                     class="stg-back-btn"
                     data-settings-action="settings-back"
                     data-history-close
-                    aria-label="Volver a Ajustes">
+                    aria-label="Volver a General">
                 ${settingsIcon('arrowLeft', { size: 20 })}
             </button>
             <div class="stg-subpage-heading">
                 <h4 id="stg-title-${section.id}">${escapeHTML(section.title)}</h4>
                 <p>${escapeHTML(section.desc)}</p>
             </div>
-        </div>
+        </header>
     `;
 }
 
-function renderSubpage(section, activeSection, body, { saveNote = true } = {}) {
+function renderSubpage(section, activeSection, body) {
     const isActive = activeSection === section.id;
     return `
         <section class="stg-subpage"
                  data-settings-panel="${section.id}"
                  aria-labelledby="stg-title-${section.id}"
                  ${isActive ? 'data-history-layer="on"' : 'hidden'}>
-            ${subpageHeader(section)}
-            ${saveNote ? '<p class="settings-save-guide">Automático: se guarda al cambiar. Al guardar: confirma los cambios en la barra inferior.</p>' : ''}
+            ${renderSubpageHeader(section)}
             <div class="stg-subpage-body">
                 ${body}
             </div>
@@ -122,7 +124,7 @@ export function SettingsGeneralTab(context) {
         <div class="stg-m3-section">
             <div class="stg-m3-section-title">Empresa</div>
             <div class="stg-m3-group stg-m3-group--padded">
-                <div class="form-group" style="margin-bottom: 0;">
+                <div class="form-group stg-fg-flush">
                     <label class="form-label" for="companyName">Nombre de la Empresa</label>
                     <input type="text"
                            id="companyName"
@@ -151,10 +153,10 @@ export function SettingsGeneralTab(context) {
 
     const appearancePanel = renderSubpage(sectionsById.get('appearance'), activeSection, `
         <div class="stg-m3-section">
-            <div class="stg-m3-section-title">Tema visual</div>
+            <div class="stg-m3-section-title">Tema de Ajustes</div>
             <div class="stg-m3-group stg-m3-group--padded">
                 <fieldset class="stg-choice-fieldset">
-                    <legend>Estilo de colores Material</legend>
+                    <legend>Contraste y paleta de la pantalla de Ajustes</legend>
                     <div class="stg-theme-grid">
                         <label class="stg-theme-option ${visualTheme === 'm3-dark' ? 'is-selected' : ''}">
                             <input type="radio"
@@ -176,17 +178,10 @@ export function SettingsGeneralTab(context) {
                                    ${visualTheme === 'high-contrast' ? 'checked' : ''}>
                             <span class="stg-theme-swatch is-high-contrast" aria-hidden="true"><i></i><i></i><i></i></span>
                             <span class="stg-theme-copy">
-                                <strong>Alto contraste (Obra)</strong>
-                                <small>Bordes marcados, blanco puro y acento ámbar para legibilidad extrema.</small>
+                                <strong>Alto contraste (Ajustes)</strong>
+                                <small>Bordes marcados, blanco puro y acento ámbar para leer Ajustes con más luz.</small>
                             </span>
                         </label>
-                        <div class="stg-theme-option is-coming-soon" aria-disabled="true">
-                            <span class="stg-theme-swatch is-m3-light" aria-hidden="true"><i></i><i></i><i></i></span>
-                            <span class="stg-theme-copy">
-                                <strong>Material You Claro <span class="stg-soon-badge">Próximamente</span></strong>
-                                <small>Paleta clara para exteriores preparada para una próxima versión.</small>
-                            </span>
-                        </div>
                     </div>
                 </fieldset>
             </div>
@@ -217,7 +212,7 @@ export function SettingsGeneralTab(context) {
                      class="stg-card stg-m3-nested-card"
                      style="display: ${state.settings.weatherEnabled === true ? 'block' : 'none'};">
                     <div class="stg-card-title">Configuración del Clima</div>
-                    <div class="form-group" style="margin-bottom: 16px;">
+                    <div class="form-group stg-fg-md">
                         <label class="form-label" for="weatherApiKey">
                             API Key de WeatherAPI.com
                         </label>
@@ -230,7 +225,7 @@ export function SettingsGeneralTab(context) {
                                    autocomplete="off">
                             <button type="button"
                                     class="btn btn-secondary stg-inline-toggle-btn"
-                                    onclick="const inp = document.getElementById('weatherApiKey'); inp.type = inp.type === 'password' ? 'text' : 'password';">
+                                    data-ui-click="toggleWeatherApiKey">
                                 Ver/Ocultar
                             </button>
                         </div>
@@ -243,7 +238,7 @@ export function SettingsGeneralTab(context) {
 
                     <hr class="stg-divider">
 
-                    <div class="form-group" style="margin-bottom: 0;">
+                    <div class="form-group stg-fg-flush">
                         <label class="form-label" for="weatherLocationInput">
                             Ubicación de Referencia (Coordenadas de Google Maps)
                         </label>
@@ -275,9 +270,9 @@ export function SettingsGeneralTab(context) {
         <div class="stg-m3-section">
             <div class="stg-m3-section-title">Iconos y mini-mapa</div>
             <div class="stg-m3-group stg-m3-group--padded">
-                <div class="form-group" style="margin-bottom: 0;">
+                <div class="form-group stg-fg-flush">
                     <label class="form-label" for="iconSet">Estilo de iconos</label>
-                    <select id="iconSet" class="form-input" onchange="commitIconSet(this.value)">
+                    <select id="iconSet" class="form-input" data-ui-change="commitIconSet">
                         ${iconSetOptions}
                     </select>
                     <div class="stg-field-hint">
@@ -287,7 +282,7 @@ export function SettingsGeneralTab(context) {
 
                 <hr class="stg-divider">
 
-                <div class="form-group" style="margin-bottom: 0;">
+                <div class="form-group stg-fg-flush">
                     <label class="form-label" for="scrollbarMode">Visibilidad del Mini-mapa (Barra Lateral)</label>
                     <select id="scrollbarMode" class="form-input">
                         <option value="always" ${state.settings.scrollbarMode === 'always' ? 'selected' : ''}>Siempre Visible</option>
@@ -369,7 +364,7 @@ export function SettingsGeneralTab(context) {
         <div class="stg-m3-section">
             <div class="stg-m3-section-title">Unidad de déficit</div>
             <div class="stg-m3-group stg-m3-group--padded">
-                <div class="form-group" style="margin-bottom: 0;">
+                <div class="form-group stg-fg-flush">
                     <label class="form-label" for="attendanceDeficitUnit">Mostrar déficit de asistencia en</label>
                     <select id="attendanceDeficitUnit" class="form-input">
                         <option value="days" ${state.settings.attendanceDeficitUnit !== 'hours' ? 'selected' : ''}>Días</option>
@@ -451,7 +446,7 @@ export function SettingsGeneralTab(context) {
         <div class="stg-m3-section">
             <div class="stg-m3-section-title">Ayuda Contextual (Tooltips)</div>
             <div class="stg-m3-group stg-m3-group--padded">
-                <div class="form-group" style="margin-bottom: 0;">
+                <div class="form-group stg-fg-flush">
                     <label class="form-label" for="helpModeSelect">Modo de Visualización de Ayuda</label>
                     <select id="helpModeSelect" class="form-input" data-settings-action="set-help-mode">
                         <option value="always" ${helpMode === 'always' ? 'selected' : ''}>Mostrar Siempre</option>
@@ -477,7 +472,7 @@ export function SettingsGeneralTab(context) {
             <div class="stg-m3-group stg-m3-group--padded">
                 <fieldset id="settings-mini-review-mode" class="stg-choice-fieldset">
                     <legend>Revisión de asistencia de Mini</legend>
-                    <p class="stg-field-hint" style="margin-top: 0; margin-bottom: 10px;">Se aplica al texto pegado y a los Mini conectados.</p>
+                    <p class="stg-field-hint stg-hint-top">Se aplica al texto pegado y a los Mini conectados.</p>
                     <div class="stg-choice-group">
                         <label class="stg-choice-option ${state.settings.miniConnectedReviewMode !== 'compare' ? 'is-selected' : ''}">
                             <input type="radio"

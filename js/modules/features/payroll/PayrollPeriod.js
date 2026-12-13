@@ -42,6 +42,32 @@ export function getPresentAttendanceInPeriodWithContext(ctx, employee, periodSta
     return records;
 }
 
+/** Missing historical positions with payable hours must not silently disappear
+ * from a scoped payroll. A recorded rate is evidence; a name match is not. */
+export function getUnresolvedPayrollPositions(ctx, periodStart, periodEnd) {
+    if (!ctx?.isScoped || typeof ctx.getAttendance !== 'function') return [];
+    const known = new Set((ctx.positions || []).map(position => String(position.id)));
+    const unresolved = [];
+    for (const employee of ctx.employees || []) {
+        for (const record of getPresentAttendanceInPeriodWithContext(ctx, employee, periodStart, periodEnd)) {
+            const fallback = record.selectedPosition || employee.positions?.[0];
+            const worked = record.positionHours?.length ? record.positionHours
+                : [{ positionId: fallback, hours: record.hoursWorked, overtimeHours: record.overtimeHours }];
+            for (const part of worked) {
+                if (!(Number(part.hours) > 0 || Number(part.overtimeHours) > 0)) continue;
+                const positionId = part.positionId || fallback;
+                if (positionId && known.has(String(positionId))) continue;
+                const terms = record.positionAssignments?.[positionId];
+                if (terms?.schemaVersion === 1 && typeof terms.hourlyRate === 'number'
+                    && Number.isFinite(terms.hourlyRate) && terms.hourlyRate >= 0) continue;
+                unresolved.push({ employeeId: employee.id, employeeName: employee.name, date: record.date,
+                    positionId: positionId || null });
+            }
+        }
+    }
+    return unresolved;
+}
+
 function matchesConfiguredPayer(employee, records, positions, leaderId) {
     if (!Object.keys(employee.positionAssignments || {}).length && !records.some(record => record.positionAssignments)) return null;
     const requested = String(leaderId);

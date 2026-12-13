@@ -4,10 +4,11 @@ import { createIntegrityRound } from './diagnostics/IntegrityDiagnostics.js';
  * Coordina el guardado de datos entre IndexedDB, LocalStorage y Firebase.
  */
 
-import { recordSaveTracking, recordIntegrityTracking, firestoreTracker } from './diagnostics/FirestoreTracking.js';
+import { recordSaveTracking, recordIntegrityStartTracking, recordIntegrityTracking, firestoreTracker } from './diagnostics/FirestoreTracking.js';
 import { state, stateManager } from '../core/AppState.js';
 import { buildAttendanceIndex, invalidateEmployeeStats, invalidateAllStats } from '../core/AppState.js';
 import FirebaseService from './FirebaseService.js';
+import { auth } from '../data/firebase.js';
 import { PayrollClosureRepository } from '../features/payroll/PayrollClosureRepository.js';
 import indexedDBService from './IndexedDBService.js';
 import dataService from './DataService.js';
@@ -52,6 +53,24 @@ import { announceDatasetReplaced } from './CrossTabDatasetGuard.js';
 // ⚡ Debounce de guardado: colapsa llamadas rápidas en un solo guardado
 let _saveDebounceTimer = null;
 let _pendingSaveOptions = {};
+// Diagnostic-only opaque tokens. Never put them into business options,
+// snapshots or the outbox; a mixed/unknown batch must stay unattributed.
+const saveObservationContexts = new WeakMap();
+const captureLogicalObservation = () => {
+    try { return firestoreTracker.captureAccountContext(auth?.currentUser?.uid ?? null); }
+    catch (_) { return null; }
+};
+const observationFor = options => saveObservationContexts.get(options) ?? null;
+function inheritSaveObservation(target, source) {
+    saveObservationContexts.set(target, observationFor(source));
+    return target;
+}
+function mergeSaveObservation(target, previous, nextContext) {
+    const prior=observationFor(previous);
+    saveObservationContexts.set(target, !saveObservationContexts.has(previous)
+        ? nextContext : firestoreTracker.sameAccountContext(prior,nextContext) ? nextContext : null);
+    return target;
+}
 let _fullImportIsolationDepth = 0;
 let _projectRepairIsolationDepth = 0;
 let _fullImportDeferredPositionDeleteIds = [];
@@ -789,7 +808,7 @@ export function isLocalDataWipeInProgress() { return _localDataWipeInProgress; }
  * debounced previo para poder reanudarlo si el import termina en rollback.
  */
 export function beginFullImportIsolation() {
-    const suspended = _saveDebounceTimer ? { ..._pendingSaveOptions } : null;
+    const suspended = _saveDebounceTimer ? inheritSaveObservation({ ..._pendingSaveOptions }, _pendingSaveOptions) : null;
     if (_fullImportIsolationDepth === 0) _fullImportDeferredPositionDeleteIds = [];
     if (_saveDebounceTimer) clearTimeout(_saveDebounceTimer);
     _saveDebounceTimer = null;
@@ -817,7 +836,7 @@ export function isFullImportIsolationInProgress() { return _fullImportIsolationD
  * pending cloud mirror or use FULL-specific deferred-position-delete state.
  */
 export function beginProjectRepairIsolation() {
-    const suspended = _saveDebounceTimer ? { ..._pendingSaveOptions } : null;
+    const suspended = _saveDebounceTimer ? inheritSaveObservation({ ..._pendingSaveOptions }, _pendingSaveOptions) : null;
     if (_saveDebounceTimer) clearTimeout(_saveDebounceTimer);
     _saveDebounceTimer = null;
     _pendingSaveOptions = {};
@@ -849,19 +868,10 @@ export function isProjectRepairIsolationInProgress() {
 // forzantes (clearFirst/force) NO se arrastran de una opción ajena a la otra.
 // ─────────────────────────────────────────────────────────────────────────────
 function _mergeSuspendedSaveOptions(base, incoming) {
-    const dates = new Set([
-        ...(Array.isArray(base?.dateKeys) ? base.dateKeys : []),
-        ...(base?.dateKey ? [base.dateKey] : []),
-        ...(Array.isArray(incoming?.dateKeys) ? incoming.dateKeys : []),
-        ...(incoming?.dateKey ? [incoming.dateKey] : [])
-    ]);
-    const merged = { ...incoming };
+    const merged = mergeSaveObservation({ ...incoming }, base, observationFor(incoming));
     delete merged.clearFirst;
     delete merged.force;
-    if (dates.size > 0) {
-        merged.dateKeys = [...dates];
-        delete merged.dateKey;
-    }
+    mergeDailySaveRequests(merged, base, incoming);
     // announce es pegajoso: sobrevive a menos que el incoming fije el suyo.
     if (!merged.announce && base?.announce) merged.announce = base.announce;
     return merged;
@@ -875,7 +885,7 @@ function _flushDeferredSuspendedSave() {
         // A suspended save was already stamped when first scheduled; resuming it
         // is not a new user mutation. Avoid a second Proxy write/render while
         // preserving the original durable save exactly once.
-        const pending = saveApplicationData({ ...opts, immediate: true, skipLocalUpdatedAtStamp: true });
+        const pending = saveApplicationData(inheritSaveObservation({ ...opts, immediate: true, skipLocalUpdatedAtStamp: true }, opts));
         if (pending && typeof pending.catch === 'function') {
             pending.catch(e => console.warn('No se pudo reanudar el guardado suspendido diferido:', e));
         }
@@ -943,7 +953,8 @@ export function saveApplicationData(options = {}) {
     // memoria — re-escribiría a IndexedDB/localStorage justo lo que el
     // usuario acaba de borrar.
     if (_localDataWipeInProgress || isDatasetMutationIsolationInProgress()) return;
-    recordSaveTracking('save-request', options);
+    const observationContext = saveObservationContexts.has(options) ? observationFor(options) : captureLogicalObservation();
+    recordSaveTracking('save-request', options, observationContext);
 
     // ⚡ Marcar el estado local como "más reciente" DE INMEDIATO, antes del debounce.
     // Esto impide que Firebase (eco o datos de otro dispositivo) sobrescriba cambios
@@ -955,6 +966,43 @@ export function saveApplicationData(options = {}) {
         state.settings.localUpdatedAt = Date.now();
     }
 
+    collectPendingSaveOptions(options, observationContext);
+
+    // ⚡ Immediate-save mode: bypass the 300ms debounce for critical operations
+    // (e.g., creating a loan, recording a payment) where data loss on a fast F5
+    // would be unacceptable. Without this, a refresh within ~300ms can discard
+    // the pending save entirely.
+    if (options.immediate) {
+        clearTimeout(_saveDebounceTimer);
+        _saveDebounceTimer = null;
+        const opts = _pendingSaveOptions;
+        _pendingSaveOptions = {};
+        return _executeSave(opts);
+    }
+
+    schedulePendingSave(options.afterPaint === true);
+}
+
+function dailySaveRequests(options) {
+    if (options?.dailySaveRequests) return options.dailySaveRequests;
+    const dates = [...(Array.isArray(options?.dateKeys) ? options.dateKeys : []), options?.dateKey];
+    const scope = options?.attendanceScope ?? peekEntityScope();
+    return dates.filter(Boolean).map(dateKey => ({ dateKey, scope }));
+}
+
+function mergeDailySaveRequests(target, previous, incoming) {
+    const requests = new Map();
+    for (const request of [...dailySaveRequests(previous), ...dailySaveRequests(incoming)]) {
+        const { dateKey, scope } = request;
+        requests.set(JSON.stringify([dateKey, scope.enabled, scope.projectId, scope.defaultProjectId]), request);
+    }
+    if (requests.size === 0) return;
+    target.dailySaveRequests = [...requests.values()];
+    target.dateKeys = [...new Set(target.dailySaveRequests.map(request => request.dateKey))];
+    delete target.dateKey;
+}
+
+function collectPendingSaveOptions(options, observationContext) {
     // Acumular opciones. Las FECHAS pendientes (dateKey/dateKeys) se UNEN, no
     // se pisan: una llamada nueva dentro de la ventana de debounce — o un save
     // inmediato que la corta — no debe cancelar la subida diaria de otra fecha
@@ -963,23 +1011,10 @@ export function saveApplicationData(options = {}) {
     // así que nada la reintentaba). Para el resto de opciones gana la última
     // llamada (mismo criterio que el overwrite original); `announce` es
     // pegajoso y se maneja aparte, abajo.
-    const _pendingDates = new Set([
-        ...(Array.isArray(_pendingSaveOptions.dateKeys) ? _pendingSaveOptions.dateKeys : []),
-        ...(_pendingSaveOptions.dateKey ? [_pendingSaveOptions.dateKey] : []),
-        ...(Array.isArray(options.dateKeys) ? options.dateKeys : []),
-        ...(options.dateKey ? [options.dateKey] : [])
-    ]);
-    // Preservar el `announce` pegajoso ANTES del overwrite: los FLAGS
-    // (immediate/clearFirst/skipValidation/force) siguen la última llamada (no
-    // deben arrastrarse: p.ej. un clearFirst previo no debe colarse en un save
-    // de asistencia), pero `announce` y las FECHAS sí son pegajosos.
-    const _prevAnnounce = _pendingSaveOptions.announce;
-    _pendingSaveOptions = { ...options };
-    if (_pendingDates.size > 0) {
-        _pendingSaveOptions.dateKeys = [..._pendingDates];
-        delete _pendingSaveOptions.dateKey; // canal unificado: _executeSave lee dateKeys
-    }
-    // `announce` es PEGAJOSO dentro de la ventana de debounce: si CUALQUIER
+    const previous = _pendingSaveOptions;
+    const _prevAnnounce = previous.announce;
+    _pendingSaveOptions = mergeSaveObservation({ ...options }, previous, observationContext);
+    mergeDailySaveRequests(_pendingSaveOptions, previous, options);
     // llamada pidió anunciar el resultado, el guardado colapsado lo anuncia.
     if (options.announce) {
         _pendingSaveOptions.announce = options.announce;
@@ -998,23 +1033,30 @@ export function saveApplicationData(options = {}) {
         _pendingSaveOptions.announce = _prevAnnounce;
     }
 
-    // ⚡ Immediate-save mode: bypass the 300ms debounce for critical operations
-    // (e.g., creating a loan, recording a payment) where data loss on a fast F5
-    // would be unacceptable. Without this, a refresh within ~300ms can discard
-    // the pending save entirely.
-    if (options.immediate) {
-        clearTimeout(_saveDebounceTimer);
-        const opts = _pendingSaveOptions;
-        _pendingSaveOptions = {};
-        return _executeSave(opts);
-    }
+}
 
+function schedulePendingSave(afterPaint) {
     clearTimeout(_saveDebounceTimer);
-    _saveDebounceTimer = setTimeout(() => {
+
+    const flush = () => {
+        if (_saveDebounceTimer !== timer) return;
+        clearTimeout(timer);
+        _saveDebounceTimer = null;
         const opts = _pendingSaveOptions;
         _pendingSaveOptions = {};
         _executeSave(opts);
-    }, 300);
+    };
+    const timer = setTimeout(flush, 300);
+    _saveDebounceTimer = timer;
+
+    if (afterPaint && typeof requestAnimationFrame === 'function' && typeof requestIdleCallback === 'function') {
+        // La tarea en idle llega después de paint; el debounce agrupa varias marcas.
+        requestAnimationFrame(() => {
+            if (_saveDebounceTimer === timer) requestIdleCallback(deadline => {
+                if (deadline.timeRemaining() >= 12) flush();
+            });
+        });
+    }
 }
 
 /**
@@ -1061,7 +1103,7 @@ export function flushPendingSave() {
     // El save aún no ofreció su snapshot a la cadencia. Forzarlo acá garantiza
     // que pagehide/hidden encole el estado más reciente, no sólo el trailing
     // anterior.
-    _executeSave({ ...opts, forceMirror: true });
+    _executeSave(inheritSaveObservation({ ...opts, forceMirror: true }, opts));
     return true;
 }
 
@@ -1132,43 +1174,9 @@ async function _persistLocalState(options = {}) {
     return localOk;
 }
 
-async function _executeSave(options = {}) {
-    if (isDatasetMutationIsolationInProgress()) {
-        return {
-            localOk: false,
-            cloudRequested: false,
-            skippedForFullImport: _fullImportIsolationDepth > 0,
-            skippedForProjectRepair: _projectRepairIsolationDepth > 0
-        };
-    }
-    if (!state.isDataLoaded) {
-        console.warn('⚠️ Intento de guardado ignorado: datos aún no cargados.');
-        return { localOk: false, cloudRequested: false };
-    }
-
-    recordSaveTracking('save-execute', options);
-    const _logDates = Array.isArray(options.dateKeys) ? options.dateKeys.join(', ') : options.dateKey;
-    console.log('🔵 PersistenceService: _executeSave() iniciado', _logDates ? `para fecha(s): ${_logDates}` : '');
-
-    // ──────────────────────────────────────────────────────────
-    // 🛡️ OUTGOING CONFLICT CHECK
-    // Before pushing to Firebase, verify that the cloud's last-known timestamp
-    // is not meaningfully newer than the local state.  If it is, another device
-    // wrote to Firebase more recently and we'd silently overwrite those changes.
-    // Instead: emit an event, let app.js ask the user, and skip Firebase this time.
-    //
-    // Grace period: 10 s absorbs Firebase's own echo latency (the same-device
-    // roundtrip where cloud timestamp == local timestamp ± a few ms).
-    //
-    // CRITICAL: this check must share ALL the same guards as the Firebase
-    // block below — otherwise it fires false positives (e.g. during
-    // _isApplyingRemoteData = true, the local timestamp is intentionally NOT
-    // refreshed and a stale value would trip the check on every incoming sync).
-    //
-    // NOTE: we read localUpdatedAt BEFORE updating it so the conflict check
-    // compares the cloud's timestamp against the PREVIOUS local save, not NOW.
-    // Updating localUpdatedAt first would always make _localTime >= _cloudTime.
-    // ──────────────────────────────────────────────────────────
+function getOutgoingSaveContext(options) {
+    // La tolerancia absorbe el eco de la misma sesión. Comparamos antes de
+    // actualizar localUpdatedAt y sólo si el guardado puede subir.
     const OUTGOING_CONFLICT_GRACE_MS = 10_000;
     // ⏸️ La pausa es POR DISPOSITIVO: isSyncPaused() lee de localStorage, no de
     // state.settings (que se sincroniza a Firebase). Así un flag viejo en la
@@ -1190,26 +1198,11 @@ async function _executeSave(options = {}) {
     const _hasOutgoingConflict = _canSyncFirebase
         && !options.force
         && _cloudTime > _localTime + OUTGOING_CONFLICT_GRACE_MS;
+    return { _canSyncFirebase, _cloudTime, _localTime, _hasOutgoingConflict };
+}
 
-    // Refresh to actual execution time (after conflict check).
-    if (!globalThis._isApplyingRemoteData) {
-        if (!state.settings) state.settings = {};
-        state.settings.localUpdatedAt = Date.now();
-    }
-
-    let _localOk = true;
-    let _localConfirmed = false;
-    if (options.requireLocalSuccess) {
-        _localOk = await _persistLocalState(options);
-        _localConfirmed = true;
-        if (!_localOk && !globalThis._isApplyingRemoteData) {
-            stateManager.batchSetState(() => {
-                state.settings.localUpdatedAt = _localTime;
-            });
-        }
-    }
-
-    if (_hasOutgoingConflict && !state._outgoingConflictReviewPending) {
+function reportOutgoingSaveConflict(_cloudTime, _localTime) {
+    if (!state._outgoingConflictReviewPending) {
         state._outgoingConflictReviewPending = true;
         debug.log(
             `⚠️ PersistenceService: conflicto saliente detectado.` +
@@ -1222,181 +1215,190 @@ async function _executeSave(options = {}) {
             });
         }
     }
+}
 
-    // ☀️ Sincronización con Firebase
-    // Skipped when not authenticated, applying remote data, paused, localOnly,
-    // or an outgoing conflict is pending user review.
-    // _cloudAttempted = ¿se está intentando escribir a la nube en este guardado?
-    // Lo usa el toast honesto (SaveOutcomeNotifier) para saber si debe esperar
-    // el resultado de la nube (verde/amarillo) o anunciar solo el local (verde).
+function enqueueDailyAttendance(options) {
+    const _outboxEnqueues = [];
+    // Un solo guardado puede subir VARIAS fechas (options.dateKeys, p.ej. el
+    // purge de historial multi-fecha) o una sola (options.dateKey). Se
+    // procesan en UN _executeSave → un daily por fecha pero UN solo mirror/
+    // entities/flush, en vez de N _executeSave (Judgment Day Ronda 2: N
+    // llamadas immediate encolaban N mirrors completos = write amplification).
+    // La obra viaja con la fecha desde el clic hasta el outbox.
+    for (const { dateKey: dk, scope: _dailyScope } of dailySaveRequests(options)) {
+        const dayRecords = {};
+        // Guion (-) y guion bajo (_): simétrico con IndexedDBService.saveState.
+        // Sin el guion bajo, un registro con esa clave se guardaría local
+        // pero jamás se encolaría a la nube (el mirror excluye attendance).
+        const suffixes = [`-${dk}`, `_${dk}`];
+        Object.entries(state.attendance).forEach(([key, record]) => {
+            if (suffixes.some(s => key.endsWith(s)) && entityInScope(record, _dailyScope)) {
+                dayRecords[key] = record;
+            }
+        });
+        // Judgment Day ronda 2 (Juez A): mismo hueco async que JD#6 cerró
+        // para el mirror — enqueueDaily también hace await antes de
+        // escribir a IndexedDB, y dayRecords guardaba referencias PROXY
+        // (vivas) a state.attendance[key], no una copia. Clon con el
+        // mismo fallback defensivo que el mirror: si algo no serializa,
+        // subir la referencia viva es mejor que abortar el guardado local.
+        let _dayRecords = dayRecords;
+        try {
+            _dayRecords = JSON.parse(JSON.stringify(dayRecords));
+        } catch (e) {
+            console.warn('⚠️ No se pudo clonar la asistencia diaria para la nube; se sube la referencia viva:', e);
+        }
+        _outboxEnqueues.push(MainSyncStore.enqueueDaily(dk, _dayRecords, _dailyScope));
+    }
+    return _outboxEnqueues;
+}
+
+function captureMirrorSnapshot() {
+    // Tomar una copia antes de esperar al outbox. Si no se puede clonar,
+    // preservar el guardado local y quitar la configuración de exportación.
+    let _mirrorSnapshot;
+    try {
+        _mirrorSnapshot = JSON.parse(JSON.stringify(stateManager.getState()));
+        // H-05 A5: mirror egress — exportConfig transitorio nunca al outbox cloud
+        sanitizeExportConfig(_mirrorSnapshot);
+    } catch (_mirrorErr) {
+        _mirrorSnapshot = {};
+        try { Object.assign(_mirrorSnapshot, stateManager.getState()); } catch {}
+        sanitizeExportConfig(_mirrorSnapshot);
+        delete _mirrorSnapshot.exportConfig; // idempotent if helper already did, ensures no live mutation path missed
+    }
+    return _mirrorSnapshot;
+}
+
+function enqueueCloudSave(options) {
+    const _outboxEnqueues = enqueueDailyAttendance(options);
+    const _mirrorSnapshot = captureMirrorSnapshot();
+    _outboxEnqueues.push(syncFirebaseMirrorDebounced(_mirrorSnapshot, {
+        force: options.forceMirror || options.awaitOutboxEnqueue
+    }));
+
+    // Judgment Day / Fase 2 U1: las entidades (empleados/puestos/líderes) se
+    // encolan APARTE del mirror — mismo snapshot ya clonado (_mirrorSnapshot),
+    // sin re-serializar. Este canal NO tiene el gate de watermark del mirror
+    // (ver MainSyncStore._resolveCloudCall): un dispositivo que estuvo offline
+    // y edita un préstamo ya no queda atrapado detrás de "la nube parece más
+    // nueva" — cada entidad se mergea fino por su propio updatedAt.
+    _outboxEnqueues.push(MainSyncStore.enqueueEntities(
+        _mirrorSnapshot.employees || [],
+        _mirrorSnapshot.positions || [],
+        _mirrorSnapshot.leaders || [],
+        _mirrorSnapshot.settings?.schemaVersion
+    ));
+
+    // Fase 2B U2: settings (preferencias del dispositivo) también viaja
+    // APARTE del mirror, mismo motivo que 'entities' arriba — su propio
+    // kind del outbox, sin gate de watermark (FirebaseService.saveSettings
+    // ya es un full-replace LWW por dispositivo). Reusa el mismo
+    // _mirrorSnapshot ya clonado, sin re-serializar.
+    _outboxEnqueues.push(MainSyncStore.enqueueSettings(_mirrorSnapshot.settings || {}));
+
+    // Disparar el drenado recién DESPUÉS de que las entradas terminen de
+    // encolarse (evita la carrera de que flush() lea el outbox antes de
+    // que el enqueue haya escrito) — pero sin `await` acá: el guardado
+    // LOCAL (más abajo) nunca debe esperar a la nube.
+    const _outboxReady = Promise.all(_outboxEnqueues)
+        .catch(e => console.warn('⚠️ Error encolando al outbox:', e));
+    _outboxReady.finally(() => {
+        MainSyncStore.flush(_mainSyncGuards()).catch(e =>
+            console.warn('⚠️ Error vaciando la bandeja de pendientes cloud:', e)
+        );
+    });
+    return _outboxReady;
+}
+
+function finishCloudSave() {
+    // 2.b Drenar la cola de borrados pendientes en la nube.
+    // Ocurre solo si schemaVersion >= 2 (cuentas migradas). Es seguro
+    // hacerlo en paralelo con el mirror debounced — operan sobre rutas
+    // distintas (data/current vs employees/{id}).
+    _drainPendingCloudDeletes().catch(e =>
+        console.warn('⚠️ Error drenando cola de cloud deletes (no crítico):', e)
+    );
+    maybeCreateAutomaticSnapshot();
+}
+
+function maybeCreateAutomaticSnapshot() {
+    const freq = state.settings?.backupFrequency || 'none';
+    if (freq !== 'none') {
+        const now = Date.now();
+        const lastBackup = state.settings?.lastSnapshotTimestamp || 0;
+        // Cooldown DEVICE-LOCAL del último intento: sin esto, si createSnapshot
+        // falla persistentemente (cuota, doc >1MB, offline), el guard de horario
+        // seguía pasando en CADA save y se re-serializaba el estado completo una
+        // y otra vez. No usamos state.settings (se mirror-ea a la nube y
+        // suprimiría los backups de otros dispositivos).
+        let lastAttempt = 0;
+        try { lastAttempt = Number(localStorage.getItem(_SNAPSHOT_ATTEMPT_LS_KEY)) || 0; } catch (_) { /* noop */ }
+
+        if (shouldAttemptAutoSnapshot({ freq, now, lastSuccess: lastBackup, lastAttempt })) {
+            // Estampar el intento ANTES de la llamada (device-local), así un
+            // fallo no dispara un reintento inmediato en el próximo save.
+            try { localStorage.setItem(_SNAPSHOT_ATTEMPT_LS_KEY, String(now)); } catch (_) { /* noop */ }
+            const rawState = stateManager.getState();
+            FirebaseService.createSnapshot(rawState, 'auto', 'daily-auto').then(() => {
+                state.settings.lastSnapshotTimestamp = now;
+            }).catch(e => console.error('Error en backup automático:', e));
+        }
+    }
+}
+
+async function _executeSave(options = {}) {
+    if (isDatasetMutationIsolationInProgress()) {
+        return {
+            localOk: false,
+            cloudRequested: false,
+            skippedForFullImport: _fullImportIsolationDepth > 0,
+            skippedForProjectRepair: _projectRepairIsolationDepth > 0
+        };
+    }
+    if (!state.isDataLoaded) {
+        console.warn('⚠️ Intento de guardado ignorado: datos aún no cargados.');
+        return { localOk: false, cloudRequested: false };
+    }
+
+    recordSaveTracking('save-execute', options, observationFor(options));
+    const _logDates = Array.isArray(options.dateKeys) ? options.dateKeys.join(', ') : options.dateKey;
+    console.log('🔵 PersistenceService: _executeSave() iniciado', _logDates ? `para fecha(s): ${_logDates}` : '');
+
+    const { _canSyncFirebase, _cloudTime, _localTime, _hasOutgoingConflict } = getOutgoingSaveContext(options);
+    // Refresh to actual execution time (after conflict check).
+    if (!globalThis._isApplyingRemoteData) {
+        if (!state.settings) state.settings = {};
+        state.settings.localUpdatedAt = Date.now();
+    }
+
+    let _localOk = true;
+    if (options.requireLocalSuccess) {
+        _localOk = await _persistLocalState(options);
+        if (!_localOk && !globalThis._isApplyingRemoteData) {
+            stateManager.batchSetState(() => {
+                state.settings.localUpdatedAt = _localTime;
+            });
+        }
+    }
+
+    if (_hasOutgoingConflict) reportOutgoingSaveConflict(_cloudTime, _localTime);
     const _cloudAttempted = _canSyncFirebase && !_hasOutgoingConflict &&
         !isDatasetMutationIsolationInProgress() &&
         (!options.requireLocalSuccess || _localOk);
     if (_cloudAttempted) {
-        // 1+2. U7 — Bandeja de pendientes hacia la nube (MainSyncStore) en vez
-        // de llamar a Firestore directo. Si la pestaña se cierra antes de que
-        // la subida termine, la entrada sigue en IndexedDB y se reintenta sola
-        // al reconectar/volver a entrar (no se pierde).
-        const _outboxEnqueues = [];
-        // Un solo guardado puede subir VARIAS fechas (options.dateKeys, p.ej. el
-        // purge de historial multi-fecha) o una sola (options.dateKey). Se
-        // procesan en UN _executeSave → un daily por fecha pero UN solo mirror/
-        // entities/flush, en vez de N _executeSave (Judgment Day Ronda 2: N
-        // llamadas immediate encolaban N mirrors completos = write amplification).
-        const _dailyDateKeys = Array.isArray(options.dateKeys)
-            ? options.dateKeys.filter(Boolean)
-            : (options.dateKey ? [options.dateKey] : []);
-        // F1.5 (ADR-008 slice 2) — dueño del payload saliente por día: el
-        // snapshot síncrono de EntityScope se captura AHORA (momento del
-        // guardado) y viaja en la entrada del outbox, para que el flush filtre
-        // con el scope DEL REMITENTE aunque el usuario cambie de proyecto
-        // antes de que la cola se vacíe. Flag OFF ⇒ scope disabled ⇒
-        // entityInScope es identidad (paridad legacy exacta).
-        const _dailyScope = peekEntityScope();
-        for (const dk of _dailyDateKeys) {
-            const dayRecords = {};
-            // Guion (-) y guion bajo (_): simétrico con IndexedDBService.saveState.
-            // Sin el guion bajo, un registro con esa clave se guardaría local
-            // pero jamás se encolaría a la nube (el mirror excluye attendance).
-            const suffixes = [`-${dk}`, `_${dk}`];
-            Object.entries(state.attendance).forEach(([key, record]) => {
-                if (suffixes.some(s => key.endsWith(s)) && entityInScope(record, _dailyScope)) {
-                    dayRecords[key] = record;
-                }
-            });
-            // Judgment Day ronda 2 (Juez A): mismo hueco async que JD#6 cerró
-            // para el mirror — enqueueDaily también hace await antes de
-            // escribir a IndexedDB, y dayRecords guardaba referencias PROXY
-            // (vivas) a state.attendance[key], no una copia. Clon con el
-            // mismo fallback defensivo que el mirror: si algo no serializa,
-            // subir la referencia viva es mejor que abortar el guardado local.
-            let _dayRecords = dayRecords;
-            try {
-                _dayRecords = JSON.parse(JSON.stringify(dayRecords));
-            } catch (e) {
-                console.warn('⚠️ No se pudo clonar la asistencia diaria para la nube; se sube la referencia viva:', e);
-            }
-            _outboxEnqueues.push(MainSyncStore.enqueueDaily(dk, _dayRecords, _dailyScope));
-        }
-        // Foto INMUTABLE capturada AHORA — MainSyncStore coalesce a una sola
-        // entrada 'mirror' pendiente (la última gana). Judgment Day #6:
-        // enqueueMirror es async (await antes de escribir a IndexedDB), así
-        // que pasarle la referencia VIVA de stateManager.getState() dejaba una
-        // ventana donde una mutación posterior de state (otro guardado, otra
-        // acción) podía filtrarse en lo que termina subiendo a la nube. El
-        // clon JSON (mismo patrón que ya usa FirebaseService.saveFullState al
-        // subir) la hace inmutable de verdad, no sólo "raw sin proxy".
-        //
-        // Judgment Day ronda 2 (Juez A): ese JSON.stringify corre SÍNCRONO acá,
-        // sin try/catch, dentro de _executeSave (invocada fire-and-forget desde
-        // el debounce/flushPendingSave, sin .catch() en la cadena). Un valor no
-        // serializable (BigInt, etc.) tiraba una excepción que abortaba TODO el
-        // resto de _executeSave — incluido el guardado LOCAL, que va más abajo.
-        // Fallback a la referencia viva (el hueco angosto que JD#6 cerraba)
-        // antes que perder el guardado local entero.
-        let _mirrorSnapshot;
-        try {
-            _mirrorSnapshot = JSON.parse(JSON.stringify(stateManager.getState()));
-            // H-05 A5: mirror egress — exportConfig transitorio nunca al outbox cloud
-            sanitizeExportConfig(_mirrorSnapshot);
-        } catch (_mirrorErr) {
-            _mirrorSnapshot = {};
-            try { Object.assign(_mirrorSnapshot, stateManager.getState()); } catch {}
-            sanitizeExportConfig(_mirrorSnapshot);
-            delete _mirrorSnapshot.exportConfig; // idempotent if helper already did, ensures no live mutation path missed
-        }
-        _outboxEnqueues.push(syncFirebaseMirrorDebounced(_mirrorSnapshot, {
-            force: options.forceMirror || options.awaitOutboxEnqueue
-        }));
-
-        // Judgment Day / Fase 2 U1: las entidades (empleados/puestos/líderes) se
-        // encolan APARTE del mirror — mismo snapshot ya clonado (_mirrorSnapshot),
-        // sin re-serializar. Este canal NO tiene el gate de watermark del mirror
-        // (ver MainSyncStore._resolveCloudCall): un dispositivo que estuvo offline
-        // y edita un préstamo ya no queda atrapado detrás de "la nube parece más
-        // nueva" — cada entidad se mergea fino por su propio updatedAt.
-        _outboxEnqueues.push(MainSyncStore.enqueueEntities(
-            _mirrorSnapshot.employees || [],
-            _mirrorSnapshot.positions || [],
-            _mirrorSnapshot.leaders || [],
-            _mirrorSnapshot.settings?.schemaVersion
-        ));
-
-        // Fase 2B U2: settings (preferencias del dispositivo) también viaja
-        // APARTE del mirror, mismo motivo que 'entities' arriba — su propio
-        // kind del outbox, sin gate de watermark (FirebaseService.saveSettings
-        // ya es un full-replace LWW por dispositivo). Reusa el mismo
-        // _mirrorSnapshot ya clonado, sin re-serializar.
-        _outboxEnqueues.push(MainSyncStore.enqueueSettings(_mirrorSnapshot.settings || {}));
-
-        // Disparar el drenado recién DESPUÉS de que las entradas terminen de
-        // encolarse (evita la carrera de que flush() lea el outbox antes de
-        // que el enqueue haya escrito) — pero sin `await` acá: el guardado
-        // LOCAL (más abajo) nunca debe esperar a la nube.
-        const _outboxReady = Promise.all(_outboxEnqueues)
-            .catch(e => console.warn('⚠️ Error encolando al outbox:', e));
-        _outboxReady.finally(() => {
-            MainSyncStore.flush(_mainSyncGuards()).catch(e =>
-                console.warn('⚠️ Error vaciando la bandeja de pendientes cloud:', e)
-            );
-        });
-        // Restauración (Judgment Day 2026-07-11): el caller que va a drenar
-        // hasta vaciar necesita garantía de que las entradas YA están en el
-        // outbox antes de sondear pendingCount — si no, un sondeo temprano ve
-        // 0 y "drena" en falso. Encolar es una escritura LOCAL a IndexedDB;
-        // esperar esto NO es esperar a la nube.
+        const _outboxReady = enqueueCloudSave(options);
+        // El llamador de restauración espera el encolado durable antes de drenar.
         if (options.awaitOutboxEnqueue) await _outboxReady;
-
-        // 2.b Drenar la cola de borrados pendientes en la nube.
-        // Ocurre solo si schemaVersion >= 2 (cuentas migradas). Es seguro
-        // hacerlo en paralelo con el mirror debounced — operan sobre rutas
-        // distintas (data/current vs employees/{id}).
-        _drainPendingCloudDeletes().catch(e =>
-            console.warn('⚠️ Error drenando cola de cloud deletes (no crítico):', e)
-        );
-
-        // 3. Backup Automático (Snapshots)
-        const freq = state.settings?.backupFrequency || 'none';
-        if (freq !== 'none') {
-            const now = Date.now();
-            const lastBackup = state.settings?.lastSnapshotTimestamp || 0;
-            // Cooldown DEVICE-LOCAL del último intento: sin esto, si createSnapshot
-            // falla persistentemente (cuota, doc >1MB, offline), el guard de horario
-            // seguía pasando en CADA save y se re-serializaba el estado completo una
-            // y otra vez. No usamos state.settings (se mirror-ea a la nube y
-            // suprimiría los backups de otros dispositivos).
-            let lastAttempt = 0;
-            try { lastAttempt = Number(localStorage.getItem(_SNAPSHOT_ATTEMPT_LS_KEY)) || 0; } catch (_) { /* noop */ }
-
-            if (shouldAttemptAutoSnapshot({ freq, now, lastSuccess: lastBackup, lastAttempt })) {
-                // Estampar el intento ANTES de la llamada (device-local), así un
-                // fallo no dispara un reintento inmediato en el próximo save.
-                try { localStorage.setItem(_SNAPSHOT_ATTEMPT_LS_KEY, String(now)); } catch (_) { /* noop */ }
-                const rawState = stateManager.getState();
-                FirebaseService.createSnapshot(rawState, 'auto', 'daily-auto').then(() => {
-                    state.settings.lastSnapshotTimestamp = now;
-                }).catch(e => console.error('Error en backup automático:', e));
-            }
-        }
+        finishCloudSave();
     }
+    if (!options.requireLocalSuccess) _localOk = await _persistLocalState(options);
 
-    // 💾 Persistencia Local. Guarded operations already completed this
-    // step before any cloud enqueue; ordinary saves retain the legacy order.
-    if (!_localConfirmed) {
-        _localOk = await _persistLocalState(options);
-    }
-
-    // 💬 Toast HONESTO del resultado (solo si el caller lo pidió con announce).
-    // Éxito local → el notifier muestra el provisional y espera la nube
-    // (verde local+nube / amarillo solo-local), o el verde final si no hay
-    // nube. Fallo local → rojo (además del toast de error inline con el
-    // detalle: el spinner de la fase 0 no puede quedarse colgado).
     if (options.announce && !globalThis._isApplyingRemoteData) {
         const _label = typeof options.announce === 'string' ? options.announce : null;
         saveOutcomeNotifier.recordLocalResult({ localOk: _localOk, cloudExpected: _cloudAttempted, label: _label });
     }
 
-    // 📡 Emitir evento de guardado
     if (globalThis.eventBus && (!options.requireLocalSuccess || _localOk)) {
         globalThis.eventBus.emit('data:saved', { timestamp: Date.now() });
     }
@@ -1594,6 +1596,8 @@ export const TOMBSTONE_RETENTION_MS = 60 * 24 * 60 * 60 * 1000; // 60 días
  */
 export async function validateDataIntegrity(source='manual') {
     let fixes = 0;
+    const observationContext=captureLogicalObservation();
+    recordIntegrityStartTracking(observationContext);
     const trace=createIntegrityRound(source,{isActive:firestoreTracker.isActive});
     const scopeForTrace=peekEntityScope();
     const sample=(category,action,owner,ref,entity,date)=>trace.sample(category,action,owner,ref,effectiveProjectId(entity,scopeForTrace),date);
@@ -1765,35 +1769,65 @@ export async function validateDataIntegrity(source='manual') {
     //    puesto de cada día (miles de «correcciones»). Si aun así la limpieza
     //    tocaría una gran parte de la asistencia, el catálogo está incompleto y
     //    no se toca nada.
-    const positionIdBySlug = new Map();
+    // A name match is a recovery heuristic, not evidence of deletion.
+    // Explicit ownership must agree even while the project feature is off:
+    // restored datasets can already carry projectId. Never infer the owner
+    // of a historical attendance from the currently selected/default work.
+    const explicitOwner = item => typeof item?.projectId === 'string' && item.projectId.trim() ? item.projectId.trim() : null;
+    const scopedCatalog = scopeForTrace.enabled || state.positions.some(pos => explicitOwner(pos));
+    const positionsBySlug = new Map();
     for (const pos of state.positions) {
         const slug = slugify(pos?.name || '');
-        if (slug && !positionIdBySlug.has(slug)) positionIdBySlug.set(slug, pos.id);
+        if (!slug || !pos.id) continue;
+        const candidates = positionsBySlug.get(slug) || [];
+        candidates.push(pos);
+        positionsBySlug.set(slug, candidates);
     }
-    const legacyPositionTarget = pid => {
-        if (!pid || positionIds.has(pid)) return pid;
-        const raw = String(pid);
-        return positionIdBySlug.get(slugify(raw.replace(/-\d{10,}$/, '').replace(/-/g, ' '))) || null;
+    const resolveLegacyPosition = (pid, att) => {
+        if (!pid || positionIds.has(pid)) return { target: pid, preserve: false };
+        const owner = explicitOwner(att);
+        const candidates = positionsBySlug.get(slugify(String(pid).replace(/-\d{10,}$/, '').replace(/-/g, ' '))) || [];
+        if (scopedCatalog || owner) {
+            // A recorded assignment is keyed by the historical position ID.
+            // A name match alone cannot transfer its payer or salary terms.
+            // Keep that ID so payroll can still use the captured snapshot.
+            if (att?.positionAssignments?.[pid]?.schemaVersion === 1) return { target: null, preserve: true };
+            // No owner, unknown candidate owner, ambiguous match, or absent
+            // catalog entry: leave the original ID and hours intact for review.
+            if (!owner || candidates.some(p => !explicitOwner(p))) return { target: null, preserve: true };
+            const matches = candidates.filter(p => explicitOwner(p) === owner);
+            return matches.length === 1
+                ? { target: matches[0].id, preserve: false }
+                : { target: null, preserve: true };
+        }
+        // Legacy single-work mode: keep the established unique-name repair
+        // and existing absent-reference behavior, but never guess duplicates.
+        return candidates.length === 1
+            ? { target: candidates[0].id, preserve: false }
+            : { target: null, preserve: candidates.length > 1 };
     };
     const attendanceWithPositions = Object.values(state.attendance || {}).filter(att => att?.positionHours?.length || att?.selectedPosition);
     const attendanceLosing = attendanceWithPositions.filter(att =>
-        (att.positionHours || []).some(ph => !legacyPositionTarget(ph.positionId))
-        || (att.selectedPosition && !legacyPositionTarget(att.selectedPosition) && !(att.selectedPosition.length > 10 && !isNaN(att.selectedPosition))));
+        (att.positionHours || []).some(ph => !resolveLegacyPosition(ph.positionId, att).target)
+        || (att.selectedPosition && !resolveLegacyPosition(att.selectedPosition, att).target && !(att.selectedPosition.length > 10 && !isNaN(att.selectedPosition))));
     const attendanceCatalogSuspicious = attendanceLosing.length >= 5 && attendanceLosing.length * 4 >= attendanceWithPositions.length;
     if (attendanceCatalogSuspicious) {
         trace.guard('guard-attendance',attendanceLosing.length);
-        console.error(`🛑 validateDataIntegrity: limpieza de puestos en asistencia OMITIDA — ${attendanceLosing.length}/${attendanceWithPositions.length} registro(s) perderían su puesto. Señal de catálogo incompleto.`);
+        console.error(`🛑 validateDataIntegrity: limpieza de puestos en asistencia OMITIDA — ${attendanceLosing.length}/${attendanceWithPositions.length} registro(s) tienen referencias sin equivalencia segura. Posible catálogo incompleto.`);
     }
     if (!positionsCatalogSuspicious && !attendanceCatalogSuspicious) Object.entries(state.attendance).forEach(([recordKey,att]) => {
+        let deferred = false;
         if (att.positionHours) {
             let remapped = false;
+            const preserved = new Set();
             const mapped = att.positionHours.map(ph => {
-                const target = legacyPositionTarget(ph.positionId);
+                const {target,preserve} = resolveLegacyPosition(ph.positionId, att);
+                if (preserve) { preserved.add(ph); deferred = true; return ph; }
                 if (target && target !== ph.positionId) { sample('attendance-hours','remap',recordKey,ph.positionId,att,att.date); remapped = true; return { ...ph, positionId: target }; }
                 if(!positionIds.has(ph.positionId))sample('attendance-hours','remove',recordKey,ph.positionId,att,att.date);
                 return ph;
             });
-            const validPh = mapped.filter(ph => positionIds.has(ph.positionId));
+            const validPh = mapped.filter(ph => positionIds.has(ph.positionId) || preserved.has(ph));
             if (remapped || validPh.length !== att.positionHours.length) {
                 trace.fix('attendance-hours');
                 att.positionHours = validPh;
@@ -1801,25 +1835,25 @@ export async function validateDataIntegrity(source='manual') {
             }
         }
         if (att.selectedPosition && !positionIds.has(att.selectedPosition)) {
-            const target = legacyPositionTarget(att.selectedPosition);
-            if (target) { sample('attendance-selected','remap',recordKey,att.selectedPosition,att,att.date); trace.fix('attendance-selected'); att.selectedPosition = target; fixes++; }
-        }
-            // ⚡ P3-OPT: Si la posición seleccionada no existe por ID, puede ser un "Legacy ID" (un número largo de Firebase)
-            // Intentamos buscar una posición activa con un nombre similar antes de borrarla.
-            if (att.selectedPosition && !positionIds.has(att.selectedPosition)) {
-                const legacyId = att.selectedPosition;
-                // Si es un ID numérico largo (indicativo de Firebase), no lo borramos de inmediato
-                // ya que la sanitización en el otro módulo puede estar por ocurrir.
-                if (legacyId.length > 10 && !isNaN(legacyId)) {
-                    // Esperar a que la sanitización actúe, no borrar nada
-                } else {
-                    sample('attendance-selected','remove',recordKey,att.selectedPosition,att,att.date);
-                    trace.fix('attendance-selected');
-                    att.selectedPosition = null;
-                    fixes++;
-                }
+            const legacyId = att.selectedPosition;
+            const {target,preserve} = resolveLegacyPosition(legacyId, att);
+            if (preserve) deferred = true;
+            if (target) {
+                sample('attendance-selected','remap',recordKey,legacyId,att,att.date);
+                trace.fix('attendance-selected');
+                att.selectedPosition = target;
+                fixes++;
+            } else if (!preserve && !(legacyId.length > 10 && !isNaN(legacyId))) {
+                // Preserve long numeric legacy IDs for the other sanitization
+                // path, and retain uncertain scoped references for review.
+                sample('attendance-selected','remove',recordKey,legacyId,att,att.date);
+                trace.fix('attendance-selected');
+                att.selectedPosition = null;
+                fixes++;
             }
-        });
+        }
+        if (deferred) trace.guard('guard-uncertain-position',1);
+    });
 
     // 5. Compactar tombstones de asistencia vencidos (Fase 1, U2d). Solo borra
     //    la copia LOCAL — el field en la nube no se toca acá (fuera de
@@ -1854,7 +1888,7 @@ export async function validateDataIntegrity(source='manual') {
     }
 
     if (fixes > 0) {
-        recordIntegrityTracking(fixes);
+        recordIntegrityTracking(fixes, observationContext);
         console.log(`🛡️ PersistenceService: ${fixes} referencia(s) huérfana(s) corregida(s)`);
     }
     // Signing is outside the business critical path; no network or extra await.

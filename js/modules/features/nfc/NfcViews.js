@@ -1,3 +1,4 @@
+import { ensureCss } from '../../utils/LazyCss.js';
 import { escapeHTML, escapeAttr } from '../../utils/Sanitize.js';
 import { readNfcPreferences } from './NfcPreferences.js';
 import { nfcEndpoint } from './NfcCore.js';
@@ -8,6 +9,7 @@ export function NfcEmployeeEntry(employee) {
     const id = escapeAttr(employee?.id || '');
     const config = readNfcPreferences();
     if (!config.enabled) return `<section class="employee-nfc-entry" data-nfc-editor="${id}" hidden></section>`;
+    ensureCss('settings');
     let ready = true;
     try { nfcEndpoint(config); } catch (_) { ready = false; }
     const hint = !employee?.id ? 'Guarda el empleado antes de asociar una tarjeta.' : !ready ? 'Configura una URL válida en Ajustes → Pruebas.' : 'Registro experimental en el webhook elegido.';

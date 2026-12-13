@@ -8,6 +8,7 @@ import { effectivePositionLeaderId } from './EmployeePositionAssignments.js';
 import { getActivePayrollSettings } from '../payroll/ActivePayrollSettings.js';
 import icons from '../../ui/IconSystem.js';
 import { escapeHTML, escapeAttr } from '../../utils/Sanitize.js';
+import { html, unsafeHtml } from '../../utils/SafeHtml.js';
 import { state, stateManager } from '../../core/AppState.js';
 import { render } from '../../core/RenderManager.js';
 import { saveApplicationData, enqueueEmployeeTombstone, ensureAllAttendanceHistory } from '../../services/PersistenceService.js';
@@ -340,8 +341,10 @@ export function toggleEmployeeStatus(employeeId) {
     const actionPast = emp.active ? 'desactivado' : 'activado';
 
     Modal.confirm({
-        title: emp.active ? `${icons.get('x-circle')} Desactivar Empleado` : `${icons.get('info')} Activar Empleado`,
-        message: `¿Estás seguro de ${action} a ${escapeHTML(emp.name)}?`,
+        title: emp.active
+            ? html`${unsafeHtml(icons.get('x-circle'), 'IconSystem SVG')} Desactivar Empleado`
+            : html`${unsafeHtml(icons.get('info'), 'IconSystem SVG')} Activar Empleado`,
+        message: html`¿Estás seguro de ${action} a ${emp.name}?`,
         confirmText: action === 'desactivar' ? 'Sí, desactivar' : 'Sí, activar',
         cancelText: 'Cancelar',
         type: emp.active ? 'warning' : 'info',
@@ -396,10 +399,8 @@ export async function deleteEmployeeHandler(employeeId) {
     }
 
     Modal.confirm({
-        title: `${icons.get('delete')} Eliminar empleado permanentemente`,
-        message: `Vas a ELIMINAR de forma permanente a <strong>${escapeHTML(emp.name)}</strong>.<br><br>` +
-            `Al confirmar declarás que ya se le pagaron los días trabajados del período actual y que no queda ninguna cuenta pendiente con este empleado.<br><br>` +
-            `El empleado desaparecerá de todos tus dispositivos y no se puede deshacer fácilmente.`,
+        title: html`${unsafeHtml(icons.get('delete'), 'IconSystem SVG')} Eliminar empleado permanentemente`,
+        message: html`Vas a ELIMINAR de forma permanente a <strong>${emp.name}</strong>.<br><br>Al confirmar declarás que ya se le pagaron los días trabajados del período actual y que no queda ninguna cuenta pendiente con este empleado.<br><br>El empleado desaparecerá de todos tus dispositivos y no se puede deshacer fácilmente.`,
         confirmText: 'Sí, eliminar definitivamente',
         cancelText: 'Cancelar',
         type: 'danger',
@@ -431,9 +432,8 @@ export async function deleteEmployeeHandler(employeeId) {
             const attCount = countLiveAttendance(state.attendance, empId);
             if (attCount > 0) {
                 Modal.confirm({
-                    title: `${icons.get('delete')} ¿Eliminar también su historial?`,
-                    message: `<strong>${escapeHTML(emp.name)}</strong> tiene <strong>${attCount}</strong> registro${attCount === 1 ? '' : 's'} de asistencia.<br><br>` +
-                        `¿Querés eliminar también su historial? Si elegís "No", el empleado se elimina pero su asistencia queda como registro histórico.`,
+                    title: html`${unsafeHtml(icons.get('delete'), 'IconSystem SVG')} ¿Eliminar también su historial?`,
+                    message: html`<strong>${emp.name}</strong> tiene <strong>${attCount}</strong> registro${attCount === 1 ? '' : 's'} de asistencia.<br><br>¿Querés eliminar también su historial? Si elegís "No", el empleado se elimina pero su asistencia queda como registro histórico.`,
                     confirmText: 'Sí, eliminar historial',
                     cancelText: 'No, conservar historial',
                     type: 'warning'

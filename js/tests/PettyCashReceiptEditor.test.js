@@ -234,7 +234,7 @@ describe('imagen de la factura', () => {
     test('con foto ofrece reescanear y cambiar la foto con los mismos manejadores de siempre', () => {
         render(gasto({ ocrBoxes: boxes }), { source });
         expect(document.querySelector('[data-app-fn="pcRescanReceipt"][data-arg="g1"]')).not.toBeNull();
-        expect(document.querySelector('[data-pcn-view] input[type="file"][onchange*="pcPhotoEdit"]')).not.toBeNull();
+        expect(document.querySelector('[data-pcn-view] input[type="file"][data-ui-change="pcPhotoEdit"]')).not.toBeNull();
     });
 });
 
@@ -270,8 +270,23 @@ describe('enganches del formulario', () => {
     test('los cambios y el foco llegan al controlador para refrescar avisos y recuadro', () => {
         render(gasto());
         const body = document.querySelector('.pcn-body');
-        expect(body.getAttribute('onchange')).toContain('pcEditorTouch');
-        expect(body.getAttribute('onfocusin')).toContain('pcEditorFocusIn');
+        const field = body.querySelector('#pce-total');
+        expect(body.hasAttribute('onchange')).toBe(false);
+        expect(body.hasAttribute('onfocusin')).toBe(false);
+        const originalTouch = window.pcEditorTouch;
+        const originalFocus = window.pcEditorFocusIn;
+        window.pcEditorTouch = jest.fn();
+        window.pcEditorFocusIn = jest.fn();
+        try {
+            const focus = new FocusEvent('focusin', { bubbles: true });
+            field.dispatchEvent(new Event('change', { bubbles: true }));
+            field.dispatchEvent(focus);
+            expect(window.pcEditorTouch).toHaveBeenCalledTimes(1);
+            expect(window.pcEditorFocusIn).toHaveBeenCalledWith(focus);
+        } finally {
+            window.pcEditorTouch = originalTouch;
+            window.pcEditorFocusIn = originalFocus;
+        }
     });
 });
 

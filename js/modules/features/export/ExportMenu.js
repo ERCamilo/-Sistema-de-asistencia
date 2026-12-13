@@ -44,7 +44,17 @@ export function ExportMenu() {
                         <div style="display: inline-block; width: 50px; height: 50px; border: 4px solid #334155; border-top-color: #06b6d4; border-radius: 50%; animation: spin 1s linear infinite;"></div>
                         <div style="margin-top: 16px; color: #94a3b8; font-weight: 600;">Procesando...</div>
                     </div>
-                ` : `
+                ` : (renderExportMenuHeader(data, canShare, showShareOptions, showMiniV1, includeSalaryV1) +
+                    renderExportRosterAndStaffActions(canShare) +
+                    renderExportImportAndPayments() +
+                    renderExportMenuCancel())}
+            </div>
+        </div>
+    `;
+}
+
+function renderExportMenuHeader(data, canShare, showShareOptions, showMiniV1, includeSalaryV1) {
+    return `
                     <!-- Header -->
                     <div style="padding: 12px 16px; border-bottom: 1px solid #334155;">
                         <div style="font-size: 0.875rem; color: #94a3b8; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px;">
@@ -59,7 +69,7 @@ export function ExportMenu() {
                     <div style="padding: 4px;">
                         ${canShare ? `
                             <button type="button" data-app-fn="toggleShareOptions"
-                                    class="export-menu-option"
+                                    class="hover-slate-panel export-menu-option"
                                     style="width: 100%;
                                            display: flex;
                                            align-items: center;
@@ -73,8 +83,7 @@ export function ExportMenu() {
                                            transition: all 0.2s;
                                            text-align: left;
                                            font-size: 0.9375rem;"
-                                    onmouseover="this.style.background='#334155'"
-                                    onmouseout="this.style.background='${showShareOptions ? '#334155' : 'transparent'}'">
+                                    >
                                 <div style="width: 40px;
                                            height: 40px;
                                            background: linear-gradient(135deg, #06b6d4, #3b82f6);
@@ -92,7 +101,143 @@ export function ExportMenu() {
                                 <div style="color:#94a3b8;font-size:1rem;">${showShareOptions ? '▾' : '▸'}</div>
                             </button>
 
-                            ${showShareOptions ? `
+                            ${showShareOptions ? (renderExportMiniShareOptions() +
+                                renderExportLegacyMiniOptions(showMiniV1, includeSalaryV1)) : ''}
+                        ` : ''}
+
+`;
+}
+
+function renderExportRosterAndStaffActions(canShare) {
+    return `                        <button type="button" data-app-fn="openP2PRosterTransfer"
+                                class="hover-slate-panel export-menu-option"
+                                style="width: 100%;
+                                       display: flex;
+                                       align-items: center;
+                                       gap: 12px;
+                                       padding: 14px 16px;
+                                       background: transparent;
+                                       border: none;
+                                       border-radius: 12px;
+                                       color: #f1f5f9;
+                                       cursor: pointer;
+                                       transition: all 0.2s;
+                                       text-align: left;
+                                       font-size: 0.9375rem;
+                                       margin-top: 4px;"
+                                >
+                            <div style="width: 40px;
+                                       height: 40px;
+                                       background: linear-gradient(135deg, #14b8a6, #0f766e);
+                                       border-radius: 10px;
+                                       display: flex;
+                                       align-items: center;
+                                       justify-content: center;
+                                       font-size: 1.25rem;">
+                                ⇄
+                            </div>
+                            <div style="flex: 1;">
+                                <div style="font-weight: 600; color: #f1f5f9;">Transferencias directas</div>
+                                <div style="font-size: 0.75rem; color: #94a3b8; margin-top: 2px;">Vincular Mini con QR/código y enviar</div>
+                            </div>
+                        </button>
+
+                        <button type="button" data-app-fn="openImportFullModal"
+                                class="hover-slate-panel export-menu-option"
+                                style="width: 100%;
+                                       display: flex;
+                                       align-items: center;
+                                       gap: 12px;
+                                       padding: 14px 16px;
+                                       background: transparent;
+                                       border: none;
+                                       border-radius: 12px;
+                                       color: #f1f5f9;
+                                       cursor: pointer;
+                                       transition: all 0.2s;
+                                       text-align: left;
+                                       font-size: 0.9375rem;
+                                       margin-top: ${canShare ? '4px' : '0'};"
+                                >
+`;
+}
+
+function renderExportImportAndPayments() {
+    return `                            <div style="width: 40px;
+                                       height: 40px;
+                                       background: linear-gradient(135deg, #f59e0b, #fbbf24);
+                                       border-radius: 10px;
+                                       display: flex;
+                                       align-items: center;
+                                       justify-content: center;
+                                       font-size: 1.25rem;">
+                                📥
+                            </div>
+                            <div style="flex: 1;">
+                                <div style="font-weight: 600; color: #f1f5f9;">Importar FULL</div>
+                                <div style="font-size: 0.75rem; color: #94a3b8; margin-top: 2px;">Pegar respaldo completo</div>
+                            </div>
+                        </button>
+
+                        <button type="button" data-app-fn="performDownload"
+                                class="hover-slate-panel export-menu-option"
+                                style="width: 100%;
+                                       display: flex;
+                                       align-items: center;
+                                       gap: 12px;
+                                       padding: 14px 16px;
+                                       background: transparent;
+                                       border: none;
+                                       border-radius: 12px;
+                                       color: #f1f5f9;
+                                       cursor: pointer;
+                                       transition: all 0.2s;
+                                       text-align: left;
+                                       font-size: 0.9375rem;
+                                       margin-top: 4px;"
+                                >
+                            <div style="width: 40px;
+                                       height: 40px;
+                                       background: linear-gradient(135deg, #10b981, #059669);
+                                       border-radius: 10px;
+                                       display: flex;
+                                       align-items: center;
+                                       justify-content: center;
+                                       font-size: 1.25rem;">
+                                💾
+                            </div>
+                            <div style="flex: 1;">
+                                <div style="font-weight: 600; color: #f1f5f9;">Descargar</div>
+                                <div style="font-size: 0.75rem; color: #94a3b8; margin-top: 2px;">Guardar en este dispositivo</div>
+                            </div>
+                        </button>
+                    </div>
+
+`;
+}
+
+function renderExportMenuCancel() {
+    return `                    <!-- Botón Cancelar -->
+                    <div style="padding: 8px 12px; border-top: 1px solid #334155; margin-top: 4px;">
+                        <button type="button" data-app-fn="closeExportMenu"
+                                style="width: 100%;
+                                       padding: 10px;
+                                       background: transparent;
+                                       border: 1px solid #334155;
+                                       border-radius: 8px;
+                                       color: #94a3b8;
+                                       cursor: pointer;
+                                       font-weight: 600;
+                                       transition: all 0.2s;"
+                                class="hover-export-dismiss">
+                            Cancelar
+                        </button>
+                    </div>
+                `;
+}
+
+function renderExportMiniShareOptions() {
+    return `
                                 <div style="padding: 6px 8px 10px 60px; display: grid; gap: 6px;">
                                     <button type="button" data-app-fn="shareExportFull"
                                             style="width: 100%;
@@ -108,8 +253,7 @@ export function ExportMenu() {
                                                    transition: all 0.2s;
                                                    text-align: left;
                                                    font-size: 0.875rem;"
-                                            onmouseover="this.style.borderColor='#06b6d4'"
-                                            onmouseout="this.style.borderColor='#334155'">
+                                            class="hover-accent-border">
                                         <span style="color:#06b6d4; font-weight:700;">FULL</span>
                                         <span style="font-size:0.75rem;color:#94a3b8;">Respaldo completo</span>
                                     </button>
@@ -127,12 +271,15 @@ export function ExportMenu() {
                                                    transition: all 0.2s;
                                                    text-align: left;
                                                    font-size: 0.875rem;"
-                                            onmouseover="this.style.borderColor='#06b6d4'"
-                                            onmouseout="this.style.borderColor='#334155'">
+                                            class="hover-accent-border">
                                         <span style="color:#10b981; font-weight:700;">MINI</span>
                                         <span style="font-size:0.75rem;color:#94a3b8;">Formato compatible con Mini</span>
                                     </button>
-                                    ${showMiniV1 ? `
+`;
+}
+
+function renderExportLegacyMiniOptions(showMiniV1, includeSalaryV1) {
+    return `                                    ${showMiniV1 ? `
                                     <button type="button" data-app-fn="shareExportMiniV1"
                                             style="width: 100%;
                                                    display: flex;
@@ -147,8 +294,7 @@ export function ExportMenu() {
                                                    transition: all 0.2s;
                                                    text-align: left;
                                                    font-size: 0.875rem;"
-                                            onmouseover="this.style.borderColor='#10b981'"
-                                            onmouseout="this.style.borderColor='#334155'">
+                                            class="hover-success-border">
                                         <span style="color:#10b981; font-weight:700;">MINI v1</span>
                                         <span style="font-size:0.75rem;color:#94a3b8;">Formato SA→Mini</span>
                                     </button>
@@ -171,131 +317,5 @@ export function ExportMenu() {
                                     </label>
                                     ` : ''}
                                 </div>
-                            ` : ''}
-                        ` : ''}
-
-                        <button type="button" data-app-fn="openP2PRosterTransfer"
-                                class="export-menu-option"
-                                style="width: 100%;
-                                       display: flex;
-                                       align-items: center;
-                                       gap: 12px;
-                                       padding: 14px 16px;
-                                       background: transparent;
-                                       border: none;
-                                       border-radius: 12px;
-                                       color: #f1f5f9;
-                                       cursor: pointer;
-                                       transition: all 0.2s;
-                                       text-align: left;
-                                       font-size: 0.9375rem;
-                                       margin-top: 4px;"
-                                onmouseover="this.style.background='#334155'"
-                                onmouseout="this.style.background='transparent'">
-                            <div style="width: 40px;
-                                       height: 40px;
-                                       background: linear-gradient(135deg, #14b8a6, #0f766e);
-                                       border-radius: 10px;
-                                       display: flex;
-                                       align-items: center;
-                                       justify-content: center;
-                                       font-size: 1.25rem;">
-                                ⇄
-                            </div>
-                            <div style="flex: 1;">
-                                <div style="font-weight: 600; color: #f1f5f9;">Transferencias directas</div>
-                                <div style="font-size: 0.75rem; color: #94a3b8; margin-top: 2px;">Vincular Mini con QR/código y enviar</div>
-                            </div>
-                        </button>
-
-                        <button type="button" data-app-fn="openImportFullModal"
-                                class="export-menu-option"
-                                style="width: 100%;
-                                       display: flex;
-                                       align-items: center;
-                                       gap: 12px;
-                                       padding: 14px 16px;
-                                       background: transparent;
-                                       border: none;
-                                       border-radius: 12px;
-                                       color: #f1f5f9;
-                                       cursor: pointer;
-                                       transition: all 0.2s;
-                                       text-align: left;
-                                       font-size: 0.9375rem;
-                                       margin-top: ${canShare ? '4px' : '0'};"
-                                onmouseover="this.style.background='#334155'"
-                                onmouseout="this.style.background='transparent'">
-                            <div style="width: 40px;
-                                       height: 40px;
-                                       background: linear-gradient(135deg, #f59e0b, #fbbf24);
-                                       border-radius: 10px;
-                                       display: flex;
-                                       align-items: center;
-                                       justify-content: center;
-                                       font-size: 1.25rem;">
-                                📥
-                            </div>
-                            <div style="flex: 1;">
-                                <div style="font-weight: 600; color: #f1f5f9;">Importar FULL</div>
-                                <div style="font-size: 0.75rem; color: #94a3b8; margin-top: 2px;">Pegar respaldo completo</div>
-                            </div>
-                        </button>
-
-                        <button type="button" data-app-fn="performDownload"
-                                class="export-menu-option"
-                                style="width: 100%;
-                                       display: flex;
-                                       align-items: center;
-                                       gap: 12px;
-                                       padding: 14px 16px;
-                                       background: transparent;
-                                       border: none;
-                                       border-radius: 12px;
-                                       color: #f1f5f9;
-                                       cursor: pointer;
-                                       transition: all 0.2s;
-                                       text-align: left;
-                                       font-size: 0.9375rem;
-                                       margin-top: 4px;"
-                                onmouseover="this.style.background='#334155'"
-                                onmouseout="this.style.background='transparent'">
-                            <div style="width: 40px;
-                                       height: 40px;
-                                       background: linear-gradient(135deg, #10b981, #059669);
-                                       border-radius: 10px;
-                                       display: flex;
-                                       align-items: center;
-                                       justify-content: center;
-                                       font-size: 1.25rem;">
-                                💾
-                            </div>
-                            <div style="flex: 1;">
-                                <div style="font-weight: 600; color: #f1f5f9;">Descargar</div>
-                                <div style="font-size: 0.75rem; color: #94a3b8; margin-top: 2px;">Guardar en este dispositivo</div>
-                            </div>
-                        </button>
-                    </div>
-
-                    <!-- Botón Cancelar -->
-                    <div style="padding: 8px 12px; border-top: 1px solid #334155; margin-top: 4px;">
-                        <button type="button" data-app-fn="closeExportMenu"
-                                style="width: 100%;
-                                       padding: 10px;
-                                       background: transparent;
-                                       border: 1px solid #334155;
-                                       border-radius: 8px;
-                                       color: #94a3b8;
-                                       cursor: pointer;
-                                       font-weight: 600;
-                                       transition: all 0.2s;"
-                                onmouseover="this.style.background='#334155'; this.style.color='#f1f5f9'"
-                                onmouseout="this.style.background='transparent'; this.style.color='#94a3b8'">
-                            Cancelar
-                        </button>
-                    </div>
-                `}
-            </div>
-        </div>
-    `;
+                            `;
 }

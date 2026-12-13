@@ -466,10 +466,11 @@ describe('F1.5 cloud battery — app.js zonal totals surface (single minimal edi
     const APP_SRC = fs.readFileSync(path.resolve(__dirname, '../app.js'), 'utf8');
 
     test('window.updateWeekTotals filters day attendance through entityInScope', () => {
-        const start = APP_SRC.indexOf('window.updateWeekTotals = function');
-        expect(start).toBeGreaterThan(-1);
-        const end = APP_SRC.indexOf('\n};', start);
-        const block = APP_SRC.slice(start, end);
+        const ui = fs.readFileSync(path.resolve(__dirname, '../modules/ui/AttendanceUI.js'), 'utf8');
+        const start = ui.indexOf('export function WeekViewTotalsRow');
+        const end = ui.indexOf('export function getFilteredEmployeesForWeek', start);
+        const block = ui.slice(start, end);
+        expect(APP_SRC).toContain("registerZone('week-totals-row', () => WeekViewTotalsRow())");
         expect(block).toMatch(/entityInScope\(a\)/);
         expect(block).toMatch(/a\.present\s*&&\s*entityInScope\(a\)/);
     });

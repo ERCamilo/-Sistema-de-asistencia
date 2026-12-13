@@ -22,6 +22,16 @@ const person = (id, number, name, projectId) => ({ id, number, name, projectId, 
 const SHARED = [['001', 'Mathieu Dormeus'], ['002', 'Wadne Exilien'], ['003', 'Vernet Gran Pierre']];
 const crew = (projectId, prefix) => SHARED.map(([number, name], i) => person(`${prefix}${i}`, number, name, projectId));
 
+function clickDuplicates() {
+    return new Promise(resolve => {
+        openProjectDuplicatesScreen.mockImplementationOnce(options => {
+            resolve(options);
+            return Promise.resolve({ overlay: {} });
+        });
+        document.querySelector('[data-project-duplicates-open]').click();
+    });
+}
+
 function setup(projects) {
     jest.spyOn(projectSetupService, 'getState').mockResolvedValue({
         enabled: true, ready: true, defaultProjectId: 'PRJ-A', activeProjectId: 'PRJ-A',
@@ -82,8 +92,7 @@ describe('aviso en Ajustes → Proyectos', () => {
         await openProjectSetupModal();
         const notice = document.querySelector('[data-project-duplicates]');
         expect(notice.textContent).toContain('1 posible obra repetida');
-        document.querySelector('[data-project-duplicates-open]').click();
-        await Promise.resolve();
+        await clickDuplicates();
         expect(openProjectDuplicatesScreen).toHaveBeenCalledTimes(1);
         expect(document.getElementById('project-setup-modal')).toBeNull();
     });
@@ -94,9 +103,7 @@ describe('aviso en Ajustes → Proyectos', () => {
             setProjectDuplicatesEnabled(true);
             setup(twoProjects());
             await openProjectSetupModal();
-            document.querySelector('[data-project-duplicates-open]').click();
-            await Promise.resolve();
-            const { onClose } = openProjectDuplicatesScreen.mock.calls[0][0];
+            const { onClose } = await clickDuplicates();
             onClose();
             jest.advanceTimersByTime(400);
             await Promise.resolve();

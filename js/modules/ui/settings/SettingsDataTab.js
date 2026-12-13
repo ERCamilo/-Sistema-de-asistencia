@@ -1,11 +1,12 @@
+import './SettingsDomActions.js';
 /**
- * SettingsDataTab.js - Componente de la pestaña Datos (menú estilo Android)
- * Estilo visual: Material 3 / Android Settings sobre tokens de design.md
+ * SettingsDataTab.js - Componente de la pestaña Datos, Sincronización y Backups
+ * Arquitectura: Hub agrupado estilo Android (Material 3) + subpantallas enfocadas.
  */
 import { escapeHTML, escapeAttr } from '../../utils/Sanitize.js';
 import { DateUtils } from '../../utils/DateUtils.js';
 import { getReasonInfo } from '../../services/SnapshotReasons.js';
-import { renderProjectReconciliationSettingsAction } from '../../features/projects/ProjectReconciliationUI.js';
+import { renderProjectReconciliationSettingsAction } from '../../features/projects/ProjectReconciliationStatus.js';
 import { StorageCard, StorageRecords } from './SettingsDiagnostics.js';
 import {
     DATA_SECTION_GROUPS,
@@ -13,9 +14,9 @@ import {
     settingsIcon
 } from './SettingsNavigationModel.js';
 
-function dataSubpageHeader(section) {
+function renderDataSubpageHeader(section) {
     return `
-        <div class="stg-subpage-header">
+        <header class="stg-subpage-header">
             <button type="button"
                     class="stg-back-btn"
                     data-settings-action="settings-back"
@@ -27,7 +28,7 @@ function dataSubpageHeader(section) {
                 <h4 id="stg-title-${section.id}">${escapeHTML(section.title)}</h4>
                 <p>${escapeHTML(section.desc)}</p>
             </div>
-        </div>
+        </header>
     `;
 }
 
@@ -38,7 +39,7 @@ function renderDataSubpage(section, activeSection, body) {
                  data-settings-panel="${section.id}"
                  aria-labelledby="stg-title-${section.id}"
                  ${isActive ? 'data-history-layer="on"' : 'hidden'}>
-            ${dataSubpageHeader(section)}
+            ${renderDataSubpageHeader(section)}
             <div class="stg-subpage-body">
                 ${body}
             </div>
@@ -48,8 +49,8 @@ function renderDataSubpage(section, activeSection, body) {
 
 export function SettingsDataTab(context) {
     const state = context.state;
-    const activeSection = context.activeSection || null;
     const currentUser = context.currentUser;
+    const activeSection = context.activeSection || null;
     const deviceStatusHTML = context.deviceStatusHTML || '';
     const initials = (currentUser?.displayName || 'Usuario')
         .trim()
@@ -74,7 +75,7 @@ export function SettingsDataTab(context) {
                 </div>
             </div>
             <button type="button" data-settings-action="login-with-google" class="stg-login-cta">
-                <img src="https://www.gstatic.com/firebasejs/ui/2.0.0/images/auth/google.svg" alt="" width="20" height="20">
+                <img src="https://www.gstatic.com/firebasejs/ui/2.0.0/images/auth/google.svg" width="20" height="20" alt="">
                 Continuar con Google
             </button>
         </div>
@@ -82,7 +83,7 @@ export function SettingsDataTab(context) {
         <div class="stg-user-card">
             <span class="stg-account-avatar" aria-hidden="true" data-memo-f="${escapeAttr(JSON.stringify(['account-avatar', currentUser.uid || currentUser.email, currentUser.displayName, currentUser.photoURL]))}">
                 <span>${escapeHTML(initials)}</span>
-                ${currentUser.photoURL ? `<img src="${escapeAttr(currentUser.photoURL)}" alt="" onerror="this.remove()">` : ''}
+                ${currentUser.photoURL ? `<img src="${escapeAttr(currentUser.photoURL)}" alt="" data-img-fallback="remove">` : ''}
             </span>
             <div class="stg-user-card-info">
                 <div class="stg-user-card-name">${escapeHTML(currentUser.displayName || 'Usuario')}</div>
@@ -157,18 +158,18 @@ export function SettingsDataTab(context) {
                 <hr class="stg-divider">
 
                 <div class="stg-data-select-grid">
-                    <div class="form-group" style="margin-bottom: 0;">
+                    <div class="form-group stg-fg-flush">
                         <label class="form-label" for="backupFrequency">Copias automáticas</label>
-                        <select id="backupFrequency" onchange="updateBackupFrequency(this.value)" class="form-input">
+                        <select id="backupFrequency" data-ui-change="updateBackupFrequency" class="form-input">
                             <option value="none" ${state.settings?.backupFrequency === 'none' ? 'selected' : ''}>Desactivado</option>
                             <option value="daily" ${state.settings?.backupFrequency === 'daily' ? 'selected' : ''}>Diario</option>
                             <option value="weekly" ${state.settings?.backupFrequency === 'weekly' ? 'selected' : ''}>Semanal</option>
                             <option value="monthly" ${state.settings?.backupFrequency === 'monthly' ? 'selected' : ''}>Mensual</option>
                         </select>
                     </div>
-                    <div class="form-group" style="margin-bottom: 0;">
+                    <div class="form-group stg-fg-flush">
                         <label class="form-label" for="mirrorCadence">Frecuencia de actualización</label>
-                        <select id="mirrorCadence" onchange="updateMirrorCadence(this.value)" class="form-input">
+                        <select id="mirrorCadence" data-ui-change="updateMirrorCadence" class="form-input">
                             <option value="instant" ${state.settings?.mirrorCadence === 'instant' ? 'selected' : ''}>Instantáneo (Sin espera)</option>
                             <option value="1m" ${state.settings?.mirrorCadence === '1m' ? 'selected' : ''}>1 min (Rápido)</option>
                             <option value="5m" ${(state.settings?.mirrorCadence === '5m' || !state.settings?.mirrorCadence) ? 'selected' : ''}>5 min (Recomendado)</option>
@@ -197,7 +198,7 @@ export function SettingsDataTab(context) {
                         Borrar Todos los Manuales
                     </button>
                 </div>
-                <p class="stg-field-hint" style="margin-bottom: 0;">
+                <p class="stg-field-hint stg-hint-flush">
                     * Las versiones marcadas como 'Protegidas' (p. ej. pre-restauración) no se borrarán.
                 </p>
             </div>
@@ -210,7 +211,7 @@ export function SettingsDataTab(context) {
             <div class="stg-m3-group stg-m3-group--padded" data-settings-storage-section>
                 <h5 class="stg-card-title">Almacenamiento de este dispositivo</h5>
                 ${StorageCard()}
-                <div class="stg-card-title" style="margin-top: 14px;">Dónde guardar los datos principales</div>
+                <div class="stg-card-title stg-card-title--spaced">Dónde guardar los datos principales</div>
                 <div class="stg-storage-engine-grid">
                     <label class="stg-storage-engine-opt ${!state.useIndexedDB ? 'is-selected' : ''}">
                         <input type="radio"
@@ -218,7 +219,7 @@ export function SettingsDataTab(context) {
                                value="localStorage"
                                aria-label="Guardar en LocalStorage"
                                ${!state.useIndexedDB ? 'checked' : ''}
-                               onchange="handleStorageTypeChange(this.value)">
+                               data-ui-change="handleStorageTypeChange">
                         <span>Local</span>
                     </label>
                     <label class="stg-storage-engine-opt ${state.useIndexedDB ? 'is-selected' : ''}">
@@ -227,7 +228,7 @@ export function SettingsDataTab(context) {
                                value="indexedDB"
                                aria-label="Guardar en IndexedDB"
                                ${state.useIndexedDB ? 'checked' : ''}
-                               onchange="handleStorageTypeChange(this.value)">
+                               data-ui-change="handleStorageTypeChange">
                         <span>IndexedDB</span>
                     </label>
                 </div>
@@ -244,7 +245,7 @@ export function SettingsDataTab(context) {
                 <button type="button" data-settings-action="open-import-input" class="btn btn-secondary stg-full-btn">
                     Cargar respaldo
                 </button>
-                <input type="file" id="import-file-input" accept=".json" aria-label="Seleccionar archivo de respaldo JSON" style="display: none;" onchange="importData(event)">
+                <input type="file" id="import-file-input" class="stg-visually-hidden-file" accept=".json" aria-label="Seleccionar archivo de respaldo JSON" data-ui-change="importData">
             </div>
         </div>
     `);
@@ -256,7 +257,7 @@ export function SettingsDataTab(context) {
                 <p class="stg-sub-desc">
                     Busca y resuelve inconsistencias, como empleados con números de ficha duplicados.
                 </p>
-                <button type="button" id="settings-duplicates-btn" data-settings-action="start-maintenance-wizard" class="stg-action" style="width: 100%;">
+                <button type="button" id="settings-duplicates-btn" data-settings-action="start-maintenance-wizard" class="stg-action stg-full-btn">
                     <span class="stg-action-icon cyan">${settingsIcon('shield', { size: 20 })}</span>
                     <span class="stg-action-copy">
                         <strong>Duplicados</strong>
@@ -320,7 +321,7 @@ export function SettingsDataTab(context) {
         <div class="stg-m3-section">
             <div class="stg-m3-section-title">Dispositivo local</div>
             <div class="stg-m3-group stg-m3-group--padded">
-                <div class="stg-danger-zone" style="margin-top: 0;">
+                <div class="stg-danger-zone stg-danger-zone--flush">
                     <div class="stg-danger-zone-copy">
                         <div class="stg-danger-zone-title">BORRADO LOCAL TOTAL</div>
                         <div class="stg-danger-zone-desc">Limpia este teléfono por completo. Los datos en la nube NO se borrarán.</div>
@@ -358,45 +359,44 @@ function SnapshotHistory(context) {
             </div>
 
             ${isLoading ? `
-                <div style="padding: 20px; text-align: center; color: var(--stg-text-secondary);">
-                    <div class="spinner" style="margin: 0 auto 10px;"></div>
+                <div class="stg-snap-state">
+                    <div class="spinner stg-snap-spinner"></div>
                     Cargando versiones desde la nube...
                 </div>
             ` : snapshots.length === 0 ? `
-                <div style="padding: 20px; text-align: center; color: var(--stg-text-secondary); font-style: italic;">
+                <div class="stg-snap-state is-empty">
                     No hay snapshots disponibles en esta cuenta.
                 </div>
             ` : `
-                <div style="display: flex; flex-direction: column; gap: 8px;">
+                <div class="stg-snap-list">
                     ${snapshots.map(snap => {
                         const info = getReasonInfo(snap.reason, snap.type);
-                        const badgeLabel = snap.type === 'pre-restore'
+                        const isProtected = snap.type === 'pre-restore';
+                        const badgeLabel = isProtected
                             ? 'PROTEGIDO'
                             : (snap.type === 'auto' ? 'AUTO' : 'MANUAL');
-                        const badgeColor = 'var(--on-accent)';
-                        const badgeBg = snap.type === 'pre-restore' ? 'var(--good)' : 'var(--accent)';
                         return `
                         <div class="stg-snapshot">
-                            <div style="flex: 1; min-width: 0;">
-                                <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 4px; flex-wrap: wrap;">
-                                    <span style="font-size: 0.75rem; padding: 2px 6px; border-radius: 4px; background: ${badgeBg}; color: ${badgeColor}; border: 1px solid ${badgeColor}; font-weight: ${snap.type === 'pre-restore' ? '700' : '600'};">
+                            <div class="stg-snap-info">
+                                <div class="stg-snap-head">
+                                    <span class="stg-snap-badge ${isProtected ? 'is-protected' : ''}">
                                         ${badgeLabel}
                                     </span>
-                                    <span style="color: var(--stg-text-primary); font-weight: 600; font-size: 0.9rem;">
+                                    <span class="stg-snap-date">
                                         ${DateUtils.formatDateTime(snap.createdAt)}
                                     </span>
                                 </div>
-                                <div style="color: var(--text-dim); font-size: 0.8rem; font-weight: 500; margin-bottom: 4px; display: flex; align-items: center; gap: 6px;">
+                                <div class="stg-snap-reason">
                                     <span>${info.icon || ''}</span>
-                                    <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHTML(info.label)}</span>
+                                    <span class="stg-snap-reason-label">${escapeHTML(info.label)}</span>
                                 </div>
                                 ${snap.userNote ? `
-                                    <div style="color: var(--stg-text-secondary); font-size: 0.75rem; font-style: italic; margin-bottom: 4px; padding-left: 6px; border-left: 2px solid var(--border);">
+                                    <div class="stg-snap-note">
                                         "${escapeHTML(snap.userNote)}"
                                     </div>
                                 ` : ''}
-                                <div style="color: var(--stg-text-secondary); font-size: 0.75rem; display: flex; align-items: center; gap: 4px;">
-                                    ${icons.get('personnel', { size: 12 })} ${snap.employeeCount} empleados <span style="opacity: 0.4;">|</span> ${icons.get('file', { size: 12 })} ${snap.attendanceCount} registros
+                                <div class="stg-snap-counts">
+                                    ${icons.get('personnel', { size: 12 })} ${snap.employeeCount} empleados <span class="stg-snap-sep">|</span> ${icons.get('file', { size: 12 })} ${snap.attendanceCount} registros
                                 </div>
                             </div>
                             <div class="stg-snapshot-actions">
@@ -416,7 +416,7 @@ function SnapshotHistory(context) {
                 </div>
             `}
 
-            <p style="margin: 16px 0 0 0; font-size: 0.74rem; color: var(--stg-text-secondary); line-height: 1.45;">
+            <p class="stg-snap-footnote">
                 <strong>Nota:</strong> Al restaurar una versión, se sobrescribirán los datos actuales. Asegúrate de crear un snapshot nuevo antes si no estás seguro.
             </p>
         </div>

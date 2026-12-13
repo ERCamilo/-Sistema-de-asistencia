@@ -91,7 +91,17 @@ describe('botón Cámara en Caja chica', () => {
 
         state.settings = { newReceiptCamera: false };
         document.body.innerHTML = PettyCashTab();
-        expect(document.querySelector('input[capture="environment"][onchange*="pcCameraBatchPhoto"]')).not.toBeNull();
+        const nativeCamera = document.querySelector('input[capture="environment"]');
+        expect(nativeCamera).not.toBeNull();
+        expect(nativeCamera.hasAttribute('onchange')).toBe(false);
+        const original = window.pcCameraBatchPhoto;
+        window.pcCameraBatchPhoto = jest.fn();
+        try {
+            nativeCamera.dispatchEvent(new Event('change', { bubbles: true }));
+            expect(window.pcCameraBatchPhoto).toHaveBeenCalledWith(nativeCamera);
+        } finally {
+            window.pcCameraBatchPhoto = original;
+        }
         expect(document.querySelector('[data-app-fn="pcOpenCamera"]')).toBeNull();
     });
 });
