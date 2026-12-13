@@ -617,12 +617,12 @@ function _isDraftField(target) {
 // Caso especial: Mostrar/ocultar configuración del clima en tiempo real
 function _toggleWeatherPanel(visible) {
     const configPanel = document.getElementById('weatherConfigPanel');
-    if (configPanel) configPanel.style.display = visible ? 'block' : 'none';
+    if (configPanel) configPanel.hidden = !visible;
 }
 
 function _toggleAttendanceWatermarkPanel(visible) {
     const configPanel = document.getElementById('attendanceWatermarkConfigPanel');
-    if (configPanel) configPanel.style.display = visible ? 'grid' : 'none';
+    if (configPanel) configPanel.hidden = !visible;
 }
 
 function _handleSettingsSwitch(target) {
@@ -950,12 +950,12 @@ function DataSummaryCard() {
                 <div class="stg-status-cell">
                     <span class="stg-label">Datos</span>
                     <span class="stg-value accent">${totalEmployees}</span>
-                    <div style="font-size: 0.7rem; color: var(--stg-text-secondary); margin-top: 2px;">
+                    <div class="stg-status-sub">
                         empleados (${activeEmployees} activos)
                     </div>
-                    <div style="display: flex; justify-content: space-between; font-size: 0.7rem; margin-top: 6px; background: rgba(17, 24, 39, 0.5); padding: 4px 6px; border-radius: 4px;">
-                        <span style="color: #94a3b8;">Posiciones:</span>
-                        <span style="color: #10b981; font-weight: 600;">${activePositions}</span>
+                    <div class="stg-status-chip">
+                        <span class="stg-status-chip-label">Posiciones:</span>
+                        <span class="stg-status-chip-value">${activePositions}</span>
                     </div>
                 </div>
             `;

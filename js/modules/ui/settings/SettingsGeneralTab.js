@@ -210,7 +210,7 @@ export function SettingsGeneralTab(context) {
                 })}
                 <div id="weatherConfigPanel"
                      class="stg-card stg-m3-nested-card"
-                     style="display: ${state.settings.weatherEnabled === true ? 'block' : 'none'};">
+                     ${state.settings.weatherEnabled === true ? '' : 'hidden'}>
                     <div class="stg-card-title">Configuración del Clima</div>
                     <div class="form-group stg-fg-md">
                         <label class="form-label" for="weatherApiKey">
@@ -310,7 +310,7 @@ export function SettingsGeneralTab(context) {
 
                 <div id="attendanceWatermarkConfigPanel"
                      class="stg-card stg-watermark-config"
-                     style="display: ${state.settings.attendancePositionWatermarks !== false ? 'grid' : 'none'};">
+                     ${state.settings.attendancePositionWatermarks !== false ? '' : 'hidden'}>
                     <fieldset class="stg-choice-fieldset">
                         <legend>Cuándo mostrarla</legend>
                         <div class="stg-choice-group">

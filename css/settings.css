@@ -1827,11 +1827,7 @@
     color: var(--on-accent);
 }
 
-#settings-screen .btn-secondary {
-    background: var(--panel-2) !important;
-    color: var(--text) !important;
-    border-color: var(--border) !important;
-}
+#settings-screen .btn-secondary,
 
 #settings-screen .btn-danger,
 #settings-screen [data-settings-action="delete-cloud-data"],
@@ -1847,11 +1843,6 @@
     border: 1px solid rgba(248, 113, 113, 0.35) !important;
 }
 
-#settings-screen [data-settings-action="restore-snapshot"] {
-    background: var(--panel-2) !important;
-    color: var(--text) !important;
-    border-color: var(--border) !important;
-}
 
 #settings-screen .stg-choice-option {
     min-height: 44px;
@@ -2068,12 +2059,6 @@
 }
 #settings-screen .form-input::placeholder { color: var(--text-dim); opacity: 1; }
 
-#settings-screen .btn-secondary {
-    background: var(--panel-2) !important;
-    color: var(--text) !important;
-    border-color: var(--border) !important;
-}
-
 #settings-screen .form-label { flex-wrap: wrap; }
 #settings-screen .form-label .settings-save-mode { flex-shrink: 0; max-width: 100%; }
 #settings-screen [hidden] { display: none !important; }
@@ -2164,3 +2149,12 @@
 #settings-screen .stg-test-url-input { width: 100%; }
 #settings-screen .stg-test-accent { color: var(--stg-accent); }
 }
+
+#settings-screen .stg-status-sub { font-size: 0.7rem; color: var(--stg-text-secondary); margin-top: 2px; }
+#settings-screen .stg-status-chip {
+    display: flex; justify-content: space-between; font-size: 0.7rem; margin-top: 6px;
+    background: rgba(17, 24, 39, 0.5); padding: 4px 6px; border-radius: 4px;
+}
+#settings-screen .stg-status-chip-label { color: #94a3b8; }
+#settings-screen .stg-status-chip-value { color: #10b981; font-weight: 600; }
+#settings-screen .stg-watermark-config:not([hidden]) { display: grid; }
