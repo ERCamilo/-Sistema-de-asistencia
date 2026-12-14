@@ -9,7 +9,7 @@ import FirebaseService from './modules/services/FirebaseService.js';
 import { saveApplicationData, saveToIndexedDB, loadApplicationData, validateDataIntegrity, prepareDataForNewAccount, createAutoBackup, restoreAutoBackup, sanitizePositions, purgeMergedPositionsFromLocalStore, loadDemoDataIntoDB, drainMainSyncOutboxUntilEmpty, captureVerifiedEntityContext, isVerifiedEntityContextCurrent, retryFailedCloudSync, ensureAttendanceRange } from './modules/services/PersistenceService.js';
 import { hydrateApplicationAndInitializeWeather } from './modules/core/StartupOrchestrator.js';
 import { attendanceSyncTracker } from './modules/services/AttendanceSyncTracker.js';
-import { BatchedSaver, shouldReleaseApplyingFlag } from './modules/utils/BatchedSaver.js';
+import { shouldReleaseApplyingFlag } from './modules/utils/BatchedSaver.js';
 import { Header } from './modules/ui/Header.js';
 import { syncBackToTop } from './modules/ui/BackToTop.js';
 import { debug } from './modules/utils/Debug.js';
@@ -79,7 +79,7 @@ import { _payrollClosureRepositoryInternals } from './modules/features/payroll/P
 import { sanitizePettyCashForSnapshot, preparePettyCashBackupForRestore } from './modules/services/SnapshotSanitizer.js';
 import { sanitizeExportConfig } from './modules/services/ExportConfigSanitizer.js';
 import { buildProjectBackupManifest, diagnoseProjectBackup } from './modules/services/ProjectBackupManifest.js';
-import { setRemoteApplyChannel, hasRemoteApplyChannel, createLatestRemoteApply } from './modules/services/RemoteApplyGuard.js';
+import { setRemoteApplyChannel, hasRemoteApplyChannel, createLatestRemoteApply, acquireRemoteApplyGuard, createRemoteAttendanceSaver } from './modules/services/RemoteApplyGuard.js';
 import { EmployeesLiveSync } from './modules/services/EmployeesLiveSync.js';
 import { handleRemoteSettings } from './modules/services/SettingsLiveSync.js';
 import { isDetachedRestoreSyncBlocked } from './modules/services/DetachedRestoreGuard.js';
@@ -263,18 +263,8 @@ window._maintenanceUI = new MaintenanceUI();
 // Acumula dateKeys que llegan en ráfaga y los persiste con una sola escritura
 // cuando el navegador está ocioso (o como máximo tras 1 segundo).
 // Reduce de N escrituras (una por día) a 1 escritura completa.
-window._attendanceBatchedSaver = new BatchedSaver({
-    flush: async (dateKeys, _meta) => {
-        try {
-            await saveToIndexedDB({ skipValidation: true,remoteApply:true });
-            if (window.debug?.log) {
-                window.debug.log(`💾 IndexedDB: batch de ${dateKeys.length} día(s) guardado en una sola escritura`);
-            }
-        } finally {
-            // Liberar el flag tras persistir (estaba bloqueando el ciclo de save)
-            setRemoteApplyChannel('attendance',false);
-        }
-    },
+window._attendanceBatchedSaver = createRemoteAttendanceSaver({
+    save: saveToIndexedDB,
     maxWaitMs: 1000,
     onError: (err) => console.warn('⚠️ Error persistiendo batch de asistencia remota:', err)
 });
@@ -8256,6 +8246,7 @@ function _initOutgoingConflictGuard() {
         FirebaseService.onAuthStateChanged(async (user) => {
             const _authCallback = _authStartupGuard.begin(user);
             mirrorOperations.cancel();
+            window._attendanceBatchedSaver.cancel();
             const _isCurrentAuthCallback = _authCallback.isCurrent;
 
             // Estandarización de Scope Global
@@ -8746,9 +8737,29 @@ function _initOutgoingConflictGuard() {
                     window._attendanceUnsubscribe?.();
                     state._currentSubRange = range;
                     let active = true;
-                    const current = () => active && state._currentSubRange === range &&
-                        _isCurrentAuthCallback() && !isDownloadPaused() &&
-                        !isLocalDataWipeInProgress() && !isDetachedRestoreSyncBlocked();
+                    // A received record can still be persisted after navigation
+                    // within the same dataset. A callback that has not applied
+                    // yet must also belong to the still-active subscription.
+                    const callbackGuards = new Set();
+                    const captureContext = () => {
+                        const pauseRevision=getDownloadPauseRevision(),dataset=stampDatasetEpochOptions();
+                        const owner=getLocalOwnerUid(),scope=JSON.stringify(peekEntityScope());
+                        const projectRevision=projectContext.selectionRequest;
+                        const batchCurrent=()=>_isCurrentAuthCallback() && !isDownloadPaused() &&
+                            !isLocalDataWipeInProgress() && !isDetachedRestoreSyncBlocked() &&
+                            !isDatasetMutationIsolationInProgress() &&
+                            getDownloadPauseRevision()===pauseRevision &&
+                            dataset.__datasetEpochRef.value===dataset.__datasetEpoch &&
+                            getLocalOwnerUid()===owner && JSON.stringify(peekEntityScope())===scope &&
+                            projectContext.selectionRequest===projectRevision;
+                        return {batchCurrent,current:()=>active && state._currentSubRange===range && batchCurrent()};
+                    };
+                    const holdCallback=()=>{
+                        const release=acquireRemoteApplyGuard();
+                        const finish=()=>{callbackGuards.delete(finish);release();};
+                        callbackGuards.add(finish);
+                        return finish;
+                    };
                     const unsubscribe = FirebaseService.subscribeToAttendanceZonal({
                         startDate,
                         endDate,
@@ -8757,86 +8768,63 @@ function _initOutgoingConflictGuard() {
                         // callback pasa a async/await. subscribeToAttendanceZonal invoca
                         // onInitialLoad(allAttendance) fire-and-forget (no espera su retorno).
                         onInitialLoad: async (allAttendance) => {
+                            const {current,batchCurrent}=captureContext();
                             if (!current()) return;
-                            let recoveryActive = false;
+                            const finishCallback=holdCallback();
                             try {
+                                let recoveryActive=false;
                                 await indexedDBService.withRemoteRestoreProjection(['attendance'],projection=>{
-                                    recoveryActive = projection.active;
-                                    const local = {...state.attendance};
-                                    if (!recoveryActive) {
-                                        for (const record of Object.values(allAttendance)) delete local[record.employeeId];
+                                    recoveryActive=projection.active;
+                                    const local={...state.attendance};
+                                    if(!recoveryActive){
+                                        for(const record of Object.values(allAttendance))delete local[record.employeeId];
                                     }
-                                    const next = projection.attendance(local,allAttendance,mergeAttendanceRecords,{startDate,endDate});
-                                    setRemoteApplyChannel('attendance',true);
-                                    armApplyingFlagWatchdog();
-                                    state.attendance = next;
+                                    state.attendance=projection.attendance(local,allAttendance,mergeAttendanceRecords,{startDate,endDate});
                                 },{isCurrent:current});
-                            } catch (error) {
-                                if (current()) console.warn('No se pudo proyectar asistencia inicial:',error);
-                                return;
-                            }
-                            if (!current()) return;
-                            // ⚡ Persistir asistencia remota usando BatchedSaver
-                            // (acumula con onModified si llegan también en ráfaga)
-                            Object.keys(allAttendance).forEach(key => {
-                                const dateKey = key.split('-').slice(-3).join('-'); // YYYY-MM-DD
-                                window._attendanceBatchedSaver.add(dateKey);
-                            });
-
-                            // 🛡️ POST-SYNC INTEGRITY GUARD (2026-05-20)
-                            // Attendance records may carry orphan positionHours / selectedPosition
-                            // from before the position was deleted. Clean them here so the next
-                            // mirror-sync save uploads a sanitized version to the cloud.
-                            //
-                            // Judgment Day Fase 1 R3: re-armar el watchdog ANTES de la
-                            // suspensión. Su timer de 4s arrancó al inicio del handler y el
-                            // trabajo síncrono previo (limpieza shortKey + merge LWW + loop
-                            // del BatchedSaver) ya consumió parte del presupuesto — si el
-                            // await de abajo (lectura de IndexedDB del outbox, U2d) tardara
-                            // más que el resto, el watchdog liberaría _isApplyingRemoteData
-                            // a MITAD de la sección crítica, reabriendo la ventana que el
-                            // fix R2 cerró. Re-armar acá le da presupuesto completo.
-                            armApplyingFlagWatchdog();
-                            const attendanceFixes = recoveryActive ? 0 : await validateDataIntegrity('zonal-initial');
-                            if (!current()) return;
-                            if (attendanceFixes > 0) {
-                                debug.log(`🛡️ Zonal initial load: ${attendanceFixes} orphan(s) sanitized in attendance`);
-                                // Use a one-tick delay so the flag clears first via BatchedSaver
-                                setTimeout(() => {
-                                    if (current() && !window._isApplyingRemoteData) {
-                                        saveApplicationData({ force: true, diagnosticReason: 'post-integrity' });
+                                if (!current()) return;
+                                let attendanceFixes=0;
+                                if(!recoveryActive){
+                                    let validation;
+                                    await indexedDBService.withRemoteRestoreProjection([],projection=>{
+                                        if(!projection.active)validation=Promise.resolve(validateDataIntegrity('zonal-initial'))
+                                            .then(value=>({value}),error=>({error}));
+                                    },{isCurrent:current});
+                                    if(validation){
+                                        const result=await validation;
+                                        if(result.error)throw result.error;
+                                        attendanceFixes=result.value;
                                     }
-                                }, 600);
+                                }
+                                if (!current()) return;
+                                invalidateAllStats();
+                                buildAttendanceIndex();
+                                // The batch owns a separate lease. Persist only
+                                // dates in this projection, after validation/index.
+                                const dateKeys=new Set(Object.keys(allAttendance).map(key=>key.slice(-10)));
+                                for(const record of Object.values(state.attendance)){
+                                    if(record.date>=startDate&&record.date<=endDate)dateKeys.add(record.date);
+                                }
+                                for(const dateKey of dateKeys)window._attendanceBatchedSaver.add(dateKey,{isCurrent:batchCurrent,fullState:attendanceFixes>0});
+                                if (attendanceFixes > 0) {
+                                    debug.log(`🛡️ Zonal initial load: ${attendanceFixes} orphan(s) sanitized in attendance`);
+                                    setTimeout(() => {
+                                        if (current() && !window._isApplyingRemoteData) {
+                                            saveApplicationData({ force: true, diagnosticReason: 'post-integrity' });
+                                        }
+                                    }, 600);
+                                }
+                                if (!isInitialLoad) render();
+                            } catch(error) {
+                                if(current())console.warn('No se pudo proyectar asistencia inicial:',error);
+                            } finally {
+                                finishCallback();
                             }
-
-                            // Carga inicial = reemplazo de muchas fechas → coherencia TOTAL,
-                            // sincrónica antes del render y DESPUÉS de validateDataIntegrity
-                            // (que muta hoursWorked in-place). Nunca diferir a BatchedSaver.
-                            invalidateAllStats();
-                            buildAttendanceIndex();
-
-                            // Judgment Day Fase 1 Ronda 2: reubicado desde justo después del
-                            // BatchedSaver.add loop (antes del `await validateDataIntegrity()`
-                            // de arriba). validateDataIntegrity() es async y suspende acá de
-                            // verdad — bajar el flag ANTES de ese await dejaba una ventana real
-                            // (sin necesitar timing adversarial) donde otro código podía leer
-                            // `_isApplyingRemoteData === false` y asumir "seguro leer" mientras
-                            // state.attendance ya tenía los registros zonales fusionados pero
-                            // state.attendanceByDate / los caches de stats todavía eran viejos
-                            // (invalidateAllStats/buildAttendanceIndex corren recién acá abajo).
-                            // Si onInitialLoad no añadió nada (sin records), liberar flag manualmente
-                            // JD2#1: isActive (no hasScheduledFlush) — también cubre
-                            // un flush EN VUELO (_isFlushing). hasScheduledFlush sólo
-                            // mira _idleHandle y daría false apenas arranca _doFlush,
-                            // liberando el flag mientras la escritura sigue en curso.
-                            if (!window._attendanceBatchedSaver.isActive) {
-                                setRemoteApplyChannel('attendance',false);
-                            }
-
-                            if (!isInitialLoad) render();
                         },
                         onModified: async (dateKey, records) => {
+                            const {current,batchCurrent}=captureContext();
                             if (!current() || dateKey < startDate || dateKey > endDate) return;
+                            const finishCallback=holdCallback();
+                            try {
                             let affected = Object.values(records);
                             try {
                                 await indexedDBService.withRemoteRestoreProjection(['attendance'],projection=>{
@@ -8850,8 +8838,6 @@ function _initOutgoingConflictGuard() {
                                         affected = [...affected,...Object.values(local).filter(r=>r.date===dateKey),
                                             ...Object.values(next).filter(r=>r.date===dateKey)];
                                     }
-                                    setRemoteApplyChannel('attendance',true);
-                                    armApplyingFlagWatchdog();
                                     state.attendance = next;
                                 },{isCurrent:current});
                             } catch (error) {
@@ -8866,7 +8852,7 @@ function _initOutgoingConflictGuard() {
                             buildAttendanceIndex(dateKey);
                             // ⚡ Persistir vía BatchedSaver: si llegan N dateKeys en ráfaga
                             // (típico al arrancar), todos se persisten con una sola escritura.
-                            window._attendanceBatchedSaver.add(dateKey);
+                            window._attendanceBatchedSaver.add(dateKey,{isCurrent:batchCurrent});
 
                             // Actualización Zonal
                             const selectedDateKey = getDateKey(state.selectedDate);
@@ -8887,11 +8873,17 @@ function _initOutgoingConflictGuard() {
                             } else {
                                 render();
                             }
+                            } catch(error) {
+                                if(current())console.warn('No se pudo completar asistencia remota:',error);
+                            } finally {
+                                finishCallback();
+                            }
                         }
                     });
                     window._attendanceUnsubscribe = () => {
                         if (!active) return;
                         active = false;
+                        for(const release of [...callbackGuards])release();
                         unsubscribe?.();
                         if (state._currentSubRange === range) state._currentSubRange = null;
                     };

@@ -96,19 +96,15 @@ testRunner.addSuite("R3 — watchdog de _isApplyingRemoteData cableado en app.js
             'app.js no debe usar _attendanceBatchedSaver.hasScheduledFlush para liberar el flag (ignora _isFlushing) — usar isActive');
     },
 
-    "los paths zonales (que usan el BatchedSaver) SÍ arman el watchdog"() {
-        // Conteo PRECISO de call-sites: `armApplyingFlagWatchdog();` con `;`
-        // excluye la definición `function armApplyingFlagWatchdog() {` y el alias
-        // `window.armApplyingFlagWatchdog = armApplyingFlagWatchdog;`.
-        // 3 (era 2): Judgment Day Fase 1 R3 sumó un RE-armado en onInitialLoad
-        // justo antes del `await validateDataIntegrity()` — el trabajo síncrono
-        // previo consume presupuesto del timer y el watchdog podía vencer a
-        // mitad de la suspensión, liberando el flag en plena sección crítica.
-        // Sigue sin armarse en el mirror (AppAttendanceCoherenceTests fija el
-        // orden exacto del re-armado dentro de onInitialLoad).
-        const calls = (APP_SRC.match(/armApplyingFlagWatchdog\s*\(\s*\)\s*;/g) || []).length;
-        testRunner.assertEquals(calls, 3,
-            'el watchdog debe armarse en los 2 paths zonales + el re-armado pre-await de onInitialLoad (R3), no en el mirror');
+    "los dos paths zonales usan una protección propia en vez de un temporizador ciego"() {
+        const start=APP_SRC.indexOf('window.updateAttendanceSubscription = function');
+        const end=APP_SRC.indexOf('// Iniciar primera suscripción',start);
+        const zonal=APP_SRC.slice(start,end);
+        testRunner.assertEquals((zonal.match(/const finishCallback=holdCallback\(\)/g)||[]).length,2,
+            'ambos callbacks adquieren su hold');
+        testRunner.assertEquals((zonal.match(/finally\s*\{\s*finishCallback\(\)/g)||[]).length,2,
+            'ambos callbacks liberan únicamente su hold');
+        testRunner.assert(!/armApplyingFlagWatchdog\(\);/.test(zonal),'no se libera una operación legítima por tiempo transcurrido');
     }
 
 });

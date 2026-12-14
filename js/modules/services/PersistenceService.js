@@ -822,6 +822,7 @@ let _dataOperationDepth = 0;
 export function beginLocalDataWipe() {
     syncFirebaseMirrorDebounced.discard();
     _localDataWipeInProgress = true;
+    if(typeof window!=='undefined')window._attendanceBatchedSaver?.cancel?.();
 }
 
 /** Restaura el guardado normal — para flujos de borrado/reemplazo que abortan. */

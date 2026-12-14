@@ -349,7 +349,7 @@ testRunner.addSuite("app.js — Coherencia de asistencia (contrato, Fase 4 Paso 
         testRunner.assert(body.includes('invalidateAllStats()'), 'debe limpiar todas las stats (bulk)');
         testRunner.assert(TOTAL_REBUILD.test(body), 'debe reconstruir el índice TOTAL (sin argumento)');
         // Orden: coherencia DESPUÉS de validateDataIntegrity (que muta in-place) y ANTES del render.
-        const vdiIdx = body.indexOf("await validateDataIntegrity('zonal-initial')");
+        const vdiIdx = body.indexOf("validateDataIntegrity('zonal-initial')");
         const cohIdx = body.search(/invalidateAllStats\(\)/);
         const renderIdx = body.indexOf('render()');
         testRunner.assert(vdiIdx !== -1 && renderIdx !== -1, 'deben existir validateDataIntegrity y render');
@@ -369,9 +369,9 @@ testRunner.addSuite("app.js — Coherencia de asistencia (contrato, Fase 4 Paso 
     "Firebase onInitialLoad reubica el reset de _isApplyingRemoteData DESPUÉS del await validateDataIntegrity y de buildAttendanceIndex (Judgment Day Fase 1 R2)"() {
         const body = between('onInitialLoad: async (allAttendance) =>', 'onModified:');
         testRunner.assert(body.length > 0, 'debe existir el cuerpo de onInitialLoad');
-        const awaitIdx = body.indexOf('await validateDataIntegrity()');
+        const awaitIdx = body.indexOf("validateDataIntegrity('zonal-initial')");
         const buildIdx = body.search(/buildAttendanceIndex\(\s*\)/);
-        const resetIdx = body.indexOf("setRemoteApplyChannel('attendance',false);", buildIdx);
+        const resetIdx = body.indexOf("finishCallback();", buildIdx);
         testRunner.assert(
             resetIdx !== -1 && awaitIdx !== -1 && buildIdx !== -1,
             'deben existir el reset del flag, el await de validateDataIntegrity y el rebuild total del índice'
@@ -395,20 +395,16 @@ testRunner.addSuite("app.js — Coherencia de asistencia (contrato, Fase 4 Paso 
     // sección crítica — reabriendo por otra vía la ventana que el fix R2 cerró.
     // Re-armar el watchdog justo antes del await le da a la sección awaiteada
     // su presupuesto completo de 4s.
-    "Firebase onInitialLoad re-arma el watchdog ANTES del await de validateDataIntegrity (Judgment Day Fase 1 R3)"() {
-        const body = between('onInitialLoad: async (allAttendance) =>', 'onModified:');
-        testRunner.assert(body.length > 0, 'debe existir el cuerpo de onInitialLoad');
-        const lastWatchdogIdx = body.lastIndexOf('armApplyingFlagWatchdog()');
-        const addLoopIdx = body.indexOf('_attendanceBatchedSaver.add(');
-        const awaitIdx = body.indexOf('await validateDataIntegrity()');
-        testRunner.assert(
-            lastWatchdogIdx !== -1 && addLoopIdx !== -1 && awaitIdx !== -1,
-            'deben existir el watchdog, el loop del BatchedSaver y el await de validateDataIntegrity'
-        );
-        testRunner.assert(
-            lastWatchdogIdx > addLoopIdx && lastWatchdogIdx < awaitIdx,
-            'debe haber un re-armado del watchdog DESPUÉS del trabajo síncrono (loop del BatchedSaver) y ANTES del await — si no, el timer de 4s puede vencer a mitad de la suspensión y liberar el flag en plena sección crítica'
-        );
+    "Firebase onInitialLoad conserva la protección propia durante validación y entrega al saver"() {
+        const body=between('onInitialLoad: async (allAttendance) =>','onModified:');
+        const acquire=body.indexOf('holdCallback()');
+        const validate=body.indexOf("validateDataIntegrity('zonal-initial')");
+        const index=body.indexOf('buildAttendanceIndex()');
+        const enqueue=body.indexOf('_attendanceBatchedSaver.add(');
+        const release=body.indexOf('finishCallback();');
+        testRunner.assert(acquire>=0 && acquire<validate && validate<index && index<enqueue && enqueue<release,
+            'la protección del callback debe cubrir validación/índice y entregar la persistencia a un hold de lote antes de liberarse');
+        testRunner.assert(/finally\s*\{\s*finishCallback\(\)/.test(body),'liberación incluso con error o cancelación');
     },
 
     "Firebase onModified mantiene coherencia GRANULAR (por empleado + bucket del día, sin total)"() {

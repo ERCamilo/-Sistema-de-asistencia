@@ -62,18 +62,22 @@ function zonalHarness(initial){
     const body=source.slice(start,source.indexOf('// Iniciar primera suscripción',start));
     const state={attendance:initial,selectedDate:new Date(2026,11,1,12),activeTab:'attendance',viewMode:'day'};
     const subscriptions=[];
+    const context={pauseRevision:0,epoch:{value:0}};
     const window={_attendanceBatchedSaver:{add:jest.fn(),isActive:true},updateEmployeeRow:jest.fn()};
     const dependencies={
         window,state,indexedDBService:db,mergeAttendanceRecords,
         FirebaseService:{subscribeToAttendanceZonal:options=>{const unsub=jest.fn();subscriptions.push({options,unsub});return unsub;}},
         _isCurrentAuthCallback:()=>true,isDownloadPaused:()=>false,isLocalDataWipeInProgress:()=>false,isDetachedRestoreSyncBlocked:()=>false,
         getDateKey:d=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-'),
-        setRemoteApplyChannel:jest.fn(),armApplyingFlagWatchdog:jest.fn(),validateDataIntegrity:jest.fn(async()=>0),debug:{log:jest.fn()},
+        acquireRemoteApplyGuard:()=>jest.fn(),getDownloadPauseRevision:()=>context.pauseRevision,
+        stampDatasetEpochOptions:()=>({__datasetEpochRef:context.epoch,__datasetEpoch:context.epoch.value}),
+        getLocalOwnerUid:()=>A,peekEntityScope:()=>({projectId:'p1'}),projectContext:{selectionRequest:0},
+        isDatasetMutationIsolationInProgress:()=>false,validateDataIntegrity:jest.fn(async()=>0),debug:{log:jest.fn()},
         invalidateAllStats:jest.fn(),buildAttendanceIndex:jest.fn(),invalidateEmployeeStats:jest.fn(),render:jest.fn(),isInitialLoad:false
     };
     new Function(...Object.keys(dependencies),body)(...Object.values(dependencies));
     window.updateAttendanceSubscription();
-    return {state,window,subscriptions,dependencies};
+    return {state,window,subscriptions,dependencies,context};
 }
 test('actual zonal initial and modified callbacks preserve the durable original and do not sanitize while recovery is active',async()=>{
     const original=record('a',8),candidate=record('a',2,200),missing=record('missing',5,200);
@@ -92,7 +96,7 @@ test('actual zonal initial and modified callbacks preserve the durable original 
     expect(h.state.attendance[key('safe')].hoursWorked).toBe(0);
     expect(h.dependencies.buildAttendanceIndex).toHaveBeenCalledWith(date);
     expect(h.window.updateEmployeeRow).toHaveBeenCalledWith('a');
-    expect(h.window._attendanceBatchedSaver.add).toHaveBeenCalledWith(date);
+    expect(h.window._attendanceBatchedSaver.add).toHaveBeenCalledWith(date,{isCurrent:expect.any(Function)});
 });
 test('actual zonal subscription keeps same range active and discards obsolete callbacks including a projection in flight',async()=>{
     const h=zonalHarness({});
@@ -137,4 +141,50 @@ test('zonal projection ordinary path still accepts a legitimate zero-hour edit a
     await h.subscriptions[0].options.onModified(date,{[key('a')]:record('a',0,300)});
     expect(h.state.attendance).toEqual({[key('a')]:record('a',0,300),[key('old',otherDate)]:unrelated});
     expect(h.dependencies.buildAttendanceIndex).toHaveBeenCalledWith(date);
+});
+
+test('actual zonal queued write is invalidated by pause ABA, epoch or project selection',async()=>{
+    const h=zonalHarness({});
+    const cb=h.subscriptions[0].options;
+    await cb.onModified(date,{[key('a')]:record('a',8)});
+    const getContext=()=>h.window._attendanceBatchedSaver.add.mock.calls.at(-1)[1].isCurrent;
+    const first=getContext();expect(first()).toBe(true);
+    h.context.pauseRevision+=2;expect(first()).toBe(false);
+    await cb.onModified(date,{[key('a')]:record('a',9,200)});
+    const second=getContext();expect(second()).toBe(true);
+    h.context.epoch.value++;expect(second()).toBe(false);
+    await cb.onModified(date,{[key('a')]:record('a',10,300)});
+    const third=getContext();expect(third()).toBe(true);
+    h.dependencies.projectContext.selectionRequest+=2;expect(third()).toBe(false);
+});
+test('valid received dates may persist after ordinary navigation; cancelled callback cannot add new dates',async()=>{
+    const h=zonalHarness({});
+    const cb=h.subscriptions[0].options;
+    await cb.onModified(date,{[key('a')]:record('a',8)});
+    const valid=h.window._attendanceBatchedSaver.add.mock.calls.at(-1)[1].isCurrent;
+    h.state.selectedDate=new Date(2027,2,1,12);h.window.updateAttendanceSubscription();
+    expect(valid()).toBe(true);
+    await cb.onModified(date,{[key('a')]:record('a',9,300)});
+    expect(h.window._attendanceBatchedSaver.add).toHaveBeenCalledTimes(1);
+});
+test('actual attendance-only batch persists selected date without touching settings, catalog or protected rows',async()=>{
+    const {createRemoteAttendanceSaver}=require('../modules/services/RemoteApplyGuard.js');
+    const original=record('a',8),other=record('other',6,100,otherDate);
+    await db.update('attendance',{...original,key:key('a')});
+    await db.update('attendance',{...other,key:key('other',otherDate)});
+    await db.update('settings',{key:'app',baseHours:10});
+    await db.update('positions',{id:'p',name:'durable'});
+    await admit({[key('a')]:record('a',2,200)});
+    const state={employees:[],positions:[{id:'p',name:'stale'}],leaders:[],
+        settings:{baseHours:8},attendance:{[key('a')]:record('a',1,300),
+            [key('safe')]:record('safe',0,300),[key('other',otherDate)]:record('other',1,300,otherDate)}};
+    const save=jest.fn(async options=>{await db.saveState(state,{...options,entityScope:{enabled:false}});return true;});
+    const saver=createRemoteAttendanceSaver({save});
+    saver.add(date,{isCurrent:()=>true});await saver.flushNow();
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(await db.get('attendance',key('a'))).toEqual({...original,key:key('a')});
+    expect(await db.get('attendance',key('safe'))).toMatchObject({hoursWorked:0});
+    expect(await db.get('attendance',key('other',otherDate))).toEqual({...other,key:key('other',otherDate)});
+    expect(await db.get('settings','app')).toEqual({key:'app',baseHours:10});
+    expect(await db.get('positions','p')).toEqual({id:'p',name:'durable'});
 });

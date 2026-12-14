@@ -1,3 +1,5 @@
+import { BatchedSaver } from '../utils/BatchedSaver.js';
+
 // All incoming domains share the legacy boolean read by PersistenceService,
 // but only the owner of a lease may release it. The boolean is a projection,
 // not an ownership token. No cloud operations are performed here.
@@ -73,5 +75,41 @@ export function createLatestRemoteApply() {
             active = op;
             return op;
         }
+    };
+}
+
+// The guard belongs to queued items, not a mutable global boolean. Context
+// predicates are evaluated again inside the remote persistence transaction.
+export function createRemoteAttendanceSaver({save,onError,...options}) {
+    let generation=0;
+    const releaseAll=items=>items.forEach(item=>item.release());
+    const saver=new BatchedSaver({
+        ...options,onError,onDiscard:releaseAll,
+        flush:async items=>{
+            try{
+                const valid=items.filter(item=>item.isCurrent());
+                if(!valid.length)return;
+                const ensureRemoteCurrent=()=>valid.every(item=>item.isCurrent());
+                const dateKeys=[...new Set(valid.map(item=>item.dateKey))];
+                const fullState=valid.some(item=>item.fullState);
+                const ok=await save({...(!fullState?{dateKeys,attendanceOnly:true}:{}),
+                    skipValidation:true,remoteApply:true,ensureRemoteCurrent});
+                if(!ok&&ensureRemoteCurrent())throw Error('No se pudo persistir el lote de asistencia remota.');
+            }finally{releaseAll(items);}
+        }
+    });
+    return {
+        add(dateKey,{isCurrent,fullState=false}){
+            if(typeof isCurrent!=='function'||!isCurrent())return;
+            const captured=generation;
+            const release=acquireRemoteApplyGuard();
+            try{saver.add({dateKey,release,fullState,isCurrent:()=>generation===captured&&isCurrent()});}
+            catch(error){release();throw error;}
+        },
+        flushNow:()=>saver.flushNow(),
+        cancel(){generation++;saver.cancel();},
+        get isActive(){return saver.isActive;},
+        get pendingCount(){return saver.pendingCount;},
+        getStats:()=>saver.getStats()
     };
 }

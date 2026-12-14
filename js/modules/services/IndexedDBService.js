@@ -2275,6 +2275,8 @@ export class IndexedDBService {
                 ? options.dateKeys.filter(Boolean)
                 : (options.dateKey ? [options.dateKey] : []);
             const isGranular = _granularDates.length > 0;
+            if(options.attendanceOnly&&(!options.remoteApply||!isGranular||options.clearFirst||options.clearAttendance))
+                throw Error('Attendance-only remote persistence requires explicit dates');
             const granularSuffixes = isGranular
                 ? _granularDates.flatMap(dateKey => [`-${dateKey}`, `_${dateKey}`])
                 : [];
@@ -2521,7 +2523,7 @@ export class IndexedDBService {
                 console.warn('🛡️ IndexedDB: guardado local obsoleto — mutación durable del dataset comprometió durante el vuelo; se detiene el guardado (attendance/settings).');
                 return stats;
             }
-            if (state.settings) {
+            if (state.settings && !options.attendanceOnly) {
                 // L3: key:'app' va DESPUÉS del spread para que un eventual
                 // state.settings.key no pise el keyPath del store.
                 if(options.remoteApply)await writeBatch('settings',[{...state.settings,key:'app'}]);

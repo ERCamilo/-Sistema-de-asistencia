@@ -96,3 +96,6 @@ I04 avance parcial: H34 reproducido y reparado entre catálogos, Caja Chica, mir
 
 ## 10. C.1b.3b.1 — temporizador del mirror
 CI del incremento anterior 49258316063 SUCCESS (8620/8620, 809 suites). I04/H35 avance: mirror con operación propia, cancelación de timer, auth/pausa/época, save y revalidación de restore antes de seguimiento; 10/10 nuevos, 367/367 focales, 40/40 SDK regresión. Pendiente C.1b.3b.2: guarda zonal por batch/contexto, serialización y cancelación de saver; C.1b.3c: atomicidad de purge/saneamiento, rutas ordinarias y timers restantes. No cerrar I04 ni #490. Limitaciones y evidencia en informe F02; CI nuevo debe verificarse sobre HEAD exacto.
+
+## 11. C.1b.3b.2 — lotes de asistencia
+CI del mirror 33ff7e0c: 8629/8630, único contrato estático del cortacircuito; reparado sin eliminar condición. Lotes serializados, lease propio por callback y fecha encolada, contexto y cancelación; dateKeys sin settings/catálogos salvo saneamiento con full save protegido. 7/7 nuevos de saver + 3 controles zonales, 389/389 focales y 40/40 SDK regresión. CI nuevo pendiente. I04 continúa abierto: siguiente C.1b.3c atomicidad de purge/saneamiento, revalidación de operaciones ordinarias, timers secundarios, fallo/reintento y E2E. I03 e I05–I09 y E01–E07 conservan pendientes. Ver informe F02 para alcance y limitaciones. Mantener #454 borrador, sin promoción.
