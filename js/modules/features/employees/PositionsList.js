@@ -12,7 +12,8 @@ import { escapeHTML } from '../../utils/Sanitize.js';
 import { html, unsafeHtml } from '../../utils/SafeHtml.js';
 import { state, stateManager } from '../../core/AppState.js';
 import { render } from '../../core/RenderManager.js';
-import { saveApplicationData, enqueueCloudPositionDelete, ensureAllAttendanceHistory } from '../../services/PersistenceService.js';
+import { saveApplicationData, enqueueCloudPositionDelete, ensureAllAttendanceHistory, stampDatasetEpochOptions } from '../../services/PersistenceService.js';
+import { getAttendanceReadContext } from '../../services/FirebaseService.js';
 import { Modal } from '../../components/Modal.js';
 import { PositionModal } from '../../ui/modals/PositionModal.js';
 import { hourlyToDaily } from '../payroll/SalaryConversion.js';
@@ -305,9 +306,7 @@ export function cleanupPositionReferences(positionId) {
     return cleaned;
 }
 
-export async function deletePosition(positionId) {
-    const pos = state.positions.find(p => p.id === positionId);
-    if (!pos) return;
+function positionBlocksDeletion(pos, checkHistory = true) {
     const hasAssigned = state.employees.some(e => (e.positions || []).includes(pos.id));
     if (pos.active || hasAssigned) {
         Modal.confirm({
@@ -320,24 +319,9 @@ export async function deletePosition(positionId) {
             type: 'warning',
             onConfirm: () => {}
         });
-        return;
+        return true;
     }
-    try {
-        await ensureAllAttendanceHistory();
-    } catch (_) {
-        Modal.confirm({
-            title: 'No se pudo verificar el historial de asistencia',
-            message: 'Comprueba la conexión o reanuda la descarga si está pausada. Después, vuelve a verificar el historial antes de eliminar la posición.',
-            confirmText: 'Reintentar verificación',
-            cancelText: 'Cancelar',
-            type: 'warning',
-            onConfirm: () => {
-                if (state.positions.includes(pos)) void deletePosition(positionId);
-            }
-        });
-        return;
-    }
-
+    if (!checkHistory) return false;
     // 🛡️ Guardia 3: días TRABAJADOS con esta posición. Eliminarla del catálogo
     // borraría sus referencias del historial (cleanupPositionReferences) y la
     // nómina/reportes viejos dejarían de resolver su nombre y tarifa. Una
@@ -353,8 +337,47 @@ export async function deletePosition(positionId) {
             type: 'warning',
             onConfirm: () => {}
         });
-        return;
+        return true;
     }
+    return false;
+}
+
+async function verifyPositionDeletionHistory(pos, isCurrent, options) {
+    try {
+        await ensureAllAttendanceHistory(options);
+        return isCurrent();
+    } catch (_) {
+        if (isCurrent()) {
+            Modal.confirm({
+                title: 'No se pudo verificar el historial de asistencia',
+                message: 'Comprueba la conexión o reanuda la descarga si está pausada. Después, vuelve a verificar el historial antes de eliminar la posición.',
+                confirmText: 'Reintentar verificación',
+                cancelText: 'Cancelar',
+                type: 'warning',
+                onConfirm: () => {
+                    if (isCurrent()) void deletePosition(pos.id);
+                }
+            });
+        }
+        return false;
+    }
+}
+
+async function confirmPositionDeletion(pos, isCurrent) {
+    if (!isCurrent() || positionBlocksDeletion(pos)) return;
+    if (!await verifyPositionDeletionHistory(pos, isCurrent, { fresh: true }) || !isCurrent() || positionBlocksDeletion(pos)) return;
+    removePosition(pos);
+}
+
+export async function deletePosition(positionId) {
+    const pos = state.positions.find(p => p.id === positionId);
+    if (!pos || positionBlocksDeletion(pos, false)) return;
+    const account = getAttendanceReadContext();
+    const scope = JSON.stringify(peekEntityScope());
+    const { __datasetEpoch: epoch } = stampDatasetEpochOptions();
+    const isCurrent = () => state.positions.includes(pos) && account === getAttendanceReadContext()
+        && scope === JSON.stringify(peekEntityScope()) && epoch === stampDatasetEpochOptions().__datasetEpoch;
+    if (!await verifyPositionDeletionHistory(pos, isCurrent) || !isCurrent() || positionBlocksDeletion(pos)) return;
 
     Modal.confirm({
         title: html`${unsafeHtml(icons.get('delete'), 'IconSystem SVG')} Eliminar Posición`,
@@ -362,7 +385,7 @@ export async function deletePosition(positionId) {
         confirmText: 'Sí, eliminar',
         cancelText: 'Cancelar',
         type: 'danger',
-        onConfirm: () => removePosition(pos)
+        onConfirm: () => confirmPositionDeletion(pos, isCurrent)
     });
 }
 

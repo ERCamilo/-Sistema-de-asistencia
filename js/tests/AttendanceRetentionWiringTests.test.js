@@ -46,7 +46,9 @@ describe('twelve-month attendance retention wiring', () => {
 
     test('destructive employee and position checks load complete history first', () => {
         expect(EMPLOYEES).toMatch(/export async function deleteEmployeeHandler[\s\S]*?await ensureAllAttendanceHistory\(\)/);
-        expect(POSITIONS).toMatch(/export async function deletePosition[\s\S]*?await ensureAllAttendanceHistory\(\)/);
+        expect(POSITIONS).toMatch(/async function verifyPositionDeletionHistory[\s\S]*?await ensureAllAttendanceHistory\(options\)/);
+        expect(POSITIONS).toMatch(/export async function deletePosition[\s\S]*?await verifyPositionDeletionHistory\([^)]*\)[\s\S]*?onConfirm: \(\) => confirmPositionDeletion/);
+        expect(POSITIONS).toMatch(/async function confirmPositionDeletion[\s\S]*?await verifyPositionDeletionHistory\(pos, isCurrent, \{ fresh: true \}\)[\s\S]*?positionBlocksDeletion\(pos\)[\s\S]*?removePosition\(pos\)/);
         expect(PERSISTENCE).toMatch(/export function ensureAllAttendanceHistory\(options\)/);
     });
 });

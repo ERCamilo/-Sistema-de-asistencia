@@ -595,6 +595,62 @@ async function checkHistoryDeletionGuard(browser, origin) {
     }
 }
 
+async function checkHistoryArrivingAtConfirmation(page, modal, id) {
+    await page.evaluate(id => window.deletePosition(id), id);
+    const confirm = page.locator(modal + ' button.btn-danger');
+    await confirm.wait();
+    await page.evaluate(async id => {
+        const { default: db } = await import('/js/modules/services/IndexedDBService.js');
+        const date = '2024-01-13';
+        await db.update('attendance', { date, key: 'emp-1-' + date, employeeId: 'emp-1',
+            present: true, hoursWorked: 10, overtimeHours: 2, selectedPosition: id, notes: 'Registro tardío' });
+    }, id);
+    await confirm.click();
+    await page.waitForSelector(modal + ' ::-p-text(tiene 1 día de asistencia registrado)');
+    assert.deepEqual(await page.evaluate(async id => {
+        const { default: db } = await import('/js/modules/services/IndexedDBService.js');
+        const state = window.App.state;
+        const [record] = await db.getAttendanceByDateRange('2024-01-13', '2024-01-13');
+        return [state.positions.some(position => position.id === id),
+            state.attendance['emp-1-2024-01-13']?.selectedPosition,
+            record.selectedPosition, record.hoursWorked, record.overtimeHours, record.notes];
+    }, id), [true, id, id, 10, 2, 'Registro tardío']);
+    await page.locator(modal + ' button::-p-text(Entendido)').click();
+    await page.waitForFunction(() => !document.querySelector('[data-modal-overlay]'));
+}
+
+async function checkPositionDeletionRevalidation(browser, origin) {
+    const context = await browser.createBrowserContext();
+    const { page, errors } = await openApp(context, origin, { width: 800, height: 844 });
+    try {
+        await prepareHistoryDeletion(page);
+        const modal = '[data-modal-overlay]:not([data-modal-closing])';
+        await checkHistoryArrivingAtConfirmation(page, modal, 'puesto-sin-historial');
+        const id = 'puesto-vacío-de-prueba';
+        await page.evaluate(async id => {
+            const { stateManager } = await import('/js/modules/core/AppState.js');
+            stateManager.silentSetState({ positions: [...window.App.state.positions, { id, name: id, active: false }] });
+            await window.deletePosition(id);
+        }, id);
+        const confirm = page.locator(modal + ' button.btn-danger');
+        await confirm.wait();
+        await page.evaluate(() => window.failFullHistory());
+        await confirm.click();
+        const retry = page.locator(modal + ' button::-p-text(Reintentar verificación)');
+        await retry.wait();
+        assert.equal(await page.$(modal + ' button.btn-danger'), null);
+        assert.equal(await page.evaluate(id => window.App.state.positions.some(position => position.id === id), id), true);
+        await page.evaluate(() => window.restoreHistoryRead());
+        await retry.click();
+        await confirm.click();
+        await page.waitForFunction(id => !window.App.state.positions.some(position => position.id === id), {}, id);
+        assert.deepEqual(errors, []);
+        console.log('POSITION_DELETION_REVALIDATION_PASS');
+    } finally {
+        await context.close();
+    }
+}
+
 async function checkDates(page) {
     const result = await page.evaluate(async () => {
         const { getDateKey } = await import('/js/modules/utils/DateUtils.js');
@@ -930,6 +986,7 @@ async function checkRichRecords(browser, origin) {
         await checkAttendanceResize(browser, origin);
         await checkFailedLocalAttendanceRead(browser, origin);
         await checkHistoryDeletionGuard(browser, origin);
+        await checkPositionDeletionRevalidation(browser, origin);
         await checkRichRecords(browser, origin);
         await checkDateButtons560(browser, origin);
     } finally {

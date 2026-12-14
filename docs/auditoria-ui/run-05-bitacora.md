@@ -235,3 +235,10 @@ El build 2026.1213.043006 de la versión 1.7.191 pasó 8280 pruebas de Jest y la
 El build 2026.1213.191517 pasó 8287 pruebas de Jest, 19 comprobaciones de Chromium y axe-core de Asistencia a 320, 390 y 1440 px con texto al 100 % y al 200 %.
 
 Repetición de diagnóstico S9 con Chromium a CPU 4×, 560 empleados, 1440×844 y dos columnas. En tres recorridos por modo, las medianas fueron 36,3 FPS para tarjetas normales y 39,3 FPS para compactas. No se muestrearon cuadros vacíos en los seis recorridos. Se alcanzó la última ficha y su marca persistió tras recargar. Esta medición confirma que aún falta cumplir 60 FPS sostenidos.
+
+### Confirmación del borrado de puestos
+
+- La confirmación inicia una lectura nueva del historial completo, incluso si otra lectura está en curso, y comprueba las asignaciones y el estado del puesto antes de quitarlo. La acción se invalida si cambian la sesión, la obra o el conjunto de datos.
+- Chromium comprobó la confirmación con una asistencia añadida a IndexedDB después de abrir el diálogo. El puesto y la referencia se preservaron junto con las 10 h, 2 h extras y la nota. Una lectura fallida al confirmar volvió a bloquear el borrado, y el reintento exigió una confirmación nueva antes de permitir borrar el puesto sintético sin historial.
+
+El build 2026.1214.050625 pasó 8288 pruebas de Jest y las 19 comprobaciones de Chromium. La revisión final confirmó el historial incorporado durante el diálogo, la lectura fallida al confirmar y el reintento con un diálogo nuevo. Axe-core no detectó infracciones en Asistencia a 320, 390 y 1440 px con texto al 100 % y al 200 %.

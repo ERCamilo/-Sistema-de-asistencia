@@ -124,3 +124,24 @@ test('does not mutate state or IndexedDB when the cloud read fails', async () =>
     expect(deps.writeAttendance).not.toHaveBeenCalled();
     expect(deps.persistRecords).not.toHaveBeenCalled();
 });
+
+
+test('confirming a deletion reads again even if an earlier full history request is pending', async () => {
+    const key = 'e2-2026-01-09';
+    const history = { [key]: { employeeId: 'e2', date: '2026-01-09', hoursWorked: 10, updatedAt: 20 } };
+    let finishEarlier;
+    const fetchRange = jest.fn()
+        .mockImplementationOnce(() => new Promise(resolve => { finishEarlier = resolve; }))
+        .mockResolvedValueOnce(history);
+    const { loader, getAttendance } = makeHarness({ fetchRange });
+    const earlier = loader.ensureAll();
+    try {
+        const confirmed = loader.ensureAll({ fresh: true });
+        expect(fetchRange).toHaveBeenCalledTimes(2);
+        await expect(confirmed).resolves.toMatchObject({ dateKeys: ['2026-01-09', '2026-01-10'] });
+    } finally {
+        finishEarlier({});
+        await earlier;
+    }
+    expect(getAttendance()[key]).toMatchObject({ hoursWorked: 10 });
+});

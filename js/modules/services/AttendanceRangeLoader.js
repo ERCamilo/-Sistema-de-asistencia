@@ -72,8 +72,8 @@ export function createAttendanceRangeLoader({
             inFlight.set(key, request);
             return request;
         },
-        ensureAll({ allowLocalHistory = false } = {}) {
-            const key = '*:' + allowLocalHistory;
+        ensureAll({ allowLocalHistory = false, fresh = false } = {}) {
+            const key = fresh ? Symbol() : '*:' + allowLocalHistory;
             if (inFlight.has(key)) return inFlight.get(key);
             const request = load(null, null, { requireComplete: true, allowLocalHistory }).finally(() => inFlight.delete(key));
             inFlight.set(key, request);
