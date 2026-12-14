@@ -87,3 +87,6 @@ Decisión de alcance: #494 termina la conservación acotada, no el protocolo glo
 
 ## 7. Actualización posterior al corte — C.1b.2b.1
 I01/I02: #494 MERGED por fast-forward a #454, 5b2cbc37; CI del padre 49251158327 aprobado. I03 avance parcial: proyección de asistencia zonal y cancelación de callbacks, 9/9 nuevas, 340/340 focales; detalles en FIREBASE_PARTIAL_ENTITY_SYNC_397.md. No se cierra I03: falta carga explícita por rango y merge durable de #493, además de I04 y posteriores. Se conserva el orden y los bloqueos del inventario. No abrir otro PR para este incremento si el HEAD del padre sigue intacto.
+
+## 8. C.1b.2b.2 — avance durable-first
+I03: recepción zonal ya certificada en CI 49255942830 (8598/8598). Carga explícita incorpora merge transaccional con cola de restore y proyección previa a memoria, revision de pausa de #493, conserva lectura local y bloquea contexto obsoleto. 11/11 nuevos; 341/341 focales, 40/40 SDK regresión. El nuevo CI se verifica sobre HEAD exacto. I03 no cerrado: quedan contratos de cobertura de rango/UI #493, descarga manual y certificar concurrencia; I04 guard echo/timer/saneamiento es siguiente incremento de costo medio y beneficio crítico. No duplicar #493 ni elevar a main/pre-produccion. Informe F02 contiene RED/GREEN, limitaciones y costos.

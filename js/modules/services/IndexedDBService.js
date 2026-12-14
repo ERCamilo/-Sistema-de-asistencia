@@ -1103,12 +1103,12 @@ export class IndexedDBService {
      */
     // Apply the synchronous memory projection while the readonly transaction
     // still owns the queue/store snapshot. No awaited UI work in the callback.
-    async withRemoteRestoreProjection(fields,apply,{isCurrent=()=>true}={}){
+    async withRemoteRestoreProjection(fields,apply,{isCurrent=()=>true,localOnly=false}={}){
         if(!Array.isArray(fields)||fields.some(field=>!['employees','positions','leaders','settings','attendance'].includes(field))||
             typeof apply!=='function')throw TypeError('Invalid remote projection');
         const identity=captureWriterAuth(),owner=getLocalOwnerUid();
-        const current=()=>isCurrent()&&getLocalOwnerUid()===owner&&(!owner||owner===identity.expectedUid)&&
-            (identity.expectedUid?_isCapturedAuthCurrent(identity):captureWriterAuth().expectedUid==null);
+        const current=()=>isCurrent()&&getLocalOwnerUid()===owner&&(!owner||owner===identity.expectedUid||localOnly&&!identity.expectedUid)&&
+            (identity.expectedUid?_isCapturedAuthCurrent(identity):captureWriterAuth().expectedUid==null&&captureWriterAuth().expectedGeneration===identity.expectedGeneration);
         const stale=()=>Object.assign(Error('Remote projection session changed'),{code:'stale-session'});
         if(!current())throw stale();
         await this.init();
@@ -1244,6 +1244,78 @@ export class IndexedDBService {
                         write.onerror=()=>abort(write.error);
                         count++;
                     }
+                }catch(error){abort(error);}
+            };
+        });
+    }
+
+    // Reuse #493's durable-first range merge, with restore admission in the
+    // SAME transaction. The index also recovers protected legacy aliases.
+    async mergeAttendanceRange(records,merge,isCurrent,{startDate=null,endDate=null}={}){
+        const identity=captureWriterAuth(),owner=getLocalOwnerUid();
+        const current=()=>isCurrent()&&!this._isDatasetEpochStale()&&getLocalOwnerUid()===owner&&
+            (identity.expectedUid?(!owner||owner===identity.expectedUid)&&_isCapturedAuthCurrent(identity):
+                captureWriterAuth().expectedUid==null&&captureWriterAuth().expectedGeneration===identity.expectedGeneration);
+        const stale=()=>Object.assign(Error('Attendance range context changed'),{code:'stale-session'});
+        if(!current())throw stale();
+        await this.init();
+        if(!current())throw stale();
+        return new Promise((resolve,reject)=>{
+            const tx=this.db.transaction(['attendance','mainSyncOutbox'],'readwrite');
+            const store=tx.objectStore('attendance');
+            let failure,result;
+            const abort=error=>{failure=failure||error;try{tx.abort();}catch(_){}};
+            tx.onabort=()=>reject(failure||tx.error||Error('Attendance range aborted'));
+            tx.onerror=()=>{failure=failure||tx.error;};
+            tx.oncomplete=()=>current()?resolve(result):reject(stale());
+            const queue=tx.objectStore('mainSyncOutbox').getAll();
+            queue.onerror=()=>abort(queue.error);
+            queue.onsuccess=()=>{
+                try{
+                    if(!current())throw stale();
+                    const protectedRecord=protectedRestoreRecords(queue.result,'attendance',owner);
+                    const range=startDate&&endDate?IDBKeyRange.bound(startDate,endDate):
+                        startDate?IDBKeyRange.lowerBound(startDate):endDate?IDBKeyRange.upperBound(endDate):null;
+                    const read=store.index('date').getAll(range);
+                    read.onerror=()=>abort(read.error);
+                    read.onsuccess=()=>{try{
+                        if(!current())throw stale();
+                        const committed=new Map(read.result.map(row=>[row.key,row]));
+                        const suppressedKeys=new Set();
+                        const inRange=row=>{const day=row.date||String(row.key).slice(-10);return (!startDate||day>=startDate)&&(!endDate||day<=endDate);};
+                        const incoming=records.filter(inRange);
+                        // Point-read aliases with missing/invalid date index values,
+                        // rather than accidentally overwriting a durable record.
+                        const missing=incoming.filter(row=>!committed.has(row.key));
+                        let pending=missing.length;
+                        const apply=()=>{
+                            if(!current())throw stale();
+                            for(const row of incoming){
+                                const old=committed.get(row.key);
+                                if(protectedRecord(row)||old&&protectedRecord(old)){
+                                    suppressedKeys.add(row.key);continue;
+                                }
+                                if(old&&!inRange(old))throw Error('Attendance key belongs to another range');
+                                const next=merge(old,row);
+                                if(!next||next.key!==row.key)throw Error('Invalid merged attendance key');
+                                const write=store.put(this._serializeForIDB(next));
+                                write.onerror=()=>abort(write.error);
+                                write.onsuccess=()=>{if(!current())abort(stale());};
+                                committed.set(row.key,next);
+                            }
+                            result={records:[...committed.values()].filter(inRange),suppressedKeys:[...suppressedKeys]};
+                        };
+                        if(!pending){apply();return;}
+                        for(const row of missing){
+                            const point=store.get(row.key);
+                            point.onerror=()=>abort(point.error);
+                            point.onsuccess=()=>{try{
+                                if(!current())throw stale();
+                                if(point.result)committed.set(row.key,point.result);
+                                if(!--pending)apply();
+                            }catch(error){abort(error);}};
+                        }
+                    }catch(error){abort(error);}};
                 }catch(error){abort(error);}
             };
         });

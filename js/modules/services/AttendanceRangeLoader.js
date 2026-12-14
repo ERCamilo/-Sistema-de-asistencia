@@ -19,12 +19,17 @@ export function createAttendanceRangeLoader({
     writeAttendance,
     persistRecords,
     onApplied = () => {},
+    isCurrent = () => true,
+    publishCommitted = null,
     now = Date.now
 }) {
     const inFlight = new Map();
 
     async function load(startDate, endDate) {
+        const check = () => { if (!isCurrent()) throw Object.assign(Error('Cambió el contexto del rango de asistencia.'),{code:'stale-session'}); };
+        check();
         const remote = await fetchRange(startDate, endDate);
+        check();
         const merged = mergeAttendanceRecords(readAttendance(), remote);
         const accessedAt = now();
         const touched = [];
@@ -35,15 +40,36 @@ export function createAttendanceRangeLoader({
             if ((startDate && date < startDate) || (endDate && date > endDate)) continue;
             const accessed = { ...record, lastAccessed: accessedAt };
             merged[key] = accessed;
-            touched.push({ key, ...accessed });
+            touched.push({ ...accessed, key });
             if (date) dateKeys.add(date);
         }
 
-        writeAttendance(merged);
-        await persistRecords(touched);
+        // Publish only after durable success. The protected production path
+        // reprojects against the latest restore queue before touching memory.
+        const persisted = publishCommitted
+            ? await persistRecords(touched,startDate,endDate)
+            : await persistRecords(touched);
+        check();
+        let count=touched.length;
+        if (publishCommitted) {
+            const published=await publishCommitted(persisted,startDate,endDate);
+            check();
+            dateKeys.clear();
+            const actual=Array.isArray(published)?published:persisted.records;
+            count=actual.length;
+            for (const record of actual) if (record.date) dateKeys.add(record.date);
+        } else {
+            const latest = readAttendance();
+            const committed = Object.fromEntries((Array.isArray(persisted)?persisted:touched).map(r=>[r.key,r]));
+            const applied = mergeAttendanceRecords(latest,committed);
+            for (const key of Object.keys(committed)) {
+                applied[key] = {...applied[key],lastAccessed:Math.max(latest[key]?.lastAccessed||0,committed[key].lastAccessed||0)};
+            }
+            writeAttendance(applied);
+        }
         const sortedDateKeys = [...dateKeys].sort();
         onApplied(sortedDateKeys);
-        return { count: touched.length, dateKeys: sortedDateKeys };
+        return { count, dateKeys: sortedDateKeys };
     }
 
     return {

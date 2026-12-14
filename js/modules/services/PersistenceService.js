@@ -10,6 +10,7 @@ import { buildAttendanceIndex, invalidateEmployeeStats, invalidateAllStats } fro
 import FirebaseService from './FirebaseService.js';
 import { auth } from '../data/firebase.js';
 import { getLocalOwnerUid } from './LocalDataOwner.js';
+import { captureWriterAuth } from './WriterAuthContext.js';
 import { PayrollClosureRepository } from '../features/payroll/PayrollClosureRepository.js';
 import {payrollPaymentEvidence,assertPayrollPaymentEvidence} from '../features/payroll/PayrollClosureMerge.js';
 import indexedDBService from './IndexedDBService.js';
@@ -22,7 +23,7 @@ import { backfillNestedIds } from './LoanIdBackfill.js';
 import { SyncStatus } from './SyncStatus.js';
 import { recordEntitiesSyncOk } from './EntitiesSyncStamp.js';
 import { saveOutcomeNotifier } from './SaveOutcomeNotifier.js';
-import { SYNC_PAUSE_ENABLED, isSyncPaused } from './SyncPauseService.js';
+import { SYNC_PAUSE_ENABLED, isSyncPaused, isDownloadPaused, getDownloadPauseRevision } from './SyncPauseService.js';
 import { shouldAttemptAutoSnapshot } from './AutoSnapshotPolicy.js';
 import { MainSyncStore, initMainSyncLifecycle } from './MainSyncStore.js';
 import { createMirrorCadence, getMirrorCadenceMs } from './MirrorCadence.js';
@@ -121,46 +122,82 @@ function isDatasetMutationIsolationInProgress() {
     return _fullImportIsolationDepth > 0 || _projectRepairIsolationDepth > 0;
 }
 
-let _attendanceRangeLoaderEpoch = -1;
+let _attendanceRangeLoaderKey;
 let _attendanceRangeLoader = null;
 
+// #493 durable-first merge, retaining local recovery metadata.
+function mergeDurableAttendanceRecord(stored,incoming) {
+    const {key}=incoming;
+    const merged=mergeAttendanceRecords(stored?{[key]:stored}:{},{[key]:incoming});
+    return {...merged[key],key,lastAccessed:Math.max(stored?.lastAccessed||0,incoming.lastAccessed||0),
+        ...(stored?.recoveryProtected===true?{recoveryProtected:true}:{})};
+}
+function attendanceRangeContext(){
+    return JSON.stringify([_datasetEpochRef.value,captureWriterAuth(),getLocalOwnerUid(),
+        peekEntityScope(),isDownloadPaused(),getDownloadPauseRevision(),isDetachedRestoreSyncBlocked()]);
+}
+
 function _getAttendanceRangeLoader() {
-    const currentEpoch = _datasetEpochRef.value;
-    if (!_attendanceRangeLoader || _attendanceRangeLoaderEpoch !== currentEpoch) {
-        _attendanceRangeLoaderEpoch = currentEpoch;
-        const capturedEpoch = currentEpoch;
+    const key=attendanceRangeContext();
+    if (!_attendanceRangeLoader || _attendanceRangeLoaderKey !== key) {
+        _attendanceRangeLoaderKey=key;
+        const identity=captureWriterAuth(),owner=getLocalOwnerUid();
+        const localOnly=!identity.expectedUid||isDownloadPaused()||isDetachedRestoreSyncBlocked();
+        const isCurrent=()=>key===attendanceRangeContext()&&
+            (!identity.expectedUid||!owner||identity.expectedUid===owner)&&
+            !isDatasetMutationIsolationInProgress()&&!isLocalDataWipeInProgress();
+        const check=()=>{if(!isCurrent())throw Object.assign(Error('Cambió el contexto del rango de asistencia.'),{code:'stale-session'});};
         _attendanceRangeLoader = createAttendanceRangeLoader({
-            // La retención solo libera memoria: el historial local sigue en
-            // IndexedDB y puede ser la única copia (dispositivo sin sincronizar).
-            // Se lee primero lo local y la nube se combina cuando responde.
+            isCurrent,
             fetchRange: async (startDate, endDate) => {
+                check();
                 const local = {};
-                let localRecords = [];
-                try {
-                    localRecords = await indexedDBService.getAttendanceByDateRange(startDate, endDate);
-                } catch (_) { /* sin lectura local: solo la nube, como antes */ }
+                const localRecords = await indexedDBService.getAttendanceByDateRange(startDate, endDate);
+                check();
                 for (const record of localRecords || []) {
                     if (record?.key) local[record.key] = record;
                 }
+                if(localOnly)return local;
                 let remote = {};
                 try {
                     remote = await FirebaseService.getAttendanceRange(startDate, endDate);
                 } catch (error) {
                     if (!Object.keys(local).length) throw error;
                 }
+                check();
                 return mergeAttendanceRecords(local, remote);
             },
             readAttendance: () => state.attendance || {},
             writeAttendance: attendance => {
-                if (_datasetEpochRef.value !== capturedEpoch || isDatasetMutationIsolationInProgress() || isLocalDataWipeInProgress()) return;
+                check();
                 stateManager.silentSetState({ attendance });
             },
-            persistRecords: records => {
-                if (_datasetEpochRef.value !== capturedEpoch || isDatasetMutationIsolationInProgress() || isLocalDataWipeInProgress()) return;
-                return indexedDBService.batchUpdate('attendance', records);
+            persistRecords: (records,startDate,endDate) =>
+                indexedDBService.mergeAttendanceRange(records,mergeDurableAttendanceRecord,isCurrent,{startDate,endDate}),
+            publishCommitted: async (result,startDate,endDate) => {
+                check();
+                let published;
+                await indexedDBService.withRemoteRestoreProjection(['attendance'],projection=>{
+                    check();
+                    const suppressed=new Set(result.suppressedKeys);
+                    const latest=Object.fromEntries(Object.entries(state.attendance||{}).filter(([k])=>!suppressed.has(k)));
+                    const committed=Object.fromEntries(result.records.map(row=>[row.key,row]));
+                    const attendance=projection.attendance(latest,committed,mergeAttendanceRecords,{startDate,endDate});
+                    for(const row of result.records){
+                        if(!attendance[row.key]||projection.protects('attendance',row))continue;
+                        attendance[row.key]={...attendance[row.key],
+                            lastAccessed:Math.max(attendance[row.key].lastAccessed||0,row.lastAccessed||0)};
+                    }
+                    stateManager.silentSetState({attendance});
+                    published=Object.entries(attendance).filter(([k,r])=>{
+                        const day=attendanceDateForRecord(k,r);
+                        return day&&(!startDate||day>=startDate)&&(!endDate||day<=endDate);
+                    }).map(([,r])=>r);
+                },{isCurrent,localOnly:!identity.expectedUid});
+                return published;
             },
             onApplied: () => {
-                if (_datasetEpochRef.value !== capturedEpoch || isDatasetMutationIsolationInProgress() || isLocalDataWipeInProgress()) return;
+                check();
                 invalidateAllStats();
                 buildAttendanceIndex();
             }

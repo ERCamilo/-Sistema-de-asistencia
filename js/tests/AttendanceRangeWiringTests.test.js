@@ -27,7 +27,9 @@ describe('attendance range loading wiring', () => {
     test('PersistenceService merges explicit ranges and re-caches them in attendance IndexedDB', () => {
         expect(PERSISTENCE).toContain('createAttendanceRangeLoader({');
         expect(PERSISTENCE).toContain('FirebaseService.getAttendanceRange(startDate, endDate)');
-        expect(PERSISTENCE).toContain("indexedDBService.batchUpdate('attendance', records)");
+        expect(PERSISTENCE).toContain('indexedDBService.mergeAttendanceRange(records,mergeDurableAttendanceRecord,isCurrent,{startDate,endDate})');
+        expect(PERSISTENCE).toContain("indexedDBService.withRemoteRestoreProjection(['attendance']");
+        expect(PERSISTENCE).toContain('publishCommitted: async');
         expect(PERSISTENCE).toMatch(/export function ensureAttendanceRange\(startDate, endDate\)/);
     });
 
