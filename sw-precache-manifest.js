@@ -436,6 +436,7 @@ self.SW_PRECACHE_MANIFEST = [
     "./js/modules/services/PettyCashLiveSync.js",
     "./js/modules/services/PettyCashLiveSyncCoordinator.js",
     "./js/modules/services/PettyCashRepository.js",
+    "./js/modules/services/PositionPurgeSafety.js",
     "./js/modules/services/PositionRepository.js",
     "./js/modules/services/PositionsLiveSync.js",
     "./js/modules/services/ProjectBackupManifest.js",

@@ -1,3 +1,4 @@
+import {collectPositionReferences} from './PositionPurgeSafety.js';
 import { createIntegrityRound } from './diagnostics/IntegrityDiagnostics.js';
 /**
  * 💾 PersistenceService.js - Central de Persistencia
@@ -2233,33 +2234,47 @@ export async function testConflictedRestore() {
 // Puestos fusionados por nombre cuyo registro local aún existe en IndexedDB.
 // El guardado normal solo escribe (no borra), así que sin esta purga el
 // duplicado volvía en cada arranque y se fusionaba y encolaba otra vez.
-const _mergedPositionIdsPendingLocalDelete = new Set();
+const _mergedPositionIdsPendingLocalDelete = new Map();
 
 /**
  * Borra de IndexedDB los puestos ya fusionados. Solo después de guardar el
  * remapeo, y solo si nada en memoria los sigue usando.
  * @returns {Promise<number>} cuántos se borraron
  */
-export async function purgeMergedPositionsFromLocalStore() {
-    if (_mergedPositionIdsPendingLocalDelete.size === 0) return 0;
-    const inUse = new Set((state.positions || []).map(pos => String(pos?.id)));
-    for (const emp of state.employees || []) {
-        for (const id of emp?.positions || []) inUse.add(String(id));
-        for (const id of Object.keys(emp?.positionSalaries || {})) inUse.add(String(id));
-    }
-    let removed = 0;
-    for (const id of [..._mergedPositionIdsPendingLocalDelete]) {
-        if (inUse.has(id)) continue;
-        try {
-            await indexedDBService.delete('positions', id);
+export async function purgeMergedPositionsFromLocalStore({isCurrent=()=>true}={}) {
+    if (!_mergedPositionIdsPendingLocalDelete.size) return 0;
+    const candidates=[];
+    for(const [id,candidate] of _mergedPositionIdsPendingLocalDelete){
+        if(!candidate.isCurrent()){
             _mergedPositionIdsPendingLocalDelete.delete(id);
-            removed++;
-        } catch (error) {
-            console.warn(`⚠️ No se pudo borrar el puesto fusionado ${id} del dispositivo:`, error?.message || error);
+            continue;
         }
+        candidates.push(candidate);
     }
-    if (removed) debug.log(`🧹 ${removed} puesto(s) duplicado(s) ya fusionado(s) borrado(s) del dispositivo.`);
-    return removed;
+    if(!candidates.length)return 0;
+    const memorySurface=()=>[state.positions,state.employees,state.attendance,state.settings,state.tempAssignments];
+    const referenced=collectPositionReferences(memorySurface(),new Set(candidates.map(candidate=>String(candidate.position.id))));
+    const eligible=candidates.filter(candidate=>!referenced.has(String(candidate.position.id)));
+    if(!eligible.length)return 0;
+    const byId=new Map(eligible.map(candidate=>[String(candidate.position.id),candidate]));
+    const current=()=>isCurrent()&&eligible.every(candidate=>candidate.isCurrent())&&
+        !isLocalDataWipeInProgress()&&!isDatasetMutationIsolationInProgress();
+    const stillUnused=id=>current()&&_mergedPositionIdsPendingLocalDelete.get(id)===byId.get(id)&&
+        !collectPositionReferences(memorySurface(),new Set([id])).has(id);
+    try{
+        const removed=await indexedDBService.purgeMergedPositions(eligible,{isCurrent:current,stillUnused});
+        for(const id of removed){
+            if(_mergedPositionIdsPendingLocalDelete.get(id)===byId.get(id))_mergedPositionIdsPendingLocalDelete.delete(id);
+        }
+        if(removed.length)debug.log(`🧹 ${removed.length} puesto(s) duplicado(s) sin referencias durables borrado(s) del dispositivo.`);
+        // Local proof is NOT proof that other devices have no references.
+        // Automatic cloud hard-delete is intentionally deferred to the
+        // explicit deletion/review protocol (#362–364).
+        return removed.length;
+    }catch(error){
+        if(current())console.warn('⚠️ No se pudo comprobar la purga de puestos fusionados:',error?.message||error);
+        return 0;
+    }
 }
 
 /**
@@ -2305,13 +2320,24 @@ export function sanitizePositions(state) {
             uniquePositions.push(pos);
         } else {
             // Duplicado por NOMBRE → fusionar al master, conservando el id
-            // estable del master. El doc del duplicado queda obsoleto → encolar
-            // su borrado de la subcolección remota (positions/{id}).
+            // estable del master. El doc del duplicado queda obsoleto →
+            // revisar su retirada local; la baja remota requiere evidencia propia.
             const masterId = masterIdByKey.get(dedupKey);
             idMap.set(pos.id, masterId);
             if (pos.id && pos.id !== masterId) {
-                enqueueCloudPositionDelete(pos.id);
-                _mergedPositionIdsPendingLocalDelete.add(String(pos.id));
+                // No destructive cloud operation from a name match alone.
+                // Retain the exact source snapshot and dataset identity for
+                // local proof after the remapped records have been persisted.
+                const identity=captureWriterAuth(),owner=getLocalOwnerUid();
+                const dataset=stampDatasetEpochOptions();
+                const position=JSON.parse(JSON.stringify(pos));
+                _mergedPositionIdsPendingLocalDelete.set(String(pos.id),{
+                    position,masterId,
+                    isCurrent:()=>getLocalOwnerUid()===owner&&
+                        dataset.__datasetEpochRef.value===dataset.__datasetEpoch&&
+                        captureWriterAuth().expectedUid===identity.expectedUid&&
+                        captureWriterAuth().expectedGeneration===identity.expectedGeneration
+                });
             }
             hasChanges = true;
             console.log(`🔗 Fusionando duplicado por nombre: ${pos.name} (${pos.id} -> ${masterId})`);

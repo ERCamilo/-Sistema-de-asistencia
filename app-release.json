@@ -11,7 +11,8 @@
         "La carga de períodos verifica el contexto y la persistencia local antes de publicar los registros, respetando las restauraciones pendientes y la pausa de descarga.",
         "Las aplicaciones remotas de distintos módulos ya no liberan entre sí la protección contra reenvíos.",
         "El mirror cancela guardados diferidos obsoletos y comprueba la restauración antes del saneamiento.",
-        "Los lotes de asistencia se guardan en serie, con protección propia y contexto vigente."
+        "Los lotes de asistencia se guardan en serie, con protección propia y contexto vigente.",
+        "La retirada local de puestos fusionados comprueba referencias durables, condiciones y restauraciones pendientes."
       ]
     },
     {

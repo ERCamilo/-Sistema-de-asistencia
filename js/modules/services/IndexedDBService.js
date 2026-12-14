@@ -1,3 +1,4 @@
+import {collectPositionReferences,samePositionSnapshot,samePositionTerms} from './PositionPurgeSafety.js';
 import {captureWriterAuth,_isCapturedAuthCurrent} from './WriterAuthContext.js';
 import {payrollPaymentEvidence,assertPayrollPaymentEvidence} from '../features/payroll/PayrollClosureMerge.js';
 import {createRestorePlan,inspectRestorePlan} from './RestorePlan.js';
@@ -1215,6 +1216,76 @@ export class IndexedDBService {
     // Deferred remote persistence shares the restore queue transaction.
     // A read-then-write outside this transaction would race another tab's
     // recovery admission. Ordinary local edits retain their existing path.
+    // Prove that the duplicate is still the same durable record and is
+    // unused, while holding the same transaction as restore admission.
+    async purgeMergedPositions(candidates,{isCurrent=()=>true,stillUnused=()=>true}={}){
+        const identity=captureWriterAuth(),owner=getLocalOwnerUid();
+        const current=()=>isCurrent()&&!this._isDatasetEpochStale()&&getLocalOwnerUid()===owner&&
+            (!identity.expectedUid||!owner||identity.expectedUid===owner)&&
+            (identity.expectedUid?_isCapturedAuthCurrent(identity):
+                captureWriterAuth().expectedUid==null&&captureWriterAuth().expectedGeneration===identity.expectedGeneration);
+        const stale=()=>Object.assign(Error('Position purge context changed'),{code:'stale-session'});
+        if(!current())throw stale();
+        if(!candidates.length)return [];
+        await this.init();
+        if(!current())throw stale();
+        const ids=new Set(candidates.map(item=>String(item.position.id)));
+        // Include durable history absent from the current in-memory range.
+        const referenceStores=['employees','attendance','payrollClosures','settings','projectPayrollConfigs',
+            'miniAttendanceInbox','miniAttendanceAliases','miniAttendanceAliasAudit','attendanceSubmissionInbox','miniAttendanceConsolidations'];
+        return new Promise((resolve,reject)=>{
+            const tx=this.db.transaction(['positions','mainSyncOutbox',...referenceStores],'readwrite');
+            const removed=[],used=new Set();
+            let failure;
+            const abort=error=>{failure=failure||error;try{tx.abort();}catch(_){}};
+            const check=()=>{if(!current())throw stale();};
+            tx.onerror=()=>{failure=failure||tx.error;};
+            tx.onabort=()=>reject(failure||tx.error||Error('Position purge aborted'));
+            tx.oncomplete=()=>current()?resolve(removed):reject(stale());
+            const queue=tx.objectStore('mainSyncOutbox').getAll();
+            queue.onerror=()=>abort(queue.error);
+            queue.onsuccess=()=>{try{
+                check();
+                const pending=queue.result.filter(row=>['pending','dead'].includes(row.status)&&
+                    (!owner||!row.ownerUid||row.ownerUid===owner));
+                // Any unresolved restoration can change reference ownership.
+                if(pending.some(row=>row.restoreId))return;
+                collectPositionReferences(pending,ids,used);
+                let remaining=referenceStores.length;
+                const scanPositions=()=>{
+                    check();
+                    const store=tx.objectStore('positions');
+                    const read=store.getAll();
+                    read.onerror=()=>abort(read.error);
+                    read.onsuccess=()=>{try{
+                        check();
+                        const byId=new Map(read.result.map(row=>[String(row.id),row]));
+                        for(const {position,masterId} of candidates){
+                            const id=String(position.id),master=byId.get(String(masterId)),row=byId.get(id);
+                            if(!row||!master||id===String(masterId)||ids.has(String(masterId))||used.has(id)||
+                                !stillUnused(id)||!samePositionSnapshot(row,this._serializeForIDB(position))||
+                                row.projectId!==master.projectId||master.deletedAt!=null||!samePositionTerms(row,master)||
+                                String(row.name||'').trim().toLowerCase()!==String(master.name||'').trim().toLowerCase())continue;
+                            const del=store.delete(row.id);
+                            del.onerror=()=>abort(del.error);
+                            del.onsuccess=()=>{try{check();if(!stillUnused(id))throw Error('Position reference changed during purge');removed.push(id);}catch(error){abort(error);}};
+                        }
+                    }catch(error){abort(error);}};
+                };
+                for(const name of referenceStores){
+                    const cursor=tx.objectStore(name).openCursor();
+                    cursor.onerror=()=>abort(cursor.error);
+                    cursor.onsuccess=()=>{try{
+                        check();
+                        const row=cursor.result;
+                        if(row){collectPositionReferences(row.value,ids,used);row.continue();}
+                        else if(!--remaining)scanPositions();
+                    }catch(error){abort(error);}};
+                }
+            }catch(error){abort(error);}};
+        });
+    }
+
     async batchUpdateRemote(storeName,records,ensureCurrent=null){
         if(!records?.length||this._isDatasetEpochStale())return 0;
         const owner=getLocalOwnerUid();

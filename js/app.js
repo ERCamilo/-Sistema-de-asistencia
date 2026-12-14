@@ -8153,7 +8153,13 @@ function _initOutgoingConflictGuard() {
         }
 
         // 1.1 Unificar puestos y limpiar IDs (Migración Opción A)
-        if (sanitizePositions(state)) {
+        let initialPositionSanitized=false;
+        try{
+            await indexedDBService.withRemoteRestoreProjection([],projection=>{
+                if(!projection.active)initialPositionSanitized=sanitizePositions(state);
+            },{localOnly:!auth.currentUser,isCurrent:()=>!isLocalDataWipeInProgress()&&!isDatasetMutationIsolationInProgress()});
+        }catch(error){console.warn('Se difiere la sanitización inicial de puestos:',error);}
+        if (initialPositionSanitized) {
             // Remapeo de positionId in-place afecta positionSalaries (claves de pago por
             // puesto) → invalidar stats. Sin buildAttendanceIndex (no cambian claves/fechas).
             invalidateAllStats();
@@ -8646,7 +8652,7 @@ function _initOutgoingConflictGuard() {
                             recoveryActive=recoveryActive||projection.active;
                         },{isCurrent:mirrorCurrent});
                         if(!mirrorCurrent()||recoveryActive)return;
-                        await purgeMergedPositionsFromLocalStore();
+                        await purgeMergedPositionsFromLocalStore({isCurrent:mirrorCurrent});
                         if(!mirrorCurrent())return;
                         let validation=null;
                         await indexedDBService.withRemoteRestoreProjection([],projection=>{

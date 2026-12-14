@@ -427,11 +427,13 @@ testRunner.addSuite("app.js — Coherencia de asistencia (contrato, Fase 4 Paso 
     // Patrón: if (sanitizePositions(state)) { invalidateAllStats(); ... } — SIN buildAttendanceIndex
     // (remapeo in-place de positionId: afecta positionSalaries → stats, pero no claves/fechas).
     "los callers guardados de sanitizePositions invalidan stats (sin rebuild de índice)"() {
-        const guarded = (SRC.match(/if \(sanitizePositions\(state\)\)/g) || []).length;
+        const guarded = (SRC.match(/if \((?:initialPositionSanitized|sanitizePositions\(state\))\)/g) || []).length;
         testRunner.assertEquals(guarded, 2, 'deben existir los 2 callers guardados (init + mirror-sync)');
-        const withInvalidate = (SRC.match(/if \(sanitizePositions\(state\)\) \{[\s\S]{0,300}?invalidateAllStats\(\)/g) || []).length;
+        testRunner.assert(/withRemoteRestoreProjection\(\[\],projection=>\{\s*if\(!projection.active\)initialPositionSanitized=sanitizePositions\(state\)/.test(SRC),
+            'el saneamiento inicial debe comprobar la cola de restauración antes de remapear');
+        const withInvalidate = (SRC.match(/if \((?:initialPositionSanitized|sanitizePositions\(state\))\) \{[\s\S]{0,300}?invalidateAllStats\(\)/g) || []).length;
         testRunner.assertEquals(withInvalidate, 2, 'ambos callers guardados deben invalidar todas las stats');
-        const withRebuild = (SRC.match(/if \(sanitizePositions\(state\)\) \{[\s\S]{0,300}?buildAttendanceIndex\(/g) || []).length;
+        const withRebuild = (SRC.match(/if \((?:initialPositionSanitized|sanitizePositions\(state\))\) \{[\s\S]{0,300}?buildAttendanceIndex\(/g) || []).length;
         testRunner.assertEquals(withRebuild, 0, 'NO debe haber buildAttendanceIndex en los sanitize callers (no cambian claves)');
     },
 
