@@ -1,0 +1,3 @@
+# Conservación de ausencias #361 / #381
+Base exacta 9ab49908 (#454). Recuperación de d09b6726 limitada a EmployeesIncomingMerge, CatalogIncomingMerge, sus pruebas de contrato y la batería original DeletionAbsencePreservation. Se conservan bajas explícitas y merges LWW. No modifica el mirror principal, ni garantiza retención durable de tombstones, ni protocolo de bajas.
+RED 0/15 -> GREEN 15/15 (blob ac64cd2f7f973c9b9e12b1357ca1b2e73ff386bc); focal 180/180; retención #359 21/24. Suite general 8568/8569, 803/804; único EB34 ya existente (catálogo de obras no sembrado, diagnosticado en copia temporal, sin cambiar sello). Originales de las seis auditorías #454 intactos. No hay nueva validación SDK real ni E2E.
