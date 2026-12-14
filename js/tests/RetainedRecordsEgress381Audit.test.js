@@ -124,3 +124,23 @@ test('explicit full wipe clears registry and invalidates its already-captured li
     expect(cb).not.toHaveBeenCalled();
     expect(()=>assertObservedEntityCanWrite('leader','old',false,A)).not.toThrow();
 });
+test.each([
+    ['employees',EmployeeRepository],
+    ['positions',PositionRepository],
+    ['leaders',LeaderRepository]
+])('mixed server snapshot of %s records preserves confirmed provenance without treating pending local IDs as confirmed',async(_kind,repo)=>{
+    // Query metadata includes a pending write elsewhere in the collection.
+    // The independent server-confirmed document still has valid provenance.
+    const mixed={
+        metadata:{fromCache:false,hasPendingWrites:true},
+        forEach:visit=>{
+            visit({id:'confirmed',metadata:{fromCache:false,hasPendingWrites:false},data:()=>live('confirmed')});
+            visit({id:'pending',metadata:{fromCache:false,hasPendingWrites:true},data:()=>live('pending')});
+        }
+    };
+    getDocs.mockResolvedValueOnce(mixed);
+    expect((await repo.loadAll()).map(x=>x.id)).toEqual(['confirmed','pending']);
+    await expect(repo.saveOne(live('confirmed'),{mergeRemote:true})).rejects.toMatchObject({code:'failed-precondition',reviewReason:'observed-missing'});
+    await repo.saveOne(live('pending'),{mergeRemote:true});
+    expect(writes.map(x=>x.id)).toEqual(['pending']);
+});

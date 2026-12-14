@@ -53,10 +53,12 @@ export function isObservedEntityBlock(error) {
 // A cache-only or pending local snapshot cannot establish cloud provenance.
 // Only acknowledged document identities are recorded, never payloads.
 export function observeConfirmedCloudSnapshot(kind, snapshot, uid) {
-    if (snapshot?.metadata?.fromCache !== false || snapshot.metadata.hasPendingWrites !== false || typeof snapshot.forEach !== 'function') return;
+    // A pending write elsewhere in a server-backed query does not invalidate
+    // the confirmed documents in that query. Check provenance per document.
+    if (snapshot?.metadata?.fromCache !== false || typeof snapshot.forEach !== 'function') return;
     const records = [];
     snapshot.forEach(doc => {
-        if (doc.metadata?.hasPendingWrites !== false) return;
+        if (doc.metadata?.hasPendingWrites !== false || doc.metadata?.fromCache === true) return;
         const data = typeof doc.data === 'function' ? doc.data() : doc;
         if (data) records.push({id:doc.id ?? data.id});
     });

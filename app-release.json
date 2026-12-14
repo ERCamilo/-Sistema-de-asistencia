@@ -7,7 +7,7 @@
       "title": "Conservación ante respuestas incompletas",
       "items": [
         "Se conservan empleados, puestos y líderes omitidos en respuestas remotas; la ausencia no acredita una baja. Las entidades granulares previamente observadas que ya no existen requieren revisión antes de volver a publicarse.",
-        "La carga remota inicial fusiona registros por identidad y conserva la información local si falla la lectura de una colección granular."
+        "La carga remota inicial fusiona registros por identidad y conserva la información local si falla la lectura de una colección granular. Se distingue la evidencia por documento cuando una consulta contiene escrituras pendientes."
       ]
     },
     {
