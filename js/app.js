@@ -8745,10 +8745,6 @@ function _initOutgoingConflictGuard() {
                 // ⚡ OPTIMIZACIÓN ZONAL & FASE 3: Suscripción Dinámica por Rango
                 window.updateAttendanceSubscription = function () {
                     if (!_isCurrentAuthCallback()) return;
-                    if (window._attendanceUnsubscribe) {
-                        window._attendanceUnsubscribe();
-                    }
-
                     // Calcular rango: Mes actual +- 1 mes para suavidad
                     const date = new Date(state.selectedDate);
                     const startOfMonth = new Date(date.getFullYear(), date.getMonth() - 1, 1);
@@ -8758,10 +8754,15 @@ function _initOutgoingConflictGuard() {
                     const endDate = getDateKey(endOfMonth);
 
                     // Evitar suscripciones redundantes si el rango no ha cambiado significativamente
-                    if (state._currentSubRange === `${startDate}_${endDate}`) return;
-                    state._currentSubRange = `${startDate}_${endDate}`;
-
-                    window._attendanceUnsubscribe = FirebaseService.subscribeToAttendanceZonal({
+                    const range = `${startDate}_${endDate}`;
+                    if (window._attendanceUnsubscribe && state._currentSubRange === range) return;
+                    window._attendanceUnsubscribe?.();
+                    state._currentSubRange = range;
+                    let active = true;
+                    const current = () => active && state._currentSubRange === range &&
+                        _isCurrentAuthCallback() && !isDownloadPaused() &&
+                        !isLocalDataWipeInProgress() && !isDetachedRestoreSyncBlocked();
+                    const unsubscribe = FirebaseService.subscribeToAttendanceZonal({
                         startDate,
                         endDate,
                         // Judgment Day Fase 1 R1: validateDataIntegrity() es ahora async
@@ -8769,25 +8770,25 @@ function _initOutgoingConflictGuard() {
                         // callback pasa a async/await. subscribeToAttendanceZonal invoca
                         // onInitialLoad(allAttendance) fire-and-forget (no espera su retorno).
                         onInitialLoad: async (allAttendance) => {
-                            if (!_isCurrentAuthCallback()) return;
-                            if (isDownloadPaused()) {
-                                debug.log('⏸️ Descarga pausada — carga inicial de asistencia ignorada.');
+                            if (!current()) return;
+                            let recoveryActive = false;
+                            try {
+                                await indexedDBService.withRemoteRestoreProjection(['attendance'],projection=>{
+                                    recoveryActive = projection.active;
+                                    const local = {...state.attendance};
+                                    if (!recoveryActive) {
+                                        for (const record of Object.values(allAttendance)) delete local[record.employeeId];
+                                    }
+                                    const next = projection.attendance(local,allAttendance,mergeAttendanceRecords,{startDate,endDate});
+                                    window._isApplyingRemoteData = true;
+                                    armApplyingFlagWatchdog();
+                                    state.attendance = next;
+                                },{isCurrent:current});
+                            } catch (error) {
+                                if (current()) console.warn('No se pudo proyectar asistencia inicial:',error);
                                 return;
                             }
-                            window._isApplyingRemoteData = true;
-                            armApplyingFlagWatchdog(); // R3: red de seguridad si el flush no corre
-
-                            // 🛡️ LIMPIEZA DE ESTADO: Eliminar claves "cortas" (solo id) o inconsistentes
-                            // Deben quedar claves con formato: employeeId-dateKey
-                            const entries = Object.entries(allAttendance);
-                            entries.forEach(([key, record]) => {
-                                const shortKey = record.employeeId;
-                                if (state.attendance[shortKey]) {
-                                    delete state.attendance[shortKey];
-                                }
-                            });
-
-                            state.attendance = mergeAttendanceRecords(state.attendance, allAttendance); // U3: merge LWW por-registro
+                            if (!current()) return;
                             // ⚡ Persistir asistencia remota usando BatchedSaver
                             // (acumula con onModified si llegan también en ráfaga)
                             Object.keys(allAttendance).forEach(key => {
@@ -8809,16 +8810,13 @@ function _initOutgoingConflictGuard() {
                             // a MITAD de la sección crítica, reabriendo la ventana que el
                             // fix R2 cerró. Re-armar acá le da presupuesto completo.
                             armApplyingFlagWatchdog();
-                            const attendanceFixes = await validateDataIntegrity('zonal-initial');
-                            if (!_isCurrentAuthCallback()) {
-                                window._isApplyingRemoteData = false;
-                                return;
-                            }
+                            const attendanceFixes = recoveryActive ? 0 : await validateDataIntegrity('zonal-initial');
+                            if (!current()) return;
                             if (attendanceFixes > 0) {
                                 debug.log(`🛡️ Zonal initial load: ${attendanceFixes} orphan(s) sanitized in attendance`);
                                 // Use a one-tick delay so the flag clears first via BatchedSaver
                                 setTimeout(() => {
-                                    if (!window._isApplyingRemoteData) {
+                                    if (current() && !window._isApplyingRemoteData) {
                                         saveApplicationData({ force: true, diagnosticReason: 'post-integrity' });
                                     }
                                 }, 600);
@@ -8850,28 +8848,34 @@ function _initOutgoingConflictGuard() {
 
                             if (!isInitialLoad) render();
                         },
-                        onModified: (dateKey, records) => {
-                            if (!_isCurrentAuthCallback()) return;
-                            if (isDownloadPaused()) {
-                                debug.log(`⏸️ Descarga pausada — modificación de asistencia [${dateKey}] ignorada.`);
+                        onModified: async (dateKey, records) => {
+                            if (!current() || dateKey < startDate || dateKey > endDate) return;
+                            let affected = Object.values(records);
+                            try {
+                                await indexedDBService.withRemoteRestoreProjection(['attendance'],projection=>{
+                                    const local = {...state.attendance};
+                                    if (!projection.active) {
+                                        for (const record of affected) delete local[record.employeeId];
+                                    }
+                                    const next = projection.attendance(local,records,mergeAttendanceRecords,{startDate:dateKey,endDate:dateKey});
+                                    if (projection.active) {
+                                        // A retained durable row may have been omitted from the remote snapshot.
+                                        affected = [...affected,...Object.values(local).filter(r=>r.date===dateKey),
+                                            ...Object.values(next).filter(r=>r.date===dateKey)];
+                                    }
+                                    window._isApplyingRemoteData = true;
+                                    armApplyingFlagWatchdog();
+                                    state.attendance = next;
+                                },{isCurrent:current});
+                            } catch (error) {
+                                if (current()) console.warn('No se pudo proyectar asistencia remota:',error);
                                 return;
                             }
-                            window._isApplyingRemoteData = true;
-                            armApplyingFlagWatchdog(); // R3: red de seguridad si el flush no corre
-
-                            // 🛡️ LIMPIEZA DE ESTADO: Evitar duplicidad si Firebase envía claves incoherentes
-                            Object.values(records).forEach(record => {
-                                const shortKey = record.employeeId;
-                                if (state.attendance[shortKey]) {
-                                    delete state.attendance[shortKey];
-                                }
-                            });
-
-                            state.attendance = mergeAttendanceRecords(state.attendance, records); // U3: merge LWW por-registro
+                            if (!current()) return;
                             // Una sola fecha (hot path por tick) → coherencia GRANULAR:
                             // invalidar solo los empleados tocados (por employeeId, NO split de clave)
                             // y reconstruir el bucket de ESTE día. NUNCA invalidateAllStats acá.
-                            Object.values(records).forEach(r => { if (r.employeeId) invalidateEmployeeStats(r.employeeId); });
+                            affected.forEach(r => { if (r.employeeId) invalidateEmployeeStats(r.employeeId); });
                             buildAttendanceIndex(dateKey);
                             // ⚡ Persistir vía BatchedSaver: si llegan N dateKeys en ráfaga
                             // (típico al arrancar), todos se persisten con una sola escritura.
@@ -8879,7 +8883,7 @@ function _initOutgoingConflictGuard() {
 
                             // Actualización Zonal
                             const selectedDateKey = getDateKey(state.selectedDate);
-                            const recordList = Object.values(records);
+                            const recordList = [...new Map(affected.map(record=>[record.employeeId,record])).values()];
 
                             if (dateKey === selectedDateKey && state.activeTab === 'attendance' && state.viewMode === 'day') {
                                 recordList.forEach(record => {
@@ -8898,6 +8902,12 @@ function _initOutgoingConflictGuard() {
                             }
                         }
                     });
+                    window._attendanceUnsubscribe = () => {
+                        if (!active) return;
+                        active = false;
+                        unsubscribe?.();
+                        if (state._currentSubRange === range) state._currentSubRange = null;
+                    };
                 };
 
                 // Iniciar primera suscripción

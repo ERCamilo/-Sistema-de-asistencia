@@ -412,9 +412,11 @@ testRunner.addSuite("app.js — Coherencia de asistencia (contrato, Fase 4 Paso 
     },
 
     "Firebase onModified mantiene coherencia GRANULAR (por empleado + bucket del día, sin total)"() {
-        const body = between('onModified: (dateKey, records) =>', 'Iniciar primera suscripción');
-        // Cap 3400 (era 3200): cuerpo medido en 3200; el límite detecta anchors demasiado amplios.
-        testRunner.assert(body.length > 0 && body.length < 3400, 'el cuerpo de onModified debe acotarse bien');
+        const body = between('onModified: async (dateKey, records) =>', 'Iniciar primera suscripción');
+        // The async projection and cancellation wrapper are part of this handler now.
+        testRunner.assert(body.length > 0 && body.length < 4600, 'el cuerpo de onModified debe acotarse bien');
+        testRunner.assert(body.includes("withRemoteRestoreProjection(['attendance']"), 'debe proyectar asistencia protegida antes de actualizar memoria');
+        testRunner.assert(body.includes('if (!current()) return;'), 'debe descartar una suscripción obsoleta');
         testRunner.assert(body.includes('buildAttendanceIndex(dateKey)'), 'debe reconstruir GRANULAR el bucket del día');
         testRunner.assert(body.includes('invalidateEmployeeStats('), 'debe invalidar stats por empleado tocado');
         // Negativos: hot path → NUNCA bulk ni rebuild total.

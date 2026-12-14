@@ -84,3 +84,6 @@ Comandos (desde worktree aislado):
 - CI anterior verde: https://github.com/ERCamilo/-Sistema-de-asistencia/actions/runs/49238957292. Informe complementario: ABSENCE_PRESERVATION_381_ON_454.md. Los logs /tmp de A2 son auxiliares, no único respaldo de resultados.
 
 Decisión de alcance: #494 termina la conservación acotada, no el protocolo global de eliminación ni todo Firebase 360. Mantener tickets pendientes, ramas de trabajadores y main/pre-produccion sin cambios en esta entrega. No fusionar automáticamente.
+
+## 7. Actualización posterior al corte — C.1b.2b.1
+I01/I02: #494 MERGED por fast-forward a #454, 5b2cbc37; CI del padre 49251158327 aprobado. I03 avance parcial: proyección de asistencia zonal y cancelación de callbacks, 9/9 nuevas, 340/340 focales; detalles en FIREBASE_PARTIAL_ENTITY_SYNC_397.md. No se cierra I03: falta carga explícita por rango y merge durable de #493, además de I04 y posteriores. Se conserva el orden y los bloqueos del inventario. No abrir otro PR para este incremento si el HEAD del padre sigue intacto.

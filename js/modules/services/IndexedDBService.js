@@ -46,7 +46,7 @@ function hasCompetingRestoreWrite(rows,row,store,id){
 // Protect durable records, not the unadmitted candidate payload. Match
 // attendance by business identity as well as primary key (legacy aliases).
 function protectedRestoreRecords(rows,storeName,owner){
-    const keys=new Set(),identities=new Set();
+    const keys=new Set(),identities=new Set(),dates=new Set();
     const attendanceIdentity=record=>JSON.stringify([String(record?.employeeId??''),String(record?.date??'')]);
     for(const row of rows){
         if(!row.restoreId||!['pending','dead'].includes(row.status)||(owner&&row.ownerUid&&row.ownerUid!==owner))continue;
@@ -55,12 +55,14 @@ function protectedRestoreRecords(rows,storeName,owner){
         }else if(row.kind==='daily'&&storeName==='attendance'){
             for(const [key,item] of Object.entries(row.records||{})){
                 keys.add(key);identities.add(attendanceIdentity(item));
+                if(typeof item?.date==='string'&&item.date)dates.add(item.date);
             }
         }else if(storeName==='settings'&&['settings','mirror'].includes(row.kind))keys.add('app');
     }
     const matches=record=>keys.has(String(storeName==='attendance'||storeName==='settings'?record.key:record.id))||
         (storeName==='attendance'&&identities.has(attendanceIdentity(record)));
     matches.active=keys.size>0||identities.size>0;
+    matches.keys=keys;matches.dates=dates;
     return matches;
 }
 
@@ -1102,7 +1104,7 @@ export class IndexedDBService {
     // Apply the synchronous memory projection while the readonly transaction
     // still owns the queue/store snapshot. No awaited UI work in the callback.
     async withRemoteRestoreProjection(fields,apply,{isCurrent=()=>true}={}){
-        if(!Array.isArray(fields)||fields.some(field=>!['employees','positions','leaders','settings'].includes(field))||
+        if(!Array.isArray(fields)||fields.some(field=>!['employees','positions','leaders','settings','attendance'].includes(field))||
             typeof apply!=='function')throw TypeError('Invalid remote projection');
         const identity=captureWriterAuth(),owner=getLocalOwnerUid();
         const current=()=>isCurrent()&&getLocalOwnerUid()===owner&&(!owner||owner===identity.expectedUid)&&
@@ -1144,6 +1146,26 @@ export class IndexedDBService {
                                 for(const item of durable.get(field)||[])if(!Number.isFinite(item.deletedAt))byId.set(String(item.id),item);
                                 return [...byId.values()];
                             },
+                            attendance:(local,incoming,merge,{startDate=null,endDate=null}={})=>{
+                                const protectedRecord=predicates.get('attendance');
+                                if(!protectedRecord||typeof merge!=='function')throw Error('Unrequested attendance projection');
+                                const inRange=(key,record)=>{
+                                    const date=record?.date||String(key).slice(-10);
+                                    return (!startDate||date>=startDate)&&(!endDate||date<=endDate);
+                                };
+                                const protectedEntry=(key,record)=>protectedRecord({...record,key});
+                                const safeLocal=Object.fromEntries(Object.entries(local||{}).filter(([key,record])=>
+                                    !inRange(key,record)||!protectedEntry(key,record)));
+                                const safeIncoming=Object.fromEntries(Object.entries(incoming||{}).filter(([key,record])=>
+                                    inRange(key,record)&&!protectedEntry(key,record)));
+                                const merged=merge(safeLocal,safeIncoming);
+                                // Restore from durable rows, including explicit zero-hour/tombstone
+                                // records. Never display an unadmitted candidate from the queue.
+                                for(const item of durable.get('attendance')||[]){
+                                    if(inRange(item.key,item))merged[item.key]=item;
+                                }
+                                return merged;
+                            },
                             settings:(local,incoming)=>{
                                 if(!predicates.get('settings')?.active)return {...local,...incoming};
                                 const row=durable.get('settings')?.find(item=>item.key==='app');
@@ -1157,13 +1179,33 @@ export class IndexedDBService {
                     };
                     if(!remaining){publish();return;}
                     for(const [field,matches] of needed){
-                        const read=tx.objectStore(field).getAll();
-                        read.onerror=()=>abort(read.error);
-                        read.onsuccess=()=>{try{
+                        const store=tx.objectStore(field);
+                        const finish=records=>{
                             if(!current())throw stale();
-                            durable.set(field,read.result.filter(matches));
+                            durable.set(field,records.filter(matches));
                             if(!--remaining)publish();
-                        }catch(error){abort(error);}};
+                        };
+                        if(field==='attendance'){
+                            // Only read protected keys and affected dates (legacy aliases),
+                            // never scan the complete attendance history on every snapshot.
+                            const requests=[...matches.keys].map(key=>store.get(key));
+                            for(const date of matches.dates)requests.push(store.index('date').getAll(date));
+                            const found=new Map();let pending=requests.length;
+                            if(!pending){finish([]);continue;}
+                            for(const read of requests){
+                                read.onerror=()=>abort(read.error);
+                                read.onsuccess=()=>{try{
+                                    if(!current())throw stale();
+                                    const rows=Array.isArray(read.result)?read.result:[read.result];
+                                    for(const item of rows)if(item)found.set(item.key,item);
+                                    if(!--pending)finish([...found.values()]);
+                                }catch(error){abort(error);}};
+                            }
+                        }else{
+                            const read=store.getAll();
+                            read.onerror=()=>abort(read.error);
+                            read.onsuccess=()=>{try{finish(read.result);}catch(error){abort(error);}};
+                        }
                     }
                 }catch(error){abort(error);}
             };
