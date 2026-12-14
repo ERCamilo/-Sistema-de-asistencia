@@ -1018,10 +1018,10 @@ class FirebaseService {
      * @param {object|null} parentDoc El doc users/{uid}/data/current
      * @returns {Promise<Array>}
      */
-    async loadEmployeesIfMigrated(parentDoc) {
+    async loadEmployeesIfMigrated(parentDoc, {includeDeleted=false} = {}) {
         const version = parentDoc?.schemaVersion;
         if (typeof version === 'number' && version >= 2) {
-            return await EmployeeRepository.loadAll();
+            return await EmployeeRepository.loadAll({includeDeleted});
         }
         // Modelo viejo: confiar en el arreglo legacy.
         return Array.isArray(parentDoc?.employees) ? parentDoc.employees : [];

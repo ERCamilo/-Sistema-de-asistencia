@@ -83,7 +83,7 @@ import { EmployeesLiveSync } from './modules/services/EmployeesLiveSync.js';
 import { handleRemoteSettings } from './modules/services/SettingsLiveSync.js';
 import { isDetachedRestoreSyncBlocked } from './modules/services/DetachedRestoreGuard.js';
 import { isMergedAway } from './modules/features/employees/EmployeeMergeRegistry.js';
-import { mergeIncomingEmployees, resetIncomingMergeBaseline } from './modules/services/EmployeesIncomingMerge.js';
+import { mergeIncomingEmployees, resetIncomingMergeBaseline, projectIncomingMirrorRoster } from './modules/services/EmployeesIncomingMerge.js';
 import { translateError } from './modules/services/ErrorTranslator.js';
 import { logError, getAllErrors, formatErrorLogAsText } from './modules/services/ErrorLog.js';
 import { recordSanitizeRound } from './modules/services/SanitizeLoopBreaker.js';
@@ -8517,7 +8517,7 @@ function _initOutgoingConflictGuard() {
                         remoteData,
                         isDemo: !!state.usingDemoData,
                         migrate: (rd, opts) => FirebaseService.migrateIfNeeded(rd, opts),
-                        loadEmployees: (rd) => FirebaseService.loadEmployeesIfMigrated(rd),
+                        loadEmployees: (rd) => FirebaseService.loadEmployeesIfMigrated(rd,{includeDeleted:true}),
                         loadPositions: (rd) => FirebaseService.loadPositionsIfMigrated(rd),
                         loadLeaders: (rd) => FirebaseService.loadLeadersIfMigrated(rd)
                     });
@@ -8540,9 +8540,8 @@ function _initOutgoingConflictGuard() {
                     const projectionCurrent=()=>_isCurrentAuthCallback()&&!isDownloadPaused()&&!isLocalDataWipeInProgress()&&!isDetachedRestoreSyncBlocked();
                     await indexedDBService.withRemoteRestoreProjection(['employees','positions','leaders','settings'],projection=>{
                         restoreProjectionActive=projection.active;
-                        const newEmployees=projection.entities('employees',state.employees,dedup(loaderResult.employees || state.employees));
-                        const newPositions=projection.entities('positions',state.positions,dedup(loaderResult.positions || remoteData.positions || state.positions));
-                        const newLeaders=projection.entities('leaders',state.leaders,dedup(loaderResult.leaders || remoteData.leaders || state.leaders));
+                        const {employees:newEmployees,positions:newPositions,leaders:newLeaders}=
+                            projectIncomingMirrorRoster(projection,state,loaderResult,isMergedAway);
                         const newSettings=projection.settings(state.settings,remoteData.settings);
                         if(!projection.settingsProtected){
                             const effectiveSchemaVersion=loaderResult.migrated?TARGET_SCHEMA_VERSION:

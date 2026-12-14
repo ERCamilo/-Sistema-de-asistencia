@@ -118,10 +118,13 @@ testRunner.addSuite("app.js — Cableado de migración (Fase 4.1)", {
     },
 
     "subscribeToChanges usa loaderResult.employees en vez de remoteData.employees"() {
-        // Buscamos el bloque cerca de "newEmployees = dedup(loaderResult"
         testRunner.assert(
-            /loaderResult\.employees/.test(appSource),
-            "state.employees debe poblarse con loaderResult.employees (no remoteData.employees directo)"
+            /projectIncomingMirrorRoster\(projection,state,loaderResult,isMergedAway\)/.test(appSource),
+            "El mirror debe fusionar el resultado del loader mediante la proyección protegida"
+        );
+        testRunner.assert(
+            /loadEmployeesIfMigrated\(rd,\{includeDeleted:true\}\)/.test(appSource),
+            "El mirror debe recibir las marcas explícitas de baja"
         );
     }
 

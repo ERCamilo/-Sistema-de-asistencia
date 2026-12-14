@@ -25,6 +25,7 @@
  */
 
 import { mergeEmployees } from './EmployeeMerge.js';
+import { mergeIncomingPositions, mergeIncomingLeaders } from './CatalogIncomingMerge.js';
 
 /**
  * Fusiona la lista local de empleados con el snapshot entrante de Firestore.
@@ -69,6 +70,19 @@ export function mergeIncomingEmployees(localEmployees, incomingEmployees) {
 /** Utilidad de test: reinicia la línea de base entre casos. */
 export function resetIncomingMergeBaseline() {
     // Compatibilidad con pruebas anteriores: no existe línea de base borradora.
+}
+
+// Mirror/startup uses the same per-record policies as granular listeners.
+// Duplicate absorption belongs to the dedicated employee listener.
+export function projectIncomingMirrorRoster(projection, local, incoming, isMergedAway = () => false) {
+    const list = items => Array.isArray(items) ? items : [];
+    const employees = list(incoming.employees);
+    const deferIds = new Set(employees.filter(e=>e?.mergedIntoId || isMergedAway(e?.id)).map(e=>String(e.id)));
+    return {
+        employees: projection.entities('employees', list(local.employees), employees, mergeIncomingEmployees, {deferIds}),
+        positions: projection.entities('positions', list(local.positions), list(incoming.positions), mergeIncomingPositions),
+        leaders: projection.entities('leaders', list(local.leaders), list(incoming.leaders), mergeIncomingLeaders)
+    };
 }
 
 export default mergeIncomingEmployees;
