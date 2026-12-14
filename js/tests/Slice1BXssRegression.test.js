@@ -120,7 +120,7 @@ describe('Slice 1B — Cierre XSS en Vistas Principales y Fallback (REQ-R1B-01 .
             activeProjectName: XSS_NAME,
             activeTab: 'constructor'
         }));
-        assertNoInjectedXss(host, { allowImgSelector: '.header-p2p-app-icon' });
+        assertNoInjectedXss(host, { allowImgSelector: '.header-p2p-app-icon, .header-logo > img[src="./icon.svg"]' });
         expect(host.querySelector('.company-name')?.textContent).toBe(XSS_NAME);
         expect(host.querySelector('.header-project-name')?.textContent).toBe(XSS_NAME);
         expect(host.querySelector('.header-context-sub')).toBeNull();
@@ -133,7 +133,7 @@ describe('Slice 1B — Cierre XSS en Vistas Principales y Fallback (REQ-R1B-01 .
         };
         DOMDiff.apply(host, Header({ companyName: 'Constructora', activeTab: 'attendance' }));
         assertNoInjectedXss(host, {
-            allowImgSelector: '.header-p2p-app-icon, .header-user-avatar-img',
+            allowImgSelector: '.header-p2p-app-icon, .header-user-avatar-img, .header-logo > img[src="./icon.svg"]',
             allowOnAttrs: [['onerror', 'this.remove()']]
         });
         expect(host.querySelector('.header-user-avatar-img')?.getAttribute('src'))

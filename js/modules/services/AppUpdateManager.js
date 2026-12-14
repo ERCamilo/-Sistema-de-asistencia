@@ -131,6 +131,7 @@ function createReleaseManager(options) {
         dialogOpen = options.show('news', entries, policy.APP_VERSION, closeNews, apply);
     }
     function showUpdate(manual = false) {
+        if (!manual && options.notifyOnly) return;
         if (dialogOpen || !incoming || (!manual && (!options.canShow() || (options.prepareRelease && preparation.phase !== 'ready')))) return;
         if (!manual && !policy.shouldPromptForUpdate({ hasController: true, currentVersion: policy.APP_VERSION,
             availableVersion: incoming.version, lastPromptedVersion: deferred })) return;
@@ -205,6 +206,6 @@ function createReleaseManager(options) {
         flight = performCheck().finally(() => { flight = null; manualCheck = false; }); return flight;
     }
     const controllerChanged = hadController => hadController ? check(false, true) : Promise.resolve();
-    return { boot, check, flush, showNews, controllerChanged, apply, repair, reloadSafely, cancelOperation, getState, retry: () => prepareIncoming(true) };
+    return { boot, check, flush, showAvailable: () => showUpdate(true), showNews, controllerChanged, apply, repair, reloadSafely, cancelOperation, getState, retry: () => prepareIncoming(true) };
 }
 export { createReleaseManager };

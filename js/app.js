@@ -5,7 +5,8 @@ import './modules/utils/DelegatedEvents.js'; // REQ-R2A-03
 import { APP_VERSION } from './modules/config/AppVersion.js';
 import { createLazyModule, openLazyModule } from './modules/utils/LazyModule.js';
 import { downloadFirestoreTracking, firestoreTracker } from './modules/services/diagnostics/FirestoreTracking.js';
-import { startAppUpdates } from './modules/ui/AppUpdates.js';
+import { connectHeaderNotices, refreshLoanNotices, refreshNotices } from './modules/ui/HeaderMenus.js';
+import { startAppUpdates, availableReleaseVersion, openAvailableRelease } from './modules/ui/AppUpdates.js';
 import { readPayrollClosuresForBackup, payrollClosureRestoreOptions } from './modules/features/payroll/PayrollClosureBackup.js';
 import { beginFullImportIsolation, endFullImportIsolation, resumeSuspendedSaveOptions, beginLocalDataWipe, isLocalDataWipeInProgress } from './modules/services/PersistenceService.js';
 import { installCrossTabDatasetGuard } from './modules/services/CrossTabDatasetGuard.js';
@@ -14,6 +15,7 @@ import { saveApplicationData, saveToIndexedDB, loadApplicationData, validateData
 import { hydrateApplicationAndInitializeWeather } from './modules/core/StartupOrchestrator.js';
 import { attendanceSyncTracker } from './modules/services/AttendanceSyncTracker.js';
 import { BatchedSaver, shouldReleaseApplyingFlag } from './modules/utils/BatchedSaver.js';
+import { accountShortcuts } from './modules/ui/HeaderMenus.js';
 import { Header } from './modules/ui/Header.js';
 import { syncBackToTop, getAttendanceScrollOffset, scrollAttendanceToTop } from './modules/ui/BackToTop.js';
 import { DOMDiff } from './modules/utils/DOMDiff.js';
@@ -74,7 +76,7 @@ import { openVoiceAttendanceEmployee } from './modules/features/voice/VoiceAtten
 import { getTotalDue as voiceLoanTotal, generateInstallmentSchedule as voiceLoanSchedule, validateLoanInput as validateVoiceLoan, round2 as roundVoiceMoney } from './modules/features/loans/LoansService.js';
 import { getAccountSummary as voiceAccountSummary } from './modules/features/loans/LoanAccount.js';
 import { selectLoansEmployee as selectVoiceLoansEmployee } from './modules/features/loans/LoansSelection.js';
-import { openVoiceAccountPaymentDraft, registerNewAccountLoan, laUseClassicView, laSetTab } from './modules/features/loans/LoanAccountController.js';
+import { openPortfolioNotice, openVoiceAccountPaymentDraft, registerNewAccountLoan, laUseClassicView, laSetTab } from './modules/features/loans/LoanAccountController.js';
 import { getAccountPayPeriods } from './modules/features/loans/LoanAccountView.js';
 import { previousVoiceInterest } from './modules/features/voice/VoiceLoanDraft.js';
 import { _payrollClosureRepositoryInternals } from './modules/features/payroll/PayrollClosureRepository.js';
@@ -228,7 +230,7 @@ import {
 } from './modules/features/export/ExportController.js';
 import { registerP2PRosterGlobals } from './modules/features/p2p/P2PRosterBoot.js';
 import { registerProjectSetupGlobals } from './modules/features/projects/ProjectsUI.js';
-import { registerProjectReconciliationGlobals, renderProjectReconciliationBanner, refreshProjectReconciliationSnapshot, getProjectReconciliationSnapshot } from './modules/features/projects/ProjectReconciliationStatus.js';
+import { registerProjectReconciliationGlobals, refreshProjectReconciliationSnapshot, getProjectReconciliationSnapshot } from './modules/features/projects/ProjectReconciliationStatus.js';
 import { EmployeeProfileModal, syncProfileToMaster, registerLegacyGlobals as registerProfileGlobals } from './modules/features/profile/index.js';
 import { migrateAllAdvances } from './modules/features/loans/LoanAdvanceMigration.js';
 import { registerLoansGlobals } from './modules/features/loans/LoansRuntime.js';
@@ -3893,6 +3895,48 @@ registerNotesGlobals();
 registerExportGlobals();
 registerProjectSetupGlobals();
 registerProjectReconciliationGlobals();
+window.openAvailableRelease = openAvailableRelease;
+connectHeaderNotices({
+    scope: () => JSON.stringify([window.currentUser?.uid, peekEntityScope()]),
+    reconciliation: getProjectReconciliationSnapshot,
+    version: availableReleaseVersion,
+    async loans() {
+        const scope = peekEntityScope();
+        const employees = (state.employees || []).filter(emp => entityInScope(emp, scope));
+        if (!employees.some(emp => emp.loans?.length)) return [];
+        const { buildPortfolioModel, portfolioNotices } = await import('./modules/features/loans/LoanPortfolioView.js');
+        return portfolioNotices(buildPortfolioModel(employees));
+    },
+    openLoan(key) {
+        const ledger = state.loansLedger;
+        if (ledger?.showAddForm || ledger?.account?.modal || ledger?.showPaymentFormForLoan || ledger?.showSettingsModal) {
+            NotificationSystem.info('Cierra el formulario de préstamos antes de abrir la revisión.');
+            return;
+        }
+        const scope = JSON.stringify([window.currentUser?.uid, peekEntityScope()]);
+        const go = () => {
+            if (scope !== JSON.stringify([window.currentUser?.uid, peekEntityScope()])) return;
+            openPortfolioNotice(key);
+            const observer = new MutationObserver(() => {
+                const section = document.querySelector('.loans-overview .lp-alerts');
+                if (!section) return;
+                observer.disconnect();
+                const target = [...section.querySelectorAll('[data-arg]')].find(el => el.dataset.arg === key)
+                    || section.querySelector('.lp-alerts__head');
+                target?.focus({preventScroll:true});
+                (target || section).scrollIntoView({block:'center'});
+            });
+            observer.observe(document.body, {childList:true, subtree:true});
+            setTimeout(() => observer.disconnect(), 5000);
+            window.openCuentasPorCobrar();
+        };
+        if (state.activeTab === 'settings') guardSettingsDraftOnLeave({onProceed:go});
+        else go();
+    }
+});
+eventBus.on('project-reconciliation:snapshot', refreshNotices);
+eventBus.on('render:complete', refreshLoanNotices);
+window.addEventListener('sa:release-state', refreshNotices);
 registerP2PRosterGlobals();
 registerProfileGlobals();
 registerLoansGlobals();
@@ -4460,7 +4504,7 @@ function buildLoginModalHTML() {
             <div class="sync-center-modal" role="dialog" aria-modal="true" aria-labelledby="login-modal-title">
                 <div class="sync-center-header">
                     <div>
-                        <h2 id="login-modal-title">Iniciar sesión</h2>
+                        <h2 id="login-modal-title">Cuenta</h2>
                         <p>Conectá tu cuenta para respaldar y sincronizar tus datos.</p>
                     </div>
                     <button type="button" class="sync-center-close" data-app-fn="close-modal" aria-label="Cerrar">×</button>
@@ -4484,6 +4528,7 @@ function buildLoginModalHTML() {
                     <span class="google-signin-text">Iniciar sesión con Google</span>
                 </button>
 
+                ${accountShortcuts()}
                 <p class="login-local-note">Se abre una ventana segura de Google. Sin cuenta, la app sigue funcionando y guardando en este dispositivo.</p>
             </div>
         </div>
@@ -4738,7 +4783,7 @@ function SyncCenterModal() {
             <div class="sync-center-modal" role="dialog" aria-modal="true" aria-labelledby="sync-center-title">
                 <div class="sync-center-header">
                     <div>
-                        <h2 id="sync-center-title">Sincronización</h2>
+                        <h2 id="sync-center-title">Cuenta y sincronización</h2>
                         <p>Controla la nube, respaldos y conflictos desde un solo lugar.</p>
                     </div>
                     <button type="button" class="sync-center-close" data-app-fn="close-modal" aria-label="Cerrar">×</button>
@@ -4749,6 +4794,10 @@ function SyncCenterModal() {
                     <span>${escapeHTML(lastSyncLabel)} · ${escapeHTML(userLabel)}</span>
                 </div>
 
+                <div class="sync-center-actions sa-sync-now">
+                    ${action('syncCenterSyncNow', '↻', 'Sincronizar ahora', 'Guarda y refresca los datos con la nube.')}
+                </div>
+                ${accountShortcuts()}
                 <div class="sync-pause-switches compact">
                     <button type="button"
                             class="sync-pause-row ${isPaused ? 'is-paused' : ''}"
@@ -4786,7 +4835,6 @@ function SyncCenterModal() {
                 </div>
 
                 <div class="sync-center-actions primary">
-                    ${action('syncCenterSyncNow', '↻', 'Sincronizar ahora', 'Guarda y refresca los datos con la nube.')}
                     ${action('syncCenterOpenBackups', '◷', 'Respaldos y restauración', 'Crear copias y recuperar versiones anteriores.', 'secondary')}
                     ${action('syncCenterOpenNotes', notesIcon, 'Notas', 'Consulta y administra las notas del personal.', 'secondary')}
                     ${action('syncCenterOpenFirebaseDiagnostics', '<svg viewBox="0 0 24 24"><path d="M4 19V5m0 14h16M8 15v-4m5 4V7m5 8v-6"/></svg>', 'Diagnóstico Firebase', 'Gráficas y actividad de este navegador; exportar informe local.', 'secondary')}
@@ -6864,7 +6912,7 @@ function App() {
         activeTab: state.activeTab
     })}
         ${SidebarNavigation(state, peekEntityScope())}
-        <main class="main-content">${renderProjectReconciliationBanner()}<div class="container">${content}</div></main>
+        <main class="main-content"><div class="container">${content}</div></main>
         ${BottomNavigation()}
         <button type="button" class="landscape-toggle-btn" data-app-fn="toggleBottomNav"
                 aria-label="Mostrar u ocultar menú">${shellIcon('menu')}</button>

@@ -207,7 +207,7 @@ function renderLedgerOverview() {
 
     // Pantalla principal nueva (maqueta): línea del mes, avisos y resumen de cartera.
     // «Vista anterior» (por dispositivo) vuelve a las tarjetas de siempre.
-    const portfolio = useAccountView() ? buildPortfolioModel(scopedState.employees || []) : null;
+    const portfolio = (useAccountView() || ledger.portfolio?.fromHeader) ? buildPortfolioModel(scopedState.employees || []) : null;
 
     return (renderLedgerMainContent({
         portfolio, totalExposure, totalHistoricalDue, totalPaid, totalHistoricalPaid, totalActiveInterest,
