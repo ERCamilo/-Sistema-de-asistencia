@@ -129,6 +129,9 @@ describe('H17: a purged or empty queue is not an operation receipt',()=>{
 describe('H18: complete multi-project recovery, not the active project only',()=>{
     test('EB34 H18: full restore admission covers two projects on the same date',async()=>{
         const multi=dataset();multi.employees.push({id:'e2',projectId:'p2'});
+        // Both projects must exist in the durable catalogue before restore admission.
+        await db.update('projects',{id:'p1',name:'Fixture P1',status:'active'});
+        await db.update('projects',{id:'p2',name:'Fixture P2',status:'active'});
         multi.attendance['e2-'+date]={employeeId:'e2',date,projectId:'p2',hoursWorked:10,present:true};
         Object.assign(state,multi);setProjectsEnabled(true);replaceEntityScope({enabled:true,projectId:'p1',defaultProjectId:'p1'});
         jest.spyOn(MainSyncStore,'flush').mockResolvedValue(true);
