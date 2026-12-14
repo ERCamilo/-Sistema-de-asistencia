@@ -4,8 +4,9 @@
     {
       "version": "1.7.190",
       "date": "2026-12-12",
-      "title": "Menú de Ajustes renovado estilo Android",
+      "title": "Ajustes y encabezado de obra renovados",
       "items": [
+        "La obra activa encabeza la pantalla. Toca el logo para cambiarlo y abre Cuenta para acceder a Mini o exportar un respaldo. La campana agrupa los avisos por prioridad.",
         "Organiza General, Datos y Pruebas en categorías con subtítulos en vivo y subpantallas con transición lateral integrada al botón Atrás.",
         "Incluye buscador instantáneo en Ajustes, tarjeta unificada de aplicación y selector de tema de alto contraste para Ajustes."
       ]

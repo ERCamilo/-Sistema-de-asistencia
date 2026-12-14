@@ -14,6 +14,7 @@ import { saveApplicationData, saveToIndexedDB, loadApplicationData, validateData
 import { hydrateApplicationAndInitializeWeather } from './modules/core/StartupOrchestrator.js';
 import { attendanceSyncTracker } from './modules/services/AttendanceSyncTracker.js';
 import { BatchedSaver, shouldReleaseApplyingFlag } from './modules/utils/BatchedSaver.js';
+import { accountShortcuts } from './modules/ui/HeaderMenus.js';
 import { Header } from './modules/ui/Header.js';
 import { syncBackToTop, getAttendanceScrollOffset, scrollAttendanceToTop } from './modules/ui/BackToTop.js';
 import { DOMDiff } from './modules/utils/DOMDiff.js';
@@ -4463,7 +4464,7 @@ function buildLoginModalHTML() {
             <div class="sync-center-modal" role="dialog" aria-modal="true" aria-labelledby="login-modal-title">
                 <div class="sync-center-header">
                     <div>
-                        <h2 id="login-modal-title">Iniciar sesión</h2>
+                        <h2 id="login-modal-title">Cuenta</h2>
                         <p>Conectá tu cuenta para respaldar y sincronizar tus datos.</p>
                     </div>
                     <button type="button" class="sync-center-close" data-app-fn="close-modal" aria-label="Cerrar">×</button>
@@ -4487,6 +4488,7 @@ function buildLoginModalHTML() {
                     <span class="google-signin-text">Iniciar sesión con Google</span>
                 </button>
 
+                ${accountShortcuts()}
                 <p class="login-local-note">Se abre una ventana segura de Google. Sin cuenta, la app sigue funcionando y guardando en este dispositivo.</p>
             </div>
         </div>
@@ -4741,7 +4743,7 @@ function SyncCenterModal() {
             <div class="sync-center-modal" role="dialog" aria-modal="true" aria-labelledby="sync-center-title">
                 <div class="sync-center-header">
                     <div>
-                        <h2 id="sync-center-title">Sincronización</h2>
+                        <h2 id="sync-center-title">Cuenta y sincronización</h2>
                         <p>Controla la nube, respaldos y conflictos desde un solo lugar.</p>
                     </div>
                     <button type="button" class="sync-center-close" data-app-fn="close-modal" aria-label="Cerrar">×</button>
@@ -4752,6 +4754,10 @@ function SyncCenterModal() {
                     <span>${escapeHTML(lastSyncLabel)} · ${escapeHTML(userLabel)}</span>
                 </div>
 
+                <div class="sync-center-actions sa-sync-now">
+                    ${action('syncCenterSyncNow', '↻', 'Sincronizar ahora', 'Guarda y refresca los datos con la nube.')}
+                </div>
+                ${accountShortcuts()}
                 <div class="sync-pause-switches compact">
                     <button type="button"
                             class="sync-pause-row ${isPaused ? 'is-paused' : ''}"
@@ -4789,7 +4795,6 @@ function SyncCenterModal() {
                 </div>
 
                 <div class="sync-center-actions primary">
-                    ${action('syncCenterSyncNow', '↻', 'Sincronizar ahora', 'Guarda y refresca los datos con la nube.')}
                     ${action('syncCenterOpenBackups', '◷', 'Respaldos y restauración', 'Crear copias y recuperar versiones anteriores.', 'secondary')}
                     ${action('syncCenterOpenNotes', notesIcon, 'Notas', 'Consulta y administra las notas del personal.', 'secondary')}
                     ${action('syncCenterOpenFirebaseDiagnostics', '<svg viewBox="0 0 24 24"><path d="M4 19V5m0 14h16M8 15v-4m5 4V7m5 8v-6"/></svg>', 'Diagnóstico Firebase', 'Gráficas y actividad de este navegador; exportar informe local.', 'secondary')}

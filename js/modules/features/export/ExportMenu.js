@@ -6,6 +6,7 @@
  * state.isExporting.
  */
 
+import { escapeHTML } from '../../utils/Sanitize.js';
 import { state } from '../../core/AppState.js';
 import { isProjectsEnabled } from '../../config/FeatureFlags.js';
 
@@ -23,7 +24,7 @@ export function ExportMenu() {
 
     return `
         <div class="modal-overlay animate-fade-in" ${isLoading ? '' : 'data-app-close-on-self="close-export-menu"'} style="background: rgba(0,0,0,0.3);">
-            <div class="export-menu animate-slide-up"
+            <div class="export-menu animate-slide-up sa-backup-menu" role="dialog" aria-modal="true" aria-label="Exportar respaldo"
                  data-app-stop-only="1"
                  style="position: fixed;
                         left: 50%;
@@ -35,7 +36,7 @@ export function ExportMenu() {
                         box-shadow: 0 20px 60px rgba(0,0,0,0.5);
                         border: 1px solid #334155;
                         max-width: 90%;
-                        width: 320px;
+                        width: 408px; max-height: 88dvh; overflow-y: auto;
                         z-index: 10001;">
 
                 ${isLoading ? `
@@ -57,11 +58,11 @@ function renderExportMenuHeader(data, canShare, showShareOptions, showMiniV1, in
     return `
                     <!-- Header -->
                     <div style="padding: 12px 16px; border-bottom: 1px solid #334155;">
-                        <div style="font-size: 0.875rem; color: #94a3b8; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px;">
-                            Exportar
+                        <div style="font-size: 1.15rem; color: #f0f6ff; font-weight: 650;">
+                            Exportar respaldo
                         </div>
-                        <div style="font-size: 0.75rem; color: #64748b; margin-top: 4px; word-break: break-all;">
-                            ${data.filename}
+                        <div style="font-size: 0.75rem; color: #b4cad6; margin-top: 4px; overflow-wrap: anywhere;">
+                            ${escapeHTML(data.filename)}
                         </div>
                     </div>
 
@@ -92,7 +93,7 @@ function renderExportMenuHeader(data, canShare, showShareOptions, showMiniV1, in
                                            align-items: center;
                                            justify-content: center;
                                            font-size: 1.25rem;">
-                                    📤
+                                    <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 15V3m-5 5 5-5 5 5M4 12v8h16v-8"/></svg>
                                 </div>
                                 <div style="flex: 1;">
                                     <div style="font-weight: 600; color: #f1f5f9;">Compartir</div>
@@ -134,7 +135,7 @@ function renderExportRosterAndStaffActions(canShare) {
                                        align-items: center;
                                        justify-content: center;
                                        font-size: 1.25rem;">
-                                ⇄
+                                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h17m-4-4 4 4-4 4M21 17H4m4-4-4 4 4 4"/></svg>
                             </div>
                             <div style="flex: 1;">
                                 <div style="font-weight: 600; color: #f1f5f9;">Transferencias directas</div>
@@ -171,7 +172,7 @@ function renderExportImportAndPayments() {
                                        align-items: center;
                                        justify-content: center;
                                        font-size: 1.25rem;">
-                                📥
+                                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 12h15m-5-5 5 5-5 5M10 3h11v18H10"/></svg>
                             </div>
                             <div style="flex: 1;">
                                 <div style="font-weight: 600; color: #f1f5f9;">Importar FULL</div>
@@ -204,7 +205,7 @@ function renderExportImportAndPayments() {
                                        align-items: center;
                                        justify-content: center;
                                        font-size: 1.25rem;">
-                                💾
+                                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v6h16v-6"/></svg>
                             </div>
                             <div style="flex: 1;">
                                 <div style="font-weight: 600; color: #f1f5f9;">Descargar</div>

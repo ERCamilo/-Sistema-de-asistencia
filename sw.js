@@ -6,7 +6,7 @@
  * Formato: YYYY.MMDD.HHmm — NO editar manualmente.
  */
 
-const CACHE_VERSION = '2026.1213.212825'
+const CACHE_VERSION = '2026.1213.231540'
 const CACHE_NAME = `asistencia-v${CACHE_VERSION}`;
 
 // Grafo completo de módulos de arranque, generado por scripts/sw-precache.cjs
@@ -144,6 +144,7 @@ const APP_SHELL = [
     './js/modules/ui/AttendanceHandlers.js',
     './js/modules/ui/AttendanceUI.js',
     './js/modules/ui/Header.js',
+    './js/modules/ui/HeaderMenus.js',
     './js/modules/ui/IconSystem.js',
     './js/modules/ui/CloudReconcileModal.js',
     './js/modules/ui/DuplicatesScreen.js',
