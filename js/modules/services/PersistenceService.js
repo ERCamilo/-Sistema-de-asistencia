@@ -1,4 +1,4 @@
-import {collectPositionReferences} from './PositionPurgeSafety.js';
+import {collectPositionReferences,canRemapPosition} from './PositionPurgeSafety.js';
 import { createIntegrityRound } from './diagnostics/IntegrityDiagnostics.js';
 /**
  * 💾 PersistenceService.js - Central de Persistencia
@@ -1869,13 +1869,13 @@ export async function validateDataIntegrity(source='manual') {
     }
     const resolveLegacyPosition = (pid, att) => {
         if (!pid || positionIds.has(pid)) return { target: pid, preserve: false };
+        if(att?.positionAssignments?.[pid]?.schemaVersion===1)return {target:null,preserve:true};
         const owner = explicitOwner(att);
         const candidates = positionsBySlug.get(slugify(String(pid).replace(/-\d{10,}$/, '').replace(/-/g, ' '))) || [];
         if (scopedCatalog || owner) {
             // A recorded assignment is keyed by the historical position ID.
             // A name match alone cannot transfer its payer or salary terms.
             // Keep that ID so payroll can still use the captured snapshot.
-            if (att?.positionAssignments?.[pid]?.schemaVersion === 1) return { target: null, preserve: true };
             // No owner, unknown candidate owner, ambiguous match, or absent
             // catalog entry: leave the original ID and hours intact for review.
             if (!owner || candidates.some(p => !explicitOwner(p))) return { target: null, preserve: true };
@@ -2294,6 +2294,7 @@ export function sanitizePositions(state) {
     const idMap = new Map();          // ID_viejo (duplicado) -> ID_master estable
     const uniquePositions = [];
     const masterIdByKey = new Map();  // clave de dedup -> ID_master estable
+    const mappedSourcesByMaster = new Map();
     let hasChanges = false;
     // F1.4: con flag ON la identidad de dedup es `proyectoEfectivo::slug`
     // — homónimos en proyectos distintos conviven (mismo patrón que
@@ -2323,7 +2324,17 @@ export function sanitizePositions(state) {
             // estable del master. El doc del duplicado queda obsoleto →
             // revisar su retirada local; la baja remota requiere evidencia propia.
             const masterId = masterIdByKey.get(dedupKey);
+            const master=uniquePositions.find(item=>item.id===masterId);
+            const priorSources=mappedSourcesByMaster.get(masterId)||[];
+            if(!master||!canRemapPosition(state,pos,master)||
+                priorSources.some(prior=>!canRemapPosition(state,pos,prior)||!canRemapPosition(state,prior,pos))){
+                // Keep both records and all reference keys unchanged.
+                idMap.set(pos.id,pos.id);
+                uniquePositions.push(pos);
+                return;
+            }
             idMap.set(pos.id, masterId);
+            if(pos.id!==masterId)mappedSourcesByMaster.set(masterId,[...priorSources,pos]);
             if (pos.id && pos.id !== masterId) {
                 // No destructive cloud operation from a name match alone.
                 // Retain the exact source snapshot and dataset identity for

@@ -487,7 +487,7 @@ describe('F1.4 position name-slug dedup is project-scoped', () => {
         clearPendingCloudPositionDeletes();
     });
 
-    test('flag OFF control: global slug identity exactly as today (block + merge)', () => {
+    test('flag OFF: global name collision check remains, but explicit different owners are preserved', () => {
         setProjectsEnabled(false);
         peekEntityScope();
         seedSameNamePositions();
@@ -504,8 +504,9 @@ describe('F1.4 position name-slug dedup is project-scoped', () => {
             employees: [{ id: 'e9', positions: ['X2'], positionSalaries: {} }],
             attendance: {}
         };
-        expect(sanitizePositions(st)).toBe(true); // global merge ignores projectId stamps (legacy parity)
-        expect(st.positions.map(p => p.id)).toEqual(['X1']);
+        expect(sanitizePositions(st)).toBe(false); // explicit ownership overrides legacy name-only merge
+        expect(st.positions.map(p => p.id)).toEqual(['X1','X2']);
+        expect(st.employees[0].positions).toEqual(['X2']);
         clearPendingCloudPositionDeletes();
     });
 });
