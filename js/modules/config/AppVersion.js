@@ -1,6 +1,7 @@
 // Release logic: pure data and injected IO, without browser globals.
-const APP_VERSION = '1.7.171';
+const APP_VERSION = '1.7.172';
 const CHANGELOG = [
+    { version: '1.7.172', date: '2026-12-14', title: 'Conservación ante respuestas incompletas', items: ['Se conservan empleados, puestos y líderes omitidos en respuestas remotas; la ausencia no acredita una baja. Las entidades granulares previamente observadas que ya no existen requieren revisión antes de volver a publicarse.'] },
     { version: '1.7.171', date: '2026-12-08', title: 'Confirmación de sincronización por entidad', items: ['Los guardados parciales de empleados, puestos y líderes ya no se confirman como completos; las operaciones no confirmadas permanecen pendientes de sincronización.'] },
     { version: '1.7.170', date: '2026-12-04', title: 'Preparación de diagnóstico por cuenta', items: ['Se prepara la separación local de las observaciones de Firestore por contexto de inicio de sesión, sin imponer cuotas ni enviar telemetría adicional.'] },
     { version: '1.7.169', date: '2026-12-04', title: 'Protección de puestos históricos entre obras', items: ['La recuperación de puestos antiguos por nombre comprueba la obra de origen. Si hay varias coincidencias, falta información de propiedad o no existe un candidato de la misma obra, se conservan las referencias y horas originales para revisión.', 'Si existen horas de un puesto histórico sin tarifa verificable, Nómina por obra identifica las asistencias y evita confirmar, exportar o cerrar un cálculo incompleto.'] },

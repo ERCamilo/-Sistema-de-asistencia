@@ -1,6 +1,14 @@
 {
-  "version": "1.7.171",
+  "version": "1.7.172",
   "changelog": [
+    {
+      "version": "1.7.172",
+      "date": "2026-12-14",
+      "title": "Conservación ante respuestas incompletas",
+      "items": [
+        "Se conservan empleados, puestos y líderes omitidos en respuestas remotas; la ausencia no acredita una baja. Las entidades granulares previamente observadas que ya no existen requieren revisión antes de volver a publicarse."
+      ]
+    },
     {
       "version": "1.7.171",
       "date": "2026-12-08",
