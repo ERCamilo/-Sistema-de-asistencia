@@ -595,6 +595,101 @@ async function checkHistoryDeletionGuard(browser, origin) {
     }
 }
 
+// H15-I: the history scan before opening a dialog is not valid at confirmation.
+async function checkStaleHistoryConfirmation(browser, origin) {
+    const context = await browser.createBrowserContext();
+    const { page, errors } = await openApp(context, origin, { width: 800, height: 844 });
+    const modal = '[data-modal-overlay]:not([data-modal-closing])';
+    try {
+        await prepareHistoryDeletion(page);
+        await page.evaluate(async () => {
+            const { default: db } = await import('/js/modules/services/IndexedDBService.js');
+            const state = window.App.state;
+            for (const pos of state.positions.filter(p => p.id.startsWith('puesto-'))) await db.update('positions', { ...pos });
+            const emp = state.employees.find(e => e.id === 'empleado-pausado');
+            await db.update('employees', { ...emp });
+        });
+        await page.evaluate(() => window.deletePosition('puesto-sin-historial'));
+        await page.waitForSelector(modal + ' button::-p-text(Sí, eliminar)');
+        // A local-only historical record arrives after the initial scan.
+        await page.evaluate(async () => {
+            const { default: db } = await import('/js/modules/services/IndexedDBService.js');
+            const date = '2024-01-13';
+            await db.update('attendance', { key: 'empleado-pausado-' + date, date, employeeId: 'empleado-pausado',
+                present: true, hoursWorked: 10, overtimeHours: 2, selectedPosition: 'puesto-sin-historial', notes: 'Llegó durante confirmación' });
+        });
+        await page.locator(modal + ' button::-p-text(Sí, eliminar)').click();
+        await page.waitForSelector('::-p-text(tiene 1 día de asistencia registrado)');
+        assert.deepEqual(await page.evaluate(async () => {
+            const { default: db } = await import('/js/modules/services/IndexedDBService.js');
+            const { getPendingCloudPositionDeletes } = await import('/js/modules/services/PersistenceService.js');
+            const [record] = await db.getAttendanceByDateRange('2024-01-13', '2024-01-13');
+            const state = window.App.state;
+            return [state.positions.some(p => p.id === 'puesto-sin-historial'),
+                state.attendance[record.key].selectedPosition, record.selectedPosition,
+                record.hoursWorked, record.overtimeHours, record.notes,
+                getPendingCloudPositionDeletes().includes('puesto-sin-historial')];
+        }), [true, 'puesto-sin-historial', 'puesto-sin-historial', 10, 2, 'Llegó durante confirmación', false]);
+        await page.locator(modal + ' button::-p-text(Entendido)').click();
+        await page.waitForFunction(() => !document.querySelector('[data-modal-overlay]'));
+        await page.reload({ waitUntil: 'networkidle2' });
+        await page.waitForFunction(() => window.App?.state?.isDataLoaded);
+        assert.deepEqual(await page.evaluate(async () => {
+            const { default: db } = await import('/js/modules/services/IndexedDBService.js');
+            const [record] = await db.getAttendanceByDateRange('2024-01-13', '2024-01-13');
+            return [window.App.state.positions.some(p => p.id === 'puesto-sin-historial'), record.selectedPosition, record.hoursWorked, record.overtimeHours, record.notes];
+        }), [true, 'puesto-sin-historial', 10, 2, 'Llegó durante confirmación']);
+        assert.deepEqual(errors, []);
+        console.log('STALE_HISTORY_CONFIRMATION_BLOCKED_PASS');
+    } finally {
+        await context.close();
+    }
+}
+
+async function checkStaleEmployeeHistoryConsent(browser, origin) {
+    const context = await browser.createBrowserContext();
+    const { page, errors } = await openApp(context, origin, { width: 800, height: 844 });
+    const modal = '[data-modal-overlay]:not([data-modal-closing])';
+    try {
+        await prepareHistoryDeletion(page);
+        await page.evaluate(async () => {
+            const { default: db } = await import('/js/modules/services/IndexedDBService.js');
+            const state = window.App.state;
+            const emp = state.employees.find(e => e.id === 'empleado-pausado');
+            await db.update('employees', { ...emp });
+            await db.update('positions', { ...state.positions.find(p => p.id === 'puesto-con-historial') });
+            await window.deleteEmployeeHandler(emp.id);
+        });
+        await page.locator(modal + ' button::-p-text(Sí, eliminar definitivamente)').click();
+        await page.waitForSelector(modal + ' button::-p-text(Sí, eliminar historial)');
+        // The second confirmation authorizes the original record only.
+        await page.evaluate(async () => {
+            const { default: db } = await import('/js/modules/services/IndexedDBService.js');
+            const date = '2024-01-13';
+            await db.update('attendance', { key: 'empleado-pausado-' + date, date, employeeId: 'empleado-pausado',
+                present: true, hoursWorked: 9, overtimeHours: 1, selectedPosition: 'puesto-con-historial', notes: 'Registro posterior' });
+        });
+        await page.locator(modal + ' button::-p-text(Sí, eliminar historial)').click();
+        await page.waitForSelector('::-p-text(Historial conservado)');
+        const read = async () => page.evaluate(async () => {
+            const { default: db } = await import('/js/modules/services/IndexedDBService.js');
+            const records = await db.getAttendanceByDateRange('2024-01-12', '2024-01-13');
+            return records.filter(r => r.employeeId === 'empleado-pausado').sort((a,b)=>a.date.localeCompare(b.date))
+                .map(r => [r.date, r.hoursWorked, r.overtimeHours, r.notes, r.selectedPosition, r.deletedAt ?? null]);
+        });
+        const expected = [
+            ['2024-01-12', 10, 2, 'Historial durable', 'puesto-con-historial', null],
+            ['2024-01-13', 9, 1, 'Registro posterior', 'puesto-con-historial', null]
+        ];
+        assert.deepEqual(await read(), expected);
+        assert.equal(await page.evaluate(() => window.App.state.employees.some(e=>e.id==='empleado-pausado')), false);
+        assert.deepEqual(errors, []);
+        console.log('STALE_EMPLOYEE_HISTORY_CONSENT_BLOCKED_PASS');
+    } finally {
+        await context.close();
+    }
+}
+
 async function checkDates(page) {
     const result = await page.evaluate(async () => {
         const { getDateKey } = await import('/js/modules/utils/DateUtils.js');
@@ -930,6 +1025,8 @@ async function checkRichRecords(browser, origin) {
         await checkAttendanceResize(browser, origin);
         await checkFailedLocalAttendanceRead(browser, origin);
         await checkHistoryDeletionGuard(browser, origin);
+        await checkStaleHistoryConfirmation(browser, origin);
+        await checkStaleEmployeeHistoryConsent(browser, origin);
         await checkRichRecords(browser, origin);
         await checkDateButtons560(browser, origin);
     } finally {

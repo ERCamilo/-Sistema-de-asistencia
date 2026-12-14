@@ -4,6 +4,7 @@ const read = relative => fs.readFileSync(path.resolve(__dirname, relative), 'utf
 const IDB = read('../modules/services/IndexedDBService.js');
 const PERSISTENCE = read('../modules/services/PersistenceService.js');
 const EMPLOYEES = read('../modules/features/employees/EmployeesList.js');
+const GUARD = read('../modules/features/employees/DeletionConfirmationGuard.js');
 const POSITIONS = read('../modules/features/employees/PositionsList.js');
 describe('twelve-month attendance retention wiring', () => {
     test('IndexedDB exposes an atomic batch delete', () => {
@@ -45,8 +46,9 @@ describe('twelve-month attendance retention wiring', () => {
     });
 
     test('destructive employee and position checks load complete history first', () => {
-        expect(EMPLOYEES).toMatch(/export async function deleteEmployeeHandler[\s\S]*?await ensureAllAttendanceHistory\(\)/);
-        expect(POSITIONS).toMatch(/export async function deletePosition[\s\S]*?await ensureAllAttendanceHistory\(\)/);
+        expect(EMPLOYEES).toMatch(/export async function deleteEmployeeHandler[\s\S]*?await verifyDeletionHistory\(context, retry\)/);
+        expect(POSITIONS).toMatch(/export async function deletePosition[\s\S]*?await verifyDeletionHistory\(context, retry\)/);
+        expect(GUARD).toContain('await ensureAllAttendanceHistory({ fresh })');
         expect(PERSISTENCE).toMatch(/export function ensureAllAttendanceHistory\(options\)/);
     });
 });

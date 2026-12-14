@@ -98,6 +98,7 @@ self.SW_PRECACHE_MANIFEST = [
     "./js/modules/features/diagnostics/lab/motion.js",
     "./js/modules/features/diagnostics/lab/spending-ring.js",
     "./js/modules/features/diagnostics/lab/stacked-bars.js",
+    "./js/modules/features/employees/DeletionConfirmationGuard.js",
     "./js/modules/features/employees/DuplicateGroups.js",
     "./js/modules/features/employees/Employee.js",
     "./js/modules/features/employees/EmployeeDuplicateService.js",

@@ -14,7 +14,7 @@ const LIST_SRC = fs.readFileSync(path.resolve(__dirname, '../modules/features/em
 const UI_SRC = fs.readFileSync(path.resolve(__dirname, '../modules/features/employees/EmployeesUI.js'), 'utf8');
 const APP_SRC = fs.readFileSync(path.resolve(__dirname, '../app.js'), 'utf8');
 const handlerStart = LIST_SRC.indexOf('export async function deleteEmployeeHandler');
-const removalStart = LIST_SRC.indexOf('function removeEmployee(emp)', handlerStart);
+const removalStart = LIST_SRC.indexOf('function removeEmployee(emp, context)', handlerStart);
 const handlerBlock = LIST_SRC.slice(handlerStart, removalStart);
 const removalBlock = LIST_SRC.slice(removalStart);
 
@@ -39,7 +39,8 @@ testRunner.addSuite("DeleteEmployeeWiring — botón y handler", {
         testRunner.assert(handlerStart !== -1, 'debe existir deleteEmployeeHandler');
         testRunner.assert(/canDeleteEmployee\s*\(\s*emp\s*\)/.test(handlerBlock),
             'el handler debe re-chequear el guard (no confiar solo en que el botón esté visible)');
-        testRunner.assert(/type:\s*'danger'[\s\S]*?onConfirm:\s*\(\)\s*=>\s*removeEmployee\(emp\)/.test(handlerBlock),
+        testRunner.assert(/removeEmployee\(freshEmp, context\)/.test(handlerBlock), 'debe delegar al empleado fresco');
+        testRunner.assert(/type:\s*'danger'[\s\S]*?onConfirm:\s*confirm/.test(handlerBlock),
             'la confirmación destructiva debe delegar al orquestador');
     },
 
@@ -47,7 +48,7 @@ testRunner.addSuite("DeleteEmployeeWiring — botón y handler", {
         const block = handlerBlock;
         const importsSafeHtml = /from\s+['"]\.\.\/\.\.\/utils\/SafeHtml\.js['"]/.test(LIST_SRC);
         const usesSafeHtmlTemplate = importsSafeHtml
-            && /message:\s*html`[\s\S]*?\$\{\s*emp\.name\s*\}[\s\S]*?`/.test(block)
+            && /message:\s*html`[\s\S]*?\$\{\s*(?:emp|current)\.name\s*\}[\s\S]*?`/.test(block)
             && !/unsafeHtml\s*\([^)]*emp\.name/.test(block);
         const usesEscapeHtml = /escapeHTML\s*\(\s*emp\.name\s*\)/.test(block);
         testRunner.assert(usesSafeHtmlTemplate || usesEscapeHtml,

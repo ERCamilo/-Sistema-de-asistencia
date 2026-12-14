@@ -10,7 +10,8 @@
         "Antes de editar fechas adicionales, Asistencia las carga al ampliar la pantalla. Conserva horas extras y notas existentes.",
         "Las lecturas se aplican después de guardar. La sincronización recupera los cambios recibidos durante una escritura pendiente.",
         "Si falla la lectura del equipo, Asistencia conserva la selección anterior y permite reintentar sin sobrescribir registros guardados solo en ese dispositivo.",
-        "Antes de ofrecer eliminar un puesto o un empleado, la aplicación verifica el historial de asistencia. Si faltan datos, permite reintentar la verificación."
+        "Antes de ofrecer eliminar un puesto o un empleado, la aplicación verifica el historial de asistencia. Si faltan datos, permite reintentar la verificación.",
+        "Al confirmar un borrado, verifica nuevamente los datos y el historial. Si cambian los registros autorizados, conserva la asistencia."
       ]
     },
     {

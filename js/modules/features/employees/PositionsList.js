@@ -12,10 +12,11 @@ import { escapeHTML } from '../../utils/Sanitize.js';
 import { html, unsafeHtml } from '../../utils/SafeHtml.js';
 import { state, stateManager } from '../../core/AppState.js';
 import { render } from '../../core/RenderManager.js';
-import { saveApplicationData, enqueueCloudPositionDelete, ensureAllAttendanceHistory } from '../../services/PersistenceService.js';
+import { saveApplicationData, enqueueCloudPositionDelete } from '../../services/PersistenceService.js';
 import { Modal } from '../../components/Modal.js';
 import { PositionModal } from '../../ui/modals/PositionModal.js';
 import { hourlyToDaily } from '../payroll/SalaryConversion.js';
+import { captureDeletionContext, isDeletionContextCurrent, notifyDeletionContextChanged, verifyDeletionHistory, once } from './DeletionConfirmationGuard.js';
 import { collectPositionDays } from '../../services/AttendancePositionAudit.js';
 import {
     renderPositionIconSvg,
@@ -305,9 +306,7 @@ export function cleanupPositionReferences(positionId) {
     return cleaned;
 }
 
-export async function deletePosition(positionId) {
-    const pos = state.positions.find(p => p.id === positionId);
-    if (!pos) return;
+function positionDeletionAllowed(pos, { checkHistory = true } = {}) {
     const hasAssigned = state.employees.some(e => (e.positions || []).includes(pos.id));
     if (pos.active || hasAssigned) {
         Modal.confirm({
@@ -320,23 +319,9 @@ export async function deletePosition(positionId) {
             type: 'warning',
             onConfirm: () => {}
         });
-        return;
+        return false;
     }
-    try {
-        await ensureAllAttendanceHistory();
-    } catch (_) {
-        Modal.confirm({
-            title: 'No se pudo verificar el historial de asistencia',
-            message: 'Comprueba la conexión o reanuda la descarga si está pausada. Después, vuelve a verificar el historial antes de eliminar la posición.',
-            confirmText: 'Reintentar verificación',
-            cancelText: 'Cancelar',
-            type: 'warning',
-            onConfirm: () => {
-                if (state.positions.includes(pos)) void deletePosition(positionId);
-            }
-        });
-        return;
-    }
+    if (!checkHistory) return true;
 
     // 🛡️ Guardia 3: días TRABAJADOS con esta posición. Eliminarla del catálogo
     // borraría sus referencias del historial (cleanupPositionReferences) y la
@@ -353,16 +338,46 @@ export async function deletePosition(positionId) {
             type: 'warning',
             onConfirm: () => {}
         });
+        return false;
+    }
+
+    return true;
+}
+
+export async function deletePosition(positionId) {
+    const context = captureDeletionContext();
+    const pos = state.positions.find(p => p.id === positionId);
+    if (!pos || !positionDeletionAllowed(pos, { checkHistory: false })) return;
+    const projectId = pos.projectId;
+    const retry = () => {
+        if (state.positions.some(p => p.id === positionId && p.projectId === projectId)) return deletePosition(positionId);
+        notifyDeletionContextChanged();
+    };
+    if (!await verifyDeletionHistory(context, retry)) return;
+    const current = state.positions.find(p => p.id === positionId);
+    if (!current || current.projectId !== projectId || !isDeletionContextCurrent(context)) {
+        notifyDeletionContextChanged();
         return;
     }
+    if (!positionDeletionAllowed(current)) return;
+    const confirm = once(async () => {
+        if (!await verifyDeletionHistory(context, retry, { fresh: true })) return;
+        const fresh = state.positions.find(p => p.id === positionId);
+        if (!fresh || fresh.projectId !== projectId || !isDeletionContextCurrent(context)) {
+            notifyDeletionContextChanged();
+            return;
+        }
+        // No await between the final guards and the local mutation.
+        if (positionDeletionAllowed(fresh)) removePosition(fresh);
+    });
 
     Modal.confirm({
         title: html`${unsafeHtml(icons.get('delete'), 'IconSystem SVG')} Eliminar Posición`,
-        message: html`¿Seguro que deseas eliminar la posición "${pos.name}"? Esta acción no se puede deshacer.`,
+        message: html`¿Seguro que deseas eliminar la posición "${current.name}"? Esta acción no se puede deshacer.`,
         confirmText: 'Sí, eliminar',
         cancelText: 'Cancelar',
         type: 'danger',
-        onConfirm: () => removePosition(pos)
+        onConfirm: confirm
     });
 }
 

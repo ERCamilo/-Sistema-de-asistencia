@@ -11,13 +11,14 @@ import { escapeHTML, escapeAttr } from '../../utils/Sanitize.js';
 import { html, unsafeHtml } from '../../utils/SafeHtml.js';
 import { state, stateManager } from '../../core/AppState.js';
 import { render } from '../../core/RenderManager.js';
-import { saveApplicationData, enqueueEmployeeTombstone, ensureAllAttendanceHistory } from '../../services/PersistenceService.js';
+import { saveApplicationData, enqueueEmployeeTombstone } from '../../services/PersistenceService.js';
 import { getDateKey } from '../../utils/DateUtils.js';
 import { Modal } from '../../components/Modal.js';
 import { EmployeeModal } from '../../ui/modals/EmployeeModal.js';
 import { canDeleteEmployee } from '../../services/EmployeeDeletionGuard.js';
 import { deleteEmployeePermanently } from '../../services/EmployeeDeletion.js';
-import { countLiveAttendance } from '../../services/AttendanceCleanup.js';
+import { captureDeletionContext, isDeletionContextCurrent, notifyDeletionContextChanged, verifyDeletionHistory, once } from './DeletionConfirmationGuard.js';
+import { collectEmployeeAttendanceKeys, countLiveAttendance } from '../../services/AttendanceCleanup.js';
 import { purgeEmployeeAttendanceHistory } from '../../services/AttendanceCleanupRunner.js';
 import {
     renderPositionIconSvg,
@@ -391,38 +392,49 @@ export async function deleteEmployeeHandler(employeeId) {
         return;
     }
 
-    try {
-        await ensureAllAttendanceHistory();
-    } catch (_) {
-        Modal.confirm({
-            title: 'No se pudo verificar el historial de asistencia',
-            message: 'Comprueba la conexión o reanuda la descarga si está pausada. Después, vuelve a verificar el historial antes de eliminar el empleado.',
-            confirmText: 'Reintentar verificación',
-            cancelText: 'Cancelar',
-            type: 'warning',
-            onConfirm: () => {
-                if (state.employees.includes(emp)) void deleteEmployeeHandler(employeeId);
-            }
-        });
+    const context = captureDeletionContext();
+    const projectId = emp.projectId;
+    const empId = emp.id;
+    const retry = () => {
+        if (state.employees.some(e => e.id === empId && e.projectId === projectId)) return deleteEmployeeHandler(employeeId);
+        notifyDeletionContextChanged();
+    };
+    if (!await verifyDeletionHistory(context, retry)) return;
+    const current = state.employees.find(e => e.id === empId);
+    if (!current || current.projectId !== projectId || !isDeletionContextCurrent(context)) {
+        notifyDeletionContextChanged();
         return;
     }
+    const snapshot = employeeHistorySnapshot(empId);
+    const confirm = once(async () => {
+        if (!await verifyDeletionHistory(context, retry, { fresh: true })) return;
+        const freshEmp = state.employees.find(e => e.id === empId);
+        if (!freshEmp || freshEmp.projectId !== projectId || !isDeletionContextCurrent(context)) {
+            notifyDeletionContextChanged();
+            return;
+        }
+        if (employeeHistorySnapshot(empId) !== snapshot) {
+            void Modal.alert({ title: 'La asistencia cambió',
+                message: 'No se eliminó el empleado. Revisa el historial y vuelve a confirmar que el período está pagado.' });
+            return;
+        }
+        removeEmployee(freshEmp, context);
+    });
 
     Modal.confirm({
         title: html`${unsafeHtml(icons.get('delete'), 'IconSystem SVG')} Eliminar empleado permanentemente`,
-        message: html`Vas a ELIMINAR de forma permanente a <strong>${emp.name}</strong>.<br><br>Al confirmar declarás que ya se le pagaron los días trabajados del período actual y que no queda ninguna cuenta pendiente con este empleado.<br><br>El empleado desaparecerá de todos tus dispositivos y no se puede deshacer fácilmente.`,
+        message: html`Vas a ELIMINAR de forma permanente a <strong>${current.name}</strong>.<br><br>Al confirmar declarás que ya se le pagaron los días trabajados del período actual y que no queda ninguna cuenta pendiente con este empleado.<br><br>El empleado desaparecerá de todos tus dispositivos y no se puede deshacer fácilmente.`,
         confirmText: 'Sí, eliminar definitivamente',
         cancelText: 'Cancelar',
         type: 'danger',
-        onConfirm: () => removeEmployee(emp)
+        onConfirm: confirm
     });
 }
 
-function removeEmployee(emp) {
+function removeEmployee(emp, context) {
     const empId = emp.id;
-    // Modal.confirm es async: LiveSync pudo reemplazar state.employees
-    // mientras el diálogo estaba abierto (otro dispositivo agregó un
-    // préstamo). El guard de saldo debe validar sobre datos frescos.
-    const freshEmp = state.employees.find(e => e.id === empId) || emp;
+    const freshEmp = state.employees.find(e => e.id === empId);
+    if (!freshEmp || !isDeletionContextCurrent(context)) return;
     const r = deleteEmployeePermanently(freshEmp, {
         enqueueTombstone: (id, deletedAt) => enqueueEmployeeTombstone(id, deletedAt),
         removeFromState: (id) => {
@@ -439,22 +451,64 @@ function removeEmployee(emp) {
     if (window.showAlert) window.showAlert(`${icons.get('info')} Empleado ${escapeHTML(emp.name)} eliminado`, 'success');
     render();
 
-    // Modal EXTRA: preguntar por el historial de asistencia. Si el
-    // empleado tenía asistencia, ofrecer borrarla también (queda como
-    // registro si el usuario elige conservarla).
+    offerEmployeeHistoryPurge(emp, context);
+}
+
+function offerEmployeeHistoryPurge(emp, context) {
+    const empId = emp.id;
+    if (!isDeletionContextCurrent(context) || state.employees.some(e => e.id === empId)) {
+        notifyHistoryPreserved();
+        return;
+    }
+    // The employee has been removed; deleting their history is a separate consent.
     const attCount = countLiveAttendance(state.attendance, empId);
     if (attCount > 0) {
+        const snapshot = employeeHistorySnapshot(empId);
+        const retryPurge = async () => {
+            if (!await verifyDeletionHistory(context, retryPurge, { fresh: true })) return;
+            offerEmployeeHistoryPurge(emp, context);
+        };
+        const purge = once(async () => {
+            if (!await verifyDeletionHistory(context, retryPurge, { fresh: true })) return;
+            if (!isDeletionContextCurrent(context)
+                || state.employees.some(e => e.id === empId)
+                || employeeHistorySnapshot(empId) !== snapshot) {
+                notifyHistoryPreserved();
+                return;
+            }
+            const removed = purgeEmployeeAttendanceHistory(empId);
+            if (window.showAlert) window.showAlert(icons.get('info') + ' ' + removed + ' registro(s) de asistencia eliminados', 'success');
+            render();
+        });
         Modal.confirm({
             title: html`${unsafeHtml(icons.get('delete'), 'IconSystem SVG')} ¿Eliminar también su historial?`,
             message: html`<strong>${emp.name}</strong> tiene <strong>${attCount}</strong> registro${attCount === 1 ? '' : 's'} de asistencia.<br><br>¿Querés eliminar también su historial? Si elegís "No", el empleado se elimina pero su asistencia queda como registro histórico.`,
             confirmText: 'Sí, eliminar historial',
             cancelText: 'No, conservar historial',
-            type: 'warning'
-        }).then((alsoHistory) => {
-            if (!alsoHistory) return;
-            const removed = purgeEmployeeAttendanceHistory(empId);
-            if (window.showAlert) window.showAlert(`${icons.get('info')} ${removed} registro(s) de asistencia eliminados`, 'success');
-            render();
+            type: 'warning',
+            onConfirm: purge
         });
     }
+}
+
+// Access metadata changes during hydration; it is not part of the record
+// content the user authorized purging. Any other change conserves history.
+function employeeHistorySnapshot(empId) {
+    return JSON.stringify(collectEmployeeAttendanceKeys(state.attendance, empId).sort().map(key => {
+        const { lastAccessed, key: storedKey, ...record } = state.attendance[key];
+        return [key, canonicalHistoryValue(record)];
+    }));
+}
+
+function canonicalHistoryValue(value) {
+    if (Array.isArray(value)) return Array.from(value, canonicalHistoryValue);
+    if (value && typeof value === 'object') {
+        return Object.fromEntries(Object.keys(value).sort().map(key => [key, canonicalHistoryValue(value[key])]));
+    }
+    return value;
+}
+
+function notifyHistoryPreserved() {
+    void Modal.alert({ title: 'Historial conservado',
+        message: 'La verificación o los registros cambiaron. No se eliminó el historial. Revisa los registros antes de solicitar otro borrado.' });
 }

@@ -124,3 +124,17 @@ test('does not mutate state or IndexedDB when the cloud read fails', async () =>
     expect(deps.writeAttendance).not.toHaveBeenCalled();
     expect(deps.persistRecords).not.toHaveBeenCalled();
 });
+
+test('a fresh full-history verification cannot reuse an earlier in-flight scan', async () => {
+    let release;
+    const { loader, deps } = makeHarness({
+        fetchRange: jest.fn()
+            .mockImplementationOnce(() => new Promise(resolve => { release = resolve; }))
+            .mockResolvedValueOnce({})
+    });
+    const original = loader.ensureAll();
+    const fresh = loader.ensureAll({ fresh: true });
+    expect(deps.fetchRange).toHaveBeenCalledTimes(2);
+    release({});
+    await Promise.all([original, fresh]);
+});

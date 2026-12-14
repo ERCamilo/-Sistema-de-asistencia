@@ -72,7 +72,9 @@ export function createAttendanceRangeLoader({
             inFlight.set(key, request);
             return request;
         },
-        ensureAll({ allowLocalHistory = false } = {}) {
+        ensureAll({ allowLocalHistory = false, fresh = false } = {}) {
+            // A destructive confirmation must not reuse an earlier in-flight scan.
+            if (fresh) return load(null, null, { requireComplete: true, allowLocalHistory });
             const key = '*:' + allowLocalHistory;
             if (inFlight.has(key)) return inFlight.get(key);
             const request = load(null, null, { requireComplete: true, allowLocalHistory }).finally(() => inFlight.delete(key));
