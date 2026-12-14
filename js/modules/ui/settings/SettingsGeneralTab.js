@@ -173,6 +173,7 @@ export function SettingsGeneralTab(context) {
                                 <strong>Material 3 Oscuro</strong>
                                 <small>Oscuro obsidiana con acento cian (predeterminado).</small>
                             </span>
+                            <span class="stg-theme-check" aria-hidden="true"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
                         </label>
                         <label class="stg-theme-option ${visualTheme === 'high-contrast' ? 'is-selected' : ''}">
                             <input type="radio"
@@ -185,6 +186,7 @@ export function SettingsGeneralTab(context) {
                                 <strong>Alto contraste (Ajustes)</strong>
                                 <small>Bordes marcados, blanco puro y acento ámbar para leer Ajustes con más luz.</small>
                             </span>
+                            <span class="stg-theme-check" aria-hidden="true"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
                         </label>
                     </div>
                 </fieldset>
