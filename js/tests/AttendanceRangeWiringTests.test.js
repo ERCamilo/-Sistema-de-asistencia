@@ -27,8 +27,8 @@ describe('attendance range loading wiring', () => {
     test('PersistenceService merges explicit ranges and re-caches them in attendance IndexedDB', () => {
         expect(PERSISTENCE).toContain('createAttendanceRangeLoader({');
         expect(PERSISTENCE).toContain('FirebaseService.getAttendanceRange(startDate, endDate)');
-        expect(PERSISTENCE).toContain("indexedDBService.batchUpdate('attendance', records)");
-        expect(PERSISTENCE).toMatch(/export function ensureAttendanceRange\(startDate, endDate\)/);
+        expect(PERSISTENCE).toContain('indexedDBService.mergeAttendanceRange(records');
+        expect(PERSISTENCE).toMatch(/export function ensureAttendanceRange\(startDate, endDate, options\)/);
     });
 
     test('every dashboard export awaits its complete attendance range', () => {
@@ -40,14 +40,15 @@ describe('attendance range loading wiring', () => {
     });
 
     test('attendance navigation awaits an uncached selected range before rendering', () => {
-        expect(APP).toMatch(/async function _ensureSelectedAttendanceRange\(date = state.selectedDate\)/);
-        expect(APP).toMatch(/cachedStart && startDate >= cachedStart && endDate <= cachedEnd/);
+        expect(APP).toMatch(/async function _ensureSelectedAttendanceRange\(range, retry\)/);
+        expect(APP).toContain('attendanceSubscription.covers(range)');
+        expect(APP).toContain('{ requireComplete: true }');
         const block = APP.slice(APP.indexOf('async function navigateAttendanceDate('), APP.indexOf('window.changePeriodPage', APP.indexOf('async function navigateAttendanceDate(')));
-        expect(block).toContain('await _ensureSelectedAttendanceRange(nextDate)');
-        expect(block.indexOf('await _ensureSelectedAttendanceRange(nextDate)')).toBeLessThan(block.indexOf('state.selectedDate = nextDate'));
+        expect(APP).toContain('await _ensureSelectedAttendanceRange(range, retry)');
+        expect(block.indexOf('await confirmVisibleAttendanceRange(')).toBeLessThan(block.indexOf('applyAttendanceDate(nextDate, options)'));
         expect(block).not.toContain('showLoader');
-        expect(block).toContain('setAttendanceDateBusy(false)');
-        for (const name of ['changeDate', 'goToToday', 'selectDate', 'selectAttendanceDate', 'changePeriodPage', 'selectAttendanceDetailDate']) {
+        expect(block).toContain('setAttendanceDateBusy(Boolean(attendanceDateRecovery), false)');
+        for (const name of ['changeDate', 'changeViewMode', 'changeAttendanceWeekSpan', 'goToToday', 'selectDate', 'selectAttendanceDate', 'changePeriodPage', 'selectAttendanceDetailDate']) {
             const start = APP.lastIndexOf('window.' + name + ' =');
             expect(APP.slice(start, start + 400)).toContain('navigateAttendanceDate');
         }

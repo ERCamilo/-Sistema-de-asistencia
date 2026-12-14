@@ -1,6 +1,8 @@
 // Release logic: pure data and injected IO, without browser globals.
-const APP_VERSION = '1.7.189';
+const APP_VERSION = '1.7.191';
 const CHANGELOG = [
+    { version: '1.7.191', date: '2026-12-12', title: 'Recuperación de la vista semanal de asistencia', items: ['Asistencia conserva el modo y el período anterior si falla la carga, protege la vista semanal hasta recuperarse y respeta la pausa de descarga al consultar fechas.', 'Antes de editar fechas adicionales, Asistencia las carga al ampliar la pantalla. Conserva horas extras y notas existentes.', 'Las lecturas se aplican después de guardar. La sincronización recupera los cambios recibidos durante una escritura pendiente.', 'Si falla la lectura del equipo, Asistencia conserva la selección anterior y permite reintentar sin sobrescribir registros guardados solo en ese dispositivo.', 'Antes de ofrecer eliminar un puesto o un empleado, la aplicación verifica el historial de asistencia. Al confirmar el borrado de un puesto se vuelve a revisar el historial. Si faltan datos, se ofrece reintentar.'] },
+    { version: '1.7.190', date: '2026-12-12', title: 'Carga y recuperación de fechas de asistencia', items: ['Asistencia espera a que se confirme el rango antes de cambiar de fecha. Si falla la vista, recupera la fecha anterior y permite reintentar el renderizado.'] },
     { version: '1.7.189', date: '2026-12-12', title: 'Panel de edición de asistencia más fluido', items: ['El panel lateral de edición se desliza al abrir y cerrar sin desplazar la página. Si tienes activado el movimiento reducido, el panel no se anima.'] },
     { version: '1.7.188', date: '2026-12-12', title: 'Deshacer en detalles y acciones masivas de asistencia', items: ['Deshacer guarda los datos en la obra y fecha originales. Si cambió la cuenta o el registro ya fue modificado, se avisa y se descarta la restauración.', 'Guardar cambios en el editor multipuesto permite restaurar los detalles anteriores.'] },
     { version: '1.7.187', date: '2026-12-12', title: 'Deshacer asistencia conserva la obra de origen', items: ['Al deshacer una marca o eliminación se restauran la obra y los puestos de la asistencia original, incluso si cambió la obra activa.'] },
@@ -134,7 +136,7 @@ function isReleaseManifest(value) {
     if (!value || typeof value !== 'object')
         return false;
     const data = value;
-    return validVersion(data.version) && Array.isArray(data.changelog) && data.changelog.length > 0 && data.changelog.length <= 100
+    return validVersion(data.version) && Array.isArray(data.changelog) && data.changelog.length > 0 && data.changelog.length <= 200
         && ((_a = data.changelog[0]) === null || _a === void 0 ? void 0 : _a.version) === data.version && data.changelog.every((entry, index) => validVersion(entry === null || entry === void 0 ? void 0 : entry.version) && (index === 0 || compareVersions(data.changelog[index - 1].version, entry.version) > 0)
         && /^\d{4}-\d{2}-\d{2}$/.test(entry.date) && typeof entry.title === 'string' && entry.title.length > 0 && entry.title.length <= 200
         && Array.isArray(entry.items) && entry.items.length > 0 && entry.items.length <= 30

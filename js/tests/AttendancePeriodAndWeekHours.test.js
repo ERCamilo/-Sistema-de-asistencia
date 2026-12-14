@@ -263,10 +263,13 @@ test('carga los días visibles y el inicio del ciclo si la tabla está en una p�
     const end = source.indexOf('function resolveNextAttendanceDate(', start);
     const fetchRange = jest.fn();
     const deps = {
+        createAttendanceSubscription: () => ({ covers: () => false }),
+        isDownloadPaused: () => false, attendanceRetentionStart: () => null,
+        attendanceDateContext: () => "context", getDownloadPauseRevision: () => 0, HISTORICAL_ACCESS_RETENTION_MS: 1000,
         state, getDateKey, getPeriodViewDates, usesAttendanceDetailPanel,
         resolveAttendanceDetailRange, getActivePayrollSettings, ensureAttendanceRange: fetchRange
     };
-    const load = new Function(...Object.keys(deps), source.slice(start, end) + '\nreturn _ensureSelectedAttendanceRange;')(...Object.values(deps));
+    const load = new Function(...Object.keys(deps), source.slice(start, end) + '\nreturn () => _ensureSelectedAttendanceRange(selectedAttendanceRange(state.selectedDate));')(...Object.values(deps));
     await load();
-    expect(fetchRange).toHaveBeenCalledWith('2026-11-04', '2026-12-04');
+    expect(fetchRange).toHaveBeenCalledWith('2026-11-04', '2026-12-04', { requireComplete: true });
 });

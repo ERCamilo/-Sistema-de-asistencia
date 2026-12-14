@@ -11,9 +11,12 @@
 
 - [x] S9: ventana adaptativa provisional, alturas variables, reutilización de nodos y fallback de teclado/móvil.
 - [x] S9: pruebas unitarias y comprobación de aplicación real con 560 empleados, filtro, última fila, teclado, cambio a móvil y recarga.
-- [ ] S9: cerrar evidencia de cuadros vacíos, fluidez sostenida, latencia de acciones, persistencia inmediata y revisión independiente; no declarar aceptación consolidada.
+- [x] S9: documentar el muestreo sin cuadros vacíos, las latencias de búsqueda y filtros, la persistencia tras recarga y la revisión independiente de los hallazgos del PR #488.
+- [ ] S9: demostrar 60 FPS sostenidos y confirmar el umbral de virtualización con mediciones controladas. Distinguir latencia visible y tiempo hasta persistencia.
 
 - [x] Review #488: superficies flotantes, contraste, objetivos táctiles, centrado, acceso inicial y scroll interno.
 - [x] Review #488: ruta de fecha unificada, aviso de carga discreto y guard de contexto.
-- [ ] Review #488: comprobaciones permanentes Chromium y suite final, rejuicio autorizado, commit/push autorizados.
+- [x] Review #488: comprobaciones permanentes Chromium, suite final y rejuicio. PR fusionado a pre-produccion.
+- [x] Review #493: H15-G verificado de forma independiente en navegación y IndexedDB.
+- [ ] Review #493: publicar y verificar H15-H en CI. Completar revisión del commit publicado y decidir integración a pre-produccion.
 - [ ] Promoción a main: reconciliar historial publicado sin modificar .githooks; fuera del PR hacia pre-produccion.

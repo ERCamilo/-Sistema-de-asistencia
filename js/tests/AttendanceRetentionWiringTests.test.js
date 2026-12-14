@@ -22,11 +22,11 @@ describe('twelve-month attendance retention wiring', () => {
     });
 
     test('range loading reads local history first and merges the cloud when it answers', () => {
-        const loader = PERSISTENCE.match(/createAttendanceRangeLoader\(\{[\s\S]*?\n        }\);/)?.[0] || '';
+        const loader = PERSISTENCE.match(/async function fetchAttendanceForRange\([\s\S]*?\n\}/)?.[0] || '';
         expect(loader).toContain('await indexedDBService.getAttendanceByDateRange(startDate, endDate)');
         expect(loader).toContain('FirebaseService.getAttendanceRange(startDate, endDate)');
         expect(loader).toContain('mergeAttendanceRecords(local, remote)');
-        expect(loader).toMatch(/if \(!Object\.keys\(local\)\.length\) throw error;/);
+        expect(loader).toMatch(/if \(requireConfirmedRemote \|\| !Object\.keys\(local\)\.length\) throw error;/);
         const method = IDB.match(/async getAttendanceByDateRange\([\s\S]*?\n    }/)?.[0] || '';
         expect(method).toContain(".index('date')");
         expect(method).toContain('IDBKeyRange.bound(startDate, endDate)');
@@ -46,7 +46,9 @@ describe('twelve-month attendance retention wiring', () => {
 
     test('destructive employee and position checks load complete history first', () => {
         expect(EMPLOYEES).toMatch(/export async function deleteEmployeeHandler[\s\S]*?await ensureAllAttendanceHistory\(\)/);
-        expect(POSITIONS).toMatch(/export async function deletePosition[\s\S]*?await ensureAllAttendanceHistory\(\)/);
-        expect(PERSISTENCE).toMatch(/export function ensureAllAttendanceHistory\(\)/);
+        expect(POSITIONS).toMatch(/async function verifyPositionDeletionHistory[\s\S]*?await ensureAllAttendanceHistory\(options\)/);
+        expect(POSITIONS).toMatch(/export async function deletePosition[\s\S]*?await verifyPositionDeletionHistory\([^)]*\)[\s\S]*?onConfirm: \(\) => confirmPositionDeletion/);
+        expect(POSITIONS).toMatch(/async function confirmPositionDeletion[\s\S]*?await verifyPositionDeletionHistory\(pos, isCurrent, \{ fresh: true \}\)[\s\S]*?positionBlocksDeletion\(pos\)[\s\S]*?removePosition\(pos\)/);
+        expect(PERSISTENCE).toMatch(/export function ensureAllAttendanceHistory\(options\)/);
     });
 });

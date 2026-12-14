@@ -203,6 +203,17 @@ function patchApplicationRoot() {
 
 function renderFrame() {
     perfMonitor.start('render');
+    try {
+        updateApplicationFrame();
+    } catch (error) {
+        eventBus.emit('render:error', error);
+        throw error;
+    } finally {
+        perfMonitor.end('render');
+    }
+}
+
+function updateApplicationFrame() {
 
     // Preservar foco
     const activeEl = document.activeElement;
@@ -252,7 +263,6 @@ function renderFrame() {
         activeTab: state.activeTab
     });
 
-    perfMonitor.end('render');
 }
 
 renderOptimizer.registerRenderTask(render, renderFrame);

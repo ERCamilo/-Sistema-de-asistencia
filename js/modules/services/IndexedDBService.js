@@ -638,6 +638,45 @@ export class IndexedDBService {
         });
     }
 
+    /** Preserve a newer local edit even if it was stored after the range was read. */
+    async mergeAttendanceRange(records, merge, isCurrent) {
+        if (!records.length) return [];
+        await this.init();
+        const valid = () => isCurrent() && !this._isDatasetEpochStale();
+        if (!valid()) throw new Error('Cambió el contexto del rango de asistencia.');
+        return new Promise((resolve, reject) => {
+            const tx = this.db.transaction(['attendance'], 'readwrite');
+            const store = tx.objectStore('attendance');
+            const committed = [];
+            let failure;
+            function abort(error) {
+                failure = error;
+                tx.abort();
+            }
+            function checkCurrent() {
+                if (valid()) return true;
+                abort(new Error('Cambió el contexto del rango de asistencia.'));
+                return false;
+            }
+            tx.oncomplete = () => resolve(committed);
+            tx.onabort = () => reject(failure || tx.error || new Error('No se pudo guardar el rango de asistencia.'));
+            for (const record of records) {
+                const request = store.get(record.key);
+                request.onsuccess = () => {
+                    if (!checkCurrent()) return;
+                    try {
+                        const merged = merge(request.result, record);
+                        const write = store.put(this._serializeForIDB(merged));
+                        write.onsuccess = checkCurrent;
+                        committed.push(merged);
+                    } catch (error) {
+                        abort(error);
+                    }
+                };
+            }
+        });
+    }
+
     /** Deletes several keys atomically in a single IndexedDB transaction. */
     async batchDelete(storeName, keys) {
         if (isSaveStateOwnedStore(storeName) && this._isDatasetEpochStale()) return 0;

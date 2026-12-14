@@ -214,7 +214,7 @@ export function openVoiceNoteDraft(employeeId, context) {
 export async function loadNotesHistory() {
     if (!NOTES_CENTER_CARDS_ENABLED) return;
     const scopeKey = notesScopeKey();
-    try { await ensureAllAttendanceHistory(); }
+    try { await ensureAllAttendanceHistory({ allowLocalHistory: true }); }
     catch (_) {
         if (scopeKey === notesScopeKey()) notifyVoiceNote('No se pudo cargar más historial. Puedes seguir consultando las notas disponibles.');
     }

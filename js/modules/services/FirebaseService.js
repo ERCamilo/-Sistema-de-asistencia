@@ -44,6 +44,14 @@ function _captureAuthIdentity(){_syncFirebaseAuthGeneration();return{expectedUid
 function _isCapturedAuthCurrent(c){_syncFirebaseAuthGeneration();return!!c&&c.expectedUid!=null&&c.expectedUid===(auth?.currentUser?.uid??null)&&c.expectedGeneration===_firebaseAuthGeneration;}
 try{if(typeof onAuthStateChanged==='function'&&auth)onAuthStateChanged(auth,u=>{const uid=u?.uid??null;if(uid!==_firebaseLastAuthUid){_firebaseAuthGeneration++;_firebaseLastAuthUid=uid;}});}catch(_){}
 try{if(auth&&typeof auth==='object'){let _a=auth.currentUser;_firebaseLastAuthUid=_a?.uid??null;Object.defineProperty(auth,'currentUser',{get(){return _a;},set(v){const n=v?.uid??null,o=_a?.uid??null;if(n!==o){_firebaseAuthGeneration++;_firebaseLastAuthUid=n;}_a=v;},configurable:true,enumerable:true});}}catch(_){}
+function readZonalAttendance(doc) {
+    return Object.fromEntries(Object.values(doc.data().records || {})
+        .map(record => [`${record.employeeId}-${doc.id}`, record]));
+}
+export function getAttendanceReadContext() {
+    const { expectedUid, expectedGeneration } = _captureAuthIdentity();
+    return JSON.stringify([expectedUid, expectedGeneration]);
+}
 export function _testGetAuthGeneration(){return _firebaseAuthGeneration;}
 export function _testResetAuthGeneration(){_firebaseAuthGeneration=0;_firebaseLastAuthUid=auth?.currentUser?.uid??null;}
 export function _testBumpAuthGenerationForTest(uid){const n=uid==null?null:String(uid);if(n!==_firebaseLastAuthUid){_firebaseAuthGeneration++;_firebaseLastAuthUid=n;}return _firebaseAuthGeneration;}
@@ -55,7 +63,6 @@ const _leaderUploadTracker = createEntityUploadTracker('entityUpload.leaders.v1'
 class FirebaseService {
     constructor() {
         this.user = null;
-        this._attendanceInitialized = false;
     }
 
     /**
@@ -917,71 +924,61 @@ class FirebaseService {
     subscribeToAttendanceZonal(options = {}) {
         if (!auth.currentUser) return () => {};
 
-        const { onAdded, onModified, onRemoved, onInitialLoad, startDate, endDate } = options;
-        let attendanceRef = collection(db, 'users', auth.currentUser.uid, 'attendance');
+        const { onModified, onRemoved, onInitialLoad, onError, startDate, endDate } = options;
+        const identity = _captureAuthIdentity();
+        let attendanceRef = collection(db, 'users', identity.expectedUid, 'attendance');
+        const constraints = [];
+        if (startDate) constraints.push(where(documentId(), '>=', startDate));
+        if (endDate) constraints.push(where(documentId(), '<=', endDate));
+        if (constraints.length) attendanceRef = query(attendanceRef, ...constraints);
 
-        // 🔥 OPTIMIZACIÓN FASE 3: Filtrado por Rango de Fechas
-        // Firestore permite filtrar por ID de documento usando documentId()
-        if (startDate || endDate) {
-            const constraints = [];
-            if (startDate) constraints.push(where(documentId(), '>=', startDate));
-            if (endDate) constraints.push(where(documentId(), '<=', endDate));
-            attendanceRef = query(attendanceRef, ...constraints);
-        }
-
-        console.log(`📡 Suscribiendo a asistencia ${startDate ? `desde ${startDate}` : ''} ${endDate ? `hasta ${endDate}` : ''}`);
-
-        return onSnapshot(attendanceRef, (querySnapshot) => {
-            // No procesar si hay escrituras locales pendientes (evitar bucles infinitos)
-            if (querySnapshot.metadata.hasPendingWrites) return;
-
-            if (querySnapshot.docs.length > 0 && onInitialLoad && !this._attendanceInitialized) {
-                const allAttendance = {};
-                querySnapshot.forEach(doc => {
-                    const dateKey = doc.id;
-                    const records = doc.data().records || {};
-                    // Normalizar llaves. Una descarga pasiva NO cuenta como
-                    // acceso del usuario; AttendanceRangeLoader marca sólo los
-                    // rangos solicitados explícitamente.
-                    Object.entries(records).forEach(([key, r]) => {
-                        // ⚡ FIX: Asegurar clave canónica (id-fecha)
-                        const canonicalKey = `${r.employeeId}-${dateKey}`;
-                        allAttendance[canonicalKey] = r;
-                    });
-                });
-                this._attendanceInitialized = true;
-                onInitialLoad(allAttendance);
+        let initial = !onInitialLoad;
+        let applying = false;
+        let active = true;
+        let latest;
+        const skipped = new Set();
+        const current = () => active && _isCapturedAuthCurrent(identity);
+        const publish = snapshot => {
+            const replay = new Set(skipped);
+            skipped.clear();
+            for (const { doc, type } of snapshot.docChanges()) {
+                if (replay.has(doc.id) || doc.data().deviceId === getDeviceId()) continue;
+                if (type === 'removed') onRemoved?.(doc.id);
+                else onModified?.(doc.id, readZonalAttendance(doc));
             }
-
-            querySnapshot.docChanges().forEach((change) => {
-                const data = change.doc.data();
-                
-                // 🛡️ Filtro de Eco Granular: Ignorar si el documento fue actualizado por este dispositivo
-                if (data.deviceId === getDeviceId()) {
-                    // if (window.debug) window.debug.log(`📡 Ignorando eco de asistencia: ${change.doc.id}`);
-                    return;
-                }
-
-                const dateKey = change.doc.id;
-                const records = data.records || {};
-
-                if (change.type === "added" || change.type === "modified") {
-                    const normalizedRecords = {};
-                    // Normalizar sin alterar lastAccessed (sync pasivo).
-                    Object.entries(records).forEach(([key, r]) => {
-                        // ⚡ FIX: Asegurar clave canónica (id-fecha)
-                        const canonicalKey = `${r.employeeId}-${dateKey}`;
-                        normalizedRecords[canonicalKey] = r;
-                    });
-                    if (onModified) onModified(dateKey, normalizedRecords);
-                }
-                if (change.type === "removed") {
-                    if (onRemoved) onRemoved(dateKey);
-                }
+            if (!replay.size) return;
+            // Use confirmed document values, including records merged into a local write.
+            snapshot.forEach(doc => {
+                if (replay.delete(doc.id)) onModified?.(doc.id, readZonalAttendance(doc));
             });
-        }, (error) => {
-            console.error('❌ Error en suscripción zonal de asistencia:', error);
+            replay.forEach(dateKey => onRemoved?.(dateKey));
+        };
+        const isConfirmed = snapshot => !snapshot.metadata.hasPendingWrites && !snapshot.metadata.fromCache;
+        const unsubscribe = onSnapshot(attendanceRef, { includeMetadataChanges: true }, snapshot => {
+            if (!current()) return;
+            if (applying || !isConfirmed(snapshot)) {
+                latest = snapshot;
+                if (initial || applying) snapshot.docChanges().forEach(({ doc }) => skipped.add(doc.id));
+                return;
+            }
+            if (initial) { publish(snapshot); return; }
+            applying = true;
+            latest = null;
+            const records = {};
+            snapshot.forEach(doc => Object.assign(records, readZonalAttendance(doc)));
+            Promise.resolve().then(() => current() && onInitialLoad(records))
+                .then(applied => {
+                    initial = applied !== false;
+                    if (current() && initial && latest && isConfirmed(latest)) publish(latest);
+                }).catch(error => { if (current()) onError?.(error); })
+                .finally(() => { applying = false; });
+        }, error => {
+            if (current()) onError?.(error);
         });
+        return () => {
+            active = false;
+            unsubscribe();
+        };
     }
 
     /**
@@ -1231,16 +1228,23 @@ class FirebaseService {
     }
 
     /** Recupera un rango inclusivo de asistencia (o todo si no recibe límites). */
-    async getAttendanceRange(startDate, endDate) {
+    async getAttendanceRange(startDate, endDate, { requireComplete = false } = {}) {
         if (!auth.currentUser) return {};
 
+        const identity = _captureAuthIdentity();
         try {
-            let attendanceRef = collection(db, 'users', auth.currentUser.uid, 'attendance');
+            let attendanceRef = collection(db, 'users', identity.expectedUid, 'attendance');
             const constraints = [];
             if (startDate) constraints.push(where(documentId(), '>=', startDate));
             if (endDate) constraints.push(where(documentId(), '<=', endDate));
             if (constraints.length > 0) attendanceRef = query(attendanceRef, ...constraints);
             const querySnapshot = await (typeof getDocs.withPurpose==='function'?getDocs.withPurpose('attendance-range',attendanceRef):getDocs(attendanceRef));
+
+            if (!_isCapturedAuthCurrent(identity)) throw new Error('La sesión de asistencia cambió durante la lectura.');
+            const unconfirmedHistory = !startDate && !endDate && querySnapshot.metadata?.hasPendingWrites;
+            if (requireComplete && (querySnapshot.metadata?.fromCache !== false || unconfirmedHistory)) {
+                throw new Error('Firebase no confirmó el rango de asistencia.');
+            }
 
             const allAttendance = {};
             querySnapshot.forEach(doc => {

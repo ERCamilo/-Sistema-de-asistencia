@@ -22,7 +22,7 @@ describe('ProjectReconciliationAppWiringR07', () => {
         expect(APP_SRC).toContain('renderProjectReconciliationBanner()');
         const mainIdx = APP_SRC.indexOf('<main class="main-content"');
         const bannerIdx = APP_SRC.indexOf('${renderProjectReconciliationBanner()}');
-        const containerIdx = APP_SRC.indexOf('<div class="container">${content}</div>');
+        const containerIdx = APP_SRC.indexOf('<div class="container"', mainIdx);
         expect(mainIdx).toBeGreaterThan(-1);
         // Banner is inside <main> before the tab content container.
         expect(bannerIdx).toBeGreaterThan(mainIdx);

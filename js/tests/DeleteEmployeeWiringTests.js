@@ -13,6 +13,11 @@ import path from 'path';
 const LIST_SRC = fs.readFileSync(path.resolve(__dirname, '../modules/features/employees/EmployeesList.js'), 'utf8');
 const UI_SRC = fs.readFileSync(path.resolve(__dirname, '../modules/features/employees/EmployeesUI.js'), 'utf8');
 const APP_SRC = fs.readFileSync(path.resolve(__dirname, '../app.js'), 'utf8');
+const handlerStart = LIST_SRC.indexOf('export async function deleteEmployeeHandler');
+const removalStart = LIST_SRC.indexOf('function removeEmployee(emp)', handlerStart);
+const handlerBlock = LIST_SRC.slice(handlerStart, removalStart);
+const removalBlock = LIST_SRC.slice(removalStart);
+
 
 testRunner.addSuite("DeleteEmployeeWiring — botón y handler", {
 
@@ -31,17 +36,15 @@ testRunner.addSuite("DeleteEmployeeWiring — botón y handler", {
     },
 
     "deleteEmployeeHandler re-valida el guard antes de confirmar"() {
-        const idx = LIST_SRC.indexOf('export async function deleteEmployeeHandler');
-        testRunner.assert(idx !== -1, 'debe existir deleteEmployeeHandler');
-        const block = LIST_SRC.slice(idx, idx + 900);
-        testRunner.assert(/canDeleteEmployee\s*\(\s*emp\s*\)/.test(block),
+        testRunner.assert(handlerStart !== -1, 'debe existir deleteEmployeeHandler');
+        testRunner.assert(/canDeleteEmployee\s*\(\s*emp\s*\)/.test(handlerBlock),
             'el handler debe re-chequear el guard (no confiar solo en que el botón esté visible)');
-        testRunner.assert(/Modal\.confirm/.test(block), 'debe pedir confirmación (destructivo)');
+        testRunner.assert(/type:\s*'danger'[\s\S]*?onConfirm:\s*\(\)\s*=>\s*removeEmployee\(emp\)/.test(handlerBlock),
+            'la confirmación destructiva debe delegar al orquestador');
     },
 
     "el handler escapa el nombre del empleado en el diálogo (XSS)"() {
-        const idx = LIST_SRC.indexOf('export async function deleteEmployeeHandler');
-        const block = LIST_SRC.slice(idx, idx + 1400);
+        const block = handlerBlock;
         const importsSafeHtml = /from\s+['"]\.\.\/\.\.\/utils\/SafeHtml\.js['"]/.test(LIST_SRC);
         const usesSafeHtmlTemplate = importsSafeHtml
             && /message:\s*html`[\s\S]*?\$\{\s*emp\.name\s*\}[\s\S]*?`/.test(block)
@@ -70,10 +73,9 @@ testRunner.addSuite("DeleteEmployeeWiring — botón y handler", {
     // El guard de saldo (dentro de deleteEmployeePermanently) validaba sobre
     // el emp stale del closure → podía borrar un empleado con saldo nuevo.
     "onConfirm re-lee el empleado del state vivo antes de borrar (no usa el emp stale)"() {
-        const idx = LIST_SRC.indexOf('export async function deleteEmployeeHandler');
-        const block = LIST_SRC.slice(idx, idx + 2000);
+        const block = removalBlock;
         testRunner.assert(
-            /onConfirm[\s\S]{0,500}state\.employees\.find\(\s*e\s*=>\s*e\.id\s*===\s*empId\s*\)/.test(block),
+            /const freshEmp = state\.employees\.find\(\s*e\s*=>\s*e\.id\s*===\s*empId\s*\)/.test(block),
             'onConfirm debe re-buscar el empleado por empId en el state vivo'
         );
         testRunner.assert(
@@ -83,8 +85,7 @@ testRunner.addSuite("DeleteEmployeeWiring — botón y handler", {
     },
 
     "el handler encola el tombstone (no un hard-delete) vía enqueueEmployeeTombstone"() {
-        const idx = LIST_SRC.indexOf('export async function deleteEmployeeHandler');
-        const block = LIST_SRC.slice(idx, idx + 2000);
+        const block = removalBlock;
         testRunner.assert(/enqueueEmployeeTombstone\s*\(/.test(block),
             'debe encolar el tombstone durable, no hard-delete');
         testRunner.assert(/deleteEmployeePermanently\s*\(/.test(block),

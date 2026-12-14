@@ -47,11 +47,12 @@ function restoreGlobal(snap) {
 
 /** Mocks Modal.confirm to auto-confirm synchronously. Returns a restore fn. */
 function installAutoConfirm() {
+    let completion;
     const spy = jest.spyOn(Modal, 'confirm').mockImplementation((opts) => {
-        opts?.onConfirm?.();
+        completion = opts?.onConfirm?.();
         return Promise.resolve(true);
     });
-    return () => spy.mockRestore();
+    return Object.assign(() => spy.mockRestore(), { waitForConfirmation: () => completion });
 }
 
 /** Mocks Modal.confirm to auto-cancel synchronously. Returns a restore fn. */
@@ -206,6 +207,7 @@ testRunner.addSuite('EntityLifecycle — deletePosition', {
             state.positions = [{ id: 'del-1', name: 'Temporal', active: false }];
             state.employees = [];
             await deletePosition('del-1');
+            await restore.waitForConfirmation();
             testRunner.assertEquals(state.positions.length, 0, 'posición eliminada de state');
         } finally {
             restore();
@@ -274,6 +276,7 @@ testRunner.addSuite('EntityLifecycle — deletePosition', {
                 'e1-2026-06-01': { employeeId: 'e1', date: '2026-06-01', present: false, deletedAt: 123, selectedPosition: 'del-5', hoursWorked: 8 }
             };
             await deletePosition('del-5');
+            await restore.waitForConfirmation();
             testRunner.assertEquals(state.positions.length, 0,
                 'un tombstone no es un día trabajado — no debe bloquear la eliminación');
         } finally {

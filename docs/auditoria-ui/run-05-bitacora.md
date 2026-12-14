@@ -190,3 +190,55 @@ Para rangos pendientes se reutilizan el casco y el anillo de la pantalla inicial
 
 Chromium midió 0 px de desplazamiento adicional de los filtros y del primer empleado en nueve combinaciones de pantalla y escala, al bajar, subir y volver a bajar. Los cuatro anchos pasaron la comprobación del logo y su retirada. Se comprobó además en 356 px con demora simulada de tres segundos. Pasaron las 8225 pruebas de Jest con el aviso de cierre de un worker. La repetición con detección de recursos abiertos pasó 17/17 sin aviso. Versión 1.7.186.
 - Las 19 comprobaciones de Chromium del workflow pasaron en A2.
+
+## H15 y H16 — Disponibilidad de fechas y recuperación de la vista
+
+- La suscripción conserva la escucha si se repite el mismo rango. Solo declara disponibles las fechas tras aplicar la primera respuesta del servidor, incluso si está vacía. Las respuestas tardías se descartan al cambiar la sesión, el conjunto de datos o, en lecturas explícitas, la obra.
+- Si hay sesión, la navegación a un rango no verificado conserva la fecha anterior cuando el servidor falla o solo devuelve su caché. Los dispositivos sin cuenta siguen cargando desde IndexedDB. El acceso a un rango ya confirmado en memoria mantiene la navegación rápida.
+- El render comunica errores a la navegación de fechas. Un fallo restaura los campos de la fecha anterior y evita guardarlos o cambiar la suscripción. Si también falla la recuperación, el botón «Reintentar vista» permite recobrar la interfaz y solo deja editar al completarse el render.
+- El cálculo de la fecha siguiente usa una clave de fecha para evitar que la utilidad de calendario modifique el objeto Date de la selección actual.
+
+La versión 1.7.190 pasó 8258 pruebas de Jest y las 19 comprobaciones de Chromium del workflow. Axe-core no detectó infracciones en Asistencia a 320, 390 y 1440 px con texto al 100 % y al 200 %. La lectura remota se verificó con Firebase simulado. La recuperación se probó en Chromium inyectando un fallo de actualización del DOM y usando el botón de reintento.
+
+### Seguimiento de la revisión del PR #493
+
+- Los cambios de modo y de extensión calculan y cargan el rango destino antes de cambiar la selección. Si falla el renderizado, restauran la selección anterior. La superficie de Asistencia y el menú contextual se protegen también en la vista semanal.
+- Un snapshot inicial que no se aplicó deja el rango disponible para reintentar. Pausar la descarga detiene la suscripción de Asistencia y las consultas navegan con IndexedDB, sin aplicar datos de Firebase. Al reanudar se comprueba el rango con una nueva escucha. Una lectura iniciada antes de pausar queda invalidada aunque se reanude antes de recibirla.
+- La cobertura en memoria no se usa para fechas que ya pueden haber sido retiradas por retención. El dispositivo vuelve a leer el historial necesario con su política de descarga vigente.
+
+La versión 1.7.191 conserva las 100 entradas del catálogo. Su validación admite hasta 200, de modo que la siguiente publicación puede agregar novedades al historial vigente. La instalación de una versión posterior se verificó en Chromium con el service worker real.
+
+### Segunda revisión del PR #493
+
+- **H15-D.** La vista comprueba el rango que corresponde a la fecha, el modo, el ancho y la configuración de nómina actuales. Si el rango se amplía durante la lectura, carga el rango ampliado antes de mostrar sus celdas. Una ampliación directa tampoco presenta fechas editables mientras falten datos. Si falla la lectura, ofrece reintentar.
+- **H15-E.** Las lecturas se aplican en memoria y actualizan índices y estadísticas después de confirmar la transacción de IndexedDB. La transacción compara versiones antes de sobrescribir, y la aplicación en memoria conserva ediciones simultáneas más recientes.
+- **H15-F.** La escucha recuerda los días omitidos mientras Firebase reporta escrituras pendientes. Con la siguiente respuesta confirmada, toma los valores vigentes incluso si la notificación solo cambia metadatos.
+
+Chromium reprodujo la ampliación de 7 a 21 días durante la lectura con un registro histórico sintético. Al pulsar su celda después de la carga, se conservaron las 10 horas, las 2 horas extras y la nota en memoria y en IndexedDB. Dos clientes del SDK de Firebase 10.8.0 conectados al emulador local confirmaron la entrega única del cambio remoto tras el acuse de recibo sin cambios de documentos.
+
+El borrador conserva la versión 1.7.191 con un build nuevo. El catálogo tiene 100 entradas para que la versión instalada en preproducción pueda reconocer la actualización. Se ampliaron las novedades de esta versión aún sin fusionar y se conservó el historial de la rama de destino.
+
+Verificación final en A2 con la versión 1.7.191 y build actualizado. Pasaron 8273 pruebas de Jest y las 19 comprobaciones Chromium del workflow. Axe-core no reportó infracciones en Asistencia a 320, 390 y 1440 px con texto al 100 % y al 200 %. El validador de la versión 1.7.189 instalada en preproducción aceptó este catálogo.
+
+### Tercera revisión del PR #493
+
+- **H15-G.** Una consulta estricta distingue una lectura local vacía de un fallo de IndexedDB. Si falla, deja el rango sin confirmar, conserva la selección anterior y ofrece «Reintentar carga». Una escucha remota ya aplicada evita repetir la consulta a Firebase, pero la primera validación de cada rango sigue leyendo IndexedDB.
+- La prueba de Chromium guardó las 10 h, 2 h extras y la nota «Solo local» únicamente en IndexedDB. La lectura fallida conservó la fecha anterior y no lanzó la consulta a Firebase. El botón de reintento recuperó la asistencia presente y las comprobaciones después de recargar confirmaron el registro durable íntegro. Se usó una sesión sintética y una respuesta remota simulada.
+
+El build 2026.1213.043006 de la versión 1.7.191 pasó 8280 pruebas de Jest y las 19 comprobaciones Chromium del workflow. Axe-core no detectó infracciones en Asistencia a 320, 390 y 1440 px con texto al 100 % y al 200 %. El catálogo conserva 100 entradas y fue aceptado por el validador instalado en preproducción.
+
+### Cuarta revisión del PR #493
+
+- **H15-H.** Antes de ofrecer eliminar un puesto o un empleado, la lectura completa exige IndexedDB válido y, con sesión, una respuesta confirmada del servidor sin escrituras pendientes. Si falta una fuente, aparece «Reintentar verificación» y no se ofrece eliminar. Sin cuenta, IndexedDB es suficiente. Con sesión y descarga pausada, borrar requiere reanudar la descarga; las notas siguen consultando su historial local.
+- Chromium verificó los flujos reales de puesto y empleado. Ante el fallo solo se mostró la opción de reintentar. Tras recuperar la lectura, se bloqueó el puesto con historial y se pudo abrir la confirmación del puesto sin historial. Se conservaron el empleado, el puesto histórico y las 10 h, 2 extras y nota en IndexedDB. Las pruebas no ejecutaron eliminaciones.
+
+El build 2026.1213.191517 pasó 8287 pruebas de Jest, 19 comprobaciones de Chromium y axe-core de Asistencia a 320, 390 y 1440 px con texto al 100 % y al 200 %.
+
+Repetición de diagnóstico S9 con Chromium a CPU 4×, 560 empleados, 1440×844 y dos columnas. En tres recorridos por modo, las medianas fueron 36,3 FPS para tarjetas normales y 39,3 FPS para compactas. No se muestrearon cuadros vacíos en los seis recorridos. Se alcanzó la última ficha y su marca persistió tras recargar. Esta medición confirma que aún falta cumplir 60 FPS sostenidos.
+
+### Confirmación del borrado de puestos
+
+- La confirmación inicia una lectura nueva del historial completo, incluso si otra lectura está en curso, y comprueba las asignaciones y el estado del puesto antes de quitarlo. La acción se invalida si cambian la sesión, la obra o el conjunto de datos.
+- Chromium comprobó la confirmación con una asistencia añadida a IndexedDB después de abrir el diálogo. El puesto y la referencia se preservaron junto con las 10 h, 2 h extras y la nota. Una lectura fallida al confirmar volvió a bloquear el borrado, y el reintento exigió una confirmación nueva antes de permitir borrar el puesto sintético sin historial.
+
+El build 2026.1214.050625 pasó 8288 pruebas de Jest y las 19 comprobaciones de Chromium. La revisión final confirmó el historial incorporado durante el diálogo, la lectura fallida al confirmar y el reintento con un diálogo nuevo. Axe-core no detectó infracciones en Asistencia a 320, 390 y 1440 px con texto al 100 % y al 200 %.

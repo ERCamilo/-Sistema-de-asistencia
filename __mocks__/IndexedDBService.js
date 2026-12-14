@@ -38,6 +38,7 @@ const mockService = {
     update: jest.fn().mockResolvedValue(1),
     delete: jest.fn().mockResolvedValue(undefined),
     batchUpdate: jest.fn().mockResolvedValue(0),
+    mergeAttendanceRange: jest.fn(async records => records),
     reconcilePettyCashSnapshot: jest.fn().mockImplementation(async (store, merge) =>
         merge(await mockService.getAll(store), await mockService.getAll('pettyCashOutbox'))),
     acquireLease: jest.fn().mockResolvedValue(true),

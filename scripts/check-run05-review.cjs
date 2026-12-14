@@ -214,7 +214,7 @@ async function checkControlMotion(page, root) {
             const before = await page.$eval(value, el => el.textContent);
             await page.click(button);
             await page.waitForFunction((sel, old) => document.querySelector(sel)?.textContent !== old &&
-                !document.querySelector('.attendance-split').inert, { timeout: 5000 }, value, before);
+                !document.querySelector('[data-attendance-surface]').inert, { timeout: 5000 }, value, before);
             const result = await page.$eval(value, el => ({
                 text: el.textContent,
                 motions: el.getAnimations({ subtree: true }).map(a => a.effect.getKeyframes()[0].transform)
@@ -252,15 +252,18 @@ async function checkLoadingLogo(page) {
 }
 
 async function checkFilterFocus(page) {
-    await page.evaluate(() => {
+    await page.evaluate(async () => {
+        // Let the follow-up render from saving the selected date settle before targeting the floating controls.
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         const bottom = sel => document.querySelector(sel).getBoundingClientRect().bottom;
         window.scrollBy({ top: bottom('.attendance-toolbar .stepper-container') - bottom('.header') + 3,
             behavior: 'instant' });
     });
     const stepper = '.date-controls-compact.visible .stepper-btn[data-value="0.5"]';
-    await page.waitForFunction(sel => document.querySelector(sel) && !document.querySelector('.attendance-split').inert,
+    await page.waitForFunction(sel => document.querySelector(sel) && !document.querySelector('[data-attendance-surface]').inert,
         { timeout: 4000 }, stepper);
     await page.$eval(stepper, el => el.focus({ preventScroll: true }));
+    assert.ok(await page.$eval(stepper, el => document.activeElement === el), 'the floating stepper must receive focus');
     await page.keyboard.press('Tab');
     await page.waitForFunction(() => {
         const target = document.activeElement;
@@ -269,6 +272,383 @@ async function checkFilterFocus(page) {
         return target.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
     }, { timeout: 4000 });
     console.log('FILTER_FOCUS_PASS');
+}
+
+async function checkDateRenderRecovery(page) {
+    const state = await page.evaluate(async () => {
+        const { DOMDiff } = await import('/js/modules/utils/DOMDiff.js');
+        const { getDateKey } = await import('/js/modules/utils/DateUtils.js');
+        const original = DOMDiff.apply;
+        const date = () => getDateKey(window.App.state.selectedDate);
+        const previous = date();
+        DOMDiff.apply = function (root, ...args) {
+            if (root.id === 'root') throw new Error('Fallo de render inyectado Run 5');
+            return original.call(this, root, ...args);
+        };
+        await window.changeDate(-1);
+        const retry = document.querySelector('.attendance-date-recovery button');
+        // Keep the injected fault active until the real click. An unrelated background render may otherwise recover first.
+        if (retry) {
+            retry.addEventListener('click', () => { DOMDiff.apply = original; }, { once: true, capture: true });
+        } else {
+            DOMDiff.apply = original;
+        }
+        return { restored: date() === previous, inert: document.querySelector('[data-attendance-surface]').inert, retry: Boolean(retry) };
+    });
+    assert.deepEqual(state, { restored: true, inert: true, retry: true });
+    await page.click('.attendance-date-recovery button');
+    await page.waitForFunction(() => !document.querySelector('.attendance-date-recovery')
+        && !document.querySelector('[data-attendance-surface]').inert);
+    console.log('DATE_RENDER_RECOVERY_PASS');
+}
+
+async function checkWeeklyRangeFailure(page) {
+    const result = await page.evaluate(async () => {
+        await window.selectDate('2026-11-16');
+        await window.changeAttendanceWeekSpan('1');
+        const { default: db } = await import('/js/modules/services/IndexedDBService.js');
+        const original = db.getAttendanceByDateRange;
+        db.getAttendanceByDateRange = async () => { throw new Error('Fallo de lectura inyectado'); };
+        try {
+            const initial = window.App.state.attendanceWeekSpan;
+            await window.changeViewMode('week');
+            return { day: Boolean(document.querySelector('#day-view-list')),
+                mode: window.App.state.viewMode, span: window.App.state.attendanceWeekSpan === initial };
+        } finally { db.getAttendanceByDateRange = original; }
+    });
+    assert.deepEqual(result, { day: true, mode: 'day', span: true });
+    const week = await page.evaluate(async () => {
+        await window.changeViewMode('week');
+        await window.changeAttendanceWeekSpan('1');
+        const { default: db } = await import('/js/modules/services/IndexedDBService.js');
+        const original = db.getAttendanceByDateRange;
+        let rejectRead;
+        db.getAttendanceByDateRange = () => new Promise((_, reject) => { rejectRead = reject; });
+        try {
+            const pending = window.changeAttendanceWeekSpan('3');
+            const surface = document.querySelector('[data-attendance-surface]');
+            const locked = surface.inert && surface.getAttribute('aria-busy') === 'true';
+            const loading = Boolean(document.getElementById('attendance-date-status'));
+            rejectRead(new Error('Fallo de ampliación inyectado'));
+            await pending;
+            return { locked, loading, unlocked: !surface.inert,
+                span: window.App.state.attendanceWeekSpan, columns: document.querySelector('.week-view-table').dataset.dayCount };
+        } finally { db.getAttendanceByDateRange = original; }
+    });
+    assert.deepEqual(week, { locked: true, loading: true, unlocked: true, span: '1', columns: '7' });
+    await page.evaluate(() => window.changeViewMode('day'));
+    console.log('WEEKLY_RANGE_FAILURE_PASS');
+}
+
+async function injectWeeklyRenderFailure(page) {
+    return page.evaluate(async () => {
+        const { DOMDiff } = await import('/js/modules/utils/DOMDiff.js');
+        const original = DOMDiff.apply;
+        let failures = 0;
+        DOMDiff.apply = function (root, ...args) {
+            if (root.id !== 'root') return original.call(this, root, ...args);
+            // Leave the destination DOM visible, then fail before applying the rollback.
+            if (failures++ === 0) original.call(this, root, ...args);
+            throw new Error('Fallo de render semanal inyectado');
+        };
+        await window.changeAttendanceWeekSpan('3');
+        const retry = document.querySelector('.attendance-date-recovery button');
+        const cell = document.querySelector('button[data-att-action="handle-week-check"]');
+        cell.focus();
+        if (retry) retry.addEventListener('click', () => { DOMDiff.apply = original; }, { once: true, capture: true });
+        else DOMDiff.apply = original;
+        return { span: window.App.state.attendanceWeekSpan, columns: Number(document.querySelector('.week-view-table').dataset.dayCount),
+            locked: cell.closest('[inert]')?.getAttribute('aria-busy') === 'true',
+            focusBlocked: document.activeElement === retry, retry: Boolean(retry) };
+    });
+}
+
+async function checkWeeklyRenderRecovery(page) {
+    await page.evaluate(() => window.changeViewMode('week'));
+    await page.evaluate(() => window.changeAttendanceWeekSpan('1'));
+    assert.deepEqual(await injectWeeklyRenderFailure(page), {
+        span: '1', columns: 21, locked: true, focusBlocked: true, retry: true
+    });
+    const cell = 'button[data-att-action="handle-week-check"]';
+    const before = await page.evaluate(() => JSON.stringify(window.App.state.attendance));
+    const bounds = await page.$eval(cell, button => {
+        const rect = button.getBoundingClientRect();
+        return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+    });
+    await page.mouse.click(bounds.x, bounds.y);
+    assert.equal(await page.evaluate(() => JSON.stringify(window.App.state.attendance)), before);
+    await page.click('.attendance-date-recovery button');
+    await page.waitForFunction(() => document.querySelector('.week-view-table')?.dataset.dayCount === '7' &&
+        !document.querySelector('[data-attendance-surface]').inert);
+    await page.evaluate(() => window.changeViewMode('day'));
+    console.log('WEEKLY_RENDER_RECOVERY_PASS');
+}
+
+async function beginResizeAttendanceRead(page) {
+    await page.setViewport({ width: 800, height: 844 });
+    await page.evaluate(async () => {
+        await window.selectDate('2026-11-16');
+        await window.changeAttendanceWeekSpan('3');
+        const { default: db } = await import('/js/modules/services/IndexedDBService.js');
+        const key = 'emp-1-2026-11-30';
+        const date = '2026-11-30';
+        await db.update('attendance', { key, employeeId: 'emp-1', date, present: true, hoursWorked: 10,
+            overtimeHours: 2, notes: 'Nota histórica protegida', selectedPosition: 'pos-1', updatedAt: Date.now() });
+        const read = db.getAttendanceByDateRange;
+        const pendingReads = [];
+        const reads = [];
+        db.getAttendanceByDateRange = (start, end) => {
+            reads.push([start, end]);
+            return new Promise((resolve, reject) => pendingReads.push(() => read.call(db, start, end).then(resolve, reject)));
+        };
+        window.resizeAttendanceTest = { db, read, reads, pendingReads, key, date, pending: window.changeViewMode('week') };
+    });
+}
+
+async function readProtectedAttendance(page) {
+    return page.evaluate(async () => {
+        const { db, read, key, date } = window.resizeAttendanceTest;
+        const stored = (await read.call(db, date, date)).find(record => record.key === key);
+        const memory = window.App.state.attendance[key];
+        const fields = record => [record?.hoursWorked, record?.overtimeHours, record?.notes, record?.present];
+        return { stored: fields(stored), memory: fields(memory) };
+    });
+}
+
+async function checkAttendanceResize(browser, origin) {
+    const context = await browser.createBrowserContext();
+    const { page, errors } = await openApp(context, origin, { width: 800, height: 844 });
+    try {
+        await beginResizeAttendanceRead(page);
+        await page.waitForFunction(() => window.resizeAttendanceTest.pendingReads.length === 1);
+        await page.setViewport({ width: 1440, height: 844 });
+        await page.evaluate(() => { window.resizeAttendanceTest.pendingReads.shift()(); });
+        await page.waitForFunction(() => window.resizeAttendanceTest.pendingReads.length === 1);
+        const cell = '[data-att-action="handle-week-check"][data-emp-id="emp-1"][data-date-key="2026-11-30"]';
+        assert.equal(await page.$(cell), null, 'an unloaded historical date has no editable cell');
+        assert.equal(await page.$eval('[data-attendance-surface]', surface => surface.inert), true);
+        await page.evaluate(async () => {
+            const test = window.resizeAttendanceTest;
+            test.pendingReads.shift()();
+            await test.pending;
+            test.db.getAttendanceByDateRange = test.read;
+        });
+        await page.waitForSelector(cell);
+        assert.match(await page.$eval(cell, button => button.getAttribute('aria-label')), /^Opciones de asistencia/);
+        await page.$eval(cell, button => button.scrollIntoView({ block: 'center', inline: 'center' }));
+        await page.click(cell);
+        const original = [10, 2, 'Nota histórica protegida', true];
+        assert.deepEqual(await readProtectedAttendance(page), { stored: original, memory: original });
+        assert.deepEqual(errors, []);
+        console.log('ATTENDANCE_RESIZE_HISTORICAL_RECORD_PASS');
+    } finally {
+        await context.close();
+    }
+}
+
+async function injectLocalAttendanceReadFailure(page) {
+    await page.evaluate(async () => {
+        const { default: db } = await import('/js/modules/services/IndexedDBService.js');
+        const { default: firebase } = await import('/js/modules/services/FirebaseService.js');
+        const { auth } = await import('/js/modules/data/firebase.js');
+        const date = '2026-10-15';
+        const key = 'emp-1-' + date;
+        await db.update('attendance', { key, date, employeeId: 'emp-1', present: true, hoursWorked: 10,
+            overtimeHours: 2, notes: 'Solo local', selectedPosition: 'pos-1', updatedAt: Date.now() });
+        const read = db.getAttendanceByDateRange;
+        const remote = firebase.getAttendanceRange;
+        const originalUser = auth.currentUser;
+        const fixture = { date, key, remoteCalls: 0, scopedReads: 0, reject: null };
+        auth.currentUser = { uid: 'synthetic-local-read' };
+        db.getAttendanceByDateRange = (start, end) => {
+            if (start <= date && end >= date) {
+                fixture.scopedReads++;
+                return new Promise((_, reject) => { fixture.reject = reject; });
+            }
+            return read.call(db, start, end);
+        };
+        firebase.getAttendanceRange = async (start, end) => {
+            if (start <= date && end >= date) fixture.remoteCalls++;
+            return {};
+        };
+        fixture.resume = () => { db.getAttendanceByDateRange = read; };
+        fixture.cleanup = () => { fixture.resume(); firebase.getAttendanceRange = remote; auth.currentUser = originalUser; };
+        window.localReadFixture = fixture;
+    });
+}
+
+async function checkFailedLocalAttendanceRead(browser, origin) {
+    const context = await browser.createBrowserContext();
+    const { page, errors } = await openApp(context, origin, { width: 800, height: 844 });
+    try {
+        await injectLocalAttendanceReadFailure(page);
+        await page.evaluate(() => { void window.selectDate(window.localReadFixture.date); });
+        await page.waitForFunction(() => window.localReadFixture.reject);
+        const before = await page.evaluate(async () => {
+            const { getDateKey } = await import('/js/modules/utils/DateUtils.js');
+            const surface = document.querySelector('[data-attendance-surface]');
+            return { date: getDateKey(window.App.state.selectedDate), locked: surface.inert };
+        });
+        assert.equal(before.locked, true);
+        assert.notEqual(before.date, '2026-10-15');
+        const box = await page.$eval('#emp-row-emp-1 .check-input', input => {
+            input.scrollIntoView({ block: 'center', behavior: 'instant' });
+            const rect = input.getBoundingClientRect();
+            return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+        });
+        await page.mouse.click(box.x, box.y);
+        assert.equal(await page.evaluate(date => Boolean(window.App.state.attendance['emp-1-' + date]), before.date), false);
+        await page.evaluate(() => window.localReadFixture.reject(new Error('Fallo de lectura inyectado')));
+        const retry = '.notification-action';
+        await page.waitForFunction(sel => [...document.querySelectorAll(sel)].some(button => button.textContent === 'Reintentar carga'), {}, retry);
+        assert.deepEqual(await page.evaluate(async () => {
+            const { getDateKey } = await import('/js/modules/utils/DateUtils.js');
+            const fixture = window.localReadFixture;
+            return { date: getDateKey(window.App.state.selectedDate), calls: fixture.remoteCalls,
+                leaked: Boolean(window.App.state.attendance[fixture.key]), scopedReads: fixture.scopedReads };
+        }), { date: before.date, calls: 0, leaked: false, scopedReads: 1 });
+        await page.evaluate(() => window.localReadFixture.resume());
+        const retryButton = await page.waitForSelector('::-p-text(Reintentar carga)');
+        await retryButton.click();
+        await page.waitForFunction(() => !document.querySelector('[data-attendance-surface]')?.inert &&
+            document.querySelector('#emp-row-emp-1 .check-input')?.checked && window.localReadFixture.remoteCalls === 1);
+        const expected = [10, 2, 'Solo local', true];
+        assert.deepEqual(await page.evaluate(() => {
+            const record = window.App.state.attendance[window.localReadFixture.key];
+            return [record.hoursWorked, record.overtimeHours, record.notes, record.present];
+        }), expected);
+        await page.evaluate(() => window.localReadFixture.cleanup());
+        await page.reload({ waitUntil: 'networkidle2' });
+        await page.waitForFunction(() => window.App?.state?.isDataLoaded);
+        assert.deepEqual(await page.evaluate(async () => {
+            const { default: db } = await import('/js/modules/services/IndexedDBService.js');
+            const records = await db.getAttendanceByDateRange('2026-10-15', '2026-10-15');
+            const record = records.find(row => row.employeeId === 'emp-1');
+            return [record.hoursWorked, record.overtimeHours, record.notes, record.present];
+        }), expected);
+        assert.deepEqual(errors, []);
+        console.log('ATTENDANCE_LOCAL_READ_RETRY_PRESERVES_RECORD_PASS');
+    } finally {
+        await context.close();
+    }
+}
+
+async function prepareHistoryDeletion(page) {
+    await page.evaluate(async () => {
+        const { default: db } = await import('/js/modules/services/IndexedDBService.js');
+        const { stateManager } = await import('/js/modules/core/AppState.js');
+        const state = window.App.state;
+        const position = id => ({ id, name: id, active: false, hourlyRate: 120 });
+        stateManager.silentSetState({
+            positions: [...state.positions, position('puesto-con-historial'), position('puesto-sin-historial')],
+            employees: [...state.employees, { id: 'empleado-pausado', name: 'Empleado en pausa', active: false,
+                lastStatusChange: '2024-01-01', positions: [], loans: [] }]
+        });
+        const date = '2024-01-12';
+        await db.update('attendance', { date, key: 'empleado-pausado-' + date, employeeId: 'empleado-pausado',
+            present: true, hoursWorked: 10, overtimeHours: 2, selectedPosition: 'puesto-con-historial', notes: 'Historial durable' });
+        const read = db.getAttendanceByDateRange;
+        window.failFullHistory = () => {
+            db.getAttendanceByDateRange = (a, b) => a == null && b == null
+                ? Promise.reject(new Error('Fallo de lectura del historial inyectado')) : read.call(db, a, b);
+        };
+        window.restoreHistoryRead = () => { db.getAttendanceByDateRange = read; };
+    });
+}
+
+async function checkHistoryDeletionGuard(browser, origin) {
+    const context = await browser.createBrowserContext();
+    const { page, errors } = await openApp(context, origin, { width: 800, height: 844 });
+    try {
+        await prepareHistoryDeletion(page);
+        for (const entity of ['position', 'employee']) {
+            await page.evaluate(async entity => {
+                window.failFullHistory();
+                if (entity === 'position') await window.deletePosition('puesto-con-historial');
+                else await window.deleteEmployeeHandler('empleado-pausado');
+            }, entity);
+            const modal = '[data-modal-overlay]:not([data-modal-closing])';
+            const retry = page.locator(modal + ' button::-p-text(Reintentar verificación)');
+            await retry.wait();
+            assert.equal(await page.$('[data-modal-overlay]:not([data-modal-closing]) .btn-danger'), null);
+            await page.evaluate(() => window.restoreHistoryRead());
+            await retry.click();
+            const message = entity === 'position' ? 'tiene 1 día de asistencia registrado' : 'Sí, eliminar definitivamente';
+            await page.waitForSelector('::-p-text(' + message + ')');
+            const close = entity === 'position' ? 'Entendido' : 'Cancelar';
+            await page.locator(modal + ' button::-p-text(' + close + ')').click();
+            await page.waitForFunction(() => !document.querySelector('[data-modal-overlay]'));
+        }
+        await page.evaluate(() => window.deletePosition('puesto-sin-historial'));
+        await page.waitForSelector('::-p-text(Sí, eliminar)');
+        assert.deepEqual(await page.evaluate(async () => {
+            const { default: db } = await import('/js/modules/services/IndexedDBService.js');
+            const state = window.App.state;
+            const [record] = await db.getAttendanceByDateRange('2024-01-12', '2024-01-12');
+            return [state.employees.some(row => row.id === 'empleado-pausado'),
+                state.positions.some(row => row.id === 'puesto-con-historial'), record.hoursWorked, record.overtimeHours, record.notes];
+        }), [true, true, 10, 2, 'Historial durable']);
+        assert.deepEqual(errors, []);
+        console.log('DESTRUCTIVE_HISTORY_GUARD_RETRY_PASS');
+    } finally {
+        await context.close();
+    }
+}
+
+async function checkHistoryArrivingAtConfirmation(page, modal, id) {
+    await page.evaluate(id => window.deletePosition(id), id);
+    const confirm = page.locator(modal + ' button.btn-danger');
+    await confirm.wait();
+    await page.evaluate(async id => {
+        const { default: db } = await import('/js/modules/services/IndexedDBService.js');
+        const date = '2024-01-13';
+        await db.update('attendance', { date, key: 'emp-1-' + date, employeeId: 'emp-1',
+            present: true, hoursWorked: 10, overtimeHours: 2, selectedPosition: id, notes: 'Registro tardío' });
+    }, id);
+    await confirm.click();
+    await page.waitForSelector(modal + ' ::-p-text(tiene 1 día de asistencia registrado)');
+    assert.deepEqual(await page.evaluate(async id => {
+        const { default: db } = await import('/js/modules/services/IndexedDBService.js');
+        const state = window.App.state;
+        const [record] = await db.getAttendanceByDateRange('2024-01-13', '2024-01-13');
+        return [state.positions.some(position => position.id === id),
+            state.attendance['emp-1-2024-01-13']?.selectedPosition,
+            record.selectedPosition, record.hoursWorked, record.overtimeHours, record.notes];
+    }, id), [true, id, id, 10, 2, 'Registro tardío']);
+    await page.locator(modal + ' button::-p-text(Entendido)').click();
+    await page.waitForFunction(() => !document.querySelector('[data-modal-overlay]'));
+}
+
+async function checkPositionDeletionRevalidation(browser, origin) {
+    const context = await browser.createBrowserContext();
+    const { page, errors } = await openApp(context, origin, { width: 800, height: 844 });
+    try {
+        await prepareHistoryDeletion(page);
+        const modal = '[data-modal-overlay]:not([data-modal-closing])';
+        await checkHistoryArrivingAtConfirmation(page, modal, 'puesto-sin-historial');
+        const id = 'puesto-vacío-de-prueba';
+        await page.evaluate(async id => {
+            const { stateManager } = await import('/js/modules/core/AppState.js');
+            stateManager.silentSetState({ positions: [...window.App.state.positions, { id, name: id, active: false }] });
+            await window.deletePosition(id);
+        }, id);
+        const confirm = page.locator(modal + ' button.btn-danger');
+        await confirm.wait();
+        await page.evaluate(() => window.failFullHistory());
+        await confirm.click();
+        const retry = page.locator(modal + ' button::-p-text(Reintentar verificación)');
+        await retry.wait();
+        assert.equal(await page.$(modal + ' button.btn-danger'), null);
+        assert.equal(await page.evaluate(id => window.App.state.positions.some(position => position.id === id), id), true);
+        await page.evaluate(() => window.restoreHistoryRead());
+        await retry.click();
+        await confirm.click();
+        await page.waitForFunction(id => !window.App.state.positions.some(position => position.id === id), {}, id);
+        assert.deepEqual(errors, []);
+        console.log('POSITION_DELETION_REVALIDATION_PASS');
+    } finally {
+        await context.close();
+    }
 }
 
 async function checkDates(page) {
@@ -291,7 +671,7 @@ async function checkDates(page) {
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         running = false;
         return { before, prev, after: getDateKey(window.App.state.selectedDate), visibleFrames,
-            busy: document.querySelector('.attendance-split').inert };
+            busy: document.querySelector('[data-attendance-surface]').inert };
     });
     console.log('DATE_NAVIGATION', result);
     assert.notEqual(result.prev, result.before);
@@ -318,10 +698,10 @@ async function checkCalendar(page) {
     await page.waitForFunction(async expected => {
         const { getDateKey } = await import('/js/modules/utils/DateUtils.js');
         return getDateKey(window.App.state.selectedDate) === expected && !window.App.state.showDatePicker
-            && !document.querySelector('.attendance-split')?.inert;
+            && !document.querySelector('[data-attendance-surface]')?.inert;
     }, {}, date);
     await page.evaluate(() => window.goToToday());
-    assert.equal(await page.evaluate(() => document.querySelector('.attendance-split').inert), false);
+    assert.equal(await page.evaluate(() => document.querySelector('[data-attendance-surface]').inert), false);
     assert.equal(await page.evaluate(async () => {
         const { getDateKey } = await import('/js/modules/utils/DateUtils.js');
         return getDateKey(window.App.state.selectedDate) === getDateKey(new Date());
@@ -349,7 +729,7 @@ async function checkDetailCalendar(page) {
         const { getDateKey } = await import('/js/modules/utils/DateUtils.js');
         const state = window.App.state;
         return getDateKey(state.selectedDate) === expected && state.attendanceDetailPanelTab === 'hours'
-            && !document.querySelector('.attendance-split')?.inert;
+            && !document.querySelector('[data-attendance-surface]')?.inert;
     }, {}, date);
     await page.evaluate(() => window.goToToday());
     console.log('DETAIL_CALENDAR_PASS');
@@ -391,7 +771,7 @@ async function checkDateButtons560(browser, origin) {
         const started = Date.now();
         await page.click('.attendance-toolbar [data-att-action="change-date"][data-value="' + delta + '"]');
         await page.waitForFunction(old => document.querySelector('.attendance-toolbar .att-date-value')?.textContent !== old &&
-            !document.querySelector('.attendance-split')?.inert, { timeout: 30000 }, old);
+            !document.querySelector('[data-attendance-surface]')?.inert, { timeout: 30000 }, old);
         await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
         console.log('DATE_BUTTON_560_CPU4', delta, Date.now() - started, 'ms');
     }
@@ -582,6 +962,7 @@ async function checkRichRecords(browser, origin) {
             await checkLoadingLogo(page);
             if (width === 356) await checkFilterFocus(page);
             await checkDates(page);
+            if (width === 390) await checkDateRenderRecovery(page);
             await checkCalendar(page);
             if (width === 356) {
                 await checkControlMotion(page, '.attendance-toolbar');
@@ -593,11 +974,19 @@ async function checkRichRecords(browser, origin) {
                 await checkDrawerMotion(page, width);
                 await checkDrawerInterruptedOpening(page);
             }
-            if (width === 1440) await checkDetailCalendar(page);
+            if (width === 1440) {
+                await checkDetailCalendar(page);
+                await checkWeeklyRangeFailure(page);
+                await checkWeeklyRenderRecovery(page);
+            }
             if (width === 390) await checkNavigationMenus(page);
             assert.deepEqual(errors, []);
             await context.close();
         }
+        await checkAttendanceResize(browser, origin);
+        await checkFailedLocalAttendanceRead(browser, origin);
+        await checkHistoryDeletionGuard(browser, origin);
+        await checkPositionDeletionRevalidation(browser, origin);
         await checkRichRecords(browser, origin);
         await checkDateButtons560(browser, origin);
     } finally {

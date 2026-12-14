@@ -404,6 +404,7 @@ self.SW_PRECACHE_MANIFEST = [
     "./js/modules/services/AttendanceRangeLoader.js",
     "./js/modules/services/AttendanceRetentionPolicy.js",
     "./js/modules/services/AttendanceSubmissionInboxStore.js",
+    "./js/modules/services/AttendanceSubscription.js",
     "./js/modules/services/AttendanceSyncTracker.js",
     "./js/modules/services/AuthStartupGuard.js",
     "./js/modules/services/AutoSnapshotPolicy.js",

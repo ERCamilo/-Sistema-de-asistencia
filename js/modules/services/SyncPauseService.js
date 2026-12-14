@@ -1,3 +1,5 @@
+import { eventBus } from '../core/Events.js';
+
 /**
  * ⏸️ SyncPauseService.js (cloud-upload pause feature)
  *
@@ -59,6 +61,24 @@ const _PAUSE_LS_KEY = 'asistencia_cloud_upload_paused';
 // Al igual que la pausa de subida, vive SOLO en localStorage de este equipo.
 const _DOWNLOAD_PAUSE_LS_KEY = 'asistencia_cloud_download_paused';
 
+let downloadPauseRevision = 0;
+
+export function getDownloadPauseRevision() {
+    return downloadPauseRevision;
+}
+
+function signalDownloadPauseChange() {
+    downloadPauseRevision += 1;
+    eventBus.emit('sync:download-pause-changed');
+}
+
+if (typeof window !== 'undefined') {
+    window.addEventListener('storage', event => {
+        if (event.key === _DOWNLOAD_PAUSE_LS_KEY && event.oldValue !== event.newValue) signalDownloadPauseChange();
+    });
+}
+
+
 // Lazy-imported to avoid circular dependency at evaluation time.
 // We call saveApplicationData only in pauseCloudUpload/resumeCloudUpload,
 // which are called at runtime (never during module initialisation).
@@ -85,13 +105,14 @@ function _writePausedFlag(paused) {
 }
 
 function _writeDownloadPausedFlag(paused) {
-    if (typeof localStorage === 'undefined') return;
+    if (typeof localStorage === 'undefined' || isDownloadPaused() === paused) return;
     try {
         if (paused) {
             localStorage.setItem(_DOWNLOAD_PAUSE_LS_KEY, 'true');
         } else {
             localStorage.removeItem(_DOWNLOAD_PAUSE_LS_KEY);
         }
+        signalDownloadPauseChange();
     } catch (e) {
         console.warn('⚠️ No se pudo persistir el estado de pausa de descarga:', e);
     }
