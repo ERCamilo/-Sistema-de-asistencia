@@ -21,6 +21,7 @@
  * reportado. No recarga la página: eso lo decide el caller (la UI).
  */
 
+import { clearObservedEntities } from './ObservedEntityRegistry.js';
 import { INTEGRITY_KEY_STORAGE } from './diagnostics/IntegrityDiagnostics.js';
 import { firestoreTracker } from './diagnostics/FirestoreTracking.js';
 import { clearVoiceLocalData } from '../features/voice/VoiceStore.js';
@@ -113,6 +114,9 @@ export async function wipeAllLocalTraces(deps = {}) {
 
     // 1. Bloquear guardados implícitos ANTES de tocar nada.
     await attempt('begin-wipe', () => beginWipe());
+
+    // Invalidate callbacks from this runtime before clearing observations.
+    await attempt('clear-observed-entities', () => clearObservedEntities());
 
     // 2. Purgar pendientes hacia la nube (outbox + colas legacy).
     await attempt('purge-pending-cloud-writes', () => purgePendingCloudWrites());

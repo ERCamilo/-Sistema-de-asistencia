@@ -1,3 +1,5 @@
+import {observeCloudEntities, observeConfirmedCloudSnapshot, assertObservedEntityCanWrite, captureObservationGeneration, isObservationCurrent} from './ObservedEntityRegistry.js';
+import {captureWriterAuth, _isCapturedAuthCurrent} from './WriterAuthContext.js';
 import {verifyMigrationCopy,verifyRestoreRevision,verifyRestoreFields,sameMigrationCopy} from './SchemaMigration.js';
 /**
  * 👥 LeaderRepository.js
@@ -39,8 +41,12 @@ export const LeaderRepository = {
     async loadAll() {
         const ref = userLeadersRef();
         if (!ref) return [];
+        const readContext = captureWriterAuth();
+        const readObservation = captureObservationGeneration();
         try {
             const snap = await getDocs(ref);
+            if (!_isCapturedAuthCurrent(readContext) || !isObservationCurrent(readObservation)) return null;
+            observeConfirmedCloudSnapshot('leader', snap, readContext.expectedUid);
             const result = [];
             snap.forEach(d => {
                 const data = typeof d.data === 'function' ? d.data() : d;
@@ -67,10 +73,12 @@ export const LeaderRepository = {
         const ref = leaderDocRef(id);
         if (!ref) return;
         const uid = auth.currentUser?.uid;
+        const writeContext = captureWriterAuth();
+        const writeObservation = captureObservationGeneration();
         const assertCurrent = async () => {
-            if (auth.currentUser?.uid !== uid) throw Object.assign(Error('La sesión cambió.'), {code:'unauthenticated'});
+            if (!_isCapturedAuthCurrent(writeContext) || !isObservationCurrent(writeObservation)) throw Object.assign(Error('La sesión cambió.'), {code:'unauthenticated'});
             if (opts.ensureCurrent && !await opts.ensureCurrent()) throw Object.assign(Error('Se perdió el permiso de sincronización.'), {code:'aborted'});
-            if (auth.currentUser?.uid !== uid) throw Object.assign(Error('La sesión cambió.'), {code:'unauthenticated'});
+            if (!_isCapturedAuthCurrent(writeContext) || !isObservationCurrent(writeObservation)) throw Object.assign(Error('La sesión cambió.'), {code:'unauthenticated'});
         };
 
         let payload = { ...leader };
@@ -87,6 +95,7 @@ export const LeaderRepository = {
                     await assertCurrent();
                     const snap=await tx.get(ref);
                     await assertCurrent();
+                    assertObservedEntityCanWrite('leader', id, snap.exists(), uid);
                     const remote=snap.exists()?snap.data():null;
                     if(opts.migrationCopy){
                         if(remote)verifyMigrationCopy(remote,payload);
@@ -108,6 +117,7 @@ export const LeaderRepository = {
                 });
             }else await setDoc(ref,payload,{merge:true});
             if(opts.ensureCurrent)await assertCurrent();
+            if(_isCapturedAuthCurrent(writeContext)&&isObservationCurrent(writeObservation))observeCloudEntities('leader', [{id}], uid);
             if(!opts.suppressSyncStatus&&auth.currentUser?.uid===uid)SyncStatus.markSynced();
         } catch (e) {
             console.error(`❌ LeaderRepository.saveOne(${id}) error:`, e);
@@ -162,8 +172,12 @@ export const LeaderRepository = {
     subscribe(onChange) {
         const ref = userLeadersRef();
         if (!ref) return () => {};
+        const listenerContext = captureWriterAuth();
+        const listenerObservation = captureObservationGeneration();
         try {
             return onSnapshot(ref, (snap) => {
+                if (!_isCapturedAuthCurrent(listenerContext) || !isObservationCurrent(listenerObservation)) return;
+                observeConfirmedCloudSnapshot('leader', snap, listenerContext.expectedUid);
                 const list = [];
                 if (snap && typeof snap.forEach === 'function') {
                     snap.forEach(d => {

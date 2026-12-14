@@ -1,3 +1,5 @@
+import {observeCloudEntities, observeConfirmedCloudSnapshot, assertObservedEntityCanWrite, captureObservationGeneration, isObservationCurrent} from './ObservedEntityRegistry.js';
+import {captureWriterAuth, _isCapturedAuthCurrent} from './WriterAuthContext.js';
 import {verifyMigrationCopy,verifyRestoreRevision,verifyRestoreFields,sameMigrationCopy} from './SchemaMigration.js';
 /**
  * 👤 EmployeeRepository.js
@@ -21,7 +23,7 @@ import { mergeEmployees } from './EmployeeMerge.js';
 import { SyncStatus } from './SyncStatus.js';
 import { normalizeEmployeePhotoField } from '../features/employees/Employee.js';
 
-import { entityFailureCode } from './SyncErrorClassifier.js';
+import { entityFailureCode, entityReviewReason } from './SyncErrorClassifier.js';
 
 const COLLECTION = 'employees';
 
@@ -86,6 +88,8 @@ export const EmployeeRepository = {
     async loadAll(opts = {}) {
         const ref = userEmployeesRef();
         if (!ref) return [];
+        const readContext = captureWriterAuth();
+        const readObservation = captureObservationGeneration();
         // 🪦 Por defecto se filtran los tombstoneados (deletedAt): así la carga
         // inicial y el wizard de duplicados ven state.employees limpio, sin que
         // cada consumidor tenga que recordar filtrar. includeDeleted:true los
@@ -94,6 +98,8 @@ export const EmployeeRepository = {
         const includeDeleted = opts.includeDeleted === true;
         try {
             const snap = await getDocs(ref);
+            if (!_isCapturedAuthCurrent(readContext) || !isObservationCurrent(readObservation)) return null;
+            observeConfirmedCloudSnapshot('employee', snap, readContext.expectedUid);
             const result = [];
             snap.forEach(d => {
                 const data = typeof d.data === 'function' ? d.data() : d;
@@ -129,10 +135,12 @@ export const EmployeeRepository = {
         const ref = employeeDocRef(id);
         if (!ref) return;
         const uid = auth.currentUser?.uid;
+        const writeContext = captureWriterAuth();
+        const writeObservation = captureObservationGeneration();
         const assertCurrent = async () => {
-            if (auth.currentUser?.uid !== uid) throw Object.assign(Error('La sesión cambió.'), {code:'unauthenticated'});
+            if (!_isCapturedAuthCurrent(writeContext) || !isObservationCurrent(writeObservation)) throw Object.assign(Error('La sesión cambió.'), {code:'unauthenticated'});
             if (opts.ensureCurrent && !await opts.ensureCurrent()) throw Object.assign(Error('Se perdió el permiso de sincronización.'), {code:'aborted'});
-            if (auth.currentUser?.uid !== uid) throw Object.assign(Error('La sesión cambió.'), {code:'unauthenticated'});
+            if (!_isCapturedAuthCurrent(writeContext) || !isObservationCurrent(writeObservation)) throw Object.assign(Error('La sesión cambió.'), {code:'unauthenticated'});
         };
 
         // Garantizar updatedAt. Si el caller ya pasó uno (ej. en migración),
@@ -149,6 +157,7 @@ export const EmployeeRepository = {
                     await assertCurrent();
                     const snap = await transaction.get(ref);
                     await assertCurrent();
+                    assertObservedEntityCanWrite('employee', id, snap.exists(), uid);
                     const remote = snap.exists() ? snap.data() : null;
                     if(opts.migrationCopy){
                         const copy=normalizeEmployeePhotoField(payload);
@@ -182,6 +191,7 @@ export const EmployeeRepository = {
                 await setDoc(ref, normalizeEmployeePhotoField(payload), { merge: true });
             }
             if(opts.ensureCurrent)await assertCurrent();
+            if(_isCapturedAuthCurrent(writeContext)&&isObservationCurrent(writeObservation))observeCloudEntities('employee', [{id}], uid);
             if(!opts.suppressSyncStatus&&auth.currentUser?.uid===uid)SyncStatus.markSynced();
         } catch (e) {
             console.error(`❌ EmployeeRepository.saveOne(${id}) error:`, e);
@@ -215,7 +225,7 @@ export const EmployeeRepository = {
         const results = await Promise.allSettled(valid.map(e => this.saveOne(e, {...opts,suppressSyncStatus:true})));
         const saved = valid.filter((_, i) => results[i].status === 'fulfilled');
         const failed = valid.flatMap((item, i) => results[i].status === 'rejected'
-            ? [{ id: String(item.id), code: entityFailureCode(results[i].reason) }] : []);
+            ? [{ id: String(item.id), code: entityFailureCode(results[i].reason), ...(entityReviewReason(results[i].reason?.reviewReason)?{reviewReason:entityReviewReason(results[i].reason.reviewReason)}:{}) }] : []);
         if(!opts.suppressSyncStatus&&auth.currentUser?.uid===batchUid){
             if(failed.length)SyncStatus.markError(Object.assign(Error('Hay entidades sin confirmar.'),{code:failed[0].code}));
             else if(saved.length)SyncStatus.markSynced();
@@ -287,8 +297,12 @@ export const EmployeeRepository = {
     subscribe(onChange) {
         const ref = userEmployeesRef();
         if (!ref) return () => {};
+        const listenerContext = captureWriterAuth();
+        const listenerObservation = captureObservationGeneration();
         try {
             return onSnapshot(ref, (snap) => {
+                if (!_isCapturedAuthCurrent(listenerContext) || !isObservationCurrent(listenerObservation)) return;
+                observeConfirmedCloudSnapshot('employee', snap, listenerContext.expectedUid);
                 const list = [];
                 if (snap && typeof snap.forEach === 'function') {
                     snap.forEach(d => {

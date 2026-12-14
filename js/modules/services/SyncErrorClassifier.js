@@ -33,7 +33,7 @@ export function entityFailureCode(error) {
 
 // Only explicit application-level causes, never inferred from arbitrary
 // Firestore messages or from failed-precondition alone.
-const REVIEW_REASONS=new Set(['invalid-id','duplicate-id','local-clock-regressed','remote-newer']);
+const REVIEW_REASONS=new Set(['invalid-id','duplicate-id','local-clock-regressed','remote-newer','observed-missing','observed-unverified']);
 export function entityReviewReason(value){
     return REVIEW_REASONS.has(value)?value:null;
 }
