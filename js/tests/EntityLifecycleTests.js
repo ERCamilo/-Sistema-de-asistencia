@@ -11,6 +11,8 @@
  * la clase Modal para que onConfirm() se ejecute de forma síncrona.
  */
 
+import 'fake-indexeddb/auto';
+import { IndexedDBService as RealIndexedDBService } from 'actual/services/IndexedDBService.js';
 import { state } from '../modules/core/AppState.js';
 import { Modal } from '../modules/components/Modal.js';
 import { toggleEmployeeStatus } from '../modules/features/employees/EmployeesList.js';
@@ -22,6 +24,25 @@ import {
 import { toggleLeaderStatus } from '../modules/features/employees/LeadersList.js';
 import indexedDBService from '../modules/services/IndexedDBService.js';
 import { saveApplicationData } from '../modules/services/PersistenceService.js';
+
+// Lifecycle tests use the actual new range transaction, rather than treating
+// an unimplemented mock as successful history verification.
+let rangeDB, rangeSerial=0;
+const rangeMethods=['mergeAttendanceRange','withRemoteRestoreProjection','getAttendanceByDateRange'];
+let previousRangeMethods;
+beforeEach(async()=>{
+    if(!globalThis.structuredClone)globalThis.structuredClone=value=>JSON.parse(JSON.stringify(value));
+    rangeDB=new RealIndexedDBService('lifecycle-range-'+(++rangeSerial));
+    await rangeDB.init();
+    previousRangeMethods=rangeMethods.map(name=>[name,indexedDBService[name]]);
+    for(const name of rangeMethods)indexedDBService[name]=jest.fn((...args)=>rangeDB[name](...args));
+});
+afterEach(()=>{
+    for(const [name,old] of previousRangeMethods||[]){
+        if(old===undefined)delete indexedDBService[name];else indexedDBService[name]=old;
+    }
+    rangeDB?.db?.close();
+});
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
