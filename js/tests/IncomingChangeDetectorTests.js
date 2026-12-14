@@ -9,7 +9,7 @@
  *   detectIncomingChanges(localState, remoteData) → Change[]
  *
  *   Change = {
- *     kind: 'deletion' | 'addition' | 'scalar-divergence' |
+ *     kind: 'unverified-absence' | 'addition' | 'scalar-divergence' |
  *           'array-drop' | 'schema-mismatch',
  *     severity: 'trivial' | 'significant',
  *     entityType: 'employee' | 'position' | 'leader' | 'settings',
@@ -20,7 +20,7 @@
  *   }
  *
  * Reglas de severidad:
- *   - DELETIONS de empleados/posiciones/líderes → significant (siempre).
+ *   - AUSENCIAS no verificadas de empleados/posiciones/líderes → significant (siempre).
  *   - DROP de array (loans, attendance) en mismo empleado → significant.
  *   - DIVERGENCE de campo escalar crítico (number, name, salary,
  *     customSalary) en mismo id → significant.
@@ -59,34 +59,38 @@ testRunner.addSuite("IncomingChangeDetector — sin cambios", {
 
 });
 
-testRunner.addSuite("IncomingChangeDetector — deletions (significant)", {
+testRunner.addSuite("IncomingChangeDetector — unverified absences (significant)", {
 
-    "empleado existe en local pero no en remoto → deletion significant"() {
+    "empleado existe en local pero no en remoto → unverified-absence significant"() {
         const local  = { employees: [emp('e1'), emp('e2')] };
         const remote = { employees: [emp('e1')] };
         const changes = detectIncomingChanges(local, remote);
         testRunner.assertEquals(changes.length, 1);
-        testRunner.assertEquals(changes[0].kind, 'deletion');
+        testRunner.assertEquals(changes[0].kind, 'unverified-absence');
+        testRunner.assert(changes[0].description.includes('baja no verificada'));
         testRunner.assertEquals(changes[0].entityType, 'employee');
         testRunner.assertEquals(changes[0].entityId, 'e2');
         testRunner.assertEquals(changes[0].severity, 'significant');
     },
 
-    "posición eliminada → significant"() {
+    "posición ausente → significant"() {
         const local  = { positions: [{ id: 'p1', name: 'Caja' }] };
         const remote = { positions: [] };
         const changes = detectIncomingChanges(local, remote);
         testRunner.assertEquals(changes.length, 1);
         testRunner.assertEquals(changes[0].entityType, 'position');
+        testRunner.assertEquals(changes[0].kind, 'unverified-absence');
         testRunner.assertEquals(changes[0].severity, 'significant');
     },
 
-    "líder eliminado → significant"() {
+    "líder ausente → significant"() {
         const local  = { leaders: [{ id: 'l1', name: 'X' }] };
         const remote = { leaders: [] };
         const changes = detectIncomingChanges(local, remote);
         testRunner.assertEquals(changes.length, 1);
         testRunner.assertEquals(changes[0].entityType, 'leader');
+        testRunner.assertEquals(changes[0].kind, 'unverified-absence');
+        testRunner.assertEquals(changes[0].severity, 'significant');
     }
 
 });
@@ -238,22 +242,22 @@ testRunner.addSuite("IncomingChangeDetector — modelo granular (v2/v3) no infie
         testRunner.assertEquals(changes.filter(c => c.kind === 'deletion').length, 0);
     },
 
-    "v2: empleados granulares pero cargos/líderes AÚN en el doc padre → borrado de cargo sí se detecta"() {
+    "v2: cargos/líderes en el doc padre → ausencia de cargo requiere revisión"() {
         // En v2 los cargos todavía viven en el doc padre, así que su borrado
         // sí es información válida del mirror.
         const local  = { positions: [{ id: 'p1', name: 'Caja' }], settings: { schemaVersion: 2 } };
         const remote = { schemaVersion: 2, positions: [] };
         const changes = detectIncomingChanges(local, remote);
-        const posDeletion = changes.find(c => c.entityType === 'position' && c.kind === 'deletion');
-        testRunner.assert(!!posDeletion, 'En v2 el borrado de un cargo del doc padre sí debe detectarse');
+        const posDeletion = changes.find(c => c.entityType === 'position' && c.kind === 'unverified-absence');
+        testRunner.assert(!!posDeletion, 'En v2 la ausencia de un cargo exige revisión, no acredita baja');
     },
 
-    "cuenta NO migrada (sin schemaVersion): el borrado de empleado sí se detecta"() {
+    "cuenta NO migrada (sin schemaVersion): la ausencia requiere revisión"() {
         const local  = { employees: [emp('e1'), emp('e2')] };
         const remote = { employees: [emp('e1')] };
         const changes = detectIncomingChanges(local, remote);
-        testRunner.assertEquals(changes.filter(c => c.kind === 'deletion').length, 1,
-            'Sin migración, el modelo legacy del doc padre sigue siendo autoritativo');
+        testRunner.assertEquals(changes.filter(c => c.kind === 'unverified-absence').length, 1,
+            'Sin migración, una omisión del mirror sigue siendo no verificada');
     }
 
 });
