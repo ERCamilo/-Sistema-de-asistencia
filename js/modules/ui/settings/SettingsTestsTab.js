@@ -164,7 +164,7 @@ function receiptCamera21Card(settings = {}) {
 function receiptAutoCropCard(settings = {}) {
     const on = settings.receiptAutoCrop === true;
     return `
-            <div class="stg-card stg-test-card">
+            <section class="stg-card stg-test-card" aria-labelledby="receipt-auto-crop-title">
                 <h5 id="receipt-auto-crop-title" class="stg-test-card-heading">Recorte automático</h5>
                 <label class="stg-switch-row ${on ? 'is-active' : ''}">
                     <input type="checkbox" role="switch" id="receiptAutoCrop" ${on ? 'checked' : ''}>
@@ -174,14 +174,14 @@ function receiptAutoCropCard(settings = {}) {
                     </span>
                     <span class="stg-switch-track" aria-hidden="true"><span class="stg-switch-handle"></span></span>
                 </label>
-            </div>`;
+            </section>`;
 }
 
 // Enderezar la factura (giro y perspectiva) en la cámara de facturas.
 function receiptStraightenCard(settings = {}) {
     const on = settings.receiptStraighten === true;
     return `
-            <div class="stg-card stg-test-card">
+            <section class="stg-card stg-test-card" aria-labelledby="receipt-straighten-title">
                 <h5 id="receipt-straighten-title" class="stg-test-card-heading">Enderezar facturas</h5>
                 <label class="stg-switch-row ${on ? 'is-active' : ''}">
                     <input type="checkbox" role="switch" id="receiptStraighten" ${on ? 'checked' : ''}>
@@ -191,7 +191,7 @@ function receiptStraightenCard(settings = {}) {
                     </span>
                     <span class="stg-switch-track" aria-hidden="true"><span class="stg-switch-handle"></span></span>
                 </label>
-            </div>`;
+            </section>`;
 }
 
 // Pantalla nueva de Caja chica (lista con saldo, tarjetas y editor de factura).
