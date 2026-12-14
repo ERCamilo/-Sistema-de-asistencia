@@ -43,8 +43,8 @@ testRunner.addSuite("R3 — watchdog de _isApplyingRemoteData cableado en app.js
         // false durante un apply legítimo (lecturas de migración >4s en conexión
         // lenta) y el watchdog liberaría el flag a mitad de camino → loop/
         // sobrescritura. El mirror se libera solo vía su propio setTimeout.
-        const mirror = APP_SRC.match(/setRemoteApplyChannel\('mirror',true\);[\s\S]{0,600}?_pendingRemoteSave\s*=\s*true/);
-        testRunner.assert(!!mirror, 'debe existir el set-true del path mirror seguido de _pendingRemoteSave');
+        const mirror = APP_SRC.match(/const mirrorOp=mirrorOperations\.begin\([\s\S]{0,180}?const mirrorCurrent=mirrorOp\.isCurrent;/);
+        testRunner.assert(!!mirror, 'el mirror debe adquirir una operación con identidad propia');
         testRunner.assert(!/armApplyingFlagWatchdog/.test(mirror[0]),
             'el path mirror NO debe armar el watchdog (lo liberaría a mitad de un apply lento)');
     },
@@ -52,7 +52,7 @@ testRunner.addSuite("R3 — watchdog de _isApplyingRemoteData cableado en app.js
     "applyRemoteData libera el flag en su catch si el apply tira (JD2#3)"() {
         // Al quitar el watchdog del mirror (JD#1), si applyRemoteData rechaza antes
         // de su setTimeout de clear, el flag quedaría trabado. El catch lo libera.
-        testRunner.assert(/applyRemoteData falló[\s\S]{0,450}?setRemoteApplyChannel\('mirror',false\)/.test(APP_SRC),
+        testRunner.assert(/applyRemoteData falló[\s\S]{0,450}?mirrorOp\.finish\(\)/.test(APP_SRC),
             'applyRemoteData debe liberar _isApplyingRemoteData en su catch (JD2#3)');
     },
 
@@ -62,7 +62,7 @@ testRunner.addSuite("R3 — watchdog de _isApplyingRemoteData cableado en app.js
         // parcial. El catch debe clearTimeout ese timer.
         const block = APP_SRC.match(/applyRemoteData falló[\s\S]{0,1400}/);
         testRunner.assert(!!block, 'debe existir el catch de applyRemoteData');
-        testRunner.assert(/clearTimeout/.test(block[0]),
+        testRunner.assert(/mirrorOp\.finish\(\)/.test(block[0]),
             'el catch debe clearTimeout el apply-timer para no correr validate+save sobre estado parcial (JD3-A)');
     },
 

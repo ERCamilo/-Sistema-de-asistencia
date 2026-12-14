@@ -118,7 +118,7 @@ export function advanceDatasetEpoch() {
     return _datasetEpochRef.value;
 }
 
-function isDatasetMutationIsolationInProgress() {
+export function isDatasetMutationIsolationInProgress() {
     return _fullImportIsolationDepth > 0 || _projectRepairIsolationDepth > 0;
 }
 

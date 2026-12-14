@@ -33,3 +33,45 @@ export function setRemoteApplyChannel(channel, active) {
 export function hasRemoteApplyChannel(channel) {
     return channels.has(channel);
 }
+
+// A mirror snapshot replaces the previous operation within the same session.
+// Cancellation owns its timer and lease; it cannot cancel another domain.
+export function createLatestRemoteApply() {
+    let active = null;
+    return {
+        cancel() { active?.finish(); },
+        begin(contextCurrent) {
+            const release = acquireRemoteApplyGuard();
+            active?.finish();
+            let timer = null, finished = false;
+            const op = {
+                isCurrent: () => !finished && active === op && contextCurrent(),
+                release,
+                finish() {
+                    if (finished) return;
+                    finished = true;
+                    if (timer !== null) clearTimeout(timer);
+                    timer = null;
+                    if (active === op) active = null;
+                    release();
+                },
+                schedule(task, delay, onError = console.warn) {
+                    if (!op.isCurrent()) { op.finish(); return; }
+                    if (timer !== null) clearTimeout(timer);
+                    timer = setTimeout(async () => {
+                        timer = null;
+                        try {
+                            if (op.isCurrent()) await task();
+                        } catch (error) {
+                            if (op.isCurrent()) onError(error);
+                        } finally {
+                            op.finish();
+                        }
+                    }, delay);
+                }
+            };
+            active = op;
+            return op;
+        }
+    };
+}

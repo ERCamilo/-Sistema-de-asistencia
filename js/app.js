@@ -3,7 +3,7 @@ import { openFirebaseDiagnostics } from './modules/features/diagnostics/Firebase
 import { downloadFirestoreTracking, firestoreTracker } from './modules/services/diagnostics/FirestoreTracking.js';
 import { startAppUpdates } from './modules/ui/AppUpdates.js';
 import { readPayrollClosuresForBackup, payrollClosureRestoreOptions } from './modules/features/payroll/PayrollClosureBackup.js';
-import { beginFullImportIsolation, endFullImportIsolation, resumeSuspendedSaveOptions, beginLocalDataWipe, isLocalDataWipeInProgress } from './modules/services/PersistenceService.js';
+import { beginFullImportIsolation, endFullImportIsolation, resumeSuspendedSaveOptions, beginLocalDataWipe, isLocalDataWipeInProgress, stampDatasetEpochOptions, isDatasetMutationIsolationInProgress } from './modules/services/PersistenceService.js';
 import { installCrossTabDatasetGuard } from './modules/services/CrossTabDatasetGuard.js';
 import FirebaseService from './modules/services/FirebaseService.js';
 import { saveApplicationData, saveToIndexedDB, loadApplicationData, validateDataIntegrity, prepareDataForNewAccount, createAutoBackup, restoreAutoBackup, sanitizePositions, purgeMergedPositionsFromLocalStore, loadDemoDataIntoDB, drainMainSyncOutboxUntilEmpty, captureVerifiedEntityContext, isVerifiedEntityContextCurrent, retryFailedCloudSync, ensureAttendanceRange } from './modules/services/PersistenceService.js';
@@ -79,7 +79,7 @@ import { _payrollClosureRepositoryInternals } from './modules/features/payroll/P
 import { sanitizePettyCashForSnapshot, preparePettyCashBackupForRestore } from './modules/services/SnapshotSanitizer.js';
 import { sanitizeExportConfig } from './modules/services/ExportConfigSanitizer.js';
 import { buildProjectBackupManifest, diagnoseProjectBackup } from './modules/services/ProjectBackupManifest.js';
-import { setRemoteApplyChannel, hasRemoteApplyChannel } from './modules/services/RemoteApplyGuard.js';
+import { setRemoteApplyChannel, hasRemoteApplyChannel, createLatestRemoteApply } from './modules/services/RemoteApplyGuard.js';
 import { EmployeesLiveSync } from './modules/services/EmployeesLiveSync.js';
 import { handleRemoteSettings } from './modules/services/SettingsLiveSync.js';
 import { isDetachedRestoreSyncBlocked } from './modules/services/DetachedRestoreGuard.js';
@@ -93,7 +93,7 @@ import { purgeOrphanAttendance } from './modules/services/AttendanceCleanupRunne
 import { detectIncomingChanges } from './modules/services/IncomingChangeDetector.js';
 import { IncomingChangeModal } from './modules/ui/IncomingChangeModal.js';
 import { OutgoingConflictModal } from './modules/ui/OutgoingConflictModal.js';
-import { pauseCloudUpload, resumeCloudUpload, isSyncPaused, SYNC_PAUSE_ENABLED, isDownloadPaused, pauseCloudDownload, resumeCloudDownload, markRestoreDownloadPause, clearRestoreDownloadPause, healOrphanedRestorePause } from './modules/services/SyncPauseService.js';
+import { pauseCloudUpload, resumeCloudUpload, isSyncPaused, SYNC_PAUSE_ENABLED, isDownloadPaused, getDownloadPauseRevision, pauseCloudDownload, resumeCloudDownload, markRestoreDownloadPause, clearRestoreDownloadPause, healOrphanedRestorePause } from './modules/services/SyncPauseService.js';
 import { prepareRestoredState, validateRestorableState } from './modules/services/RestorePrepare.js';
 import { mergeIncomingPositions, mergeIncomingLeaders } from './modules/services/CatalogIncomingMerge.js';
 import { mergeMainDataFromCloud } from './modules/services/MainDataCloudMerge.js';
@@ -8054,6 +8054,7 @@ function _initOutgoingConflictGuard() {
     // A0.5 G2–G5: trackers for uid isolation and listener cleanup (SA-only)
     let _lastAuthUid = null;
     let _mirrorUnsub = null;
+    const mirrorOperations = createLatestRemoteApply();
     let _settingsUnsub = null;
     const _authStartupGuard = createAuthStartupGuard({
         getCurrentUid: () => auth.currentUser?.uid ?? null
@@ -8254,6 +8255,7 @@ function _initOutgoingConflictGuard() {
         // 4. Inicializar Auth y Sincronización (Tiempo Real)
         FirebaseService.onAuthStateChanged(async (user) => {
             const _authCallback = _authStartupGuard.begin(user);
+            mirrorOperations.cancel();
             const _isCurrentAuthCallback = _authCallback.isCurrent;
 
             // Estandarización de Scope Global
@@ -8492,21 +8494,14 @@ function _initOutgoingConflictGuard() {
 
                     // 🛡️ GUARD: Evitar loop infinito de sincronización
                     // Sin este flag: cloud change → state update → render → save → firebase sync → cloud change → ∞
-                    setRemoteApplyChannel('mirror',true);
-                    // JD#1: NO armar el watchdog acá. Este path (mirror/applyRemoteData)
-                    // NO usa el BatchedSaver y hace lecturas async de migración que en
-                    // conexión lenta superan los 4s; como saver.isActive sería false,
-                    // el watchdog liberaría el flag a mitad de un apply legítimo →
-                    // loop/sobrescritura. El mirror se libera solo vía su setTimeout.
-                    window._pendingRemoteSave = true; // Marcar que hay datos remotos para persistir
-                    const _applyOwner = _authCallback.generation;
-                    // JD2#3: envolver el apply en try/catch. Si una lectura de
-                    // migración u otra operación async rechaza, el flag debe
-                    // liberarse igual; si no, queda trabado toda la sesión (el
-                    // watchdog del mirror se quitó en JD#1) y silencia los guardados.
-                    // JD3-A: el timer post-apply se declara fuera del try para poder
-                    // cancelarlo en el catch (no correr validate+save sobre estado parcial).
-                    let _applyMirrorTimer = null;
+                    const pauseRevision = getDownloadPauseRevision();
+                    const dataset = stampDatasetEpochOptions();
+                    // This predicate is shared with long-lived granular listeners;
+                    // do not bind those listeners to an individual mirror snapshot.
+                    const projectionCurrent=()=>_isCurrentAuthCallback()&&!isDownloadPaused()&&!isLocalDataWipeInProgress()&&!isDetachedRestoreSyncBlocked()&&!isDatasetMutationIsolationInProgress();
+                    if(!projectionCurrent())return;
+                    const mirrorOp=mirrorOperations.begin(()=>projectionCurrent()&&getDownloadPauseRevision()===pauseRevision&&dataset.__datasetEpochRef.value===dataset.__datasetEpoch);
+                    const mirrorCurrent=mirrorOp.isCurrent;
                     try {
                     // Fusionar datos (con deduplicación por ID)
                     const dedup = (arr) => arr ? [...new Map(arr.map(item => [item.id, item])).values()] : [];
@@ -8522,12 +8517,8 @@ function _initOutgoingConflictGuard() {
                         loadPositions: (rd) => FirebaseService.loadPositionsIfMigrated(rd),
                         loadLeaders: (rd) => FirebaseService.loadLeadersIfMigrated(rd)
                     });
-                    if (!_isCurrentAuthCallback()) {
-                        if (_applyOwner === _authStartupGuard.getGeneration()) {
-                            setRemoteApplyChannel('mirror',false);
-                            window._pendingRemoteSave = false;
-                            if (_applyMirrorTimer) clearTimeout(_applyMirrorTimer);
-                        }
+                    if (!mirrorCurrent()) {
+                        mirrorOp.finish();
                         return;
                     }
                     if (loaderResult.migrated) {
@@ -8538,7 +8529,6 @@ function _initOutgoingConflictGuard() {
                     }
 
                     let restoreProjectionActive=false;
-                    const projectionCurrent=()=>_isCurrentAuthCallback()&&!isDownloadPaused()&&!isLocalDataWipeInProgress()&&!isDetachedRestoreSyncBlocked();
                     await indexedDBService.withRemoteRestoreProjection(['employees','positions','leaders','settings'],projection=>{
                         restoreProjectionActive=projection.active;
                         const {employees:newEmployees,positions:newPositions,leaders:newLeaders}=
@@ -8557,8 +8547,16 @@ function _initOutgoingConflictGuard() {
                             state.leaders=newLeaders;
                         });
                         if(state.settings?.iconSet&&state.settings.iconSet!==previousIconSet)applyIconSet(state.settings.iconSet);
-                    },{isCurrent:projectionCurrent});
-                    if(!projectionCurrent())throw Object.assign(Error('Mirror projection cancelled'),{code:'stale-session'});
+                    // 🛡️ Sanitización post-sincronización (Evita que la nube traiga basura vieja)
+                    if (!restoreProjectionActive) {
+                        if (sanitizePositions(state)) {
+                            invalidateAllStats(); // positionId remap → stats stale (sin rebuild de índice)
+                            debug.log('🧹 Datos de la nube sanitizados localmente.');
+                        }
+                    }
+
+                    },{isCurrent:mirrorCurrent});
+                    if(!mirrorCurrent())throw Object.assign(Error('Mirror projection cancelled'),{code:'stale-session'});
 
                     // ⚡ FASE 2.1: si ya migramos al modelo per-doc, abrir el
                     // listener en tiempo real sobre la subcolección de empleados
@@ -8629,50 +8627,13 @@ function _initOutgoingConflictGuard() {
                         debug.log('⚠️ Ignorando attendance de Mirror Sync (gestionado por Zonal Sync)');
                     }
 
-                    // 🛡️ Sanitización post-sincronización (Evita que la nube traiga basura vieja)
-                    if (!restoreProjectionActive) {
-                        if (sanitizePositions(state)) {
-                            invalidateAllStats(); // positionId remap → stats stale (sin rebuild de índice)
-                            debug.log('🧹 Datos de la nube sanitizados localmente.');
-                        }
-                    }
-
-                    _applyMirrorTimer = setTimeout(async () => {
-                        if (_applyOwner !== _authStartupGuard.getGeneration()) return;
-                        setRemoteApplyChannel('mirror',false);
-                        if(!projectionCurrent()){window._pendingRemoteSave=false;return;}
-                        if (window._pendingRemoteSave) {
-                            window._pendingRemoteSave = false;
-                            saveToIndexedDB({remoteApply:true,ensureRemoteCurrent:projectionCurrent})
-                                .then(ok => {if(ok&&_isCurrentAuthCallback()&&!restoreProjectionActive)return purgeMergedPositionsFromLocalStore();})
-                                .catch(e => console.warn('⚠️ Error persistiendo datos remotos localmente:', e));
-                        }
-
-                        // 🛡️ POST-SYNC INTEGRITY GUARD (2026-05-20)
-                        // The cloud copy may contain orphans (refs to deleted positions/leaders)
-                        // from before today's cleanup. Without this, every mirror-sync would
-                        // re-introduce the same orphans we just cleaned, causing the same 51
-                        // entries to be "corrected" repeatedly. Now we validate AFTER applying
-                        // remote data and push the cleaned state back up — within a few sync
-                        // cycles, both local and cloud converge to a clean state.
-                        // 🔌 Fix del bucle de sanitización (test de campo 2026-07-06):
-                        // recordSanitizeRound corta la re-subida si este guard corrige
-                        // sin converger demasiadas rondas seguidas (episodio registrado
-                        // en el ErrorLog). Una ronda con 0 correcciones lo resetea.
-                        if(restoreProjectionActive)return;
-                        const remoteFixes = await validateDataIntegrity('post-mirror');
-                        if (recordSanitizeRound(remoteFixes)) {
-                            debug.log(`🛡️ Mirror sync: ${remoteFixes} orphan(s) sanitized after remote apply`);
-                            saveApplicationData({ force: true, diagnosticReason: 'post-integrity' });
-                        }
-                    }, 500);
-
                     // El roster cloud puede llegar después del boot local.
                     // Recalcular sin persistencia y actualizar la vista si cambió
                     // el conjunto de empleados pendientes en una sync posterior.
                     const beforePending = getProjectReconciliationSnapshot().employeeRows
                         .map(row => row.id + ':' + row.status).join('|');
                     await refreshProjectReconciliationSnapshot();
+                    if(!mirrorCurrent()){mirrorOp.finish();return;}
                     const afterPending = getProjectReconciliationSnapshot().employeeRows
                         .map(row => row.id + ':' + row.status).join('|');
                     if (!isInitialLoad && beforePending !== afterPending) render();
@@ -8684,6 +8645,33 @@ function _initOutgoingConflictGuard() {
                         // Primera sync completada → datos mergeados → buen momento para preguntar.
                         _checkSanitizationCloudSyncPrompt();
                     }
+                    mirrorOp.schedule(async () => {
+                        const ok=await saveToIndexedDB({remoteApply:true,ensureRemoteCurrent:mirrorCurrent});
+                        if(!ok||!mirrorCurrent())return;
+                        // A restore can be admitted after the initial projection.
+                        // Recheck before scheduling any destructive follow-up.
+                        let recoveryActive=restoreProjectionActive;
+                        await indexedDBService.withRemoteRestoreProjection([],projection=>{
+                            recoveryActive=recoveryActive||projection.active;
+                        },{isCurrent:mirrorCurrent});
+                        if(!mirrorCurrent()||recoveryActive)return;
+                        await purgeMergedPositionsFromLocalStore();
+                        if(!mirrorCurrent())return;
+                        let validation=null;
+                        await indexedDBService.withRemoteRestoreProjection([],projection=>{
+                            if(!projection.active&&mirrorCurrent())validation=Promise.resolve(validateDataIntegrity('post-mirror')).then(value=>({value}),error=>({error}));
+                        },{isCurrent:mirrorCurrent});
+                        if(!validation)return;
+                        const validationResult = await validation;
+                        if(validationResult.error)throw validationResult.error;
+                        const remoteFixes=validationResult.value;
+                        mirrorOp.release();
+                        if (mirrorCurrent() && recordSanitizeRound(remoteFixes)) {
+                            debug.log(`🛡️ Mirror sync: ${remoteFixes} orphan(s) sanitized after remote apply`);
+                            saveApplicationData({ force: true, diagnosticReason: 'post-integrity' });
+                        }
+                    }, 500, error=>console.warn('⚠️ Error persistiendo datos remotos localmente:',error));
+
                     } catch (err) {
                         // JD2#3: el apply falló (lectura de migración rechazada,
                         // timeout de red, etc.). Liberar el flag para no trabar los
@@ -8691,11 +8679,9 @@ function _initOutgoingConflictGuard() {
                         // setTimeout; acá cubrimos la rama de error que antes quedaba
                         // sin red tras quitar el watchdog del mirror (JD#1).
                         console.warn('⚠️ applyRemoteData falló; liberando _isApplyingRemoteData:', err);
-                        if (_applyMirrorTimer) clearTimeout(_applyMirrorTimer);
-                        if (_applyOwner === _authStartupGuard.getGeneration()) {
-                            setRemoteApplyChannel('mirror',false);
-                            window._pendingRemoteSave = false;
-                        }
+                        const recoverBoot=mirrorCurrent();
+                        mirrorOp.finish();
+                        if(!recoverBoot)return;
                         // JD3-B: si falló durante la carga inicial, renderizar el
                         // estado local disponible. El controlador de arranque se
                         // completa únicamente mediante el evento app:ready.

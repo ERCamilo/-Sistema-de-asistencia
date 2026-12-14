@@ -93,3 +93,6 @@ I03: recepción zonal ya certificada en CI 49255942830 (8598/8598). Carga explí
 
 ## 9. C.1b.3a — propiedad entre módulos
 I04 avance parcial: H34 reproducido y reparado entre catálogos, Caja Chica, mirror y asistencia. 1/6 -> 11/11, 356/356 focales, 40/40 SDK regresión. CI anterior 26983881 rojo por dos fixtures de ciclo de vida: e07adcea utiliza transacción real sobre fake-indexeddb sin cambiar aserciones, 30/30 local. Comprobar CI del HEAD. Siguiente C.1b.3b: ownership dentro de mirror/saver, contexto de sesión/obra/rango/pausa/época, post-sanitize y carreras después de proyección. No confundir canales separados con garantía total. Continúan los otros puntos I03–I09 y E01–E07. Detalles en FIREBASE_PARTIAL_ENTITY_SYNC_397.md.
+
+## 10. C.1b.3b.1 — temporizador del mirror
+CI del incremento anterior 49258316063 SUCCESS (8620/8620, 809 suites). I04/H35 avance: mirror con operación propia, cancelación de timer, auth/pausa/época, save y revalidación de restore antes de seguimiento; 10/10 nuevos, 367/367 focales, 40/40 SDK regresión. Pendiente C.1b.3b.2: guarda zonal por batch/contexto, serialización y cancelación de saver; C.1b.3c: atomicidad de purge/saneamiento, rutas ordinarias y timers restantes. No cerrar I04 ni #490. Limitaciones y evidencia en informe F02; CI nuevo debe verificarse sobre HEAD exacto.
