@@ -18,6 +18,7 @@
 
 import fs from 'fs';
 import path from 'path';
+import { accountShortcuts } from '../modules/ui/HeaderMenus.js';
 import { Header } from '../modules/ui/Header.js';
 
 const read = (rel) => fs.readFileSync(path.resolve(__dirname, rel), 'utf8');
@@ -152,9 +153,10 @@ testRunner.addSuite('Header — acciones compactas', {
     },
 
     'Exportar conserva su acción y usa un SVG de compartir'() {
-        const html = renderHeader();
+        const html = accountShortcuts();
+        testRunner.assert(!renderHeader().includes('data-header-action="export-data"'), 'Exportar sale de la barra');
         testRunner.assert(/data-header-action="export-data"/.test(html),
-            'la exportación sigue disponible en el encabezado');
+            'la exportación sigue disponible en Cuenta');
         testRunner.assert(/<svg class="header-export-icon"/.test(html),
             'el botón debe usar un SVG propio');
         testRunner.assert(/M12 3v12/.test(html),

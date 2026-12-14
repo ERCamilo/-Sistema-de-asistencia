@@ -1,6 +1,15 @@
 {
-  "version": "1.7.189",
+  "version": "1.7.190",
   "changelog": [
+    {
+      "version": "1.7.190",
+      "date": "2026-12-14",
+      "title": "Obra, cuenta y notificaciones",
+      "items": [
+        "El encabezado destaca la obra activa. En Cuenta encontrarás las transferencias de Mini y la exportación de respaldos.",
+        "La campana reúne los avisos de integración, duplicados, préstamos y actualizaciones por prioridad."
+      ]
+    },
     {
       "version": "1.7.189",
       "date": "2026-12-12",

@@ -1,6 +1,7 @@
 // Release logic: pure data and injected IO, without browser globals.
-const APP_VERSION = '1.7.189';
+const APP_VERSION = '1.7.190';
 const CHANGELOG = [
+    { version: '1.7.190', date: '2026-12-14', title: 'Obra, cuenta y notificaciones', items: ['El encabezado destaca la obra activa. En Cuenta encontrarás las transferencias de Mini y la exportación de respaldos.', 'La campana reúne los avisos de integración, duplicados, préstamos y actualizaciones por prioridad.'] },
     { version: '1.7.189', date: '2026-12-12', title: 'Panel de edición de asistencia más fluido', items: ['El panel lateral de edición se desliza al abrir y cerrar sin desplazar la página. Si tienes activado el movimiento reducido, el panel no se anima.'] },
     { version: '1.7.188', date: '2026-12-12', title: 'Deshacer en detalles y acciones masivas de asistencia', items: ['Deshacer guarda los datos en la obra y fecha originales. Si cambió la cuenta o el registro ya fue modificado, se avisa y se descarta la restauración.', 'Guardar cambios en el editor multipuesto permite restaurar los detalles anteriores.'] },
     { version: '1.7.187', date: '2026-12-12', title: 'Deshacer asistencia conserva la obra de origen', items: ['Al deshacer una marca o eliminación se restauran la obra y los puestos de la asistencia original, incluso si cambió la obra activa.'] },

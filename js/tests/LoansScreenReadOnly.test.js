@@ -15,7 +15,7 @@ jest.mock('../modules/core/RenderManager.js', () => ({
 import { state, stateManager } from '../modules/core/AppState.js';
 import { createLoan, recordPayment, refinanceLoan } from '../modules/features/loans/LoansService.js';
 import { LoansLedger, readOnlyLoansState } from '../modules/features/loans/LoansLedger.js';
-import { laUseClassicView } from '../modules/features/loans/LoanAccountController.js';
+import { laUseClassicView, openPortfolioNotice } from '../modules/features/loans/LoanAccountController.js';
 
 const snapshot = () => JSON.stringify(stateManager.getState().employees);
 
@@ -49,6 +49,17 @@ describe('Préstamos — el render no escribe en los datos', () => {
         // Ana tiene deuda activa: en «saldados» no aparece; Beto (inactivo) sí cuenta.
         ['saldados e inactivos', () => { state.loansLedger = { filterView: 'settled' }; }, 'loans-overview']
     ];
+
+    test('La campana abre la revisión de la cartera sin alterar préstamos ni pagos', () => {
+        seed();
+        laUseClassicView(1);
+        const before = snapshot();
+        openPortfolioNotice('inactive');
+        const html = LoansLedger();
+        expect(html).toContain('lp-alerts is-open');
+        expect(html).toContain('data-arg="inactive" aria-expanded="true"');
+        expect(snapshot()).toBe(before);
+    });
 
     test.each(variants)('%s: dibuja sin modificar los datos', (_label, setup, expected) => {
         seed();

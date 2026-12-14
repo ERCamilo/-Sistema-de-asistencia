@@ -1,4 +1,5 @@
 import '../utils/DelegatedEvents.js';
+import { logoSource, openNotices, editLogo } from './HeaderMenus.js';
 import { shellIcon } from './IconSystem.js';
 import { escapeHTML, escapeAttr, safeUrl } from '../utils/Sanitize.js'; // REQ-R1B-01
 import { isProjectsEnabled } from '../config/FeatureFlags.js';
@@ -7,6 +8,8 @@ import { isProjectsEnabled } from '../config/FeatureFlags.js';
 // 🎯 EVENT DELEGATION (data-header-action)
 // ============================================
 const _HEADER_ACTION_MAP = {
+    'notifications': openNotices,
+    'logo': editLogo,
     'export-data': () => window.exportData?.(),
     'open-p2p-transfer': () => window.openP2PRosterTransfer?.(),
     'open-projects': () => window.openProjectListModal?.()
@@ -19,6 +22,7 @@ function _handleHeaderClick(e) {
     if (!Object.hasOwn(_HEADER_ACTION_MAP, action)) return;
     const handler = _HEADER_ACTION_MAP[action];
     const arg = target.dataset.id ?? target.dataset.value ?? null;
+    if (target.closest('.sa-shortcuts')) window.closeModal?.();
     handler(arg, target, e);
 }
 
@@ -55,9 +59,9 @@ function _renderUserPill() {
     const u = (typeof window !== 'undefined') ? window.currentUser : null;
     if (!u) {
         return `<button type="button" class="header-login-btn" data-app-fn="openLoginModal"
-                    aria-label="Iniciar sesión" title="Iniciar sesión con Google">
+                    aria-label="Cuenta, Mini e iniciar sesión" title="Cuenta e inicio de sesión">
                     <span class="header-login-icon">${shellIcon('user')}</span>
-                    <span class="header-login-text">Iniciar sesión</span>
+                    <span class="header-login-text">Cuenta</span>
                 </button>`;
     }
     const displayName = String(u.displayName || u.email || 'Usuario');
@@ -96,14 +100,7 @@ function renderHeaderActions() {
                                 <span class="header-p2p-online-badge" data-p2p-online-badge hidden></span>
                                 <span class="header-p2p-notification-badge" data-p2p-header-badge hidden></span>
                             </span>
-                        </button>
-
-                        <button class="header-icon-btn primary" type="button" data-header-action="export-data" aria-label="Exportar Backup" title="Exportar Backup">
-                            <svg class="header-export-icon" viewBox="0 0 24 24" aria-hidden="true">
-                                <path d="M12 3v12"></path>
-                                <path d="m7 8 5-5 5 5"></path>
-                                <path d="M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6"></path>
-                            </svg>
+                            <span class="sa-mini-label">Mini</span>
                         </button>`;
 }
 
@@ -133,25 +130,34 @@ export const Header = ({
             <span class="header-project-name">${escapeHTML(showProjectName)}</span>
         </button>` : '';
     return `
-        <header class="header glass-effect">
+        <header class="header glass-effect sa-obra">
             <div class="container">
                 <div class="header-content">
                     <div class="header-left">
-                        <div class="header-logo">C</div>
+                        <button type="button" class="header-logo" data-header-action="logo" aria-label="Cambiar logo de la empresa"
+                            data-company="${escapeAttr(companyName || 'Contrutek')}">
+                            <img src="${logoSource(companyName || 'Contrutek')}" alt="">
+                        </button>
                         <div class="header-brand-block">
-                            <h1 class="company-name">${escapeHTML(companyName || 'Contrutek')}</h1>
-                            ${subtitle ? `<div class="header-context-sub">${escapeHTML(subtitle)}</div>` : ''}
+                            ${projectIndicator}
+                            <div class="sa-context">
+                                <h1 class="company-name">${escapeHTML(companyName || 'Contrutek')}</h1>
+                                ${subtitle ? `<span class="header-context-sub"> · ${escapeHTML(subtitle)}</span>` : ''}
+                            </div>
                         </div>
-                        ${projectIndicator}
                     </div>
                     <div class="header-right">
                         ${(typeof window !== 'undefined' && typeof window.renderSyncStatusBadgeForHeader === 'function')
                             ? window.renderSyncStatusBadgeForHeader()
                             : ''}
 
-                        ${window._systemAlerts ? window._systemAlerts.renderAlertButton() : ''}
-
                         ${renderHeaderActions()}
+                        <sa-alerts>
+                            <button class="sa-bell" type="button" data-header-action="notifications" aria-label="Notificaciones" aria-haspopup="dialog">
+                                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 9a6 6 0 0 0-12 0c0 6-3 6-3 8h18c0-2-3-2-3-8 M10 21h4"/></svg>
+                                <span></span>
+                            </button>
+                        </sa-alerts>
                         ${_renderUserPill()}
                     </div>
                 </div>

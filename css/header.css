@@ -667,3 +667,139 @@
     font-variant-numeric: tabular-nums; box-sizing: border-box;
 }
 }
+
+/* Obra primero */
+.header.sa-obra { background:linear-gradient(108deg,#102d3e,#0f1c30); color:#f0f6ff }
+.sa-obra .header-content { height:72px; gap:6px }
+.sa-obra .header-logo { border:0; border-radius:12px; background:none; padding:0; cursor:pointer; box-shadow:none }
+.sa-obra .header-logo img { width:44px; height:44px; border:1px solid #36566a; border-radius:12px; object-fit:contain }
+.sa-obra .header-logo img[src^="data:"] { background:white; padding:3px }
+.sa-obra .header-brand-block { position:relative; min-width:0 }
+.sa-obra .header-project-indicator { display:flex; max-width:100%; padding:0; border:0; background:none; color:#f0f6ff; font:650 19px/1.3 system-ui; min-height:0; height:auto }
+.sa-obra .header-project-indicator::before { content:""; position:absolute; inset:0; min-height:44px }
+.sa-obra .header-project-indicator::after { content:""; width:7px; height:7px; border:solid #60dff1; border-width:0 1.5px 1.5px 0; transform:translateY(-2px) rotate(45deg); flex:none; margin-right:3px }
+.sa-obra .header-project-name { max-width:none }
+.sa-obra .header-project-icon { display:none }
+.sa-obra .sa-context { white-space:nowrap; text-overflow:ellipsis; overflow:hidden; color:#b4cad6; font:400 13px/1.5 system-ui }
+.sa-obra .sa-context .header-context-sub,.sa-obra .sa-context .company-name { display:inline; color:inherit; font:inherit; margin:0 }
+.sa-obra .header-brand-block:not(:has(.header-project-indicator)) .company-name { font-size:17px; font-weight:650; color:white }
+.sa-obra .header-right { gap:5px; flex:none }
+.sa-obra .header-p2p-indicator { display:inline-flex; align-items:center; width:auto; padding:0 13px 0 8px; background:#1c3549; border:1px solid #36566a; color:white; border-radius:13px; gap:9px }
+.sa-obra .header-p2p-ring { width:33px; height:33px }
+.sa-obra .header-p2p-app-icon { width:28px; height:28px }
+.sa-obra .header-user-pill { padding:0 6px; min-height:44px; background:none; border-color:transparent }
+.sa-obra .header-user-avatar { background:#cbdafa; color:#19345f }
+.sa-obra .header-user-pill .header-user-avatar { width:34px; height:34px }
+.sa-obra button:focus-visible,.sa-header-sheet button:focus-visible,.sa-shortcuts button:focus-visible { outline:2px solid #60dff1; outline-offset:-2px }
+.sa-bell { position:relative; display:grid; place-items:center; width:44px; height:44px; border:0; color:#fff; background:none; cursor:pointer; border-radius:12px }
+.sa-bell svg,.sa-shortcuts svg { width:21px; height:21px; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; fill:none }
+.sa-bell span { position:absolute; top:1px; right:0; min-width:18px; font:700 11px/18px system-ui; background:#ffd065; color:#102236; border-radius:12px }
+.sa-bell[data-level=urgent] span { background:#c93046; color:white }
+.sa-bell[data-level=info] { color:#6fe4b3 }
+.sa-shortcuts { margin:12px 0; background:#18273c; border:1px solid #34465b; border-radius:15px; overflow:hidden }
+.sa-shortcuts button,.sa-header-sheet button { width:100%; border:0; color:#f0f6ff; background:none; padding:12px 14px; min-height:44px; text-align:left; cursor:pointer; font:600 14px/1.4 system-ui }
+.sa-shortcuts button { display:flex; align-items:center; gap:12px }
+.sa-shortcuts button::after { content:'›'; margin-left:auto; color:#a9bfd5; font-size:20px }
+.sa-shortcuts button+button { border-top:1px solid #34465b }
+.sa-shortcuts svg { color:#60dff1; width:24px }
+.sa-shortcuts small,.sa-header-sheet small { display:block; font-size:13px; color:#b4cad6; font-weight:450 }
+.sa-header-sheet { margin:auto; width:min(408px,95vw); max-height:92dvh; overflow:auto; padding:16px; background:#0e1a2d; border:1px solid #34465b; border-radius:22px; color:#f0f6ff; font:14px/1.5 system-ui }
+.sa-header-sheet::backdrop { background:#04142a88; backdrop-filter:blur(4px) }
+.sa-sheet-heading { display:flex; justify-content:space-between; align-items:center; margin-bottom:12px }
+.sa-sheet-heading h2 { margin:0; font-size:19px }
+.sa-sheet-heading button { width:44px; font-size:21px; padding:6px; text-align:center }
+.sa-header-sheet button,.sa-header-sheet p { border-radius:12px; background:#18273c; margin:4px 0; padding:12px }
+.sa-header-sheet button:hover,.sa-bell:hover,.sa-shortcuts button:hover { background:#294158 }
+.sa-header-sheet .sa-sheet-main { background:#59ddee; color:#052839; text-align:center }
+.sa-header-sheet .sa-sheet-main:hover { background:#8cf2ff }
+.sa-header-sheet [data-level=urgent] small { color:#ff909e }
+.sa-header-sheet [data-level=review] small { color:#ffd065 }
+.sa-header-sheet [data-level=info] small { color:#6fe4b3 }
+.sa-logo-preview { width:56px; height:56px; object-fit:contain; background:white; border-radius:12px; vertical-align:middle; margin:0 12px 12px 0 }
+.sync-center-modal:has(.sa-shortcuts) { max-width:440px; border-radius:22px; background:#0e1a2d }
+.sync-center-modal .sa-sync-now .sync-center-action { background:#59ddee; color:#052839; justify-content:center }
+.sa-sync-now .sync-center-action .sync-center-action-copy strong { color:#052839 }
+.sa-sync-now .sync-center-action small { display:none }
+@media(max-width:700px) {
+    .sa-obra .header-p2p-indicator { display:none }
+    .sa-obra .container { padding-inline:0 }
+    .sa-obra .header-user-pill { padding:0; margin:0; width:44px }
+    .sa-obra .header-content { height:64px; padding:0 7px; gap:3px }
+    .sa-obra .header-left { gap:5px }
+    .sa-obra .header-right { gap:0 }
+    .sa-obra .header-logo img { width:36px; height:36px }
+    .sa-obra .header-project-indicator { font-size:16px }
+    .sa-obra .sa-context { font-size:11px }
+    .sa-header-sheet { width:100%; max-width:100%; margin:auto 0 0; border-radius:22px 22px 0 0; padding-bottom:max(16px,env(safe-area-inset-bottom)) }
+    .sync-center-overlay:has(.sa-shortcuts) { padding:0; align-items:flex-end }
+    .sync-center-modal:has(.sa-shortcuts) { max-width:100%; border-radius:22px 22px 0 0; padding:14px 14px max(14px,env(safe-area-inset-bottom)) }
+}
+.sa-backup-menu button > div:has(> svg) { background:#153e51 !important; color:#77e6f5 }
+.sa-backup-menu button svg { width:22px; height:22px; fill:none; stroke:currentColor; stroke-linecap:round; stroke-linejoin:round; stroke-width:1.8 }
+.sa-backup-menu button:hover { background-color:#253c55 !important }
+.sa-backup-menu button:focus-visible { outline:2px solid #60dff1 }
+@media(max-width:700px) {
+    .export-menu.sa-backup-menu { width:100% !important; max-width:100% !important; border-radius:22px 22px 0 0 !important; bottom:0 !important; padding-bottom:max(8px,env(safe-area-inset-bottom)) !important }
+}
+.sa-header-sheet button[data-read] { background:transparent; color:#78e6f3; font-size:13px; margin-top:-4px }
+.sa-header-sheet button[data-read]:hover { background:#233955 }
+.sa-obra .header-project-indicator { position:static }
+.sa-obra .header-project-indicator::before { cursor:pointer }
+
+/* Bandeja de avisos de Obra primero */
+.sa-bell[data-level=info] span { background:#6fe4b3; color:#092337 }
+.sa-notifications.sa-header-sheet {
+    --ink:#f0f6ff; --muted:#abbed3; --aqua:#60dff1;
+    width:min(408px, 100vw); padding:0; color-scheme:dark;
+    font:14px/1.35 "Segoe UI", system-ui, sans-serif;
+    box-shadow:0 22px 75px #030c1b55; overscroll-behavior:contain;
+    scrollbar-width:thin; scrollbar-color:#42566d transparent;
+}
+.sa-notifications::backdrop { background:#04142a58; backdrop-filter:blur(2px) }
+.sa-notifications .sa-sheet-heading {
+    position:sticky; top:0; z-index:1; padding:9px 12px 9px 18px;
+    background:#0e1a2dfa; border-bottom:1px solid #293a50; margin:0;
+}
+.sa-notifications .sa-sheet-heading h2 { color:var(--ink); letter-spacing:-.025em; font-size:19px }
+.sa-notifications .sa-sheet-heading button {
+    padding:0; margin:0; color:#c3d2e3; font-size:24px; font-weight:400;
+    background:radial-gradient(circle,#22334b 51%,transparent 53%); border-radius:50%;
+}
+.sa-inbox { padding:8px 15px max(18px,env(safe-area-inset-bottom)) }
+.sa-inbox-tools { display:flex; align-items:center; justify-content:space-between; gap:6px; margin-bottom:6px }
+.sa-inbox-tools strong { flex:none; font-weight:620 }
+.sa-inbox button { background:none; margin:0; padding:0; font:inherit; color:inherit }
+.sa-inbox-tools button,.sa-inbox button[data-read] {
+    color:var(--aqua); font-size:13px; font-weight:600; margin:0; width:auto; text-align:right;
+}
+.sa-inbox-list { background:#18273c; border:1px solid #2b3b53; border-radius:16px; overflow:hidden }
+.sa-inbox article { display:flex; align-items:flex-start; gap:12px; padding:15px 14px 3px; margin:0 }
+.sa-inbox article+article { border-top:1px solid #2b3b53 }
+.sa-inbox article>div { flex:1; min-width:0; overflow-wrap:anywhere }
+.sa-inbox [data-level=urgent] { --signal:#ff8d98 }
+.sa-inbox [data-level=review] { --signal:#ffd065 }
+.sa-inbox [data-level=info] { --signal:#6fe4b3 }
+.sa-inbox article.is-read { --signal:#aabdd1; background:#122036; color:#c4d2df }
+.sa-inbox svg {
+    width:30px; height:30px; padding:6px; flex:none; stroke:var(--signal);
+    fill:none; stroke-width:2.3; stroke-linecap:round; stroke-linejoin:round;
+    background:color-mix(in srgb,var(--signal) 13%,transparent); border-radius:50%;
+}
+.sa-inbox button span { display:block; color:var(--signal); font-size:12.5px; font-weight:650; margin-bottom:5px }
+.sa-inbox button strong { display:block; font-size:14px; font-weight:620; line-height:1.3 }
+.sa-notifications .sa-inbox button small,.sa-inbox footer { color:var(--muted); font-size:12.5px; line-height:1.45; margin-top:3px }
+.sa-inbox button b { display:block; margin-top:6px; color:var(--ink); font-size:12.5px }
+.sa-inbox footer { margin:13px 2px 0 }
+.sa-inbox button[data-read] { display:block; font-size:12px; text-align:left }
+.sa-inbox button:hover { background:transparent; text-decoration:underline; text-underline-offset:3px }
+.sa-inbox button:focus-visible { outline-offset:1px; border-radius:6px }
+@media(min-width:701px) {
+    .sa-notifications.sa-header-sheet { margin:0; inset:var(--y,12px) auto auto var(--x,12px); max-height:calc(100dvh - var(--y,12px) - 12px) }
+}
+@media(max-width:700px) {
+    .sa-notifications.sa-header-sheet { width:100%; max-height:calc(100dvh - max(24px,env(safe-area-inset-top))) }
+}
+@media(prefers-reduced-motion:no-preference) {
+    .sa-notifications[open] { animation:sa-notice-in .2s ease-out }
+    @keyframes sa-notice-in { from { opacity:.35; translate:0 14px } }
+}
