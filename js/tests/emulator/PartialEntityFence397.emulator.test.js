@@ -56,7 +56,9 @@ suite('F02.4d: real Firestore transaction fence and account rules',()=>{
     const ref=(c,kind,uid=OWNER)=>sdk.doc(c.firestore,'users',uid,kind,'e1');
     const value=(name,updatedAt=1000)=>({id:'e1',name,updatedAt});
     beforeAll(async()=>request('PUT','/emulator/v1/projects/'+PROJECT+':securityRules',{rules:{files:[{name:'firestore.rules',content:fs.readFileSync(path.resolve(__dirname,'../../../firestore.rules'),'utf8')}]}}));
-    beforeEach(async()=>{clients=[];await request('DELETE','/emulator/v1/projects/'+PROJECT+'/databases/(default)/documents');});
+    // Each test models an independent synthetic dataset/device, not a user deleting
+    // their entire remote collection. Keep provenance across clients/reopens WITHIN a case.
+    beforeEach(async()=>{clients=[];localStorage.clear();await request('DELETE','/emulator/v1/projects/'+PROJECT+'/databases/(default)/documents');});
     afterEach(async()=>{for(const c of clients){await sdk.terminate(c.firestore);await apps.deleteApp(c.app);}});
     test.each(['employees','positions','leaders'])('%s: losing fence after transaction read prevents write',async kind=>{
         const a=client(),b=client();
