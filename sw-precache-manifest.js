@@ -440,6 +440,7 @@ self.SW_PRECACHE_MANIFEST = [
     "./js/modules/services/PositionsLiveSync.js",
     "./js/modules/services/ProjectBackupManifest.js",
     "./js/modules/services/RecordKey.js",
+    "./js/modules/services/RemoteApplyGuard.js",
     "./js/modules/services/RestorePlan.js",
     "./js/modules/services/RestorePrepare.js",
     "./js/modules/services/SanitizeLoopBreaker.js",

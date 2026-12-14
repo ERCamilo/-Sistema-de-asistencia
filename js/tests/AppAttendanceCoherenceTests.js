@@ -371,7 +371,7 @@ testRunner.addSuite("app.js — Coherencia de asistencia (contrato, Fase 4 Paso 
         testRunner.assert(body.length > 0, 'debe existir el cuerpo de onInitialLoad');
         const awaitIdx = body.indexOf('await validateDataIntegrity()');
         const buildIdx = body.search(/buildAttendanceIndex\(\s*\)/);
-        const resetIdx = body.indexOf('window._isApplyingRemoteData = false;', buildIdx);
+        const resetIdx = body.indexOf("setRemoteApplyChannel('attendance',false);", buildIdx);
         testRunner.assert(
             resetIdx !== -1 && awaitIdx !== -1 && buildIdx !== -1,
             'deben existir el reset del flag, el await de validateDataIntegrity y el rebuild total del índice'

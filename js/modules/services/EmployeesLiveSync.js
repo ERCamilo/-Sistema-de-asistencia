@@ -22,8 +22,11 @@
  *   });
  */
 
+import { acquireRemoteApplyGuard } from './RemoteApplyGuard.js';
+
 let _unsubscribe = null;
-let _generation=0,_applySequence=0,_guardActive=false;
+let _generation=0,_applySequence=0;
+const _guards=new Set();
 
 // Ventana de "ignorar mis propias escrituras" tras aplicar un cambio remoto.
 // El listener parent (mirror sync) ya usa 500ms; nos alineamos con ese valor.
@@ -56,14 +59,16 @@ export const EmployeesLiveSync = {
                 if(generation!==_generation)return;
                 const sequence=++_applySequence;
                 const current=()=>generation===_generation&&sequence===_applySequence;
-                const release=()=>{
-                    if(typeof window!=='undefined')setTimeout(()=>{
-                        if(sequence===_applySequence){window._isApplyingRemoteData=false;_guardActive=false;}
-                    },ECHO_GUARD_MS);
+                const lease=acquireRemoteApplyGuard();
+                let timer=null;
+                const releaseNow=()=>{
+                    if(timer!==null)clearTimeout(timer);
+                    _guards.delete(releaseNow);lease();
                 };
+                _guards.add(releaseNow);
+                const release=()=>{if(_guards.has(releaseNow)&&timer===null)timer=setTimeout(releaseNow,ECHO_GUARD_MS);};
                 const failed=e=>{if(current())console.error('EmployeesLiveSync.onApply error:',e);};
                 try {
-                    if(typeof window!=='undefined'){window._isApplyingRemoteData=true;_guardActive=true;}
                     const result=onApply(employees,current);
                     if(result&&typeof result.then==='function')Promise.resolve(result).catch(failed).finally(release);
                     else release();
@@ -82,12 +87,9 @@ export const EmployeesLiveSync = {
      */
     stop() {
         _generation++;
-        if(_guardActive&&typeof window!=='undefined'){
-            const sequence=_applySequence;
-            setTimeout(()=>{
-                if(sequence===_applySequence&&_guardActive){window._isApplyingRemoteData=false;_guardActive=false;}
-            },ECHO_GUARD_MS);
-        }
+        // Invalidate only this subscription's leases. A late completion
+        // cannot release a subsequent session or another domain.
+        for(const release of [..._guards])release();
         if (typeof _unsubscribe === 'function') {
             try { _unsubscribe(); } catch (e) { console.warn('Error al desuscribir:', e); }
         }

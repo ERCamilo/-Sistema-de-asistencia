@@ -68,7 +68,7 @@ function zonalHarness(initial){
         FirebaseService:{subscribeToAttendanceZonal:options=>{const unsub=jest.fn();subscriptions.push({options,unsub});return unsub;}},
         _isCurrentAuthCallback:()=>true,isDownloadPaused:()=>false,isLocalDataWipeInProgress:()=>false,isDetachedRestoreSyncBlocked:()=>false,
         getDateKey:d=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-'),
-        armApplyingFlagWatchdog:jest.fn(),validateDataIntegrity:jest.fn(async()=>0),debug:{log:jest.fn()},
+        setRemoteApplyChannel:jest.fn(),armApplyingFlagWatchdog:jest.fn(),validateDataIntegrity:jest.fn(async()=>0),debug:{log:jest.fn()},
         invalidateAllStats:jest.fn(),buildAttendanceIndex:jest.fn(),invalidateEmployeeStats:jest.fn(),render:jest.fn(),isInitialLoad:false
     };
     new Function(...Object.keys(dependencies),body)(...Object.values(dependencies));

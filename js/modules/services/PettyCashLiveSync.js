@@ -20,36 +20,28 @@
  *     durante la aplicación + un margen, para no rebotar la escritura.
  */
 
+import { acquireRemoteApplyGuard } from './RemoteApplyGuard.js';
+
 const COLLECTIONS = ['projects', 'periods', 'movements'];
 const ECHO_GUARD_MS = 500;
-
-let _sharedApplyGeneration = 0;
-let _activeApplies = 0;
 
 export function createPettyCashLiveSync() {
     let _subs = new Map();
     let _sessionGen = 0;
     let _collectionGen = new Map();
+    const completedGuards = new Set();
 
     async function guardedApply(onApply, items, meta) {
-        _sharedApplyGeneration += 1;
-        _activeApplies += 1;
+        const lease = acquireRemoteApplyGuard();
         try {
-            if (typeof window !== 'undefined') window._isApplyingRemoteData = true;
             if (meta !== undefined) await onApply(items, meta);
             else await onApply(items);
         } catch (e) {
             console.error('❌ PettyCashLiveSync.onApply error:', e);
         } finally {
-            _activeApplies = Math.max(0, _activeApplies - 1);
-            if (_activeApplies === 0 && typeof window !== 'undefined') {
-                const clearGen = ++_sharedApplyGeneration;
-                setTimeout(() => {
-                    if (_sharedApplyGeneration === clearGen && _activeApplies === 0) {
-                        window._isApplyingRemoteData = false;
-                    }
-                }, ECHO_GUARD_MS);
-            }
+            const release = () => { completedGuards.delete(release); lease(); };
+            completedGuards.add(release);
+            setTimeout(release, ECHO_GUARD_MS);
         }
     }
 
@@ -124,10 +116,9 @@ export function createPettyCashLiveSync() {
                 try { unsub(); } catch (e) { console.warn('Error al desuscribir:', e); }
             }
             _subs = new Map();
-            if (_activeApplies === 0) {
-                _sharedApplyGeneration += 1;
-                if (typeof window !== 'undefined') window._isApplyingRemoteData = false;
-            }
+            // Completed holds of this instance can be released on stop;
+            // in-flight callbacks retain their own lease until completion.
+            for (const release of [...completedGuards]) release();
         },
 
         /** True si hay al menos una suscripción activa. */

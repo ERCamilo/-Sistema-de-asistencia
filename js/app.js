@@ -79,6 +79,7 @@ import { _payrollClosureRepositoryInternals } from './modules/features/payroll/P
 import { sanitizePettyCashForSnapshot, preparePettyCashBackupForRestore } from './modules/services/SnapshotSanitizer.js';
 import { sanitizeExportConfig } from './modules/services/ExportConfigSanitizer.js';
 import { buildProjectBackupManifest, diagnoseProjectBackup } from './modules/services/ProjectBackupManifest.js';
+import { setRemoteApplyChannel, hasRemoteApplyChannel } from './modules/services/RemoteApplyGuard.js';
 import { EmployeesLiveSync } from './modules/services/EmployeesLiveSync.js';
 import { handleRemoteSettings } from './modules/services/SettingsLiveSync.js';
 import { isDetachedRestoreSyncBlocked } from './modules/services/DetachedRestoreGuard.js';
@@ -271,7 +272,7 @@ window._attendanceBatchedSaver = new BatchedSaver({
             }
         } finally {
             // Liberar el flag tras persistir (estaba bloqueando el ciclo de save)
-            window._isApplyingRemoteData = false;
+            setRemoteApplyChannel('attendance',false);
         }
     },
     maxWaitMs: 1000,
@@ -288,8 +289,8 @@ const _APPLYING_FLAG_WATCHDOG_MS = 4000;
 function armApplyingFlagWatchdog() {
     clearTimeout(window._applyingFlagWatchdogTimer);
     window._applyingFlagWatchdogTimer = setTimeout(() => {
-        if (shouldReleaseApplyingFlag(window._isApplyingRemoteData, window._attendanceBatchedSaver)) {
-            window._isApplyingRemoteData = false;
+        if (shouldReleaseApplyingFlag(hasRemoteApplyChannel('attendance'), window._attendanceBatchedSaver)) {
+            setRemoteApplyChannel('attendance',false);
             console.warn('🔧 Watchdog: _isApplyingRemoteData estaba trabado; liberado para no perder guardados.');
         }
     }, _APPLYING_FLAG_WATCHDOG_MS);
@@ -8491,7 +8492,7 @@ function _initOutgoingConflictGuard() {
 
                     // 🛡️ GUARD: Evitar loop infinito de sincronización
                     // Sin este flag: cloud change → state update → render → save → firebase sync → cloud change → ∞
-                    window._isApplyingRemoteData = true;
+                    setRemoteApplyChannel('mirror',true);
                     // JD#1: NO armar el watchdog acá. Este path (mirror/applyRemoteData)
                     // NO usa el BatchedSaver y hace lecturas async de migración que en
                     // conexión lenta superan los 4s; como saver.isActive sería false,
@@ -8523,7 +8524,7 @@ function _initOutgoingConflictGuard() {
                     });
                     if (!_isCurrentAuthCallback()) {
                         if (_applyOwner === _authStartupGuard.getGeneration()) {
-                            window._isApplyingRemoteData = false;
+                            setRemoteApplyChannel('mirror',false);
                             window._pendingRemoteSave = false;
                             if (_applyMirrorTimer) clearTimeout(_applyMirrorTimer);
                         }
@@ -8638,7 +8639,7 @@ function _initOutgoingConflictGuard() {
 
                     _applyMirrorTimer = setTimeout(async () => {
                         if (_applyOwner !== _authStartupGuard.getGeneration()) return;
-                        window._isApplyingRemoteData = false;
+                        setRemoteApplyChannel('mirror',false);
                         if(!projectionCurrent()){window._pendingRemoteSave=false;return;}
                         if (window._pendingRemoteSave) {
                             window._pendingRemoteSave = false;
@@ -8692,7 +8693,7 @@ function _initOutgoingConflictGuard() {
                         console.warn('⚠️ applyRemoteData falló; liberando _isApplyingRemoteData:', err);
                         if (_applyMirrorTimer) clearTimeout(_applyMirrorTimer);
                         if (_applyOwner === _authStartupGuard.getGeneration()) {
-                            window._isApplyingRemoteData = false;
+                            setRemoteApplyChannel('mirror',false);
                             window._pendingRemoteSave = false;
                         }
                         // JD3-B: si falló durante la carga inicial, renderizar el
@@ -8780,7 +8781,7 @@ function _initOutgoingConflictGuard() {
                                         for (const record of Object.values(allAttendance)) delete local[record.employeeId];
                                     }
                                     const next = projection.attendance(local,allAttendance,mergeAttendanceRecords,{startDate,endDate});
-                                    window._isApplyingRemoteData = true;
+                                    setRemoteApplyChannel('attendance',true);
                                     armApplyingFlagWatchdog();
                                     state.attendance = next;
                                 },{isCurrent:current});
@@ -8843,7 +8844,7 @@ function _initOutgoingConflictGuard() {
                             // mira _idleHandle y daría false apenas arranca _doFlush,
                             // liberando el flag mientras la escritura sigue en curso.
                             if (!window._attendanceBatchedSaver.isActive) {
-                                window._isApplyingRemoteData = false;
+                                setRemoteApplyChannel('attendance',false);
                             }
 
                             if (!isInitialLoad) render();
@@ -8863,7 +8864,7 @@ function _initOutgoingConflictGuard() {
                                         affected = [...affected,...Object.values(local).filter(r=>r.date===dateKey),
                                             ...Object.values(next).filter(r=>r.date===dateKey)];
                                     }
-                                    window._isApplyingRemoteData = true;
+                                    setRemoteApplyChannel('attendance',true);
                                     armApplyingFlagWatchdog();
                                     state.attendance = next;
                                 },{isCurrent:current});

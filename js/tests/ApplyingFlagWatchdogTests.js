@@ -35,6 +35,7 @@ testRunner.addSuite("R3 — watchdog de _isApplyingRemoteData cableado en app.js
         testRunner.assert(!!block, 'armApplyingFlagWatchdog debe existir');
         testRunner.assert(/shouldReleaseApplyingFlag\s*\(/.test(block[0]),
             'el watchdog debe consultar shouldReleaseApplyingFlag antes de liberar el flag');
+        testRunner.assert(block[0].includes("hasRemoteApplyChannel('attendance')") && block[0].includes("setRemoteApplyChannel('attendance',false)"), 'el watchdog sólo puede liberar su canal de asistencia');
     },
 
     "el path mirror (applyRemoteData) NO arma el watchdog"() {
@@ -42,7 +43,7 @@ testRunner.addSuite("R3 — watchdog de _isApplyingRemoteData cableado en app.js
         // false durante un apply legítimo (lecturas de migración >4s en conexión
         // lenta) y el watchdog liberaría el flag a mitad de camino → loop/
         // sobrescritura. El mirror se libera solo vía su propio setTimeout.
-        const mirror = APP_SRC.match(/_isApplyingRemoteData\s*=\s*true;[\s\S]{0,600}?_pendingRemoteSave\s*=\s*true/);
+        const mirror = APP_SRC.match(/setRemoteApplyChannel\('mirror',true\);[\s\S]{0,600}?_pendingRemoteSave\s*=\s*true/);
         testRunner.assert(!!mirror, 'debe existir el set-true del path mirror seguido de _pendingRemoteSave');
         testRunner.assert(!/armApplyingFlagWatchdog/.test(mirror[0]),
             'el path mirror NO debe armar el watchdog (lo liberaría a mitad de un apply lento)');
@@ -51,7 +52,7 @@ testRunner.addSuite("R3 — watchdog de _isApplyingRemoteData cableado en app.js
     "applyRemoteData libera el flag en su catch si el apply tira (JD2#3)"() {
         // Al quitar el watchdog del mirror (JD#1), si applyRemoteData rechaza antes
         // de su setTimeout de clear, el flag quedaría trabado. El catch lo libera.
-        testRunner.assert(/applyRemoteData falló[\s\S]{0,450}?_isApplyingRemoteData\s*=\s*false/.test(APP_SRC),
+        testRunner.assert(/applyRemoteData falló[\s\S]{0,450}?setRemoteApplyChannel\('mirror',false\)/.test(APP_SRC),
             'applyRemoteData debe liberar _isApplyingRemoteData en su catch (JD2#3)');
     },
 
