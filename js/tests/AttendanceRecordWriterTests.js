@@ -95,8 +95,10 @@ testRunner.addSuite("AttendanceRecordWriter — contrato de ruteo en app.js (Fas
             'no debe quedar ningún spread ciego de merge entrante sin rutear:\n  ' + blindSpreadLines.join('\n  '));
 
         const mergeLines = APP_SRC.split('\n').filter(l => /state\.attendance\s*=\s*mergeAttendanceRecords\s*\(/.test(l));
-        testRunner.assert(mergeLines.length >= 3, 'deben existir los 3 sitios de merge entrante rutedos por mergeAttendanceRecords');
-        mergeLines.forEach(l => {
+        const projectedLines = APP_SRC.split('\n').filter(l => /projection\.attendance\([^;]*mergeAttendanceRecords/.test(l));
+        testRunner.assert(mergeLines.length >= 1 && projectedLines.length >= 2,
+            'la descarga manual y ambos callbacks zonales deben rutear por mergeAttendanceRecords, directo o protegido');
+        [...mergeLines,...projectedLines].forEach(l => {
             testRunner.assert(!/(?:stamp|tombstone)AttendanceWrite/.test(l),
                 'el merge entrante NO debe re-estampar — mergeAttendanceRecords ya decide por updatedAt');
         });
