@@ -69,3 +69,47 @@ test('Leer un aviso no descarta las revisiones de Mini', () => {
         else delete proto.showModal;
     }
 });
+
+test('Integración, personal, obras, préstamos y versiones conviven y se actualizan sin descartar datos', async () => {
+    const { connectHeaderNotices, refreshNotices, refreshLoanNotices } = require('../modules/ui/HeaderMenus.js');
+    const proto = Object.getPrototypeOf(document.createElement('dialog'));
+    const original = {showModal:proto.showModal,close:proto.close};
+    proto.showModal = function () { this.setAttribute('open',''); };
+    proto.close = function () { this.removeAttribute('open'); };
+    jest.useFakeTimers();
+    try {
+        const snapshot = {enabled:true,totalPendingCount:1,pendingEmployeeCount:0,diagnosticReadErrors:[]};
+        const openLoan = jest.fn();
+        window._systemAlerts = { shouldShowDuplicateAlert:()=>true, currentConflicts:2, renderProjectAlertButton:()=>true, projectPairs:1 };
+        document.body.innerHTML = Header({});
+        connectHeaderNotices({
+            scope:()=> 'demo', reconciliation:()=>snapshot, version:()=> '9.0.0',
+            loans:async()=>[{key:'dup',title:'Posibles registros repetidos',sub:'2 préstamos'}],openLoan
+        });
+        refreshLoanNotices();
+        await jest.advanceTimersByTimeAsync(300);
+        const bell = document.querySelector('.sa-bell');
+        bell.click();
+        const dialog = document.querySelector('dialog');
+        expect(document.querySelector('.r07-recon-banner')).toBeNull();
+        expect(dialog.querySelector('[data-app-fn="openProjectReconciliation"]').textContent).toContain('Revisar 1 problema');
+        expect(dialog.querySelector('[data-app-fn="openAvailableRelease"]').textContent).toContain('9.0.0');
+        expect(dialog.querySelectorAll('[data-alerts-action]')).toHaveLength(2);
+        expect(bell.textContent.trim()).toBe('5');
+        expect(bell.dataset.level).toBe('urgent');
+        dialog.querySelector('[data-all]').click();
+        expect(bell.textContent.trim()).toBe('');
+        expect(snapshot.totalPendingCount).toBe(1);
+        dialog.querySelector('[data-all]').click();
+        expect(bell.textContent.trim()).toBe('5');
+        snapshot.totalPendingCount = 0;
+        refreshNotices();
+        expect(dialog.querySelector('[data-app-fn="openProjectReconciliation"]')).toBeNull();
+        dialog.querySelector('[data-loan-notice]').click();
+        expect(openLoan).toHaveBeenCalledWith('dup');
+    } finally {
+        Object.assign(proto,original);
+        connectHeaderNotices({});
+        jest.useRealTimers();
+    }
+});

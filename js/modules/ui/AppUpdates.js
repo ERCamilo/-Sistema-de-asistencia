@@ -109,13 +109,16 @@ export function startAppUpdates() {
     if (manager) return manager;
     const worker = createAppUpdateWorker();
     manager = createReleaseManager({
-        policy, prefix: 'sa',
+        policy, prefix: 'sa', notifyOnly: true,
         read: key => (key === 'sa:updateReceipt' ? sessionStorage : localStorage).getItem(key),
         write: (key, value) => (key === 'sa:updateReceipt' ? sessionStorage : localStorage).setItem(key, value),
         now: () => Date.now(), online: () => navigator.onLine !== false, fetchRelease: fetchPublishedRelease,
         canShow: () => !hasOtherDialog() && !repairModal?.isOpen && !isSettingsDraftDirty(document) && !document.querySelector('input:focus, textarea:focus'),
         canReload: () => !hasOtherDialog() && !isSettingsDraftDirty(document),
-        show, showSuccess: showUpdateSuccess, status, updateState: updateControls, beforeReload, reportError: logError,
+        show, showSuccess: showUpdateSuccess, status, updateState: state => {
+            updateControls(state);
+            window.dispatchEvent(new CustomEvent('sa:release-state'));
+        }, beforeReload, reportError: logError,
         prepareRelease: worker.prepare, activateRelease: worker.activate, reload: () => location.reload()
     });
     manager.boot(); void worker.confirmRunningVersion(policy.APP_VERSION);
@@ -139,6 +142,8 @@ export function startAppUpdates() {
     setInterval(check, 60000); setInterval(() => manager.flush(), 1000); check();
     return manager;
 }
+export function availableReleaseVersion() { return manager?.getState().version || null; }
+export function openAvailableRelease() { manager?.showAvailable(); }
 export function openWhatsNew() { startAppUpdates().showNews(true); }
 export function checkAppUpdates() { return startAppUpdates().check(true); }
 export function openInterfaceRepair() {

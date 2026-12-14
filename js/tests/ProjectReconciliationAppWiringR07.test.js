@@ -18,15 +18,10 @@ describe('ProjectReconciliationAppWiringR07', () => {
         expect(APP_SRC).toContain('registerProjectReconciliationGlobals()');
     });
 
-    test('app.js renders the persistent banner in the shell (above main content)', () => {
-        expect(APP_SRC).toContain('renderProjectReconciliationBanner()');
-        const mainIdx = APP_SRC.indexOf('<main class="main-content"');
-        const bannerIdx = APP_SRC.indexOf('${renderProjectReconciliationBanner()}');
-        const containerIdx = APP_SRC.indexOf('<div class="container">${content}</div>');
-        expect(mainIdx).toBeGreaterThan(-1);
-        // Banner is inside <main> before the tab content container.
-        expect(bannerIdx).toBeGreaterThan(mainIdx);
-        expect(bannerIdx).toBeLessThan(containerIdx);
+    test('La campana recibe la revisión de obras sin insertar una franja en el contenido', () => {
+        expect(APP_SRC).toContain('reconciliation: getProjectReconciliationSnapshot');
+        expect(APP_SRC).toContain("eventBus.on('project-reconciliation:snapshot', refreshNotices)");
+        expect(APP_SRC).not.toContain('renderProjectReconciliationBanner()');
     });
 
     test('registerProjectReconciliationGlobals exposes window globals and import bridge entry', () => {

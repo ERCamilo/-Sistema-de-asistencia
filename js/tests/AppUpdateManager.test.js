@@ -6,12 +6,12 @@ const releases = [
   { version: '1.10.0', date: '2026-10-20', title: 'Nueva', items: ['Mejora nueva'] },
   { version: '1.9.0', date: '2026-10-19', title: 'Anterior', items: ['Mejora anterior'] }
 ];
-function fixture(seen) {
+function fixture(seen, notifyOnly = false) {
   const storage = new Map(), shown = [], statuses = [];
   if (seen) storage.set('test:lastSeenVersion', seen);
   let now = 1000, canShow = true, reloads = 0, fetches = 0, saveFails = false;
   const manager = createReleaseManager({
-    prefix: 'test', policy: { ...base, APP_VERSION: '1.9.0', CHANGELOG: releases.slice(1) },
+    prefix: 'test', notifyOnly, policy: { ...base, APP_VERSION: '1.9.0', CHANGELOG: releases.slice(1) },
     read: k => storage.get(k) || null, write: (k, v) => storage.set(k, v), now: () => now, online: () => true,
     fetchRelease: async () => { fetches++; return { version: '1.10.0', changelog: releases }; },
     canShow: () => canShow, show: (kind, entries, version, close, apply) => { shown.push({ kind, entries, version, close, apply }); return true; },
@@ -290,4 +290,18 @@ test('visual stages follow real work and never reuse download counts during inst
  assert.equal(reloads,0);assert.equal(storage.has('motion:updateReceipt'),false);
  install.resolve();await applying;
  assert.equal(reloads,1);assert.deepEqual(JSON.parse(storage.get('motion:updateReceipt')),{from:'1.0.0',target:'1.1.0'});
+});
+
+test('La campana permite revisar la versión detectada sin abrir un modal automático ni recargar', async () => {
+    const f = fixture('1.9.0', true);
+    f.manager.boot();
+    await f.manager.check(false, true);
+    f.manager.flush();
+    assert.equal(f.shown.length, 0);
+    f.manager.showAvailable();
+    assert.equal(f.shown[0].version, '1.10.0');
+    assert.equal(f.stats().reloads, 0);
+    f.shown[0].close();
+    f.manager.showAvailable();
+    assert.equal(f.shown.length, 2);
 });

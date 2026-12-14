@@ -1,6 +1,7 @@
 import { assertVoiceFormContext, hasVoiceSource, validVoiceDate } from '../voice/VoiceActionDrafts.js';
 import { getLoanNumbers } from './LoanAccount.js';
 import { loanDataKey } from './LoanDataKey.js';
+import { clearLoansEmployee } from './LoansSelection.js';
 /**
  * 🧾 LoanAccountController — acciones de la ficha «cuenta de préstamos».
  *
@@ -481,10 +482,22 @@ function portfolioState(fn) {
     });
     render();
 }
+export function openPortfolioNotice(key) {
+    clearLoansEmployee();
+    stateManager.batchSetState(() => {
+        const ledger = state.loansLedger;
+        if (!ledger.portfolio) ledger.portfolio = { riskLevel: 0 };
+        const p = ledger.portfolio;
+        p.alertsOpen = true;
+        p.alertPanel = ['dup','risk','closures','inactive','review'].includes(key) ? key : null;
+        p.fromHeader = true;
+    });
+}
 export function lpToggleAlerts() {
     portfolioState(p => {
         const open = !(p.alertsOpen ?? readLoanUiMemory().alertsOpen ?? false);
         p.alertsOpen = open;
+        if (!open) p.fromHeader = false;
         saveLoanUiMemory({ alertsOpen: open });
     });
 }

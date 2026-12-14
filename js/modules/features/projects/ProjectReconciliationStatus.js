@@ -209,7 +209,9 @@ export function renderProjectReconciliationBanner() {
 export function renderProjectReconciliationSettingsAction() {
     if (!snapshot.enabled) return '';
     let html = '';
-    if (snapshot.diagnosticReadErrors.length && !snapshot.totalPendingCount) return renderProjectReconciliationBanner();
+    if (snapshot.diagnosticReadErrors.length && !snapshot.totalPendingCount) {
+        return '<button type="button" class="stg-action r07-recon-settings-action" data-settings-action="open-project-reconciliation">Reintentar revisión de datos</button>';
+    }
     if (snapshot.totalPendingCount <= 0 && !snapshot.diagnosticReadErrors.length) {
         html += '<div class="r07-recon-health-ok" role="status">'
             + '<span class="r07-recon-health-dot" aria-hidden="true"></span>'
