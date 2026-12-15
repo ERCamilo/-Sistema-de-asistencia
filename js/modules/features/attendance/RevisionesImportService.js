@@ -174,7 +174,9 @@ export function planRevisionesImport({
     const skippedRejected = [];
 
     for (const day of (days || [])) {
-        const empId = String(day?.saEmployeeId || '').trim();
+        const aliasEmpId = String(day?.origenEmployeeId || '').trim();
+        const canonicalEmpId = String(day?.saEmployeeId || '').trim();
+        const empId = aliasEmpId || canonicalEmpId;
         const dateKey = String(day?.fecha || '').slice(0, 10);
         if (!empId || !ISO_DATE.test(dateKey)) continue;
 
@@ -183,7 +185,7 @@ export function planRevisionesImport({
             continue;
         }
 
-        const employee = employeeById.get(empId);
+        const employee = (aliasEmpId ? employeeById.get(aliasEmpId) : null) || employeeById.get(canonicalEmpId);
         if (!employee) {
             unmatched.push({ employeeId: empId, date: dateKey, number: day?.number || '', name: day?.name || '', day });
             continue;

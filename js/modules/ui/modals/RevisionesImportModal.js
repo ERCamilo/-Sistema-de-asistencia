@@ -27,6 +27,20 @@ function describeRecordHours(record) {
     return ot > 0 ? `${record.hoursWorked}h + ${ot}h extra` : `${record.hoursWorked}h`;
 }
 
+function readStoredSupabaseBinding(origenSaId) {
+    if (!origenSaId || typeof localStorage === 'undefined') return null;
+    try {
+        const raw = localStorage.getItem(`sa_supabase_binding_v1:${origenSaId}`);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed.targetProjectId === 'string' && parsed.targetProjectId.trim()
+            ? parsed
+            : null;
+    } catch {
+        return null;
+    }
+}
+
 export class RevisionesImportModal {
     constructor({
         saProjectId,
@@ -40,7 +54,10 @@ export class RevisionesImportModal {
         notify = null
     } = {}) {
         const range = defaultRangeFor(selectedDate);
-        this.saProjectId = saProjectId;
+        this.origenSaId = saProjectId ? String(saProjectId).trim() : '';
+        const binding = readStoredSupabaseBinding(this.origenSaId);
+        this.saProjectId = binding?.targetProjectId || this.origenSaId;
+        this.projectDisplayName = binding?.nombre || this.saProjectId;
         this.desde = range.desde;
         this.hasta = range.hasta;
         this.employees = employees;
@@ -63,7 +80,7 @@ export class RevisionesImportModal {
     open() {
         this.modal = new Modal({
             title: 'Importar desde Revisiones',
-            subtitle: this.saProjectId ? `Obra: ${this.saProjectId}` : 'Sin obra activa',
+            subtitle: this.projectDisplayName ? `Obra: ${this.projectDisplayName}` : 'Sin obra activa',
             size: 'large',
             content: this._buildMarkup()
         });
@@ -270,6 +287,7 @@ export class RevisionesImportModal {
         try {
             this.pullResult = await this.client.pullConfirmedDays({
                 saProjectId: this.saProjectId,
+                ...(this.origenSaId && this.origenSaId !== this.saProjectId ? { origenSaId: this.origenSaId } : {}),
                 desde: this.desde,
                 hasta: this.hasta
             });
