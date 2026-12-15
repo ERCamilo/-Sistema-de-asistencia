@@ -18,9 +18,17 @@ import {
     buildSaFinancesPayload,
     saPublicationClient
 } from '../../services/SaPublicationService.js';
-import { saApiClient } from '../../services/SaApiClient.js';
+import { saApiClient, accesoApiClient } from '../../services/SaApiClient.js';
 
 const BINDING_STORAGE_PREFIX = 'sa_supabase_binding_v1:';
+const UUID_V4_RE = /[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/i;
+
+export function extractRevisionesInviteCode(raw) {
+    const text = String(raw || '').trim();
+    if (!text) return '';
+    const match = UUID_V4_RE.exec(text);
+    return match ? match[0].toLowerCase() : '';
+}
 
 function readStoredBinding(origenSaId) {
     if (!origenSaId || typeof localStorage === 'undefined') return null;
@@ -84,6 +92,7 @@ export class SaPublicationModal {
         scope = null,
         client = saPublicationClient,
         financesClient = saApiClient,
+        accessClient = accesoApiClient,
         notify = null
     } = {}) {
         this.origenSaId = saProjectId ? String(saProjectId).trim() : '';
@@ -101,6 +110,7 @@ export class SaPublicationModal {
         this.scope = scope;
         this.client = client;
         this.financesClient = financesClient;
+        this.accessClient = accessClient;
         this.notify = notify;
 
         this.includePersonal = true;
@@ -117,6 +127,12 @@ export class SaPublicationModal {
         this.mode = 'link'; // 'link' | 'create'
         this.loadingAccount = false;
         this.accountError = '';
+
+        this.inviteCodeDraft = '';
+        this.inviteStatus = '';
+        this.scanningQr = false;
+        this._scanStream = null;
+        this._scanTimer = null;
 
         this.publishing = false;
         this.errorMessage = '';
@@ -144,6 +160,7 @@ export class SaPublicationModal {
     }
 
     close() {
+        this._stopQrScanner();
         this.modal?.close();
     }
 
@@ -349,9 +366,40 @@ export class SaPublicationModal {
                         ` : html`
                             <div style="padding:10px 12px;border-radius:8px;background:#0f172a;border:1px solid #334155;font-size:0.82rem;color:#cbd5e1;line-height:1.45;">
                                 Tu cuenta todavía no aparece como <strong>Administrador</strong> ni <strong>Revisor</strong> en ninguna obra existente en Supabase.
-                                Pide al administrador que te envíe un enlace/QR de invitación desde <strong>Revisiones</strong> o crea una obra nueva.
+                                Escanea el código QR de invitación desde <strong>Revisiones</strong> o crea una obra nueva.
                             </div>
                         `}
+                        <details ${!hasProjects || this.scanningQr || this.inviteStatus ? 'open' : ''} style="padding:10px 12px;border-radius:8px;background:#0f172a;border:1px solid #334155;">
+                            <summary style="cursor:pointer;font-size:0.82rem;font-weight:600;color:#38bdf8;">📷 Escanear QR o pegar invitación de Revisiones</summary>
+                            <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">
+                                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                                    <button type="button" class="btn-primary" data-pub-qr-scan ${this.publishing || this.scanningQr ? 'disabled' : ''}
+                                            style="padding:7px 12px;border-radius:8px;font-size:0.8rem;">
+                                        📷 Escanear QR
+                                    </button>
+                                    ${this.scanningQr ? html`
+                                        <button type="button" class="btn-secondary" data-pub-qr-stop
+                                                style="padding:7px 12px;border-radius:8px;font-size:0.8rem;">
+                                            Cerrar cámara
+                                        </button>
+                                    ` : ''}
+                                </div>
+                                <video data-pub-qr-video autoplay playsinline muted
+                                       style="${this.scanningQr ? 'display:block;' : 'display:none;'}width:100%;max-height:220px;border-radius:8px;background:#000;object-fit:cover;"></video>
+                                <div style="display:flex;gap:6px;">
+                                    <input type="text" data-pub-invite-input value="${this.inviteCodeDraft}" placeholder="Pega el enlace o código de Revisiones"
+                                           ${this.publishing ? 'disabled' : ''}
+                                           style="flex:1;padding:7px 10px;border-radius:8px;border:1px solid #334155;background:#020617;color:#f8fafc;font-size:0.8rem;">
+                                    <button type="button" class="btn-secondary" data-pub-invite-send ${this.publishing ? 'disabled' : ''}
+                                            style="padding:7px 12px;border-radius:8px;font-size:0.8rem;white-space:nowrap;">
+                                        Solicitar acceso
+                                    </button>
+                                </div>
+                                ${this.inviteStatus ? html`
+                                    <p role="status" style="margin:0;font-size:0.78rem;color:#fde68a;">${this.inviteStatus}</p>
+                                ` : ''}
+                            </div>
+                        </details>
                         <div style="padding:8px 10px;border-radius:8px;background:rgba(34,197,94,0.08);border:1px solid rgba(34,197,94,0.25);font-size:0.78rem;color:#bbf7d0;line-height:1.45;">
                             🛡️ <strong>Sin pérdida de datos:</strong> si hay diferencias o posibles empleados duplicados, no se toca la obra activa; tu respaldo queda guardado en <strong>Revisiones</strong> para confirmar la asociación y conservar las tarjetas NFC.
                         </div>
@@ -624,12 +672,135 @@ export class SaPublicationModal {
             this.includeLoans = Boolean(e.target.checked);
             this._renderBody();
         });
+        root.querySelector('[data-pub-qr-scan]')?.addEventListener('click', () => {
+            this._startQrScanner();
+        });
+        root.querySelector('[data-pub-qr-stop]')?.addEventListener('click', () => {
+            this._stopQrScanner();
+            this._renderBody();
+        });
+        root.querySelector('[data-pub-invite-input]')?.addEventListener('input', (e) => {
+            this.inviteCodeDraft = e.target.value;
+        });
+        root.querySelector('[data-pub-invite-send]')?.addEventListener('click', () => {
+            this.handleRequestInviteAccess();
+        });
         root.querySelector('[data-pub-submit]')?.addEventListener('click', () => {
             this.handlePublish();
         });
         root.querySelector('[data-pub-close]')?.addEventListener('click', () => {
             this.close();
         });
+    }
+
+    _stopQrScanner() {
+        if (this._scanTimer !== null) {
+            clearInterval(this._scanTimer);
+            this._scanTimer = null;
+        }
+        if (this._scanStream) {
+            this._scanStream.getTracks().forEach(track => track.stop());
+            this._scanStream = null;
+        }
+        const video = this.modal?.element?.querySelector('[data-pub-qr-video]');
+        if (video) video.srcObject = null;
+        this.scanningQr = false;
+    }
+
+    async _startQrScanner() {
+        const mediaDevices = typeof navigator !== 'undefined' ? navigator.mediaDevices : undefined;
+        const Detector = globalThis.BarcodeDetector;
+        if (!mediaDevices?.getUserMedia || typeof Detector !== 'function') {
+            this.inviteStatus = 'Este navegador no soporta escaneo QR directo. Escanea con la cámara de tu teléfono o pega el enlace de Revisiones abajo.';
+            this._renderBody();
+            return;
+        }
+        this._stopQrScanner();
+        this.scanningQr = true;
+        this.inviteStatus = 'Abriendo cámara para escanear el QR de Revisiones...';
+        this._renderBody();
+
+        const video = this.modal?.element?.querySelector('[data-pub-qr-video]');
+        if (!video) {
+            this.scanningQr = false;
+            return;
+        }
+
+        try {
+            this._scanStream = await mediaDevices.getUserMedia({
+                video: { facingMode: { ideal: 'environment' } },
+                audio: false
+            });
+            video.srcObject = this._scanStream;
+            await video.play().catch(() => undefined);
+            this.inviteStatus = 'Apunta la cámara al código QR de Revisiones.';
+            const statusNode = this.modal?.element?.querySelector('[data-pub-invite-input]')?.closest('details')?.querySelector('[role="status"]');
+            if (statusNode) statusNode.textContent = this.inviteStatus;
+
+            const detector = new Detector({ formats: ['qr_code'] });
+            let checking = false;
+            this._scanTimer = setInterval(async () => {
+                if (checking || !video || video.readyState < 2) return;
+                checking = true;
+                try {
+                    const codes = await detector.detect(video);
+                    const match = Array.isArray(codes)
+                        ? codes.map(c => extractRevisionesInviteCode(c?.rawValue)).find(Boolean)
+                        : '';
+                    if (match) {
+                        this._stopQrScanner();
+                        this.inviteCodeDraft = match;
+                        await this.handleRequestInviteAccess();
+                    }
+                } catch {
+                    // Ignorar errores transitorios de frame.
+                } finally {
+                    checking = false;
+                }
+            }, 350);
+        } catch {
+            this._stopQrScanner();
+            this.inviteStatus = 'No se pudo abrir la cámara. Revisa los permisos o pega el enlace de invitación.';
+            this._renderBody();
+        }
+    }
+
+    async handleRequestInviteAccess() {
+        const code = extractRevisionesInviteCode(this.inviteCodeDraft);
+        if (!code) {
+            this.inviteStatus = 'Escanea o pega un enlace/código de invitación de Revisiones válido.';
+            this._renderBody();
+            return;
+        }
+        if (typeof this.accessClient?.requestAccess !== 'function') {
+            this.inviteStatus = 'El servicio de invitaciones no está disponible.';
+            this._renderBody();
+            return;
+        }
+        this.inviteStatus = 'Enviando solicitud de acceso a Revisiones...';
+        this._renderBody();
+        try {
+            const res = await this.accessClient.requestAccess({
+                codigo: code,
+                destino: 'revision',
+                enviar: true
+            });
+            const obra = res?.obra || 'la obra';
+            if (res?.estado === 'aprobada') {
+                this.inviteCodeDraft = '';
+                this.inviteStatus = `Acceso aprobado para ${obra}. Actualizando tus obras...`;
+                await this.loadAccountContext();
+            } else if (res?.estado === 'pendiente') {
+                this.inviteStatus = `Solicitud enviada para ${obra}. Pide al administrador que la apruebe en Revisiones.`;
+                this._renderBody();
+            } else {
+                this.inviteStatus = `Estado para ${obra}: ${res?.estado || 'registrada'}.`;
+                this._renderBody();
+            }
+        } catch (error) {
+            this.inviteStatus = error?.message || 'No se pudo procesar la invitación.';
+            this._renderBody();
+        }
     }
 
     async handlePublish() {
