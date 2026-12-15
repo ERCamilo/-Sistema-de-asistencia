@@ -92,6 +92,7 @@ const _SETTINGS_ACTION_MAP = {
         onProceed: () => window.openProjectSetupModal?.()
     }),
     'open-import-input': () => document.getElementById('import-file-input')?.click(),
+    'open-supabase-publication': () => window.openSupabasePublicationModal?.(),
     'delete-all-data': () => window.deleteAllData?.(),
     'download-from-cloud': () => window.downloadFromCloudNow?.(),
     'upload-to-cloud': () => window.uploadToCloudNow?.(),

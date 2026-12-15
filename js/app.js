@@ -3661,6 +3661,27 @@ window.openRevisionesAttendanceImport = async () => {
     }).open();
 };
 
+window.openSupabasePublicationModal = async () => {
+    const [{ SaPublicationModal }, saProjectId, entityScope, closures] = await Promise.all([
+        import('./modules/ui/modals/SaPublicationModal.js'),
+        projectContext.getActiveProjectId().catch(() => null),
+        projectContext.getEntityScope().catch(() => null),
+        indexedDBService.getAll('payrollClosures').catch(() => [])
+    ]);
+    return new SaPublicationModal({
+        saProjectId,
+        employees: state.employees,
+        positions: state.positions,
+        settings: state.settings,
+        dayHoursConfig: state.dayHoursConfig,
+        payrollClosures: closures || [],
+        scope: entityScope,
+        notify: (msg, type) => {
+            if (typeof showNotification === 'function') showNotification(msg, type);
+        }
+    }).open();
+};
+
 window.openAdvancedAttendanceForFraction = (empId) => {
     modalManager.openAdvanced(empId, true); // Forzar modo fraccionado
 };

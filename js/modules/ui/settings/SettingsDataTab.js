@@ -104,6 +104,7 @@ function renderSettingsStorageAndImport(state, currentUser) {
                                     <div class="stg-card-title" style="margin-bottom: 2px;">Archivo de respaldo (.json)</div>
                                     <button type="button" data-settings-action="export-data" class="btn-secondary" style="width: 100%; justify-content: center; padding: 10px; border-radius: 8px;">Descargar respaldo</button>
                                     <button type="button" data-settings-action="open-import-input" class="btn-secondary" style="width: 100%; justify-content: center; padding: 10px; border-radius: 8px;">Cargar respaldo</button>
+                                    <button type="button" data-settings-action="open-supabase-publication" class="btn-secondary" style="width: 100%; justify-content: center; padding: 10px; border-radius: 8px;">Publicar respaldo en Supabase</button>
                                     <input type="file" id="import-file-input" accept=".json" style="display: none;" data-ui-change="importData">
                                 </div>
                             </div>
