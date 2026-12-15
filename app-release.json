@@ -1,6 +1,14 @@
 {
-  "version": "1.7.191",
+  "version": "1.7.192",
   "changelog": [
+    {
+      "version": "1.7.192",
+      "date": "2026-12-15",
+      "title": "Publicar respaldo de SA en Supabase",
+      "items": [
+        "Desde Ajustes → Datos ahora puedes publicar el personal (sin sueldos), calendario y cierres de periodo hacia Supabase para actualizar Revisiones, Mini y NFC en un solo paso."
+      ]
+    },
     {
       "version": "1.7.191",
       "date": "2026-12-14",
