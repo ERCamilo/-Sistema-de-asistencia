@@ -3682,6 +3682,22 @@ window.openSupabasePublicationModal = async () => {
     }).open();
 };
 
+window.openMiniOperatorsModal = async () => {
+    const [{ MiniOperatorsModal }, saProjectId] = await Promise.all([
+        import('./modules/ui/modals/MiniOperatorsModal.js'),
+        projectContext.getActiveProjectId().catch(() => null)
+    ]);
+    const user = auth?.currentUser || null;
+    return new MiniOperatorsModal({
+        saProjectId,
+        currentUserUid: user?.uid || null,
+        currentUserName: user?.displayName || null,
+        notify: (msg, type) => {
+            if (typeof showNotification === 'function') showNotification(msg, type);
+        }
+    }).open();
+};
+
 window.openAdvancedAttendanceForFraction = (empId) => {
     modalManager.openAdvanced(empId, true); // Forzar modo fraccionado
 };

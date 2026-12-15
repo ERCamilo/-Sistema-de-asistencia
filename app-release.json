@@ -1,6 +1,14 @@
 {
-  "version": "1.7.192",
+  "version": "1.7.193",
   "changelog": [
+    {
+      "version": "1.7.193",
+      "date": "2026-12-15",
+      "title": "Gestión de encargados de Mini desde Ajustes",
+      "items": [
+        "Desde Ajustes → Configuración de proyectos ahora puedes listar, dar de alta, revocar y reactivar a los encargados autorizados para usar Mini en la obra activa."
+      ]
+    },
     {
       "version": "1.7.192",
       "date": "2026-12-15",

@@ -91,6 +91,7 @@ const _SETTINGS_ACTION_MAP = {
     'open-project-setup': () => guardSettingsDraftOnLeave({
         onProceed: () => window.openProjectSetupModal?.()
     }),
+    'open-mini-operators': () => window.openMiniOperatorsModal?.(),
     'open-import-input': () => document.getElementById('import-file-input')?.click(),
     'open-supabase-publication': () => window.openSupabasePublicationModal?.(),
     'delete-all-data': () => window.deleteAllData?.(),

@@ -1,6 +1,7 @@
 // Release logic: pure data and injected IO, without browser globals.
-const APP_VERSION = '1.7.192';
+const APP_VERSION = '1.7.193';
 const CHANGELOG = [
+    { version: '1.7.193', date: '2026-12-15', title: 'Gestión de encargados de Mini desde Ajustes', items: ['Desde Ajustes → Configuración de proyectos ahora puedes listar, dar de alta, revocar y reactivar a los encargados autorizados para usar Mini en la obra activa.'] },
     { version: '1.7.192', date: '2026-12-15', title: 'Publicar respaldo de SA en Supabase', items: ['Desde Ajustes → Datos ahora puedes publicar el personal (sin sueldos), calendario y cierres de periodo hacia Supabase para actualizar Revisiones, Mini y NFC en un solo paso.'] },
     { version: '1.7.191', date: '2026-12-14', title: 'Importar asistencias confirmadas desde Revisiones', items: ['Desde la vista diaria de Asistencia puedes consultar los días confirmados en Revisiones, revisar conflictos y periodos cerrados antes de aplicar, e importarlos directamente a SA.'] },
     { version: '1.7.190', date: '2026-12-14', title: 'Obra, cuenta y notificaciones', items: ['El encabezado destaca la obra activa. En Cuenta encontrarás las transferencias de Mini y la exportación de respaldos.', 'La campana reúne los avisos de integración, duplicados, préstamos y actualizaciones por prioridad.'] },
