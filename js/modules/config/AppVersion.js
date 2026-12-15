@@ -1,6 +1,7 @@
 // Release logic: pure data and injected IO, without browser globals.
-const APP_VERSION = '1.7.195';
+const APP_VERSION = '1.7.196';
 const CHANGELOG = [
+    { version: '1.7.196', date: '2026-12-15', title: 'Ajustes con buscador y navegación por categorías', items: ['Busca una opción y salta directamente a su control, incluidos Encargados de Mini y Publicar respaldo en Supabase.', 'En escritorio puedes consultar las categorías junto a sus opciones. En móvil, usa Atrás para volver a la lista.', 'Consulta la versión y las actualizaciones en Aplicación y elige el tema de alto contraste para Ajustes.'] },
     { version: '1.7.195', date: '2026-12-15', title: 'Corrección al abrir Publicar respaldo en Supabase', items: ['Corrige el error al abrir el diálogo de publicación a Supabase desde Ajustes → Datos usando getEntityScope correctamente.'] },
     { version: '1.7.194', date: '2026-12-15', title: 'Publicar sueldos (día/hora) y préstamos privados en Supabase', items: ['Desde Publicar respaldo en Supabase ahora puedes incluir sueldos por día/hora y préstamos (capital e interés) en tablas privadas visibles solo para el administrador y cada empleado en Mi Asistencia.'] },
     { version: '1.7.193', date: '2026-12-15', title: 'Gestión de encargados de Mini desde Ajustes', items: ['Desde Ajustes → Configuración de proyectos ahora puedes listar, dar de alta, revocar y reactivar a los encargados autorizados para usar Mini en la obra activa.'] },

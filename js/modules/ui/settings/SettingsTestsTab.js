@@ -1,15 +1,18 @@
 /**
- * SettingsTestsTab.js — Panel de pruebas del sistema en Configuración.
- *
- * Permite ejecutar la suite de pruebas con datos aislados directamente
- * desde el navegador, sin afectar datos reales del usuario.
+ * SettingsTestsTab.js - Pestaña Pruebas del sistema y funciones experimentales
+ * Arquitectura: Hub agrupado estilo Android (Material 3) + subpantallas enfocadas.
  */
-
 import { receiptCameraEnabled } from '../../features/pettycash/PettyCashCameraProfile.js';
 import icons from '../IconSystem.js';
 import { createCameraDiagnostics } from '../../features/pettycash/PettyCashCameraDiagnostics.js';
 import { SettingsNfcReadTestCard } from './NfcReadTest.js';
 import { NfcSettingsFields } from '../../features/nfc/NfcViews.js';
+import { escapeHTML, escapeAttr } from '../../utils/Sanitize.js';
+import {
+    TESTS_SECTION_GROUPS,
+    buildTestsSubtitles,
+    settingsIcon
+} from './SettingsNavigationModel.js';
 
 const NAV_CENTER_MODES = [
     ['auto', 'Automático', 'Micrófono con conexión; "+" sin conexión o sin permiso de micrófono.'],
@@ -23,13 +26,47 @@ const NAV_STYLES = [
     ['twotap', 'Dos toques', 'El primer toque abre la última pantalla; el segundo, el menú. Lo que elijas queda como la pantalla de esa sección.']
 ];
 
-// Prueba de la barra inferior de 5 posiciones (js/modules/ui/navigation/BottomNav.js).
+function testsSubpageHeader(section) {
+    return `
+        <header class="stg-subpage-header">
+            <button type="button"
+                    class="stg-back-btn"
+                    data-settings-action="settings-back"
+                    data-history-close
+                    aria-label="Volver a Pruebas">
+                ${settingsIcon('arrowLeft', { size: 20 })}
+            </button>
+            <div class="stg-subpage-heading">
+                <h4 id="stg-title-${section.id}">${escapeHTML(section.title)}</h4>
+                <p>${escapeHTML(section.desc)}</p>
+            </div>
+        </header>
+    `;
+}
+
+function renderTestsSubpage(section, activeSection, body, split = false) {
+    const isActive = activeSection === section.id;
+    const panelAttr = isActive ? (split ? '' : 'data-history-layer="on"') : 'hidden';
+    return `
+        <section class="stg-subpage"
+                 data-settings-panel="${section.id}"
+                 aria-labelledby="stg-title-${section.id}"
+                 ${panelAttr}>
+            ${testsSubpageHeader(section)}
+            <div class="stg-subpage-body">
+                ${body}
+            </div>
+        </section>
+    `;
+}
+
+// Opciones de la barra inferior de 5 posiciones (graduada en Run 5).
 function newBottomNavCard(settings = {}) {
     const current = NAV_CENTER_MODES.some(([value]) => value === settings.navCenterMode) ? settings.navCenterMode : 'auto';
     const style = NAV_STYLES.some(([value]) => value === settings.navStyle) ? settings.navStyle : 'subbar';
     const centerChoice = `
-                <strong style="display:block;font-size:.88rem;color:#e2e8f0;margin:14px 0 8px;">Cómo navegar entre secciones</strong>
-                <div class="stg-choice-group">
+                <strong class="stg-test-subheading">Cómo navegar entre secciones</strong>
+                <div class="stg-choice-group stg-choice-group--three">
                     ${NAV_STYLES.map(([value, label, hint]) => `
                     <label class="stg-choice-option ${style === value ? 'is-selected' : ''}">
                         <input type="radio" name="navStyle" value="${value}" ${style === value ? 'checked' : ''}>
@@ -39,8 +76,8 @@ function newBottomNavCard(settings = {}) {
                         </span>
                     </label>`).join('')}
                 </div>
-                <strong style="display:block;font-size:.88rem;color:#e2e8f0;margin:14px 0 8px;">Botón central de la barra</strong>
-                ${settings.voiceMvpEnabled === true ? '' : '<small style="display:block;color:#94a3b8;margin:-4px 0 10px;">El micrófono aparece cuando Voz está activa (Configuración → General). Mientras tanto se muestra "+".</small>'}
+                <strong class="stg-test-subheading">Botón central de la barra</strong>
+                ${settings.voiceMvpEnabled === true ? '' : '<small class="stg-test-subhint">El micrófono aparece cuando Voz está activa (Configuración → General). Mientras tanto se muestra "+".</small>'}
                 <div class="stg-choice-group">
                     ${NAV_CENTER_MODES.map(([value, label, hint]) => `
                     <label class="stg-choice-option ${current === value ? 'is-selected' : ''}">
@@ -52,10 +89,10 @@ function newBottomNavCard(settings = {}) {
                     </label>`).join('')}
                 </div>`;
     return `
-            <section class="stg-card" aria-labelledby="new-bottom-nav-test-title" style="margin-bottom:20px;">
-                <h3 id="new-bottom-nav-test-title">Barra inferior nueva</h3>
+            <div class="stg-card stg-test-card">
+                <h5 id="new-bottom-nav-test-title" class="stg-test-card-heading">Barra inferior nueva</h5>
                 ${centerChoice}
-            </section>`;
+            </div>`;
 }
 
 // Diagnóstico de la cámara (solo números, en este teléfono) para ajustarla con uso real.
@@ -77,11 +114,11 @@ function cameraDiagnosticsBlock() {
         ].join('')
         : '<li>Aún no hay datos. Toma algunas facturas con la cámara nueva.</li>';
     return `
-                <div data-pcam-diag style="margin-top:14px;">
-                    <strong style="display:block;font-size:.88rem;color:#e2e8f0;margin-bottom:6px;">Diagnóstico de la cámara</strong>
-                    <small style="display:block;color:#94a3b8;margin-bottom:8px;">Solo números (tiempos, tamaños, qué decía la guía); nunca fotos ni datos de las facturas. Se guarda en este teléfono.</small>
-                    <ul style="margin:0 0 10px;padding-left:18px;color:#cbd5e1;font-size:.84rem;line-height:1.6;">${lines}</ul>
-                    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <div data-pcam-diag class="stg-pcam-diag">
+                    <strong class="stg-test-diag-title">Diagnóstico de la cámara</strong>
+                    <small class="stg-test-diag-desc">Solo números (tiempos, tamaños, qué decía la guía); nunca fotos ni datos de las facturas. Se guarda en este teléfono.</small>
+                    <ul class="stg-test-diag-list">${lines}</ul>
+                    <div class="stg-test-btn-row">
                         <button type="button" class="btn btn-secondary" data-app-fn="pcCameraDiagCopy">Copiar diagnóstico</button>
                         <button type="button" class="btn btn-secondary" data-app-fn="pcCameraDiagClear">Borrar</button>
                     </div>
@@ -92,17 +129,17 @@ function cameraDiagnosticsBlock() {
 function newReceiptCameraCard(settings = {}) {
     const on = receiptCameraEnabled(settings);
     return `
-            <section class="stg-card" aria-labelledby="new-receipt-camera-test-title" style="margin-bottom:20px;">
-                <h3 id="new-receipt-camera-test-title">Cámara de facturas</h3>
-                <label class="stg-switch-row ${on ? 'is-active' : ''}" role="switch" aria-checked="${on}">
-                    <input type="checkbox" id="newReceiptCamera" ${on ? 'checked' : ''}>
+            <div class="stg-card stg-test-card">
+                <h5 id="new-receipt-camera-test-title" class="stg-test-card-heading">Cámara de facturas</h5>
+                <label class="stg-switch-row ${on ? 'is-active' : ''}">
+                    <input type="checkbox" role="switch" id="newReceiptCamera" ${on ? 'checked' : ''}>
                     <span class="stg-switch-copy">
                         <strong>Cámara a pantalla completa en Caja chica</strong>
                         <small>Activa por defecto (versión 2.0). Varias fotos seguidas, con las facturas en una pila junto al disparador y vista previa de cada una. Apágala para usar la cámara del teléfono; si el navegador no la permite, también se usa la del teléfono.</small>
                     </span>
                     <span class="stg-switch-track" aria-hidden="true"><span class="stg-switch-handle"></span></span>
                 </label>${on ? cameraDiagnosticsBlock() : ''}
-            </section>`;
+            </div>`;
 }
 
 // Cámara de facturas 2.1 (PettyCashCameraProfile.js): prueba, apagada por defecto.
@@ -110,27 +147,27 @@ function receiptCamera21Card(settings = {}) {
     const on = settings.receiptCamera21 === true;
     const off = !receiptCameraEnabled(settings);
     return `
-            <section class="stg-card" aria-labelledby="receipt-camera-21-title" style="margin-bottom:20px;">
-                <h3 id="receipt-camera-21-title">Cámara de facturas 2.1</h3>
-                <label class="stg-switch-row ${on ? 'is-active' : ''}" role="switch" aria-checked="${on}">
-                    <input type="checkbox" id="receiptCamera21" ${on ? 'checked' : ''}>
+            <div class="stg-card stg-test-card">
+                <h5 id="receipt-camera-21-title" class="stg-test-card-heading">Cámara de facturas 2.1</h5>
+                <label class="stg-switch-row ${on ? 'is-active' : ''}">
+                    <input type="checkbox" role="switch" id="receiptCamera21" ${on ? 'checked' : ''}>
                     <span class="stg-switch-copy">
                         <strong>Probar la versión 2.1 de la cámara</strong>
                         <small>Fotos con más resolución sin pesar más (las facturas largas y angostas conservan su ancho), y más resolución para el lector y la vista previa. El recorte deja menos fondo. Al tocar el visor enfoca y mide la luz en ese punto en más teléfonos, y si disparas enseguida espera a que enfoque. En la revisión rápida, botones de fecha, total y NCF que llevan a cada dato en la foto, además del RNC y el ITBIS.${off ? ' <b>La cámara de la app está apagada:</b> enciéndela arriba para usar esta versión.' : ''}</small>
                     </span>
                     <span class="stg-switch-track" aria-hidden="true"><span class="stg-switch-handle"></span></span>
                 </label>
-            </section>`;
+            </div>`;
 }
 
 // Recorte automático del fondo en la cámara de facturas.
 function receiptAutoCropCard(settings = {}) {
     const on = settings.receiptAutoCrop === true;
     return `
-            <section class="stg-card" aria-labelledby="receipt-auto-crop-title" style="margin-bottom:20px;">
-                <h3 id="receipt-auto-crop-title">Recorte automático</h3>
-                <label class="stg-switch-row ${on ? 'is-active' : ''}" role="switch" aria-checked="${on}">
-                    <input type="checkbox" id="receiptAutoCrop" ${on ? 'checked' : ''}>
+            <section class="stg-card stg-test-card" aria-labelledby="receipt-auto-crop-title">
+                <h5 id="receipt-auto-crop-title" class="stg-test-card-heading">Recorte automático</h5>
+                <label class="stg-switch-row ${on ? 'is-active' : ''}">
+                    <input type="checkbox" role="switch" id="receiptAutoCrop" ${on ? 'checked' : ''}>
                     <span class="stg-switch-copy">
                         <strong>Recortar la factura automáticamente</strong>
                         <small>En la cámara de facturas, recorta la mesa o el fondo alrededor del papel claro. Ante la duda no recorta. No endereza ni corrige la perspectiva, y no se aplica a la factura larga.</small>
@@ -144,10 +181,10 @@ function receiptAutoCropCard(settings = {}) {
 function receiptStraightenCard(settings = {}) {
     const on = settings.receiptStraighten === true;
     return `
-            <section class="stg-card" aria-labelledby="receipt-straighten-title" style="margin-bottom:20px;">
-                <h3 id="receipt-straighten-title">Enderezar facturas</h3>
-                <label class="stg-switch-row ${on ? 'is-active' : ''}" role="switch" aria-checked="${on}">
-                    <input type="checkbox" id="receiptStraighten" ${on ? 'checked' : ''}>
+            <section class="stg-card stg-test-card" aria-labelledby="receipt-straighten-title">
+                <h5 id="receipt-straighten-title" class="stg-test-card-heading">Enderezar facturas</h5>
+                <label class="stg-switch-row ${on ? 'is-active' : ''}">
+                    <input type="checkbox" role="switch" id="receiptStraighten" ${on ? 'checked' : ''}>
                     <span class="stg-switch-copy">
                         <strong>Enderezar la factura al tomar la foto</strong>
                         <small>En la cámara de facturas, busca las cuatro esquinas del papel, lo deja recto aunque lo hayas tomado girado o en ángulo y recorta la mesa alrededor (aunque el recorte automático esté apagado). Ante la duda no toca la foto; si ya está recta tampoco. No se aplica a la factura larga ni a fotos de la galería.</small>
@@ -161,34 +198,34 @@ function receiptStraightenCard(settings = {}) {
 function newPettyCashScreenCard(settings = {}) {
     const on = settings.newPettyCashScreen === true;
     return `
-            <section class="stg-card" aria-labelledby="new-petty-cash-screen-title" style="margin-bottom:20px;">
-                <h3 id="new-petty-cash-screen-title">Caja chica renovada</h3>
-                <label class="stg-switch-row ${on ? 'is-active' : ''}" role="switch" aria-checked="${on}">
-                    <input type="checkbox" id="newPettyCashScreen" ${on ? 'checked' : ''}>
+            <div class="stg-card stg-test-card">
+                <h5 id="new-petty-cash-screen-title" class="stg-test-card-heading">Caja chica renovada</h5>
+                <label class="stg-switch-row ${on ? 'is-active' : ''}">
+                    <input type="checkbox" role="switch" id="newPettyCashScreen" ${on ? 'checked' : ''}>
                     <span class="stg-switch-copy">
                         <strong>Pantalla nueva de Caja chica</strong>
                         <small>Saldo y botón de foto arriba, gastos en tarjetas con su estado, y un editor de factura que muestra la imagen junto a los datos. Los datos guardados no cambian.</small>
                     </span>
                     <span class="stg-switch-track" aria-hidden="true"><span class="stg-switch-handle"></span></span>
                 </label>
-            </section>`;
+            </div>`;
 }
 
 // Nivel de seguridad de la lectura: solo se ve si el lector de facturas lo envía.
 function pettyCashReadConfidenceCard(settings = {}) {
     const on = settings.pettyCashReadConfidence === true;
     return `
-            <section class="stg-card" aria-labelledby="petty-cash-confidence-title" style="margin-bottom:20px;">
-                <h3 id="petty-cash-confidence-title">Seguridad de la lectura</h3>
-                <label class="stg-switch-row ${on ? 'is-active' : ''}" role="switch" aria-checked="${on}">
-                    <input type="checkbox" id="pettyCashReadConfidence" ${on ? 'checked' : ''}>
+            <div class="stg-card stg-test-card">
+                <h5 id="petty-cash-confidence-title" class="stg-test-card-heading">Seguridad de la lectura</h5>
+                <label class="stg-switch-row ${on ? 'is-active' : ''}">
+                    <input type="checkbox" role="switch" id="pettyCashReadConfidence" ${on ? 'checked' : ''}>
                     <span class="stg-switch-copy">
                         <strong>Mostrar qué tan seguro está el lector</strong>
                         <small>Añade un panel en el editor de factura con el porcentaje por dato y marca los dudosos. El lector actual aún no envía este dato; se verá cuando lo haga.</small>
                     </span>
                     <span class="stg-switch-track" aria-hidden="true"><span class="stg-switch-handle"></span></span>
                 </label>
-            </section>`;
+            </div>`;
 }
 
 function toolGroup(id, title, hint, content) {
@@ -216,112 +253,113 @@ function toolGroup(id, title, hint, content) {
 
 export function SettingsTestsTab(context) {
     const state = context?.state || {};
-    const splitxActiveUrl = state.settings?.splitxUrl || 'https://splitx.erlin.do';
+    const activeSection = context?.activeSection || null;
+    const splitxActiveUrl = escapeHTML(state.settings?.splitxUrl || 'https://splitx.erlin.do');
+    const subtitles = buildTestsSubtitles(state);
+    const sectionsById = new Map();
+    for (const group of TESTS_SECTION_GROUPS) {
+        for (const item of group.items) sectionsById.set(item.id, item);
+    }
 
-    const experiments = `${SettingsNfcReadTestCard(NfcSettingsFields())}${newBottomNavCard(state.settings)}${newReceiptCameraCard(state.settings)}${receiptCamera21Card(state.settings)}${receiptAutoCropCard(state.settings)}${receiptStraightenCard(state.settings)}${newPettyCashScreenCard(state.settings)}${pettyCashReadConfidenceCard(state.settings)}`;
-    const diagnostics = `            <div class="stg-header" style="margin-bottom: 20px;">
+    const diagnostics = `            <div class="stg-header stg-test-header">
                 <div>
                     <h3>Pruebas del Sistema</h3>
                     <p>
-                        Ejecuta la suite de pruebas automáticas con <strong style="color:#e2e8f0;">datos de prueba aislados</strong>.
+                        Ejecuta la suite de pruebas automáticas con <strong class="stg-test-strong">datos de prueba aislados</strong>.
                         Ninguna prueba toca tus empleados, asistencias ni préstamos reales.
                     </p>
                 </div>
                 <button
                     type="button"
                     data-settings-action="run-browser-tests"
-                    class="btn btn-primary"
-                    style="flex-shrink: 0; padding: 10px 20px; font-size: 0.875rem; white-space: nowrap;">
+                    class="btn btn-primary stg-test-run-btn">
                     Ejecutar Pruebas
                 </button>
             </div>
 
-            <div id="browser-test-results" style="font-family: monospace;">
-                <div class="stg-card" style="color: var(--stg-text-secondary); font-size: 0.8rem; text-align: center;">
+            <div id="browser-test-results" class="stg-test-results">
+                <div class="stg-card stg-test-results-empty">
                     Presiona "Ejecutar Pruebas" para iniciar la verificación del sistema.
                 </div>
             </div>
 
-            <section class="stg-card" aria-labelledby="boot-loader-test-title" style="margin-top:20px;">
-                <h4 id="boot-loader-test-title" style="margin-top:0;">Simulación de pantalla de carga</h4>
-                <p id="boot-loader-test-help" style="color:#94a3b8;font-size:.84rem;line-height:1.5;">
+            <section class="stg-card stg-test-card--top" aria-labelledby="boot-loader-test-title">
+                <h4 id="boot-loader-test-title" class="stg-test-card-heading">Simulación de pantalla de carga</h4>
+                <p id="boot-loader-test-help" class="stg-test-copy">
                     Muestra el loader real y lo mantiene detenido para comprobar sus avisos. La simulación no guarda estos valores ni cambia el arranque normal.
                 </p>
-                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin-top:12px;">
-                    <label for="bootLoaderTestDelaySeconds" style="display:flex;flex-direction:column;gap:6px;font-size:.8rem;color:#cbd5e1;font-weight:600;">
+                <div class="stg-test-grid">
+                    <label for="bootLoaderTestDelaySeconds" class="stg-test-field-label">
                         Aviso de demora (segundos)
                         <input id="bootLoaderTestDelaySeconds" class="form-input" type="number" min="0.1" step="0.1" value="2" aria-describedby="boot-loader-test-help">
                     </label>
-                    <label for="bootLoaderTestErrorSeconds" style="display:flex;flex-direction:column;gap:6px;font-size:.8rem;color:#cbd5e1;font-weight:600;">
+                    <label for="bootLoaderTestErrorSeconds" class="stg-test-field-label">
                         Aviso de error (segundos)
                         <input id="bootLoaderTestErrorSeconds" class="form-input" type="number" min="0.2" step="0.1" value="5" aria-describedby="boot-loader-test-help">
                     </label>
                 </div>
-                <label for="bootLoaderTestReloadEnabled" style="display:flex;align-items:center;gap:9px;margin-top:14px;color:#cbd5e1;font-size:.84rem;cursor:pointer;">
+                <label for="bootLoaderTestReloadEnabled" class="stg-test-check-label">
                     <input id="bootLoaderTestReloadEnabled" type="checkbox" checked>
                     Mostrar la opción «Recargar aplicación» al llegar al error
                 </label>
-                <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:16px;">
+                <div class="stg-test-action-row">
                     <button type="button" class="btn btn-primary" data-settings-action="start-boot-loader-test">
                         Mostrar loader detenido
                     </button>
-                    <span style="color:var(--stg-text-secondary);font-size:.78rem;">Podrás cerrarlo desde la propia pantalla de carga.</span>
+                    <span class="stg-test-inline-hint">Podrás cerrarlo desde la propia pantalla de carga.</span>
                 </div>
             </section>
-
 `;
+
     const development = `            <!-- Integración SplitX en Pruebas / Desarrollo -->
-            <section class="stg-card" aria-labelledby="splitx-integration-title" style="margin-top:20px;">
-                <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;">
+            <section class="stg-card" aria-labelledby="splitx-integration-title">
+                <div class="stg-test-title-row">
                     ${icons.get('splitx', { size: 22 })}
-                    <h4 id="splitx-integration-title" style="margin:0;">Conexión de prueba con SplitX</h4>
+                    <h4 id="splitx-integration-title" class="stg-test-card-heading">Conexión de prueba con SplitX</h4>
                 </div>
-                <p style="color:#94a3b8;font-size:.84rem;line-height:1.5;">
+                <p class="stg-test-copy">
                     Usa una dirección local para probar SplitX. En blanco, se usa <code>https://splitx.erlin.do</code>.
                 </p>
-                <div style="display:flex;flex-direction:column;gap:8px;max-width:520px;margin-top:12px;">
-                    <label for="splitxCustomUrl" style="font-size:0.8rem;color:#cbd5e1;font-weight:600;">URL de destino para SplitX:</label>
-                    <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                        <input type="url" 
-                               id="splitxCustomUrl" 
-                               class="form-input" 
-                               style="flex:1;min-width:0;font-size:0.85rem;"
-                               placeholder="https://splitx.erlin.do (o ej. http://127.0.0.1:8081)" 
-                               value="${state.settings?.splitxUrl || ''}">
-                        <button type="button" 
-                                class="btn btn-primary" 
-                                data-settings-action="save-splitx-url"
-                                style="white-space:nowrap;font-size:0.85rem;padding:6px 14px;">
+                <div class="stg-test-splitx-box">
+                    <label for="splitxCustomUrl" class="stg-test-field-label">URL de destino para SplitX:</label>
+                    <div class="stg-test-btn-row">
+                        <input type="url"
+                               id="splitxCustomUrl"
+                               class="form-input stg-test-url-input"
+                               placeholder="https://splitx.erlin.do (o ej. http://127.0.0.1:8081)"
+                               value="${escapeAttr(state.settings?.splitxUrl || '')}">
+                        <button type="button"
+                                class="btn btn-primary stg-test-compact-btn"
+                                data-settings-action="save-splitx-url">
                             Guardar URL
                         </button>
-                        <button type="button" 
-                                class="btn btn-secondary" 
+                        <button type="button"
+                                class="btn btn-secondary stg-test-compact-btn"
                                 data-settings-action="reset-splitx-url"
-                                title="Restablecer a URL por defecto (https://splitx.erlin.do)"
-                                style="white-space:nowrap;font-size:0.85rem;padding:6px 10px;">
+                                title="Restablecer a URL por defecto (https://splitx.erlin.do)">
                             Por defecto
                         </button>
                     </div>
-                    <div style="margin-top:4px;font-size:0.78rem;color:var(--stg-text-secondary);">
-                        URL activa: <strong style="color:#38bdf8;">${splitxActiveUrl}</strong>
+                    <div class="stg-test-inline-hint">
+                        URL activa: <strong class="stg-test-accent">${splitxActiveUrl}</strong>
                     </div>
                 </div>
             </section>
 
-            <section class="stg-card" aria-labelledby="modal-preview-title" style="margin-top:20px;">
-                <h4 id="modal-preview-title" style="margin-top:0;">Vista previa segura de modales</h4>
-                <p style="color:#94a3b8;font-size:.84rem;line-height:1.5;">Abre componentes reales con datos de ejemplo. Sus acciones están desconectadas: no guardan, suben ni borran información.</p>
-                <div style="display:flex;flex-wrap:wrap;gap:8px;">
+            <section class="stg-card stg-test-card--top" aria-labelledby="modal-preview-title">
+                <h4 id="modal-preview-title" class="stg-test-card-heading">Vista previa segura de modales</h4>
+                <p class="stg-test-copy">Abre componentes reales con datos de ejemplo. Sus acciones están desconectadas: no guardan, suben ni borran información.</p>
+                <div class="stg-test-btn-row">
                     <button type="button" class="btn btn-secondary" data-settings-action="open-modal-preview" data-value="outgoing-conflict">Conflicto nube/local</button>
                     <button type="button" class="btn btn-secondary" data-settings-action="open-modal-preview" data-value="incoming-changes">Cambios entrantes</button>
                     <button type="button" class="btn btn-secondary" data-settings-action="open-modal-preview" data-value="restore-backup">Restaurar backup</button>
                 </div>
             </section>
 
-            <section class="stg-card" aria-labelledby="notification-preview-title" style="margin-top:20px;">
-                <h4 id="notification-preview-title" style="margin-top:0;">Muestras de notificaciones</h4>
-                <p style="color:#94a3b8;font-size:.84rem;line-height:1.5;">Prueba los diferentes estados visuales, botones de acción interactivos, animación de reintento y apilamiento.</p>
-                <div style="display:flex;flex-wrap:wrap;gap:8px;">
+            <section class="stg-card stg-test-card--top" aria-labelledby="notification-preview-title">
+                <h4 id="notification-preview-title" class="stg-test-card-heading">Muestras de notificaciones</h4>
+                <p class="stg-test-copy">Prueba los diferentes estados visuales, botones de acción interactivos, animación de reintento y apilamiento.</p>
+                <div class="stg-test-btn-row">
                     <button type="button" class="btn btn-secondary" data-settings-action="open-notification-preview" data-value="success">Éxito</button>
                     <button type="button" class="btn btn-secondary" data-settings-action="open-notification-preview" data-value="warning-retry">Aviso con reintento</button>
                     <button type="button" class="btn btn-secondary" data-settings-action="open-notification-preview" data-value="error">Error</button>
@@ -332,37 +370,91 @@ export function SettingsTestsTab(context) {
                 </div>
             </section>
 `;
-    return `
-        <section class="stg-card" aria-labelledby="developer-mode-title" data-developer-mode>
-            <h3 id="developer-mode-title">Modo desarrollador</h3>
-            <p>Esta pestaña solo se ve en este dispositivo. Puedes ocultarla aquí o tocar 7 veces la versión al pie.</p>
-            <button type="button" class="btn btn-secondary" data-settings-action="exit-developer-mode">Ocultar pestaña Pruebas</button>
-        </section>
-        <section class="stg-panel" aria-labelledby="settings-experiments-title">
-            <div class="stg-header"><div><h3 id="settings-experiments-title">Funciones en prueba</h3><p>Activa las funciones que quieras probar.</p></div></div>
-            ${experiments}
-        </section>
-        <section class="stg-panel" aria-labelledby="settings-help-title">
-            <div class="stg-header"><div><h3 id="settings-help-title">Ayuda y diagnóstico</h3><p>Repasa la guía o comprueba la aplicación.</p></div></div>
-                        <!-- Onboarding v2 — guía de inicio real -->
-            <section class="stg-card" aria-labelledby="onboarding-preview-title" style="margin-top:20px;">
-                <h4 id="onboarding-preview-title" style="margin-top:0;">Guía de inicio</h4>
-                <p style="color:#94a3b8;font-size:.84rem;line-height:1.5;">
-                    Repasa la guía de inicio. Sus acciones usan tus datos reales; reiniciar borra el progreso de la guía en este navegador.
-                </p>
-                <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:16px;">
-                    <button type="button" class="btn btn-primary" data-settings-action="open-onboarding-preview">
-                        Abrir la guía de inicio
-                    </button>
-                    <button type="button" class="btn btn-secondary" data-settings-action="reset-onboarding-preview" style="font-size:.8rem;padding:6px 12px;">
-                        Reiniciar progreso guardado
-                    </button>
-                    <span style="color:var(--stg-text-secondary);font-size:.78rem;">Ciérrala con Esc o con la × de la esquina superior.</span>
+
+    const hubHTML = `
+        <div class="stg-hub" data-settings-hub="tests" ${activeSection && !context?.split ? 'hidden' : ''}>
+            <section class="stg-panel stg-dev-banner" aria-labelledby="developer-mode-title" data-developer-mode>
+                <div class="stg-dev-banner-head">
+                    <span class="stg-m3-icon is-amber">${settingsIcon('flask', { size: 20 })}</span>
+                    <div>
+                        <h3 id="developer-mode-title">Modo desarrollador</h3>
+                        <p>Esta pestaña solo se ve en este dispositivo. Puedes ocultarla aquí o tocar 7 veces la versión en General → Aplicación y actualizaciones.</p>
+                    </div>
                 </div>
+                <button type="button" class="btn btn-secondary stg-full-btn" data-settings-action="exit-developer-mode">Ocultar pestaña Pruebas</button>
             </section>
 
-            ${toolGroup('settings-diagnostics-tools', 'Comprobar la aplicación', 'Pruebas automáticas y simulación de carga', diagnostics)}
-            ${toolGroup('settings-development-tools', 'Herramientas de desarrollo', 'SplitX y muestras de ventanas y avisos', development)}
+            ${TESTS_SECTION_GROUPS.map(group => `
+                <section class="stg-m3-section" aria-label="${escapeAttr(group.title)}">
+                    <div class="stg-m3-section-title"${group.titleId ? ` id="${group.titleId}"` : ''}>${escapeHTML(group.title)}</div>
+                    <div class="stg-m3-group">
+                        ${group.items.map(item => `
+                            <button type="button"
+                                    class="stg-m3-row"
+                                    data-settings-action="open-settings-section"
+                                    data-value="${item.id}"${context?.split && activeSection === item.id ? ' aria-current="true"' : ''}>
+                                <span class="stg-m3-icon is-${item.tone}">${settingsIcon(item.icon, { size: 20 })}</span>
+                                <span class="stg-m3-copy">
+                                    <strong>${escapeHTML(item.title)}</strong>
+                                    <small>${escapeHTML(subtitles[item.id] || item.desc)}</small>
+                                </span>
+                                <span class="stg-m3-chevron">${settingsIcon('chevronRight', { size: 18 })}</span>
+                            </button>
+                        `).join('')}
+                    </div>
+                </section>
+            `).join('')}
+        </div>
+    `;
+
+    const split = Boolean(context?.split);
+    const page = (id, body) => renderTestsSubpage(sectionsById.get(id), activeSection, body, split);
+    const navigationPanel = page('navigation', `
+        ${SettingsNfcReadTestCard(NfcSettingsFields())}
+        ${newBottomNavCard(state.settings)}
+    `);
+
+    const cameraPanel = page('camera', `
+        ${newReceiptCameraCard(state.settings)}
+        ${receiptCamera21Card(state.settings)}
+        ${receiptAutoCropCard(state.settings)}
+        ${receiptStraightenCard(state.settings)}
+    `);
+
+    const pettycashPanel = page('pettycash', `
+        ${newPettyCashScreenCard(state.settings)}
+        ${pettyCashReadConfidenceCard(state.settings)}
+    `);
+
+    const diagnosticsPanel = page('diagnostics', `
+        <section class="stg-card stg-test-card" aria-labelledby="onboarding-preview-title">
+            <h4 id="onboarding-preview-title" class="stg-test-card-heading">Guía de inicio</h4>
+            <p class="stg-test-copy">
+                Repasa la guía de inicio. Sus acciones usan tus datos reales; reiniciar borra el progreso de la guía en este navegador.
+            </p>
+            <div class="stg-test-action-row">
+                <button type="button" class="btn btn-primary" data-settings-action="open-onboarding-preview">
+                    Abrir la guía de inicio
+                </button>
+                <button type="button" class="btn btn-secondary stg-test-compact-btn" data-settings-action="reset-onboarding-preview">
+                    Reiniciar progreso guardado
+                </button>
+                <span class="stg-test-inline-hint">Ciérrala con Esc o con la × de la esquina superior.</span>
+            </div>
         </section>
+        ${toolGroup('settings-diagnostics-tools', 'Comprobar la aplicación', 'Pruebas automáticas y simulación de carga', diagnostics)}
+    `);
+
+    const devtoolsPanel = page('devtools', `
+        ${toolGroup('settings-development-tools', 'Herramientas de desarrollo', 'SplitX y muestras de ventanas y avisos', development)}
+    `);
+
+    return `
+        ${hubHTML}
+        ${navigationPanel}
+        ${cameraPanel}
+        ${pettycashPanel}
+        ${diagnosticsPanel}
+        ${devtoolsPanel}
     `;
 }

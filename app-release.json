@@ -1,6 +1,16 @@
 {
-  "version": "1.7.195",
+  "version": "1.7.196",
   "changelog": [
+    {
+      "version": "1.7.196",
+      "date": "2026-12-15",
+      "title": "Ajustes con buscador y navegación por categorías",
+      "items": [
+        "Busca una opción y salta directamente a su control, incluidos Encargados de Mini y Publicar respaldo en Supabase.",
+        "En escritorio puedes consultar las categorías junto a sus opciones. En móvil, usa Atrás para volver a la lista.",
+        "Consulta la versión y las actualizaciones en Aplicación y elige el tema de alto contraste para Ajustes."
+      ]
+    },
     {
       "version": "1.7.195",
       "date": "2026-12-15",
