@@ -3636,6 +3636,31 @@ window.openMiniAttendanceImport = async () => {
     }).open();
 };
 
+window.openRevisionesAttendanceImport = async () => {
+    const [{ RevisionesImportModal }, saProjectId, closures] = await Promise.all([
+        import('./modules/ui/modals/RevisionesImportModal.js'),
+        projectContext.getActiveProjectId().catch(() => null),
+        indexedDBService.getAll('payrollClosures').catch(() => [])
+    ]);
+    const localClosures = (closures || []).filter(c =>
+        c && c.status === 'closed' && (!saProjectId || !c.projectId || c.projectId === saProjectId)
+    );
+    return new RevisionesImportModal({
+        saProjectId,
+        selectedDate: getDateKey(state.selectedDate),
+        employees: state.employees,
+        positions: state.positions,
+        attendance: state.attendance,
+        localClosures,
+        onApplied: () => {
+            if (typeof renderApp === 'function') renderApp();
+        },
+        notify: (msg, type) => {
+            if (typeof showNotification === 'function') showNotification(msg, type);
+        }
+    }).open();
+};
+
 window.openAdvancedAttendanceForFraction = (empId) => {
     modalManager.openAdvanced(empId, true); // Forzar modo fraccionado
 };
