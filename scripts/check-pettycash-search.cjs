@@ -16,6 +16,7 @@ const fixture='<!doctype html><meta charset="utf-8"><meta name="viewport" conten
 "const movs=Array.from({length:60},(_,i)=>({id:'m'+i,recordNumber:i+1,projectId:'p',periodId:'per',type:'gasto',amount:100+i,date:'2026-11-10',paidTo:i===0?'Ferretería Peña':'Proveedor '+i,description:i===0?'Cemento especial':'Compra',category:'Materiales',updatedAt:100+i,hasReceipt:i>0,receiptStatus:i>0?'uploaded':undefined}));",
 "stateManager.setState({activeTab:'pettycash',settings:{...state.settings,newPettyCashScreen:new URLSearchParams(location.search).has('new')},pettyCash:{projects:[{id:'p',name:'Obra'}],periods:[{id:'per',projectId:'p',label:'Noviembre',status:'abierta',openingDate:'2026-11-01'}],movements:movs,selectedProjectId:'p',selectedPeriodId:'per',movementSortBy:'recordNumber',movementSortDirection:'desc',movementSearchQuery:'',movementVisibleCount:50,receiptQueueHiddenIds:[],screenFilter:'todos'}},{silent:true});",
 "window.render=render;window.changeTab=t=>{stateManager.setState({activeTab:t});};window.openEmpleadosPersonal=()=>window.changeTab('employees');",
+"window.editorOpens=0;const originalOpen=window.pcOpenMovement;window.pcOpenMovement=id=>{window.editorOpens++;return originalOpen(id);};",
 "setRootComponent(()=>PettyCashTab()+renderBottomNav(state,{win:window}));initBottomNav({getState:()=>state,notify:()=>{},refresh:render});",
 "document.addEventListener('click',e=>{const b=e.target.closest('[data-app-fn]');if(b&&typeof window[b.dataset.appFn]==='function')window[b.dataset.appFn](b.dataset.arg);});",
 "window.snapshot=()=>JSON.stringify(state.pettyCash.movements);window.query=()=>state.pettyCash.movementSearchQuery;window.tab=()=>state.activeTab;window.initial=window.snapshot();render();window.ready=true;"
@@ -49,7 +50,7 @@ await page.waitForFunction(()=>document.querySelector('[data-app-fn="pcFilterSta
 assert.match(await page.$eval('[data-app-fn="pcOpenMovement"][data-arg="m0"]',e=>e.textContent),/Sin comprobante/);
 if(width<=480){
  assert.equal(await page.$eval('[data-app-fn="pcOpenMovement"][data-arg="m0"]',card=>{
-  const title=card.querySelector('.pc-legacy-movement-title,.pcn-card-title'),badge=card.querySelector('.pc-missing-receipt-badge,.pcn-state'),amount=card.querySelector('.pc-legacy-movement-amount,.pcn-card-amount');
+  const title=card.querySelector('.pcn-card-title'),badge=card.querySelector('.pcn-state'),amount=card.querySelector('.pcn-card-amount');
   if(!title||!badge||!amount)return false;
   const box=card.getBoundingClientRect(), fits=e=>{const r=e.getBoundingClientRect();return r.left>=box.left-1&&r.right<=box.right+1&&e.scrollWidth<=e.clientWidth+1;};
   const a=badge.getBoundingClientRect(),b=amount.getBoundingClientRect(),overlap=a.left<b.right&&a.right>b.left&&a.top<b.bottom&&a.bottom>b.top;
@@ -59,7 +60,17 @@ if(width<=480){
 
 await page.click(missing);
 await page.waitForFunction(()=>document.querySelector('[data-app-fn="pcFilterState"][data-arg="respaldo"]')?.getAttribute('aria-pressed')==='false'&&document.querySelector('.pc-wrap').innerText.includes('Proveedor 59'));
+{
+ const primary='button[data-app-fn="pcOpenMovement"][data-arg="m59"]';
+ for(const [key, count] of [['Enter',1],['Space',2]]){
+  await page.focus(primary); await page.keyboard.press(key);
+  await page.waitForFunction(()=>document.querySelector('[data-pcn-side]')?.contains(document.activeElement));
+  assert.equal(await page.evaluate(()=>editorOpens),count,'one native activation per key');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(sel=>!document.querySelector('[data-pcn-side]')&&document.activeElement?.matches(sel),{},primary);
+ }
+}
 assert.equal(await page.evaluate(()=>snapshot()===initial),true);
-assert.deepEqual(errors,[]);await ctx.close();console.log('PASS '+width+'px '+(modern?'new':'legacy')+': visible, context search, typing/filtering beyond first 50, clear, missing receipt filter, records unchanged');
+assert.deepEqual(errors,[]);await ctx.close();console.log('PASS '+width+'px '+(modern?'preferencia antigua=true':'preferencia antigua=false')+': visible, context search, typing/filtering beyond first 50, clear, missing receipt filter, records unchanged');
 }
 }finally{await b?.close();server.close();}})().catch(e=>{console.error(e);process.exitCode=1;server.close();});

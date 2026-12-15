@@ -62,6 +62,18 @@ describe('ids del formulario', () => {
         expect(document.getElementById('pce-receipt').checked).toBe(false);
     });
 
+    test('REQ-R7A-02: se puede declarar o corregir la existencia del comprobante físico', () => {
+        render(gasto({ hasReceipt: false, receiptStatus: null }));
+        const input = document.getElementById('pce-receipt');
+        expect(input.hidden).toBe(false);
+        expect(input.labels[0].textContent).toContain('Tiene comprobante');
+        expect(input.disabled).toBe(false);
+        input.click();
+        expect(input.checked).toBe(true);
+        render(gasto(), { cerrada: true });
+        expect(document.getElementById('pce-receipt').disabled).toBe(true);
+    });
+
     test('periodo cerrado: todo deshabilitado y sin botón de guardar', () => {
         render(gasto(), { cerrada: true });
         for (const id of EDITOR_FIELD_IDS.filter((x) => x !== 'pce-receipt')) expect(document.getElementById(id).disabled).toBe(true);
@@ -160,10 +172,8 @@ describe('imagen de la factura', () => {
         render(gasto({ ocrBoxes: boxes }), { source });
         expect(document.querySelector('[data-pcn-view] img').getAttribute('src')).toBe('blob:abc');
         const box = document.querySelector('[data-pcn-box]');
-        expect(box.getAttribute('style')).toContain('left:52%');
-        expect(box.getAttribute('style')).toContain('top:79%');
-        expect(box.getAttribute('style')).toContain('width:40%');
-        expect(box.getAttribute('style')).toContain('height:6%');
+        expect(box.hasAttribute('style')).toBe(false);
+        expect(box.closest('[data-pcn-stage]').dataset.box).toBe('790,520,850,920');
     });
 
     test('solo hay chip para los datos que traen recuadro', () => {
@@ -205,7 +215,8 @@ describe('imagen de la factura', () => {
 
     test('el reparto foto/formulario guardado sale como variable de la hoja y hay un divisor para moverlo', () => {
         render(gasto({ ocrBoxes: boxes }), { source, ui: ui({ split: 55 }) });
-        expect(document.querySelector('.pcn-body').getAttribute('style')).toContain('--pcn-split:55%');
+        expect(document.querySelector('.pcn-body').dataset.pcnSplitValue).toBe('55');
+        expect(document.querySelector('.pcn-body').hasAttribute('style')).toBe(false);
         const split = document.querySelector('[data-pcn-split]');
         expect(split.getAttribute('role')).toBe('separator');
         expect(split.getAttribute('aria-label')).toBeTruthy();
@@ -414,7 +425,7 @@ describe('marcar la posición de un dato en la foto', () => {
     });
     test('el recuadro a mano se dibuja en lugar del del lector, y los chips incluyen los marcados a mano', () => {
         render(gasto({ ocrBoxes: { total: [790, 520, 850, 920] }, manualBoxes: { total: [100, 200, 160, 800], cliente: [300, 50, 350, 600] } }), { source });
-        expect(document.querySelector('[data-pcn-box]').getAttribute('style')).toContain('left:20%');
+        expect(document.querySelector('[data-pcn-stage]').dataset.box).toBe('100,200,160,800');
         expect([...document.querySelectorAll('[data-pcn-chip]')].map((c) => c.dataset.arg)).toEqual(['total', 'cliente']);
     });
     test('modo marcar sin recuadro: se puede trazar sobre la foto y se explica cómo', () => {

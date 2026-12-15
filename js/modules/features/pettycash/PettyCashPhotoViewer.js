@@ -31,15 +31,19 @@ const parseBox = (text) => {
     return box.length === 4 && box.every((n) => Number.isFinite(n) && n >= 0 && n <= 1000) && box[0] < box[2] && box[1] < box[3] ? box : null;
 };
 
-export function attachPhotoViewer({ doc = document, win = (typeof window !== 'undefined' ? window : {}), getUi, setUi } = {}) {
-    const pointers = new Map();       // id → {x, y} (los que empezaron dentro de la ventana)
-    let gesture = null;               // {kind:'pan'|'pinch', stage, winEl, ...}
-    let lastTap = null;
-    let splitDrag = null;
-    let observer = null;
+class PhotoViewerController {
+    constructor({ doc, win, getUi, setUi }) {
+        Object.assign(this, { doc, win, getUi, setUi });
+    }
 
-    // ── geometría ──────────────────────────────────────────────────────────
-    const geometry = (stage) => {
+    pointers = new Map();
+    gesture = null;
+    lastTap = null;
+    splitDrag = null;
+    observer = null;
+
+    // Geometría y vista persistida de la foto.
+    geometry = (stage) => {
         const winEl = stage?.closest?.('[data-pcn-win]');
         const img = stage?.querySelector?.('img');
         if (!winEl || !img) return null;
@@ -49,11 +53,11 @@ export function attachPhotoViewer({ doc = document, win = (typeof window !== 'un
         if (!(rect.width > 0) || !(rect.height > 0) || !(naturalW > 0) || !(naturalH > 0)) return null;
         const size = { w: rect.width, h: rect.height };
         const content = { w: rect.width, h: rect.width * (naturalH / naturalW) };
-        const limits = { min: minScale(size, content), max: maxScale({ winW: rect.width, naturalW, dpr: win.devicePixelRatio || 1 }) };
+        const limits = { min: minScale(size, content), max: maxScale({ winW: rect.width, naturalW, dpr: this.win.devicePixelRatio || 1 }) };
         return { winEl, rect, size, content, limits };
     };
 
-    const apply = (stage, view, geo) => {
+    apply = (stage, view, geo) => {
         stage.__pcnView = view;
         stage.style.transform = `translate(${+view.x.toFixed(2)}px, ${+view.y.toFixed(2)}px) scale(${+view.s.toFixed(4)})`;
         stage.style.setProperty('--inv', String(+(1 / view.s).toFixed(4)));
@@ -62,57 +66,55 @@ export function attachPhotoViewer({ doc = document, win = (typeof window !== 'un
         return geo;
     };
 
-    const animateTo = (stage, from, to, geo) => {
+    animateTo = (stage, from, to, geo) => {
         if (from) {
-            apply(stage, from, geo);
+            this.apply(stage, from, geo);
             void stage.offsetWidth;   // fija el punto de partida antes de animar
         }
         stage.classList.add('is-anim');
-        apply(stage, to, geo);
+        this.apply(stage, to, geo);
         setTimeout(() => stage.classList.remove('is-anim'), 280);
     };
 
-    const persist = (stage, view) => {
-        setUi?.({ view: { s: view.s, x: view.x, y: view.y }, viewKey: stage.dataset.key || null });
+    persist = (stage, view) => {
+        this.setUi?.({ view: { s: view.s, x: view.x, y: view.y }, viewKey: stage.dataset.key || null });
     };
 
-    const currentView = (stage, geo) => {
-        const ui = getUi?.() || {};
+    currentView = (stage, geo) => {
+        const ui = this.getUi?.() || {};
         return stage.__pcnView || (ui.view ? clampView(ui.view, geo.size, geo.content, geo.limits) : fitWidthView());
     };
 
-    // ── sincronizar una foto recién pintada ───────────────────────────────
-    const sync = (stage) => {
+    sync = (stage) => {
         if (!stage) return;
         if (!stage.hasAttribute('data-vready')) stage.setAttribute('data-vready', '');
-        const geo = geometry(stage);
+        const geo = this.geometry(stage);
         if (!geo) return;   // la imagen aún no cargó: se vuelve a intentar en `load`
-        const ui = getUi?.() || {};
+        const ui = this.getUi?.() || {};
         const key = stage.dataset.key || null;
         const box = parseBox(stage.dataset.box);
         const stored = ui.view ? clampView(ui.view, geo.size, geo.content, geo.limits) : null;
-        if (stored && ui.viewKey === key) { apply(stage, stored, geo); return; }
+        if (stored && ui.viewKey === key) { this.apply(stage, stored, geo); return; }
         if (box) {
             const target = viewForBox(box, geo.size, geo.content, geo.limits);
-            if (stored) animateTo(stage, stored, target, geo); else apply(stage, target, geo);
-            persist(stage, target);
+            if (stored) this.animateTo(stage, stored, target, geo); else this.apply(stage, target, geo);
+            this.persist(stage, target);
             return;
         }
         const view = stored || fitWidthView();
-        apply(stage, view, geo);
-        persist(stage, view);
+        this.apply(stage, view, geo);
+        this.persist(stage, view);
     };
 
-    const syncAll = () => {
-        doc.querySelectorAll('[data-pcn-stage]').forEach((stage) => sync(stage));
+    syncAll = () => {
+        this.doc.querySelectorAll('[data-pcn-stage]').forEach((stage) => this.sync(stage));
     };
 
-    // ── comandos de los botones ───────────────────────────────────────────
-    const command = (name) => {
-        const stage = doc.querySelector('[data-pcn-stage]');
-        const geo = geometry(stage);
+    command = (name) => {
+        const stage = this.doc.querySelector('[data-pcn-stage]');
+        const geo = this.geometry(stage);
         if (!stage || !geo) return;
-        const from = currentView(stage, geo);
+        const from = this.currentView(stage, geo);
         const centre = { x: geo.size.w / 2, y: geo.size.h / 2 };
         let to = from;
         if (name === 'in') to = zoomStep(from, 1, centre, geo.size, geo.content, geo.limits);
@@ -124,189 +126,246 @@ export function attachPhotoViewer({ doc = document, win = (typeof window !== 'un
             to = box ? viewForBox(box, geo.size, geo.content, geo.limits) : fitWidthView();
         } else return;
         to = clampView(to, geo.size, geo.content, geo.limits);
-        animateTo(stage, null, to, geo);
-        persist(stage, to);
+        this.animateTo(stage, null, to, geo);
+        this.persist(stage, to);
     };
 
-    // ── gestos ────────────────────────────────────────────────────────────
-    const point = (e) => ({ x: e.clientX, y: e.clientY });
-    const local = (geo, p) => ({ x: p.x - geo.rect.left, y: p.y - geo.rect.top });
+    point = (e) => ({ x: e.clientX, y: e.clientY });
 
-    const beginPan = (stage, geo, id) => {
-        const p = pointers.get(id);
-        gesture = { kind: 'pan', stage, geo, id, from: p, start: currentView(stage, geo), moved: false };
-    };
-    const beginPinch = (stage, geo) => {
-        const [a, b] = [...pointers.values()];
-        gesture = { kind: 'pinch', stage, geo, from: [{ ...a }, { ...b }], start: currentView(stage, geo), moved: true };
+    local = (geo, p) => ({ x: p.x - geo.rect.left, y: p.y - geo.rect.top });
+
+    // Gestos de uno o dos dedos.
+    beginPan = (stage, geo, id) => {
+        const p = this.pointers.get(id);
+        this.gesture = { kind: 'pan', stage, geo, id, from: p, start: this.currentView(stage, geo), moved: false };
     };
 
-    const onDown = (e) => {
+    beginPinch = (stage, geo) => {
+        const [a, b] = [...this.pointers.values()];
+        this.gesture = { kind: 'pinch', stage, geo, from: [{ ...a }, { ...b }], start: this.currentView(stage, geo), moved: true };
+    };
+
+    onDown = (e) => {
         const split = e.target.closest?.('[data-pcn-split]');
-        if (split) { startSplit(e, split); return; }
+        if (split) { this.startSplit(e, split); return; }
         const winEl = e.target.closest?.('[data-pcn-win]');
         if (!winEl || e.target.closest?.(IGNORE)) return;
         const stage = winEl.querySelector('[data-pcn-stage]');
-        const geo = geometry(stage);
+        const geo = this.geometry(stage);
         if (!stage || !geo) return;
-        pointers.set(e.pointerId, point(e));
+        this.pointers.set(e.pointerId, this.point(e));
         try { winEl.setPointerCapture?.(e.pointerId); } catch { /* sin captura: sigue por el documento */ }
-        if (pointers.size >= 2) { beginPinch(stage, geo); lastTap = null; return; }
-        if (stage.dataset.edit) { gesture = { kind: 'edit', stage, geo, id: e.pointerId, from: point(e), moved: false }; return; }
-        beginPan(stage, geo, e.pointerId);
+        if (this.pointers.size >= 2) { this.beginPinch(stage, geo); this.lastTap = null; return; }
+        if (stage.dataset.edit) { this.gesture = { kind: 'edit', stage, geo, id: e.pointerId, from: this.point(e), moved: false }; return; }
+        this.beginPan(stage, geo, e.pointerId);
     };
 
-    const onMove = (e) => {
-        if (splitDrag) { moveSplit(e); return; }
-        if (!pointers.has(e.pointerId)) return;
-        pointers.set(e.pointerId, point(e));
-        if (!gesture) return;
-        const { stage, geo } = gesture;
-        if (gesture.kind === 'pinch' && pointers.size >= 2) {
-            const [a, b] = [...pointers.values()];
-            const from = gesture.from.map((p) => local(geo, p));
-            const view = pinchView(gesture.start, from, [local(geo, a), local(geo, b)], geo.size, geo.content, geo.limits);
-            apply(stage, view, geo);
+    onMove = (e) => {
+        if (this.splitDrag) { this.moveSplit(e); return; }
+        if (!this.pointers.has(e.pointerId)) return;
+        this.pointers.set(e.pointerId, this.point(e));
+        if (!this.gesture) return;
+        const { stage, geo } = this.gesture;
+        if (this.gesture.kind === 'pinch' && this.pointers.size >= 2) {
+            const [a, b] = [...this.pointers.values()];
+            const from = this.gesture.from.map((p) => this.local(geo, p));
+            const view = pinchView(this.gesture.start, from, [this.local(geo, a), this.local(geo, b)], geo.size, geo.content, geo.limits);
+            this.apply(stage, view, geo);
             return;
         }
-        if (gesture.kind === 'pan' && e.pointerId === gesture.id) {
-            const dx = e.clientX - gesture.from.x;
-            const dy = e.clientY - gesture.from.y;
-            if (!gesture.moved && Math.hypot(dx, dy) < MOVE_SLOP) return;
-            gesture.moved = true;
-            apply(stage, clampView({ s: gesture.start.s, x: gesture.start.x + dx, y: gesture.start.y + dy }, geo.size, geo.content, geo.limits), geo);
-        } else if (gesture.kind === 'edit' && Math.hypot(e.clientX - gesture.from.x, e.clientY - gesture.from.y) >= MOVE_SLOP) {
-            gesture.moved = true;
+        if (this.gesture.kind === 'pan' && e.pointerId === this.gesture.id) {
+            const dx = e.clientX - this.gesture.from.x;
+            const dy = e.clientY - this.gesture.from.y;
+            if (!this.gesture.moved && Math.hypot(dx, dy) < MOVE_SLOP) return;
+            this.gesture.moved = true;
+            this.apply(stage, clampView({ s: this.gesture.start.s, x: this.gesture.start.x + dx, y: this.gesture.start.y + dy }, geo.size, geo.content, geo.limits), geo);
+        } else if (this.gesture.kind === 'edit' && Math.hypot(e.clientX - this.gesture.from.x, e.clientY - this.gesture.from.y) >= MOVE_SLOP) {
+            this.gesture.moved = true;
         }
     };
 
-    const onUp = (e) => {
-        if (splitDrag) { endSplit(); return; }
-        if (!pointers.has(e.pointerId)) return;
-        const wasGesture = gesture;
-        pointers.delete(e.pointerId);
+    onUp = (e) => {
+        if (this.splitDrag) { this.endSplit(); return; }
+        if (!this.pointers.has(e.pointerId)) return;
+        const wasGesture = this.gesture;
+        this.pointers.delete(e.pointerId);
         if (!wasGesture) return;
         const { stage, geo } = wasGesture;
         const view = stage.__pcnView;
         if (wasGesture.kind === 'pinch') {
-            if (view) persist(stage, view);
+            if (view) this.persist(stage, view);
             // Si queda un dedo, sigue arrastrando desde donde está.
-            if (pointers.size === 1 && !stage.dataset.edit) beginPan(stage, geo, [...pointers.keys()][0]);
-            else gesture = null;
+            if (this.pointers.size === 1 && !stage.dataset.edit) this.beginPan(stage, geo, [...this.pointers.keys()][0]);
+            else this.gesture = null;
             return;
         }
-        gesture = null;
-        if (wasGesture.moved) { if (view && wasGesture.kind === 'pan') persist(stage, view); return; }
+        this.gesture = null;
+        if (wasGesture.moved) { if (view && wasGesture.kind === 'pan') this.persist(stage, view); return; }
         if (wasGesture.kind !== 'pan') return;
         // Toque sin arrastrar: ¿doble toque?
         const now = Date.now();
-        const here = point(e);
-        if (lastTap && now - lastTap.t <= TAP_MS && Math.hypot(here.x - lastTap.x, here.y - lastTap.y) <= TAP_SLOP) {
-            lastTap = null;
-            const from = currentView(stage, geo);
-            const to = from.s > 1.5 ? fitWidthView() : zoomAt(from, DOUBLE_TAP_SCALE / from.s, local(geo, here), geo.size, geo.content, geo.limits);
-            animateTo(stage, null, clampView(to, geo.size, geo.content, geo.limits), geo);
-            persist(stage, stage.__pcnView);
+        const here = this.point(e);
+        if (this.lastTap && now - this.lastTap.t <= TAP_MS && Math.hypot(here.x - this.lastTap.x, here.y - this.lastTap.y) <= TAP_SLOP) {
+            this.lastTap = null;
+            const from = this.currentView(stage, geo);
+            const to = from.s > 1.5 ? fitWidthView() : zoomAt(from, DOUBLE_TAP_SCALE / from.s, this.local(geo, here), geo.size, geo.content, geo.limits);
+            this.animateTo(stage, null, clampView(to, geo.size, geo.content, geo.limits), geo);
+            this.persist(stage, stage.__pcnView);
         } else {
-            lastTap = { t: now, x: here.x, y: here.y };
+            this.lastTap = { t: now, x: here.x, y: here.y };
         }
     };
 
-    const onCancel = (e) => {
-        if (splitDrag) { endSplit(); return; }
-        pointers.delete(e.pointerId);
-        if (gesture && pointers.size === 0) {
-            const { stage } = gesture;
-            if (stage.__pcnView) persist(stage, stage.__pcnView);
-            gesture = null;
+    onCancel = (e) => {
+        if (this.splitDrag) { this.endSplit(); return; }
+        this.pointers.delete(e.pointerId);
+        if (this.gesture && this.pointers.size === 0) {
+            const { stage } = this.gesture;
+            if (stage.__pcnView) this.persist(stage, stage.__pcnView);
+            this.gesture = null;
         }
     };
 
-    const onWheel = (e) => {
+    onWheel = (e) => {
         const winEl = e.target.closest?.('[data-pcn-win]');
         const stage = winEl?.querySelector('[data-pcn-stage]');
-        const geo = geometry(stage);
+        const geo = this.geometry(stage);
         if (!stage || !geo) return;
         if (e.cancelable) e.preventDefault();
         const factor = Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0018));
-        const view = zoomAt(currentView(stage, geo), factor, local(geo, point(e)), geo.size, geo.content, geo.limits);
-        apply(stage, view, geo);
-        persist(stage, view);
+        const view = zoomAt(this.currentView(stage, geo), factor, this.local(geo, this.point(e)), geo.size, geo.content, geo.limits);
+        this.apply(stage, view, geo);
+        this.persist(stage, view);
     };
 
-    const onClick = (e) => {
+    onClick = (e) => {
         const button = e.target.closest?.('[data-pcn-zoom]');
         if (!button) return;
-        command(button.getAttribute('data-pcn-zoom'));
+        this.command(button.getAttribute('data-pcn-zoom'));
     };
 
-    const onLoad = (e) => {
+    onLoad = (e) => {
         const img = e.target;
         if (!img?.matches?.('.pcn-img')) return;
         const stage = img.closest('[data-pcn-stage]');
-        if (stage) sync(stage);
+        if (stage) this.sync(stage);
     };
 
-    // ── divisor foto / formulario ─────────────────────────────────────────
-    const startSplit = (e, handle) => {
+    // Divisor ajustable entre fotografía y formulario.
+    startSplit = (e, handle) => {
         const body = handle.closest('.pcn-body');
         if (!body) return;
         if (e.cancelable) e.preventDefault();
         try { handle.setPointerCapture?.(e.pointerId); } catch { /* noop */ }
-        splitDrag = { body, rect: body.getBoundingClientRect(), pct: null };
+        this.splitDrag = { body, rect: body.getBoundingClientRect(), pct: null };
     };
-    const moveSplit = (e) => {
-        const { body, rect } = splitDrag;
+
+    moveSplit = (e) => {
+        const { body, rect } = this.splitDrag;
         if (!(rect.height > 0)) return;
         const pct = Math.round(Math.min(SPLIT_MAX, Math.max(SPLIT_MIN, ((e.clientY - rect.top) / rect.height) * 100)));
-        splitDrag.pct = pct;
+        this.splitDrag.pct = pct;
+        this.paintSplit(body, pct);
+    };
+
+    paintSplit = (body, pct) => {
         body.style.setProperty('--pcn-split', `${pct}%`);
+        body.querySelector('[data-pcn-split]')?.setAttribute('aria-valuenow', String(pct));
     };
-    const endSplit = () => {
-        const { pct } = splitDrag;
-        splitDrag = null;
-        if (pct !== null) setUi?.({ split: pct });
+
+    onSplitKey = (event) => {
+        const handle = event.target.closest?.('[data-pcn-split]');
+        if (!handle) return;
+        const body = handle.closest('.pcn-body');
+        if (!body) return;
+        const current = Number(this.getUi?.()?.split) || 54;
+        const next = { ArrowDown: current + 5, ArrowUp: current - 5, Home: SPLIT_MIN, End: SPLIT_MAX }[event.key];
+        if (next === undefined) return;
+        event.preventDefault();
+        const pct = Math.min(SPLIT_MAX, Math.max(SPLIT_MIN, next));
+        this.paintSplit(body, pct);
+        this.setUi?.({ split: pct });
+        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(this.syncAll); else this.syncAll();
+    };
+
+    endSplit = () => {
+        const { pct } = this.splitDrag;
+        this.splitDrag = null;
+        if (pct !== null) this.setUi?.({ split: pct });
         // La ventana cambió de tamaño: la foto se acomoda a sus nuevos límites.
-        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(syncAll); else syncAll();
+        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(this.syncAll); else this.syncAll();
     };
 
-    // ── conexión ──────────────────────────────────────────────────────────
-    doc.addEventListener('pointerdown', onDown);
-    doc.addEventListener('pointermove', onMove);
-    doc.addEventListener('pointerup', onUp);
-    doc.addEventListener('pointercancel', onCancel);
-    doc.addEventListener('wheel', onWheel, { passive: false });
-    doc.addEventListener('click', onClick);
-    doc.addEventListener('load', onLoad, true);
-    win.addEventListener?.('resize', syncAll);
-
-    // El motor de pintado parchea el DOM en sitio y borra los atributos que no vienen
-    // en el HTML nuevo (`style`, `data-vready`): se vuelve a aplicar la vista guardada.
-    // No hay ciclo: sync solo escribe un atributo si falta o si hay una vista que poner.
-    const needsSync = (stage) => !stage.hasAttribute('data-vready') || !stage.style.transform;
-    const syncPending = () => {
-        doc.querySelectorAll('[data-pcn-stage]').forEach((stage) => { if (needsSync(stage)) sync(stage); });
+    // Solo rehidratar si cambia el dato de origen o DOMDiff retira el estilo.
+    // Durante un arrastre, el editor de recuadros conserva sus coordenadas temporales.
+    syncBoxGeometry = (stage) => {
+        const el = stage.querySelector('[data-pcn-box]');
+        const box = parseBox(stage.dataset.box);
+        if (!el || !box) return;
+        const key = box.join(',');
+        if (el.__pcnBoxKey === key && el.style.left && el.style.top && el.style.width && el.style.height) return;
+        const [y0, x0, y1, x1] = box;
+        const pct = n => `${+(n / 10).toFixed(2)}%`;
+        Object.assign(el.style, { left: pct(x0), top: pct(y0), width: pct(x1 - x0), height: pct(y1 - y0) });
+        el.__pcnBoxKey = key;
     };
-    if (typeof MutationObserver === 'function' && doc.body) {
-        observer = new MutationObserver(syncPending);
-        observer.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'data-vready', 'data-key', 'data-box'] });
-    }
-    syncPending();
 
-    return {
-        sync, command,
-        detach() {
-            doc.removeEventListener('pointerdown', onDown);
-            doc.removeEventListener('pointermove', onMove);
-            doc.removeEventListener('pointerup', onUp);
-            doc.removeEventListener('pointercancel', onCancel);
-            doc.removeEventListener('wheel', onWheel, { passive: false });
-            doc.removeEventListener('click', onClick);
-            doc.removeEventListener('load', onLoad, true);
-            win.removeEventListener?.('resize', syncAll);
-            observer?.disconnect();
-            pointers.clear();
-            gesture = null;
+    syncSplitGeometry = () => {
+        this.doc.querySelectorAll('[data-pcn-split-value]').forEach(body => {
+            const raw = Number(body.dataset.pcnSplitValue);
+            if (!Number.isFinite(raw)) return;
+            const pct = Math.min(SPLIT_MAX, Math.max(SPLIT_MIN, raw));
+            if (body.__pcnSplitValue === pct && body.style.getPropertyValue('--pcn-split')) return;
+            body.__pcnSplitValue = pct;
+            this.paintSplit(body, pct);
+        });
+    };
+
+    // DOMDiff puede retirar los atributos dinámicos durante el repintado.
+    needsSync = (stage) => !stage.hasAttribute('data-vready') || !stage.style.transform;
+
+    syncPending = () => {
+        this.syncSplitGeometry();
+        this.doc.querySelectorAll('[data-pcn-stage]').forEach(stage => {
+            this.syncBoxGeometry(stage);
+            if (this.needsSync(stage)) this.sync(stage);
+        });
+    };
+
+    attach() {
+        this.doc.addEventListener('pointerdown', this.onDown);
+        this.doc.addEventListener('pointermove', this.onMove);
+        this.doc.addEventListener('pointerup', this.onUp);
+        this.doc.addEventListener('pointercancel', this.onCancel);
+        this.doc.addEventListener('wheel', this.onWheel, { passive: false });
+        this.doc.addEventListener('click', this.onClick);
+        this.doc.addEventListener('keydown', this.onSplitKey);
+        this.doc.addEventListener('load', this.onLoad, true);
+        this.win.addEventListener?.('resize', this.syncAll);
+        if (typeof MutationObserver === 'function' && this.doc.body) {
+            this.observer = new MutationObserver(this.syncPending);
+            this.observer.observe(this.doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'data-vready', 'data-key', 'data-box', 'data-pcn-split-value'] });
         }
-    };
+        this.syncPending();
+        return { sync: this.sync, command: this.command, detach: () => this.detach() };
+    }
+
+    detach() {
+        this.doc.removeEventListener('pointerdown', this.onDown);
+        this.doc.removeEventListener('pointermove', this.onMove);
+        this.doc.removeEventListener('pointerup', this.onUp);
+        this.doc.removeEventListener('pointercancel', this.onCancel);
+        this.doc.removeEventListener('wheel', this.onWheel, { passive: false });
+        this.doc.removeEventListener('click', this.onClick);
+        this.doc.removeEventListener('keydown', this.onSplitKey);
+        this.doc.removeEventListener('load', this.onLoad, true);
+        this.win.removeEventListener?.('resize', this.syncAll);
+        this.observer?.disconnect();
+        this.pointers.clear();
+        this.gesture = null;
+    }
+}
+
+export function attachPhotoViewer({ doc = document, win = (typeof window !== 'undefined' ? window : {}), getUi, setUi } = {}) {
+    return new PhotoViewerController({ doc, win, getUi, setUi }).attach();
 }

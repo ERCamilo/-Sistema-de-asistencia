@@ -29,24 +29,24 @@ export function projectFiscal(project) {
 export function projectFiscalFormHTML(project = {}) {
     const { companyRnc, consumerNoteMin } = projectFiscal(project);
     const above = consumerNoteMin > 0;
-    const field = 'width:100%;box-sizing:border-box;padding:10px 12px;background:#0f172a;border:1px solid #334155;border-radius:8px;color:#e2e8f0;font-size:0.95rem;';
-    const option = (value, checked, label) => `<label style="display:flex;align-items:center;gap:8px;color:#e2e8f0;font-size:0.9rem;min-height:36px;">
+
+    const option = (value, checked, label) => `<label class="pcn-fiscal-option">
                 <input type="radio" name="consumerNote" value="${value}" ${checked ? 'checked' : ''}> ${label}</label>`;
     return `
-        <div style="display:flex;flex-direction:column;gap:14px;">
+        <div class="pcn-fiscal">
             <div>
-                <label for="pc-fiscal-rnc" style="display:block;font-weight:700;color:#e2e8f0;margin-bottom:6px;">RNC de la empresa</label>
-                <input id="pc-fiscal-rnc" data-fiscal-rnc inputmode="numeric" autocomplete="off" placeholder="RNC o cédula" value="${esc(companyRnc)}" style="${field}">
-                <small style="display:block;color:#94a3b8;margin-top:6px;line-height:1.45;">Las facturas de crédito fiscal (B01 o E31) de este proyecto deben estar a nombre de este RNC. Déjalo vacío para no revisarlo.</small>
+                <label for="pc-fiscal-rnc" class="pcn-fiscal-label">RNC de la empresa</label>
+                <input id="pc-fiscal-rnc" data-fiscal-rnc inputmode="numeric" autocomplete="off" placeholder="RNC o cédula" value="${esc(companyRnc)}" class="pcn-fiscal-input">
+                <small class="pcn-fiscal-help">Las facturas de crédito fiscal (B01 o E31) de este proyecto deben estar a nombre de este RNC. Déjalo vacío para no revisarlo.</small>
             </div>
-            <fieldset style="border:0;padding:0;margin:0;">
-                <legend style="font-weight:700;color:#e2e8f0;margin-bottom:6px;">Anunciar facturas de consumo (B02 o E32)</legend>
-                <small style="display:block;color:#94a3b8;margin-bottom:6px;line-height:1.45;">No dan crédito fiscal. La nota recuerda pedir factura con el RNC de la empresa.</small>
+            <fieldset class="pcn-fiscal-fieldset">
+                <legend class="pcn-fiscal-label">Anunciar facturas de consumo (B02 o E32)</legend>
+                <small class="pcn-fiscal-help">No dan crédito fiscal. La nota recuerda pedir factura con el RNC de la empresa.</small>
                 ${option('all', !above, 'En todas')}
                 ${option('above', above, 'Solo en facturas mayores a')}
-                <input data-fiscal-min aria-label="Monto mínimo para anunciar" inputmode="decimal" placeholder="RD$ 0.00" value="${above ? esc(consumerNoteMin) : ''}" style="${field}margin-top:4px;">
+                <input data-fiscal-min aria-label="Monto mínimo para anunciar" inputmode="decimal" placeholder="RD$ 0.00" value="${above ? esc(consumerNoteMin) : ''}" class="pcn-fiscal-input">
             </fieldset>
-            <p data-fiscal-error role="alert" style="margin:0;color:#fca5a5;font-size:0.85rem;" hidden></p>
+            <p data-fiscal-error role="alert" class="pcn-fiscal-error" hidden></p>
         </div>`;
 }
 

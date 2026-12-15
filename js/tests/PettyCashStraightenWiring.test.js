@@ -88,7 +88,9 @@ describe('lo que se ve con la foto enderezada en espera', () => {
     test('el visor usa la foto grande enderezada (no la miniatura) y muestra sus recuadros, sin tocar el gasto', async () => {
         seed(); stage(); paint();
         expect(document.querySelector('[data-pcn-view] img').getAttribute('src')).toBe('blob:recta');
-        expect(document.querySelector('[data-pcn-box]').getAttribute('style')).toContain('top:40%');
+        await Promise.resolve(); // el visor rehidrata coordenadas validadas después del render
+        expect(document.querySelector('[data-pcn-stage]').dataset.box).toBe('400,200,600,600');
+        expect(document.querySelector('[data-pcn-box]').style.top).toBe('40%');
         expect(document.querySelector('[data-pcn-staged]')).not.toBeNull();
         expect(state.pettyCash.movements[0].ocrBoxes).toEqual(OLD_BOXES);
         expect(state.pettyCash.movements[0].manualBoxes).toEqual({ ncf: [800, 100, 900, 500] });

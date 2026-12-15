@@ -1,4 +1,4 @@
-import { PettyCashTab } from '../modules/features/pettycash/PettyCashUI.js';
+import { loadPettyCashScreen, PettyCashTab } from '../modules/features/pettycash/PettyCashUI.js';
 import { state } from '../modules/core/AppState.js';
 
 function occurrences(source, text) {
@@ -56,30 +56,23 @@ describe('Caja Chica — registros pendientes de revisión', () => {
         state.pettyCash = null;
     });
 
-    test('muestra una tabla superior independiente del buscador del historial', () => {
+    test('REQ-R7A-02: los pendientes no coincidentes siguen visibles y sin duplicados', () => {
         const html = PettyCashTab();
-
-        expect(html).toContain('Pendientes de revisión');
-        expect(html).toContain('Historial del período');
-        expect(html.indexOf('Pendientes de revisión'))
-            .toBeLessThan(html.indexOf('Historial del período'));
-        expect(html).toContain('<table');
+        expect(html).toContain('Pendientes fuera de la búsqueda');
         expect(html).toContain('Factura por revisar');
         expect(html).toContain('Movimiento confirmado');
         expect(occurrences(html, 'Factura por revisar')).toBe(1);
+        expect(html.indexOf('Factura por revisar')).toBeLessThan(html.indexOf('Movimiento confirmado'));
     });
 
-    test('saca el pendiente del historial normal y conserva sus acciones', () => {
-        const html = PettyCashTab();
-        const reviewStart = html.indexOf('data-petty-cash-review-queue');
-        const historyStart = html.indexOf('data-petty-cash-history');
-        const reviewSection = html.slice(reviewStart, historyStart);
-        const historySection = html.slice(historyStart);
-
-        expect(reviewSection).toContain('data-app-fn="pcOpenMovement"');
-        expect(reviewSection).toContain('data-app-fn="pcDeleteMovement"');
-        expect(reviewSection).toContain('Revisar');
-        expect(historySection).not.toContain('Factura por revisar');
-        expect(historySection).toContain('Movimiento confirmado');
+    test('los pendientes tienen acciones y no se mezclan con resultados', () => {
+        document.body.innerHTML = PettyCashTab();
+        const section = document.querySelector('[data-pcn-outside-search]');
+        expect(section.querySelector('[data-app-fn="pcOpenMovement"][data-arg="review-1"]')).not.toBeNull();
+        expect(section.querySelector('[data-app-fn="pcDeleteMovement"][data-arg="review-1"]')).not.toBeNull();
+        expect(section.textContent).not.toContain('Movimiento confirmado');
     });
 });
+
+// REQ-R7A-01: esperar la vista diferida antes de comprobar el HTML definitivo.
+beforeAll(() => loadPettyCashScreen());

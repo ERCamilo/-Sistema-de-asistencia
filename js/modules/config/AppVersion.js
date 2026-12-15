@@ -1,6 +1,7 @@
 // Release logic: pure data and injected IO, without browser globals.
-const APP_VERSION = '1.7.194';
+const APP_VERSION = '1.7.195';
 const CHANGELOG = [
+    { version: '1.7.195', date: '2026-12-15', title: 'Caja Chica: pantalla definitiva y revisión accesible', items: ['Caja Chica utiliza una sola pantalla y conserva los gastos pendientes durante las búsquedas.', 'El editor permite corregir comprobantes, navegar con teclado y ajustar la fotografía sin perder sus datos.'] },
     { version: '1.7.194', date: '2026-12-15', title: 'Publicar sueldos (día/hora) y préstamos privados en Supabase', items: ['Desde Publicar respaldo en Supabase ahora puedes incluir sueldos por día/hora y préstamos (capital e interés) en tablas privadas visibles solo para el administrador y cada empleado en Mi Asistencia.'] },
     { version: '1.7.193', date: '2026-12-15', title: 'Gestión de encargados de Mini desde Ajustes', items: ['Desde Ajustes → Configuración de proyectos ahora puedes listar, dar de alta, revocar y reactivar a los encargados autorizados para usar Mini en la obra activa.'] },
     { version: '1.7.192', date: '2026-12-15', title: 'Publicar respaldo de SA en Supabase', items: ['Desde Ajustes → Datos ahora puedes publicar el personal (sin sueldos), calendario y cierres de periodo hacia Supabase para actualizar Revisiones, Mini y NFC en un solo paso.'] },

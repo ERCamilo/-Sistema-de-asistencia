@@ -1,11 +1,13 @@
 /**
  * Lista nueva dentro de Caja chica (PettyCashUI real, IndexedDB simulado):
- * solo con el interruptor «Pantalla nueva de Caja chica»; con él apagado queda
- * la pantalla de siempre.
+ * definitiva, independientemente de la preferencia experimental anterior.
  */
 import { loadPettyCashScreen, PettyCashTab, registerPettyCashGlobals } from '../modules/features/pettycash/PettyCashUI.js';
 import { state } from '../modules/core/AppState.js';
+import { DOMDiff } from '../modules/utils/DOMDiff.js';
+import { eventBus } from '../modules/core/Events.js';
 import { indexedDBService } from '../modules/services/IndexedDBService.js';
+import { PettyCashStore } from '../modules/features/pettycash/PettyCashStore.js';
 
 const COMPANY = '130456781';
 const factura = (id, over = {}) => ({
@@ -45,12 +47,11 @@ beforeEach(() => {
 });
 afterEach(() => { state.pettyCash = null; state.settings = {}; document.body.innerHTML = ''; delete window.render; delete window.matchMedia; });
 
-describe('detrás del interruptor', () => {
-    test('apagado: la pantalla de siempre', () => {
-        seed(movimientos(), {});
-        paint();
-        expect(document.querySelector('[data-pcn-screen]')).toBeNull();
-        expect(document.querySelector('[data-petty-cash-history]')).not.toBeNull();
+describe('REQ-R7A-01: pantalla definitiva', () => {
+    test.each([{}, { newPettyCashScreen: false }, { newPettyCashScreen: true }])('preferencia antigua %j no cambia la vista', settings => {
+        seed(movimientos(), settings); paint();
+        expect(document.querySelector('[data-pcn-screen]')).not.toBeNull();
+        expect(document.querySelector('[data-petty-cash-history]')).toBeNull();
     });
     test('encendido: saldo, filtros y tarjetas; sin la tabla vieja de pendientes ni el historial viejo', () => {
         seed();
@@ -105,6 +106,32 @@ describe('estados y orden', () => {
     });
 });
 
+describe('REQ-R7A-02: pendientes fuera de la búsqueda', () => {
+    test('pagina los pendientes adicionales y no altera los movimientos guardados', () => {
+        const list = Array.from({ length: 61 }, (_, i) => factura(`g${i + 1}`, { reviewPending: true }));
+        seed(list); state.pettyCash.movementSearchQuery = 'imposible'; paint();
+        const snapshot = JSON.stringify(state.pettyCash.movements);
+        expect(document.querySelectorAll('[data-pcn-outside-search] [data-pcn-card]')).toHaveLength(50);
+        expect(document.querySelector('[data-pcn-outside-search]').textContent).toContain('61');
+        window.pcLoadMoreMovements();
+        expect(document.querySelectorAll('[data-pcn-outside-search] [data-pcn-card]')).toHaveLength(61);
+        expect(JSON.stringify(state.pettyCash.movements)).toBe(snapshot);
+    });
+    test('mantiene pendientes no coincidentes accesibles sin duplicar ni inflar el contador', () => {
+        seed([factura('g1', { reviewPending: true }), factura('g2', { reviewPending: true }), factura('g3')]);
+        state.pettyCash.movementSearchQuery = 'g2';
+        paint();
+        const pending = document.querySelector('[data-pcn-outside-search]');
+        expect(pending).not.toBeNull();
+        expect(pending.querySelector('[data-pcn-card="g1"]')).not.toBeNull();
+        expect(pending.querySelector('[data-pcn-card="g2"]')).toBeNull();
+        expect(cards().sort()).toEqual(['g1', 'g2']);
+        expect(document.querySelector('[data-pcn-filter][data-arg="todos"] b').textContent).toBe('1');
+        window.pcFilterState('respaldo');
+        expect(document.querySelector('[data-pcn-outside-search]')).toBeNull();
+    });
+});
+
 describe('periodo cerrado y formularios', () => {
     test('cerrado: sin acciones ni borrar', () => {
         seed(movimientos(), { newPettyCashScreen: true }, { status: 'cerrada' });
@@ -132,6 +159,60 @@ describe('abrir un registro', () => {
         expect(document.querySelector('[data-pcn-side] [data-pcn-editor]')).not.toBeNull();
         expect(document.querySelector('[data-pcn-card="g2"]').dataset.selected).toBe('true');
         expect(document.getElementById('pce-total').value).toBe('1098');
+    });
+    test('REQ-R7A-02: declaración manual sobrevive al repintado y al guardado sin inventar respaldo', async () => {
+        seed(); paint();
+        window.matchMedia = jest.fn(() => ({ matches: false }));
+        window.pcOpenMovement('g3'); await flush();
+        const input = document.getElementById('pce-receipt');
+        expect(input.checked).toBe(false);
+        input.click();
+        window.pcEditorMore();
+        expect(document.getElementById('pce-receipt').checked).toBe(true);
+        await window.pcSaveMovementEdit();
+        const movement = state.pettyCash.movements.find(m => m.id === 'g3');
+        expect(movement.hasReceipt).toBe(true);
+        expect(movement.receiptStatus).toBeNull();
+    });
+    test('REQ-R7A-02: confirmar el borrador guarda también el contador del proyecto', async () => {
+        seed([factura('g2', { reviewPending: true, localDraft: true })]);
+        state.pettyCash.projects[0].nextRecordNumber = 3;
+        window.matchMedia = jest.fn(() => ({ matches: false }));
+        const save = jest.spyOn(PettyCashStore, 'save').mockResolvedValue(undefined);
+        try {
+            paint(); window.pcOpenMovement('g2'); await flush();
+            await window.pcSaveMovementEdit();
+            expect(save.mock.calls.map(([collection, item, opts]) => [collection, item.id, opts.source])).toEqual([
+                ['projects', 'c1', 'receipt-confirm'], ['movements', 'g2', 'receipt-confirm']
+            ]);
+            expect(state.pettyCash.movements[0].reviewPending).toBe(false);
+            expect(state.pettyCash.movements[0].localDraft).toBeUndefined();
+        } finally { save.mockRestore(); }
+    });
+    test('REQ-R7A-02: un período cerrado rechaza el guardado incluso por invocación directa', async () => {
+        seed([factura('g1')], { newPettyCashScreen: true }, { status: 'cerrada' });
+        paint(); window.pcOpenMovement('g1'); await flush();
+        const before = JSON.stringify(state.pettyCash.movements);
+        document.getElementById('pce-amount').value = '1';
+        const save = jest.spyOn(PettyCashStore, 'save').mockResolvedValue(undefined);
+        try {
+            await window.pcSaveMovementEdit();
+            expect(save).not.toHaveBeenCalled();
+            expect(JSON.stringify(state.pettyCash.movements)).toBe(before);
+        } finally { save.mockRestore(); }
+    });
+    test('REQ-R7A-03: el foco entra al editor y vuelve al registro al cerrar', async () => {
+        seed(); paint();
+        window.render = jest.fn(() => {
+            DOMDiff.apply(document.body, PettyCashTab());
+            eventBus.emit('render:complete', { activeTab: 'pettycash' });
+        });
+        const selector = '[data-app-fn="pcOpenMovement"][data-arg="g2"]';
+        document.querySelector(selector).focus();
+        window.pcOpenMovement('g2'); await flush();
+        expect(document.activeElement.closest('[data-pcn-side]')).not.toBeNull();
+        document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        expect(document.activeElement).toBe(document.querySelector(selector));
     });
     test('el editor ofrece ir al siguiente registro por revisar (sin repetir ni salirse de la cola)', async () => {
         seed(); paint();
@@ -198,9 +279,9 @@ describe('barra superior compacta', () => {
         seed(); paint();
         expect(document.querySelector('[data-pcn-project-total]')).toBeNull();
     });
-    test('sin interruptor, la barra de siempre', () => {
+    test('sin interruptor, la misma barra compacta', () => {
         seed(movimientos(), {}); paint();
-        expect(document.querySelector('[data-pcn-topbar]')).toBeNull();
+        expect(document.querySelector('[data-pcn-topbar]')).not.toBeNull();
         expect(document.querySelector('[data-app-fn="pcNewPeriod"]')).not.toBeNull();
     });
 });

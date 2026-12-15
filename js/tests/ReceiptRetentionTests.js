@@ -93,8 +93,11 @@ testRunner.addSuite("Comprobantes — conservación del original + cascada al bo
     "ver comprobante prefiere el original remoto antes que la miniatura local"() {
         const block = UI_SRC.match(/window\.pcViewReceipt\s*=\s*async[\s\S]{0,5200}?\n    \};/);
         testRunner.assert(!!block, 'pcViewReceipt debe existir');
-        const lookupAt = block[0].indexOf('lookupReceiptBackup');
-        const previewAt = block[0].indexOf('rec?.dataUrl || rec?.previewDataUrl');
+        testRunner.assert(block[0].includes('resolveViewerReceipt(movId, owner)'), 'el visor debe resolver el original con el helper');
+        const resolver = UI_SRC.match(/async function resolveViewerReceipt\([\s\S]*?\n}/);
+        testRunner.assert(!!resolver, 'debe existir la resolución del comprobante');
+        const lookupAt = resolver[0].indexOf('lookupReceiptBackup');
+        const previewAt = resolver[0].indexOf('rec?.dataUrl || rec?.previewDataUrl');
         testRunner.assert(lookupAt >= 0 && previewAt > lookupAt,
             'debe intentar la copia remota y usar la miniatura sólo como fallback offline');
     }

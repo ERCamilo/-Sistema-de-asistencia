@@ -158,10 +158,12 @@ describe('Issue #415 — Caja Chica lazy startup, active-period scope, and sync/
                 .toBeLessThan(idleBlock.indexOf("role() === 'inactive'"));
 
             const globalsIdx = pettyCashUiSource.indexOf('export function registerPettyCashGlobals()');
-            const globalsEnd = pettyCashUiSource.indexOf('window.pcContinueReceiptQueue', globalsIdx);
-            const globalsBlock = pettyCashUiSource.slice(globalsIdx, globalsEnd);
-            expect(globalsBlock).toContain('pageshow');
-            expect(globalsBlock).toContain('PettyCashStore.flushMirror()');
+            expect(pettyCashUiSource.slice(globalsIdx)).toContain('registerCashLifecycle();');
+            const lifecycleIdx = pettyCashUiSource.indexOf('function registerCashLifecycle()');
+            const lifecycleEnd = pettyCashUiSource.indexOf('function registerCashSearchGlobals()', lifecycleIdx);
+            const lifecycleBlock = pettyCashUiSource.slice(lifecycleIdx, lifecycleEnd);
+            expect(lifecycleBlock).toContain('pageshow');
+            expect(lifecycleBlock).toContain('PettyCashStore.flushMirror()');
         });
 
         test('drainPendingReceiptDeletes checks local queue before calling getIdToken', () => {

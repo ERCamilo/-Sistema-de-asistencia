@@ -17,7 +17,8 @@ import { getProjectReconciliationSnapshot } from '../projects/ProjectReconciliat
  */
 
 import { state } from '../../core/AppState.js';
-import icons from '../../ui/IconSystem.js';
+import { eventBus } from '../../core/Events.js';
+import { shellIcon } from '../../ui/IconSystem.js';
 import { Modal } from '../../components/Modal.js';
 import { html } from '../../utils/SafeHtml.js';
 
@@ -55,7 +56,7 @@ import {
 import { createReceiptQueueProcessor } from './PettyCashReceiptProcessor.js';
 import { createCameraDiagnostics } from './PettyCashCameraDiagnostics.js';
 import { receiptReviewState, checkReceipt, fixesFor } from './PettyCashReceiptChecks.js';
-import { isMissingReceipt, movementReviewState, reviewFilterCounts, needsAttention } from './PettyCashReceiptReview.js';
+import { movementReviewState, reviewFilterCounts, needsAttention } from './PettyCashReceiptReview.js';
 import { receiptFileName, downloadReceipt, shareReceipt } from './PettyCashReceiptShare.js';
 import { isValidBox } from './PettyCashBoxMath.js';
 import { resolveReceiptOriginal } from './PettyCashReceiptSource.js';
@@ -88,13 +89,11 @@ import {
     formatPettyCashDate,
     isEmptyReceiptPlaceholder,
     isReceiptJobIncomplete,
-    receiptBackupState,
     summarizeReceiptBatch
 } from './PettyCashPresentation.js';
 import { buildPeriodSheets } from './PettyCashExport.js';
 import {
     allocatePettyCashRecordNumber,
-    formatPettyCashRecordNumber,
     normalizePettyCashRecordNumbers
 } from './PettyCashRecordNumber.js';
 import {
@@ -500,18 +499,6 @@ function uid(prefix) { return `${prefix}-${Date.now().toString(36)}-${Math.rando
 function today() { return new Date().toISOString().slice(0, 10); }
 function rd(n) { return 'RD$ ' + (Number(n) || 0).toLocaleString('es-DO', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
 function esc(s) { return String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
-// Etiqueta del respaldo en la nube del comprobante (vacía si no hay comprobante).
-function receiptBackupBadge(movement) {
-    const backup = receiptBackupState(movement);
-    if (!backup) return '';
-    const uploaded = backup.state === 'uploaded';
-    const palette = uploaded
-        ? 'background:rgba(16,185,129,.15);color:#34d399;border:1px solid rgba(16,185,129,.45);'
-        : 'background:rgba(245,158,11,.15);color:#fbbf24;border:1px solid rgba(245,158,11,.45);';
-    return `<span class="pc-receipt-backup pc-receipt-backup--${backup.state}" title="${esc(backup.title)}" aria-label="${esc(backup.title)}"
-        style="font-size:.62rem;${palette}padding:1px 7px;border-radius:999px;font-weight:700;white-space:nowrap;">${uploaded ? '✓' : '⏳'} ${esc(backup.label)}</span>`;
-}
-
 function currentProject() {
     const d = pc();
     return d.projects.find(p => p.id === d.selectedProjectId) || null;
@@ -1333,29 +1320,17 @@ export function PettyCashTab() {
         refreshLiveMovementScope();
         syncActivePeriodClosure();
     }
-    const proj = currentProject();
-    if (newPettyCashScreen()) {
-        // Título, avisos, caja y periodo viajan dentro de la columna de la lista: así, con el editor
-        // abierto, el detalle ocupa todo el alto de la pantalla.
-        const top = `<div class="pcn-page-title">${icons.get('dollar', { size: 20 })} Caja Chica</div>${_receiptQueueBanner(d)}${_compactTopbar(d, obra, proj)}`;
-        const period = proj ? currentPeriod() : null;
-        const inner = period
-            ? _periodPanel(period, top)
-            : `${top}${proj ? '<div style="color:#64748b;padding:20px 0;">Selecciona o crea un periodo de caja.</div>' : _emptyProjects(obra)}`;
-        return `<div class="pc-wrap" style="max-width:1280px;margin:0 auto;padding:16px;color:#e2e8f0;">${inner}</div>`;
+    if (d.editMov && !d.movements.some(m => m.id === d.editMov && m.periodId === d.selectedPeriodId)) {
+        d.editMov = null; closeEditorState();
     }
-    return `
-    <div class="pc-wrap" style="max-width:980px;margin:0 auto;padding:16px;color:#e2e8f0;">
-        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px;">
-            <h2 style="margin:0;font-size:1.4rem;display:flex;align-items:center;gap:8px;">
-                ${icons.get('dollar', { size: 22 })} Caja Chica
-            </h2>
-        </div>
-        ${_receiptQueueBanner(d)}
-        ${_projectBar(d, obra)}
-        ${_officialLinkDiagnostic(d, proj)}
-        ${proj ? _projectBody(proj) : _emptyProjects(obra)}
-    </div>`;
+    const proj = currentProject();
+    // REQ-R7A-01: preferencias antiguas no eligen una segunda vista.
+    const top = `<div class="pcn-page-title">${shellIcon('dollar', { size: 20 })} Caja Chica</div>${_receiptQueueBanner(d)}${_compactTopbar(d, obra, proj)}`;
+    const period = proj ? currentPeriod() : null;
+    const inner = period
+        ? _periodPanel(period, top)
+        : `${top}${proj ? '<div class="pcn-no-period">Selecciona o crea un periodo de caja.</div>' : _emptyProjects(obra)}`;
+    return `<div class="pc-wrap pcn-wrap">${inner}</div>`;
 }
 
 function _receiptQueueBanner(d) {
@@ -1365,18 +1340,18 @@ function _receiptQueueBanner(d) {
     if (!pending && !paused) return '';
     const running = !!d.receiptQueueRunning;
     const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
-    const border = paused ? '#ef4444' : (offline ? '#f59e0b' : '#0ea5e9');
+    const tone = paused ? 'bad' : (offline ? 'warn' : 'normal');
     const label = [
         pending ? `${pending} pendiente${pending === 1 ? '' : 's'}` : '',
         paused ? `${paused} pausada${paused === 1 ? '' : 's'}` : ''
     ].filter(Boolean).join(' · ');
-    return `<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:0 0 14px;padding:10px 12px;background:#172033;border:1px solid ${border};border-radius:10px;">
+    return `<div class="pcn-queue-banner" data-tone="${tone}">
         <div>
-            <div style="font-weight:700;font-size:.85rem;">Facturas por procesar</div>
-            <div style="font-size:.72rem;color:#94a3b8;">${esc(label)}${offline ? ' · Sin conexión' : ''}</div>
+            <div class="pcn-queue-title">Facturas por procesar</div>
+            <div class="pcn-small-muted">${esc(label)}${offline ? ' · Sin conexión' : ''}</div>
         </div>
         <button type="button" data-app-fn="pcContinueReceiptQueue" ${running || offline ? 'disabled' : ''}
-            style="background:${running || offline ? '#334155' : '#0ea5e9'};color:#fff;border:none;border-radius:8px;padding:8px 12px;font-weight:700;cursor:${running || offline ? 'not-allowed' : 'pointer'};">
+            class="pcn-queue-continue">
             ${running ? 'Procesando…' : 'Continuar pendientes'}
         </button>
     </div>`;
@@ -1387,27 +1362,27 @@ function _cameraBatchModal(session) {
     const count = Number(session.count) || 0;
     return `
     <div role="dialog" aria-modal="true" aria-labelledby="pc-camera-batch-title"
-        style="position:fixed;inset:0;z-index:1200;background:rgba(2,6,23,.82);display:flex;align-items:center;justify-content:center;padding:18px;">
-        <div style="width:min(430px,100%);background:#111827;border:1px solid #334155;border-radius:16px;box-shadow:0 24px 70px rgba(0,0,0,.55);overflow:hidden;">
-            <div style="padding:16px 18px;border-bottom:1px solid #273449;">
-                <div id="pc-camera-batch-title" style="font-size:1rem;font-weight:800;color:#f8fafc;">Facturas desde la cámara</div>
-                <div style="font-size:.76rem;color:#94a3b8;margin-top:4px;">Cada foto se guarda completa en este dispositivo antes de continuar.</div>
+        class="pcn-dialog-overlay">
+        <div class="pcn-batch-dialog">
+            <div class="pcn-dialog-head">
+                <div id="pc-camera-batch-title" class="pcn-dialog-title">Facturas desde la cámara</div>
+                <div class="pcn-dialog-sub">Cada foto se guarda completa en este dispositivo antes de continuar.</div>
             </div>
-            <div style="padding:16px 18px;">
+            <div class="pcn-dialog-body">
                 ${session.lastPreviewDataUrl
-                    ? `<img src="${session.lastPreviewDataUrl}" alt="Última factura capturada" style="display:block;width:100%;height:190px;object-fit:contain;background:#020617;border:1px solid #26364d;border-radius:10px;">`
-                    : '<div style="height:150px;border:1px dashed #475569;border-radius:10px;display:grid;place-items:center;color:#64748b;">Sin capturas todavía</div>'}
-                <div aria-live="polite" style="margin-top:12px;padding:10px 12px;background:#0b1220;border:1px solid #26364d;border-radius:9px;display:flex;justify-content:space-between;gap:12px;">
-                    <span style="color:#94a3b8;font-size:.78rem;">Guardadas localmente</span>
-                    <strong style="color:#22d3ee;">${count}</strong>
+                    ? `<img src="${esc(_safeReceiptUrl(session.lastPreviewDataUrl))}" alt="Última factura capturada" class="pcn-batch-preview">`
+                    : '<div class="pcn-batch-empty">Sin capturas todavía</div>'}
+                <div aria-live="polite" class="pcn-batch-count">
+                    <span class="pcn-batch-label">Guardadas localmente</span>
+                    <strong class="pcn-batch-number">${count}</strong>
                 </div>
             </div>
-            <div style="display:grid;grid-template-columns:1fr 1.35fr;gap:10px;padding:0 18px 18px;">
+            <div class="pcn-batch-actions">
                 <button type="button" data-app-fn="pcFinishCameraBatch"
-                    style="min-height:44px;background:#263244;border:1px solid #475569;border-radius:9px;color:#f8fafc;font-weight:750;cursor:pointer;">Terminar</button>
-                <label style="min-height:44px;background:#06b6d4;border-radius:9px;color:#06202a;font-weight:850;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:8px;">
-                    ${icons.get('camera', { size: 17 })} Otra foto
-                    <input type="file" accept="image/*" capture="environment" data-ui-change="pcCameraBatchPhoto" style="display:none;">
+                    class="pcn-secondary-action">Terminar</button>
+                <label class="pcn-primary-action">
+                    ${shellIcon('camera', { size: 17 })} Otra foto
+                    <input type="file" accept="image/*" capture="environment" data-ui-change="pcCameraBatchPhoto" class="pcn-file-input">
                 </label>
             </div>
         </div>
@@ -1418,71 +1393,31 @@ function _receiptSourcePickerModal(open) {
     if (!open) return '';
     return `
     <div role="dialog" aria-modal="true" aria-labelledby="pc-receipt-source-title"
-        style="position:fixed;inset:0;z-index:1200;background:rgba(2,6,23,.82);display:flex;align-items:center;justify-content:center;padding:18px;">
-        <div style="width:min(420px,100%);background:#111827;border:1px solid #334155;border-radius:16px;box-shadow:0 24px 70px rgba(0,0,0,.55);overflow:hidden;">
-            <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:16px 18px;border-bottom:1px solid #273449;">
+        class="pcn-dialog-overlay">
+        <div class="pcn-source-dialog">
+            <div class="pcn-source-head">
                 <div>
-                    <div id="pc-receipt-source-title" style="font-size:1rem;font-weight:800;color:#f8fafc;">Agregar comprobantes</div>
-                    <div style="font-size:.76rem;color:#94a3b8;margin-top:4px;">Selecciona imágenes de la galería o documentos guardados en el dispositivo.</div>
+                    <div id="pc-receipt-source-title" class="pcn-dialog-title">Agregar comprobantes</div>
+                    <div class="pcn-dialog-sub">Selecciona imágenes de la galería o documentos guardados en el dispositivo.</div>
                 </div>
                 <button type="button" data-app-fn="pcCloseReceiptSourcePicker" aria-label="Cerrar selector de comprobantes"
-                    style="width:36px;height:36px;flex:0 0 36px;background:#263244;border:1px solid #475569;border-radius:9px;color:#f8fafc;font-size:1.1rem;cursor:pointer;">×</button>
+                    class="pcn-dialog-close">${shellIcon('close')}</button>
             </div>
-            <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:18px;">
-                <label style="min-height:112px;background:#06b6d4;border:1px solid #22d3ee;border-radius:12px;color:#06202a;font-weight:850;cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:9px;text-align:center;padding:14px;">
-                    ${icons.get('image', { size: 28 })}
+            <div class="pcn-source-grid">
+                <label class="pcn-source-primary">
+                    ${shellIcon('image', { size: 28 })}
                     <span>Galería</span>
-                    <small style="font-size:.68rem;font-weight:650;opacity:.8;">Fotos e imágenes</small>
-                    <input type="file" accept="image/*" multiple data-ui-change="pcBatchPhotos" style="display:none;">
+                    <small class="pcn-source-caption">Fotos e imágenes</small>
+                    <input type="file" accept="image/*" multiple data-ui-change="pcBatchPhotos" class="pcn-file-input">
                 </label>
-                <label style="min-height:112px;background:#263244;border:1px solid #475569;border-radius:12px;color:#f8fafc;font-weight:850;cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:9px;text-align:center;padding:14px;">
-                    ${icons.get('folder-open', { size: 28 })}
+                <label class="pcn-source-secondary">
+                    ${shellIcon('folder-open', { size: 28 })}
                     <span>Archivos / PDF</span>
-                    <small style="font-size:.68rem;font-weight:650;color:#94a3b8;">Imágenes y documentos</small>
-                    <input type="file" accept="image/*,application/pdf" multiple data-ui-change="pcBatchPhotos" style="display:none;">
+                    <small class="pcn-source-caption-muted">Imágenes y documentos</small>
+                    <input type="file" accept="image/*,application/pdf" multiple data-ui-change="pcBatchPhotos" class="pcn-file-input">
                 </label>
             </div>
         </div>
-    </div>`;
-}
-
-function _projectBar(d, obra = { obraId: null, knownObraIds: [], obras: [] }) {
-    const view = filterCajasByObra(d.projects, { ...obra, showAll: !!d.showAllObras, selectedId: d.selectedProjectId });
-    const obraName = id => obra.obras.find(item => item.id === id)?.name || 'otra obra';
-    const suffix = p => {
-        if (!view.scoped) return '';
-        const relation = cajaObraRelation(p, obra.obraId, obra.knownObraIds);
-        if (relation === 'orphan') return ' (sin obra)';
-        return relation === 'other' ? ` (${obraName(getOfficialProjectId(p))})` : '';
-    };
-    const options = view.visible.map(p =>
-        `<option value="${p.id}" ${p.id === d.selectedProjectId ? 'selected' : ''}>${esc(p.name + suffix(p))}</option>`
-    ).join('');
-    const scopeLink = view.scoped && view.hiddenCount > 0
-        ? `<button type="button" data-app-fn="pcToggleAllObras" data-petty-obra-filter
-            style="flex-basis:100%;background:none;border:0;padding:0;color:#38bdf8;font-size:.8rem;text-align:left;cursor:pointer;">
-            ${d.showAllObras
-                ? `Ver solo las cajas de ${esc(obraName(obra.obraId))}`
-                : `Ver cajas de todas las obras (${view.hiddenCount} más)`}
-        </button>`
-        : '';
-    return `
-    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:18px;">
-        <select data-ui-change="pcSelectProject"
-            style="flex:1;min-width:180px;background:#1e293b;color:#e2e8f0;border:1px solid #334155;border-radius:8px;padding:9px 12px;font-size:.95rem;">
-            <option value="">— Selecciona un proyecto —</option>
-            ${options}
-        </select>
-        ${d.selectedProjectId ? `
-        <button type="button" data-app-fn="pcEditProject" title="Renombrar proyecto"
-            style="background:#1e293b;color:#cbd5e1;border:1px solid #334155;border-radius:8px;padding:9px 12px;cursor:pointer;">✏️</button>
-        <button type="button" data-app-fn="pcEditProjectFiscal" title="Datos fiscales del proyecto" aria-label="Datos fiscales del proyecto"
-            style="background:#1e293b;color:#cbd5e1;border:1px solid #334155;border-radius:8px;padding:9px 12px;cursor:pointer;">🧾</button>
-        <button type="button" data-app-fn="pcDeleteProject" title="Eliminar proyecto"
-            style="background:#1e293b;color:#cbd5e1;border:1px solid #334155;border-radius:8px;padding:9px 12px;cursor:pointer;">🗑️</button>` : ''}
-        <button type="button" data-app-fn="pcNewProject"
-            style="background:#0ea5e9;color:#fff;border:none;border-radius:8px;padding:9px 14px;font-weight:600;cursor:pointer;">+ Proyecto</button>
-        ${scopeLink}
     </div>`;
 }
 
@@ -1499,7 +1434,7 @@ function _compactTopbar(d, obra, proj) {
     const projectOptions = view.visible.map((p) => `<option value="${p.id}" ${p.id === d.selectedProjectId ? 'selected' : ''}>${esc(p.name + suffix(p))}</option>`).join('');
     const period = proj ? currentPeriod() : null;
     const periods = proj ? periodsOfProject(d.periods, proj.id) : [];
-    const periodOptions = periods.map((p) => `<option value="${p.id}" ${period && p.id === period.id ? 'selected' : ''}>${esc(p.label)}${p.status === 'cerrada' ? ' 🔒' : ''}</option>`).join('');
+    const periodOptions = periods.map((p) => `<option value="${p.id}" ${period && p.id === period.id ? 'selected' : ''}>${esc(p.label)}${p.status === 'cerrada' ? ' (cerrado)' : ''}</option>`).join('');
     const scopeLink = view.scoped && view.hiddenCount > 0
         ? `<button type="button" class="pcn-link" data-app-fn="pcToggleAllObras" data-petty-obra-filter>${d.showAllObras
             ? `Ver solo las cajas de ${esc(obraName(obra.obraId))}`
@@ -1511,7 +1446,7 @@ function _compactTopbar(d, obra, proj) {
         </select>
         ${proj ? `<select class="pcn-select pcn-select--period" data-pcn-period data-ui-change="pcSelectPeriod" aria-label="Periodo">${periodOptions}</select>
         <button type="button" class="pcn-link" data-app-fn="pcNewPeriod">+ Periodo</button>
-        ${iconBtn('pcEditProject', 'Renombrar proyecto', '✏️')}${iconBtn('pcEditProjectFiscal', 'Datos fiscales del proyecto', '🧾')}${iconBtn('pcDeleteProject', 'Eliminar proyecto', '🗑️')}` : ''}
+        ${iconBtn('pcEditProject', 'Renombrar proyecto', shellIcon('edit'))}${iconBtn('pcEditProjectFiscal', 'Datos fiscales del proyecto', shellIcon('file'))}${iconBtn('pcDeleteProject', 'Eliminar proyecto', shellIcon('delete'))}` : ''}
         <button type="button" class="pcn-link" data-app-fn="pcNewProject">+ Proyecto</button>
         ${scopeLink}
         ${_officialLinkDiagnostic(d, proj)}
@@ -1545,40 +1480,10 @@ function _officialLinkDiagnostic(d, proj) {
 
 function _emptyProjects(obra = {}) {
     const elsewhere = obra.obraId && pc().projects.length > 0;
-    return `<div style="text-align:center;padding:48px 20px;color:#64748b;">
-        <div style="font-size:3rem;opacity:.4;">🏗️</div>
+    return `<div class="pcn-empty-projects">
+        <div class="pcn-empty-icon">${shellIcon('briefcase', { size: 48 })}</div>
         <p>${elsewhere ? 'Esta obra todavía no tiene caja chica. Crea una con «+ Proyecto».' : 'Crea tu primer proyecto/obra para empezar.'}</p>
     </div>`;
-}
-
-function _projectBody(proj) {
-    const d = pc();
-    const periods = periodsOfProject(d.periods, proj.id);
-    const totalProyecto = saldoProyectoFlat(d.movements, proj.id);
-    const period = currentPeriod();
-
-    const periodChips = periods.map(p => {
-        const r = resumenPeriodo(movementsOfPeriod(d.movements, p.id));
-        const active = period && p.id === period.id;
-        const color = r.saldo < 0 ? '#f87171' : '#34d399';
-        return `<button type="button" data-app-fn="pcSelectPeriod" data-arg="${p.id}"
-            style="text-align:left;background:${active ? '#0f3a4d' : '#1e293b'};border:1px solid ${active ? '#0ea5e9' : '#334155'};border-radius:10px;padding:10px 12px;cursor:pointer;min-width:150px;">
-            <div style="font-weight:600;font-size:.85rem;">${esc(p.label)} ${p.status === 'cerrada' ? '🔒' : ''}</div>
-            <div style="color:${color};font-weight:700;margin-top:4px;">${rd(r.saldo)}</div>
-        </button>`;
-    }).join('');
-
-    return `
-    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px;">
-        <div style="font-size:.8rem;color:#94a3b8;">Saldo total del proyecto</div>
-        <div style="font-size:1.25rem;font-weight:800;color:${totalProyecto < 0 ? '#f87171' : '#34d399'};">${rd(totalProyecto)}</div>
-    </div>
-    <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:stretch;margin-bottom:18px;">
-        ${periodChips}
-        <button type="button" data-app-fn="pcNewPeriod"
-            style="background:transparent;border:1px dashed #475569;color:#94a3b8;border-radius:10px;padding:10px 14px;cursor:pointer;min-width:120px;">+ Periodo</button>
-    </div>
-    ${period ? _periodPanel(period) : '<div style="color:#64748b;padding:20px 0;">Selecciona o crea un periodo de caja.</div>'}`;
 }
 
 function _periodPanel(period, top = '') {
@@ -1596,113 +1501,8 @@ function _periodPanel(period, top = '') {
     const visibleMovs = movs.filter((movement) =>
         !hiddenReceiptIds.has(movement.id) || !isEmptyReceiptPlaceholder(movement)
     );
-    const missingOnly = d.screenFilter === 'respaldo';
-    const movementSearchQuery = String(d.movementSearchQuery || '').slice(0, 120);
-    const missingMatches = filterPettyCashMovements(visibleMovs, movementSearchQuery).filter(isMissingReceipt);
-    const reviewMovs = (missingOnly ? missingMatches : visibleMovs).filter((movement) => movement.reviewPending === true);
-    const historyMovs = visibleMovs.filter((movement) => movement.reviewPending !== true);
-    const searchedMovs = filterPettyCashMovements(missingOnly ? historyMovs.filter(isMissingReceipt) : historyMovs, movementSearchQuery);
-    const sortedMovs = sortPettyCashMovements(searchedMovs, {
-        field: d.movementSortBy,
-        direction: d.movementSortDirection
-    }, { activeBatchIds: activeMovementBatchIds });
-    const page = paginatePettyCashMovements(sortedMovs, d.movementVisibleCount);
-    const r = resumenPeriodo(movs);
-    const cerrada = period.status === 'cerrada';
-    const form = d.form;
-    const periodForm = d.periodForm;
     const editMov = d.editMov ? movs.find(m => m.id === d.editMov) : null;
-
-    if (newPettyCashScreen()) {
-        return _periodPanelNew(period, { movs, visibleMovs, duplicatesByMovement, activeMovementBatchIds, summary: r, cerrada, editMov, top });
-    }
-
-    return (renderLegacyPettyCashPeriodControls({ period, cerrada, d, periodForm, r, form, editMov, reviewMovs, duplicatesByMovement }) +
-        renderLegacyPettyCashHistory({
-            reviewMovs, movementSearchQuery, missingMatches, missingOnly, searchedMovs, duplicatesByMovement,
-            d, historyMovs, page, cerrada, activeMovementBatchIds
-        }));
-}
-
-function renderLegacyPettyCashPeriodControls({
-    period, cerrada, d, periodForm, r, form, editMov, reviewMovs, duplicatesByMovement
-}) {
-    return `
-    <div style="background:#0f172a;border:1px solid #1e293b;border-radius:14px;padding:16px;">
-        <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:8px;">
-            <div>
-                <div style="font-weight:700;font-size:1.05rem;display:flex;align-items:center;gap:8px;">
-                    ${esc(period.label)} ${cerrada ? '<span style="font-size:.7rem;color:#fbbf24;">🔒 cerrada</span>' : ''}
-                    <button type="button" data-app-fn="pcEditPeriod" title="Editar nombre / fechas" style="background:transparent;border:none;color:#64748b;cursor:pointer;font-size:.85rem;">✏️</button>
-                    <button type="button" data-app-fn="pcDeletePeriod" title="Eliminar periodo" style="background:transparent;border:none;color:#64748b;cursor:pointer;font-size:.85rem;">🗑️</button>
-                </div>
-                <div style="font-size:.72rem;color:#64748b;margin-top:4px;">📅 Apertura: ${esc(formatPettyCashDate(period.openingDate))} · Cierre: ${esc(formatPettyCashDate(period.closingDate))}</div>
-            </div>
-            ${cerrada ? '' : `
-            <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                <button type="button" data-app-fn="pcOpenForm" data-arg="reposicion" style="background:#22c55e;color:#062;border:none;border-radius:8px;padding:8px 12px;font-weight:700;cursor:pointer;">+ Reposición</button>
-                <button type="button" data-app-fn="pcOpenForm" data-arg="gasto" style="background:#ef4444;color:#fff;border:none;border-radius:8px;padding:8px 12px;font-weight:600;cursor:pointer;">− Gasto</button>
-                ${receiptCameraEnabled(state.settings) ? `
-                <button type="button" data-app-fn="pcOpenCamera" title="Tomar varias fotos seguidas" style="background:#8b5cf6;color:#fff;border:none;border-radius:8px;padding:8px 12px;font-weight:700;cursor:pointer;display:flex;align-items:center;gap:6px;">
-                    ${icons.get('camera', { size: 16 })} Cámara
-                </button>` : `
-                <label style="background:#8b5cf6;color:#fff;border-radius:8px;padding:8px 12px;font-weight:700;cursor:pointer;display:flex;align-items:center;gap:6px;" title="Tomar varias fotos consecutivas">
-                    ${icons.get('camera', { size: 16 })} Cámara
-                    <input type="file" accept="image/*" capture="environment" data-ui-change="pcCameraBatchPhoto" style="display:none;">
-                </label>`}
-                <button type="button" data-app-fn="pcOpenReceiptSourcePicker"
-                    style="background:#263244;color:#fff;border:1px solid #475569;border-radius:8px;padding:8px 12px;font-weight:700;cursor:pointer;display:flex;align-items:center;gap:6px;">
-                    ${icons.get('folder-open', { size: 16 })} Archivos
-                </button>
-            </div>`}
-        </div>
-
-        ${d.batchStatus ? `<div style="margin:10px 0;font-size:.85rem;color:#a78bfa;display:flex;align-items:center;gap:8px;">⏳ ${esc(d.batchStatus)}</div>` : ''}
-        ${_receiptSourcePickerModal(d.receiptSourcePickerOpen)}
-        ${_cameraBatchModal(d.cameraBatchSession)}
-
-        ${periodForm ? _periodEditForm(period) : ''}
-
-        <div style="display:flex;gap:18px;flex-wrap:wrap;margin:14px 0;padding:12px;background:#1e293b;border-radius:10px;">
-            <div><div style="font-size:.7rem;color:#94a3b8;">Saldo</div><div style="font-weight:800;font-size:1.2rem;color:${r.saldo < 0 ? '#f87171' : '#34d399'};">${rd(r.saldo)}</div></div>
-            <div><div style="font-size:.7rem;color:#94a3b8;">Reposiciones</div><div style="font-weight:600;color:#34d399;">${rd(r.reposiciones)}</div></div>
-            <div><div style="font-size:.7rem;color:#94a3b8;">Gastos</div><div style="font-weight:600;color:#f87171;">${rd(r.gastos)}</div></div>
-            ${r.reembolso > 0 ? `<div><div style="font-size:.7rem;color:#fbbf24;">Por reembolsar</div><div style="font-weight:800;color:#fbbf24;">${rd(r.reembolso)}</div></div>` : ''}
-        </div>
-
-        ${cerrada && period.efectivoContado !== undefined && period.efectivoContado !== null ? _conciliacionBlock(period) : ''}
-        ${form && !cerrada ? _movementForm(form) : ''}
-        ${editMov ? _movementEditForm(editMov, cerrada) : ''}
-        ${_reviewPendingMovementsTable(reviewMovs, cerrada, duplicatesByMovement)}
-`;
-}
-
-function renderLegacyPettyCashHistory({
-    reviewMovs, movementSearchQuery, missingMatches, missingOnly, searchedMovs, duplicatesByMovement, d,
-    historyMovs, page, cerrada, activeMovementBatchIds
-}) {
-    return `        <section data-petty-cash-history style="margin-top:${reviewMovs.length ? '16px' : '0'};">
-        <div style="font-size:.72rem;font-weight:850;letter-spacing:.06em;color:#94a3b8;margin:0 0 8px;text-transform:uppercase;">Historial del período</div>
-        ${_movementSearchControl(movementSearchQuery, { count: missingMatches.length, active: missingOnly })}
-        ${_duplicateSummary(searchedMovs, duplicatesByMovement)}
-        ${_movementSortControls(d, searchedMovs.length, historyMovs.length)}
-        ${_movementsList(page.items, cerrada, {
-            field: d.movementSortBy,
-            direction: d.movementSortDirection
-        }, duplicatesByMovement, activeMovementBatchIds, movementSearchQuery)}
-        ${page.hasMore ? `<div style="display:flex;justify-content:center;margin-top:10px;">
-            <button type="button" data-app-fn="pcLoadMoreMovements"
-                style="min-height:38px;background:#263244;color:#f8fafc;border:1px solid #475569;border-radius:8px;padding:8px 16px;font-size:.78rem;font-weight:750;cursor:pointer;">
-                Mostrar 50 más · ${page.visible} de ${page.total}
-            </button>
-        </div>` : ''}
-        </section>
-
-        <div style="margin-top:14px;display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;">
-            <button type="button" data-app-fn="pcExportExcel" style="background:#1e293b;border:1px solid #334155;color:#cbd5e1;border-radius:8px;padding:7px 12px;cursor:pointer;font-size:.85rem;">⬇️ Excel</button>
-            ${cerrada ? '' : `<button type="button" data-app-fn="pcClosePeriod" style="background:transparent;border:1px solid #475569;color:#cbd5e1;border-radius:8px;padding:7px 12px;cursor:pointer;font-size:.85rem;">🔒 Cerrar periodo</button>`}
-        </div>
-    </div>`;
+    return _periodPanelNew(period, { movs, visibleMovs, duplicatesByMovement, activeMovementBatchIds, summary: resumenPeriodo(movs), cerrada: period.status === 'cerrada', editMov, top });
 }
 
 // ── pantalla nueva: saldo, estados y editor lateral (Caja chica renovada) ──
@@ -1727,23 +1527,33 @@ function attentionQueueIds(period) {
 }
 
 function _periodHeaderHTML(period, cerrada) {
-    return `<div class="pcn-period-head" style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:8px;">
+    return `<div class="pcn-period-head">
         <div>
-            <div style="font-weight:700;font-size:1.05rem;display:flex;align-items:center;gap:8px;">
-                ${esc(period.label)} ${cerrada ? '<span style="font-size:.7rem;color:#fbbf24;">🔒 cerrada</span>' : ''}
-                <button type="button" data-app-fn="pcEditPeriod" title="Editar nombre / fechas" style="background:transparent;border:none;color:#64748b;cursor:pointer;font-size:.85rem;">✏️</button>
-                <button type="button" data-app-fn="pcDeletePeriod" title="Eliminar periodo" style="background:transparent;border:none;color:#64748b;cursor:pointer;font-size:.85rem;">🗑️</button>
+            <div class="pcn-period-title">
+                ${esc(period.label)} ${cerrada ? `<span class="pcn-closed-label">${shellIcon('lock', { size: 14 })} cerrada</span>` : ''}
+                <button type="button" data-app-fn="pcEditPeriod" title="Editar nombre / fechas" aria-label="Editar nombre / fechas" class="pcn-period-icon">${shellIcon('edit')}</button>
+                <button type="button" data-app-fn="pcDeletePeriod" title="Eliminar periodo" aria-label="Eliminar periodo" class="pcn-period-icon">${shellIcon('delete')}</button>
             </div>
-            <div style="font-size:.72rem;color:#64748b;margin-top:4px;">📅 Apertura: ${esc(formatPettyCashDate(period.openingDate))} · Cierre: ${esc(formatPettyCashDate(period.closingDate))}</div>
+            <div class="pcn-period-dates">${shellIcon('calendar', { size: 14 })} Apertura: ${esc(formatPettyCashDate(period.openingDate))} · Cierre: ${esc(formatPettyCashDate(period.closingDate))}</div>
         </div>
     </div>`;
 }
 
 function _periodFooterHTML(cerrada) {
-    return `<div style="margin-top:14px;display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;">
-        <button type="button" data-app-fn="pcExportExcel" style="background:#1e293b;border:1px solid #334155;color:#cbd5e1;border-radius:8px;padding:7px 12px;cursor:pointer;font-size:.85rem;">⬇️ Excel</button>
-        ${cerrada ? '' : '<button type="button" data-app-fn="pcClosePeriod" style="background:transparent;border:1px solid #475569;color:#cbd5e1;border-radius:8px;padding:7px 12px;cursor:pointer;font-size:.85rem;">🔒 Cerrar periodo</button>'}
+    return `<div class="pcn-period-footer">
+        <button type="button" data-app-fn="pcExportExcel" class="pcn-export-action">${shellIcon('download')} Excel</button>
+        ${cerrada ? '' : `<button type="button" data-app-fn="pcClosePeriod" class="pcn-close-period">${shellIcon('lock')} Cerrar periodo</button>`}
     </div>`;
+}
+
+// REQ-R7A-02: pendientes explícitos del período siguen disponibles durante una búsqueda.
+function pendingOutsideSearch(visible, searched, filter, query, sort, activeMovementBatchIds, toItem, limit) {
+    if (!query.trim() || filter !== 'todos') return { items: [], total: 0, hasMore: false };
+    const matched = new Set(searched.map(m => m.id));
+    const pending = visible.filter(m => m.reviewPending === true && !matched.has(m.id));
+    const sorted = sortPettyCashMovements(pending, sort, { activeBatchIds: activeMovementBatchIds });
+    const page = paginatePettyCashMovements(sorted, limit);
+    return { items: page.items.map(toItem), total: page.total, hasMore: page.hasMore };
 }
 
 function _periodPanelNew(period, { movs, visibleMovs, duplicatesByMovement, activeMovementBatchIds, summary, cerrada, editMov, top = '' }) {
@@ -1752,15 +1562,18 @@ function _periodPanelNew(period, { movs, visibleMovs, duplicatesByMovement, acti
     const searched = filterPettyCashMovements(visibleMovs, query);
     const project = d.projects.find((item) => item.id === period.projectId);
     const context = { period, movements: movs, ...projectFiscal(project) };
-    const sorted = sortPettyCashMovements(searched, { field: d.movementSortBy, direction: d.movementSortDirection }, { activeBatchIds: activeMovementBatchIds });
-    const all = sorted.map((movement) => ({ movement, key: movementReviewState(movement, context).key, duplicate: duplicatesByMovement.get(movement.id) || null }));
+    const sort = { field: d.movementSortBy, direction: d.movementSortDirection };
+    const sorted = sortPettyCashMovements(searched, sort, { activeBatchIds: activeMovementBatchIds });
+    const toItem = movement => ({ movement, key: movementReviewState(movement, context).key, duplicate: duplicatesByMovement.get(movement.id) || null });
+    const all = sorted.map(toItem);
     const counts = reviewFilterCounts(all);
     const filter = Object.prototype.hasOwnProperty.call(counts, d.screenFilter) ? d.screenFilter : 'todos';
     const filtered = filter === 'todos' ? all : all.filter((item) => item.key === filter);
     const byId = new Map(filtered.map((item) => [item.movement.id, item]));
     const page = paginatePettyCashMovements(filtered.map((item) => item.movement), d.movementVisibleCount);
+    const outside = pendingOutsideSearch(visibleMovs, searched, filter, query, sort, activeMovementBatchIds, toItem, d.movementVisibleCount);
     const before = [
-        d.batchStatus ? `<div style="margin:10px 0;font-size:.85rem;color:#a78bfa;display:flex;align-items:center;gap:8px;">⏳ ${esc(d.batchStatus)}</div>` : '',
+        d.batchStatus ? `<div class="pcn-batch-status">${shellIcon('clock')} ${esc(d.batchStatus)}</div>` : '',
         _receiptSourcePickerModal(d.receiptSourcePickerOpen),
         _cameraBatchModal(d.cameraBatchSession),
         d.periodForm ? _periodEditForm(period) : '',
@@ -1772,10 +1585,11 @@ function _periodPanelNew(period, { movs, visibleMovs, duplicatesByMovement, acti
         summary: { ...summary, projectTotal: periodsOfProject(d.periods, period.projectId).length > 1 ? saldoProyectoFlat(d.movements, period.projectId) : null },
         cameraMode: receiptCameraEnabled(state.settings) ? 'camera' : 'native',
         items: page.items.map((movement) => byId.get(movement.id)),
+        outside,
         counts, filter, reviewFirst: d.reviewFirst !== false,
         selectedId: editMov?.id || null,
         editing: !!editMov,
-        editorHTML: editMov ? _movementEditForm(editMov, cerrada) : '',
+        editorHTML: editMov ? _newMovementEditor(editMov, cerrada) : '',
         slots: {
             top: `${top}${_periodHeaderHTML(period, cerrada)}`,
             before,
@@ -1790,32 +1604,32 @@ function _periodPanelNew(period, { movs, visibleMovs, duplicatesByMovement, acti
 
 function _conciliacionBlock(period) {
     const dif = Number(period.diferencia || 0);
-    const estado = dif === 0 ? { t: 'Cuadra ✓', c: '#34d399' } : dif > 0 ? { t: 'Sobra', c: '#fbbf24' } : { t: 'Falta', c: '#f87171' };
-    return `<div style="display:flex;gap:18px;flex-wrap:wrap;margin:0 0 14px;padding:12px;background:#172033;border:1px solid #334155;border-radius:10px;">
-        <div><div style="font-size:.7rem;color:#94a3b8;">Efectivo contado</div><div style="font-weight:700;">${rd(period.efectivoContado)}</div></div>
-        <div><div style="font-size:.7rem;color:#94a3b8;">Saldo calculado</div><div style="font-weight:700;">${rd(period.saldoFinal)}</div></div>
-        <div><div style="font-size:.7rem;color:${estado.c};">Diferencia · ${estado.t}</div><div style="font-weight:800;color:${estado.c};">${rd(dif)}</div></div>
+    const estado = dif === 0 ? { t: 'Cuadra', tone: 'good' } : dif > 0 ? { t: 'Sobra', tone: 'warn' } : { t: 'Falta', tone: 'bad' };
+    return `<div class="pcn-reconcile">
+        <div><div class="pcn-reconcile-label">Efectivo contado</div><div class="pcn-reconcile-value">${rd(period.efectivoContado)}</div></div>
+        <div><div class="pcn-reconcile-label">Saldo calculado</div><div class="pcn-reconcile-value">${rd(period.saldoFinal)}</div></div>
+        <div><div class="pcn-reconcile-label-tone" data-tone="${estado.tone}">Diferencia · ${estado.t}</div><div class="pcn-reconcile-value-tone" data-tone="${estado.tone}">${rd(dif)}</div></div>
     </div>`;
 }
 
 function _periodEditForm(period) {
     return `
-    <div style="background:#172033;border:1px solid #334155;border-radius:10px;padding:14px;margin:12px 0;">
-        <div style="font-weight:700;margin-bottom:10px;">✏️ Editar periodo</div>
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;">
-            <label style="font-size:.75rem;color:#94a3b8;grid-column:1/-1;">Nombre / etiqueta
-                <input id="pc-per-label" type="text" value="${esc(period.label)}" style="width:100%;margin-top:4px;background:#0f172a;border:1px solid #334155;border-radius:7px;padding:8px;color:#e2e8f0;">
+    <div class="pcn-period-form">
+        <div class="pcn-form-title">${shellIcon('edit')} Editar periodo</div>
+        <div class="pcn-form-grid">
+            <label class="pcn-form-wide-label">Nombre / etiqueta
+                <input id="pc-per-label" type="text" value="${esc(period.label)}" class="pcn-form-input">
             </label>
-            <label style="font-size:.75rem;color:#94a3b8;">Fecha de apertura
-                <input id="pc-per-open" type="date" value="${esc(period.openingDate || today())}" style="width:100%;margin-top:4px;background:#0f172a;border:1px solid #334155;border-radius:7px;padding:8px;color:#e2e8f0;">
+            <label class="pcn-form-label">Fecha de apertura
+                <input id="pc-per-open" type="date" value="${esc(period.openingDate || today())}" class="pcn-form-input">
             </label>
-            <label style="font-size:.75rem;color:#94a3b8;">Fecha de cierre
-                <input id="pc-per-close" type="date" value="${esc(period.closingDate || '')}" style="width:100%;margin-top:4px;background:#0f172a;border:1px solid #334155;border-radius:7px;padding:8px;color:#e2e8f0;">
+            <label class="pcn-form-label">Fecha de cierre
+                <input id="pc-per-close" type="date" value="${esc(period.closingDate || '')}" class="pcn-form-input">
             </label>
         </div>
-        <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px;">
-            <button type="button" data-app-fn="pcCancelPeriodEdit" style="background:transparent;border:1px solid #475569;color:#cbd5e1;border-radius:7px;padding:8px 14px;cursor:pointer;">Cancelar</button>
-            <button type="button" data-app-fn="pcSavePeriodEdit" style="background:#0ea5e9;color:#fff;border:none;border-radius:7px;padding:8px 16px;font-weight:600;cursor:pointer;">Guardar</button>
+        <div class="pcn-form-actions">
+            <button type="button" data-app-fn="pcCancelPeriodEdit" class="pcn-form-cancel">Cancelar</button>
+            <button type="button" data-app-fn="pcSavePeriodEdit" class="pcn-form-save">Guardar</button>
         </div>
     </div>`;
 }
@@ -1823,61 +1637,60 @@ function _periodEditForm(period) {
 function _movementForm(form) {
     const isGasto = form.type === 'gasto';
     return `
-    <div style="background:#172033;border:1px solid #334155;border-radius:10px;padding:14px;margin-bottom:14px;">
-        <div style="font-weight:700;margin-bottom:10px;">${isGasto ? '− Nuevo gasto' : '+ Nueva reposición'}</div>
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;">
-            <label style="font-size:.75rem;color:#94a3b8;">Monto (RD$)
-                <input id="pc-amount" type="number" inputmode="decimal" step="0.01" min="0" value="${form.amount || ''}" style="width:100%;margin-top:4px;background:#0f172a;border:1px solid #334155;border-radius:7px;padding:8px;color:#e2e8f0;">
+    <div class="pcn-movement-form">
+        <div class="pcn-form-title">${isGasto ? '− Nuevo gasto' : '+ Nueva reposición'}</div>
+        <div class="pcn-form-grid">
+            <label class="pcn-form-label">Monto (RD$)
+                <input id="pc-amount" type="number" inputmode="decimal" step="0.01" min="0" value="${form.amount || ''}" class="pcn-form-input">
             </label>
-            <label style="font-size:.75rem;color:#94a3b8;">Fecha
-                <input id="pc-date" type="date" value="${form.date || today()}" style="width:100%;margin-top:4px;background:#0f172a;border:1px solid #334155;border-radius:7px;padding:8px;color:#e2e8f0;">
+            <label class="pcn-form-label">Fecha
+                <input id="pc-date" type="date" value="${form.date || today()}" class="pcn-form-input">
             </label>
             ${isGasto ? `
-            <label style="font-size:.75rem;color:#94a3b8;">Tienda / proveedor
-                <input id="pc-tienda" type="text" value="${esc(form.paidTo || '')}" style="width:100%;margin-top:4px;background:#0f172a;border:1px solid #334155;border-radius:7px;padding:8px;color:#e2e8f0;">
+            <label class="pcn-form-label">Tienda / proveedor
+                <input id="pc-tienda" type="text" value="${esc(form.paidTo || '')}" class="pcn-form-input">
             </label>
-            <label style="font-size:.75rem;color:#94a3b8;">Categoría
-                <select id="pc-cat" style="width:100%;margin-top:4px;background:#0f172a;border:1px solid #334155;border-radius:7px;padding:8px;color:#e2e8f0;">${CATEGORIAS.map(c => `<option ${form.category === c ? 'selected' : ''}>${c}</option>`).join('')}</select>
+            <label class="pcn-form-label">Categoría
+                <select id="pc-cat" class="pcn-form-input">${CATEGORIAS.map(c => `<option ${form.category === c ? 'selected' : ''}>${c}</option>`).join('')}</select>
             </label>
-            <label style="font-size:.75rem;color:#94a3b8;grid-column:1/-1;">Descripción
-                <input id="pc-desc" type="text" value="${esc(form.description || '')}" style="width:100%;margin-top:4px;background:#0f172a;border:1px solid #334155;border-radius:7px;padding:8px;color:#e2e8f0;">
+            <label class="pcn-form-wide-label">Descripción
+                <input id="pc-desc" type="text" value="${esc(form.description || '')}" class="pcn-form-input">
             </label>
-            <label style="font-size:.8rem;color:#cbd5e1;display:flex;align-items:center;gap:8px;grid-column:1/-1;">
+            <label class="pcn-form-check">
                 <input id="pc-receipt" type="checkbox" ${form.hasReceipt ? 'checked' : ''}> Tiene comprobante (foto o PDF)
             </label>
-            <div style="grid-column:1/-1;">
-                <label style="font-size:.75rem;color:#94a3b8;display:block;margin-bottom:6px;">Comprobante de la factura</label>
+            <div class="pcn-form-wide">
+                <label class="pcn-receipt-label">Comprobante de la factura</label>
                 ${(form.photoPreviewDataUrl || form.photoDataUrl)
-                    ? `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-                        <img src="${form.photoPreviewDataUrl || form.photoDataUrl}" style="max-height:120px;border-radius:8px;border:1px solid #334155;">
-                        <button type="button" data-app-fn="pcScanReceipt" style="background:#8b5cf6;color:#fff;border:none;border-radius:7px;padding:8px 12px;font-weight:700;cursor:pointer;">⚡ Escanear con IA</button>
-                        <button type="button" data-app-fn="pcRemovePhotoNew" style="background:transparent;border:1px solid #475569;color:#cbd5e1;border-radius:7px;padding:6px 10px;cursor:pointer;">Quitar</button>
-                        ${form.scanStatus ? `<span style="font-size:.72rem;color:#94a3b8;">${esc(form.scanStatus)}</span>` : ''}
+                    ? `<div class="pcn-photo-row">
+                        <img src="${esc(_safeReceiptUrl(form.photoPreviewDataUrl || form.photoDataUrl))}" alt="Vista previa del comprobante" class="pcn-photo-preview">
+                        <button type="button" data-app-fn="pcScanReceipt" class="pcn-scan-action">${shellIcon('bolt')} Escanear con IA</button>
+                        <button type="button" data-app-fn="pcRemovePhotoNew" class="pcn-remove-photo">Quitar</button>
+                        ${form.scanStatus ? `<span class="pcn-small-muted" role="status">${esc(form.scanStatus)}</span>` : ''}
                        </div>`
-                    : `<div style="display:flex;gap:8px;flex-wrap:wrap;">
-                        <label style="display:inline-flex;align-items:center;gap:6px;background:#1e293b;border:1px solid #334155;color:#cbd5e1;border-radius:7px;padding:8px 12px;cursor:pointer;font-size:.85rem;">
-                            ${icons.get('camera', { size: 16 })} Tomar foto
-                            <input type="file" accept="image/*" capture="environment" data-ui-change="pcPhotoNew" style="display:none;">
+                    : `<div class="pcn-photo-actions">
+                        <label class="pcn-photo-picker">
+                            ${shellIcon('camera', { size: 16 })} Tomar foto
+                            <input type="file" accept="image/*" capture="environment" data-ui-change="pcPhotoNew" class="pcn-file-input">
                         </label>
-                        <label style="display:inline-flex;align-items:center;gap:6px;background:#1e293b;border:1px solid #334155;color:#cbd5e1;border-radius:7px;padding:8px 12px;cursor:pointer;font-size:.85rem;">
-                            ${icons.get('image', { size: 16 })} Elegir imagen o PDF
-                            <input type="file" accept="image/*,application/pdf" data-ui-change="pcPhotoNew" style="display:none;">
+                        <label class="pcn-photo-picker">
+                            ${shellIcon('image', { size: 16 })} Elegir imagen o PDF
+                            <input type="file" accept="image/*,application/pdf" data-ui-change="pcPhotoNew" class="pcn-file-input">
                         </label>
                        </div>`}
             </div>` : `
-            <label style="font-size:.75rem;color:#94a3b8;grid-column:1/-1;">Nota (opcional)
-                <input id="pc-desc" type="text" value="${esc(form.description || '')}" style="width:100%;margin-top:4px;background:#0f172a;border:1px solid #334155;border-radius:7px;padding:8px;color:#e2e8f0;">
+            <label class="pcn-form-wide-label">Nota (opcional)
+                <input id="pc-desc" type="text" value="${esc(form.description || '')}" class="pcn-form-input">
             </label>`}
         </div>
-        <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px;">
-            <button type="button" data-app-fn="pcCancelForm" style="background:transparent;border:1px solid #475569;color:#cbd5e1;border-radius:7px;padding:8px 14px;cursor:pointer;">Cancelar</button>
-            <button type="button" data-app-fn="pcSaveMovement" style="background:#0ea5e9;color:#fff;border:none;border-radius:7px;padding:8px 16px;font-weight:600;cursor:pointer;">Guardar</button>
+        <div class="pcn-form-actions">
+            <button type="button" data-app-fn="pcCancelForm" class="pcn-form-cancel">Cancelar</button>
+            <button type="button" data-app-fn="pcSaveMovement" class="pcn-form-save">Guardar</button>
         </div>
     </div>`;
 }
 
-// ── editor de factura nuevo (Configuración → Tests → «Caja chica renovada») ──
-const newPettyCashScreen = () => state.settings?.newPettyCashScreen === true;
+// ── editor definitivo de factura ──
 function editorUi() { const d = pc(); return (d._editorUi ||= defaultEditorUi()); }
 function editorContext(mov) {
     const d = pc();
@@ -1889,7 +1702,9 @@ function editorContext(mov) {
     };
 }
 function editingMovement() { const d = pc(); return d.movements.find((item) => item.id === d.editMov) || null; }
+let editorSourceGeneration = 0;
 function releaseEditorSource() {
+    editorSourceGeneration += 1;
     const d = pc();
     if (d._editSource?.objectUrl) { try { URL.revokeObjectURL(d._editSource.url); } catch { /* noop */ } }
     d._editSource = undefined;
@@ -1897,6 +1712,7 @@ function releaseEditorSource() {
 /** Foto del gasto para el editor: copia local, respaldo en la nube o vista previa. */
 async function loadEditorSource(movId) {
     const d = pc();
+    const generation = ++editorSourceGeneration;
     let source = null;
     try {
         const rec = await Promise.resolve(indexedDBService.getReceipt(movId)).catch(() => null);
@@ -1915,7 +1731,7 @@ async function loadEditorSource(movId) {
             source = { url: rec.dataUrl || rec.previewDataUrl, mime: 'image/jpeg', preview: rec.previewDataUrl || null, reduced: !rec.dataUrl };
         }
     } catch { source = null; }
-    if (d.editMov !== movId) {
+    if (state.pettyCash !== d || d.editMov !== movId || generation !== editorSourceGeneration) {
         if (source?.objectUrl) { try { URL.revokeObjectURL(source.url); } catch { /* noop */ } }
         return;
     }
@@ -1937,8 +1753,48 @@ function openEditorState(movId) {
     clearStagedEdit(d);
     d._editorUi = defaultEditorUi();
     d._rescanResult = null;
-    if (newPettyCashScreen() && movId) loadEditorSource(movId);
+    if (movId) loadEditorSource(movId);
 }
+// REQ-R7A-03: el foco se transfiere después de que el render aplique el destino.
+let editorFocusRequest = null;
+function applyEditorFocus() {
+    const request = editorFocusRequest;
+    if (!request) return;
+    const side = document.querySelector('[data-pcn-side]');
+    let target;
+    if (request.open) {
+        if (side?.dataset.pcnSide !== String(request.id)) return;
+        target = side.querySelector('.pcn-head [data-app-fn="pcCancelMovementEdit"]');
+    } else {
+        if (side) return;
+        target = [...document.querySelectorAll('[data-app-fn="pcOpenMovement"]')].find(el => el.dataset.arg === String(request.id))
+            || document.querySelector('.petty-cash-search-input');
+    }
+    if (!target) return;
+    const active = document.activeElement;
+    if (request.applied && active !== document.body && active !== target) {
+        editorFocusRequest = null;
+        return;
+    }
+    request.target = target;
+    request.applied = true;
+    if (active !== target) target.focus({ preventScroll: true });
+}
+function requestEditorFocus(id, open) {
+    editorFocusRequest = { id, open, applied: false };
+    applyEditorFocus(); // también soporta render síncrono.
+}
+if (typeof document !== 'undefined') document.addEventListener('focusin', event => {
+    if (editorFocusRequest?.applied && event.target !== editorFocusRequest.target) editorFocusRequest = null;
+});
+eventBus.on('render:complete', ({ activeTab } = {}) => {
+    const request = editorFocusRequest;
+    if (!request) return;
+    const selected = state.pettyCash?.editMov;
+    if (activeTab !== 'pettycash' || (request.open ? selected !== request.id : !!selected)) editorFocusRequest = null;
+    else applyEditorFocus();
+});
+
 /** Repinta; el visor de la foto acerca solo al recuadro del dato activo (PettyCashPhotoViewer). */
 function repaintEditor() {
     window.render?.();
@@ -1955,6 +1811,7 @@ let _straightenFlow = null;
 const EDITOR_BOX_KEYS = new Set(['rncEmisor', 'ncf', 'date', 'subtotal', 'itbis', 'total', 'paidTo', 'cliente', 'rncCliente', 'descuento', 'propina', 'exento']);
 function closeEditorState() {
     releaseEditorSource();
+    clearStagedEdit(pc());
     pc()._editBoxes = null;
     pc()._editPhotoFor = null;
     pc()._editorUi = null;
@@ -1982,77 +1839,21 @@ function _newMovementEditor(mov, cerrada) {
     });
 }
 
-function _movementEditForm(mov, cerrada) {
-    if (newPettyCashScreen()) return _newMovementEditor(mov, cerrada);
-    const isGasto = mov.type === 'gasto';
-    const ro = cerrada ? 'disabled' : '';
-    const inp = (id, val, type = 'text', extra = '') => `<input id="${id}" type="${type}" ${extra} ${ro} value="${esc(val ?? '')}" style="width:100%;margin-top:4px;background:#0f172a;border:1px solid #334155;border-radius:7px;padding:8px;color:#e2e8f0;">`;
-    const lab = (text, field) => `<label style="font-size:.75rem;color:#94a3b8;">${text}${field}</label>`;
-    return `
-    <div style="background:#172033;border:1px solid #0ea5e9;border-radius:10px;padding:14px;margin-bottom:14px;">
-        <div style="font-weight:700;margin-bottom:10px;">${isGasto ? '🏪 Detalle del gasto' : '💰 Detalle de la reposición'}${cerrada ? ' <span style="font-size:.7rem;color:#fbbf24;">(periodo cerrado · solo lectura)</span>' : ''}</div>
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;">
-            ${lab('Monto (RD$)', inp('pce-amount', mov.amount, 'number', 'step="0.01" min="0" inputmode="decimal"'))}
-            ${lab(isGasto ? 'Fecha de la factura' : 'Fecha del movimiento', inp('pce-date', receiptDate(mov) || today(), 'date'))}
-            ${isGasto ? `
-            ${lab('Tienda / proveedor', inp('pce-tienda', mov.paidTo))}
-            ${lab('RNC / comprobante de la empresa', inp('pce-rnc', mov.rncEmisor))}
-            ${lab('Cliente (opcional)', inp('pce-cliente', mov.cliente))}
-            ${lab('RNC cliente (opcional)', inp('pce-rnccli', mov.rncCliente))}
-            ${lab('NCF · N° de comprobante fiscal', inp('pce-ncf', mov.ncf))}
-            ${lab('Categoría', `<select id="pce-cat" ${ro} style="width:100%;margin-top:4px;background:#0f172a;border:1px solid #334155;border-radius:7px;padding:8px;color:#e2e8f0;">${CATEGORIAS.map(c => `<option ${mov.category === c ? 'selected' : ''}>${c}</option>`).join('')}</select>`)}
-            <label style="font-size:.75rem;color:#94a3b8;grid-column:1/-1;">Descripción${inp('pce-desc', mov.description)}</label>
-            <label style="font-size:.8rem;color:#cbd5e1;display:flex;align-items:center;gap:8px;grid-column:1/-1;"><input id="pce-receipt" type="checkbox" ${ro} ${mov.hasReceipt ? 'checked' : ''}> Tiene comprobante (foto o PDF)</label>
-            <div style="grid-column:1/-1;display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-                <label style="font-size:.75rem;color:#94a3b8;">📷 Comprobante:</label>
-                ${pc()._editPhoto ? `<img src="${pc()._editPhoto}" style="max-height:90px;border-radius:8px;border:1px solid #0ea5e9;"><span style="font-size:.7rem;color:#34d399;">(nuevo comprobante)</span>`
-                    : (mov.receiptStatus ? `<button type="button" data-app-fn="pcViewReceipt" data-arg="${mov.id}" style="background:#1e293b;border:1px solid #334155;color:#cbd5e1;border-radius:7px;padding:6px 10px;cursor:pointer;">🧾 Ver comprobante</button> ${receiptBackupBadge(mov)}` : '<span style="font-size:.75rem;color:#64748b;">Sin comprobante</span>')}
-                ${ro ? '' : `
-                    <label style="background:#1e293b;border:1px solid #334155;color:#cbd5e1;border-radius:7px;padding:6px 10px;cursor:pointer;font-size:.8rem;">
-                        ${icons.get('camera', { size: 15 })} Cámara
-                        <input type="file" accept="image/*" capture="environment" data-ui-change="pcPhotoEdit" style="display:none;">
-                    </label>
-                    <label style="background:#1e293b;border:1px solid #334155;color:#cbd5e1;border-radius:7px;padding:6px 10px;cursor:pointer;font-size:.8rem;">
-                        ${icons.get('image', { size: 15 })} Imagen o PDF
-                        <input type="file" accept="image/*,application/pdf" data-ui-change="pcPhotoEdit" style="display:none;">
-                    </label>`}
-                ${(!ro && (mov.receiptStatus || pc()._editPhoto)) ? `<button type="button" data-app-fn="pcRescanReceipt" data-arg="${mov.id}" style="background:#8b5cf6;color:#fff;border:none;border-radius:7px;padding:6px 10px;font-weight:700;cursor:pointer;">⚡ Re-escanear con IA</button>` : ''}
-                ${pc()._rescanStatus ? `<span style="font-size:.72rem;color:#a78bfa;">${esc(pc()._rescanStatus)}</span>` : ''}
-            </div>
-            <div style="grid-column:1/-1;border-top:1px solid #334155;margin-top:6px;padding-top:10px;font-size:.72rem;color:#64748b;font-weight:700;letter-spacing:.04em;">DATOS FISCALES DE LA FACTURA</div>
-            ${lab('Subtotal', inp('pce-subtotal', mov.subtotal, 'number', 'step="0.01"'))}
-            ${lab('ITBIS', inp('pce-itbis', mov.itbis, 'number', 'step="0.01"'))}
-            ${lab('Total', inp('pce-total', mov.total, 'number', 'step="0.01"'))}
-            ${lab('Fecha vencimiento', inp('pce-fvenc', mov.fechaVencimiento, 'date'))}
-            <label style="font-size:.75rem;color:#94a3b8;grid-column:1/-1;">Notas / detalles<textarea id="pce-notas" ${ro} rows="2" style="width:100%;margin-top:4px;background:#0f172a;border:1px solid #334155;border-radius:7px;padding:8px;color:#e2e8f0;resize:vertical;">${esc(mov.notas || '')}</textarea></label>
-            ${(Array.isArray(mov.items) && mov.items.length) ? `<div style="grid-column:1/-1;border-top:1px solid #334155;margin-top:6px;padding-top:10px;"><div style="font-size:.72rem;color:#64748b;font-weight:700;letter-spacing:.04em;margin-bottom:6px;">ARTÍCULOS (${mov.items.length})</div>${mov.items.map(it => `<div style="display:flex;justify-content:space-between;gap:8px;font-size:.8rem;color:#cbd5e1;padding:2px 0;"><span>${esc((it.cantidad ? it.cantidad + '× ' : '') + (it.descripcion || '—'))}</span><span style="color:#94a3b8;white-space:nowrap;">${it.precio != null ? rd(it.precio) : ''}</span></div>`).join('')}</div>` : ''}
-            ` : `
-            <label style="font-size:.75rem;color:#94a3b8;grid-column:1/-1;">Nota${inp('pce-desc', mov.description)}</label>
-            `}
-        </div>
-        <div style="display:flex;gap:8px;justify-content:flex-end;align-items:center;margin-top:12px;flex-wrap:wrap;">
-            ${(mov.reviewPending && !cerrada) ? `<button type="button" data-app-fn="pcConfirmMovement" data-arg="${mov.id}" style="margin-right:auto;background:#22c55e;color:#062;border:none;border-radius:7px;padding:8px 14px;font-weight:700;cursor:pointer;">✓ Confirmar revisado</button>` : ''}
-            <button type="button" data-app-fn="pcCancelMovementEdit" style="background:transparent;border:1px solid #475569;color:#cbd5e1;border-radius:7px;padding:8px 14px;cursor:pointer;">${cerrada ? 'Cerrar' : 'Cancelar'}</button>
-            ${cerrada ? '' : `<button type="button" data-app-fn="pcSaveMovementEdit" style="background:#0ea5e9;color:#fff;border:none;border-radius:7px;padding:8px 16px;font-weight:600;cursor:pointer;">Guardar cambios</button>`}
-        </div>
-    </div>`;
-}
-
-function _movementSearchControl(query, missing = null) {
-    return `<div class="pc-search-bar"><div style="position:relative;margin:0 0 10px;">
-        <span aria-hidden="true" style="position:absolute;left:11px;top:50%;transform:translateY(-50%);color:#64748b;display:flex;pointer-events:none;">
-            ${icons.get('search', { size: 17 })}
+function _movementSearchControl(query) {
+    return `<div class="pc-search-bar"><div class="pcn-search-field">
+        <span aria-hidden="true" class="pcn-search-icon">
+            ${shellIcon('search', { size: 17 })}
         </span>
         <input type="search" value="${esc(query)}"
-            class="employee-search-input petty-cash-search-input"
+            class="employee-search-input petty-cash-search-input pcn-search-input"
             aria-label="Buscar movimientos del periodo"
             placeholder="Buscar por número, proveedor, NCF, fecha o monto..."
             data-ui-input="pcSetMovementSearch"
-            style="width:100%;min-height:44px;background:#172033;color:#f8fafc;border:1px solid #334155;border-radius:9px;padding:8px ${query ? '52px' : '12px'} 8px 38px;font-size:.82rem;outline:none;">
+            data-query="${!!query}">
         ${query ? `<button type="button" data-app-fn="pcClearMovementSearch" aria-label="Limpiar búsqueda"
-            style="position:absolute;right:0;top:50%;transform:translateY(-50%);width:44px;height:44px;background:#334155;color:#fff;border:none;border-radius:7px;display:grid;place-items:center;cursor:pointer;">✕</button>` : ''}
+            class="pcn-search-clear">${shellIcon('close')}</button>` : ''}
     </div>
-    ${missing ? `<button type="button" class="pc-missing-receipt-filter" data-app-fn="pcFilterState" data-arg="respaldo" aria-pressed="${missing.active}" title="Mostrar solo gastos sin comprobante">${icons.get('alert-circle', { size: 16 })} Sin comprobante <b>${missing.count}</b></button>` : ''}
+
     </div>`;
 }
 
@@ -2067,21 +1868,21 @@ function _movementSortControls(d, count, totalCount = count) {
     const arrowPath = sort.direction === 'desc'
         ? 'M12 4v14m0 0 5-5m-5 5-5-5'
         : 'M12 20V6m0 0 5 5m-5-5-5 5';
-    return `<div style="display:flex;align-items:flex-end;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:0 0 10px;">
-        <div style="font-size:.72rem;color:#64748b;font-variant-numeric:tabular-nums;">${count === totalCount ? count : `${count} de ${totalCount}`} registro${totalCount === 1 ? '' : 's'}</div>
-        <div style="display:flex;align-items:flex-end;gap:8px;flex:1;justify-content:flex-end;min-width:min(100%,280px);">
-            <label style="display:flex;flex-direction:column;gap:4px;flex:1;max-width:220px;font-size:.62rem;font-weight:800;letter-spacing:.05em;color:#64748b;">
+    return `<div class="pcn-sort-row">
+        <div class="pcn-sort-count">${count === totalCount ? count : `${count} de ${totalCount}`} registro${totalCount === 1 ? '' : 's'}</div>
+        <div class="pcn-sort-controls">
+            <label class="pcn-sort-label">
                 ORDENAR
                 <select aria-label="Ordenar registros" data-ui-change="pcSetMovementSort"
-                    style="width:100%;min-height:38px;background:#263244;color:#f8fafc;border:1px solid #475569;border-radius:8px;padding:7px 30px 7px 10px;font-size:.78rem;font-weight:700;">
+                    class="pcn-sort-select">
                     <option value="recordNumber" ${sort.field === 'recordNumber' ? 'selected' : ''}>Número de registro</option>
                     <option value="invoiceDate" ${sort.field === 'invoiceDate' ? 'selected' : ''}>Fecha de factura</option>
                     <option value="amount" ${sort.field === 'amount' ? 'selected' : ''}>Monto</option>
                 </select>
             </label>
             <button type="button" data-app-fn="pcToggleMovementSortDirection"
-                aria-label="Cambiar dirección del orden" title="Cambiar dirección del orden"
-                style="min-height:38px;background:#06b6d4;color:#06202a;border:none;border-radius:8px;padding:7px 11px;display:inline-flex;align-items:center;justify-content:center;gap:6px;font-size:.72rem;font-weight:850;white-space:nowrap;cursor:pointer;">
+                aria-label="${esc(directionLabel)}; cambiar dirección del orden" title="Cambiar dirección del orden"
+                class="pcn-sort-direction">
                 <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="${arrowPath}"/></svg>
                 ${directionLabel}
             </button>
@@ -2095,136 +1896,9 @@ function _duplicateSummary(movements, duplicatesByMovement) {
         0
     );
     if (!count) return '';
-    return `<div role="status" style="margin:0 0 10px;background:#7c2d12;border:1px solid #fb923c;color:#fff7ed;border-radius:9px;padding:9px 11px;font-size:.76rem;line-height:1.35;">
+    return `<div role="status" class="pcn-duplicate-warning">
         <strong>${count} registro${count === 1 ? '' : 's'} requiere${count === 1 ? '' : 'n'} revisión por posible duplicado.</strong>
         La app no elimina datos automáticamente.
-    </div>`;
-}
-
-function missingReceiptBadge(movement) {
-    return isMissingReceipt(movement) ? '<span class="pc-missing-receipt-badge" data-pc-missing-receipt>Sin comprobante</span>' : '';
-}
-
-function _reviewPendingMovementsTable(
-    movements,
-    cerrada,
-    duplicatesByMovement = new Map()
-) {
-    if (!movements.length) return '';
-    const list = sortPettyCashMovements(movements, {
-        field: 'recordNumber',
-        direction: 'desc'
-    });
-    return `<section data-petty-cash-review-queue
-        style="background:#172033;border:1px solid #f59e0b;border-radius:11px;overflow:hidden;">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:11px 12px;background:#263244;border-bottom:1px solid #475569;">
-            <div>
-                <div style="font-size:.82rem;font-weight:850;color:#f8fafc;">Pendientes de revisión</div>
-                <div style="font-size:.68rem;color:#cbd5e1;margin-top:2px;">Confirma los datos extraídos antes de enviarlos al historial.</div>
-            </div>
-            <span style="min-width:28px;height:28px;padding:0 8px;display:inline-grid;place-items:center;background:#f59e0b;color:#111827;border-radius:999px;font-size:.74rem;font-weight:900;">${list.length}</span>
-        </div>
-        <div class="pc-review-table-shell">
-            <table aria-label="Registros pendientes de revisión"
-                class="pc-review-table"
-                style="width:100%;border-collapse:collapse;font-size:.76rem;">
-                <thead>
-                    <tr style="color:#94a3b8;background:#0f172a;text-align:left;">
-                        <th class="pc-review-record" style="padding:8px 10px;font-size:.62rem;letter-spacing:.05em;">REGISTRO</th>
-                        <th class="pc-review-invoice" style="padding:8px 10px;font-size:.62rem;letter-spacing:.05em;">FACTURA</th>
-                        <th class="pc-review-date" style="padding:8px 10px;font-size:.62rem;letter-spacing:.05em;">FECHA</th>
-                        <th class="pc-review-amount" style="padding:8px 10px;font-size:.62rem;letter-spacing:.05em;text-align:right;">MONTO</th>
-                        <th class="pc-review-actions" style="padding:8px 10px;font-size:.62rem;letter-spacing:.05em;text-align:right;">ACCIÓN</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    ${list.map((movement) => {
-                        const isExpense = movement.type === 'gasto';
-                        const title = isExpense
-                            ? (movement.paidTo || movement.description || 'Gasto por revisar')
-                            : (movement.description || 'Reposición por revisar');
-                        const duplicate = duplicatesByMovement.get(movement.id);
-                        return `<tr data-app-fn="pcOpenMovement" data-arg="${movement.id}"
-                            tabindex="0" role="button" title="Abrir registro para revisar"
-                            style="border-top:1px solid #334155;color:#e2e8f0;cursor:pointer;">
-                            <td class="pc-review-record" style="padding:10px;font-weight:850;color:#38bdf8;font-variant-numeric:tabular-nums;">${formatPettyCashRecordNumber(movement.recordNumber)}</td>
-                            <td class="pc-review-invoice" style="padding:10px;max-width:300px;">
-                                <div style="font-weight:750;color:#f8fafc;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(title)}</div>
-                                <div style="font-size:.66rem;color:#94a3b8;margin-top:2px;">${movement.ncf ? `NCF: ${esc(movement.ncf)}` : esc(movement.category || 'Datos pendientes de confirmar')}</div>
-                                ${duplicate ? '<div style="font-size:.64rem;color:#fdba74;margin-top:3px;">⚠ Posible duplicado</div>' : ''}
-                                ${missingReceiptBadge(movement)}
-                                ${isExpense && receiptBackupState(movement) ? `<div style="margin-top:4px;">${receiptBackupBadge(movement)}</div>` : ''}
-                            </td>
-                            <td class="pc-review-date" style="padding:10px;color:#cbd5e1;white-space:nowrap;">${esc(formatPettyCashDate(receiptDate(movement)))}</td>
-                            <td class="pc-review-amount" style="padding:10px;text-align:right;font-weight:850;color:${isExpense ? '#f87171' : '#34d399'};white-space:nowrap;">${isExpense ? '−' : '+'} ${rd(movement.amount)}</td>
-                            <td class="pc-review-actions" style="padding:8px 10px;">
-                                <div style="display:flex;justify-content:flex-end;align-items:center;gap:6px;">
-                                    <button type="button" data-app-fn="pcOpenMovement" data-arg="${movement.id}" data-app-stop="1"
-                                        aria-label="${cerrada ? 'Ver' : 'Revisar'} registro ${formatPettyCashRecordNumber(movement.recordNumber)}"
-                                        class="pc-review-open"
-                                        style="min-height:34px;background:#06b6d4;color:#06202a;border:none;border-radius:7px;padding:7px 11px;font-size:.72rem;font-weight:850;cursor:pointer;">
-                                        <span class="pc-review-action-icon">${icons.get('edit', { size: 15 })}</span>
-                                        <span class="pc-review-action-label">${cerrada ? 'Ver' : 'Revisar'}</span>
-                                    </button>
-                                    ${cerrada ? '' : `<button type="button" data-app-fn="pcDeleteMovement" data-arg="${movement.id}" data-app-stop="1"
-                                        aria-label="Eliminar registro pendiente" title="Eliminar"
-                                        style="width:34px;height:34px;background:#334155;color:#cbd5e1;border:1px solid #475569;border-radius:7px;display:grid;place-items:center;cursor:pointer;">✕</button>`}
-                                </div>
-                            </td>
-                        </tr>`;
-                    }).join('')}
-                </tbody>
-            </table>
-        </div>
-    </section>`;
-}
-
-function _movementsList(
-    movs,
-    cerrada,
-    requestedSort,
-    duplicatesByMovement = new Map(),
-    activeBatchIds = [],
-    searchQuery = ''
-) {
-    const list = sortPettyCashMovements(movs, requestedSort, { activeBatchIds });
-    if (!list.length) {
-        return searchQuery
-            ? '<div style="color:#94a3b8;background:#172033;border:1px dashed #334155;border-radius:9px;padding:16px;text-align:center;">No encontramos movimientos con esa búsqueda.</div>'
-            : '<div style="color:#64748b;padding:14px 0;">Sin movimientos aún.</div>';
-    }
-    return `<div style="display:flex;flex-direction:column;gap:6px;">
-        ${list.map(m => {
-            const isGasto = m.type === 'gasto';
-            const sign = isGasto ? '−' : '+';
-            const color = isGasto ? '#f87171' : '#34d399';
-            const titulo = isGasto ? (m.paidTo || m.description || 'Gasto') : 'Reposición';
-            const duplicate = duplicatesByMovement.get(m.id);
-            const duplicateLabel = duplicate?.confidence === 'exact' ? 'Coincide con' : 'Se parece a';
-            const duplicateColor = duplicate?.confidence === 'exact' ? '#dc2626' : '#ea580c';
-            return `<div class="pc-legacy-movement" data-app-fn="pcOpenMovement" data-arg="${m.id}" role="button" tabindex="0" title="Ver / editar detalle"
-                style="display:flex;align-items:center;gap:10px;background:#0f172a;border:1px solid #1e293b;border-radius:9px;padding:10px 12px;cursor:pointer;">
-                <div class="pc-legacy-movement-main" style="flex:1;min-width:0;">
-                    <div style="font-weight:600;font-size:.9rem;display:flex;align-items:center;flex-wrap:wrap;gap:4px 6px;">
-                        <span style="font-size:.68rem;color:#38bdf8;font-variant-numeric:tabular-nums;">${formatPettyCashRecordNumber(m.recordNumber)}</span>
-                        <span class="pc-legacy-movement-title">${isGasto ? '🏪' : '💰'} ${esc(titulo)}</span>
-                        ${m.reviewPending ? '<span title="Creado automáticamente — toca para revisar y confirmar" style="font-size:.62rem;background:rgba(245,158,11,.18);color:#fbbf24;border:1px solid rgba(245,158,11,.5);padding:1px 7px;border-radius:999px;font-weight:700;">⚠️ Revisar</span>' : ''}
-                        ${isGasto && m.hasReceipt ? '<span title="Tiene comprobante">🧾</span>' : ''}
-                        ${missingReceiptBadge(m)}
-                        ${isGasto ? receiptBackupBadge(m) : ''}
-                        ${isGasto && m.category ? `<span style="font-size:.68rem;background:#1e293b;border:1px solid #334155;padding:1px 7px;border-radius:999px;color:#94a3b8;">${esc(m.category)}</span>` : ''}
-                    </div>
-                    <div style="font-size:.72rem;color:#64748b;">📅 ${esc(formatPettyCashDate(receiptDate(m)))}${isGasto && m.ncf ? ' · NCF: ' + esc(m.ncf) : ''}${m.description && isGasto && m.paidTo ? ' · ' + esc(m.description) : ''}</div>
-                    ${duplicate ? `<button type="button" data-app-fn="pcOpenDuplicateReference" data-arg="${esc(duplicate.referenceId)}" data-app-stop="1"
-                        title="${esc(duplicate.reason)}. Abrir registro de referencia."
-                        style="margin-top:6px;background:${duplicateColor};border:none;color:#fff;border-radius:999px;padding:4px 8px;font-size:.66rem;font-weight:800;cursor:pointer;">
-                        ⚠ ${duplicateLabel} ${formatPettyCashRecordNumber(duplicate.referenceNumber)} · ${esc(duplicate.referencePeriodLabel)}
-                    </button>` : ''}
-                </div>
-                <div class="pc-legacy-movement-amount" style="font-weight:800;color:${color};white-space:nowrap;">${sign} ${rd(m.amount)}</div>
-                ${cerrada ? '' : `<button type="button" data-app-fn="pcDeleteMovement" data-arg="${m.id}" data-app-stop="1" aria-label="Eliminar" style="background:transparent;border:none;color:#64748b;cursor:pointer;font-size:1rem;padding:4px 6px;">✕</button>`}
-            </div>`;
-        }).join('')}
     </div>`;
 }
 
@@ -2350,7 +2024,333 @@ export async function savePettyCashMovementDraft(form, fields, { periodId = null
     return mov;
 }
 
-export function registerPettyCashGlobals() {
+// REQ-R7A-02: el editor definitivo conserva la validación y persistencia de los borradores.
+function applyMovementEditorFields(mov) {
+    const numOrNull = (id) => { const v = document.getElementById(id)?.value; return (v === '' || v == null) ? null : round2(parseFloat(v)); };
+    const txt = (id) => document.getElementById(id)?.value?.trim() || '';
+    const amount = parseFloat(document.getElementById('pce-amount')?.value);
+    if (!Number.isFinite(amount) || amount <= 0) { Modal.alert({ title: 'Monto inválido', message: 'Ingresa un monto válido mayor que 0.' }); return false; }
+    mov.amount = round2(amount);
+    // Solo se escribe la fecha si la persona la cambió: un gasto con dos fechas distintas conserva las dos.
+    const typedDate = document.getElementById('pce-date')?.value || '';
+    if (typedDate && typedDate !== receiptDate(mov)) { mov.date = typedDate; if (mov.type === 'gasto') mov.fechaEmision = typedDate; }
+    mov.description = txt('pce-desc');
+    if (mov.type === 'gasto') {
+        mov.paidTo = txt('pce-tienda');
+        mov.rncEmisor = txt('pce-rnc');
+        mov.cliente = txt('pce-cliente');
+        mov.rncCliente = txt('pce-rnccli');
+        mov.ncf = txt('pce-ncf');
+        mov.category = document.getElementById('pce-cat')?.value || '';
+        mov.hasReceipt = !!document.getElementById('pce-receipt')?.checked;
+        mov.subtotal = numOrNull('pce-subtotal');
+        mov.itbis = numOrNull('pce-itbis');
+        mov.total = numOrNull('pce-total');
+        if (!mov.fechaEmision) mov.fechaEmision = mov.date; // la fecha de la factura es la de emisión
+        mov.fechaVencimiento = document.getElementById('pce-fvenc')?.value || null;
+        mov.notas = document.getElementById('pce-notas')?.value?.trim() || '';
+        // Datos fiscales que solo trae el editor nuevo: sin el campo, el gasto queda como está.
+        if (document.getElementById('pce-descuento')) mov.descuento = numOrNull('pce-descuento');
+        if (document.getElementById('pce-propina')) mov.propina = numOrNull('pce-propina');
+        if (document.getElementById('pce-exento')) mov.exento = numOrNull('pce-exento');
+        const included = document.getElementById('pce-itbisincl');
+        if (included?.checked) mov.itbisIncluido = true;
+        else if (included && mov.itbisIncluido === true) mov.itbisIncluido = false; // «no se sabe» (null) se respeta
+    }
+    return true;
+}
+
+async function commitEditedReceipt(d, mov) {
+    // Lo que está en espera solo vale para el gasto al que pertenece (nunca se le pone a otro la foto de uno).
+    const stagedForOther = !!d._editPhotoFor && d._editPhotoFor !== mov.id;
+    const pendingPhoto = stagedForOther ? null : d._editPhoto;
+    const pendingCapture = stagedForOther ? null : d._editPhotoCapture;
+    let receiptReadyForBackup = false;
+    // Sustituir la copia local únicamente después de que el usuario guarde.
+    if (pendingPhoto && pendingCapture && mov.type === 'gasto') {
+        try {
+            await saveLocalReceiptCapture(mov.id, pendingCapture, {
+                periodId: mov.periodId,
+                projectId: mov.projectId,
+                queueStatus: 'confirmed',
+                ocrStatus: 'pending',
+                userConfirmedAt: Date.now()
+            });
+            mov.receiptStatus = 'local';
+            mov.receiptStorage = 'local-only';
+            mov.receiptKind = pendingCapture.receiptKind;
+            mov.receiptMimeType = pendingCapture.originalType;
+            mov.receiptPageCount = pendingCapture.pageCount;
+            mov.hasReceipt = true;
+            mov.updatedAt = Date.now();
+            // Los recuadros de la foto enderezada se escriben junto con ella, no antes (ni si la foto no se guardó).
+            if (d._editBoxes && !stagedForOther) applyStagedBoxes(mov, d._editBoxes);
+            receiptReadyForBackup = true;
+        } catch (e) {
+            console.warn('⚠️ saveReceipt local (edit):', e);
+            Modal.alert({ title: 'Comprobante', message: 'Los cambios se guardaron, pero el comprobante no se pudo guardar localmente.' });
+        }
+    } else if (mov.receiptStatus) {
+        try {
+            await indexedDBService.updateReceiptJob(mov.id, {
+                queueStatus: 'confirmed',
+                userConfirmedAt: Date.now()
+            });
+            receiptReadyForBackup = true;
+        } catch (e) {
+            console.warn('confirm existing receipt after edit', e);
+        }
+    }
+    return receiptReadyForBackup;
+}
+
+async function persistReviewedMovement(d, mov, period, wasPending) {
+    if (wasPending) {
+        const project = d.projects.find(item => item.id === (mov.projectId || period.projectId));
+        if (project) await saveProject(project, null, 'receipt-confirm');
+    }
+    await saveMovement(mov, 'Movimiento actualizado', wasPending || mov.receiptStatus ? 'receipt-confirm' : 'manual');
+}
+
+function openNextMovementAfterSave(mov) {
+    const wide = typeof window.matchMedia === 'function' && window.matchMedia('(min-width: 960px)').matches;
+    if (wide) {
+        const ids = attentionQueueIds(pc().periods.find(item => item.id === mov.periodId)).filter(id => id !== mov.id);
+        const order = pc().movements.map(item => item.id);
+        const next = ids.find(id => order.indexOf(id) > order.indexOf(mov.id)) || ids[0];
+        if (next) { window.pcOpenMovement(next); return; }
+    }
+    requestEditorFocus(mov.id, false);
+}
+
+// La URL local pertenece al visor hasta que se cierre el diálogo.
+async function resolveViewerReceipt(movId, owner) {
+    const rec = await indexedDBService.getReceipt(movId);
+    let source = null;
+    let sourceIsPreview = false;
+    let remoteError = null;
+    let mimeType = rec?.originalType || rec?.originalBlob?.type || null;
+    if (rec?.originalBlob) {
+        if (mimeType === 'application/pdf') {
+            owner.objectUrl = URL.createObjectURL(rec.originalBlob);
+            source = owner.objectUrl;
+        } else {
+            source = await blobToDataUrl(rec.originalBlob);
+        }
+    }
+    if (!source && auth?.currentUser && APP_CONFIG?.RECEIPT_UPLOAD_URL) {
+        try {
+            const idToken = await auth.currentUser.getIdToken();
+            const remote = await lookupReceiptBackup({
+                url: APP_CONFIG.RECEIPT_UPLOAD_URL,
+                idToken,
+                txId: movId
+            });
+            source = remote.signedUrl || null;
+            mimeType = remote.receipt?.mime_type || mimeType;
+        } catch (error) {
+            remoteError = error;
+        }
+    }
+    if (!source) {
+        source = rec?.dataUrl || rec?.previewDataUrl || null;
+        sourceIsPreview = !!source && source === rec?.previewDataUrl;
+    }
+    if (!source) throw remoteError || new Error('Comprobante no disponible');
+    return { rec, source, sourceIsPreview, mimeType };
+}
+
+async function showViewerReceipt({ rec, source, sourceIsPreview, mimeType }) {
+    const safePreviewUrl = _safeReceiptUrl(rec?.previewDataUrl);
+    const safeSourceUrl = _safeReceiptUrl(source);
+    if (!safeSourceUrl && !(mimeType === 'application/pdf' && sourceIsPreview && safePreviewUrl)) throw new Error('URL de comprobante inválida');
+    if (mimeType === 'application/pdf') {
+        await Modal.alert({
+            title: 'Comprobante PDF',
+            message: html`<div class="pcn-receipt-modal">
+                ${safePreviewUrl ? html`<img src="${safePreviewUrl}" alt="Vista previa del PDF" class="pcn-receipt-preview">` : ''}
+                ${sourceIsPreview
+                    ? html`<div class="pcn-receipt-notice">Vista previa local. Conéctate para abrir el PDF original.</div>`
+                    : html`<a href="${safeSourceUrl}" target="_blank" rel="noopener" class="pcn-receipt-open">Abrir PDF original</a>`}
+            </div>`
+        });
+
+    } else {
+        Modal.alert({
+            title: 'Comprobante',
+            message: html`<img src="${safeSourceUrl}" alt="Comprobante" class="pcn-receipt-image">`
+        });
+    }
+}
+
+async function prepareRescanReceipt(d, movId, user) {
+    let prepared = d._editPhotoCapture
+        ? {
+            fileDataUrl: d._editPhotoCapture.processingDataUrl,
+            mimeType: d._editPhotoCapture.processingMimeType,
+            fileName: d._editPhotoCapture.originalName
+        }
+        : null;
+    if (!prepared) {
+        // Solo el original sirve para leer: la miniatura de 480 px hace que el lector falle en montos y totales.
+        const found = await resolveReceiptOriginal({
+            txId: movId,
+            getReceipt: (id) => indexedDBService.getReceipt(id),
+            lookup: APP_CONFIG?.RECEIPT_UPLOAD_URL
+                ? async (id) => lookupReceiptBackup({ url: APP_CONFIG.RECEIPT_UPLOAD_URL, idToken: await user.getIdToken(), txId: id })
+                : null
+        });
+        if (!found.ok) {
+            Modal.alert({ title: 'Re-escanear', message: 'No se pudo obtener la foto original (hace falta conexión para bajarla del respaldo). La miniatura no sirve para leer la factura.' });
+            return null;
+        }
+        try {
+            if (found.dataUrl) {
+                prepared = { fileDataUrl: found.dataUrl, mimeType: found.type, fileName: found.name || 'factura.jpg' };
+            } else {
+                prepared = await prepareReceiptForOcr(found.blob, { maxWidth: cameraProfile(state.settings).ocrMaxWidth });
+                prepared.fileName = found.name || prepared.fileName;
+            }
+        } catch {
+            Modal.alert({ title: 'Re-escanear', message: 'No se pudo preparar la foto para leerla.' });
+            return null;
+        }
+    }
+    if (!prepared?.fileDataUrl) { Modal.alert({ title: 'Re-escanear', message: 'No hay un comprobante para escanear. Agrega o cambia el archivo primero.' }); return null; }
+    return prepared;
+}
+
+function applyRescanResult(d, mov, normalized) {
+
+    const before = { ...mov };
+    const savedOcrBoxes = mov.ocrBoxes;
+    applyReceiptOcrToMovement(mov, normalized);
+    if (d._editBoxes) {
+        // La foto enderezada aún no se guardó: sus recuadros esperan con ella. Los nuevos del lector
+        // ganan sobre los pasados de la foto vieja, y la foto vigente conserva los suyos hasta confirmar.
+        const fresh = mov.ocrBoxes && mov.ocrBoxes !== savedOcrBoxes ? mov.ocrBoxes : d._editBoxes.ocrBoxes;
+        d._editBoxes = { ...d._editBoxes, ocrBoxes: fresh };
+        if (savedOcrBoxes === undefined) delete mov.ocrBoxes; else mov.ocrBoxes = savedOcrBoxes;
+    }
+    mov.reviewPending = true;
+    mov.localDraft = true;
+    mov.updatedAt = Date.now();
+    d._rescanStatus = null;
+    d._rescanResult = rescanSummary(before, mov, normalized.got);
+    // Lo que el lector cambió gana sobre lo escrito antes de volver a leer.
+    if (d._editorUi?.draft) {
+        const draft = { ...d._editorUi.draft };
+        d._rescanResult.keys.forEach((key) => { delete draft[key]; });
+        d._editorUi = { ...d._editorUi, draft };
+    }
+}
+
+async function reportRescanError(movId, e) {
+    console.warn('rescan OCR:', e);
+    const rec = await indexedDBService.getReceipt(movId).catch(() => null);
+    const retry = receiptRetryState(rec?.attempts, {
+        online: typeof navigator === 'undefined' || navigator.onLine !== false
+    });
+    await indexedDBService.updateReceiptJob(movId, {
+        ...retry,
+        ocrStatus: 'failed',
+        lastError: e.message || 'Error de OCR'
+    }).catch(() => null);
+    getReceiptQueueProcessor().scheduleNextRetry().catch(() => null);
+    await refreshReceiptQueueSummary();
+    pc()._rescanStatus = null;
+    pc()._rescanResult = { tone: 'error', text: 'No se pudo leer la factura. Revisa la conexión y vuelve a intentarlo.', keys: [] };
+    window.render?.();
+    Modal.alert({ title: 'Re-escanear', message: 'No se pudo escanear. (' + (e.message || '') + ')' });
+}
+
+function addCashSummarySheets(wb, sheets, tableHeaderStyle) {
+    // Hoja 1: Resumen
+    const resumenSheet = wb.addWorksheet('Resumen');
+    resumenSheet.addRows(sheets.resumen);
+    resumenSheet.getColumn(1).width = 24;
+    resumenSheet.getColumn(2).width = 30;
+    resumenSheet.getRow(1).font = { bold: true, size: 14, color: { argb: 'FF0F172A' } };
+
+    // Hoja 2: Beneficiarios (Fecha, Beneficiario/Comercio, Categoría, Monto)
+    const benefSheet = wb.addWorksheet('Beneficiarios');
+    benefSheet.addRows(sheets.beneficiarios);
+    benefSheet.columns = [
+        { width: 14 }, // Fecha
+        { width: 36 }, // Beneficiario/Comercio
+        { width: 22 }, // Categoría
+        { width: 18 }  // Monto
+    ];
+    benefSheet.getRow(1).height = 24;
+    benefSheet.getRow(1).eachCell(c => { c.style = tableHeaderStyle; });
+}
+
+function addCashMovementSheets(wb, sheets, tableHeaderStyle) {
+    // Hoja 3: Movimientos completos
+    const movSheet = wb.addWorksheet('Movimientos');
+    movSheet.addRows(sheets.movimientos);
+    movSheet.columns = [
+        { width: 14 }, // Fecha
+        { width: 14 }, // Tipo
+        { width: 30 }, // Tienda/Proveedor
+        { width: 18 }, // Categoría
+        { width: 35 }, // Descripción
+        { width: 16 }, // NCF
+        { width: 16 }, // RNC emisor
+        { width: 22 }, // Cliente
+        { width: 16 }, // RNC cliente
+        { width: 14 }, // Subtotal
+        { width: 14 }, // ITBIS
+        { width: 14 }, // Total
+        { width: 14 }, // Monto
+        { width: 14 }, // Comprobante
+        { width: 12 }  // Por revisar
+    ];
+    movSheet.getRow(1).height = 24;
+    movSheet.getRow(1).eachCell(c => { c.style = tableHeaderStyle; });
+
+    // Hoja 4: Artículos (si existen)
+    if (sheets.items && sheets.items.length > 1) {
+        const itemsSheet = wb.addWorksheet('Artículos');
+        itemsSheet.addRows(sheets.items);
+        itemsSheet.columns = [
+            { width: 14 }, // Fecha
+            { width: 28 }, // Tienda
+            { width: 32 }, // Artículo
+            { width: 12 }, // Cantidad
+            { width: 14 }  // Precio
+        ];
+        itemsSheet.getRow(1).height = 24;
+        itemsSheet.getRow(1).eachCell(c => { c.style = tableHeaderStyle; });
+    }
+}
+
+function populateCashWorkbook(wb, sheets) {
+    // Estilos comunes
+    const tableHeaderStyle = {
+        font: { bold: true, color: { argb: 'FFFFFFFF' } },
+        fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } },
+        alignment: { vertical: 'middle', horizontal: 'center' }
+    };
+    addCashSummarySheets(wb, sheets, tableHeaderStyle);
+    addCashMovementSheets(wb, sheets, tableHeaderStyle);
+}
+
+function reflectScannedDraft(f) {
+    // El re-render puede preservar los inputs existentes (no reescribe .value);
+    // los seteamos directo tras el frame de render para garantizar que se vean.
+    setTimeout(() => {
+        const setVal = (id, v) => { const el = document.getElementById(id); if (el && v != null && v !== '') el.value = String(v); };
+        setVal('pc-amount', f.amount);
+        setVal('pc-tienda', f.paidTo);
+        setVal('pc-desc', f.description);
+        setVal('pc-date', f.date);
+        const cat = document.getElementById('pc-cat');
+        if (cat && f.category) cat.value = f.category;
+    }, 60);
+}
+
+function registerCashSyncGlobals() {
     window.startPettyCashSync = startPettyCashSync;
     window.activatePettyCashSync = activatePettyCashSync;
     window.schedulePettyCashIdleStop = schedulePettyCashIdleStop;
@@ -2378,7 +2378,9 @@ export function registerPettyCashGlobals() {
 
     // Cargar datos locales (IndexedDB) al arrancar, aun sin sesión (offline-safe).
     loadPettyCashLocal();
-    // Al volver la conexión: reintentar datos, OCR y comprobantes heredados.
+}
+
+function registerCashLifecycle() {
     if (typeof window !== 'undefined' && !window._pcOnlineHooked) {
         window._pcOnlineHooked = true;
         window.addEventListener('online', () => {
@@ -2426,7 +2428,9 @@ export function registerPettyCashGlobals() {
             });
         }
     }
+}
 
+function registerCashSearchGlobals() {
     window.pcContinueReceiptQueue = () => processPendingReceiptJobs({ force: true });
 
     window.pcSetMovementSort = (field) => {
@@ -2465,9 +2469,11 @@ export function registerPettyCashGlobals() {
             + DEFAULT_PETTY_CASH_PAGE_SIZE;
         window.render?.();
     };
+}
 
+function registerCashProjectNavigation() {
     window.pcNewProject = async () => {
-        const name = (await Modal.prompt({ title: '🏗️ Nuevo proyecto / obra', message: 'Nombre del proyecto u obra:', placeholder: 'Ej. Torre A', confirmText: 'Crear' }) || '').trim();
+        const name = (await Modal.prompt({ title: 'Nuevo proyecto / obra', message: 'Nombre del proyecto u obra:', placeholder: 'Ej. Torre A', confirmText: 'Crear' }) || '').trim();
         if (!name) return;
         const d = pc();
         const p = { id: uid('proj'), name, status: 'activo', createdBy: 'app', updatedAt: Date.now() };
@@ -2509,7 +2515,7 @@ export function registerPettyCashGlobals() {
         d.selectedPeriodId = null;
         d.movementSearchQuery = '';
         if (d.screenFilter === 'respaldo') d.screenFilter = 'todos';
-        d.form = null; d.periodForm = null; d.editMov = null;
+        d.form = null; d.periodForm = null; d.editMov = null; closeEditorState();
         persist(); refreshLiveMovementScope(); window.render?.();
         const active = resolveActivePeriod(d.periods);
         if (active?.id && active.status === 'cerrada') {
@@ -2517,13 +2523,14 @@ export function registerPettyCashGlobals() {
                 .catch((error) => console.warn('petty cash history load', error));
         }
     };
+}
 
-    // RNC de la empresa y aviso de facturas de consumo (PettyCashProjectFiscal.js).
+function registerCashProjectManagement() {
     window.pcEditProjectFiscal = () => {
         const proj = currentProject();
         if (!proj) return;
         const modal = new Modal({
-            title: '🧾 Datos fiscales del proyecto',
+            title: 'Datos fiscales del proyecto',
             subtitle: proj.name || '',
             content: projectFiscalFormHTML(proj),
             size: 'small',
@@ -2551,7 +2558,7 @@ export function registerPettyCashGlobals() {
     window.pcEditProject = async () => {
         const proj = currentProject();
         if (!proj) return;
-        const name = (await Modal.prompt({ title: '✏️ Renombrar proyecto', message: 'Nuevo nombre del proyecto:', defaultValue: proj.name, confirmText: 'Guardar' }) || '').trim();
+        const name = (await Modal.prompt({ title: 'Renombrar proyecto', message: 'Nuevo nombre del proyecto:', defaultValue: proj.name, confirmText: 'Guardar' }) || '').trim();
         if (!name) return;
         proj.name = name; proj.updatedAt = Date.now();
         persist(); saveProject(proj, 'Proyecto renombrado'); window.render?.();
@@ -2562,7 +2569,7 @@ export function registerPettyCashGlobals() {
         const proj = currentProject();
         if (!proj) return;
         const pers = periodsOfProject(d.periods, proj.id);
-        const ok = await Modal.confirm({ title: '🗑️ Eliminar proyecto', message: `¿Eliminar el proyecto "${proj.name}"${pers.length ? ` y sus ${pers.length} periodo(s)` : ''}? No se puede deshacer.`, confirmText: 'Eliminar', cancelText: 'Cancelar', type: 'danger' });
+        const ok = await Modal.confirm({ title: 'Eliminar proyecto', message: `¿Eliminar el proyecto "${proj.name}"${pers.length ? ` y sus ${pers.length} periodo(s)` : ''}? No se puede deshacer.`, confirmText: 'Eliminar', cancelText: 'Cancelar', type: 'danger' });
         if (!ok) return;
         // cascada: movimientos + periodos del proyecto
         d.movements.filter(m => m.projectId === proj.id).forEach(m => {
@@ -2574,14 +2581,16 @@ export function registerPettyCashGlobals() {
         d.movements = d.movements.filter(m => m.projectId !== proj.id);
         d.periods = d.periods.filter(p => p.projectId !== proj.id);
         d.projects = d.projects.filter(p => p.id !== proj.id);
-        d.selectedProjectId = null; d.selectedPeriodId = null; d.form = null; d.periodForm = null; d.editMov = null;
+        d.selectedProjectId = null; d.selectedPeriodId = null; d.form = null; d.periodForm = null; d.editMov = null; closeEditorState();
         persist(); refreshLiveMovementScope(); window.render?.();
     };
+}
 
+function registerCashPeriodNavigation() {
     window.pcNewPeriod = async () => {
         const proj = currentProject();
         if (!proj) return;
-        const label = (await Modal.prompt({ title: '💵 Nuevo periodo de caja', message: 'Etiqueta del periodo:', placeholder: 'Ej. Quincena 1 - Enero', confirmText: 'Crear' }) || '').trim();
+        const label = (await Modal.prompt({ title: 'Nuevo periodo de caja', message: 'Etiqueta del periodo:', placeholder: 'Ej. Quincena 1 - Enero', confirmText: 'Crear' }) || '').trim();
         if (!label) return;
         const d = pc();
         const per = { id: uid('per'), projectId: proj.id, label, status: 'abierta', openingDate: today(), closingDate: null, createdBy: 'app', updatedAt: Date.now() };
@@ -2590,7 +2599,7 @@ export function registerPettyCashGlobals() {
         d.movementSearchQuery = '';
         if (d.screenFilter === 'respaldo') d.screenFilter = 'todos';
         d.movementVisibleCount = DEFAULT_PETTY_CASH_PAGE_SIZE;
-        d.form = null; d.periodForm = null; d.editMov = null;
+        d.form = null; d.periodForm = null; d.editMov = null; closeEditorState();
         persist(); savePeriod(per, 'Periodo creado'); refreshLiveMovementScope(); window.render?.();
     };
 
@@ -2600,7 +2609,7 @@ export function registerPettyCashGlobals() {
         d.movementSearchQuery = '';
         if (d.screenFilter === 'respaldo') d.screenFilter = 'todos';
         d.movementVisibleCount = DEFAULT_PETTY_CASH_PAGE_SIZE;
-        d.form = null; d.periodForm = null; d.editMov = null;
+        d.form = null; d.periodForm = null; d.editMov = null; closeEditorState();
         persist(); refreshLiveMovementScope(); window.render?.();
         return loadHistoricalPeriodMovements(id)
             .catch((error) => console.warn('petty cash history load', error));
@@ -2608,7 +2617,7 @@ export function registerPettyCashGlobals() {
 
     window.pcEditPeriod = () => {
         if (!currentPeriod()) return;
-        pc().periodForm = true; pc().form = null; pc().editMov = null;
+        pc().periodForm = true; pc().form = null; pc().editMov = null; closeEditorState();
         window.render?.();
     };
     window.pcCancelPeriodEdit = () => { pc().periodForm = null; window.render?.(); };
@@ -2624,13 +2633,15 @@ export function registerPettyCashGlobals() {
         pc().periodForm = null;
         persist(); savePeriod(period, 'Periodo actualizado'); window.render?.();
     };
+}
 
+function registerCashMovementForm() {
     window.pcDeletePeriod = async () => {
         const d = pc();
         const period = currentPeriod();
         if (!period) return;
         const movs = movementsOfPeriod(d.movements, period.id);
-        const ok = await Modal.confirm({ title: '🗑️ Eliminar periodo', message: `¿Eliminar el periodo "${period.label}"${movs.length ? ` y sus ${movs.length} movimiento(s)` : ''}? No se puede deshacer.`, confirmText: 'Eliminar', cancelText: 'Cancelar', type: 'danger' });
+        const ok = await Modal.confirm({ title: 'Eliminar periodo', message: `¿Eliminar el periodo "${period.label}"${movs.length ? ` y sus ${movs.length} movimiento(s)` : ''}? No se puede deshacer.`, confirmText: 'Eliminar', cancelText: 'Cancelar', type: 'danger' });
         if (!ok) return;
         movs.forEach(m => {
             if (m.receiptStatus) discardMovementReceipt(m.id).then(drainPendingReceiptDeletes, (e) => console.warn('delete receipt', e));
@@ -2639,7 +2650,7 @@ export function registerPettyCashGlobals() {
         removePeriodDoc(period.id);
         d.movements = d.movements.filter(m => m.periodId !== period.id);
         d.periods = d.periods.filter(p => p.id !== period.id);
-        d.selectedPeriodId = null; d.periodForm = null; d.form = null; d.editMov = null;
+        d.selectedPeriodId = null; d.periodForm = null; d.form = null; d.editMov = null; closeEditorState();
         persist(); refreshLiveMovementScope(); window.render?.();
     };
 
@@ -2652,7 +2663,7 @@ export function registerPettyCashGlobals() {
             category: CATEGORIAS[0],
             hasReceipt: false
         };
-        pc().periodForm = null; pc().editMov = null;
+        pc().periodForm = null; pc().editMov = null; closeEditorState();
         window.render?.();
     };
     window.pcCancelForm = async () => {
@@ -2679,7 +2690,9 @@ export function registerPettyCashGlobals() {
         try { return await savePettyCashMovementDraft(form, fields); }
         catch (error) { Modal.alert({ title: 'Gasto', message: error.message }); }
     };
+}
 
+function registerCashMovementNavigation() {
     window.pcOpenMovement = (movId) => {
         pc().editMov = movId;
         pc().form = null;
@@ -2688,7 +2701,8 @@ export function registerPettyCashGlobals() {
         pc()._editPhotoCapture = null;
         pc()._rescanStatus = null;
         openEditorState(movId);
-        if (newPettyCashScreen()) repaintEditor(); else window.render?.();
+        repaintEditor();
+        requestEditorFocus(movId, true);
     };
     window.pcOpenDuplicateReference = (movId) => {
         const d = pc();
@@ -2708,17 +2722,21 @@ export function registerPettyCashGlobals() {
         loadHistoricalPeriodMovements(movement.periodId)
             .catch((error) => console.warn('petty cash history load', error));
         window.render?.();
+        requestEditorFocus(movement.id, true);
     };
     window.pcCancelMovementEdit = () => {
+        const previous = pc().editMov;
         pc().editMov = null;
         pc()._editPhoto = null;
         pc()._editPhotoCapture = null;
         pc()._rescanStatus = null;
         closeEditorState();
         window.render?.();
+        if (previous) requestEditorFocus(previous, false);
     };
+}
 
-    // Acciones del editor nuevo. Antes de repintar se guarda lo escrito para no perderlo.
+function registerCashBoxActions() {
     const editorAct = (name) => (arg) => {
         const d = pc();
         const mov = editingMovement();
@@ -2764,7 +2782,9 @@ export function registerPettyCashGlobals() {
         delete rest[key];
         await writeManualBoxes(mov, rest);
     };
-    // Zoom, arrastre y divisor de la foto: la vista vive en el estado del editor y no repinta mientras se mueve.
+}
+
+function registerCashViewerActions() {
     if (typeof document !== 'undefined' && !_photoViewer) {
         _photoViewer = attachPhotoViewer({
             doc: document,
@@ -2818,7 +2838,9 @@ export function registerPettyCashGlobals() {
         window.render?.();
         setTimeout(() => document.getElementById(id)?.focus?.(), 0);
     };
-    // Gasto con dos fechas distintas: se guarda la que la persona elija, en las dos claves.
+}
+
+function registerCashEditorCorrections() {
     window.pcEditorPickDate = async (which) => {
         const d = pc();
         const mov = editingMovement();
@@ -2867,8 +2889,9 @@ export function registerPettyCashGlobals() {
         d._editorUi = { ...ui, draft };
         if (changed) window.render?.();
     };
-    // Al entrar a un dato que tiene recuadro en la foto, ese pasa a ser el activo.
-    // Descargar o compartir la foto que se está viendo.
+}
+
+function registerCashFileActions() {
     const editorFile = () => {
         const d = pc();
         const mov = editingMovement();
@@ -2903,7 +2926,9 @@ export function registerPettyCashGlobals() {
         persist();
         window.render?.();
     };
-    // Ir al registro anterior/siguiente que pide atención (desde fuera de la cola salta al primero/último).
+}
+
+function registerCashReviewNavigation() {
     window.pcEditorQueue = (direction) => {
         const mov = editingMovement();
         const ids = attentionQueueIds(pc().periods.find((item) => item.id === mov?.periodId));
@@ -2922,34 +2947,9 @@ export function registerPettyCashGlobals() {
         pc()._editorUi = { ...ui, field: key, draft: readEditorDraft(document) };
         repaintEditor();
     };
+}
 
-    window.pcConfirmMovement = async (movId) => {
-        const d = pc();
-        const mov = d.movements.find(m => m.id === movId);
-        if (!mov) return;
-        const period = d.periods.find((item) => item.id === mov.periodId);
-        const project = d.projects.find((item) => item.id === (mov.projectId || period?.projectId));
-        mov.reviewPending = false;
-        delete mov.localDraft;
-        mov.updatedAt = Date.now();
-        persist();
-        if (project) await saveProject(project, null, 'receipt-confirm');
-        await saveMovement(mov, 'Movimiento confirmado', 'receipt-confirm');
-        window.render?.();
-        if (mov.receiptStatus) {
-            try {
-                await indexedDBService.updateReceiptJob(movId, {
-                    queueStatus: 'confirmed',
-                    userConfirmedAt: Date.now()
-                });
-                await refreshReceiptQueueSummary();
-                uploadPendingReceipts().catch((error) => console.warn('receipt backup after confirm', error));
-            } catch (e) {
-                console.warn('confirm receipt job', e);
-            }
-        }
-    };
-
+function registerCashExport() {
     window.pcExportExcel = async () => {
         const proj = currentProject();
         const period = currentPeriod();
@@ -2963,69 +2963,7 @@ export function registerPettyCashGlobals() {
             const sheets = buildPeriodSheets(proj, period, movs);
             const wb = new ExcelJS.Workbook();
 
-            // Estilos comunes
-            const tableHeaderStyle = {
-                font: { bold: true, color: { argb: 'FFFFFFFF' } },
-                fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } },
-                alignment: { vertical: 'middle', horizontal: 'center' }
-            };
-
-            // Hoja 1: Resumen
-            const resumenSheet = wb.addWorksheet('Resumen');
-            resumenSheet.addRows(sheets.resumen);
-            resumenSheet.getColumn(1).width = 24;
-            resumenSheet.getColumn(2).width = 30;
-            resumenSheet.getRow(1).font = { bold: true, size: 14, color: { argb: 'FF0F172A' } };
-
-            // Hoja 2: Beneficiarios (Fecha, Beneficiario/Comercio, Categoría, Monto)
-            const benefSheet = wb.addWorksheet('Beneficiarios');
-            benefSheet.addRows(sheets.beneficiarios);
-            benefSheet.columns = [
-                { width: 14 }, // Fecha
-                { width: 36 }, // Beneficiario/Comercio
-                { width: 22 }, // Categoría
-                { width: 18 }  // Monto
-            ];
-            benefSheet.getRow(1).height = 24;
-            benefSheet.getRow(1).eachCell(c => { c.style = tableHeaderStyle; });
-
-            // Hoja 3: Movimientos completos
-            const movSheet = wb.addWorksheet('Movimientos');
-            movSheet.addRows(sheets.movimientos);
-            movSheet.columns = [
-                { width: 14 }, // Fecha
-                { width: 14 }, // Tipo
-                { width: 30 }, // Tienda/Proveedor
-                { width: 18 }, // Categoría
-                { width: 35 }, // Descripción
-                { width: 16 }, // NCF
-                { width: 16 }, // RNC emisor
-                { width: 22 }, // Cliente
-                { width: 16 }, // RNC cliente
-                { width: 14 }, // Subtotal
-                { width: 14 }, // ITBIS
-                { width: 14 }, // Total
-                { width: 14 }, // Monto
-                { width: 14 }, // Comprobante
-                { width: 12 }  // Por revisar
-            ];
-            movSheet.getRow(1).height = 24;
-            movSheet.getRow(1).eachCell(c => { c.style = tableHeaderStyle; });
-
-            // Hoja 4: Artículos (si existen)
-            if (sheets.items && sheets.items.length > 1) {
-                const itemsSheet = wb.addWorksheet('Artículos');
-                itemsSheet.addRows(sheets.items);
-                itemsSheet.columns = [
-                    { width: 14 }, // Fecha
-                    { width: 28 }, // Tienda
-                    { width: 32 }, // Artículo
-                    { width: 12 }, // Cantidad
-                    { width: 14 }  // Precio
-                ];
-                itemsSheet.getRow(1).height = 24;
-                itemsSheet.getRow(1).eachCell(c => { c.style = tableHeaderStyle; });
-            }
+            populateCashWorkbook(wb, sheets);
 
             const buffer = await wb.xlsx.writeBuffer();
             const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
@@ -3046,8 +2984,9 @@ export function registerPettyCashGlobals() {
             Modal.alert({ title: 'Excel', message: 'No se pudo generar el Excel. (' + (e.message || '') + ')' });
         }
     };
+}
 
-    // Re-escanear con IA un comprobante existente (desde el detalle).
+function registerCashRescan() {
     window.pcRescanReceipt = async (movId) => {
         const url = APP_CONFIG && APP_CONFIG.OCR_WEBHOOK_URL;
         const user = auth && auth.currentUser;
@@ -3056,42 +2995,11 @@ export function registerPettyCashGlobals() {
         const d = pc();
         const mov = d.movements.find(m => m.id === movId);
         if (!mov) return;
-        let prepared = d._editPhotoCapture
-            ? {
-                fileDataUrl: d._editPhotoCapture.processingDataUrl,
-                mimeType: d._editPhotoCapture.processingMimeType,
-                fileName: d._editPhotoCapture.originalName
-            }
-            : null;
-        if (!prepared) {
-            // Solo el original sirve para leer: la miniatura de 480 px hace que el lector falle en montos y totales.
-            const found = await resolveReceiptOriginal({
-                txId: movId,
-                getReceipt: (id) => indexedDBService.getReceipt(id),
-                lookup: APP_CONFIG?.RECEIPT_UPLOAD_URL
-                    ? async (id) => lookupReceiptBackup({ url: APP_CONFIG.RECEIPT_UPLOAD_URL, idToken: await user.getIdToken(), txId: id })
-                    : null
-            });
-            if (!found.ok) {
-                Modal.alert({ title: 'Re-escanear', message: 'No se pudo obtener la foto original (hace falta conexión para bajarla del respaldo). La miniatura no sirve para leer la factura.' });
-                return;
-            }
-            try {
-                if (found.dataUrl) {
-                    prepared = { fileDataUrl: found.dataUrl, mimeType: found.type, fileName: found.name || 'factura.jpg' };
-                } else {
-                    prepared = await prepareReceiptForOcr(found.blob, { maxWidth: cameraProfile(state.settings).ocrMaxWidth });
-                    prepared.fileName = found.name || prepared.fileName;
-                }
-            } catch {
-                Modal.alert({ title: 'Re-escanear', message: 'No se pudo preparar la foto para leerla.' });
-                return;
-            }
-        }
-        if (!prepared?.fileDataUrl) { Modal.alert({ title: 'Re-escanear', message: 'No hay un comprobante para escanear. Agrega o cambia el archivo primero.' }); return; }
-        d._rescanStatus = '⏳ Escaneando...';
+        const prepared = await prepareRescanReceipt(d, movId, user);
+        if (!prepared) return;
+        d._rescanStatus = 'Escaneando…';
         d._rescanResult = null;
-        if (newPettyCashScreen()) d._editorUi = { ...editorUi(), draft: readEditorDraft(document) };
+        d._editorUi = { ...editorUi(), draft: readEditorDraft(document) };
         window.render?.();
         try {
             await indexedDBService.updateReceiptJob(movId, {
@@ -3108,27 +3016,7 @@ export function registerPettyCashGlobals() {
                 fileName: prepared.fileName
             });
             const normalized = normalizeReceiptOcr(data, CATEGORIAS);
-            const before = { ...mov };
-            const savedOcrBoxes = mov.ocrBoxes;
-            applyReceiptOcrToMovement(mov, normalized);
-            if (d._editBoxes) {
-                // La foto enderezada aún no se guardó: sus recuadros esperan con ella. Los nuevos del lector
-                // ganan sobre los pasados de la foto vieja, y la foto vigente conserva los suyos hasta confirmar.
-                const fresh = mov.ocrBoxes && mov.ocrBoxes !== savedOcrBoxes ? mov.ocrBoxes : d._editBoxes.ocrBoxes;
-                d._editBoxes = { ...d._editBoxes, ocrBoxes: fresh };
-                if (savedOcrBoxes === undefined) delete mov.ocrBoxes; else mov.ocrBoxes = savedOcrBoxes;
-            }
-            mov.reviewPending = true;
-            mov.localDraft = true;
-            mov.updatedAt = Date.now();
-            d._rescanStatus = null;
-            d._rescanResult = rescanSummary(before, mov, normalized.got);
-            // Lo que el lector cambió gana sobre lo escrito antes de volver a leer.
-            if (d._editorUi?.draft) {
-                const draft = { ...d._editorUi.draft };
-                d._rescanResult.keys.forEach((key) => { delete draft[key]; });
-                d._editorUi = { ...d._editorUi, draft };
-            }
+            applyRescanResult(d, mov, normalized);
             await indexedDBService.updateReceiptJob(movId, {
                 queueStatus: 'awaiting-review',
                 ocrStatus: normalized.got ? 'extracted' : 'needs-review',
@@ -3141,26 +3029,12 @@ export function registerPettyCashGlobals() {
             await saveMovementLocal(mov, 'receipt-ocr');
             window.render?.();
         } catch (e) {
-            console.warn('rescan OCR:', e);
-            const rec = await indexedDBService.getReceipt(movId).catch(() => null);
-            const retry = receiptRetryState(rec?.attempts, {
-                online: typeof navigator === 'undefined' || navigator.onLine !== false
-            });
-            await indexedDBService.updateReceiptJob(movId, {
-                ...retry,
-                ocrStatus: 'failed',
-                lastError: e.message || 'Error de OCR'
-            }).catch(() => null);
-            getReceiptQueueProcessor().scheduleNextRetry().catch(() => null);
-            await refreshReceiptQueueSummary();
-            pc()._rescanStatus = null;
-            pc()._rescanResult = { tone: 'error', text: 'No se pudo leer la factura. Revisa la conexión y vuelve a intentarlo.', keys: [] };
-            window.render?.();
-            Modal.alert({ title: 'Re-escanear', message: 'No se pudo escanear. (' + (e.message || '') + ')' });
+            await reportRescanError(movId, e);
         }
     };
+}
 
-    // Lote: varios comprobantes → un gasto por archivo, OCR automático y revisión.
+function registerCashReceiptPicker() {
     window.pcOpenReceiptSourcePicker = () => {
         pc().receiptSourcePickerOpen = true;
         window.render?.();
@@ -3209,7 +3083,9 @@ export function registerPettyCashGlobals() {
                 .catch((e) => console.warn('batch OCR queue', e));
         }
     };
+}
 
+function registerCashCameraActions() {
     window.pcCameraBatchPhoto = async (input) => {
         const file = input?.files?.[0];
         if (input) input.value = '';
@@ -3260,7 +3136,9 @@ export function registerPettyCashGlobals() {
         window.render?.();
         processPendingReceiptJobs().catch((error) => console.warn('camera batch finish', error));
     };
+}
 
+function registerCashNewPhoto() {
     window.pcPhotoNew = async (input) => {
         const file = input?.files?.[0];
         if (!file || !pc().form) return;
@@ -3301,7 +3179,9 @@ export function registerPettyCashGlobals() {
         form.ocr = null;
         window.render?.();
     };
+}
 
+function registerCashNewScan() {
     window.pcScanReceipt = async () => {
         const form = pc().form;
         if (!form || !form.photoDataUrl) return;
@@ -3309,7 +3189,7 @@ export function registerPettyCashGlobals() {
         if (!url) { Modal.alert({ title: 'OCR', message: 'No hay URL de OCR configurada.' }); return; }
         const user = auth && auth.currentUser;
         if (!user) { Modal.alert({ title: 'Sesión requerida', message: 'Inicia sesión para escanear con IA.' }); return; }
-        form.scanStatus = '⏳ Escaneando...';
+        form.scanStatus = 'Escaneando…';
         window.render?.();
         try {
             await indexedDBService.updateReceiptJob(form.id, {
@@ -3331,28 +3211,18 @@ export function registerPettyCashGlobals() {
             const normalized = normalizeReceiptOcr(data, CATEGORIAS);
             applyReceiptOcrToForm(f, normalized);
             const got = normalized.got;
-            f.scanStatus = got ? '✅ Datos extraídos — revisa y guarda' : '⚠️ La IA no pudo leer datos de este comprobante';
+            f.scanStatus = got ? 'Datos extraídos — revisa y guarda' : 'La IA no pudo leer datos de este comprobante';
             await indexedDBService.updateReceiptJob(form.id, {
                 queueStatus: 'awaiting-review',
                 ocrStatus: got ? 'extracted' : 'needs-review',
                 lastError: null
             });
             window.render?.();
-            // El re-render puede preservar los inputs existentes (no reescribe .value);
-            // los seteamos directo tras el frame de render para garantizar que se vean.
-            setTimeout(() => {
-                const setVal = (id, v) => { const el = document.getElementById(id); if (el && v != null && v !== '') el.value = String(v); };
-                setVal('pc-amount', f.amount);
-                setVal('pc-tienda', f.paidTo);
-                setVal('pc-desc', f.description);
-                setVal('pc-date', f.date);
-                const cat = document.getElementById('pc-cat');
-                if (cat && f.category) cat.value = f.category;
-            }, 60);
+            reflectScannedDraft(f);
         } catch (e) {
             console.warn('OCR scan:', e);
             const f = pc().form;
-            if (f) f.scanStatus = '❌ No se pudo escanear';
+            if (f) f.scanStatus = 'No se pudo escanear';
             const rec = await indexedDBService.getReceipt(form.id).catch(() => null);
             await indexedDBService.updateReceiptJob(form.id, {
                 queueStatus: 'draft',
@@ -3364,7 +3234,9 @@ export function registerPettyCashGlobals() {
             Modal.alert({ title: 'Escaneo', message: 'No se pudo escanear la factura; llena los datos a mano. (' + (e.message || '') + ')' });
         }
     };
+}
 
+function registerCashReceiptEditor() {
     window.pcPhotoEdit = async (input) => {
         const file = input?.files?.[0];
         if (!file) return;
@@ -3390,60 +3262,9 @@ export function registerPettyCashGlobals() {
     };
 
     window.pcViewReceipt = async (movId) => {
+        const owner = { objectUrl: null };
         try {
-            const rec = await indexedDBService.getReceipt(movId);
-            let source = null;
-            let sourceIsPreview = false;
-            let remoteError = null;
-            let mimeType = rec?.originalType || rec?.originalBlob?.type || null;
-            let objectUrl = null;
-            if (rec?.originalBlob) {
-                if (mimeType === 'application/pdf') {
-                    objectUrl = URL.createObjectURL(rec.originalBlob);
-                    source = objectUrl;
-                } else {
-                    source = await blobToDataUrl(rec.originalBlob);
-                }
-            }
-            if (!source && auth?.currentUser && APP_CONFIG?.RECEIPT_UPLOAD_URL) {
-                try {
-                    const idToken = await auth.currentUser.getIdToken();
-                    const remote = await lookupReceiptBackup({
-                        url: APP_CONFIG.RECEIPT_UPLOAD_URL,
-                        idToken,
-                        txId: movId
-                    });
-                    source = remote.signedUrl || null;
-                    mimeType = remote.receipt?.mime_type || mimeType;
-                } catch (error) {
-                    remoteError = error;
-                }
-            }
-            if (!source) {
-                source = rec?.dataUrl || rec?.previewDataUrl || null;
-                sourceIsPreview = !!source && source === rec?.previewDataUrl;
-            }
-            if (!source) throw remoteError || new Error('Comprobante no disponible');
-            const safePreviewUrl = _safeReceiptUrl(rec?.previewDataUrl);
-            const safeSourceUrl = _safeReceiptUrl(source);
-            if (!safeSourceUrl && !(mimeType === 'application/pdf' && sourceIsPreview && safePreviewUrl)) throw new Error('URL de comprobante inválida');
-            if (mimeType === 'application/pdf') {
-                Modal.alert({
-                    title: '🧾 Comprobante PDF',
-                    message: html`<div style="display:grid;gap:12px;text-align:center;">
-                        ${safePreviewUrl ? html`<img src="${safePreviewUrl}" alt="Vista previa del PDF" style="max-width:100%;max-height:260px;margin:auto;border-radius:8px;">` : ''}
-                        ${sourceIsPreview
-                            ? html`<div style="color:#f59e0b;font-size:.82rem;">Vista previa local. Conéctate para abrir el PDF original.</div>`
-                            : html`<a href="${safeSourceUrl}" target="_blank" rel="noopener" style="display:inline-flex;justify-content:center;background:#06b6d4;color:#06202a;border-radius:8px;padding:10px 14px;font-weight:800;text-decoration:none;">Abrir PDF original</a>`}
-                    </div>`
-                });
-                if (objectUrl) setTimeout(() => URL.revokeObjectURL(objectUrl), 300000);
-            } else {
-                Modal.alert({
-                    title: '🧾 Comprobante',
-                    message: html`<img src="${safeSourceUrl}" style="max-width:100%;border-radius:8px;">`
-                });
-            }
+            await showViewerReceipt(await resolveViewerReceipt(movId, owner));
         } catch (e) {
             console.warn('getReceipt', e);
             if (e?.code === 'RECEIPT_NOT_FOUND') {
@@ -3457,106 +3278,33 @@ export function registerPettyCashGlobals() {
                 title: 'Comprobante',
                 message: 'No se pudo cargar el archivo. Verifica la conexión e inténtalo nuevamente.'
             });
+        } finally {
+            if (owner.objectUrl) URL.revokeObjectURL(owner.objectUrl);
         }
     };
+}
 
+function registerCashSaveAndClose() {
     window.pcSaveMovementEdit = async () => {
         const d = pc();
         const mov = d.movements.find(m => m.id === d.editMov);
-        if (!mov) return;
-        const numOrNull = (id) => { const v = document.getElementById(id)?.value; return (v === '' || v == null) ? null : round2(parseFloat(v)); };
-        const txt = (id) => document.getElementById(id)?.value?.trim() || '';
-        const amount = parseFloat(document.getElementById('pce-amount')?.value);
-        if (!Number.isFinite(amount) || amount <= 0) { Modal.alert({ title: 'Monto inválido', message: 'Ingresa un monto válido mayor que 0.' }); return; }
-        mov.amount = round2(amount);
-        // Solo se escribe la fecha si la persona la cambió: un gasto con dos fechas distintas conserva las dos.
-        const typedDate = document.getElementById('pce-date')?.value || '';
-        if (typedDate && typedDate !== receiptDate(mov)) { mov.date = typedDate; if (mov.type === 'gasto') mov.fechaEmision = typedDate; }
-        mov.description = txt('pce-desc');
-        if (mov.type === 'gasto') {
-            mov.paidTo = txt('pce-tienda');
-            mov.rncEmisor = txt('pce-rnc');
-            mov.cliente = txt('pce-cliente');
-            mov.rncCliente = txt('pce-rnccli');
-            mov.ncf = txt('pce-ncf');
-            mov.category = document.getElementById('pce-cat')?.value || '';
-            mov.hasReceipt = !!document.getElementById('pce-receipt')?.checked;
-            mov.subtotal = numOrNull('pce-subtotal');
-            mov.itbis = numOrNull('pce-itbis');
-            mov.total = numOrNull('pce-total');
-            if (!mov.fechaEmision) mov.fechaEmision = mov.date; // la fecha de la factura es la de emisión
-            mov.fechaVencimiento = document.getElementById('pce-fvenc')?.value || null;
-            mov.notas = document.getElementById('pce-notas')?.value?.trim() || '';
-            // Datos fiscales que solo trae el editor nuevo: sin el campo, el gasto queda como está.
-            if (document.getElementById('pce-descuento')) mov.descuento = numOrNull('pce-descuento');
-            if (document.getElementById('pce-propina')) mov.propina = numOrNull('pce-propina');
-            if (document.getElementById('pce-exento')) mov.exento = numOrNull('pce-exento');
-            const included = document.getElementById('pce-itbisincl');
-            if (included?.checked) mov.itbisIncluido = true;
-            else if (included && mov.itbisIncluido === true) mov.itbisIncluido = false; // «no se sabe» (null) se respeta
-        }
-        mov.reviewPending = false; // guardar el detalle = revisado/confirmado
+        const period = d.periods.find(item => item.id === mov?.periodId);
+        if (!mov || !period || period.status === 'cerrada' || period.id !== d.selectedPeriodId) return;
+        if (!applyMovementEditorFields(mov)) return;
+        const wasPending = mov.reviewPending === true || mov.localDraft === true;
+        mov.reviewPending = false;
         delete mov.localDraft;
         mov.updatedAt = Date.now();
-        // Lo que está en espera solo vale para el gasto al que pertenece (nunca se le pone a otro la foto de uno).
-        const stagedForOther = !!d._editPhotoFor && d._editPhotoFor !== mov.id;
-        const pendingPhoto = stagedForOther ? null : d._editPhoto;
-        const pendingCapture = stagedForOther ? null : d._editPhotoCapture;
-        let receiptReadyForBackup = false;
-        // Sustituir la copia local únicamente después de que el usuario guarde.
-        if (pendingPhoto && pendingCapture && mov.type === 'gasto') {
-            try {
-                await saveLocalReceiptCapture(mov.id, pendingCapture, {
-                    periodId: mov.periodId,
-                    projectId: mov.projectId,
-                    queueStatus: 'confirmed',
-                    ocrStatus: 'pending',
-                    userConfirmedAt: Date.now()
-                });
-                mov.receiptStatus = 'local';
-                mov.receiptStorage = 'local-only';
-                mov.receiptKind = pendingCapture.receiptKind;
-                mov.receiptMimeType = pendingCapture.originalType;
-                mov.receiptPageCount = pendingCapture.pageCount;
-                mov.hasReceipt = true;
-                mov.updatedAt = Date.now();
-                // Los recuadros de la foto enderezada se escriben junto con ella, no antes (ni si la foto no se guardó).
-                if (d._editBoxes && !stagedForOther) applyStagedBoxes(mov, d._editBoxes);
-                receiptReadyForBackup = true;
-            } catch (e) {
-                console.warn('⚠️ saveReceipt local (edit):', e);
-                Modal.alert({ title: 'Comprobante', message: 'Los cambios se guardaron, pero el comprobante no se pudo guardar localmente.' });
-            }
-        } else if (mov.receiptStatus) {
-            try {
-                await indexedDBService.updateReceiptJob(mov.id, {
-                    queueStatus: 'confirmed',
-                    userConfirmedAt: Date.now()
-                });
-                receiptReadyForBackup = true;
-            } catch (e) {
-                console.warn('confirm existing receipt after edit', e);
-            }
-        }
-        d.editMov = null; d._editPhoto = null; d._editPhotoCapture = null; d._editBoxes = null; d._editPhotoFor = null;
+        const receiptReadyForBackup = await commitEditedReceipt(d, mov);
+        d.editMov = null;
+        clearStagedEdit(d);
         closeEditorState();
         persist();
-        await saveMovement(
-            mov,
-            'Movimiento actualizado',
-            mov.receiptStatus ? 'receipt-confirm' : 'manual'
-        );
-        // Pantalla ancha: al guardar se abre el siguiente registro que pide atención.
-        const wide = typeof window.matchMedia === 'function' && window.matchMedia('(min-width: 960px)').matches;
-        if (newPettyCashScreen() && wide) {
-            const ids = attentionQueueIds(pc().periods.find((item) => item.id === mov.periodId)).filter((id) => id !== mov.id);
-            const order = pc().movements.map((item) => item.id);
-            const next = ids.find((id) => order.indexOf(id) > order.indexOf(mov.id)) || ids[0];
-            if (next) window.pcOpenMovement(next);
-        }
+        await persistReviewedMovement(d, mov, period, wasPending);
+        openNextMovementAfterSave(mov);
         window.render?.();
         if (receiptReadyForBackup) {
-            uploadPendingReceipts().catch((error) => console.warn('receipt backup after edit', error));
+            uploadPendingReceipts().catch(error => console.warn('receipt backup after edit', error));
         }
     };
 
@@ -3565,7 +3313,7 @@ export function registerPettyCashGlobals() {
         const mov = d.movements.find(m => m.id === movId);
         if (!mov) return;
         const label = mov.type === 'gasto' ? (mov.paidTo || mov.description || 'gasto') : 'reposición';
-        const ok = await Modal.confirm({ title: '🗑️ Eliminar movimiento', message: `¿Eliminar "${label}" de ${rd(mov.amount)}?`, confirmText: 'Eliminar', cancelText: 'Cancelar', type: 'danger' });
+        const ok = await Modal.confirm({ title: 'Eliminar movimiento', message: `¿Eliminar "${label}" de ${rd(mov.amount)}?`, confirmText: 'Eliminar', cancelText: 'Cancelar', type: 'danger' });
         if (!ok) return;
         if (mov.receiptStatus) await discardMovementReceipt(movId);
         removeMovementDoc(movId, 'Movimiento eliminado');
@@ -3580,7 +3328,7 @@ export function registerPettyCashGlobals() {
         const period = currentPeriod();
         if (!period) return;
         const r = resumenPeriodo(movementsOfPeriod(d.movements, period.id));
-        const contadoStr = await Modal.prompt({ title: '🔒 Cerrar periodo — conciliación', message: html`Saldo calculado: <b>${rd(r.saldo)}</b>. Ingresa el efectivo realmente contado (RD$):`, inputType: 'number', defaultValue: String(Math.max(0, r.saldo)), confirmText: 'Cerrar periodo', cancelText: 'Cancelar' });
+        const contadoStr = await Modal.prompt({ title: 'Cerrar periodo — conciliación', message: html`Saldo calculado: <b>${rd(r.saldo)}</b>. Ingresa el efectivo realmente contado (RD$):`, inputType: 'number', defaultValue: String(Math.max(0, r.saldo)), confirmText: 'Cerrar periodo', cancelText: 'Cancelar' });
         if (contadoStr === null) return;
         const contado = round2(parseFloat(contadoStr) || 0);
         const diferencia = round2(contado - r.saldo);
@@ -3591,7 +3339,31 @@ export function registerPettyCashGlobals() {
         period.closingDate = today();
         period.updatedAt = Date.now();
         persist(); savePeriod(period, 'Periodo cerrado'); refreshLiveMovementScope(); window.render?.();
-        const estado = diferencia === 0 ? 'Cuadra perfecto ✓' : diferencia > 0 ? `Sobra ${rd(diferencia)}` : `Falta ${rd(-diferencia)}`;
+        const estado = diferencia === 0 ? 'Cuadra perfecto' : diferencia > 0 ? `Sobra ${rd(diferencia)}` : `Falta ${rd(-diferencia)}`;
         Modal.alert({ title: 'Periodo cerrado', message: html`Saldo calculado: ${rd(r.saldo)}<br>Efectivo contado: ${rd(contado)}<br><b>Diferencia: ${estado}</b>` });
     };
+}
+
+export function registerPettyCashGlobals() {
+    registerCashSyncGlobals();
+    registerCashLifecycle();
+    registerCashSearchGlobals();
+    registerCashProjectNavigation();
+    registerCashProjectManagement();
+    registerCashPeriodNavigation();
+    registerCashMovementForm();
+    registerCashMovementNavigation();
+    registerCashBoxActions();
+    registerCashViewerActions();
+    registerCashEditorCorrections();
+    registerCashFileActions();
+    registerCashReviewNavigation();
+    registerCashExport();
+    registerCashRescan();
+    registerCashReceiptPicker();
+    registerCashCameraActions();
+    registerCashNewPhoto();
+    registerCashNewScan();
+    registerCashReceiptEditor();
+    registerCashSaveAndClose();
 }

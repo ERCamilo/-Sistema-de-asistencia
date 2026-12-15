@@ -29,18 +29,18 @@ describe('balanceCardHTML', () => {
         expect(card.textContent).toContain('36,162.00');
         expect(card.textContent).toContain('50,000.00');
         expect(card.textContent).toContain('13,838.00');
-        expect(card.querySelector('[data-pcn-spent-bar]').style.width).toBe('28%');
+        expect(card.querySelector('[data-pcn-spent-bar]').value).toBe(28);
     });
     test('saldo negativo en rojo y la barra nunca pasa del 100 %', () => {
         document.body.innerHTML = balanceCardHTML({ saldo: -500, reposiciones: 1000, gastos: 1500, reembolso: 500 });
         const card = document.querySelector('[data-pcn-balance]');
         expect(card.querySelector('[data-pcn-saldo]').dataset.negative).toBe('true');
-        expect(card.querySelector('[data-pcn-spent-bar]').style.width).toBe('100%');
+        expect(card.querySelector('[data-pcn-spent-bar]').value).toBe(100);
         expect(card.textContent).toContain('Por reembolsar');
     });
     test('sin reposiciones la barra queda vacía y no aparece «Por reembolsar»', () => {
         document.body.innerHTML = balanceCardHTML({ saldo: 0, reposiciones: 0, gastos: 0, reembolso: 0 });
-        expect(document.querySelector('[data-pcn-spent-bar]').style.width).toBe('0%');
+        expect(document.querySelector('[data-pcn-spent-bar]').value).toBe(0);
         expect(document.body.textContent).not.toContain('Por reembolsar');
     });
 });
@@ -147,13 +147,18 @@ describe('movementCardHTML', () => {
     const card = (it, opts = {}) => { document.body.innerHTML = movementCardHTML(it, { cerrada: false, selected: false, ...opts }); return document.querySelector('[data-pcn-card]'); };
     test('comercio, fecha dd-mm-aaaa, categoría, monto y estado', () => {
         const c = card(item(gasto(), 'leida'));
-        expect(c.dataset.appFn).toBe('pcOpenMovement');
-        expect(c.dataset.arg).toBe('g1');
+        expect(c.querySelector('[data-app-fn="pcOpenMovement"]').dataset.arg).toBe('g1');
         expect(c.textContent).toContain('Ferretería El Maestro');
         expect(c.textContent).toContain('12-10-2026');
         expect(c.textContent).toContain('Materiales');
         expect(c.textContent).toContain('− RD$ 4,720.00');
         expect(c.querySelector('[data-pcn-state]').textContent).toContain('Leída');
+    });
+    test('REQ-R7A-02: conserva NCF y descripción visibles sin abrir el editor', () => {
+        const c = card(item(gasto({ ncf: 'B0100000123', description: 'Cemento <especial>' })));
+        expect(c.textContent).toContain('NCF: B0100000123');
+        expect(c.textContent).toContain('Cemento <especial>');
+        expect(c.querySelector('especial')).toBeNull();
     });
     test('sin subir a la nube: aviso en ámbar', () => {
         expect(card(item(gasto({ receiptStatus: 'pending-upload' }))).textContent).toContain('Sin subir');
@@ -173,6 +178,14 @@ describe('movementCardHTML', () => {
         expect(chip.dataset.arg).toBe('g9');
         expect(chip.textContent).toContain('Coincide con');
         expect(c.querySelector('[data-app-fn="pcDeleteMovement"]').dataset.arg).toBe('g1');
+    });
+    test('REQ-R7A-03: acción primaria nativa, sin controles interactivos anidados', () => {
+        const c = card(item(gasto(), 'revisar', { referenceId: 'g9', confidence: 'exact' }));
+        const primary = c.querySelector('button[data-app-fn="pcOpenMovement"]');
+        expect(primary).not.toBeNull();
+        expect(c.matches('[role="button"]')).toBe(false);
+        expect(primary.querySelector('button, input, [role="button"], a')).toBeNull();
+        expect(c.querySelector('button[data-app-fn="pcDeleteMovement"]')).not.toBeNull();
     });
     test('periodo cerrado: sin borrar', () => {
         expect(card(item(gasto()), { cerrada: true }).querySelector('[data-app-fn="pcDeleteMovement"]')).toBeNull();

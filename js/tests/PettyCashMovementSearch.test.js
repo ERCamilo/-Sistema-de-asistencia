@@ -2,7 +2,7 @@ import {
     filterPettyCashMovements,
     normalizePettyCashMovementSearch
 } from '../modules/features/pettycash/PettyCashMovementSearch.js';
-import { PettyCashTab } from '../modules/features/pettycash/PettyCashUI.js';
+import { loadPettyCashScreen, PettyCashTab } from '../modules/features/pettycash/PettyCashUI.js';
 import { state } from '../modules/core/AppState.js';
 
 const movements = [
@@ -96,3 +96,6 @@ describe('Caja Chica — búsqueda de movimientos', () => {
         expect(html).not.toContain('Fondo semanal');
     });
 });
+
+// REQ-R7A-01: esperar la vista diferida antes de comprobar el HTML definitivo.
+beforeAll(() => loadPettyCashScreen());

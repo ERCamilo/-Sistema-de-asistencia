@@ -1,6 +1,15 @@
 {
-  "version": "1.7.194",
+  "version": "1.7.195",
   "changelog": [
+    {
+      "version": "1.7.195",
+      "date": "2026-12-15",
+      "title": "Caja Chica: pantalla definitiva y revisión accesible",
+      "items": [
+        "Caja Chica utiliza una sola pantalla y conserva los gastos pendientes durante las búsquedas.",
+        "El editor permite corregir comprobantes, navegar con teclado y ajustar la fotografía sin perder sus datos."
+      ]
+    },
     {
       "version": "1.7.194",
       "date": "2026-12-15",

@@ -55,7 +55,7 @@ describe('readEditorDraft', () => {
         expect(draft.paidTo).toBe('Otra ferretería');
         expect(draft.itbisIncluido).toBe(true);
         expect(draft.category).toBe('Materiales');
-        expect(draft).not.toHaveProperty('hasReceipt');
+        expect(draft.hasReceipt).toBe(true);
     });
     test('un campo que no está en pantalla no entra en el borrador', () => {
         document.body.innerHTML = '<input id="pce-total" value="10">';

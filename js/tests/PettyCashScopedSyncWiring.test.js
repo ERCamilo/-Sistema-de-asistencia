@@ -19,7 +19,7 @@ describe('Caja Chica — cableado de alcance y paginación', () => {
     });
 
     test('la vista pagina registros sin recortar el arreglo de datos', () => {
-        expect(source).toContain('paginatePettyCashMovements(sortedMovs, d.movementVisibleCount)');
+        expect(source).toContain('paginatePettyCashMovements(filtered.map((item) => item.movement), d.movementVisibleCount)');
         expect(source).toContain('window.pcLoadMoreMovements');
         expect(source).toContain('Mostrar 50 más');
     });
