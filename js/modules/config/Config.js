@@ -33,7 +33,11 @@ export const APP_CONFIG = {
     // 🖼️ Imágenes privadas genéricas — la app envía coordenadas lógicas, nunca rutas.
     APP_IMAGES_URL: "https://n8n.erlin.do/webhook/app-images",
     // 🪞 Espejo privado de movimientos. Firebase conserva la fuente de verdad.
-    PETTY_CASH_MIRROR_URL: "https://odokvayemjbrjgkhbtqj.supabase.co/functions/v1/petty-cash-movement"
+    PETTY_CASH_MIRROR_URL: "https://odokvayemjbrjgkhbtqj.supabase.co/functions/v1/petty-cash-movement",
+    // 🔄 Puente SA ↔ Supabase (Revisiones, NFC y gestión de Mini).
+    SA_API_URL: "https://odokvayemjbrjgkhbtqj.supabase.co/functions/v1/sa-api",
+    // ☁️ Publicación de respaldo SA → Supabase (alimenta Revisiones, Mini y NFC).
+    SA_PUBLICATION_URL: "https://odokvayemjbrjgkhbtqj.supabase.co/functions/v1/sa-publicacion-api"
 };
 
 // Cache en memoria del id de ESTA pestaña (contexto de página). Garantiza un

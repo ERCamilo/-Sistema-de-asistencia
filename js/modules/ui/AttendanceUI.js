@@ -83,7 +83,8 @@ const _ACTION_MAP = {
     'handle-checkbox-click': (_, el, e) => window.handleCheckboxClick?.(e, el.dataset.empId),
     'mark-visible-present': () => window.markVisibleEmployeesPresent?.(),
     'clear-visible-attendance': () => window.clearVisibleAttendance?.(),
-    'open-mini-attendance-import': () => window.openMiniAttendanceImport?.()
+    'open-mini-attendance-import': () => window.openMiniAttendanceImport?.(),
+    'open-revisiones-attendance-import': () => window.openRevisionesAttendanceImport?.()
 };
 
 function _handleAttendanceClick(e) {
@@ -933,6 +934,16 @@ export function AttendanceBulkActions(employees) {
                     <span class="attendance-bulk-label">
                         <span class="bulk-label-desktop">Importar desde Mini</span>
                         <span class="bulk-label-mobile">Importar Mini</span>
+                    </span>
+                </button>
+                <button type="button"
+                        class="attendance-bulk-btn attendance-bulk-btn-mini"
+                        data-att-action="open-revisiones-attendance-import"
+                       >
+                    ${shellIcon('import', { size: 17 })}
+                    <span class="attendance-bulk-label">
+                        <span class="bulk-label-desktop">Importar Revisiones</span>
+                        <span class="bulk-label-mobile">Revisiones</span>
                     </span>
                 </button>
             </div>

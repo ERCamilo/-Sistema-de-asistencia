@@ -321,6 +321,17 @@ export const SETTINGS_SEARCH_ITEMS = Object.freeze([
         keywords: 'obra proyecto multiobra mini configurar'
     },
     {
+        id: 'mini-operators',
+        title: 'Encargados de Mini',
+        subtitle: 'Administrar los encargados de la obra',
+        category: 'General · Empresa y proyecto',
+        icon: 'building',
+        tab: 'general',
+        section: 'company',
+        focusId: 'settings-mini-operators-btn',
+        keywords: 'operadores permisos mini encargados'
+    },
+    {
         id: 'voice-settings',
         title: 'Voz, pronunciaciones y audios',
         subtitle: 'Reconocimiento de voz, grabaciones y notas de préstamos',
@@ -585,6 +596,17 @@ export const SETTINGS_SEARCH_ITEMS = Object.freeze([
         section: 'storage',
         focusId: 'settings-export-json-btn',
         keywords: 'almacenamiento espacio indexeddb localstorage respaldo json exportar importar'
+    },
+    {
+        id: 'supabase-publication',
+        title: 'Publicar respaldo en Supabase',
+        subtitle: 'Seleccionar los datos que se publican en Mi Asistencia',
+        category: 'Datos · Almacenamiento',
+        icon: 'cloud',
+        tab: 'data',
+        section: 'storage',
+        focusId: 'settings-supabase-btn',
+        keywords: 'supabase publicar respaldo mi asistencia'
     },
     {
         id: 'data-health',

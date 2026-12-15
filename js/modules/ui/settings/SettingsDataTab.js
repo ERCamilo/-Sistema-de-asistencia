@@ -248,6 +248,9 @@ export function SettingsDataTab(context) {
                 <button type="button" data-settings-action="open-import-input" class="btn btn-secondary stg-full-btn">
                     Cargar respaldo
                 </button>
+                <button type="button" id="settings-supabase-btn" data-settings-action="open-supabase-publication" class="btn btn-secondary stg-full-btn">
+                    Publicar respaldo en Supabase
+                </button>
                 <input type="file" id="import-file-input" class="stg-visually-hidden-file" accept=".json" aria-label="Seleccionar archivo de respaldo JSON" data-ui-change="importData">
             </div>
         </div>

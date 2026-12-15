@@ -3639,6 +3639,68 @@ window.openMiniAttendanceImport = async () => {
     }).open();
 };
 
+window.openRevisionesAttendanceImport = async () => {
+    const [{ RevisionesImportModal }, saProjectId, closures] = await Promise.all([
+        import('./modules/ui/modals/RevisionesImportModal.js'),
+        projectContext.getActiveProjectId().catch(() => null),
+        indexedDBService.getAll('payrollClosures').catch(() => [])
+    ]);
+    const localClosures = (closures || []).filter(c =>
+        c && c.status === 'closed' && (!saProjectId || !c.projectId || c.projectId === saProjectId)
+    );
+    return new RevisionesImportModal({
+        saProjectId,
+        selectedDate: getDateKey(state.selectedDate),
+        employees: state.employees,
+        positions: state.positions,
+        attendance: state.attendance,
+        localClosures,
+        onApplied: () => {
+            if (typeof renderApp === 'function') renderApp();
+        },
+        notify: (msg, type) => {
+            if (typeof showNotification === 'function') showNotification(msg, type);
+        }
+    }).open();
+};
+
+window.openSupabasePublicationModal = async () => {
+    const [{ SaPublicationModal }, saProjectId, entityScope, closures] = await Promise.all([
+        import('./modules/ui/modals/SaPublicationModal.js'),
+        projectContext.getActiveProjectId().catch(() => null),
+        getEntityScope().catch(() => null),
+        indexedDBService.getAll('payrollClosures').catch(() => [])
+    ]);
+    return new SaPublicationModal({
+        saProjectId,
+        employees: state.employees,
+        positions: state.positions,
+        settings: state.settings,
+        dayHoursConfig: state.dayHoursConfig,
+        payrollClosures: closures || [],
+        scope: entityScope,
+        notify: (msg, type) => {
+            if (typeof showNotification === 'function') showNotification(msg, type);
+        }
+    }).open();
+};
+
+window.openMiniOperatorsModal = async () => {
+    const [{ MiniOperatorsModal }, saProjectId] = await Promise.all([
+        import('./modules/ui/modals/MiniOperatorsModal.js'),
+        projectContext.getActiveProjectId().catch(() => null)
+    ]);
+    const user = auth?.currentUser || null;
+    return new MiniOperatorsModal({
+        saProjectId,
+        currentUserUid: user?.uid || null,
+        currentUserName: user?.displayName || null,
+        notify: (msg, type) => {
+            if (typeof showNotification === 'function') showNotification(msg, type);
+        }
+    }).open();
+};
+
 window.openAdvancedAttendanceForFraction = (empId) => {
     modalManager.openAdvanced(empId, true); // Forzar modo fraccionado
 };

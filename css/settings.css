@@ -1391,6 +1391,7 @@
     outline-offset: 2px;
 }
 
+.stg-action-stack,
 .stg-json-backup-stack {
     display: flex;
     flex-direction: column;

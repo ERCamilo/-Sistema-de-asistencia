@@ -1,7 +1,13 @@
 // Release logic: pure data and injected IO, without browser globals.
-const APP_VERSION = '1.7.190';
+const APP_VERSION = '1.7.196';
 const CHANGELOG = [
-    { version: '1.7.190', date: '2026-12-12', title: 'Ajustes y encabezado de obra renovados', items: ['La obra activa encabeza la pantalla. Toca el logo para cambiarlo y abre Cuenta para acceder a Mini o exportar un respaldo. La campana reúne por prioridad las asignaciones pendientes, los duplicados, los avisos de préstamos y las actualizaciones disponibles.', 'Organiza General, Datos y Pruebas en categorías con subtítulos en vivo y subpantallas con transición lateral integrada al botón Atrás.', 'Incluye buscador instantáneo en Ajustes, tarjeta unificada de aplicación y selector de tema de alto contraste para Ajustes.'] },
+    { version: '1.7.196', date: '2026-12-15', title: 'Ajustes con buscador y navegación por categorías', items: ['Busca una opción y salta directamente a su control, incluidos Encargados de Mini y Publicar respaldo en Supabase.', 'En escritorio puedes consultar las categorías junto a sus opciones. En móvil, usa Atrás para volver a la lista.', 'Consulta la versión y las actualizaciones en Aplicación y elige el tema de alto contraste para Ajustes.'] },
+    { version: '1.7.195', date: '2026-12-15', title: 'Corrección al abrir Publicar respaldo en Supabase', items: ['Corrige el error al abrir el diálogo de publicación a Supabase desde Ajustes → Datos usando getEntityScope correctamente.'] },
+    { version: '1.7.194', date: '2026-12-15', title: 'Publicar sueldos (día/hora) y préstamos privados en Supabase', items: ['Desde Publicar respaldo en Supabase ahora puedes incluir sueldos por día/hora y préstamos (capital e interés) en tablas privadas visibles solo para el administrador y cada empleado en Mi Asistencia.'] },
+    { version: '1.7.193', date: '2026-12-15', title: 'Gestión de encargados de Mini desde Ajustes', items: ['Desde Ajustes → Configuración de proyectos ahora puedes listar, dar de alta, revocar y reactivar a los encargados autorizados para usar Mini en la obra activa.'] },
+    { version: '1.7.192', date: '2026-12-15', title: 'Publicar respaldo de SA en Supabase', items: ['Desde Ajustes → Datos ahora puedes publicar el personal (sin sueldos), calendario y cierres de periodo hacia Supabase para actualizar Revisiones, Mini y NFC en un solo paso.'] },
+    { version: '1.7.191', date: '2026-12-14', title: 'Importar asistencias confirmadas desde Revisiones', items: ['Desde la vista diaria de Asistencia puedes consultar los días confirmados en Revisiones, revisar conflictos y periodos cerrados antes de aplicar, e importarlos directamente a SA.'] },
+    { version: '1.7.190', date: '2026-12-14', title: 'Obra, cuenta y notificaciones', items: ['El encabezado destaca la obra activa. En Cuenta encontrarás las transferencias de Mini y la exportación de respaldos.', 'La campana reúne los avisos de integración, duplicados, préstamos y actualizaciones por prioridad.'] },
     { version: '1.7.189', date: '2026-12-12', title: 'Panel de edición de asistencia más fluido', items: ['El panel lateral de edición se desliza al abrir y cerrar sin desplazar la página. Si tienes activado el movimiento reducido, el panel no se anima.'] },
     { version: '1.7.188', date: '2026-12-12', title: 'Deshacer en detalles y acciones masivas de asistencia', items: ['Deshacer guarda los datos en la obra y fecha originales. Si cambió la cuenta o el registro ya fue modificado, se avisa y se descarta la restauración.', 'Guardar cambios en el editor multipuesto permite restaurar los detalles anteriores.'] },
     { version: '1.7.187', date: '2026-12-12', title: 'Deshacer asistencia conserva la obra de origen', items: ['Al deshacer una marca o eliminación se restauran la obra y los puestos de la asistencia original, incluso si cambió la obra activa.'] },
@@ -135,7 +141,7 @@ function isReleaseManifest(value) {
     if (!value || typeof value !== 'object')
         return false;
     const data = value;
-    return validVersion(data.version) && Array.isArray(data.changelog) && data.changelog.length > 0 && data.changelog.length <= 100
+    return validVersion(data.version) && Array.isArray(data.changelog) && data.changelog.length > 0 && data.changelog.length <= 500
         && ((_a = data.changelog[0]) === null || _a === void 0 ? void 0 : _a.version) === data.version && data.changelog.every((entry, index) => validVersion(entry === null || entry === void 0 ? void 0 : entry.version) && (index === 0 || compareVersions(data.changelog[index - 1].version, entry.version) > 0)
         && /^\d{4}-\d{2}-\d{2}$/.test(entry.date) && typeof entry.title === 'string' && entry.title.length > 0 && entry.title.length <= 200
         && Array.isArray(entry.items) && entry.items.length > 0 && entry.items.length <= 30

@@ -91,6 +91,13 @@ describe('SettingsNavigationModel — modelo puro y buscador', () => {
         expect(hits.some(item => item.tab === 'calendar')).toBe(true);
     });
 
+    test.each([
+        ['encargados', 'general', 'company', 'settings-mini-operators-btn'],
+        ['supabase', 'data', 'storage', 'settings-supabase-btn']
+    ])('conserva el acceso a %s desde la búsqueda', (query, tab, section, focusId) => {
+        expect(searchSettings(query)).toContainEqual(expect.objectContaining({ tab, section, focusId }));
+    });
+
     test('respeta modo desarrollador y sesión al buscar ajustes', () => {
         expect(searchSettings('camara', { developerMode: false })).toEqual([]);
         expect(searchSettings('camara', { developerMode: true }).some(i => i.tab === 'tests')).toBe(true);

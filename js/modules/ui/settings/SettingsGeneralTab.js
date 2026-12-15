@@ -141,7 +141,7 @@ export function SettingsGeneralTab(context) {
 
         <div class="stg-m3-section">
             <div class="stg-m3-section-title">Proyecto de trabajo</div>
-            <div class="stg-m3-group stg-m3-group--padded">
+            <div class="stg-m3-group stg-m3-group--padded stg-action-stack">
                 <p class="stg-sub-desc">
                     Elige el proyecto de trabajo para organizar su personal y compartir información con Mini.
                 </p>
@@ -150,6 +150,9 @@ export function SettingsGeneralTab(context) {
                         data-settings-action="open-project-setup"
                         class="btn btn-secondary stg-full-btn">
                     Configurar proyecto
+                </button>
+                <button type="button" id="settings-mini-operators-btn" data-settings-action="open-mini-operators" class="btn btn-secondary stg-full-btn">
+                    Encargados de Mini
                 </button>
             </div>
         </div>
