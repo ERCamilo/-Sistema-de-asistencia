@@ -210,6 +210,92 @@ describe('SaPublicationModal y cableado en Ajustes', () => {
         modal.close();
     });
 
+    test('flujo vincular a obra existente muestra staging pendiente si hay posibles duplicados sin tocar producción', async () => {
+        const client = { publish: jest.fn() };
+        const financesClient = {
+            me: jest.fn(async () => ({
+                owner: { estado: 'aprobado', empresa: 'Constructora Demo' },
+                proyectos: [{
+                    sa_project_id: 'PRJ-REMOTO-1',
+                    nombre: 'Torre Norte',
+                    empresa: 'Constructora Demo',
+                    rol: 'admin',
+                    origenes: [],
+                    conteos: { empleados: 12, tarjetas: 10 }
+                }]
+            })),
+            requestLink: jest.fn(async () => ({
+                modo: 'pendiente_revision',
+                requestId: 'req-1',
+                diff: {
+                    coincidenPorId: 0,
+                    nuevosEnSa: [],
+                    posiblesDuplicados: [{ origenEmployeeId: 'emp-1', saEmployeeId: 'EMP-99' }],
+                    soloEnSupabase: [{ saEmployeeId: 'EMP-98' }],
+                    cambiosEnCoincidentes: []
+                }
+            })),
+            publishFinances: jest.fn()
+        };
+        const notify = jest.fn();
+
+        const modal = new SaPublicationModal({
+            saProjectId: 'PRJ-LOCAL-1',
+            projectName: 'Torre Norte Local',
+            employees: [{ id: 'emp-1', number: '001', name: 'Ana', positions: ['pos-1'], active: true }],
+            positions: [{ id: 'pos-1', name: 'Albañil', hourlyRate: 200 }],
+            settings: { regularHoursPerDay: 8, holidays: [] },
+            client,
+            financesClient,
+            notify
+        }).open();
+
+        await modal.loadAccountContext();
+        expect(document.body.textContent).toContain('Torre Norte');
+        expect(document.body.textContent).toContain('Constructora Demo');
+
+        await modal.handlePublish();
+
+        expect(financesClient.requestLink).toHaveBeenCalledTimes(1);
+        expect(client.publish).not.toHaveBeenCalled();
+        expect(financesClient.publishFinances).not.toHaveBeenCalled();
+        expect(document.querySelector('[role="status"]').textContent).toContain('Respaldo guardado para revisión en Revisiones');
+        modal.close();
+    });
+
+    test('flujo crear obra nueva registra el proyecto con nombre amigable y publica respaldo', async () => {
+        const client = { publish: jest.fn(async () => ({ personal: { insertados: 1, actualizados: 0 } })) };
+        const financesClient = {
+            me: jest.fn(async () => ({
+                owner: { estado: 'aprobado', empresa: 'Constructora Demo' },
+                proyectos: []
+            })),
+            registerProject: jest.fn(async () => ({ creado: true })),
+            publishFinances: jest.fn(async () => ({ sueldos: 1, prestamos: 0 }))
+        };
+
+        const modal = new SaPublicationModal({
+            saProjectId: 'PRJ-NUEVA-1',
+            projectName: 'Residencial Palma',
+            employees: [{ id: 'emp-1', number: '001', name: 'Ana', positions: ['pos-1'], active: true, customSalary: 250 }],
+            positions: [{ id: 'pos-1', name: 'Albañil', hourlyRate: 200 }],
+            settings: { regularHoursPerDay: 8, holidays: [] },
+            client,
+            financesClient
+        }).open();
+
+        await modal.loadAccountContext();
+        await modal.handlePublish();
+
+        expect(financesClient.registerProject).toHaveBeenCalledWith({
+            saProjectId: 'PRJ-NUEVA-1',
+            nombre: 'Residencial Palma'
+        });
+        expect(client.publish).toHaveBeenCalledTimes(1);
+        expect(financesClient.publishFinances).toHaveBeenCalledTimes(1);
+        modal.close();
+    });
+
     test('SettingsDataTab, SettingsUI y app.js conectan Publicar respaldo en Supabase', () => {
         const dataTab = fs.readFileSync(path.resolve('js/modules/ui/settings/SettingsDataTab.js'), 'utf8');
         const settings = fs.readFileSync(path.resolve('js/modules/ui/SettingsUI.js'), 'utf8');

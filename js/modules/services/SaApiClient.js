@@ -21,7 +21,12 @@ const ERROR_MESSAGES = Object.freeze({
     PERIODO_CERRADO: 'El rango incluye un periodo cerrado.',
     PARAMETROS_INVALIDOS: 'Los parámetros enviados no son válidos.',
     ACCION_DESCONOCIDA: 'Esta versión del servidor no soporta la acción solicitada.',
-    NO_DISPONIBLE: 'El servidor de Revisiones no está disponible en este momento.'
+    NO_DISPONIBLE: 'El servidor de Revisiones no está disponible en este momento.',
+    ORIGEN_YA_VINCULADO_A_OTRA_OBRA: 'Esta obra de SA ya está vinculada a otra obra en Supabase.',
+    PROYECTO_YA_REGISTRADO: 'Ya existe una obra registrada con ese identificador en Supabase.',
+    OWNER_NO_APROBADO: 'Tu cuenta aún no está aprobada para crear obras nuevas en Supabase.',
+    EMPLEADO_DE_OTRO_PROYECTO: 'Uno o más empleados ya pertenecen a otra obra en Supabase.',
+    ROSTER_ANTIGUO: 'Supabase ya tiene un respaldo más reciente para esta obra.'
 });
 
 export class SaApiError extends Error {
@@ -98,8 +103,38 @@ export class SaApiClient {
         return payload.data;
     }
 
-    async pullConfirmedDays({ saProjectId, desde, hasta, since = null, signal } = {}) {
+    async me({ signal } = {}) {
+        return await this.request('me', {}, { signal });
+    }
+
+    async registerProject({ saProjectId, nombre = null, signal } = {}) {
+        const params = { sa_project_id: saProjectId };
+        if (nombre != null && String(nombre).trim()) params.nombre = String(nombre).trim();
+        return await this.request('register_project', params, { signal });
+    }
+
+    async requestLink(payload, { signal } = {}) {
+        return await this.request('request_link', payload, { signal });
+    }
+
+    async listLinkRequests({ saProjectId, signal } = {}) {
+        return await this.request('list_link_requests', { sa_project_id: saProjectId }, { signal });
+    }
+
+    async resolveLinkRequest({ saProjectId, requestId, decision, mapeo = null, nota = null, signal } = {}) {
+        const params = {
+            sa_project_id: saProjectId,
+            request_id: requestId,
+            decision
+        };
+        if (Array.isArray(mapeo)) params.mapeo = mapeo;
+        if (nota != null && String(nota).trim()) params.nota = String(nota).trim();
+        return await this.request('resolve_link_request', params, { signal });
+    }
+
+    async pullConfirmedDays({ saProjectId, origenSaId = null, desde, hasta, since = null, signal } = {}) {
         const params = { sa_project_id: saProjectId, desde, hasta };
+        if (origenSaId) params.origen_sa_id = origenSaId;
         if (since) params.since = since;
         return await this.request('pull_confirmed_days', params, { signal });
     }

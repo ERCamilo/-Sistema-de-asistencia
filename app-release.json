@@ -1,6 +1,16 @@
 {
-  "version": "1.7.196",
+  "version": "1.7.197",
   "changelog": [
+    {
+      "version": "1.7.197",
+      "date": "2026-12-15",
+      "title": "Conexión amigable con Supabase y vinculación segura",
+      "items": [
+        "Elige tu obra de Supabase por nombre, empresa y rol, o publícala como obra nueva sin copiar códigos técnicos.",
+        "Al vincular a una obra existente, si hay diferencias o posibles duplicados el respaldo queda guardado para aprobarse en Revisiones sin perder datos en SA ni en Supabase.",
+        "Importar desde Revisiones respeta automáticamente la obra vinculada y los alias de empleados."
+      ]
+    },
     {
       "version": "1.7.196",
       "date": "2026-12-15",

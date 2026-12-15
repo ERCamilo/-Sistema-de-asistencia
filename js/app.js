@@ -3671,8 +3671,12 @@ window.openSupabasePublicationModal = async () => {
         getEntityScope().catch(() => null),
         indexedDBService.getAll('payrollClosures').catch(() => [])
     ]);
+    const activeProjectName = (typeof projectContext.getActiveProjectName === 'function'
+        ? await projectContext.getActiveProjectName().catch(() => '')
+        : '') || state.settings?.companyName || '';
     return new SaPublicationModal({
         saProjectId,
+        projectName: activeProjectName,
         employees: state.employees,
         positions: state.positions,
         settings: state.settings,

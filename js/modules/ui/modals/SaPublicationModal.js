@@ -1,12 +1,14 @@
 /**
  * ☁️ SaPublicationModal.js
  *
- * Modal para publicar un respaldo de SA hacia Supabase:
- * 1) Bloque operativo (`sa-publicacion-api`): personal (sin sueldos), calendario
- *    y cierres de periodo → alimenta Revisiones, Mini y NFC.
- * 2) Bloque financiero privado (`sa-api -> publish_finances`, solo admin):
- *    sueldos por día/hora y préstamos (capital + interés) → solo visible para
- *    propietario/admin y cada empleado en Mi Asistencia (Mini y revisores NO lo ven).
+ * Modal amigable para conectar la obra activa de SA con Supabase y publicar respaldos:
+ * - Consulta `sa_me` para mostrar obras por nombre, empresa y rol (sin exigir códigos PRJ-...).
+ * - Si la obra local aún no está vinculada, permite:
+ *   1) Vincular a una obra existente mediante `request_link` (fusión directa si es limpia;
+ *      staging seguro pendiente de aprobar en Revisiones si hay diferencias o posibles duplicados).
+ *   2) Publicar como obra nueva en Supabase (`register_project` + respaldo).
+ * - Si ya está vinculada, publica en 1 clic el bloque operativo (`sa-publicacion-api`)
+ *   y, opcionalmente para admin, el espejo financiero privado (`sa-api -> publish_finances`).
  */
 
 import { Modal } from '../../components/Modal.js';
@@ -18,9 +20,62 @@ import {
 } from '../../services/SaPublicationService.js';
 import { saApiClient } from '../../services/SaApiClient.js';
 
+const BINDING_STORAGE_PREFIX = 'sa_supabase_binding_v1:';
+
+function readStoredBinding(origenSaId) {
+    if (!origenSaId || typeof localStorage === 'undefined') return null;
+    try {
+        const raw = localStorage.getItem(`${BINDING_STORAGE_PREFIX}${origenSaId}`);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed.targetProjectId === 'string' && parsed.targetProjectId.trim()
+            ? parsed
+            : null;
+    } catch {
+        return null;
+    }
+}
+
+function saveStoredBinding(origenSaId, binding) {
+    if (!origenSaId || typeof localStorage === 'undefined') return;
+    try {
+        if (!binding?.targetProjectId) {
+            localStorage.removeItem(`${BINDING_STORAGE_PREFIX}${origenSaId}`);
+            return;
+        }
+        localStorage.setItem(`${BINDING_STORAGE_PREFIX}${origenSaId}`, JSON.stringify({
+            targetProjectId: binding.targetProjectId,
+            nombre: binding.nombre || null,
+            empresa: binding.empresa || null,
+            rol: binding.rol || null,
+            updatedAt: new Date().toISOString()
+        }));
+    } catch {
+        // Ignorar errores de cuota/modo privado en localStorage.
+    }
+}
+
+function formatSyncDate(iso) {
+    if (!iso) return 'Sin sincronización previa';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return 'Sin sincronización previa';
+    try {
+        return d.toLocaleString('es-DO', { dateStyle: 'short', timeStyle: 'short' });
+    } catch {
+        return d.toISOString().slice(0, 16).replace('T', ' ');
+    }
+}
+
+function roleLabel(rol) {
+    if (rol === 'admin') return 'Administrador';
+    if (rol === 'revisor') return 'Revisor';
+    return rol || 'Acceso';
+}
+
 export class SaPublicationModal {
     constructor({
         saProjectId,
+        projectName = '',
         employees = [],
         positions = [],
         settings = {},
@@ -32,7 +87,12 @@ export class SaPublicationModal {
         notify = null
     } = {}) {
         this.origenSaId = saProjectId ? String(saProjectId).trim() : '';
-        this.targetProjectId = this.origenSaId;
+        this.origenNombre = String(projectName || settings?.companyName || '').trim();
+        this.newProjectName = this.origenNombre || 'Mi obra';
+
+        const stored = readStoredBinding(this.origenSaId);
+        this.targetProjectId = stored?.targetProjectId || this.origenSaId;
+
         this.employees = employees;
         this.positions = positions;
         this.settings = settings;
@@ -48,22 +108,38 @@ export class SaPublicationModal {
         this.includeClosures = true;
         this.includeSalaries = true;
         this.includeLoans = true;
+        this.forzarStaging = false;
+
+        this.accountInfo = null;
+        this.projects = [];
+        this.linkedProject = null;
+        this.changingBinding = false;
+        this.mode = 'link'; // 'link' | 'create'
+        this.loadingAccount = false;
+        this.accountError = '';
+
         this.publishing = false;
         this.errorMessage = '';
         this.result = null;
         this.financesResult = null;
+        this.pendingLinkResult = null;
         this.modal = null;
     }
 
     open() {
         this.modal = new Modal({
-            title: 'Publicar respaldo en Supabase',
-            subtitle: this.origenSaId ? `Obra origen SA: ${this.origenSaId}` : 'Sin obra activa',
+            title: 'Conexión y respaldo en Supabase',
+            subtitle: this.origenNombre
+                ? `Obra local: ${this.origenNombre}`
+                : (this.origenSaId ? `Obra local: ${this.origenSaId}` : 'Sin obra activa'),
             size: 'medium',
             content: this._buildMarkup()
         });
         this.modal.open();
         this._bindEvents();
+        if (typeof this.financesClient?.me === 'function') {
+            this.loadAccountContext();
+        }
         return this;
     }
 
@@ -71,13 +147,87 @@ export class SaPublicationModal {
         this.modal?.close();
     }
 
+    async loadAccountContext() {
+        if (typeof this.financesClient?.me !== 'function') return null;
+        this.loadingAccount = true;
+        this.accountError = '';
+        this._renderBody();
+
+        try {
+            const data = await this.financesClient.me();
+            this.accountInfo = data || null;
+            this.projects = Array.isArray(data?.proyectos) ? data.proyectos : [];
+
+            const matched = this.projects.find(p =>
+                p.sa_project_id === this.origenSaId
+                || (Array.isArray(p.origenes) && p.origenes.includes(this.origenSaId))
+            ) || null;
+
+            if (matched) {
+                this.linkedProject = matched;
+                this.targetProjectId = matched.sa_project_id;
+                this.changingBinding = false;
+                saveStoredBinding(this.origenSaId, {
+                    targetProjectId: matched.sa_project_id,
+                    nombre: matched.nombre,
+                    empresa: matched.empresa,
+                    rol: matched.rol
+                });
+                if (matched.rol !== 'admin') {
+                    this.includeSalaries = false;
+                    this.includeLoans = false;
+                }
+            } else {
+                this.linkedProject = null;
+                if (this.projects.length > 0) {
+                    const stored = readStoredBinding(this.origenSaId);
+                    const storedExists = stored && this.projects.some(p => p.sa_project_id === stored.targetProjectId);
+                    this.targetProjectId = storedExists ? stored.targetProjectId : this.projects[0].sa_project_id;
+                    this.mode = 'link';
+                } else {
+                    this.targetProjectId = this.origenSaId;
+                    this.mode = 'create';
+                }
+            }
+            return data;
+        } catch (error) {
+            this.accountError = error?.message || 'No se pudo consultar tus obras en Supabase.';
+            return null;
+        } finally {
+            this.loadingAccount = false;
+            this._renderBody();
+        }
+    }
+
+    _selectedProject() {
+        if (this.linkedProject && !this.changingBinding) return this.linkedProject;
+        return this.projects.find(p => p.sa_project_id === this.targetProjectId) || null;
+    }
+
+    _canPublishFinances() {
+        if (!this.accountInfo) return true; // Modo fallback sin sa_me (o mocks unitarios)
+        if (!this.linkedProject && this.mode === 'create') {
+            return this.accountInfo?.owner?.estado === 'aprobado';
+        }
+        const selected = this._selectedProject();
+        return !selected || selected.rol === 'admin';
+    }
+
+    _effectiveTargetId() {
+        if (!this.linkedProject && this.accountInfo && this.mode === 'create') {
+            return this.origenSaId;
+        }
+        return this.targetProjectId;
+    }
+
     _previewOperational() {
-        if (!this.targetProjectId) return null;
+        const target = this._effectiveTargetId();
+        if (!target) return null;
         if (!this.includePersonal && !this.includeCalendar && !this.includeClosures) return null;
         try {
             return buildSaPublicationPayload({
-                saProjectId: this.targetProjectId,
-                origenSaId: this.origenSaId || this.targetProjectId,
+                saProjectId: target,
+                origenSaId: this.origenSaId || target,
                 employees: this.employees,
                 positions: this.positions,
                 settings: this.settings,
@@ -94,12 +244,13 @@ export class SaPublicationModal {
     }
 
     _previewFinances() {
-        if (!this.targetProjectId) return null;
+        const target = this._effectiveTargetId();
+        if (!target || !this._canPublishFinances()) return null;
         if (!this.includeSalaries && !this.includeLoans) return null;
         try {
             return buildSaFinancesPayload({
-                saProjectId: this.targetProjectId,
-                origenSaId: this.origenSaId || this.targetProjectId,
+                saProjectId: target,
+                origenSaId: this.origenSaId || target,
                 employees: this.employees,
                 positions: this.positions,
                 settings: this.settings,
@@ -119,9 +270,162 @@ export class SaPublicationModal {
         this._bindEvents();
     }
 
+    _renderLinkedCard() {
+        const p = this.linkedProject;
+        const label = p.nombre || 'Obra sin nombre';
+        const company = p.empresa || p.owner_nombre || 'Sin empresa registrada';
+        const empCount = p.conteos?.empleados ?? 0;
+        const cardCount = p.conteos?.tarjetas ?? 0;
+
+        return html`
+            <div style="display:flex;flex-direction:column;gap:8px;padding:12px;border-radius:10px;background:rgba(56,189,248,0.08);border:1px solid rgba(56,189,248,0.35);">
+                <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;">
+                    <div>
+                        <div style="font-size:0.74rem;text-transform:uppercase;letter-spacing:0.04em;color:#38bdf8;">Obra vinculada en Supabase</div>
+                        <div style="font-size:0.98rem;font-weight:600;color:#f8fafc;margin-top:2px;">${label}</div>
+                        <div style="font-size:0.8rem;color:#94a3b8;margin-top:2px;">
+                            ${company} · <strong>${roleLabel(p.rol)}</strong>
+                        </div>
+                    </div>
+                    <button type="button" class="btn-secondary" data-pub-change-binding ${this.publishing ? 'disabled' : ''}
+                            style="padding:5px 10px;font-size:0.76rem;border-radius:6px;">
+                        Cambiar obra
+                    </button>
+                </div>
+                <div style="display:flex;flex-wrap:wrap;gap:12px;font-size:0.78rem;color:#cbd5e1;">
+                    <span>👥 ${empCount} empleados</span>
+                    <span>🪪 ${cardCount} tarjetas</span>
+                    <span>🕒 ${formatSyncDate(p.ultima_sync)}</span>
+                </div>
+                ${p.vinculaciones_pendientes > 0 ? html`
+                    <div style="font-size:0.78rem;color:#fbbf24;">
+                        ⏳ Hay ${p.vinculaciones_pendientes} solicitud(es) de vinculación pendiente(s) en Revisiones.
+                    </div>
+                ` : ''}
+            </div>
+        `;
+    }
+
+    _renderUnlinkedSelector() {
+        const isApprovedOwner = this.accountInfo?.owner?.estado === 'aprobado';
+        const hasProjects = this.projects.length > 0;
+
+        return html`
+            <div style="display:flex;flex-direction:column;gap:10px;">
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+                    <button type="button" data-pub-mode="link" ${this.publishing ? 'disabled' : ''}
+                            style="padding:9px 10px;border-radius:8px;text-align:left;cursor:pointer;border:1px solid ${this.mode === 'link' ? '#38bdf8' : '#334155'};background:${this.mode === 'link' ? 'rgba(56,189,248,0.14)' : '#0f172a'};color:#f8fafc;">
+                        <div style="font-size:0.84rem;font-weight:600;">🔗 Vincular a obra existente</div>
+                        <div style="font-size:0.74rem;color:#94a3b8;margin-top:2px;">Conecta con una obra ya activa sin perder datos</div>
+                    </button>
+                    <button type="button" data-pub-mode="create" ${this.publishing ? 'disabled' : ''}
+                            style="padding:9px 10px;border-radius:8px;text-align:left;cursor:pointer;border:1px solid ${this.mode === 'create' ? '#38bdf8' : '#334155'};background:${this.mode === 'create' ? 'rgba(56,189,248,0.14)' : '#0f172a'};color:#f8fafc;">
+                        <div style="font-size:0.84rem;font-weight:600;">✨ Publicar como obra nueva</div>
+                        <div style="font-size:0.74rem;color:#94a3b8;margin-top:2px;">Sube esta obra de SA como nueva en Supabase</div>
+                    </button>
+                </div>
+
+                ${this.mode === 'link' ? html`
+                    <div style="display:flex;flex-direction:column;gap:8px;">
+                        ${hasProjects ? html`
+                            <div style="font-size:0.8rem;color:#cbd5e1;">Elige la obra en Supabase a la que deseas vincular:</div>
+                            <div style="display:flex;flex-direction:column;gap:6px;max-height:190px;overflow-y:auto;">
+                                ${this.projects.map(p => {
+                                    const selected = p.sa_project_id === this.targetProjectId;
+                                    return html`
+                                        <label style="display:flex;align-items:flex-start;gap:8px;padding:9px 10px;border-radius:8px;cursor:pointer;border:1px solid ${selected ? '#38bdf8' : '#1e293b'};background:${selected ? 'rgba(56,189,248,0.10)' : '#0f172a'};">
+                                            <input type="radio" name="sa-pub-project" value="${p.sa_project_id}" data-pub-pick-project
+                                                   ${selected ? 'checked' : ''} ${this.publishing ? 'disabled' : ''} style="margin-top:3px;">
+                                            <span style="display:flex;flex-direction:column;gap:2px;flex:1;">
+                                                <span style="font-size:0.88rem;font-weight:600;color:#f8fafc;">${p.nombre || p.sa_project_id}</span>
+                                                <span style="font-size:0.76rem;color:#94a3b8;">
+                                                    ${p.empresa || p.owner_nombre || 'Sin empresa'} · ${roleLabel(p.rol)} · ${p.conteos?.empleados ?? 0} emp. · ${formatSyncDate(p.ultima_sync)}
+                                                </span>
+                                            </span>
+                                        </label>
+                                    `;
+                                })}
+                            </div>
+                        ` : html`
+                            <div style="padding:10px 12px;border-radius:8px;background:#0f172a;border:1px solid #334155;font-size:0.82rem;color:#cbd5e1;line-height:1.45;">
+                                Tu cuenta todavía no aparece como <strong>Administrador</strong> ni <strong>Revisor</strong> en ninguna obra existente en Supabase.
+                                Pide al administrador que te envíe un enlace/QR de invitación desde <strong>Revisiones</strong> o crea una obra nueva.
+                            </div>
+                        `}
+                        <div style="padding:8px 10px;border-radius:8px;background:rgba(34,197,94,0.08);border:1px solid rgba(34,197,94,0.25);font-size:0.78rem;color:#bbf7d0;line-height:1.45;">
+                            🛡️ <strong>Sin pérdida de datos:</strong> si hay diferencias o posibles empleados duplicados, no se toca la obra activa; tu respaldo queda guardado en <strong>Revisiones</strong> para confirmar la asociación y conservar las tarjetas NFC.
+                        </div>
+                    </div>
+                ` : html`
+                    <div style="display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:8px;background:#0f172a;border:1px solid #1e293b;">
+                        <label style="display:flex;flex-direction:column;gap:4px;font-size:0.82rem;color:#cbd5e1;">
+                            <span>Nombre visible de la nueva obra</span>
+                            <input type="text" data-pub-new-name value="${this.newProjectName}" placeholder="Ej. Torre Norte"
+                                   ${this.publishing ? 'disabled' : ''}
+                                   style="padding:7px 10px;border-radius:8px;border:1px solid #334155;background:#020617;color:#f8fafc;">
+                        </label>
+                        ${!isApprovedOwner && this.accountInfo ? html`
+                            <div style="font-size:0.78rem;color:#fbbf24;">
+                                Tu cuenta aún no figura como propietario aprobado para crear obras nuevas. Si eres revisor, usa la pestaña <strong>Vincular a obra existente</strong>.
+                            </div>
+                        ` : html`
+                            <small style="color:#94a3b8;">Se creará la obra en tu cuenta de Supabase y se subirá el respaldo seleccionado.</small>
+                        `}
+                    </div>
+                `}
+
+                <details style="font-size:0.78rem;color:#94a3b8;">
+                    <summary style="cursor:pointer;user-select:none;">Opciones avanzadas</summary>
+                    <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px;padding:10px;border-radius:8px;background:#0f172a;border:1px solid #1e293b;">
+                        <label style="display:flex;flex-direction:column;gap:4px;">
+                            <span>Código técnico de obra destino (solo si necesitas especificarlo manualmente)</span>
+                            <input type="text" data-pub-target value="${this.targetProjectId}" placeholder="Ej. PRJ-mtrwcg20-24o3"
+                                   ${this.publishing ? 'disabled' : ''}
+                                   style="padding:6px 9px;border-radius:6px;border:1px solid #334155;background:#020617;color:#f8fafc;">
+                        </label>
+                        ${this.mode === 'link' ? html`
+                            <label style="display:flex;align-items:center;gap:8px;color:#cbd5e1;cursor:pointer;">
+                                <input type="checkbox" data-pub-force-staging ${this.forzarStaging ? 'checked' : ''} ${this.publishing ? 'disabled' : ''}>
+                                <span>Guardar siempre como respaldo pendiente en Revisiones (no fusionar directo)</span>
+                            </label>
+                        ` : ''}
+                    </div>
+                </details>
+            </div>
+        `;
+    }
+
+    _renderPendingLinkResult() {
+        const res = this.pendingLinkResult;
+        if (!res) return '';
+        const diff = res.diff || {};
+        const dupCount = Array.isArray(diff.posiblesDuplicados) ? diff.posiblesDuplicados.length : 0;
+        const newCount = Array.isArray(diff.nuevosEnSa) ? diff.nuevosEnSa.length : 0;
+        const onlySupaCount = Array.isArray(diff.soloEnSupabase) ? diff.soloEnSupabase.length : 0;
+        const changedCount = Array.isArray(diff.cambiosEnCoincidentes) ? diff.cambiosEnCoincidentes.length : 0;
+
+        return html`
+            <div role="status" style="padding:12px;border-radius:8px;background:rgba(251,191,36,0.12);border:1px solid rgba(251,191,36,0.35);color:#fde68a;font-size:0.84rem;line-height:1.5;">
+                <strong>Respaldo guardado para revisión en Revisiones.</strong><br>
+                No se modificó la obra activa en Supabase ni tus datos locales en SA.
+                <div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:10px;font-size:0.78rem;color:#fef3c7;">
+                    <span>Coinciden: <strong>${diff.coincidenPorId ?? 0}</strong></span>
+                    <span>Nuevos en SA: <strong>${newCount}</strong></span>
+                    <span>Posibles duplicados: <strong>${dupCount}</strong></span>
+                    <span>Solo en Supabase: <strong>${onlySupaCount}</strong></span>
+                    ${changedCount > 0 ? html`<span>Con cambios: <strong>${changedCount}</strong></span>` : ''}
+                </div>
+                <div style="margin-top:6px;font-size:0.78rem;color:#fde68a;">
+                    Abre <strong>Revisiones</strong> para confirmar la asociación y resolver cualquier equivalencia de empleados.
+                </div>
+            </div>
+        `;
+    }
+
     _buildMarkup() {
         const opPreview = this._previewOperational();
         const finPreview = this._previewFinances();
+        const canFinances = this._canPublishFinances();
         const summary = opPreview?.summary || {
             employeeCount: 0,
             holidayCount: 0,
@@ -130,21 +434,52 @@ export class SaPublicationModal {
             closureCount: 0
         };
         const finSummary = finPreview?.summary || { salaryCount: 0, loanCount: 0 };
-        const canPublish = Boolean((opPreview || finPreview) && !this.publishing);
+        const isLinkedView = Boolean(this.linkedProject && !this.changingBinding);
+        const isLinkFlow = !isLinkedView && Boolean(this.accountInfo) && this.mode === 'link';
+        const isCreateFlow = !isLinkedView && Boolean(this.accountInfo) && this.mode === 'create';
+
+        let actionLabel = 'Publicar ahora';
+        if (this.publishing) {
+            actionLabel = isLinkFlow ? 'Verificando y enviando...' : (isCreateFlow ? 'Creando obra...' : 'Publicando...');
+        } else if (isLinkFlow) {
+            actionLabel = 'Vincular y enviar respaldo';
+        } else if (isCreateFlow) {
+            actionLabel = 'Crear obra y publicar';
+        }
+
+        const canSubmit = Boolean(
+            !this.publishing
+            && !this.loadingAccount
+            && (isLinkFlow ? Boolean(opPreview?.payload?.personal) : Boolean(opPreview || finPreview))
+        );
 
         return html`
             <div class="sa-pub-root" style="display:flex;flex-direction:column;gap:14px;">
-                <p style="margin:0;font-size:0.86rem;color:#94a3b8;line-height:1.5;">
-                    Actualiza en Supabase el respaldo operativo (para <strong>Revisiones</strong>, <strong>Mini</strong> y <strong>NFC</strong>) y, opcionalmente, el espejo financiero privado.
-                </p>
+                ${this.loadingAccount ? html`
+                    <div style="padding:10px 12px;border-radius:8px;background:#0f172a;border:1px solid #1e293b;font-size:0.84rem;color:#94a3b8;">
+                        Consultando tus obras disponibles en Supabase...
+                    </div>
+                ` : ''}
 
-                <label style="display:flex;flex-direction:column;gap:4px;font-size:0.82rem;color:#cbd5e1;">
-                    <span>Obra destino en Supabase</span>
-                    <input type="text" data-pub-target value="${this.targetProjectId}" placeholder="Ej. PRJ-mtrwcg20-24o3"
-                           ${this.publishing ? 'disabled' : ''}
-                           style="padding:7px 10px;border-radius:8px;border:1px solid #334155;background:#0f172a;color:#f8fafc;">
-                    <small style="color:#64748b;">Normalmente coincide con tu obra activa; cámbialo solo si tu obra local está vinculada a otro ID en Supabase.</small>
-                </label>
+                ${this.accountError ? html`
+                    <div style="padding:9px 12px;border-radius:8px;background:rgba(251,191,36,0.12);color:#fde68a;font-size:0.82rem;">
+                        ${this.accountError} Puedes ingresar el código destino manualmente abajo.
+                    </div>
+                ` : ''}
+
+                ${isLinkedView
+                    ? this._renderLinkedCard()
+                    : (this.accountInfo
+                        ? this._renderUnlinkedSelector()
+                        : html`
+                            <label style="display:flex;flex-direction:column;gap:4px;font-size:0.82rem;color:#cbd5e1;">
+                                <span>Obra destino en Supabase</span>
+                                <input type="text" data-pub-target value="${this.targetProjectId}" placeholder="Ej. PRJ-mtrwcg20-24o3"
+                                       ${this.publishing ? 'disabled' : ''}
+                                       style="padding:7px 10px;border-radius:8px;border:1px solid #334155;background:#0f172a;color:#f8fafc;">
+                                <small style="color:#64748b;">Normalmente coincide con tu obra activa; cámbialo solo si tu obra local está vinculada a otro ID en Supabase.</small>
+                            </label>
+                        `)}
 
                 <div style="display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:8px;background:#0f172a;border:1px solid #1e293b;">
                     <div style="font-size:0.76rem;text-transform:uppercase;letter-spacing:0.04em;color:#64748b;">Operativo (Revisiones, Mini y NFC)</div>
@@ -171,29 +506,37 @@ export class SaPublicationModal {
                     </label>
                 </div>
 
-                <div style="display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:8px;background:#0f172a;border:1px solid #1e293b;">
-                    <div style="font-size:0.76rem;text-transform:uppercase;letter-spacing:0.04em;color:#fbbf24;">Financiero privado (solo admin y Mi Asistencia · Mini no lo ve)</div>
-                    <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:0.86rem;color:#e2e8f0;cursor:pointer;">
-                        <span style="display:flex;align-items:center;gap:8px;">
-                            <input type="checkbox" data-pub-salaries ${this.includeSalaries ? 'checked' : ''} ${this.publishing ? 'disabled' : ''}>
-                            <span>Sueldos (por día y por hora)</span>
-                        </span>
-                        <strong style="color:#fbbf24;">${finSummary.salaryCount} emp.</strong>
-                    </label>
-                    <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:0.86rem;color:#e2e8f0;cursor:pointer;">
-                        <span style="display:flex;align-items:center;gap:8px;">
-                            <input type="checkbox" data-pub-loans ${this.includeLoans ? 'checked' : ''} ${this.publishing ? 'disabled' : ''}>
-                            <span>Préstamos (capital + interés)</span>
-                        </span>
-                        <strong style="color:#fbbf24;">${finSummary.loanCount} prést.</strong>
-                    </label>
-                </div>
+                ${canFinances ? html`
+                    <div style="display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:8px;background:#0f172a;border:1px solid #1e293b;">
+                        <div style="font-size:0.76rem;text-transform:uppercase;letter-spacing:0.04em;color:#fbbf24;">Financiero privado (solo admin y Mi Asistencia · Mini no lo ve)</div>
+                        <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:0.86rem;color:#e2e8f0;cursor:pointer;">
+                            <span style="display:flex;align-items:center;gap:8px;">
+                                <input type="checkbox" data-pub-salaries ${this.includeSalaries ? 'checked' : ''} ${this.publishing ? 'disabled' : ''}>
+                                <span>Sueldos (por día y por hora)</span>
+                            </span>
+                            <strong style="color:#fbbf24;">${finSummary.salaryCount} emp.</strong>
+                        </label>
+                        <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:0.86rem;color:#e2e8f0;cursor:pointer;">
+                            <span style="display:flex;align-items:center;gap:8px;">
+                                <input type="checkbox" data-pub-loans ${this.includeLoans ? 'checked' : ''} ${this.publishing ? 'disabled' : ''}>
+                                <span>Préstamos (capital + interés)</span>
+                            </span>
+                            <strong style="color:#fbbf24;">${finSummary.loanCount} prést.</strong>
+                        </label>
+                    </div>
+                ` : html`
+                    <div style="padding:8px 12px;border-radius:8px;background:#0f172a;border:1px solid #1e293b;font-size:0.78rem;color:#94a3b8;">
+                        Tu rol en esta obra es <strong>Revisor</strong>: puedes publicar el respaldo operativo (personal, calendario y cierres). Sueldos y préstamos privados solo los publica el Administrador.
+                    </div>
+                `}
 
                 ${this.errorMessage ? html`
                     <p role="alert" style="margin:0;padding:10px 12px;border-radius:8px;background:rgba(239,68,68,0.14);color:#fca5a5;font-size:0.86rem;">
                         ${this.errorMessage}
                     </p>
                 ` : ''}
+
+                ${this._renderPendingLinkResult()}
 
                 ${(this.result || this.financesResult) ? html`
                     <div role="status" style="padding:10px 12px;border-radius:8px;background:rgba(74,222,128,0.12);color:#86efac;font-size:0.86rem;">
@@ -207,9 +550,9 @@ export class SaPublicationModal {
                     <button type="button" class="btn-secondary" data-pub-close style="padding:8px 14px;border-radius:8px;">
                         Cerrar
                     </button>
-                    <button type="button" class="btn-primary" data-pub-submit ${canPublish ? '' : 'disabled'}
+                    <button type="button" class="btn-primary" data-pub-submit ${canSubmit ? '' : 'disabled'}
                             style="padding:8px 14px;border-radius:8px;">
-                        ${this.publishing ? 'Publicando...' : 'Publicar ahora'}
+                        ${actionLabel}
                     </button>
                 </div>
             </div>
@@ -220,9 +563,47 @@ export class SaPublicationModal {
         const root = this.modal?.element?.querySelector('.sa-pub-root');
         if (!root) return;
 
+        root.querySelector('[data-pub-change-binding]')?.addEventListener('click', () => {
+            this.changingBinding = true;
+            this.mode = 'link';
+            this.errorMessage = '';
+            this.pendingLinkResult = null;
+            this._renderBody();
+        });
+
+        root.querySelectorAll('[data-pub-mode]').forEach(btn => {
+            btn.addEventListener('click', () => {
+                this.mode = btn.getAttribute('data-pub-mode') || 'link';
+                this.errorMessage = '';
+                this.pendingLinkResult = null;
+                this._renderBody();
+            });
+        });
+
+        root.querySelectorAll('[data-pub-pick-project]').forEach(radio => {
+            radio.addEventListener('change', (e) => {
+                this.targetProjectId = String(e.target.value || '').trim();
+                const picked = this._selectedProject();
+                if (picked && picked.rol !== 'admin') {
+                    this.includeSalaries = false;
+                    this.includeLoans = false;
+                }
+                this._renderBody();
+            });
+        });
+
+        root.querySelector('[data-pub-new-name]')?.addEventListener('input', (e) => {
+            this.newProjectName = e.target.value;
+        });
+
         root.querySelector('[data-pub-target]')?.addEventListener('input', (e) => {
             this.targetProjectId = e.target.value.trim();
         });
+
+        root.querySelector('[data-pub-force-staging]')?.addEventListener('change', (e) => {
+            this.forzarStaging = Boolean(e.target.checked);
+        });
+
         root.querySelector('[data-pub-personal]')?.addEventListener('change', (e) => {
             this.includePersonal = Boolean(e.target.checked);
             this._renderBody();
@@ -254,14 +635,19 @@ export class SaPublicationModal {
     async handlePublish() {
         if (this.publishing) return;
         const exportedAt = new Date().toISOString();
+        const isLinkedView = Boolean(this.linkedProject && !this.changingBinding);
+        const isLinkFlow = !isLinkedView && Boolean(this.accountInfo) && this.mode === 'link';
+        const isCreateFlow = !isLinkedView && Boolean(this.accountInfo) && this.mode === 'create';
+        const targetId = this._effectiveTargetId();
+
         let opBuilt = null;
         let finBuilt = null;
 
         try {
-            if (this.includePersonal || this.includeCalendar || this.includeClosures) {
+            if (isLinkFlow || this.includePersonal || this.includeCalendar || this.includeClosures) {
                 opBuilt = buildSaPublicationPayload({
-                    saProjectId: this.targetProjectId,
-                    origenSaId: this.origenSaId || this.targetProjectId,
+                    saProjectId: targetId,
+                    origenSaId: this.origenSaId || targetId,
                     employees: this.employees,
                     positions: this.positions,
                     settings: this.settings,
@@ -269,15 +655,15 @@ export class SaPublicationModal {
                     payrollClosures: this.payrollClosures,
                     scope: this.scope,
                     exportedAt,
-                    includePersonal: this.includePersonal,
+                    includePersonal: isLinkFlow ? true : this.includePersonal,
                     includeCalendar: this.includeCalendar,
                     includeClosures: this.includeClosures
                 });
             }
-            if (this.includeSalaries || this.includeLoans) {
+            if (this._canPublishFinances() && (this.includeSalaries || this.includeLoans)) {
                 finBuilt = buildSaFinancesPayload({
-                    saProjectId: this.targetProjectId,
-                    origenSaId: this.origenSaId || this.targetProjectId,
+                    saProjectId: targetId,
+                    origenSaId: this.origenSaId || targetId,
                     employees: this.employees,
                     positions: this.positions,
                     settings: this.settings,
@@ -300,9 +686,65 @@ export class SaPublicationModal {
         this.errorMessage = '';
         this.result = null;
         this.financesResult = null;
+        this.pendingLinkResult = null;
         this._renderBody();
 
         try {
+            if (isLinkFlow && typeof this.financesClient?.requestLink === 'function') {
+                const linkRes = await this.financesClient.requestLink({
+                    sa_project_id: targetId,
+                    origen_sa_id: this.origenSaId || targetId,
+                    origen_nombre: this.origenNombre || this.newProjectName || null,
+                    exportado_en: exportedAt,
+                    personal: opBuilt.payload.personal,
+                    calendario: opBuilt.payload.calendario,
+                    cierres: opBuilt.payload.cierres,
+                    forzar_staging: this.forzarStaging
+                });
+
+                if (linkRes?.modo === 'pendiente_revision') {
+                    this.pendingLinkResult = linkRes;
+                    if (typeof this.notify === 'function') {
+                        this.notify('Respaldo guardado para aprobar la vinculación en Revisiones.', 'info');
+                    }
+                    return;
+                }
+
+                // Fusión directa aplicada con éxito
+                this.result = linkRes?.publicacion || { ok: true };
+                const picked = this._selectedProject();
+                if (picked) {
+                    this.linkedProject = picked;
+                    this.changingBinding = false;
+                    saveStoredBinding(this.origenSaId, {
+                        targetProjectId: picked.sa_project_id,
+                        nombre: picked.nombre,
+                        empresa: picked.empresa,
+                        rol: picked.rol
+                    });
+                }
+                if (finBuilt) {
+                    this.financesResult = (await this.financesClient.publishFinances(finBuilt.payload)) || { ok: true };
+                }
+                if (typeof this.notify === 'function') {
+                    this.notify('Obra vinculada y respaldo publicado en Supabase.', 'success');
+                }
+                return;
+            }
+
+            if (isCreateFlow && typeof this.financesClient?.registerProject === 'function') {
+                await this.financesClient.registerProject({
+                    saProjectId: targetId,
+                    nombre: String(this.newProjectName || this.origenNombre || 'Mi obra').trim()
+                });
+                saveStoredBinding(this.origenSaId, {
+                    targetProjectId: targetId,
+                    nombre: String(this.newProjectName || this.origenNombre || 'Mi obra').trim(),
+                    empresa: this.accountInfo?.owner?.empresa || null,
+                    rol: 'admin'
+                });
+            }
+
             if (opBuilt) {
                 this.result = (await this.client.publish(opBuilt.payload)) || { ok: true };
             }
