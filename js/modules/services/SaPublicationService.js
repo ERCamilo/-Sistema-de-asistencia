@@ -112,8 +112,11 @@ function buildPersonalBlock({ employees = [], positions = [], scope = null, sour
 
     let rawRoster;
     if (scope && scope.enabled === true) {
+        const scopedEmployees = selectSaMiniRosterEmployees(employees, scope);
+        if (scopedEmployees.length === 0) return null;
         rawRoster = buildSaMiniRosterPayload({
-            employees,
+            saProjectId: scope.projectId || sourceProjectId,
+            employees: scopedEmployees,
             positions,
             scope,
             generatedAt: exportedAt

@@ -1,6 +1,7 @@
 // Release logic: pure data and injected IO, without browser globals.
-const APP_VERSION = '1.7.200';
+const APP_VERSION = '1.7.201';
 const CHANGELOG = [
+    { version: '1.7.201', date: '2026-12-15', title: 'Corrección al vincular o publicar obras nuevas en Supabase', items: ['Corrige el conteo y armado del personal del proyecto activo al publicar o vincular obras en Supabase.', 'Al cambiar de obra y publicar como obra nueva, genera un identificador independiente sin chocar con la obra ya vinculada.', 'Muestra avisos claros si algún empleado tiene un problema de validación antes de publicar.'] },
     { version: '1.7.200', date: '2026-12-15', title: 'Escáner de código QR para vincular con Revisiones', items: ['Desde Conexión y respaldo en Supabase ahora puedes pulsar Escanear QR para usar la cámara directamente y solicitar acceso a una obra de Revisiones sin escribir códigos.'] },
     { version: '1.7.199', date: '2026-12-15', title: 'Cambio de fecha más ágil en Asistencia', items: ['La vista diaria reutiliza los cálculos de la lista y acorta la animación de fecha. Navegar entre días evita guardados completos innecesarios y mantiene la sincronización del mes activo.'] },
     { version: '1.7.198', date: '2026-12-15', title: 'Invitación por enlace para encargados de Mini', items: ['Desde Ajustes → Encargados de Mini ahora puedes generar y copiar un enlace de invitación sin pedir códigos técnicos UID.', 'Aprueba o rechaza en un clic las solicitudes de acceso enviadas desde Mini con cuenta Google.'] },
