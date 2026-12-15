@@ -160,6 +160,7 @@ function previousHourDigits(previous, next) {
     return decimals ? aligned + fraction : aligned;
 }
 
+const rollingParts = new WeakMap();
 function rollControl(element, direction, previous = '') {
     if (!direction || !element?.animate) return;
     const parts = element.querySelectorAll('.att-digit, .att-word');
@@ -167,7 +168,8 @@ function rollControl(element, direction, previous = '') {
         const vertical = part.classList.contains('att-digit');
         const axis = vertical ? 'translateY' : 'translateX';
         const shift = distance => axis + '(' + direction * distance + '%)';
-        part.getAnimations().forEach(animation => animation.cancel());
+        // Consultar getAnimations tras cada cambio de estilo fuerza el layout.
+        rollingParts.get(part)?.cancel();
         const oldDigit = previous[index]?.trim();
         if (oldDigit) part.dataset.previous = oldDigit;
         else delete part.dataset.previous;
@@ -176,8 +178,11 @@ function rollControl(element, direction, previous = '') {
             { transform: shift(vertical ? 100 : 28), opacity: oldDigit ? 1 : 0 },
             { transform: shift(vertical ? -9 : -4), opacity: 1, offset: 0.72 },
             { transform: shift(0), opacity: 1 }
-        ], { duration: 320, delay: index * 15, easing: 'cubic-bezier(.2,.7,.3,1)', fill: 'backwards' });
+        ], { duration: previous ? 320 : 160, delay: previous ? index * 15 : 0, easing: 'cubic-bezier(.2,.7,.3,1)', fill: 'backwards' });
+        rollingParts.set(part, motion);
         motion.addEventListener('finish', () => {
+            if (rollingParts.get(part) !== motion) return;
+            rollingParts.delete(part);
             delete part.dataset.previous;
             part.removeAttribute('data-down');
         }, { once: true });
@@ -504,8 +509,8 @@ function statCard_clock(f, nombreID, nombre, icon, stats, filtro) {
     </button>`
 }
 
-export function StatsGrid() {
-    const stats = calculateStats(getFilteredEmployeesForDay({ includeStatus: false }));
+export function StatsGrid(employees = getFilteredEmployeesForDay({ includeStatus: false })) {
+    const stats = calculateStats(employees);
     const f = state.employeeFilter;
     const filterNames = {
         present: 'Mostrando solo PRESENTES',
@@ -990,11 +995,11 @@ function prepareDailyCardMetrics() {
     });
 }
 
-export function EmployeeRow(emp, metricsContext = prepareDailyCardMetrics()) {
+export function EmployeeRow(emp, metricsContext = prepareDailyCardMetrics(), selectedId = getEffectiveAttendanceDetailEmployeeId()) {
     const dateKey = getDateKey(state.selectedDate);
     const attKey = `${emp.id}-${dateKey}`;
     const att = state.attendance[attKey];
-    const isDetailSelected = getEffectiveAttendanceDetailEmployeeId() === emp.id;
+    const isDetailSelected = selectedId === emp.id;
     const watermarkModel = getAttendanceWatermarkModel(emp, att);
     const cardStatus = getAttendanceCardStatus(emp, dateKey, state.attendance);
     const periodMetrics = cardMetricsCache.get(metricsContext, emp._isProxy ? emp._rawTarget : emp);
@@ -1005,7 +1010,7 @@ export function EmployeeRow(emp, metricsContext = prepareDailyCardMetrics()) {
     // - dateKey: cambia cuando el usuario navega a otra fecha
     return componentMemo.get(
         `emp-row-${emp.id}`,
-        () => _buildEmployeeRow(emp, dateKey, attKey, att, watermarkModel, periodMetrics, cardStatus),
+        () => _buildEmployeeRow(emp, dateKey, attKey, att, watermarkModel, periodMetrics, cardStatus, isDetailSelected),
         [
             dateKey,
             att?.updatedAt ?? 0,
@@ -1153,7 +1158,7 @@ function renderAttendanceEmployeeCheck({ emp, safeEmpId, checkColor, isChecked, 
     `;
 }
 
-function _buildEmployeeRow(emp, dateKey, key, att, watermarkModel, periodMetrics, cardStatus) {
+function _buildEmployeeRow(emp, dateKey, key, att, watermarkModel, periodMetrics, cardStatus, isDetailSelected) {
     // Defensa: empleados con formato viejo (positionId sin positions[])
     if (!emp.positions) {
         emp = { ...emp, positions: emp.positionId ? [emp.positionId] : [] };
@@ -1178,8 +1183,6 @@ function _buildEmployeeRow(emp, dateKey, key, att, watermarkModel, periodMetrics
     const workedPositionIds = isChecked
         ? (isMultiPosition ? (att.positionHours || []).map(ph => ph.positionId) : [selPos])
         : [];
-    const isDetailSelected = getEffectiveAttendanceDetailEmployeeId() === emp.id;
-
     const isHoliday = isDayHoliday(state.selectedDate, getActivePayrollSettings(state).holidays) || att?.isHoliday;
     const activePos = selPos ? state.positions.find(p => p.id === selPos) : null;
     const workingDays = emp.customWorkingDays?.[selPos] || activePos?.workingDays || [1, 2, 3, 4, 5];
@@ -1202,7 +1205,7 @@ function _buildEmployeeRow(emp, dateKey, key, att, watermarkModel, periodMetrics
 /**
  * 👤 Fila de Empleado (Vista Diaria / Compacta)
  */
-export function EmployeeRowCompact(emp) {
+export function EmployeeRowCompact(emp, selectedId = getEffectiveAttendanceDetailEmployeeId()) {
     // Defensa: empleados con formato viejo (positionId sin positions[])
     if (!emp.positions) {
         emp = { ...emp, positions: emp.positionId ? [emp.positionId] : [] };
@@ -1211,7 +1214,7 @@ export function EmployeeRowCompact(emp) {
     const att = state.attendance[key];
     const checkColor = getCheckColor(att, state.selectedDate);
     const isChecked = att && att.present;
-    const isDetailSelected = getEffectiveAttendanceDetailEmployeeId() === emp.id;
+    const isDetailSelected = selectedId === emp.id;
     const watermarkModel = getAttendanceWatermarkModel(emp, att);
     const cardStatus = getAttendanceCardStatus(emp, state.selectedDate, state.attendance);
 
@@ -1273,12 +1276,14 @@ export function revealVirtualAttendanceEmployee(employeeId) {
 
 function renderDailyRows(employees, compact) {
     const metricsContext = compact ? null : prepareDailyCardMetrics();
-    return employees.map(emp => compact ? EmployeeRowCompact(emp) : EmployeeRow(emp, metricsContext)).join('');
+    const selectedId = getEffectiveAttendanceDetailEmployeeId();
+    return employees.map(emp => compact ? EmployeeRowCompact(emp, selectedId) : EmployeeRow(emp, metricsContext, selectedId)).join('');
 }
 
 export function DayView() {
     const isHoliday = isDayHoliday(state.selectedDate, getActivePayrollSettings(state).holidays);
-    const filtered = getFilteredEmployeesForDay();
+    const employees = getFilteredEmployeesForDay({ includeStatus: false });
+    const filtered = filterDayStatus(employees);
     const columns = Number(state.attendanceListColumns) === 2 ? 2 : 1;
     const compact = state.listDisplayMode === 'compact';
     const virtual = virtualAttendance.prepare({
@@ -1296,7 +1301,7 @@ export function DayView() {
 
     return `
         <div class="day-view-page-mode ${isHoliday ? 'holiday-theme' : ''}">
-            ${StatsGrid()}
+            ${StatsGrid(employees)}
             ${Legend()}
 
             <div class="att-flow-spacing attendance-flow-controls">
@@ -1329,6 +1334,7 @@ function filterByAttendancePosition(employees) {
     return employees.filter(employee => employee.positions?.some(id => ids.has(id)));
 }
 
+const employeeNumberOrder = new Intl.Collator('es', { numeric: true });
 export function getFilteredEmployeesForDay({ includeStatus = true } = {}) {
     const date = parseDate(state.selectedDate);
     // 🔎 Un empleado activo HOY siempre aparece (desde su ingreso), aunque el
@@ -1343,7 +1349,7 @@ export function getFilteredEmployeesForDay({ includeStatus = true } = {}) {
     );
 
     // Ordenar por número
-    employees.sort((a, b) => String(a.number ?? '').localeCompare(String(b.number ?? ''), 'es', { numeric: true }));
+    employees.sort((a, b) => employeeNumberOrder.compare(a.number ?? '', b.number ?? ''));
 
     // Filtrar por Líder
     if (state.filters.leaderId && state.filters.leaderId !== 'all') {
@@ -1352,8 +1358,21 @@ export function getFilteredEmployeesForDay({ includeStatus = true } = {}) {
 
     employees = filterByAttendancePosition(employees);
 
-    // Filtrar por Estado (Presentes/Ausentes/Extras)
-    if (includeStatus && state.employeeFilter) {
+    // La búsqueda también se aplica a las estadísticas, antes del filtro de estado.
+    if (state.filters.search) {
+        const term = state.filters.search.toLowerCase();
+        employees = employees.filter(emp => {
+            const matchesName = emp.name.toLowerCase().includes(term);
+            const matchesNumber = String(emp.number ?? '').toLowerCase().includes(term);
+            const matchesPosition = emp.positions?.some(pid => state.positions.find(p => p.id === pid)?.name.toLowerCase().includes(term));
+            return matchesName || matchesNumber || matchesPosition;
+        });
+    }
+    return includeStatus ? filterDayStatus(employees) : employees;
+}
+
+function filterDayStatus(employees) {
+    if (state.employeeFilter) {
         const dateKey = getDateKey(state.selectedDate);
         const dayHours = resolveDailyTargetHours(dateKey, getActiveDayHours(state), getActivePayrollSettings(state).regularHoursPerDay);
         employees = employees.filter(emp => {
@@ -1363,17 +1382,6 @@ export function getFilteredEmployeesForDay({ includeStatus = true } = {}) {
             if (state.employeeFilter === 'absent') return !isChecked;
             if (state.employeeFilter === 'overtime') return isChecked && toFiniteNumber(att.hoursWorked) > dayHours;
             return true;
-        });
-    }
-
-    // Filtrar por Búsqueda
-    if (state.filters.search) {
-        const term = state.filters.search.toLowerCase();
-        employees = employees.filter(emp => {
-            const matchesName = emp.name.toLowerCase().includes(term);
-            const matchesNumber = String(emp.number ?? '').toLowerCase().includes(term);
-            const matchesPosition = emp.positions?.some(pid => state.positions.find(p => p.id === pid)?.name.toLowerCase().includes(term));
-            return matchesName || matchesNumber || matchesPosition;
         });
     }
 

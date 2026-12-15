@@ -1,6 +1,14 @@
 {
-  "version": "1.7.198",
+  "version": "1.7.199",
   "changelog": [
+    {
+      "version": "1.7.199",
+      "date": "2026-12-15",
+      "title": "Cambio de fecha más ágil en Asistencia",
+      "items": [
+        "La vista diaria reutiliza los cálculos de la lista y acorta la animación de fecha. Navegar entre días evita guardados completos innecesarios y mantiene la sincronización del mes activo."
+      ]
+    },
     {
       "version": "1.7.198",
       "date": "2026-12-15",

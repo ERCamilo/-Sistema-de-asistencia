@@ -2360,7 +2360,10 @@ async function navigateAttendanceDate(nextDate, { closePicker = false, today = f
                 state.datePickerTarget = null;
             }
         });
-        saveApplicationData();
+        // IndexedDB no guarda selectedDate. Navegar no modifica registros ni
+        // debe iniciar una escritura completa o marcar cambios para la nube.
+        // El formato antiguo de localStorage sí conserva la fecha elegida.
+        if (!state.useIndexedDB) saveApplicationData();
         window.updateAttendanceSubscription?.();
         attendanceDateLoading = false;
         await renderAttendanceDate();
@@ -8006,11 +8009,9 @@ function _initOutgoingConflictGuard() {
                 });
 
                 // ⚡ OPTIMIZACIÓN ZONAL & FASE 3: Suscripción Dinámica por Rango
+                let subscribedRange = null;
                 window.updateAttendanceSubscription = function () {
                     if (!_isCurrentAuthCallback()) return;
-                    if (window._attendanceUnsubscribe) {
-                        window._attendanceUnsubscribe();
-                    }
 
                     // Calcular rango: Mes actual +- 1 mes para suavidad
                     const date = new Date(state.selectedDate);
@@ -8021,8 +8022,9 @@ function _initOutgoingConflictGuard() {
                     const endDate = getDateKey(endOfMonth);
 
                     // Evitar suscripciones redundantes si el rango no ha cambiado significativamente
-                    if (state._currentSubRange === `${startDate}_${endDate}`) return;
-                    state._currentSubRange = `${startDate}_${endDate}`;
+                    const rangeKey = `${startDate}_${endDate}`;
+                    if (subscribedRange === rangeKey && window._attendanceUnsubscribe) return;
+                    window._attendanceUnsubscribe?.();
 
                     window._attendanceUnsubscribe = FirebaseService.subscribeToAttendanceZonal({
                         startDate,
@@ -8161,6 +8163,8 @@ function _initOutgoingConflictGuard() {
                             }
                         }
                     });
+                    subscribedRange = rangeKey;
+                    state._currentSubRange = rangeKey;
                 };
 
                 // Iniciar primera suscripción

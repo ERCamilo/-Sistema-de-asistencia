@@ -31,6 +31,40 @@ function setup({ cached = false, deferRender = false } = {}) {
 
 afterEach(() => { document.body.replaceChildren(); });
 
+test.each([true, false])('date navigation never queues an IndexedDB dataset save (cached=%s)', async cached => {
+    const x = setup({ cached });
+    x.state.useIndexedDB = true;
+    const pending = x.navigate('2026-12-10');
+    x.finish(true);
+    await pending;
+    expect(x.state.selectedDate).toBe('2026-12-10');
+    expect(x.save).not.toHaveBeenCalled();
+    expect(x.update).toHaveBeenCalledTimes(1);
+    expect(x.render).toHaveBeenCalledTimes(1);
+});
+
+test('daily navigation keeps the live month listener and rotates it only at a month boundary', () => {
+    const start = source.indexOf('let subscribedRange = null;');
+    const end = source.indexOf('// Iniciar primera suscripción', start);
+    const state = { selectedDate: new Date(2026, 11, 10), _currentSubRange: '2026-11-01_2027-01-31' };
+    const client = {};
+    const stop = jest.fn();
+    const subscribeToAttendanceZonal = jest.fn(() => stop);
+    const key = date => [date.getFullYear(), String(date.getMonth()+1).padStart(2,'0'), String(date.getDate()).padStart(2,'0')].join('-');
+    const init = new Function('window', 'state', 'FirebaseService', 'getDateKey', '_isCurrentAuthCallback', source.slice(start, end));
+    init(client, state, { subscribeToAttendanceZonal }, key, () => true);
+    client.updateAttendanceSubscription();
+    state.selectedDate = new Date(2026, 11, 11);
+    client.updateAttendanceSubscription();
+    expect(subscribeToAttendanceZonal).toHaveBeenCalledTimes(1);
+    expect(stop).not.toHaveBeenCalled();
+    state.selectedDate = new Date(2027, 0, 1);
+    client.updateAttendanceSubscription();
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(subscribeToAttendanceZonal).toHaveBeenCalledTimes(2);
+    expect(state._currentSubRange).toBe('2026-12-01_2027-02-28');
+});
+
 test('cached date does not show a loading status or disable controls', async () => {
     const x = setup({ cached: true });
     const pending = x.navigate('2026-12-10');
