@@ -218,5 +218,6 @@ describe('SaPublicationModal y cableado en Ajustes', () => {
         expect(dataTab).toContain('data-settings-action="open-supabase-publication"');
         expect(settings).toContain("'open-supabase-publication': () => window.openSupabasePublicationModal?.()");
         expect(app).toContain('window.openSupabasePublicationModal = async () =>');
+        expect(app).not.toContain('projectContext.getEntityScope');
     });
 });
