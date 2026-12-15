@@ -20,7 +20,11 @@ export function supportsGzipCodec() {
         typeof TextEncoder !== 'undefined';
 }
 
-async function _pipeBytes(bytes, transform) {
+// Provisional device-local limits. Reject large output before accumulating it.
+export const SNAPSHOT_MAX_OUTPUT_BYTES=64*1024*1024;
+export const SNAPSHOT_MAX_BASE64_BYTES=96*1024*1024;
+
+async function _pipeBytes(bytes, transform, maxOutputBytes=Infinity) {
     const source = new ReadableStream({
         start(controller) {
             controller.enqueue(bytes);
@@ -30,12 +34,18 @@ async function _pipeBytes(bytes, transform) {
     const reader = source.pipeThrough(transform).getReader();
     const chunks = [];
     let total = 0;
-    for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        chunks.push(value);
-        total += value.length;
-    }
+    try {
+        for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if(value.byteLength>maxOutputBytes-total)throw Error('El respaldo supera el límite de descompresión.');
+            chunks.push(value);
+            total += value.byteLength;
+        }
+    } catch(error) {
+        try { await reader.cancel(error); } catch (_) {}
+        throw error;
+    } finally { reader.releaseLock(); }
     const out = new Uint8Array(total);
     let offset = 0;
     for (const chunk of chunks) {
@@ -72,10 +82,27 @@ export async function gzipToBase64(text) {
 }
 
 /** Inversa exacta de gzipToBase64. */
-export async function gunzipFromBase64(b64) {
+export async function gunzipFromBase64(b64,{maxOutputBytes=SNAPSHOT_MAX_OUTPUT_BYTES}={}) {
+    if(!Number.isSafeInteger(maxOutputBytes)||maxOutputBytes<0||typeof b64!=='string'||b64.length>SNAPSHOT_MAX_BASE64_BYTES)throw Error('El respaldo supera el límite permitido.');
     const gzipped = _base64ToBytes(b64);
-    const bytes = await _pipeBytes(gzipped, new DecompressionStream('gzip'));
+    const bytes = await _pipeBytes(gzipped, new DecompressionStream('gzip'),maxOutputBytes);
     return new TextDecoder().decode(bytes);
+}
+
+// Canonical JSON: Firestore may reorder map keys. New manifests carry a
+// versioned content checksum, not a signature or authentication claim.
+export async function snapshotChecksum(value){
+    if(!globalThis.crypto?.subtle)throw Error('No se puede verificar la integridad criptográfica del respaldo.');
+    const canonical=JSON.stringify(value,(_key,item)=>{
+        if(item&&typeof item==='object'&&!Array.isArray(item)){
+            return Object.fromEntries(Object.keys(item).sort().map(key=>[key,item[key]]));
+        }
+        return item;
+    });
+    const bytes=new TextEncoder().encode(canonical);
+    if(bytes.byteLength>SNAPSHOT_MAX_OUTPUT_BYTES)throw Error('El respaldo supera el límite permitido.');
+    const digest=await globalThis.crypto.subtle.digest('SHA-256',bytes);
+    return Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('');
 }
 
 /**

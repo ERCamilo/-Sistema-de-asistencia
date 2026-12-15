@@ -35,6 +35,7 @@ testRunner.addSuite("R3 — watchdog de _isApplyingRemoteData cableado en app.js
         testRunner.assert(!!block, 'armApplyingFlagWatchdog debe existir');
         testRunner.assert(/shouldReleaseApplyingFlag\s*\(/.test(block[0]),
             'el watchdog debe consultar shouldReleaseApplyingFlag antes de liberar el flag');
+        testRunner.assert(block[0].includes("hasRemoteApplyChannel('attendance')") && block[0].includes("setRemoteApplyChannel('attendance',false)"), 'el watchdog sólo puede liberar su canal de asistencia');
     },
 
     "el path mirror (applyRemoteData) NO arma el watchdog"() {
@@ -42,8 +43,8 @@ testRunner.addSuite("R3 — watchdog de _isApplyingRemoteData cableado en app.js
         // false durante un apply legítimo (lecturas de migración >4s en conexión
         // lenta) y el watchdog liberaría el flag a mitad de camino → loop/
         // sobrescritura. El mirror se libera solo vía su propio setTimeout.
-        const mirror = APP_SRC.match(/_isApplyingRemoteData\s*=\s*true;[\s\S]{0,600}?_pendingRemoteSave\s*=\s*true/);
-        testRunner.assert(!!mirror, 'debe existir el set-true del path mirror seguido de _pendingRemoteSave');
+        const mirror = APP_SRC.match(/const mirrorOp=mirrorOperations\.begin\([\s\S]{0,180}?const mirrorCurrent=mirrorOp\.isCurrent;/);
+        testRunner.assert(!!mirror, 'el mirror debe adquirir una operación con identidad propia');
         testRunner.assert(!/armApplyingFlagWatchdog/.test(mirror[0]),
             'el path mirror NO debe armar el watchdog (lo liberaría a mitad de un apply lento)');
     },
@@ -51,7 +52,7 @@ testRunner.addSuite("R3 — watchdog de _isApplyingRemoteData cableado en app.js
     "applyRemoteData libera el flag en su catch si el apply tira (JD2#3)"() {
         // Al quitar el watchdog del mirror (JD#1), si applyRemoteData rechaza antes
         // de su setTimeout de clear, el flag quedaría trabado. El catch lo libera.
-        testRunner.assert(/applyRemoteData falló[\s\S]{0,450}?_isApplyingRemoteData\s*=\s*false/.test(APP_SRC),
+        testRunner.assert(/applyRemoteData falló[\s\S]{0,450}?mirrorOp\.finish\(\)/.test(APP_SRC),
             'applyRemoteData debe liberar _isApplyingRemoteData en su catch (JD2#3)');
     },
 
@@ -61,7 +62,7 @@ testRunner.addSuite("R3 — watchdog de _isApplyingRemoteData cableado en app.js
         // parcial. El catch debe clearTimeout ese timer.
         const block = APP_SRC.match(/applyRemoteData falló[\s\S]{0,1400}/);
         testRunner.assert(!!block, 'debe existir el catch de applyRemoteData');
-        testRunner.assert(/clearTimeout/.test(block[0]),
+        testRunner.assert(/mirrorOp\.finish\(\)/.test(block[0]),
             'el catch debe clearTimeout el apply-timer para no correr validate+save sobre estado parcial (JD3-A)');
     },
 
@@ -95,19 +96,15 @@ testRunner.addSuite("R3 — watchdog de _isApplyingRemoteData cableado en app.js
             'app.js no debe usar _attendanceBatchedSaver.hasScheduledFlush para liberar el flag (ignora _isFlushing) — usar isActive');
     },
 
-    "los paths zonales (que usan el BatchedSaver) SÍ arman el watchdog"() {
-        // Conteo PRECISO de call-sites: `armApplyingFlagWatchdog();` con `;`
-        // excluye la definición `function armApplyingFlagWatchdog() {` y el alias
-        // `window.armApplyingFlagWatchdog = armApplyingFlagWatchdog;`.
-        // 3 (era 2): Judgment Day Fase 1 R3 sumó un RE-armado en onInitialLoad
-        // justo antes del `await validateDataIntegrity()` — el trabajo síncrono
-        // previo consume presupuesto del timer y el watchdog podía vencer a
-        // mitad de la suspensión, liberando el flag en plena sección crítica.
-        // Sigue sin armarse en el mirror (AppAttendanceCoherenceTests fija el
-        // orden exacto del re-armado dentro de onInitialLoad).
-        const calls = (APP_SRC.match(/armApplyingFlagWatchdog\s*\(\s*\)\s*;/g) || []).length;
-        testRunner.assertEquals(calls, 3,
-            'el watchdog debe armarse en los 2 paths zonales + el re-armado pre-await de onInitialLoad (R3), no en el mirror');
+    "los dos paths zonales usan una protección propia en vez de un temporizador ciego"() {
+        const start=APP_SRC.indexOf('window.updateAttendanceSubscription = function');
+        const end=APP_SRC.indexOf('// Iniciar primera suscripción',start);
+        const zonal=APP_SRC.slice(start,end);
+        testRunner.assertEquals((zonal.match(/const finishCallback=holdCallback\(\)/g)||[]).length,2,
+            'ambos callbacks adquieren su hold');
+        testRunner.assertEquals((zonal.match(/finally\s*\{\s*finishCallback\(\)/g)||[]).length,2,
+            'ambos callbacks liberan únicamente su hold');
+        testRunner.assert(!/armApplyingFlagWatchdog\(\);/.test(zonal),'no se libera una operación legítima por tiempo transcurrido');
     }
 
 });

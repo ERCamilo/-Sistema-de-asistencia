@@ -26,6 +26,7 @@ import { normalizeEmployeePhoto } from '../features/employees/Employee.js';
 
 import { generateUUID } from '../utils/Helpers.js';
 import { fingerprintId } from './RecordKey.js';
+import {hasLoanFinancialHistory} from '../features/loans/LoanDeletionPolicy.js';
 import { mergeTombstoneMaps, tombstoneSetFor, TOMBSTONE_FIELDS } from './NestedTombstones.js';
 import {
     ADJUSTMENT_PLAN_KIND,
@@ -117,13 +118,102 @@ export function unionById(serverArr, localArr, idKey = 'id', recurse = null) {
  * Fusión específica para loans: tras escoger ganador, además unifica
  * payments[] e installments[] de AMBOS lados por id.
  */
+// Preserve the contract on which a payroll payment was actually recorded.
+// A conflicting proposal is durable evidence, never an applied edit.
+const PROTECTED_LOAN_TERMS=['principal','interestRate','interestType','interestIncluded','startDate','dueDate',
+    'dueDateSetAt','firstDueDate','installmentMode','installmentFrequencyWeeks','installments'];
+const FINANCIAL_TERM_FIELDS=PROTECTED_LOAN_TERMS.filter(key=>!['dueDateSetAt','installments'].includes(key));
+const payrollPaymentIds=loan=>new Set((loan.payments||[]).filter(p=>!p.voided&&
+    (p.source==='payroll'||p.origin==='payroll'||p.payrollClosureId||p.payrollBatchId||
+        p.payrollChargeKeys?.length)).map(p=>String(p.id)));
+const snapshotContract=loan=>Object.fromEntries(PROTECTED_LOAN_TERMS.filter(key=>loan[key]!==undefined)
+    .map(key=>[key,stableValue(loan[key])]));
+const contractKey=value=>JSON.stringify(stableValue(value));
+function preservePayrollContract(out,server,local){
+    const prior=[server,local].filter(loan=>loan.contractConflict?.kind==='payroll-vs-contract-edit');
+    const sIds=payrollPaymentIds(server),lIds=payrollPaymentIds(local);
+    const different=FINANCIAL_TERM_FIELDS.some(key=>contractKey(server[key]??null)!==contractKey(local[key]??null));
+    const uniqueS=[...sIds].some(id=>!lIds.has(id)),uniqueL=[...lIds].some(id=>!sIds.has(id));
+    // Do not classify ordinary sequential, already-informed corrections as
+    // concurrent just because their contracts differ. A new payroll fact on
+    // one side and an unseen financial edit on the other is the trigger.
+    const unseenEdit=(candidate,other)=>(candidate.edits||[]).some(edit=>!edit.voided&&
+        !(other.edits||[]).some(e=>String(e.id)===String(edit.id))&&
+        FINANCIAL_TERM_FIELDS.some(key=>Object.hasOwn(edit.after||{},key)));
+    if(!prior.length&&(!different||!((uniqueS&&unseenEdit(local,server))||(uniqueL&&unseenEdit(server,local)))))return;
+    let protectedSide;
+    if(prior.length){
+        protectedSide=[...prior].sort((a,b)=>contractKey(snapshotContract(a)).localeCompare(contractKey(snapshotContract(b))))[0];
+    }else if(uniqueS&&!uniqueL)protectedSide=server;
+    else if(uniqueL&&!uniqueS)protectedSide=local;
+    else protectedSide=[server,local].sort((a,b)=>contractKey(snapshotContract(a)).localeCompare(contractKey(snapshotContract(b))))[0];
+    const protectedTerms=protectedSide.contractConflict?.protectedTerms||snapshotContract(protectedSide);
+    const candidates=new Map();
+    const add=contract=>{
+        const key=contractKey(contract);
+        if(key!==contractKey(protectedTerms))candidates.set(key,contract);
+    };
+    for(const loan of [server,local]){
+        for(const candidate of loan.contractConflict?.candidates||[])add(candidate);
+        add(snapshotContract(loan));
+    }
+    const editIds=new Set([...prior.flatMap(loan=>loan.contractConflict.editIds||[])]);
+    const protectedEdits=new Set((protectedSide.edits||[]).filter(edit=>!editIds.has(String(edit.id))).map(edit=>String(edit.id)));
+    for(const loan of [server,local]){
+        if(contractKey(snapshotContract(loan))===contractKey(protectedTerms))continue;
+        for(const edit of loan.edits||[])if(!protectedEdits.has(String(edit.id))&&!edit.voided&&
+            FINANCIAL_TERM_FIELDS.some(key=>Object.hasOwn(edit.after||{},key)))editIds.add(String(edit.id));
+    }
+    for(const key of PROTECTED_LOAN_TERMS){
+        if(Object.hasOwn(protectedTerms,key))out[key]=protectedTerms[key];
+        else delete out[key];
+    }
+    for(const key of ['status','closedAt','closedBy','closure']){
+        if(Object.hasOwn(protectedSide,key))out[key]=protectedSide[key];
+        else delete out[key];
+    }
+    if(out.deletionConflict)out.status='written-off';
+    out.contractConflict={kind:'payroll-vs-contract-edit',protectedTerms,
+        ambiguousAuthority:prior.some(loan=>loan.contractConflict.ambiguousAuthority)||uniqueS&&uniqueL||
+            new Set(prior.map(loan=>contractKey(loan.contractConflict.protectedTerms))).size>1,
+        candidates:[...candidates.entries()].sort(([a],[b])=>a.localeCompare(b)).map(([,value])=>value),
+        editIds:[...editIds].sort()};
+}
+
 function mergeLoan(winnerLoan, loserLoan, serverLoan, localLoan) {
     const out = { ...winnerLoan };
+    const deletionConflict=winnerLoan.deletionConflict||loserLoan.deletionConflict;
+    if(deletionConflict){out.deletionConflict=deletionConflict;out.status='written-off';}
     LOAN_NESTED_BY_ID.forEach(field => {
         const s = serverLoan?.[field];
         const l = localLoan?.[field];
         out[field] = unionById(s, l);
     });
+    preservePayrollContract(out,serverLoan,localLoan);
+    // Keep this writer pure and independent of payroll UI initialization.
+    // Only derive a settlement for a simple, unchanged contract whose
+    // complete positive, dated payment evidence reaches its original due.
+    // Refinancing, edits, adjustments and historical closures need a more
+    // specific conflict policy; do not infer a new close in those cases.
+    const terms=['principal','interestRate','interestIncluded','startDate','installmentMode'];
+    const sameTerms=terms.every(key=>(serverLoan[key]??null)===(localLoan[key]??null));
+    const live=out.payments.filter(p=>!p.voided);
+    if(out.status==='active'&&sameTerms&&!out.deletionConflict&&!out.contractConflict&&!out.closure&&!out.consolidatedIntoLoanId&&
+        !out.consolidatedFromLoanIds?.length&&!out.consolidationUndone&&!out.closureHistory?.length&&
+        !out.refinancings.length&&!out.edits.length&&Number.isFinite(out.principal)&&out.principal>0&&
+        Number.isFinite(out.interestRate)&&out.interestRate>=0&&/^\d{4}-\d{2}-\d{2}$/.test(out.startDate||'')&&live.length&&
+        live.every(p=>!p.adjustment&&!p.convertedFrom&&Number.isFinite(p.amount)&&p.amount>0&&
+            /^\d{4}-\d{2}-\d{2}$/.test(p.date||'')&&p.date>=out.startDate)){
+        const cents=value=>Math.round((value+Number.EPSILON)*100);
+        const due=cents(out.principal+(out.interestIncluded?0:out.principal*out.interestRate/100));
+        const paid=live.reduce((sum,p)=>sum+cents(p.amount),0);
+        if(Number.isSafeInteger(due)&&Number.isSafeInteger(paid)&&due>0&&paid>=due){
+            out.status='paid';
+            const settledAt=live.reduce((latest,p)=>Math.max(latest,Number(p.recordedAt)||0),0);
+            out.closedAt=settledAt>0?settledAt:null;
+            out.closedBy=null; // merged facts, not a new human action
+        }
+    }
     return out;
 }
 
@@ -336,7 +426,17 @@ export function mergeEmployees(server, local) {
         const dead = tombstoneSetFor(tombstones, field);
         if (dead.size === 0) continue;
         if (Array.isArray(out[field])) {
-            out[field] = out[field].filter(item => !dead.has(String(item?.id)));
+            if(field==='loans'){
+                // A legacy deletion request is not authority to erase a payment
+                // discovered on another device. Retain the evidence, the request
+                // (tombstone) and a quarantine marker. Exclude from collection.
+                out.loans=out.loans.flatMap(loan=>{
+                    if(!dead.has(String(loan?.id))&&!loan.deletionConflict)return [loan];
+                    if(!hasLoanFinancialHistory(loan,out))return [];
+                    return [{...loan,...Object.fromEntries(LOAN_NESTED_BY_ID.map(field=>[field,unionById([],loan[field])])),status:'written-off',
+                        deletionConflict:loan.deletionConflict||{kind:'delete-vs-financial-history',priorStatus:loan.status??null}}];
+                });
+            }else out[field] = out[field].filter(item => !dead.has(String(item?.id)));
         }
     }
     if (Object.keys(tombstones).length > 0) {

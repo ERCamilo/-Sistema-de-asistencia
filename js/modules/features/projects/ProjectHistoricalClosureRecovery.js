@@ -10,6 +10,8 @@ import indexedDBService from '../../services/IndexedDBService.js';
 import { auth, db, doc, getDocFromServer } from '../../data/firebase.js';
 import { PROJECTS_V1_COLLECTION, ALIASES_V1_COLLECTION, REGISTRY_COLLECTION, REGISTRY_DOC_ID } from './ProjectRegistry.js';
 import { isFullImportIsolationInProgress, isProjectRepairIsolationInProgress } from '../../services/PersistenceService.js';
+import { getLocalOwnerUid } from '../../services/LocalDataOwner.js';
+import { captureWriterAuth, _isCapturedAuthCurrent } from '../../services/WriterAuthContext.js';
 import { isDetachedRestoreSyncBlocked } from '../../services/DetachedRestoreGuard.js';
 import { buildPayrollClosureId, validatePayrollClosureForScopedWrite } from '../payroll/PayrollClosure.js';
 
@@ -132,6 +134,8 @@ export async function saveHistoricalClosureRecovery({
     verifyCloudSource = verifyHistoricalClosureSourceInCloud
 } = {}) {
     const expectedUid = id(getUid());
+    const writerContext=captureWriterAuth();
+    const verifiedOwner=()=>_isCapturedAuthCurrent(writerContext)&&writerContext.expectedUid===expectedUid&&globalThis.currentUser?.uid===expectedUid&&getLocalOwnerUid()===expectedUid?expectedUid:null;
     if (!expectedUid) throw new Error('Inicia sesión antes de recuperar un cierre histórico.');
     const isolated = () => isFullImportIsolationInProgress()
         || isProjectRepairIsolationInProgress() || isDetachedRestoreSyncBlocked();
@@ -183,6 +187,7 @@ export async function saveHistoricalClosureRecovery({
                         tx.objectStore('payrollClosures').put(result.closure);
                         tx.objectStore('mainSyncOutbox').put({
                             kind: 'payrollRecoveredClosure',
+                            ownerUid:verifiedOwner(),ownershipUnverified:!verifiedOwner(),
                             closureId: result.closure.id,
                             closure: result.closure,
                             ts: result.closure.updatedAt,

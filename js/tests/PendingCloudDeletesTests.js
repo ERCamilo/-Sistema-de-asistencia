@@ -100,7 +100,7 @@ function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 
 testRunner.addSuite("PersistenceService — drain de _pendingCloudDeletes (Tarea #18)", {
 
-    async "drain con schemaVersion>=2 y user autenticado → deleteDoc por cada id"() {
+    async "save sin dueño verificado retiene empleados sin borrado directo"() {
         clearPendingCloudDeletes();
         deleteDoc.mockClear();
         auth.currentUser = { uid: 'test-drain-1' };
@@ -117,10 +117,8 @@ testRunner.addSuite("PersistenceService — drain de _pendingCloudDeletes (Tarea
         flushPendingSave();
         await sleep(30);
 
-        testRunner.assert(deleteDoc.mock.calls.length >= 2,
-            `deleteDoc debe llamarse al menos 2 veces. Recibido: ${deleteDoc.mock.calls.length}`);
-        testRunner.assertEquals(getPendingCloudDeletes().length, 0,
-            'La cola debe quedar vacía tras drain exitoso');
+        testRunner.assertEquals(deleteDoc.mock.calls.length,0,'Sin procedencia no hay borrado remoto');
+        testRunner.assertEquals(getPendingCloudDeletes().length,2,'Conservar ambos IDs para recuperación explícita');
 
         auth.currentUser = null;
         globalThis.currentUser = null;
@@ -223,7 +221,7 @@ testRunner.addSuite("PersistenceService — colas de borrado cargos/líderes (v3
 
 testRunner.addSuite("PersistenceService — drain cargos/líderes (v3)", {
 
-    async "drain de cargos con schemaVersion>=3 → deleteDoc"() {
+    async "save sin dueño verificado retiene cargos sin borrado directo"() {
         clearPendingCloudPositionDeletes();
         deleteDoc.mockClear();
         auth.currentUser = { uid: 'test-pos-drain' };
@@ -240,10 +238,8 @@ testRunner.addSuite("PersistenceService — drain cargos/líderes (v3)", {
         flushPendingSave();
         await sleep(30);
 
-        testRunner.assert(deleteDoc.mock.calls.length >= 2,
-            `deleteDoc debe llamarse >=2. Recibido: ${deleteDoc.mock.calls.length}`);
-        testRunner.assertEquals(getPendingCloudPositionDeletes().length, 0,
-            'La cola de cargos debe quedar vacía tras drain');
+        testRunner.assertEquals(deleteDoc.mock.calls.length,0,'Sin procedencia no hay borrado remoto');
+        testRunner.assertEquals(getPendingCloudPositionDeletes().length,2,'Conservar ambos IDs para recuperación explícita');
 
         auth.currentUser = null;
         globalThis.currentUser = null;

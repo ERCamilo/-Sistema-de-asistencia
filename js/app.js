@@ -3,13 +3,13 @@ import { openFirebaseDiagnostics } from './modules/features/diagnostics/Firebase
 import { downloadFirestoreTracking, firestoreTracker } from './modules/services/diagnostics/FirestoreTracking.js';
 import { startAppUpdates } from './modules/ui/AppUpdates.js';
 import { readPayrollClosuresForBackup, payrollClosureRestoreOptions } from './modules/features/payroll/PayrollClosureBackup.js';
-import { beginFullImportIsolation, endFullImportIsolation, resumeSuspendedSaveOptions, beginLocalDataWipe, isLocalDataWipeInProgress } from './modules/services/PersistenceService.js';
+import { beginFullImportIsolation, endFullImportIsolation, resumeSuspendedSaveOptions, beginLocalDataWipe, isLocalDataWipeInProgress, stampDatasetEpochOptions, isDatasetMutationIsolationInProgress } from './modules/services/PersistenceService.js';
 import { installCrossTabDatasetGuard } from './modules/services/CrossTabDatasetGuard.js';
 import FirebaseService from './modules/services/FirebaseService.js';
-import { saveApplicationData, saveToIndexedDB, loadApplicationData, validateDataIntegrity, prepareDataForNewAccount, createAutoBackup, restoreAutoBackup, sanitizePositions, purgeMergedPositionsFromLocalStore, loadDemoDataIntoDB, drainMainSyncOutboxUntilEmpty, retryFailedCloudSync, ensureAttendanceRange } from './modules/services/PersistenceService.js';
+import { saveApplicationData, saveToIndexedDB, loadApplicationData, validateDataIntegrity, prepareDataForNewAccount, createAutoBackup, restoreAutoBackup, sanitizePositions, purgeMergedPositionsFromLocalStore, loadDemoDataIntoDB, drainMainSyncOutboxUntilEmpty, captureVerifiedEntityContext, isVerifiedEntityContextCurrent, retryFailedCloudSync, ensureAttendanceRange } from './modules/services/PersistenceService.js';
 import { hydrateApplicationAndInitializeWeather } from './modules/core/StartupOrchestrator.js';
 import { attendanceSyncTracker } from './modules/services/AttendanceSyncTracker.js';
-import { BatchedSaver, shouldReleaseApplyingFlag } from './modules/utils/BatchedSaver.js';
+import { shouldReleaseApplyingFlag } from './modules/utils/BatchedSaver.js';
 import { Header } from './modules/ui/Header.js';
 import { syncBackToTop } from './modules/ui/BackToTop.js';
 import { debug } from './modules/utils/Debug.js';
@@ -79,9 +79,12 @@ import { _payrollClosureRepositoryInternals } from './modules/features/payroll/P
 import { sanitizePettyCashForSnapshot, preparePettyCashBackupForRestore } from './modules/services/SnapshotSanitizer.js';
 import { sanitizeExportConfig } from './modules/services/ExportConfigSanitizer.js';
 import { buildProjectBackupManifest, diagnoseProjectBackup } from './modules/services/ProjectBackupManifest.js';
+import { setRemoteApplyChannel, hasRemoteApplyChannel, createLatestRemoteApply, acquireRemoteApplyGuard, createRemoteAttendanceSaver } from './modules/services/RemoteApplyGuard.js';
 import { EmployeesLiveSync } from './modules/services/EmployeesLiveSync.js';
 import { handleRemoteSettings } from './modules/services/SettingsLiveSync.js';
-import { mergeIncomingEmployees } from './modules/services/EmployeesIncomingMerge.js';
+import { isDetachedRestoreSyncBlocked } from './modules/services/DetachedRestoreGuard.js';
+import { isMergedAway } from './modules/features/employees/EmployeeMergeRegistry.js';
+import { mergeIncomingEmployees, resetIncomingMergeBaseline, projectIncomingMirrorRoster } from './modules/services/EmployeesIncomingMerge.js';
 import { translateError } from './modules/services/ErrorTranslator.js';
 import { logError, getAllErrors, formatErrorLogAsText } from './modules/services/ErrorLog.js';
 import { recordSanitizeRound } from './modules/services/SanitizeLoopBreaker.js';
@@ -90,8 +93,8 @@ import { purgeOrphanAttendance } from './modules/services/AttendanceCleanupRunne
 import { detectIncomingChanges } from './modules/services/IncomingChangeDetector.js';
 import { IncomingChangeModal } from './modules/ui/IncomingChangeModal.js';
 import { OutgoingConflictModal } from './modules/ui/OutgoingConflictModal.js';
-import { pauseCloudUpload, resumeCloudUpload, isSyncPaused, SYNC_PAUSE_ENABLED, isDownloadPaused, pauseCloudDownload, resumeCloudDownload, markRestoreDownloadPause, clearRestoreDownloadPause, healOrphanedRestorePause } from './modules/services/SyncPauseService.js';
-import { prepareRestoredState } from './modules/services/RestorePrepare.js';
+import { pauseCloudUpload, resumeCloudUpload, isSyncPaused, SYNC_PAUSE_ENABLED, isDownloadPaused, getDownloadPauseRevision, pauseCloudDownload, resumeCloudDownload, markRestoreDownloadPause, clearRestoreDownloadPause, healOrphanedRestorePause } from './modules/services/SyncPauseService.js';
+import { prepareRestoredState, validateRestorableState } from './modules/services/RestorePrepare.js';
 import { mergeIncomingPositions, mergeIncomingLeaders } from './modules/services/CatalogIncomingMerge.js';
 import { mergeMainDataFromCloud } from './modules/services/MainDataCloudMerge.js';
 import { EmployeeRepository } from './modules/services/EmployeeRepository.js';
@@ -260,18 +263,8 @@ window._maintenanceUI = new MaintenanceUI();
 // Acumula dateKeys que llegan en ráfaga y los persiste con una sola escritura
 // cuando el navegador está ocioso (o como máximo tras 1 segundo).
 // Reduce de N escrituras (una por día) a 1 escritura completa.
-window._attendanceBatchedSaver = new BatchedSaver({
-    flush: async (dateKeys, _meta) => {
-        try {
-            await saveToIndexedDB({ skipValidation: true });
-            if (window.debug?.log) {
-                window.debug.log(`💾 IndexedDB: batch de ${dateKeys.length} día(s) guardado en una sola escritura`);
-            }
-        } finally {
-            // Liberar el flag tras persistir (estaba bloqueando el ciclo de save)
-            window._isApplyingRemoteData = false;
-        }
-    },
+window._attendanceBatchedSaver = createRemoteAttendanceSaver({
+    save: saveToIndexedDB,
     maxWaitMs: 1000,
     onError: (err) => console.warn('⚠️ Error persistiendo batch de asistencia remota:', err)
 });
@@ -286,8 +279,8 @@ const _APPLYING_FLAG_WATCHDOG_MS = 4000;
 function armApplyingFlagWatchdog() {
     clearTimeout(window._applyingFlagWatchdogTimer);
     window._applyingFlagWatchdogTimer = setTimeout(() => {
-        if (shouldReleaseApplyingFlag(window._isApplyingRemoteData, window._attendanceBatchedSaver)) {
-            window._isApplyingRemoteData = false;
+        if (shouldReleaseApplyingFlag(hasRemoteApplyChannel('attendance'), window._attendanceBatchedSaver)) {
+            setRemoteApplyChannel('attendance',false);
             console.warn('🔧 Watchdog: _isApplyingRemoteData estaba trabado; liberado para no perder guardados.');
         }
     }, _APPLYING_FLAG_WATCHDOG_MS);
@@ -677,7 +670,7 @@ window.App.Sync = {
     createSnapshot: async (type = 'manual', reason = null) => {
         try {
             showNotification('📸 Creando snapshot...', 'info');
-            await FirebaseService.createSnapshot(state, type, reason);
+            await FirebaseService.createSnapshot(state, type, {...(reason&&typeof reason==='object'?reason:{reason}),collectLocalFinancial:true});
             if (state.settingsActiveTab === 'data') {
                 state.isLoadingSnapshots = true; render();
                 state.snapshots = await FirebaseService.listSnapshots();
@@ -1863,7 +1856,7 @@ async function saveApplicationData(options = {}) {
             };
 
             if (now - lastBackup > (intervals[freq] || Infinity)) {
-                FirebaseService.createSnapshot(state, 'auto', 'daily-auto').then(() => {
+                FirebaseService.createSnapshot(state, 'auto', {reason:'daily-auto',collectLocalFinancial:true}).then(() => {
                     state.settings.lastSnapshotTimestamp = now;
                     // No llamamos a saveApplicationData aquí para evitar bucles,
                     // se guardará en el siguiente paso de IndexedDB.
@@ -2140,6 +2133,8 @@ window.changeSettingsTab = async (tab) => {
 //      seguridad) y luego aplicar.
 window.restoreSnapshot = async (snapshotId) => {
     if (!window.currentUser) return;
+    const _restoreContext = captureVerifiedEntityContext();
+    if(!isVerifiedEntityContextCurrent(_restoreContext)){Notification.error("No se pudo verificar la cuenta de restauración.");return;}
 
     let snapshot;
     try {
@@ -2154,11 +2149,14 @@ window.restoreSnapshot = async (snapshotId) => {
         return;
     }
 
+    if(!isVerifiedEntityContextCurrent(_restoreContext))return;
     if (!snapshot || !snapshot.state) {
         Notification.error('❌ El snapshot está vacío o corrupto');
         return;
     }
 
+    try{validateRestorableState(snapshot.state);}
+    catch(error){Notification.error('No se puede restaurar este respaldo: '+error.message);return;}
     // Mostrar modal de comparación. La restauración real ocurre en onRestore.
     SnapshotDiffModal.show(snapshot.state, state, {
         snapshotMeta: snapshot.metadata || {},
@@ -2167,6 +2165,12 @@ window.restoreSnapshot = async (snapshotId) => {
             // 2026-07-11): LiveSync reemplaza los catálogos ENTEROS con la
             // lista de la nube, y un eco a mitad de aplicación pisaría lo
             // restaurado. Se respeta una pausa manual previa del usuario.
+            if(!isVerifiedEntityContextCurrent(_restoreContext)){Notification.error("No se pudo verificar la cuenta de restauración.");return;}
+            // Only the active callback may release its loading state.
+            if(window._snapshotRestoreRun&&isVerifiedEntityContextCurrent(window._snapshotRestoreRun.context))return;
+            const restoreRun={context:_restoreContext};
+            window._snapshotRestoreRun=restoreRun;
+            let _keepDownloadPaused = false;
             const _wasDownloadPaused = isDownloadPaused();
             if (!_wasDownloadPaused) {
                 // Marcador ANTES de pausar: si la pestaña muere a mitad de la
@@ -2181,7 +2185,9 @@ window.restoreSnapshot = async (snapshotId) => {
 
                 // 1. Snapshot de seguridad ANTES de aplicar el cambio.
                 try {
-                    await FirebaseService.createSnapshot(state, 'pre-restore', 'pre-restore');
+                    const backupId=await FirebaseService.createSnapshot(state,'pre-restore',{reason:'pre-restore',collectLocalFinancial:true,ensureCurrent:()=>isVerifiedEntityContextCurrent(_restoreContext)});
+                    if(typeof backupId!=='string'||!backupId.trim())throw Error('No se confirmó el respaldo de seguridad.');
+                    if(!isVerifiedEntityContextCurrent(_restoreContext))return;
                 } catch (snapErr) {
                     // Honestidad (incidente 2026-07-11): esto fallaba en
                     // silencio mientras la UI decía "Creando red de
@@ -2189,6 +2195,7 @@ window.restoreSnapshot = async (snapshotId) => {
                     // tenía un punto de retorno que nunca existió (los
                     // estados >800KB van a Storage, que puede fallar por
                     // CORS/bucket). Se pregunta; abortar no pierde nada.
+                    if(!isVerifiedEntityContextCurrent(_restoreContext))return;
                     console.warn('⚠️ No se pudo crear el snapshot pre-restore:', snapErr);
                     Notification.clearAll();
                     const proceedWithoutNet = await Modal.confirm({
@@ -2225,7 +2232,12 @@ window.restoreSnapshot = async (snapshotId) => {
                 // métodos de Employee/Position/Leader en el resto de la app.
                 // H-05 A5: sanitize legacy snapshot ingress before prepare
                 if (snapshot.state && typeof snapshot.state === 'object') sanitizeExportConfig(snapshot.state);
-                const prepared = prepareRestoredState(snapshot.state);
+                if(!isVerifiedEntityContextCurrent(_restoreContext))throw Error('La sesión cambió durante la restauración.');
+                const prepared = prepareRestoredState(snapshot.state,{strict:true});
+                _keepDownloadPaused=true;
+                // Once we start changing the dataset, a crash must not let
+                // startup auto-resume incoming cloud data on a partial restore.
+                if(!_wasDownloadPaused)clearRestoreDownloadPause();
                 state.employees = prepared.employees.map(e => new Employee(e));
                 state.positions = prepared.positions.map(p => new Position(p));
                 state.leaders = prepared.leaders.map(l => new Leader(l));
@@ -2258,7 +2270,7 @@ window.restoreSnapshot = async (snapshotId) => {
                 // awaitOutboxEnqueue: sin esto las encoladas son fire-and-forget
                 // y el sondeo de abajo puede ver el outbox "vacío" antes de que
                 // se escriban (Judgment Day: drenado en falso).
-                await saveApplicationData({ immediate: true, dateKeys: prepared.dateKeys, awaitOutboxEnqueue: true });
+                const _restoreSave = await saveApplicationData({ immediate: true, dateKeys: prepared.dateKeys, awaitOutboxEnqueue: true, restoreAllProjects:true });
 
                 // 4. Drenar el outbox HASTA VACIARLO antes de reanudar la
                 // descarga, para que la nube ya tenga el estado restaurado
@@ -2267,28 +2279,39 @@ window.restoreSnapshot = async (snapshotId) => {
                 // drenado interno del guardado está en vuelo. Si no se vacía
                 // (offline/cuota), el outbox es durable y reintenta solo — se
                 // AVISA en vez de mentir con un éxito pleno.
-                const _drained = await drainMainSyncOutboxUntilEmpty({ maxAttempts: 24, delayMs: 500 });
+                const _drained = _restoreSave?.localOk===true && _restoreSave.cloudEnqueueOk===true && !!_restoreSave.operationId &&
+                    await drainMainSyncOutboxUntilEmpty({ maxAttempts: 24, delayMs: 500, requiredContext: _restoreContext, requiredOperationId:_restoreSave.operationId });
+                if(!isVerifiedEntityContextCurrent(_restoreContext))return;
+                _keepDownloadPaused=!_drained;
 
                 Notification.clearAll();
                 if (_drained) {
-                    Notification.success('✅ Sistema restaurado con éxito', 5000);
+                    Notification.success('Datos principales incluidos en el respaldo restaurados y confirmados. No se eliminaron automáticamente registros ausentes; revisa los demás módulos.', 5000);
+                } else if (_restoreSave?.localOk!==true) {
+                    Notification.error('No se pudo confirmar el guardado local de la restauración. Conserva el respaldo y no cierres la aplicación.');
+                } else if (_restoreSave.cloudEnqueueOk!==true && _restoreSave.cloudRequested) {
+                    Notification.warning('Restaurado localmente, pero no se pudo guardar toda la cola de subida. Conserva el respaldo; la descarga sigue pausada. Revisa el almacenamiento antes de reintentar.', 10000);
                 } else if (SYNC_PAUSE_ENABLED && isSyncPaused()) {
                     // Con la subida pausada el flush no corre nunca: sin este
                     // aviso el usuario cree que la nube ya tiene la
                     // restauración y no es cierto (Judgment Day, juez A).
                     Notification.warning(
-                        '⚠️ Sistema restaurado LOCALMENTE. La subida a la nube está PAUSADA en este dispositivo — reanudala en Ajustes para que la restauración llegue a la nube.',
+                        'Sistema restaurado localmente. La subida está pausada; vuelve a solicitar la sincronización en Ajustes antes de reanudar la descarga.',
                         10000
                     );
                 } else {
                     Notification.warning(
-                        '⚠️ Sistema restaurado LOCALMENTE. La subida a la nube quedó pendiente y se reintentará sola — no uses "Descargar de la nube" hasta que suba.',
+                        'Sistema restaurado localmente. No se confirmó la sincronización completa. La descarga sigue pausada: revisa los pendientes y conserva el respaldo antes de reanudarla.',
                         10000
                     );
+                }
+                if(snapshot.state.pettyCash||snapshot.state.payrollClosures){
+                    Notification.warning('Caja Chica y los cierres históricos de nómina no se restauraron mediante este flujo. Se conservan los datos actuales de esos módulos.',10000);
                 }
                 state.isLoadingSnapshots = false;
                 render();
             } catch (e) {
+                if(!isVerifiedEntityContextCurrent(_restoreContext))return;
                 console.error('Error fatal en restauración:', e);
                 logError(e, 'restaurar el sistema');
                 Notification.clearAll();
@@ -2296,8 +2319,15 @@ window.restoreSnapshot = async (snapshotId) => {
                 state.isLoadingSnapshots = false;
                 render();
             } finally {
-                if (!_wasDownloadPaused) {
-                    resumeCloudDownload();
+                if(window._snapshotRestoreRun===restoreRun){
+                    delete window._snapshotRestoreRun;
+                    state.isLoadingSnapshots=false;
+                    render();
+                }
+                if (!window._snapshotRestoreRun && isVerifiedEntityContextCurrent(_restoreContext) && !_wasDownloadPaused) {
+                    // Failed/incomplete restore becomes an explicit pause, not
+                    // an orphaned temporary pause that startup will auto-heal.
+                    if (!_keepDownloadPaused) resumeCloudDownload();
                     clearRestoreDownloadPause();
                 }
             }
@@ -6404,7 +6434,7 @@ window.exportData = async function () {
 window.createFirebaseSnapshot = async function (type = 'auto', reason = null) {
     if (!window.currentUser) return null;
     try {
-        const id = await FirebaseService.createSnapshot(state, type, reason);
+        const id = await FirebaseService.createSnapshot(state, type, {...(reason&&typeof reason==='object'?reason:{reason}),collectLocalFinancial:true});
         return id;
     } catch (error) {
         console.error('Error creando snapshot:', error);
@@ -6586,10 +6616,17 @@ async function uploadDetachedRestoreToAccount() {
     invalidateAllStats();
     buildAttendanceIndex();
     FirebaseService.resetEntityUploadTrackers();
-    await saveApplicationData({ immediate: true, force: true, dateKeys: prepared.dateKeys, awaitOutboxEnqueue: true });
+    const restoreContext=captureVerifiedEntityContext();
+    const receipt=await saveApplicationData({ immediate: true, force: true, dateKeys: prepared.dateKeys, awaitOutboxEnqueue: true });
+    if(receipt?.localOk!==true||receipt.cloudEnqueueOk!==true||!isVerifiedEntityContextCurrent(restoreContext)){
+        Notification.warning('No se pudo confirmar el encolado de lo restaurado. Se conserva la decisión pendiente y el respaldo.',10000);
+        return {ok:false};
+    }
+    if(!await drainMainSyncOutboxUntilEmpty({requiredContext:restoreContext}))return {ok:false};
     const pettyCash = await PettyCashStore.loadLocal();
+    if(!isVerifiedEntityContextCurrent(restoreContext))return {ok:false};
     await PettyCashStore.enqueueRestored(pettyCash, { mode: 'replace', awaitFlush: true });
-    return { ok: true };
+    return { ok: isVerifiedEntityContextCurrent(restoreContext) };
 }
 
 /**
@@ -8007,6 +8044,7 @@ function _initOutgoingConflictGuard() {
     // A0.5 G2–G5: trackers for uid isolation and listener cleanup (SA-only)
     let _lastAuthUid = null;
     let _mirrorUnsub = null;
+    const mirrorOperations = createLatestRemoteApply();
     let _settingsUnsub = null;
     const _authStartupGuard = createAuthStartupGuard({
         getCurrentUid: () => auth.currentUser?.uid ?? null
@@ -8115,7 +8153,13 @@ function _initOutgoingConflictGuard() {
         }
 
         // 1.1 Unificar puestos y limpiar IDs (Migración Opción A)
-        if (sanitizePositions(state)) {
+        let initialPositionSanitized=false;
+        try{
+            await indexedDBService.withRemoteRestoreProjection([],projection=>{
+                if(!projection.active)initialPositionSanitized=sanitizePositions(state);
+            },{localOnly:!auth.currentUser,isCurrent:()=>!isLocalDataWipeInProgress()&&!isDatasetMutationIsolationInProgress()});
+        }catch(error){console.warn('Se difiere la sanitización inicial de puestos:',error);}
+        if (initialPositionSanitized) {
             // Remapeo de positionId in-place afecta positionSalaries (claves de pago por
             // puesto) → invalidar stats. Sin buildAttendanceIndex (no cambian claves/fechas).
             invalidateAllStats();
@@ -8207,6 +8251,8 @@ function _initOutgoingConflictGuard() {
         // 4. Inicializar Auth y Sincronización (Tiempo Real)
         FirebaseService.onAuthStateChanged(async (user) => {
             const _authCallback = _authStartupGuard.begin(user);
+            mirrorOperations.cancel();
+            window._attendanceBatchedSaver.cancel();
             const _isCurrentAuthCallback = _authCallback.isCurrent;
 
             // Estandarización de Scope Global
@@ -8223,7 +8269,7 @@ function _initOutgoingConflictGuard() {
                 });
             }
             // A0.5 G2–G5: aislamiento por uid — limpiar scope/colas/listeners al cambiar de cuenta o cerrar sesión
-            { const _prevUid=_lastAuthUid; const _nextUid=user?String(user.uid):null; const _isSwitch=!!(_prevUid&&_nextUid&&_prevUid!==_nextUid); const _isLogout=!!(_prevUid&&!_nextUid); if(_isSwitch||_isLogout){ try{PayrollClosureLiveSync.stop()}catch(_){} try{resetEntityScope()}catch(_){} try{await MainSyncStore.clearAll()}catch(_){} if(!_isCurrentAuthCallback())return; try{if(typeof _mirrorUnsub==='function')_mirrorUnsub()}catch(_){} try{if(typeof _settingsUnsub==='function')_settingsUnsub()}catch(_){} try{if(typeof window._attendanceUnsubscribe==='function')window._attendanceUnsubscribe()}catch(_){} try{if(typeof EmployeesLiveSync.stop==='function')EmployeesLiveSync.stop()}catch(_){} try{if(typeof PositionsLiveSync.stop==='function')PositionsLiveSync.stop()}catch(_){} try{if(typeof LeadersLiveSync.stop==='function')LeadersLiveSync.stop()}catch(_){} try{stopProjectCatalogLiveSync()}catch(_){} try{await window.stopPettyCashSync?.()}catch(_){} if(!_isCurrentAuthCallback())return; _mirrorUnsub=null;_settingsUnsub=null; if(typeof window._attendanceUnsubscribe!=='undefined')window._attendanceUnsubscribe=null; if(typeof window._currentSubRange!=='undefined')window._currentSubRange=null; if(_isSwitch){ try{localStorage.removeItem('asistencia_default_project_id')}catch(_){} try{localStorage.removeItem('asistencia_active_project_id')}catch(_){} try{localStorage.removeItem('migration.projectAdoption.v1')}catch(_){} } } _lastAuthUid=_nextUid; if(!user) try{PayrollClosureLiveSync.stop()}catch(_){} }
+            { const _prevUid=_lastAuthUid; const _nextUid=user?String(user.uid):null; const _isSwitch=!!(_prevUid&&_nextUid&&_prevUid!==_nextUid); const _isLogout=!!(_prevUid&&!_nextUid); if(_isSwitch||_isLogout){ try{PayrollClosureLiveSync.stop()}catch(_){} try{resetEntityScope()}catch(_){} try{await MainSyncStore.clearForAuthTransition()}catch(_){} if(!_isCurrentAuthCallback())return; try{if(typeof _mirrorUnsub==='function')_mirrorUnsub()}catch(_){} try{if(typeof _settingsUnsub==='function')_settingsUnsub()}catch(_){} try{if(typeof window._attendanceUnsubscribe==='function')window._attendanceUnsubscribe()}catch(_){} try{if(typeof EmployeesLiveSync.stop==='function')EmployeesLiveSync.stop(); resetIncomingMergeBaseline(); mergeIncomingPositions.resetBaseline(); mergeIncomingLeaders.resetBaseline()}catch(_){} try{if(typeof PositionsLiveSync.stop==='function')PositionsLiveSync.stop()}catch(_){} try{if(typeof LeadersLiveSync.stop==='function')LeadersLiveSync.stop()}catch(_){} try{stopProjectCatalogLiveSync()}catch(_){} try{await window.stopPettyCashSync?.()}catch(_){} if(!_isCurrentAuthCallback())return; _mirrorUnsub=null;_settingsUnsub=null; if(typeof window._attendanceUnsubscribe!=='undefined')window._attendanceUnsubscribe=null; if(typeof window._currentSubRange!=='undefined')window._currentSubRange=null; if(_isSwitch){ try{localStorage.removeItem('asistencia_default_project_id')}catch(_){} try{localStorage.removeItem('asistencia_active_project_id')}catch(_){} try{localStorage.removeItem('migration.projectAdoption.v1')}catch(_){} } } _lastAuthUid=_nextUid; if(!user) try{PayrollClosureLiveSync.stop()}catch(_){} }
             state.syncStatus = user ? 'synced' : 'idle';
             render(); // Actualización inmediata de UI (Perfil/SyncStatus)
 
@@ -8445,21 +8491,14 @@ function _initOutgoingConflictGuard() {
 
                     // 🛡️ GUARD: Evitar loop infinito de sincronización
                     // Sin este flag: cloud change → state update → render → save → firebase sync → cloud change → ∞
-                    window._isApplyingRemoteData = true;
-                    // JD#1: NO armar el watchdog acá. Este path (mirror/applyRemoteData)
-                    // NO usa el BatchedSaver y hace lecturas async de migración que en
-                    // conexión lenta superan los 4s; como saver.isActive sería false,
-                    // el watchdog liberaría el flag a mitad de un apply legítimo →
-                    // loop/sobrescritura. El mirror se libera solo vía su setTimeout.
-                    window._pendingRemoteSave = true; // Marcar que hay datos remotos para persistir
-                    const _applyOwner = _authCallback.generation;
-                    // JD2#3: envolver el apply en try/catch. Si una lectura de
-                    // migración u otra operación async rechaza, el flag debe
-                    // liberarse igual; si no, queda trabado toda la sesión (el
-                    // watchdog del mirror se quitó en JD#1) y silencia los guardados.
-                    // JD3-A: el timer post-apply se declara fuera del try para poder
-                    // cancelarlo en el catch (no correr validate+save sobre estado parcial).
-                    let _applyMirrorTimer = null;
+                    const pauseRevision = getDownloadPauseRevision();
+                    const dataset = stampDatasetEpochOptions();
+                    // This predicate is shared with long-lived granular listeners;
+                    // do not bind those listeners to an individual mirror snapshot.
+                    const projectionCurrent=()=>_isCurrentAuthCallback()&&!isDownloadPaused()&&!isLocalDataWipeInProgress()&&!isDetachedRestoreSyncBlocked()&&!isDatasetMutationIsolationInProgress();
+                    if(!projectionCurrent())return;
+                    const mirrorOp=mirrorOperations.begin(()=>projectionCurrent()&&getDownloadPauseRevision()===pauseRevision&&dataset.__datasetEpochRef.value===dataset.__datasetEpoch);
+                    const mirrorCurrent=mirrorOp.isCurrent;
                     try {
                     // Fusionar datos (con deduplicación por ID)
                     const dedup = (arr) => arr ? [...new Map(arr.map(item => [item.id, item])).values()] : [];
@@ -8471,16 +8510,12 @@ function _initOutgoingConflictGuard() {
                         remoteData,
                         isDemo: !!state.usingDemoData,
                         migrate: (rd, opts) => FirebaseService.migrateIfNeeded(rd, opts),
-                        loadEmployees: (rd) => FirebaseService.loadEmployeesIfMigrated(rd),
+                        loadEmployees: (rd) => FirebaseService.loadEmployeesIfMigrated(rd,{includeDeleted:true}),
                         loadPositions: (rd) => FirebaseService.loadPositionsIfMigrated(rd),
                         loadLeaders: (rd) => FirebaseService.loadLeadersIfMigrated(rd)
                     });
-                    if (!_isCurrentAuthCallback()) {
-                        if (_applyOwner === _authStartupGuard.getGeneration()) {
-                            window._isApplyingRemoteData = false;
-                            window._pendingRemoteSave = false;
-                            if (_applyMirrorTimer) clearTimeout(_applyMirrorTimer);
-                        }
+                    if (!mirrorCurrent()) {
+                        mirrorOp.finish();
                         return;
                     }
                     if (loaderResult.migrated) {
@@ -8490,35 +8525,35 @@ function _initOutgoingConflictGuard() {
                         console.warn('⚠️ Migración/carga con error, usando fallback legacy:', loaderResult.error);
                     }
 
-                    // ⚡ FIX: Asegurar instancias correctas de clase
-                    let newEmployees = dedup(loaderResult.employees || state.employees);
-                    if (typeof Employee !== 'undefined') {
-                        newEmployees = newEmployees.map(e => e instanceof Employee ? e : new Employee(e));
+                    let restoreProjectionActive=false;
+                    await indexedDBService.withRemoteRestoreProjection(['employees','positions','leaders','settings'],projection=>{
+                        restoreProjectionActive=projection.active;
+                        const {employees:newEmployees,positions:newPositions,leaders:newLeaders}=
+                            projectIncomingMirrorRoster(projection,state,loaderResult,isMergedAway);
+                        const newSettings=projection.settings(state.settings,remoteData.settings);
+                        if(!projection.settingsProtected){
+                            const effectiveSchemaVersion=loaderResult.migrated?TARGET_SCHEMA_VERSION:
+                                (typeof remoteData.schemaVersion==='number'?remoteData.schemaVersion:newSettings.schemaVersion);
+                            if(typeof effectiveSchemaVersion==='number')newSettings.schemaVersion=effectiveSchemaVersion;
+                        }
+                        const previousIconSet=state.settings?.iconSet;
+                        stateManager.batchSetState(()=>{
+                            state.settings=newSettings;
+                            state.employees=typeof Employee!=='undefined'?newEmployees.map(e=>e instanceof Employee?e:new Employee(e)):newEmployees;
+                            state.positions=newPositions;
+                            state.leaders=newLeaders;
+                        });
+                        if(state.settings?.iconSet&&state.settings.iconSet!==previousIconSet)applyIconSet(state.settings.iconSet);
+                    // 🛡️ Sanitización post-sincronización (Evita que la nube traiga basura vieja)
+                    if (!restoreProjectionActive) {
+                        if (sanitizePositions(state)) {
+                            invalidateAllStats(); // positionId remap → stats stale (sin rebuild de índice)
+                            debug.log('🧹 Datos de la nube sanitizados localmente.');
+                        }
                     }
 
-                    const _prevIconSetMirror = state.settings?.iconSet;
-                    state.settings = { ...state.settings, ...remoteData.settings };
-                    // Mismo motivo que el listener de settings per-doc: el
-                    // registry de iconos vive fuera de state y no se entera
-                    // solo del merge (field test 2026-07-19).
-                    if (state.settings?.iconSet && state.settings.iconSet !== _prevIconSetMirror) {
-                        applyIconSet(state.settings.iconSet);
-                    }
-                    // Propagar schemaVersion al state local para que las escrituras
-                    // (saveFullState) sepan tomar el camino granular.
-                    const effectiveSchemaVersion = loaderResult.migrated
-                        ? TARGET_SCHEMA_VERSION
-                        : (typeof remoteData.schemaVersion === 'number' ? remoteData.schemaVersion : state.settings.schemaVersion);
-                    if (typeof effectiveSchemaVersion === 'number') {
-                        state.settings.schemaVersion = effectiveSchemaVersion;
-                    }
-                    state.employees = newEmployees;
-                    // ⚡ Schema v3: cargos y líderes vienen de su fuente granular
-                    // (subcolección si schemaVersion>=3, arreglo legacy si no),
-                    // resuelta por el loader. NO leer de remoteData directamente:
-                    // a partir de v3 el parent doc ya no recibe estos arreglos.
-                    state.positions = dedup(loaderResult.positions || remoteData.positions || state.positions);
-                    state.leaders = dedup(loaderResult.leaders || remoteData.leaders || state.leaders);
+                    },{isCurrent:mirrorCurrent});
+                    if(!mirrorCurrent())throw Object.assign(Error('Mirror projection cancelled'),{code:'stale-session'});
 
                     // ⚡ FASE 2.1: si ya migramos al modelo per-doc, abrir el
                     // listener en tiempo real sobre la subcolección de empleados
@@ -8528,31 +8563,30 @@ function _initOutgoingConflictGuard() {
                     if (state.settings.schemaVersion >= 2) {
                         EmployeesLiveSync.start({
                             subscribe: (cb) => EmployeeRepository.subscribe(cb),
-                            onApply: (emps) => {
-                                if (isDownloadPaused()) { debug.log('⏸️ Descarga pausada — LiveSync empleados ignorado.'); return; }
-                                // Fase 2 U2: fusión por-registro en vez de reemplazo mayorista —
-                                // un cambio remoto a OTRO empleado ya no pisa ediciones locales
-                                // (préstamos, adelantos, etc.) todavía no subidas. Ver
-                                // EmployeesIncomingMerge.js para las reglas de LWW + detección
-                                // de borrado remoto.
-                                // Copias ya fusionadas (lápida con mergedIntoId o registro
-                                // local): se unen a su empleado en vez de volver como nuevas.
-                                const { incoming, absorbed } = absorbIncomingMergeMarkers(emps || []);
-                                const merged = mergeIncomingEmployees(state.employees, incoming);
-                                if (absorbed > 0) persistDuplicateResolution().catch(e => console.warn('⚠️ No se pudo guardar la fusión recibida:', e));
-                                state.employees = (typeof Employee !== 'undefined')
-                                    ? merged.map(e => e instanceof Employee ? e : new Employee(e))
-                                    : merged;
-                                debug.log(`📡 LiveSync: aplicada lista de ${state.employees.length} empleado(s) desde la nube (merge por-registro)`);
-                                if (typeof render === 'function') render();
-                                void employeePhotoService.reconcileEmployeePhotoSignals(state.employees)
-                                    .then(results => {
-                                        const changed = results.some(result =>
-                                            result.status === 'fulfilled'
-                                            && ['updated', 'deleted'].includes(result.value?.status)
-                                        );
-                                        if (changed && typeof render === 'function') render();
-                                    });
+                            onApply: async (emps,listenerCurrent=()=>true) => {
+                                const current=()=>projectionCurrent()&&listenerCurrent();
+                                if(!current())return;
+                                let absorbed=0;
+                                await indexedDBService.withRemoteRestoreProjection(['employees'],projection=>{
+                                    // Automatic duplicate absorption can mutate both employees and attendance.
+                                    // Defer merge markers while any recovery group remains unresolved.
+                                    let merged;
+                                    if(projection.active){
+                                        const deferIds=new Set((emps||[]).filter(e=>e?.mergedIntoId||isMergedAway(e?.id)).map(e=>String(e.id)));
+                                        merged=projection.entities('employees',state.employees,emps,mergeIncomingEmployees,{deferIds});
+                                    }else{
+                                        const {incoming,absorbed:count}=absorbIncomingMergeMarkers(emps||[]);
+                                        absorbed=count;
+                                        merged=mergeIncomingEmployees(state.employees,incoming);
+                                    }
+                                    state.employees=typeof Employee!=='undefined'?merged.map(e=>e instanceof Employee?e:new Employee(e)):merged;
+                                },{isCurrent:current});
+                                if(!current())return;
+                                if(absorbed>0)persistDuplicateResolution().catch(e=>console.warn('No se pudo guardar la fusión recibida:',e));
+                                if(typeof render==='function')render();
+                                void employeePhotoService.reconcileEmployeePhotoSignals(state.employees).then(results=>{
+                                    if(current()&&results.some(r=>r.status==='fulfilled'&&['updated','deleted'].includes(r.value?.status))&&typeof render==='function')render();
+                                }).catch(e=>console.warn('No se pudo reconciliar fotos:',e));
                             }
                         });
                     }
@@ -8562,31 +8596,26 @@ function _initOutgoingConflictGuard() {
                     if (state.settings.schemaVersion >= 3) {
                         PositionsLiveSync.start({
                             subscribe: (cb) => PositionRepository.subscribe(cb),
-                            onApply: (positions) => {
-                                if (isDownloadPaused()) { debug.log('⏸️ Descarga pausada — LiveSync cargos ignorado.'); return; }
-                                // Incidente 2026-07-11: el reemplazo mayorista
-                                // (state.positions = lista de la nube) dejaba que
-                                // una nube envenenada/parcial pisara el catálogo
-                                // local sano. Fusión por registro con LWW + línea
-                                // de base (ver CatalogIncomingMerge.js).
-                                const merged = dedup(mergeIncomingPositions(state.positions, positions || []));
-                                state.positions = (typeof Position !== 'undefined')
-                                    ? merged.map(p => p instanceof Position ? p : new Position(p))
-                                    : merged;
-                                debug.log(`📡 LiveSync: aplicada lista de ${state.positions.length} cargo(s) desde la nube (merge por-registro)`);
-                                if (typeof render === 'function') render();
+                            onApply: async (positions,listenerCurrent=()=>true) => {
+                                const current=()=>projectionCurrent()&&listenerCurrent();
+                                if(!current())return;
+                                await indexedDBService.withRemoteRestoreProjection(['positions'],projection=>{
+                                    const merged=dedup(projection.entities('positions',state.positions,positions,(local,incoming)=>mergeIncomingPositions(local,incoming)));
+                                    state.positions=typeof Position!=='undefined'?merged.map(item=>item instanceof Position?item:new Position(item)):merged;
+                                },{isCurrent:current});
+                                if(current()&&typeof render==='function')render();
                             }
                         });
                         LeadersLiveSync.start({
                             subscribe: (cb) => LeaderRepository.subscribe(cb),
-                            onApply: (leaders) => {
-                                if (isDownloadPaused()) { debug.log('⏸️ Descarga pausada — LiveSync líderes ignorado.'); return; }
-                                const merged = dedup(mergeIncomingLeaders(state.leaders, leaders || []));
-                                state.leaders = (typeof Leader !== 'undefined')
-                                    ? merged.map(l => l instanceof Leader ? l : new Leader(l))
-                                    : merged;
-                                debug.log(`📡 LiveSync: aplicada lista de ${state.leaders.length} líder(es) desde la nube (merge por-registro)`);
-                                if (typeof render === 'function') render();
+                            onApply: async (leaders,listenerCurrent=()=>true) => {
+                                const current=()=>projectionCurrent()&&listenerCurrent();
+                                if(!current())return;
+                                await indexedDBService.withRemoteRestoreProjection(['leaders'],projection=>{
+                                    const merged=dedup(projection.entities('leaders',state.leaders,leaders,(local,incoming)=>mergeIncomingLeaders(local,incoming)));
+                                    state.leaders=typeof Leader!=='undefined'?merged.map(item=>item instanceof Leader?item:new Leader(item)):merged;
+                                },{isCurrent:current});
+                                if(current()&&typeof render==='function')render();
                             }
                         });
                     }
@@ -8595,46 +8624,13 @@ function _initOutgoingConflictGuard() {
                         debug.log('⚠️ Ignorando attendance de Mirror Sync (gestionado por Zonal Sync)');
                     }
 
-                    // 🛡️ Sanitización post-sincronización (Evita que la nube traiga basura vieja)
-                    if (sanitizePositions(state)) {
-                        invalidateAllStats(); // positionId remap → stats stale (sin rebuild de índice)
-                        debug.log('🧹 Datos de la nube sanitizados localmente.');
-                    }
-
-                    _applyMirrorTimer = setTimeout(async () => {
-                        if (_applyOwner !== _authStartupGuard.getGeneration()) return;
-                        window._isApplyingRemoteData = false;
-                        if (window._pendingRemoteSave) {
-                            window._pendingRemoteSave = false;
-                            saveToIndexedDB()
-                                .then(() => purgeMergedPositionsFromLocalStore())
-                                .catch(e => console.warn('⚠️ Error persistiendo datos remotos localmente:', e));
-                        }
-
-                        // 🛡️ POST-SYNC INTEGRITY GUARD (2026-05-20)
-                        // The cloud copy may contain orphans (refs to deleted positions/leaders)
-                        // from before today's cleanup. Without this, every mirror-sync would
-                        // re-introduce the same orphans we just cleaned, causing the same 51
-                        // entries to be "corrected" repeatedly. Now we validate AFTER applying
-                        // remote data and push the cleaned state back up — within a few sync
-                        // cycles, both local and cloud converge to a clean state.
-                        // 🔌 Fix del bucle de sanitización (test de campo 2026-07-06):
-                        // recordSanitizeRound corta la re-subida si este guard corrige
-                        // sin converger demasiadas rondas seguidas (episodio registrado
-                        // en el ErrorLog). Una ronda con 0 correcciones lo resetea.
-                        const remoteFixes = await validateDataIntegrity('post-mirror');
-                        if (recordSanitizeRound(remoteFixes)) {
-                            debug.log(`🛡️ Mirror sync: ${remoteFixes} orphan(s) sanitized after remote apply`);
-                            saveApplicationData({ force: true, diagnosticReason: 'post-integrity' });
-                        }
-                    }, 500);
-
                     // El roster cloud puede llegar después del boot local.
                     // Recalcular sin persistencia y actualizar la vista si cambió
                     // el conjunto de empleados pendientes en una sync posterior.
                     const beforePending = getProjectReconciliationSnapshot().employeeRows
                         .map(row => row.id + ':' + row.status).join('|');
                     await refreshProjectReconciliationSnapshot();
+                    if(!mirrorCurrent()){mirrorOp.finish();return;}
                     const afterPending = getProjectReconciliationSnapshot().employeeRows
                         .map(row => row.id + ':' + row.status).join('|');
                     if (!isInitialLoad && beforePending !== afterPending) render();
@@ -8646,6 +8642,33 @@ function _initOutgoingConflictGuard() {
                         // Primera sync completada → datos mergeados → buen momento para preguntar.
                         _checkSanitizationCloudSyncPrompt();
                     }
+                    mirrorOp.schedule(async () => {
+                        const ok=await saveToIndexedDB({remoteApply:true,ensureRemoteCurrent:mirrorCurrent});
+                        if(!ok||!mirrorCurrent())return;
+                        // A restore can be admitted after the initial projection.
+                        // Recheck before scheduling any destructive follow-up.
+                        let recoveryActive=restoreProjectionActive;
+                        await indexedDBService.withRemoteRestoreProjection([],projection=>{
+                            recoveryActive=recoveryActive||projection.active;
+                        },{isCurrent:mirrorCurrent});
+                        if(!mirrorCurrent()||recoveryActive)return;
+                        await purgeMergedPositionsFromLocalStore({isCurrent:mirrorCurrent});
+                        if(!mirrorCurrent())return;
+                        let validation=null;
+                        await indexedDBService.withRemoteRestoreProjection([],projection=>{
+                            if(!projection.active&&mirrorCurrent())validation=Promise.resolve(validateDataIntegrity('post-mirror',{isCurrent:mirrorCurrent})).then(value=>({value}),error=>({error}));
+                        },{isCurrent:mirrorCurrent});
+                        if(!validation)return;
+                        const validationResult = await validation;
+                        if(validationResult.error)throw validationResult.error;
+                        const remoteFixes=validationResult.value;
+                        mirrorOp.release();
+                        if (mirrorCurrent() && recordSanitizeRound(remoteFixes)) {
+                            debug.log(`🛡️ Mirror sync: ${remoteFixes} orphan(s) sanitized after remote apply`);
+                            saveApplicationData({ force: true, diagnosticReason: 'post-integrity' });
+                        }
+                    }, 500, error=>console.warn('⚠️ Error persistiendo datos remotos localmente:',error));
+
                     } catch (err) {
                         // JD2#3: el apply falló (lectura de migración rechazada,
                         // timeout de red, etc.). Liberar el flag para no trabar los
@@ -8653,11 +8676,9 @@ function _initOutgoingConflictGuard() {
                         // setTimeout; acá cubrimos la rama de error que antes quedaba
                         // sin red tras quitar el watchdog del mirror (JD#1).
                         console.warn('⚠️ applyRemoteData falló; liberando _isApplyingRemoteData:', err);
-                        if (_applyMirrorTimer) clearTimeout(_applyMirrorTimer);
-                        if (_applyOwner === _authStartupGuard.getGeneration()) {
-                            window._isApplyingRemoteData = false;
-                            window._pendingRemoteSave = false;
-                        }
+                        const recoverBoot=mirrorCurrent();
+                        mirrorOp.finish();
+                        if(!recoverBoot)return;
                         // JD3-B: si falló durante la carga inicial, renderizar el
                         // estado local disponible. El controlador de arranque se
                         // completa únicamente mediante el evento app:ready.
@@ -8684,43 +8705,30 @@ function _initOutgoingConflictGuard() {
                 // espejo. El filtro de eco (lastChangedBy === deviceId) ya
                 // ocurre DENTRO de FirebaseService.subscribeToSettings, mismo
                 // criterio que subscribeToChanges.
-                _settingsUnsub = FirebaseService.subscribeToSettings((settingsDoc) => {
-                    if (!_isCurrentAuthCallback()) return;
-                    if (!settingsDoc) return;
-                    debug.log('📡 Cambio detectado en settings (doc per-registro)...');
-
-                    // Fase 2B U2 (fix cobertura): la decisión accept/reject +
-                    // el merge whole-object viven en SettingsLiveSync.js,
-                    // testeados de forma aislada (SettingsLiveSyncTests.js).
-                    const _prevIconSet = state.settings?.iconSet;
-                    const result = handleRemoteSettings({
-                        remoteDoc: settingsDoc,
-                        state,
-                        lastKnownMirrorTs: outgoingWatermarkCache.get().mirrorTs,
-                        batchSetState: (cb) => stateManager.batchSetState(cb),
-                        deps: { debugLog: debug.log }
-                    });
-
-                    outgoingWatermarkCache.setSettingsDocTs(result.settingsDocTs);
-
-                    // El registry de iconos vive FUERA de state (IconSystem +
-                    // localStorage): el merge remoto solo escribe
-                    // state.settings.iconSet y el receptor seguiría dibujando
-                    // el set viejo hasta el próximo reload (field test
-                    // 2026-07-19). Sin asignar el retorno: normalizar acá
-                    // sería una escritura directa a state fuera de batch.
-                    if (result.accepted && state.settings?.iconSet && state.settings.iconSet !== _prevIconSet) {
-                        applyIconSet(state.settings.iconSet);
-                    }
+                _settingsUnsub = FirebaseService.subscribeToSettings(async (settingsDoc) => {
+                    const current=()=>_isCurrentAuthCallback()&&!isDownloadPaused()&&!isLocalDataWipeInProgress()&&!isDetachedRestoreSyncBlocked();
+                    if(!settingsDoc||!current())return;
+                    try{
+                        await indexedDBService.withRemoteRestoreProjection(['settings'],projection=>{
+                            const previousIconSet=state.settings?.iconSet;
+                            if(projection.settingsProtected){
+                                stateManager.batchSetState(()=>{state.settings=projection.settings(state.settings,settingsDoc.settings);});
+                            }
+                            const result=handleRemoteSettings({
+                                remoteDoc:settingsDoc,state,
+                                lastKnownMirrorTs:outgoingWatermarkCache.get().mirrorTs,
+                                batchSetState:cb=>stateManager.batchSetState(cb),
+                                deps:{debugLog:debug.log,shouldAcceptRemote:projection.settingsProtected?()=>false:undefined}
+                            });
+                            outgoingWatermarkCache.setSettingsDocTs(result.settingsDocTs);
+                            if(state.settings?.iconSet&&state.settings.iconSet!==previousIconSet)applyIconSet(state.settings.iconSet);
+                        },{isCurrent:current});
+                    }catch(error){if(current())console.warn('No se pudo aplicar settings remotos:',error);}
                 });
 
                 // ⚡ OPTIMIZACIÓN ZONAL & FASE 3: Suscripción Dinámica por Rango
                 window.updateAttendanceSubscription = function () {
                     if (!_isCurrentAuthCallback()) return;
-                    if (window._attendanceUnsubscribe) {
-                        window._attendanceUnsubscribe();
-                    }
-
                     // Calcular rango: Mes actual +- 1 mes para suavidad
                     const date = new Date(state.selectedDate);
                     const startOfMonth = new Date(date.getFullYear(), date.getMonth() - 1, 1);
@@ -8730,10 +8738,35 @@ function _initOutgoingConflictGuard() {
                     const endDate = getDateKey(endOfMonth);
 
                     // Evitar suscripciones redundantes si el rango no ha cambiado significativamente
-                    if (state._currentSubRange === `${startDate}_${endDate}`) return;
-                    state._currentSubRange = `${startDate}_${endDate}`;
-
-                    window._attendanceUnsubscribe = FirebaseService.subscribeToAttendanceZonal({
+                    const range = `${startDate}_${endDate}`;
+                    if (window._attendanceUnsubscribe && state._currentSubRange === range) return;
+                    window._attendanceUnsubscribe?.();
+                    state._currentSubRange = range;
+                    let active = true;
+                    // A received record can still be persisted after navigation
+                    // within the same dataset. A callback that has not applied
+                    // yet must also belong to the still-active subscription.
+                    const callbackGuards = new Set();
+                    const captureContext = () => {
+                        const pauseRevision=getDownloadPauseRevision(),dataset=stampDatasetEpochOptions();
+                        const owner=getLocalOwnerUid(),scope=JSON.stringify(peekEntityScope());
+                        const projectRevision=projectContext.selectionRequest;
+                        const batchCurrent=()=>_isCurrentAuthCallback() && !isDownloadPaused() &&
+                            !isLocalDataWipeInProgress() && !isDetachedRestoreSyncBlocked() &&
+                            !isDatasetMutationIsolationInProgress() &&
+                            getDownloadPauseRevision()===pauseRevision &&
+                            dataset.__datasetEpochRef.value===dataset.__datasetEpoch &&
+                            getLocalOwnerUid()===owner && JSON.stringify(peekEntityScope())===scope &&
+                            projectContext.selectionRequest===projectRevision;
+                        return {batchCurrent,current:()=>active && state._currentSubRange===range && batchCurrent()};
+                    };
+                    const holdCallback=()=>{
+                        const release=acquireRemoteApplyGuard();
+                        const finish=()=>{callbackGuards.delete(finish);release();};
+                        callbackGuards.add(finish);
+                        return finish;
+                    };
+                    const unsubscribe = FirebaseService.subscribeToAttendanceZonal({
                         startDate,
                         endDate,
                         // Judgment Day Fase 1 R1: validateDataIntegrity() es ahora async
@@ -8741,117 +8774,95 @@ function _initOutgoingConflictGuard() {
                         // callback pasa a async/await. subscribeToAttendanceZonal invoca
                         // onInitialLoad(allAttendance) fire-and-forget (no espera su retorno).
                         onInitialLoad: async (allAttendance) => {
-                            if (!_isCurrentAuthCallback()) return;
-                            if (isDownloadPaused()) {
-                                debug.log('⏸️ Descarga pausada — carga inicial de asistencia ignorada.');
-                                return;
-                            }
-                            window._isApplyingRemoteData = true;
-                            armApplyingFlagWatchdog(); // R3: red de seguridad si el flush no corre
-
-                            // 🛡️ LIMPIEZA DE ESTADO: Eliminar claves "cortas" (solo id) o inconsistentes
-                            // Deben quedar claves con formato: employeeId-dateKey
-                            const entries = Object.entries(allAttendance);
-                            entries.forEach(([key, record]) => {
-                                const shortKey = record.employeeId;
-                                if (state.attendance[shortKey]) {
-                                    delete state.attendance[shortKey];
-                                }
-                            });
-
-                            state.attendance = mergeAttendanceRecords(state.attendance, allAttendance); // U3: merge LWW por-registro
-                            // ⚡ Persistir asistencia remota usando BatchedSaver
-                            // (acumula con onModified si llegan también en ráfaga)
-                            Object.keys(allAttendance).forEach(key => {
-                                const dateKey = key.split('-').slice(-3).join('-'); // YYYY-MM-DD
-                                window._attendanceBatchedSaver.add(dateKey);
-                            });
-
-                            // 🛡️ POST-SYNC INTEGRITY GUARD (2026-05-20)
-                            // Attendance records may carry orphan positionHours / selectedPosition
-                            // from before the position was deleted. Clean them here so the next
-                            // mirror-sync save uploads a sanitized version to the cloud.
-                            //
-                            // Judgment Day Fase 1 R3: re-armar el watchdog ANTES de la
-                            // suspensión. Su timer de 4s arrancó al inicio del handler y el
-                            // trabajo síncrono previo (limpieza shortKey + merge LWW + loop
-                            // del BatchedSaver) ya consumió parte del presupuesto — si el
-                            // await de abajo (lectura de IndexedDB del outbox, U2d) tardara
-                            // más que el resto, el watchdog liberaría _isApplyingRemoteData
-                            // a MITAD de la sección crítica, reabriendo la ventana que el
-                            // fix R2 cerró. Re-armar acá le da presupuesto completo.
-                            armApplyingFlagWatchdog();
-                            const attendanceFixes = await validateDataIntegrity('zonal-initial');
-                            if (!_isCurrentAuthCallback()) {
-                                window._isApplyingRemoteData = false;
-                                return;
-                            }
-                            if (attendanceFixes > 0) {
-                                debug.log(`🛡️ Zonal initial load: ${attendanceFixes} orphan(s) sanitized in attendance`);
-                                // Use a one-tick delay so the flag clears first via BatchedSaver
-                                setTimeout(() => {
-                                    if (!window._isApplyingRemoteData) {
-                                        saveApplicationData({ force: true, diagnosticReason: 'post-integrity' });
+                            const {current,batchCurrent}=captureContext();
+                            if (!current()) return;
+                            const finishCallback=holdCallback();
+                            try {
+                                let recoveryActive=false;
+                                await indexedDBService.withRemoteRestoreProjection(['attendance'],projection=>{
+                                    recoveryActive=projection.active;
+                                    const local={...state.attendance};
+                                    if(!recoveryActive){
+                                        for(const record of Object.values(allAttendance))delete local[record.employeeId];
                                     }
-                                }, 600);
+                                    state.attendance=projection.attendance(local,allAttendance,mergeAttendanceRecords,{startDate,endDate});
+                                },{isCurrent:current});
+                                if (!current()) return;
+                                let attendanceFixes=0;
+                                if(!recoveryActive){
+                                    let validation;
+                                    await indexedDBService.withRemoteRestoreProjection([],projection=>{
+                                        if(!projection.active)validation=Promise.resolve(validateDataIntegrity('zonal-initial',{isCurrent:current}))
+                                            .then(value=>({value}),error=>({error}));
+                                    },{isCurrent:current});
+                                    if(validation){
+                                        const result=await validation;
+                                        if(result.error)throw result.error;
+                                        attendanceFixes=result.value;
+                                    }
+                                }
+                                if (!current()) return;
+                                invalidateAllStats();
+                                buildAttendanceIndex();
+                                // The batch owns a separate lease. Persist only
+                                // dates in this projection, after validation/index.
+                                const dateKeys=new Set(Object.keys(allAttendance).map(key=>key.slice(-10)));
+                                for(const record of Object.values(state.attendance)){
+                                    if(record.date>=startDate&&record.date<=endDate)dateKeys.add(record.date);
+                                }
+                                for(const dateKey of dateKeys)window._attendanceBatchedSaver.add(dateKey,{isCurrent:batchCurrent,fullState:attendanceFixes>0});
+                                if (attendanceFixes > 0) {
+                                    debug.log(`🛡️ Zonal initial load: ${attendanceFixes} orphan(s) sanitized in attendance`);
+                                    setTimeout(() => {
+                                        if (current() && !window._isApplyingRemoteData) {
+                                            saveApplicationData({ force: true, diagnosticReason: 'post-integrity' });
+                                        }
+                                    }, 600);
+                                }
+                                if (!isInitialLoad) render();
+                            } catch(error) {
+                                if(current())console.warn('No se pudo proyectar asistencia inicial:',error);
+                            } finally {
+                                finishCallback();
                             }
-
-                            // Carga inicial = reemplazo de muchas fechas → coherencia TOTAL,
-                            // sincrónica antes del render y DESPUÉS de validateDataIntegrity
-                            // (que muta hoursWorked in-place). Nunca diferir a BatchedSaver.
-                            invalidateAllStats();
-                            buildAttendanceIndex();
-
-                            // Judgment Day Fase 1 Ronda 2: reubicado desde justo después del
-                            // BatchedSaver.add loop (antes del `await validateDataIntegrity()`
-                            // de arriba). validateDataIntegrity() es async y suspende acá de
-                            // verdad — bajar el flag ANTES de ese await dejaba una ventana real
-                            // (sin necesitar timing adversarial) donde otro código podía leer
-                            // `_isApplyingRemoteData === false` y asumir "seguro leer" mientras
-                            // state.attendance ya tenía los registros zonales fusionados pero
-                            // state.attendanceByDate / los caches de stats todavía eran viejos
-                            // (invalidateAllStats/buildAttendanceIndex corren recién acá abajo).
-                            // Si onInitialLoad no añadió nada (sin records), liberar flag manualmente
-                            // JD2#1: isActive (no hasScheduledFlush) — también cubre
-                            // un flush EN VUELO (_isFlushing). hasScheduledFlush sólo
-                            // mira _idleHandle y daría false apenas arranca _doFlush,
-                            // liberando el flag mientras la escritura sigue en curso.
-                            if (!window._attendanceBatchedSaver.isActive) {
-                                window._isApplyingRemoteData = false;
-                            }
-
-                            if (!isInitialLoad) render();
                         },
-                        onModified: (dateKey, records) => {
-                            if (!_isCurrentAuthCallback()) return;
-                            if (isDownloadPaused()) {
-                                debug.log(`⏸️ Descarga pausada — modificación de asistencia [${dateKey}] ignorada.`);
+                        onModified: async (dateKey, records) => {
+                            const {current,batchCurrent}=captureContext();
+                            if (!current() || dateKey < startDate || dateKey > endDate) return;
+                            const finishCallback=holdCallback();
+                            try {
+                            let affected = Object.values(records);
+                            try {
+                                await indexedDBService.withRemoteRestoreProjection(['attendance'],projection=>{
+                                    const local = {...state.attendance};
+                                    if (!projection.active) {
+                                        for (const record of affected) delete local[record.employeeId];
+                                    }
+                                    const next = projection.attendance(local,records,mergeAttendanceRecords,{startDate:dateKey,endDate:dateKey});
+                                    if (projection.active) {
+                                        // A retained durable row may have been omitted from the remote snapshot.
+                                        affected = [...affected,...Object.values(local).filter(r=>r.date===dateKey),
+                                            ...Object.values(next).filter(r=>r.date===dateKey)];
+                                    }
+                                    state.attendance = next;
+                                },{isCurrent:current});
+                            } catch (error) {
+                                if (current()) console.warn('No se pudo proyectar asistencia remota:',error);
                                 return;
                             }
-                            window._isApplyingRemoteData = true;
-                            armApplyingFlagWatchdog(); // R3: red de seguridad si el flush no corre
-
-                            // 🛡️ LIMPIEZA DE ESTADO: Evitar duplicidad si Firebase envía claves incoherentes
-                            Object.values(records).forEach(record => {
-                                const shortKey = record.employeeId;
-                                if (state.attendance[shortKey]) {
-                                    delete state.attendance[shortKey];
-                                }
-                            });
-
-                            state.attendance = mergeAttendanceRecords(state.attendance, records); // U3: merge LWW por-registro
+                            if (!current()) return;
                             // Una sola fecha (hot path por tick) → coherencia GRANULAR:
                             // invalidar solo los empleados tocados (por employeeId, NO split de clave)
                             // y reconstruir el bucket de ESTE día. NUNCA invalidateAllStats acá.
-                            Object.values(records).forEach(r => { if (r.employeeId) invalidateEmployeeStats(r.employeeId); });
+                            affected.forEach(r => { if (r.employeeId) invalidateEmployeeStats(r.employeeId); });
                             buildAttendanceIndex(dateKey);
                             // ⚡ Persistir vía BatchedSaver: si llegan N dateKeys en ráfaga
                             // (típico al arrancar), todos se persisten con una sola escritura.
-                            window._attendanceBatchedSaver.add(dateKey);
+                            window._attendanceBatchedSaver.add(dateKey,{isCurrent:batchCurrent});
 
                             // Actualización Zonal
                             const selectedDateKey = getDateKey(state.selectedDate);
-                            const recordList = Object.values(records);
+                            const recordList = [...new Map(affected.map(record=>[record.employeeId,record])).values()];
 
                             if (dateKey === selectedDateKey && state.activeTab === 'attendance' && state.viewMode === 'day') {
                                 recordList.forEach(record => {
@@ -8868,8 +8879,20 @@ function _initOutgoingConflictGuard() {
                             } else {
                                 render();
                             }
+                            } catch(error) {
+                                if(current())console.warn('No se pudo completar asistencia remota:',error);
+                            } finally {
+                                finishCallback();
+                            }
                         }
                     });
+                    window._attendanceUnsubscribe = () => {
+                        if (!active) return;
+                        active = false;
+                        for(const release of [...callbackGuards])release();
+                        unsubscribe?.();
+                        if (state._currentSubRange === range) state._currentSubRange = null;
+                    };
                 };
 
                 // Iniciar primera suscripción

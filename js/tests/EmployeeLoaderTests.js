@@ -10,7 +10,7 @@
  *   - Si ya migrado: skip migrate, loadEmployees() devuelve los actuales.
  *   - Si migrate() falla: NO romper la carga; loguear y devolver empleados
  *     del payload legacy como fallback (mejor cargar algo que romper la app).
- *   - Si loadEmployees() falla: idem fallback al legacy.
+ *   - Si loadEmployees() falla: conservar estado en modo granular (null).
  *   - Retorna { migrated, count, employees }.
  */
 
@@ -88,7 +88,7 @@ testRunner.addSuite("EmployeeLoader — loadAndMigrateEmployees (Fase 4.1)", {
             "El resultado debe incluir el error para que el caller pueda reportar/loguear");
     },
 
-    async "si loadEmployees falla, fallback al legacy del remoteData"() {
+    async "si loadEmployees granular falla, no usar copia inline antigua"() {
         const legacy = [{ id: 'e1' }, { id: 'e2' }];
         const remote = { schemaVersion: 2, employees: legacy };
         const deps = makeDeps({
@@ -96,8 +96,8 @@ testRunner.addSuite("EmployeeLoader — loadAndMigrateEmployees (Fase 4.1)", {
             loadEmployees: jest.fn().mockRejectedValue(new Error('load-fail'))
         });
         const result = await loadAndMigrateEmployees({ remoteData: remote, ...deps });
-        testRunner.assertEquals(result.employees.length, 2,
-            "Si loadEmployees falla, fallback a los del payload legacy");
+        testRunner.assertEquals(result.employees, null,
+            "La copia inline no acredita el estado granular; conservar local");
     },
 
     async "remoteData null → result.employees = []"() {
@@ -159,7 +159,7 @@ testRunner.addSuite("EmployeeLoader — loadAndMigrateEmployees (Fase 4.1)", {
             "Tras migrar, loadLeaders debe ver schemaVersion>=3 para usar la subcolección");
     },
 
-    async "v3: si loadPositions falla, fallback a remoteData.positions"() {
+    async "v3: si loadPositions falla, conservar cargos locales"() {
         const legacyPos = [{ id: 'p1' }, { id: 'p2' }];
         const remote = { schemaVersion: 3, employees: [], positions: legacyPos, leaders: [] };
         const deps = makeDeps({
@@ -167,8 +167,8 @@ testRunner.addSuite("EmployeeLoader — loadAndMigrateEmployees (Fase 4.1)", {
             loadLeaders: jest.fn().mockResolvedValue([])
         });
         const result = await loadAndMigrateEmployees({ remoteData: remote, ...deps });
-        testRunner.assertEquals(result.positions.length, 2,
-            "Si loadPositions explota, devolver los cargos legacy para no romper la UI");
+        testRunner.assertEquals(result.positions, null,
+            "En v3 la copia inline no acredita los cargos granulares");
         testRunner.assert(!!result.error, "Debe capturar el error de carga de cargos");
     },
 

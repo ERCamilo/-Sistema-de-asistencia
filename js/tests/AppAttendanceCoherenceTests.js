@@ -349,7 +349,7 @@ testRunner.addSuite("app.js — Coherencia de asistencia (contrato, Fase 4 Paso 
         testRunner.assert(body.includes('invalidateAllStats()'), 'debe limpiar todas las stats (bulk)');
         testRunner.assert(TOTAL_REBUILD.test(body), 'debe reconstruir el índice TOTAL (sin argumento)');
         // Orden: coherencia DESPUÉS de validateDataIntegrity (que muta in-place) y ANTES del render.
-        const vdiIdx = body.indexOf("await validateDataIntegrity('zonal-initial')");
+        const vdiIdx = body.indexOf("validateDataIntegrity('zonal-initial',{isCurrent:current})");
         const cohIdx = body.search(/invalidateAllStats\(\)/);
         const renderIdx = body.indexOf('render()');
         testRunner.assert(vdiIdx !== -1 && renderIdx !== -1, 'deben existir validateDataIntegrity y render');
@@ -369,9 +369,9 @@ testRunner.addSuite("app.js — Coherencia de asistencia (contrato, Fase 4 Paso 
     "Firebase onInitialLoad reubica el reset de _isApplyingRemoteData DESPUÉS del await validateDataIntegrity y de buildAttendanceIndex (Judgment Day Fase 1 R2)"() {
         const body = between('onInitialLoad: async (allAttendance) =>', 'onModified:');
         testRunner.assert(body.length > 0, 'debe existir el cuerpo de onInitialLoad');
-        const awaitIdx = body.indexOf('await validateDataIntegrity()');
+        const awaitIdx = body.indexOf("validateDataIntegrity('zonal-initial',{isCurrent:current})");
         const buildIdx = body.search(/buildAttendanceIndex\(\s*\)/);
-        const resetIdx = body.indexOf('window._isApplyingRemoteData = false;', buildIdx);
+        const resetIdx = body.indexOf("finishCallback();", buildIdx);
         testRunner.assert(
             resetIdx !== -1 && awaitIdx !== -1 && buildIdx !== -1,
             'deben existir el reset del flag, el await de validateDataIntegrity y el rebuild total del índice'
@@ -395,26 +395,24 @@ testRunner.addSuite("app.js — Coherencia de asistencia (contrato, Fase 4 Paso 
     // sección crítica — reabriendo por otra vía la ventana que el fix R2 cerró.
     // Re-armar el watchdog justo antes del await le da a la sección awaiteada
     // su presupuesto completo de 4s.
-    "Firebase onInitialLoad re-arma el watchdog ANTES del await de validateDataIntegrity (Judgment Day Fase 1 R3)"() {
-        const body = between('onInitialLoad: async (allAttendance) =>', 'onModified:');
-        testRunner.assert(body.length > 0, 'debe existir el cuerpo de onInitialLoad');
-        const lastWatchdogIdx = body.lastIndexOf('armApplyingFlagWatchdog()');
-        const addLoopIdx = body.indexOf('_attendanceBatchedSaver.add(');
-        const awaitIdx = body.indexOf('await validateDataIntegrity()');
-        testRunner.assert(
-            lastWatchdogIdx !== -1 && addLoopIdx !== -1 && awaitIdx !== -1,
-            'deben existir el watchdog, el loop del BatchedSaver y el await de validateDataIntegrity'
-        );
-        testRunner.assert(
-            lastWatchdogIdx > addLoopIdx && lastWatchdogIdx < awaitIdx,
-            'debe haber un re-armado del watchdog DESPUÉS del trabajo síncrono (loop del BatchedSaver) y ANTES del await — si no, el timer de 4s puede vencer a mitad de la suspensión y liberar el flag en plena sección crítica'
-        );
+    "Firebase onInitialLoad conserva la protección propia durante validación y entrega al saver"() {
+        const body=between('onInitialLoad: async (allAttendance) =>','onModified:');
+        const acquire=body.indexOf('holdCallback()');
+        const validate=body.indexOf("validateDataIntegrity('zonal-initial',{isCurrent:current})");
+        const index=body.indexOf('buildAttendanceIndex()');
+        const enqueue=body.indexOf('_attendanceBatchedSaver.add(');
+        const release=body.indexOf('finishCallback();');
+        testRunner.assert(acquire>=0 && acquire<validate && validate<index && index<enqueue && enqueue<release,
+            'la protección del callback debe cubrir validación/índice y entregar la persistencia a un hold de lote antes de liberarse');
+        testRunner.assert(/finally\s*\{\s*finishCallback\(\)/.test(body),'liberación incluso con error o cancelación');
     },
 
     "Firebase onModified mantiene coherencia GRANULAR (por empleado + bucket del día, sin total)"() {
-        const body = between('onModified: (dateKey, records) =>', 'Iniciar primera suscripción');
-        // Cap 3400 (era 3200): cuerpo medido en 3200; el límite detecta anchors demasiado amplios.
-        testRunner.assert(body.length > 0 && body.length < 3400, 'el cuerpo de onModified debe acotarse bien');
+        const body = between('onModified: async (dateKey, records) =>', 'Iniciar primera suscripción');
+        // The async projection and cancellation wrapper are part of this handler now.
+        testRunner.assert(body.length > 0 && body.length < 4600, 'el cuerpo de onModified debe acotarse bien');
+        testRunner.assert(body.includes("withRemoteRestoreProjection(['attendance']"), 'debe proyectar asistencia protegida antes de actualizar memoria');
+        testRunner.assert(body.includes('if (!current()) return;'), 'debe descartar una suscripción obsoleta');
         testRunner.assert(body.includes('buildAttendanceIndex(dateKey)'), 'debe reconstruir GRANULAR el bucket del día');
         testRunner.assert(body.includes('invalidateEmployeeStats('), 'debe invalidar stats por empleado tocado');
         // Negativos: hot path → NUNCA bulk ni rebuild total.
@@ -429,11 +427,13 @@ testRunner.addSuite("app.js — Coherencia de asistencia (contrato, Fase 4 Paso 
     // Patrón: if (sanitizePositions(state)) { invalidateAllStats(); ... } — SIN buildAttendanceIndex
     // (remapeo in-place de positionId: afecta positionSalaries → stats, pero no claves/fechas).
     "los callers guardados de sanitizePositions invalidan stats (sin rebuild de índice)"() {
-        const guarded = (SRC.match(/if \(sanitizePositions\(state\)\)/g) || []).length;
+        const guarded = (SRC.match(/if \((?:initialPositionSanitized|sanitizePositions\(state\))\)/g) || []).length;
         testRunner.assertEquals(guarded, 2, 'deben existir los 2 callers guardados (init + mirror-sync)');
-        const withInvalidate = (SRC.match(/if \(sanitizePositions\(state\)\) \{[\s\S]{0,300}?invalidateAllStats\(\)/g) || []).length;
+        testRunner.assert(/withRemoteRestoreProjection\(\[\],projection=>\{\s*if\(!projection.active\)initialPositionSanitized=sanitizePositions\(state\)/.test(SRC),
+            'el saneamiento inicial debe comprobar la cola de restauración antes de remapear');
+        const withInvalidate = (SRC.match(/if \((?:initialPositionSanitized|sanitizePositions\(state\))\) \{[\s\S]{0,300}?invalidateAllStats\(\)/g) || []).length;
         testRunner.assertEquals(withInvalidate, 2, 'ambos callers guardados deben invalidar todas las stats');
-        const withRebuild = (SRC.match(/if \(sanitizePositions\(state\)\) \{[\s\S]{0,300}?buildAttendanceIndex\(/g) || []).length;
+        const withRebuild = (SRC.match(/if \((?:initialPositionSanitized|sanitizePositions\(state\))\) \{[\s\S]{0,300}?buildAttendanceIndex\(/g) || []).length;
         testRunner.assertEquals(withRebuild, 0, 'NO debe haber buildAttendanceIndex en los sanitize callers (no cambian claves)');
     },
 

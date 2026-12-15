@@ -23,7 +23,7 @@ import { createLoan, validateLoanInput, LOAN_STATUS, INSTALLMENT_MODE, round2 } 
 import { findSimilarExistingLoan } from './LoanDuplicateDetector.js';
 import {
     VOID_MODE, REFINANCE_REASON, AGREEMENT_INTEREST, AGREEMENT_NEW_LOANS,
-    getAccountSummary, getLoanDueDate, recordAccountPayment, recordDirectPayment, refinanceAccount,
+    getAccountSummary, getLoanDueDate, recordAccountPayment, recordDirectPayment, refinanceAccount, newPaymentRequestId,
     voidAccountMovement, editLoan, undoLoanEdit, closeLoanWithReason, undoLoanClosure,
     saveLoanAgreement, cancelLoanAgreement, getActiveLoanAgreement, suggestedAgreementMinimum
 } from './LoanAccount.js';
@@ -122,7 +122,7 @@ export function openVoiceAccountPaymentDraft(employeeId, context) {
         target = draft.spokenLoanNumber == null ? 'account' : (emp.loans || []).find(l => String(numbers.get(l.id)) === String(Number(draft.spokenLoanNumber)))?.id || '';
     }
     voicePaymentContext = context;
-    update(view => { view.modal = { type: 'pay', ...draft, target, voice: { transcript: context.transcript, issues: context.issues, needsReview: context.needsReview } }; view.ask = null; });
+    update(view => { view.modal = { type: 'pay', ...draft, target, requestId:'VOICE-PAY-'+JSON.stringify([context.uid,context.requestId]), voice: { transcript: context.transcript, issues: context.issues, needsReview: context.needsReview } }; view.ask = null; });
 }
 
 // ─── Navegación ──────────────────────────────────────────────────────────────
@@ -161,7 +161,7 @@ export function laOpen(type, loanId = null) {
         // Por defecto, la última nómina ya pagada (los abonos se anotan 1–3 días después del cierre del periodo).
         const lastOpen = [...periods].reverse().find(p => p.payDate <= today && !closed.has(p.end))
             || periods.find(p => p.payDate >= today && !closed.has(p.end));
-        modal = { type, target: loan ? loan.id : 'account', amount: loan ? owed : Math.min(agreement?.amount || owed, owed), date: today, channel: 'payroll', period: lastOpen?.payDate || '', note: '' };
+        modal = { type, requestId:newPaymentRequestId(), target: loan ? loan.id : 'account', amount: loan ? owed : Math.min(agreement?.amount || owed, owed), date: today, channel: 'payroll', period: lastOpen?.payDate || '', note: '' };
     } else if (type === 'refi') {
         // La nómina que no alcanzó ya se pagó: la última con día de pago hasta hoy.
         const recent = periods.filter(p => p.payDate <= today);
@@ -303,7 +303,12 @@ export function laSave() {
             } catch (error) { alertMsg(error.message); return; }
         }
         const period = m.channel === 'payroll' ? periods.find(p => p.payDate === m.period) : null;
+        // Identity stays with the draft across validation failures and edits.
+        // Older in-memory drafts receive one identity before the first attempt.
+        const requestId=m.requestId??newPaymentRequestId();
+        if(!m.requestId)update(view=>{view.modal={...view.modal,requestId};},{redraw:false});
         const params = {
+            ...(m.target==='account'?{accountTxId:requestId}:{id:requestId}),
             amount: money(m.amount), date: m.date, note: m.note, recordedBy: options().by, channel: m.channel,
             ...(context ? { voiceRequestId: context.requestId, voiceActorUid: context.uid } : {}),
             payrollPeriodStart: period?.start, payrollPeriodEnd: period?.end

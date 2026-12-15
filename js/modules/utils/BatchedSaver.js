@@ -84,6 +84,9 @@ export class BatchedSaver {
         this._maxWaitMs = options.maxWaitMs ?? 1000;
         this._scheduler = options.scheduler || defaultIdleScheduler;
         this._cancel = options.cancel || defaultIdleCancel;
+        this._onDiscard = options.onDiscard || (() => {});
+        this._flight = null;
+        this._scheduleGeneration = 0;
         this._onError = options.onError || ((err) => console.error('BatchedSaver flush error:', err));
 
         this._batch = [];
@@ -103,59 +106,62 @@ export class BatchedSaver {
         Object.assign(this._meta, meta);
         this._stats.totalAdded++;
 
-        if (this._idleHandle === null) {
-            this._idleHandle = this._scheduler(() => this._doFlush(), {
-                timeout: this._maxWaitMs
-            });
-        }
+        this._schedule();
     }
 
-    /**
-     * Forzar un flush inmediato (sin esperar a estar ocioso).
-     * Útil para tests o cleanup al cerrar.
-     */
-    async flushNow() {
+    _schedule() {
+        if (!this._batch.length || this._isFlushing || this._idleHandle !== null) return;
+        const generation = ++this._scheduleGeneration;
+        this._idleHandle = this._scheduler(() => {
+            if (generation !== this._scheduleGeneration) return;
+            this._idleHandle = null;
+            return this._doFlush();
+        }, {timeout: this._maxWaitMs});
+    }
+
+    _cancelScheduled() {
+        this._scheduleGeneration++;
         if (this._idleHandle !== null) {
             this._cancel(this._idleHandle);
             this._idleHandle = null;
         }
-        await this._doFlush();
     }
 
-    async _doFlush() {
-        this._idleHandle = null;
+    async flushNow() {
+        // A forced drain joins the current transaction, then drains any new
+        // batch. Never overlap two writes or clear the in-flight indicator early.
+        do {
+            this._cancelScheduled();
+            await this._doFlush();
+        } while (this._batch.length || this._flight);
+    }
 
-        if (this._batch.length === 0) return;
-
-        // Tomar snapshot del batch actual y resetear (permitir nuevos adds durante el flush)
+    _doFlush() {
+        if (this._flight) return this._flight;
+        if (!this._batch.length) return Promise.resolve();
         const currentBatch = this._batch;
         const currentMeta = this._meta;
         this._batch = [];
         this._meta = {};
-
         this._stats.totalFlushes++;
         this._stats.lastBatchSize = currentBatch.length;
-
         this._isFlushing = true;
-        try {
-            await this._flush(currentBatch, currentMeta);
-        } catch (err) {
-            this._onError(err);
-        } finally {
-            this._isFlushing = false;
-        }
+        this._flight = Promise.resolve().then(() => this._flush(currentBatch,currentMeta))
+            .catch(error => this._onError(error))
+            .finally(() => {
+                this._isFlushing = false;
+                this._flight = null;
+                this._schedule();
+            });
+        return this._flight;
     }
 
-    /**
-     * Cancelar el batch pendiente sin ejecutar el flush.
-     */
     cancel() {
-        if (this._idleHandle !== null) {
-            this._cancel(this._idleHandle);
-            this._idleHandle = null;
-        }
+        this._cancelScheduled();
+        const discarded = this._batch;
         this._batch = [];
         this._meta = {};
+        this._onDiscard(discarded);
     }
 
     /**

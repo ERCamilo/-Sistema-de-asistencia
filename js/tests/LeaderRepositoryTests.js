@@ -4,7 +4,7 @@
  * Capa de acceso a users/{uid}/leaders/{id} en Firestore.
  */
 
-import { auth, setDoc, deleteDoc, getDocs, onSnapshot, doc, collection, getDoc } from '../modules/data/firebase.js';
+import { auth, setDoc, deleteDoc, getDocs, onSnapshot, doc, collection, getDoc, runTransaction } from '../modules/data/firebase.js';
 
 // Bypass del mapper: importa el módulo real
 const LeaderRepoModule = jest.requireActual('../modules/services/LeaderRepository.js');
@@ -86,26 +86,16 @@ testRunner.addSuite("LeaderRepository — saveOne (Schema v3)", {
         auth.currentUser = null;
     },
 
-    async "saveOne con mergeRemote=true combina segun LWW"() {
+    async "saveOne con mergeRemote=true conserva la revisión remota posterior"() {
         clearAllMocks();
         auth.currentUser = { uid: 'test-uid-4' };
-
-        // Simular doc remoto con updatedAt mayor
-        const remoteTs = Date.now() + 1000;
-        getDoc.mockResolvedValueOnce({
-            exists: () => true,
-            data: () => ({ id: 'l1', name: 'Leader Viejo', number: 1, updatedAt: remoteTs })
-        });
-
-        await LeaderRepository.saveOne(
-            { id: 'l1', name: 'Leader Nuevo', number: 1, updatedAt: Date.now() },
-            { mergeRemote: true }
-        );
-
-        testRunner.assert(getDoc.mock.calls.length >= 1);
-        const lastCall = setDoc.mock.calls[setDoc.mock.calls.length - 1];
-        const written = lastCall[1];
-        testRunner.assertEquals(written.updatedAt, remoteTs);
+        const write=jest.fn();
+        runTransaction.mockImplementationOnce(async (_db,fn)=>fn({
+            get:async()=>({exists:()=>true,data:()=>({id:'l1',name:'remoto',updatedAt:2000})}),set:write
+        }));
+        await expect(LeaderRepository.saveOne({id:'l1',name:'local',updatedAt:1000},{mergeRemote:true})).rejects.toMatchObject({code:'failed-precondition'});
+        expect(write).not.toHaveBeenCalled();
+        expect(setDoc).not.toHaveBeenCalled();
         auth.currentUser = null;
     }
 

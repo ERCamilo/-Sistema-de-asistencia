@@ -22,7 +22,11 @@
  *   });
  */
 
+import { acquireRemoteApplyGuard } from './RemoteApplyGuard.js';
+
 let _unsubscribe = null;
+let _generation=0,_applySequence=0;
+const _guards=new Set();
 
 // Ventana de "ignorar mis propias escrituras" tras aplicar un cambio remoto.
 // El listener parent (mirror sync) ya usa 500ms; nos alineamos con ese valor.
@@ -49,25 +53,26 @@ export const EmployeesLiveSync = {
             return true;
         }
 
+        const generation=++_generation;
         try {
             _unsubscribe = subscribe((employees) => {
-                // Activar guard para que la siguiente escritura no rebote.
+                if(generation!==_generation)return;
+                const sequence=++_applySequence;
+                const current=()=>generation===_generation&&sequence===_applySequence;
+                const lease=acquireRemoteApplyGuard();
+                let timer=null;
+                const releaseNow=()=>{
+                    if(timer!==null)clearTimeout(timer);
+                    _guards.delete(releaseNow);lease();
+                };
+                _guards.add(releaseNow);
+                const release=()=>{if(_guards.has(releaseNow)&&timer===null)timer=setTimeout(releaseNow,ECHO_GUARD_MS);};
+                const failed=e=>{if(current())console.error('EmployeesLiveSync.onApply error:',e);};
                 try {
-                    if (typeof window !== 'undefined') {
-                        window._isApplyingRemoteData = true;
-                    }
-                    onApply(employees);
-                } catch (e) {
-                    console.error('❌ EmployeesLiveSync.onApply error:', e);
-                } finally {
-                    // Devolver flag a false tras un margen — alineado con el
-                    // listener parent del mirror sync.
-                    if (typeof window !== 'undefined') {
-                        setTimeout(() => {
-                            window._isApplyingRemoteData = false;
-                        }, ECHO_GUARD_MS);
-                    }
-                }
+                    const result=onApply(employees,current);
+                    if(result&&typeof result.then==='function')Promise.resolve(result).catch(failed).finally(release);
+                    else release();
+                }catch(e){failed(e);release();}
             });
             return true;
         } catch (e) {
@@ -81,6 +86,10 @@ export const EmployeesLiveSync = {
      * Cancela la suscripción activa, si la hay.
      */
     stop() {
+        _generation++;
+        // Invalidate only this subscription's leases. A late completion
+        // cannot release a subsequent session or another domain.
+        for(const release of [..._guards])release();
         if (typeof _unsubscribe === 'function') {
             try { _unsubscribe(); } catch (e) { console.warn('Error al desuscribir:', e); }
         }

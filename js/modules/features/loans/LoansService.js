@@ -27,6 +27,7 @@
 import { getActivePayrollSettings } from '../payroll/ActivePayrollSettings.js';
 import { getRemainingCapital } from './LoanTimeline.js';
 import { readLoanEmployee } from './LoanChronology.js';
+import {assertLoanDeletionAllowed,assertLoanContractResolved} from './LoanDeletionPolicy.js';
 import { recordNestedTombstone } from '../../services/NestedTombstones.js';
 import { ProjectScopedGateError } from '../../config/TandaBGate.js';
 import { isProjectsEnabled } from '../../config/FeatureFlags.js';
@@ -373,6 +374,7 @@ export function recordPayment(emp, loanId, params, options = {}) {
     if (!emp) throw new Error('Empleado no proporcionado');
     const loan = (emp.loans || []).find(l => l.id === loanId);
     if (!loan) throw new Error(`Préstamo no encontrado: ${loanId}`);
+    assertLoanContractResolved(loan);
     if (loan.status !== LOAN_STATUS.ACTIVE) {
         throw new Error('Solo se pueden registrar abonos en préstamos activos');
     }
@@ -461,6 +463,8 @@ export function restorePayment(emp, loanId, paymentId, restoredBy = null, restor
     assertLoanEmployeeInScope(emp, scope, 'LoansService.restorePayment');
     const loan = (emp.loans || []).find(l => l.id === loanId);
     if (!loan) throw new Error(`Préstamo no encontrado: ${loanId}`);
+    assertLoanContractResolved(loan);
+    if(loan.deletionConflict)throw Object.assign(Error('Resuelve primero el conflicto de eliminación del préstamo.'),{code:'failed-precondition'});
     const payment = (loan.payments || []).find(p => String(p.id) === String(paymentId));
     if (!payment) throw new Error(`Abono no encontrado: ${paymentId}`);
     if (!payment.voided) return payment;
@@ -509,6 +513,7 @@ export function refinanceLoan(emp, loanId, params = {}, options = {}) {
     assertLoanEmployeeInScope(emp, scope, 'LoansService.refinanceLoan');
     const loan = (emp.loans || []).find(l => l.id === loanId);
     if (!loan) throw new Error(`Préstamo no encontrado: ${loanId}`);
+    assertLoanContractResolved(loan);
     if (loan.status !== LOAN_STATUS.ACTIVE) {
         throw new Error('Solo se pueden refinanciar préstamos activos');
     }
@@ -604,6 +609,8 @@ export function voidRefinancing(emp, loanId, refinId, voidedBy = null, options =
     assertLoanEmployeeInScope(emp, scope, 'LoansService.voidRefinancing');
     const loan = (emp.loans || []).find(l => l.id === loanId);
     if (!loan) throw new Error(`Préstamo no encontrado: ${loanId}`);
+    assertLoanContractResolved(loan);
+    if(loan.deletionConflict)throw Object.assign(Error('Resuelve primero el conflicto de eliminación del préstamo.'),{code:'failed-precondition'});
     const event = (loan.refinancings || []).find(r => r.id === refinId);
     if (!event) throw new Error(`Refinanciamiento no encontrado: ${refinId}`);
     if (event.voided) return event; // idempotent
@@ -631,6 +638,8 @@ export function voidPayment(emp, loanId, paymentId, voidedBy = null, options = {
     assertLoanEmployeeInScope(emp, scope, 'LoansService.voidPayment');
     const loan = (emp.loans || []).find(l => l.id === loanId);
     if (!loan) throw new Error(`Préstamo no encontrado: ${loanId}`);
+    assertLoanContractResolved(loan);
+    if(loan.deletionConflict)throw Object.assign(Error('Resuelve primero el conflicto de eliminación del préstamo.'),{code:'failed-precondition'});
     const payment = loan.payments.find(p => p.id === paymentId);
     if (!payment) throw new Error(`Abono no encontrado: ${paymentId}`);
     if (payment.voided) return payment; // idempotent
@@ -659,6 +668,7 @@ export function writeOffLoan(emp, loanId, writtenOffBy = null, options = {}) {
     assertLoanEmployeeInScope(emp, scope, 'LoansService.writeOffLoan');
     const loan = (emp.loans || []).find(l => l.id === loanId);
     if (!loan) throw new Error(`Préstamo no encontrado: ${loanId}`);
+    assertLoanContractResolved(loan);
     loan.status = LOAN_STATUS.WRITTEN_OFF;
     loan.closedAt = Date.now();
     loan.closedBy = writtenOffBy;
@@ -673,6 +683,8 @@ export function reopenLoan(emp, loanId, options = {}) {
     assertLoanEmployeeInScope(emp, scope, 'LoansService.reopenLoan');
     const loan = (emp.loans || []).find(l => l.id === loanId);
     if (!loan) throw new Error(`Préstamo no encontrado: ${loanId}`);
+    assertLoanContractResolved(loan);
+    if(loan.deletionConflict)throw Object.assign(Error("Resuelve primero el conflicto de eliminación del préstamo."),{code:"failed-precondition"});
     if (loan.status !== LOAN_STATUS.WRITTEN_OFF) return loan;
 
     loan.status = getBalance(loan) <= 0.01 ? LOAN_STATUS.PAID : LOAN_STATUS.ACTIVE;
@@ -704,6 +716,7 @@ export function deleteLoan(emp, loanId, options = {}) {
     if (loan.status !== LOAN_STATUS.WRITTEN_OFF) {
         throw new Error('Solo se pueden eliminar préstamos anulados');
     }
+    assertLoanDeletionAllowed(loan,emp);
     emp.loans = loans.filter(l => l.id !== loanId);
     recordNestedTombstone(emp, 'loans', loanId); // también sube emp.updatedAt
     return loan;
@@ -814,6 +827,7 @@ export function getBalance(loan) {
  * the user explicitly applies upcoming charges.
  */
 export function getPayrollDeductionOptions(loan, asOfDate = null) {
+    if (loan.contractConflict) return [];
     if (loan.status !== LOAN_STATUS.ACTIVE) return [];
     const balance = getBalance(loan);
     if (balance <= 0) return [];
@@ -1582,6 +1596,7 @@ export function consolidateLoans(emp, {
         ? activeLoans.filter(l => loanIds.includes(l.id))
         : activeLoans;
 
+    targetLoans.forEach(assertLoanContractResolved);
     if (targetLoans.length < 2) {
         throw new Error('Se requieren al menos 2 préstamos activos para consolidar.');
     }

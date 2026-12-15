@@ -15,6 +15,7 @@
 
 import fs from 'fs';
 import path from 'path';
+import {classMethodSource} from './helpers/sourceMethod.cjs';
 import {
     supportsGzipCodec, gzipToBase64, gunzipFromBase64,
     splitIntoChunks, joinChunks, chunkDocId
@@ -79,9 +80,7 @@ testRunner.addSuite('SnapshotCodec — gzip+base64 ida y vuelta', {
 testRunner.addSuite('Snapshots grandes — contrato: comprimir antes que Storage', {
 
     'createSnapshot intenta gzip ANTES de subir a Storage'() {
-        const idx = FB_SRC.indexOf('async createSnapshot');
-        testRunner.assert(idx !== -1, 'createSnapshot debe existir');
-        const body = FB_SRC.slice(idx, idx + 5000);
+        const body = classMethodSource(FB_SRC,'FirebaseService','createSnapshot');
         testRunner.assert(body.includes('gzipToBase64('),
             'el snapshot grande debe comprimirse (el bucket de Storage puede no existir)');
         const gzipIdx = body.indexOf('gzipToBase64(');
@@ -93,9 +92,7 @@ testRunner.addSuite('Snapshots grandes — contrato: comprimir antes que Storage
     },
 
     'getSnapshot decodifica el encoding gzip-base64'() {
-        const idx = FB_SRC.indexOf('async getSnapshot');
-        testRunner.assert(idx !== -1, 'getSnapshot debe existir');
-        const body = FB_SRC.slice(idx, idx + 2500);
+        const body = classMethodSource(FB_SRC,'FirebaseService','getSnapshot');
         testRunner.assert(body.includes('gunzipFromBase64('),
             'el snapshot comprimido debe descomprimirse al leer');
     }
@@ -144,8 +141,7 @@ testRunner.addSuite('Snapshots enormes — troceado en Firestore (sin Storage)',
     },
 
     'createSnapshot ya NO sube a Storage y usa el encoding troceado'() {
-        const idx = FB_SRC.indexOf('async createSnapshot');
-        const body = FB_SRC.slice(idx, idx + 6000);
+        const body = classMethodSource(FB_SRC,'FirebaseService','createSnapshot');
         testRunner.assert(!body.includes('uploadString('),
             'el bucket de Storage no existe: subir ahí solo produce CORS + reintentos');
         testRunner.assert(body.includes("'gzip-base64-chunked'"), 'debe declarar el encoding troceado');
@@ -153,12 +149,10 @@ testRunner.addSuite('Snapshots enormes — troceado en Firestore (sin Storage)',
     },
 
     'getSnapshot y deleteSnapshot entienden los trozos'() {
-        const g = FB_SRC.indexOf('async getSnapshot');
-        const gBody = FB_SRC.slice(g, g + 3500);
+        const gBody = classMethodSource(FB_SRC,'FirebaseService','getSnapshot');
         testRunner.assert(gBody.includes("'gzip-base64-chunked'") && gBody.includes('joinChunks('),
             'getSnapshot debe reunir los trozos');
-        const d = FB_SRC.indexOf('async deleteSnapshot(');
-        const dBody = FB_SRC.slice(d, d + 2500);
+        const dBody = classMethodSource(FB_SRC,'FirebaseService','deleteSnapshot');
         testRunner.assert(dBody.includes('chunkDocId('), 'deleteSnapshot debe borrar los trozos');
     }
 

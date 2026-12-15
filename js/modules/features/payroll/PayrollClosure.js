@@ -238,6 +238,8 @@ function closureContent(closure = {}) {
         adjustments: clone(closure.adjustments || { bonuses: [], deductions: [] }),
         loanSettlementBatchId: closure.loanSettlementBatchId || null,
         paymentRefs: clone(closure.paymentRefs || []),
+        ...(hasOwn(closure,'linkedPaymentRefs')?{linkedPaymentRefs:clone(closure.linkedPaymentRefs)}:{}),
+        ...(hasOwn(closure,'registrationKind')?{registrationKind:closure.registrationKind}:{}),
         supersedesId: closure.supersedesId || null
     };
     if (schemaVersion === PAYROLL_CLOSURE_SCHEMA_VERSION || hasOwn(closure, 'projectId')) {

@@ -476,8 +476,10 @@ describe('Loans Project-Scoped CRUD — Exact OFF Parity', () => {
 
         // deleteLoan
         writeOffLoan(empNoProject, l1.id);
-        deleteLoan(empNoProject, l1.id);
-        expect(empNoProject.loans).toHaveLength(0);
+        const historyBeforeDelete=JSON.parse(JSON.stringify(empNoProject));
+        expect(()=>deleteLoan(empNoProject,l1.id)).toThrow(/historial financiero/);
+        expect(empNoProject).toEqual(historyBeforeDelete);
+        expect(empNoProject.loans).toHaveLength(1);
 
         // consolidateLoans
         const c1 = createLoan(empWithProject, { principal: 200, startDate: '2026-09-01' });

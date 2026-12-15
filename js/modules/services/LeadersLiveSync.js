@@ -6,7 +6,11 @@
  * en cualquier momento.
  */
 
+import { acquireRemoteApplyGuard } from './RemoteApplyGuard.js';
+
 let _unsubscribe = null;
+let _generation=0,_applySequence=0;
+const _guards=new Set();
 const ECHO_GUARD_MS = 500;
 
 export const LeadersLiveSync = {
@@ -27,22 +31,26 @@ export const LeadersLiveSync = {
             return true;
         }
 
+        const generation=++_generation;
         try {
             _unsubscribe = subscribe((leaders) => {
+                if(generation!==_generation)return;
+                const sequence=++_applySequence;
+                const current=()=>generation===_generation&&sequence===_applySequence;
+                const lease=acquireRemoteApplyGuard();
+                let timer=null;
+                const releaseNow=()=>{
+                    if(timer!==null)clearTimeout(timer);
+                    _guards.delete(releaseNow);lease();
+                };
+                _guards.add(releaseNow);
+                const release=()=>{if(_guards.has(releaseNow)&&timer===null)timer=setTimeout(releaseNow,ECHO_GUARD_MS);};
+                const failed=e=>{if(current())console.error('LeadersLiveSync.onApply error:',e);};
                 try {
-                    if (typeof window !== 'undefined') {
-                        window._isApplyingRemoteData = true;
-                    }
-                    onApply(leaders);
-                } catch (e) {
-                    console.error('❌ LeadersLiveSync.onApply error:', e);
-                } finally {
-                    if (typeof window !== 'undefined') {
-                        setTimeout(() => {
-                            window._isApplyingRemoteData = false;
-                        }, ECHO_GUARD_MS);
-                    }
-                }
+                    const result=onApply(leaders,current);
+                    if(result&&typeof result.then==='function')Promise.resolve(result).catch(failed).finally(release);
+                    else release();
+                }catch(e){failed(e);release();}
             });
             return true;
         } catch (e) {
@@ -56,6 +64,10 @@ export const LeadersLiveSync = {
      * Cancela la suscripción activa, si la hay.
      */
     stop() {
+        _generation++;
+        // Invalidate only this subscription's leases. A late completion
+        // cannot release a subsequent session or another domain.
+        for(const release of [..._guards])release();
         if (typeof _unsubscribe === 'function') {
             try { _unsubscribe(); } catch (e) { console.warn('Error al desuscribir:', e); }
         }

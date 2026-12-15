@@ -431,3 +431,47 @@ describe('Alcance de movimientos agrupados', () => {
         expect(JSON.stringify(emp)).toBe(snapshot);
     });
 });
+
+test('the real account form retains request identity and rejects a retried submitted draft',()=>{
+    const {emp}=seed();
+    laOpen('pay');laField('amount','3000');
+    const draft=JSON.parse(JSON.stringify(state.loansLedger.account.modal));
+    expect(draft.requestId).toEqual(expect.any(String));
+    laSave();
+    expect(emp.loans.flatMap(l=>l.payments).filter(p=>p.accountTxId===draft.requestId)).toHaveLength(5);
+    const before=JSON.parse(JSON.stringify(emp.loans));
+    state.loansLedger.account.modal=draft;
+    laSave();
+    expect(window.showAlert).toHaveBeenCalledWith(expect.stringContaining('ya está registrada'),'error');
+    expect(JSON.parse(JSON.stringify(emp.loans))).toEqual(before);
+    expect(state.loansLedger.account.modal.requestId).toBe(draft.requestId);
+    laClose();laOpen('pay');
+    expect(state.loansLedger.account.modal.requestId).not.toBe(draft.requestId);
+});
+test('credit is visible separately from outstanding debt in the actual account view',()=>{
+    const {emp}=seed();
+    const disputed=createLoan(emp,{principal:1000,interestRate:0,startDate:'2026-08-01'});
+    const stored=emp.loans.find(l=>l.id===disputed.id);
+    stored.status='paid';
+    stored.payments=[{id:'a',amount:700,date:'2026-08-15'},{id:'b',amount:600,date:'2026-08-16'}];
+    const t=text();
+    expect(t).toContain('Crédito no aplicado: $300.00');
+    expect(t).toContain('no reduce otras deudas automáticamente');
+    expect(t).toContain('$12,600.00');
+});
+
+test('contract dispute remains visible with protected principal and proposal, not a new collectible debt',()=>{
+    const {emp}=seed();
+    const created=createLoan(emp,{principal:1000,interestRate:0,startDate:'2026-08-01'});
+    const loan=emp.loans.find(l=>l.id===created.id);
+    loan.payments=[{id:'p1',amount:300,date:'2026-08-15',source:'payroll'}];
+    loan.contractConflict={kind:'payroll-vs-contract-edit',protectedTerms:{principal:1000},candidates:[{principal:1500}],editIds:['proposal']};
+    loan.edits=[{id:'proposal',at:Date.now(),before:{principal:1000},after:{principal:1500},balanceBefore:1000,balanceAfter:1500}];
+    laToggleLoan(loan.id);
+    const t=text();
+    expect(t).toContain('Saldo de contratos en revisión (no cobrable): $700.00');
+    expect(t).toContain('Contrato protegido: $1,000.00. Edición pendiente: $1,500.00.');
+    expect(t).toContain('propuesta sin aplicar');
+    expect(t).not.toContain('Préstamo #6 corregido');
+    expect(getAccountSummary(emp).balance).toBe(12600);
+});

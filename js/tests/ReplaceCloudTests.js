@@ -148,12 +148,12 @@ testRunner.addSuite("ReplaceCloud — FirebaseService.replaceCloudFull escribe s
 
 testRunner.addSuite("ReplaceCloud — saveSettings acepta force:true y omite el guard LWW (Fase 2B JD Ronda 2, fix F1)", {
 
-    "saveSettings acepta un segundo parámetro { force = false }"() {
+    "saveSettings acepta force y opciones de verificación de contexto"() {
         const b = saveSettingsBlockFromSrc();
         testRunner.assert(!!b, 'saveSettings debe existir');
         testRunner.assert(
-            /async\s+saveSettings\s*\(\s*settingsMap\s*,\s*\{\s*force\s*=\s*false\s*\}\s*=\s*\{\s*\}\s*\)/.test(b[0]),
-            'saveSettings debe declarar la firma async saveSettings(settingsMap, { force = false } = {})'
+            /async\s+saveSettings\s*\(\s*settingsMap\s*,\s*\{\s*force\s*=\s*false\s*,\s*ensureCurrent\s*=\s*null\s*,\s*requireRemoteRead\s*=\s*false\s*\}\s*=\s*\{\s*\}\s*\)/.test(b[0]),
+            'saveSettings debe declarar la firma async saveSettings(settingsMap, { force = false, ensureCurrent = null, requireRemoteRead = false } = {})'
         );
     },
 
@@ -183,10 +183,10 @@ testRunner.addSuite("ReplaceCloud — saveSettings acepta force:true y omite el 
     },
 
     "FirebaseService.js — wiring de guards.saveSettings hacia this.saveSettings NO pasa force:true"() {
-        const wiring = FIREBASE_SRC.match(/saveSettings:\s*\(settings\)\s*=>\s*this\.saveSettings\(settings\)/);
+        const wiring = FIREBASE_SRC.match(/saveSettings:\s*\(settings\)\s*=>\s*this\.saveSettings\(settings,\s*\{\s*ensureCurrent:assertCurrent,\s*requireRemoteRead:true\s*\}\)/);
         testRunner.assert(
             !!wiring,
-            'el wiring guards.saveSettings debe seguir siendo this.saveSettings(settings) sin force — el guard LWW normal (B1) no debe regresionar'
+            'el wiring guards.saveSettings debe seguir delegando en this.saveSettings con guard de contexto, sin force — el guard LWW normal (B1) no debe regresionar'
         );
     }
 

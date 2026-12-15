@@ -19,7 +19,7 @@ import { MainSyncStore, MAX_FLUSH_ATTEMPTS, initMainSyncLifecycle } from '../mod
 import indexedDBService from '../modules/services/IndexedDBService.js'; // → mock global
 
 function outboxEntry(key, overrides = {}) {
-    return { key, status: 'pending', ts: 1000 + key, ...overrides };
+    return { key, status: 'pending', ts: 1000 + key, ownerUid:'fixture-A', ...overrides };
 }
 
 function resetMocks() {
@@ -36,6 +36,8 @@ function updatesToOutbox() {
 function makeGuards(overrides = {}) {
     return {
         hasSession: () => true,
+        captureEntityContext:()=>({expectedUid:"fixture-A",expectedGeneration:0}),
+        isEntityContextCurrent:()=>true,
         isApplyingRemote: () => false,
         isPaused: () => false,
         cloudWatermark: () => 0,
@@ -66,7 +68,7 @@ testRunner.addSuite("MainSyncStore — enqueue y coalescing", {
     async "enqueueMirror coalesce: borra el mirror pending anterior y deja uno solo"() {
         resetMocks();
         indexedDBService.getAll.mockResolvedValue([
-            outboxEntry(3, { kind: 'mirror', snapshot: { old: true } })
+            outboxEntry(3, { kind: 'mirror', ownerUid:null, snapshot: { old: true } })
         ]);
         await MainSyncStore.enqueueMirror({ employees: [], settings: {} });
 
@@ -106,7 +108,7 @@ testRunner.addSuite("MainSyncStore — enqueue y coalescing", {
     async "enqueueDaily coalesce por dateKey (mismo día reemplaza, otro día no se toca)"() {
         resetMocks();
         indexedDBService.getAll.mockResolvedValue([
-            outboxEntry(5, { kind: 'daily', dateKey: '2026-07-01' }),
+            outboxEntry(5, { kind: 'daily', ownerUid:null, dateKey: '2026-07-01' }),
             outboxEntry(6, { kind: 'daily', dateKey: '2026-06-30' })
         ]);
         await MainSyncStore.enqueueDaily('2026-07-01', { 'e1-2026-07-01': {} });
@@ -138,7 +140,7 @@ testRunner.addSuite("MainSyncStore — enqueue y coalescing", {
         indexedDBService.getAll.mockResolvedValue([
             outboxEntry(9, { kind: 'delete', entity: 'employee', id: 'e1' })
         ]);
-        await MainSyncStore.enqueueDelete('employee', 'e1', 2);
+        await MainSyncStore.enqueueDelete('employee', 'e1', 2, {ownerUid:'fixture-A'});
 
         testRunner.assertEquals(updatesToOutbox().length, 0,
             'un delete pendiente para el mismo empleado no debe generar una segunda entrada');
@@ -164,7 +166,7 @@ testRunner.addSuite("MainSyncStore — enqueue y coalescing", {
         const employees = [{ id: 'e1' }];
         const positions = [{ id: 'p1' }];
         const leaders = [{ id: 'l1' }];
-        await MainSyncStore.enqueueEntities(employees, positions, leaders, 3);
+        await MainSyncStore.enqueueEntities(employees, positions, leaders, 3,"fixture-A");
 
         const updates = updatesToOutbox();
         testRunner.assertEquals(updates.length, 1, 'debe crear exactamente una entrada');
@@ -176,12 +178,12 @@ testRunner.addSuite("MainSyncStore — enqueue y coalescing", {
         testRunner.assertEquals(updates[0][1].schemaVersion, 3);
     },
 
-    async "enqueueEntities coalesce: borra la entrada entities pending anterior y deja una sola"() {
+    async "enqueueEntities coalesce: sólo compacta una entrada final idéntica"() {
         resetMocks();
         indexedDBService.getAll.mockResolvedValue([
-            outboxEntry(4, { kind: 'entities', employees: [{ id: 'old' }] })
+            outboxEntry(4, { kind: 'entities', employees: [], positions: [], leaders: [], schemaVersion:3 })
         ]);
-        await MainSyncStore.enqueueEntities([], [], [], 3);
+        await MainSyncStore.enqueueEntities([], [], [], 3,"fixture-A");
 
         testRunner.assert(
             indexedDBService.delete.mock.calls.some(c => c[0] === 'mainSyncOutbox' && c[1] === 4),
@@ -199,7 +201,7 @@ testRunner.addSuite("MainSyncStore — enqueue y coalescing", {
             outboxEntry(8, { kind: 'daily', dateKey: '2026-07-01' }),
             outboxEntry(9, { kind: 'delete', entity: 'employee', id: 'e1' })
         ]);
-        await MainSyncStore.enqueueEntities([], [], [], 3);
+        await MainSyncStore.enqueueEntities([], [], [], 3,"fixture-A");
 
         testRunner.assert(
             !indexedDBService.delete.mock.calls.some(c => c[1] === 7 || c[1] === 8 || c[1] === 9),
@@ -227,7 +229,7 @@ testRunner.addSuite("MainSyncStore — enqueue y coalescing", {
     async "enqueueSettings coalesce: borra la entrada settings pending anterior y deja una sola"() {
         resetMocks();
         indexedDBService.getAll.mockResolvedValue([
-            outboxEntry(4, { kind: 'settings', settings: { theme: 'old' } })
+            outboxEntry(4, { kind: 'settings', ownerUid:null, settings: { theme: 'old' } })
         ]);
         await MainSyncStore.enqueueSettings({ theme: 'new' });
 
@@ -570,7 +572,7 @@ testRunner.addSuite("MainSyncStore — pendingCount/deadCount/requeueDeadEntries
             outboxEntry(1, { status: 'dead', attempts: 7, lastError: 'x' })
         ]);
 
-        const n = await MainSyncStore.requeueDeadEntries();
+        const n = await MainSyncStore.requeueDeadEntries("fixture-A");
 
         testRunner.assertEquals(n, 1);
         const updates = updatesToOutbox();
@@ -585,7 +587,7 @@ testRunner.addSuite("MainSyncStore — pendingCount/deadCount/requeueDeadEntries
         // Sin guards inyectados acá — si requeueDeadEntries intentara auto-flushear
         // necesitando guards, esto explotaría o requeriría un guards por defecto.
         // No debe pasar: sólo debe re-encolar y devolver el conteo.
-        const n = await MainSyncStore.requeueDeadEntries();
+        const n = await MainSyncStore.requeueDeadEntries("fixture-A");
         testRunner.assertEquals(n, 1);
     },
 

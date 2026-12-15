@@ -356,11 +356,12 @@ export class MaintenanceUI {
 
         // 4. Ejecutar reconciliación
         try {
+            const context = FirebaseService.captureEntitySyncContext();
             const res = await reconcileCloudFromLocal(state.employees, {
                 repository: EmployeeRepository,
                 // Mantener el watermark en sincronía con lo re-empujado (este
                 // flujo escribe por fuera de saveEntities).
-                onUploaded: (saved) => FirebaseService.markEmployeesUploaded(saved)
+                onUploaded: (saved) => FirebaseService.markEmployeesUploaded(saved, context)
             });
             const summary = `${res.deleted.length} huérfanos borrados · ${res.written} empleados re-empujados`;
             if (res.errors.length > 0) {

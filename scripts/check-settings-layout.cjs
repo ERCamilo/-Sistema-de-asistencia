@@ -37,7 +37,7 @@ const seed=async(name,rows)=>{
     const db=await new Promise((resolve,reject)=>{const request=indexedDB.open(name,1);request.onupgradeneeded=()=>Object.keys(rows).forEach(store=>request.result.createObjectStore(store,{autoIncrement:true}));request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);});
     await new Promise((resolve,reject)=>{const tx=db.transaction(Object.keys(rows),'readwrite');for(const [store,records] of Object.entries(rows)) records.forEach(record=>tx.objectStore(store).add(record));tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);});db.close();
 };
-await seed('attendance-app-db',{employeePhotos:[{optimizedBlob:new Blob([new Uint8Array(6*1024*1024)]),thumbnailBlob:new Blob([new Uint8Array(1024)])}],mainSyncOutbox:[{status:'pending'}],pettyCashOutbox:[{status:'pending'}],pettyCashMirrorOutbox:[{status:'dead'}]});
+await seed('attendance-app-db',{employeePhotos:[{optimizedBlob:new Blob([new Uint8Array(6*1024*1024)]),thumbnailBlob:new Blob([new Uint8Array(1024)])}],mainSyncOutbox:[{kind:'entities',status:'pending',employees:[{id:'synthetic',name:'synthetic-name'}]}],pettyCashOutbox:[{status:'pending'}],pettyCashMirrorOutbox:[{status:'dead'}]});
 await seed('sa-voice-mvp-v1',{recordings:[{uid:'test-a',audio:new Blob([new Uint8Array(1024*1024)])}]});
 localStorage.setItem('sa.devMode.v1','1');
 initSettingsUI(context);
@@ -88,10 +88,13 @@ window.draw('general');await refreshDeviceSettingsDiagnostics();window.ready=tru
         assert.ok(deviceStats.includes('6.00 MB (1)'),`Fotos reales: ${deviceStats}`);
         assert.ok(deviceStats.includes('1.00 MB (1)'),`Audios reales: ${deviceStats}`);
         assert.ok(!deviceStats.includes('5MB'),`Sin cuota inventada: ${deviceStats}`);
+        assert.ok(deviceStats.includes('Cola principal: 1 entradas conservadas')&&deviceStats.includes('1 sin propietario verificado'));
+        assert.ok(!deviceStats.includes('synthetic-name'));
         assert.equal(await page.$eval('[data-settings-sync-card] .stg-value',el=>el.textContent),'Sin sesión');
         await page.evaluate(()=>window.fixtureSetUser({uid:'test-a',email:'ana@example.invalid'}));
         assert.equal(await page.$eval('[data-settings-sync-card] .stg-value',el=>el.textContent),'Error de sincronización');
         assert.ok((await page.$eval('[data-settings-sync-card]',el=>el.textContent)).includes('2 pendientes · 1 con error'));
+        assert.ok((await page.$eval('[data-settings-sync-card]',el=>el.textContent)).includes('1 sin propietario verificado'));
         await page.setOfflineMode(true);
         await page.waitForFunction(()=>document.querySelector('[data-settings-sync-card] .stg-value').textContent==='Sin conexión');
         await page.setOfflineMode(false);

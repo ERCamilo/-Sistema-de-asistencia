@@ -354,7 +354,7 @@ describe('Payroll closure outbox and pull sync', () => {
         });
         expect(localStore.importRemote).not.toHaveBeenCalled();
         await expect(sync.pullDetail(second.id)).resolves.toEqual(second);
-        expect(localStore.importRemote).toHaveBeenLastCalledWith(second, { scope: null });
+        expect(localStore.importRemote).toHaveBeenLastCalledWith(second, { scope: null,isCurrent:expect.any(Function) });
         await expect(sync.pullPeriod(second.periodStart, second.periodEnd)).resolves.toMatchObject({
             imported: 1,
             conflicts: []
@@ -606,7 +606,7 @@ describe('Payroll closure B3.3/B3.5 scoped seams', () => {
         notify([summary]);
         await expect(applied).resolves.toMatchObject({ imported: 1, conflicts: [] });
         expect(remoteRepository.loadById).toHaveBeenCalledWith(native.id, { scope: scopeA });
-        expect(localStore.importRemote).toHaveBeenCalledWith(detail, { scope: scopeA });
+        expect(localStore.importRemote).toHaveBeenCalledWith(detail, { scope: scopeA,isCurrent:expect.any(Function) });
     });
 
     test('manual subscription rejects summary A resolving to detail B', async () => {

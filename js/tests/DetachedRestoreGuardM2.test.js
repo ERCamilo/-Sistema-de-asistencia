@@ -79,3 +79,15 @@ describe('M2: diálogo de decisión', () => {
         await expect(pending).resolves.toBeNull();
     });
 });
+
+test('F02.5a: obsolete login completing upload does not clear the durable restore decision',async()=>{
+    const {runDetachedRestoreLoginGate,getDetachedRestore}=await import('../modules/services/DetachedRestoreGuard.js');
+    markDetachedRestore({previousUid:'fixture-A',now:100});
+    let current=true;
+    try{
+        const gate=await runDetachedRestoreLoginGate({user:{uid:'fixture-A'},ask:async()=>'upload',isCurrent:()=>current,
+            upload:async()=>{current=false;return {ok:true};},logout:jest.fn()});
+        expect(gate.proceed).toBe(false);
+        expect(getDetachedRestore()).toMatchObject({previousUid:'fixture-A',restoredAt:100});
+    }finally{clearDetachedRestore();}
+});

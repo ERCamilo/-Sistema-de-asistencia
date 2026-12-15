@@ -191,7 +191,7 @@ testRunner.addSuite('Restore — wiring: la restauración gana y se sube entera'
     },
 
     '_executeSave espera las encoladas del outbox cuando se lo piden (awaitOutboxEnqueue)'() {
-        testRunner.assert(/if \(options\.awaitOutboxEnqueue\) await _outboxReady/.test(PS_SRC),
+        testRunner.assert(/if \(options\.awaitOutboxEnqueue\) \{\s*_cloudEnqueueOk=\(await _outboxReady\)/.test(PS_SRC),
             'el canal awaitOutboxEnqueue debe existir en _executeSave (encolar es LOCAL, no espera nube)');
     },
 
@@ -218,12 +218,12 @@ testRunner.addSuite('Restore — wiring: la restauración gana y se sube entera'
 
 testRunner.addSuite('drainMainSyncOutboxUntilEmpty — la nube antes que la descarga', {
 
-    async 'sondea pendingCount hasta 0 aunque un flush ajeno tenga el mutex'() {
+    async 'sondea getQueueStatus hasta 0 aunque un flush ajeno tenga el mutex'() {
         let pending = 2;
         const flushSpy = jest.spyOn(MainSyncStore, 'flush')
             .mockImplementation(async () => { pending = Math.max(0, pending - 1); });
-        const countSpy = jest.spyOn(MainSyncStore, 'pendingCount')
-            .mockImplementation(async () => pending);
+        const countSpy = jest.spyOn(MainSyncStore, 'getQueueStatus')
+            .mockImplementation(async () => ({pending,runnable:pending,dead:0,verified:true}));
         try {
             const ok = await drainMainSyncOutboxUntilEmpty({ maxAttempts: 5, delayMs: 1 });
             testRunner.assertEquals(ok, true, 'debe reportar drenado completo');
@@ -233,7 +233,7 @@ testRunner.addSuite('drainMainSyncOutboxUntilEmpty — la nube antes que la desc
 
     async 'si no logra vaciar en maxAttempts devuelve false (el caller avisa, no miente)'() {
         const flushSpy = jest.spyOn(MainSyncStore, 'flush').mockResolvedValue(undefined);
-        const countSpy = jest.spyOn(MainSyncStore, 'pendingCount').mockResolvedValue(7);
+        const countSpy = jest.spyOn(MainSyncStore, 'getQueueStatus').mockResolvedValue({pending:7,runnable:7,dead:0,verified:true});
         try {
             const ok = await drainMainSyncOutboxUntilEmpty({ maxAttempts: 3, delayMs: 1 });
             testRunner.assertEquals(ok, false, 'pendientes sin drenar ⇒ false');
@@ -241,4 +241,23 @@ testRunner.addSuite('drainMainSyncOutboxUntilEmpty — la nube antes que la desc
         } finally { flushSpy.mockRestore(); countSpy.mockRestore(); }
     }
 
+});
+
+testRunner.addSuite('F02.4 — estado de drenado verificable', {
+    async 'filas bloqueadas no causan reintentos inútiles ni confirmación'(){
+        const flush=jest.spyOn(MainSyncStore,'flush').mockResolvedValue(true);
+        const count=jest.spyOn(MainSyncStore,'getQueueStatus').mockResolvedValue({pending:2,runnable:0,dead:0,blockedForeign:1,blockedUnowned:1,verified:true});
+        try{
+            testRunner.assertEquals(await drainMainSyncOutboxUntilEmpty({maxAttempts:5,delayMs:1}),false);
+            testRunner.assertEquals(flush.mock.calls.length,1);
+        }finally{flush.mockRestore();count.mockRestore();}
+    },
+    async 'fila dead o lectura inaccesible impide éxito de drenado'(){
+        const flush=jest.spyOn(MainSyncStore,'flush').mockResolvedValue(true);
+        const count=jest.spyOn(MainSyncStore,'getQueueStatus').mockResolvedValueOnce({pending:0,runnable:0,dead:1,verified:true}).mockResolvedValueOnce({verified:false});
+        try{
+            testRunner.assertEquals(await drainMainSyncOutboxUntilEmpty({maxAttempts:5,delayMs:1}),false);
+            testRunner.assertEquals(await drainMainSyncOutboxUntilEmpty({maxAttempts:5,delayMs:1}),false);
+        }finally{flush.mockRestore();count.mockRestore();}
+    }
 });

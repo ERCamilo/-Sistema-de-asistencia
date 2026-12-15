@@ -1,3 +1,6 @@
+import {captureWriterAuth,assertWriterCurrent} from './WriterAuthContext.js';
+import {sameMigrationCopy} from './SchemaMigration.js';
+import {sanitizePettyCashForSnapshot} from './SnapshotSanitizer.js';
 /**
  * 💵 PettyCashRepository.js — Caja chica (Fase 1, Paso 2)
  *
@@ -145,6 +148,40 @@ function makeRepo(COLLECTION, metricCollection) {
                 return [];
             }
             return loadRef(ref, 'startup');
+        },
+
+        // Restore is intentionally stricter than ordinary LWW. An identical
+        // revision is idempotent; a different revision needs human review.
+        async saveRestoreExact(item,ensureCurrent){
+            const context=captureWriterAuth();
+            const check=()=>assertWriterCurrent(context,ensureCurrent);
+            const conflict=()=>Object.assign(Error('Caja Chica: restauración requiere reconciliación.'),{code:'failed-precondition'});
+            if(typeof item?.id!=='string'||!item.id.trim()||item.id.includes('/')||item.localDraft===true)throw conflict();
+            const payload=sanitizePettyCashForSnapshot({[metricCollection]:[item]})[metricCollection][0];
+            const ref=doc(db,'users',context.expectedUid,COLLECTION,item.id);
+            await check();
+            await runTransaction(db,async tx=>{
+                await check();
+                const current=await tx.get(ref);
+                if(metricCollection!=='projects'){
+                    if(typeof payload.projectId!=='string'||!payload.projectId)throw conflict();
+                    const project=await tx.get(doc(db,'users',context.expectedUid,'projects',payload.projectId));
+                    if(!project.exists())throw conflict();
+                    if(metricCollection==='movements'){
+                        if(typeof payload.periodId!=='string'||!payload.periodId)throw conflict();
+                        const period=await tx.get(doc(db,'users',context.expectedUid,'cashPeriods',payload.periodId));
+                        if(!period.exists()||period.data()?.projectId!==payload.projectId)throw conflict();
+                    }
+                }
+                await check();
+                if(current.exists()){
+                    const comparable=sanitizePettyCashForSnapshot({[metricCollection]:[current.data()]})[metricCollection][0];
+                    if(!sameMigrationCopy(comparable,payload))throw conflict();
+                    return;
+                }
+                tx.set(ref,payload);
+            });
+            await check();
         },
 
         /** Upsert de un doc en su propio documento. No-op sin sesión o sin id. */

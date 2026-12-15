@@ -20,6 +20,7 @@ function setup(entries) {
 function makeGuards(overrides = {}) {
     const calls = [];
     const guards = {
+        captureEntityContext:()=>({expectedUid:"fixture-A",expectedGeneration:0}),isEntityContextCurrent:()=>true,
         hasSession: () => true,
         isApplyingRemote: () => false,
         isPaused: () => false,
@@ -53,7 +54,7 @@ describe('MainSyncStore — subida agrupada de asistencia', () => {
 
     test('respeta el orden de la cola: entidades antes de la asistencia que va detrás', async () => {
         setup([daily(1, '2026-09-01'), daily(2, '2026-09-02'),
-            { key: 3, kind: 'entities', employees: [], positions: [], leaders: [], status: 'pending' },
+            { key: 3, kind: 'entities', ownerUid:'fixture-A', employees: [], positions: [], leaders: [], status: 'pending' },
             daily(4, '2026-09-03'), daily(5, '2026-09-04')]);
         const { guards, calls } = makeGuards();
         await MainSyncStore.flush(guards);
@@ -61,7 +62,7 @@ describe('MainSyncStore — subida agrupada de asistencia', () => {
     });
 
     test('si las entidades fallan, la asistencia que va detrás no sube', async () => {
-        setup([{ key: 1, kind: 'entities', employees: [], positions: [], leaders: [], status: 'pending' },
+        setup([{ key: 1, kind: 'entities', ownerUid:'fixture-A', employees: [], positions: [], leaders: [], status: 'pending' },
             daily(2, '2026-09-01'), daily(3, '2026-09-02')]);
         const { guards } = makeGuards({ saveEntities: jest.fn().mockRejectedValue(Object.assign(new Error('offline'), { code: 'unavailable' })) });
         await MainSyncStore.flush(guards);

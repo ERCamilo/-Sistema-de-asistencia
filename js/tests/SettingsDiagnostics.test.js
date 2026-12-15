@@ -185,3 +185,27 @@ test('cambio de cuenta, pausas y red se leen del estado actual', () => {
     expect(getSettingsSyncStatus(context).uploadPaused).toBe(true);
     context.currentUser = null; expect(getSettingsSyncStatus(context).user).toBeNull();
 });
+
+test('F02.4e: shows advisory queue pressure and legacy recovery guidance without a destructive action',()=>{
+    document.body.innerHTML=StorageCard({...measurement,outbox:{available:true,entries:1000,estimatedBytes:11020897,unownedEntities:3,pressure:'warning'}});
+    expect(document.body.textContent).toContain('Cola principal');
+    expect(document.body.textContent).toContain('Estimación JSON');
+    expect(document.body.textContent).toContain('3 sin propietario verificado');
+    expect(document.body.textContent).toContain('No borres');
+    document.body.innerHTML=SyncCard({user,queues:{available:true,pending:3,failed:1,entities:{ownPending:1,ownFailed:0,foreign:1,unowned:2}}});
+    expect(document.body.textContent).toContain('1 pendiente de esta cuenta');
+    expect(document.body.textContent).toContain('2 sin propietario verificado');
+    expect(document.body.textContent).toContain('No se asignan automáticamente');
+});
+
+test('F02.4e: late queue measurement from a previous account is not published as current',async()=>{
+    mount();let complete;
+    const context={currentUser:user};
+    const measureQueues=jest.fn().mockImplementationOnce(()=>new Promise(r=>{complete=r;})).mockResolvedValue({available:true,pending:1,failed:0,entities:{ownPending:1,ownFailed:0,foreign:0,unowned:0}});
+    cleanup=attachSettingsDiagnostics(context,{measureStorage:async()=>measurement,measureQueues});
+    await settle();context.currentUser={uid:'b'};eventBus.emit('render:complete',{});
+    complete({available:true,pending:77,failed:0,entities:{ownPending:77,ownFailed:0,foreign:0,unowned:0}});
+    await settle();
+    expect(document.body.textContent).not.toContain('77 pendiente');
+    expect(document.body.textContent).toContain('1 pendiente de esta cuenta');
+});

@@ -1,3 +1,4 @@
+import {collectPositionReferences,canRemapPosition} from './PositionPurgeSafety.js';
 import { createIntegrityRound } from './diagnostics/IntegrityDiagnostics.js';
 /**
  * 💾 PersistenceService.js - Central de Persistencia
@@ -9,7 +10,10 @@ import { state, stateManager } from '../core/AppState.js';
 import { buildAttendanceIndex, invalidateEmployeeStats, invalidateAllStats } from '../core/AppState.js';
 import FirebaseService from './FirebaseService.js';
 import { auth } from '../data/firebase.js';
+import { getLocalOwnerUid } from './LocalDataOwner.js';
+import { captureWriterAuth } from './WriterAuthContext.js';
 import { PayrollClosureRepository } from '../features/payroll/PayrollClosureRepository.js';
+import {payrollPaymentEvidence,assertPayrollPaymentEvidence} from '../features/payroll/PayrollClosureMerge.js';
 import indexedDBService from './IndexedDBService.js';
 import dataService from './DataService.js';
 import { EmployeeRepository } from './EmployeeRepository.js';
@@ -20,7 +24,7 @@ import { backfillNestedIds } from './LoanIdBackfill.js';
 import { SyncStatus } from './SyncStatus.js';
 import { recordEntitiesSyncOk } from './EntitiesSyncStamp.js';
 import { saveOutcomeNotifier } from './SaveOutcomeNotifier.js';
-import { SYNC_PAUSE_ENABLED, isSyncPaused } from './SyncPauseService.js';
+import { SYNC_PAUSE_ENABLED, isSyncPaused, isDownloadPaused, getDownloadPauseRevision } from './SyncPauseService.js';
 import { shouldAttemptAutoSnapshot } from './AutoSnapshotPolicy.js';
 import { MainSyncStore, initMainSyncLifecycle } from './MainSyncStore.js';
 import { createMirrorCadence, getMirrorCadenceMs } from './MirrorCadence.js';
@@ -29,6 +33,7 @@ import { Notification as NotificationSystem } from '../components/Notification.j
 import { generateUUID, slugify } from '../utils/Helpers.js';
 import { regeneratePettyCashIds } from './PettyCashIdRegen.js';
 import { PettyCashStore } from '../features/pettycash/PettyCashStore.js';
+import {PettyCashRepository} from './PettyCashRepository.js';
 import { debug } from '../utils/Debug.js';
 import { stampAttendanceWrite, tombstoneAttendanceWrite } from '../features/attendance/AttendanceRecordWriter.js';
 import { createAttendanceRangeLoader } from './AttendanceRangeLoader.js';
@@ -39,6 +44,7 @@ import { attendanceRetentionStart } from './AttendanceRetentionPolicy.js';
 import { peekEntityScope, entityInScope, sameEffectiveProject, effectiveProjectId } from '../features/projects/ProjectContext.js';
 import { employeeNumberIdentityKey, sameEmployeeNumber } from '../features/employees/EmployeeNumberIdentity.js';
 import { sanitizeExportConfig } from './ExportConfigSanitizer.js';
+import {validateRestorableState} from './RestorePrepare.js';
 import { isDetachedRestoreSyncBlocked } from './DetachedRestoreGuard.js';
 
 // Importar clases de entidad para inflar datos
@@ -113,50 +119,86 @@ export function advanceDatasetEpoch() {
     return _datasetEpochRef.value;
 }
 
-function isDatasetMutationIsolationInProgress() {
+export function isDatasetMutationIsolationInProgress() {
     return _fullImportIsolationDepth > 0 || _projectRepairIsolationDepth > 0;
 }
 
-let _attendanceRangeLoaderEpoch = -1;
+let _attendanceRangeLoaderKey;
 let _attendanceRangeLoader = null;
 
+// #493 durable-first merge, retaining local recovery metadata.
+function mergeDurableAttendanceRecord(stored,incoming) {
+    const {key}=incoming;
+    const merged=mergeAttendanceRecords(stored?{[key]:stored}:{},{[key]:incoming});
+    return {...merged[key],key,lastAccessed:Math.max(stored?.lastAccessed||0,incoming.lastAccessed||0),
+        ...(stored?.recoveryProtected===true?{recoveryProtected:true}:{})};
+}
+function attendanceRangeContext(){
+    return JSON.stringify([_datasetEpochRef.value,captureWriterAuth(),getLocalOwnerUid(),
+        peekEntityScope(),isDownloadPaused(),getDownloadPauseRevision(),isDetachedRestoreSyncBlocked()]);
+}
+
 function _getAttendanceRangeLoader() {
-    const currentEpoch = _datasetEpochRef.value;
-    if (!_attendanceRangeLoader || _attendanceRangeLoaderEpoch !== currentEpoch) {
-        _attendanceRangeLoaderEpoch = currentEpoch;
-        const capturedEpoch = currentEpoch;
+    const key=attendanceRangeContext();
+    if (!_attendanceRangeLoader || _attendanceRangeLoaderKey !== key) {
+        _attendanceRangeLoaderKey=key;
+        const identity=captureWriterAuth(),owner=getLocalOwnerUid();
+        const localOnly=!identity.expectedUid||isDownloadPaused()||isDetachedRestoreSyncBlocked();
+        const isCurrent=()=>key===attendanceRangeContext()&&
+            (!identity.expectedUid||!owner||identity.expectedUid===owner)&&
+            !isDatasetMutationIsolationInProgress()&&!isLocalDataWipeInProgress();
+        const check=()=>{if(!isCurrent())throw Object.assign(Error('Cambió el contexto del rango de asistencia.'),{code:'stale-session'});};
         _attendanceRangeLoader = createAttendanceRangeLoader({
-            // La retención solo libera memoria: el historial local sigue en
-            // IndexedDB y puede ser la única copia (dispositivo sin sincronizar).
-            // Se lee primero lo local y la nube se combina cuando responde.
+            isCurrent,
             fetchRange: async (startDate, endDate) => {
+                check();
                 const local = {};
-                let localRecords = [];
-                try {
-                    localRecords = await indexedDBService.getAttendanceByDateRange(startDate, endDate);
-                } catch (_) { /* sin lectura local: solo la nube, como antes */ }
+                const localRecords = await indexedDBService.getAttendanceByDateRange(startDate, endDate);
+                check();
                 for (const record of localRecords || []) {
                     if (record?.key) local[record.key] = record;
                 }
+                if(localOnly)return local;
                 let remote = {};
                 try {
                     remote = await FirebaseService.getAttendanceRange(startDate, endDate);
                 } catch (error) {
                     if (!Object.keys(local).length) throw error;
                 }
+                check();
                 return mergeAttendanceRecords(local, remote);
             },
             readAttendance: () => state.attendance || {},
             writeAttendance: attendance => {
-                if (_datasetEpochRef.value !== capturedEpoch || isDatasetMutationIsolationInProgress() || isLocalDataWipeInProgress()) return;
+                check();
                 stateManager.silentSetState({ attendance });
             },
-            persistRecords: records => {
-                if (_datasetEpochRef.value !== capturedEpoch || isDatasetMutationIsolationInProgress() || isLocalDataWipeInProgress()) return;
-                return indexedDBService.batchUpdate('attendance', records);
+            persistRecords: (records,startDate,endDate) =>
+                indexedDBService.mergeAttendanceRange(records,mergeDurableAttendanceRecord,isCurrent,{startDate,endDate}),
+            publishCommitted: async (result,startDate,endDate) => {
+                check();
+                let published;
+                await indexedDBService.withRemoteRestoreProjection(['attendance'],projection=>{
+                    check();
+                    const suppressed=new Set(result.suppressedKeys);
+                    const latest=Object.fromEntries(Object.entries(state.attendance||{}).filter(([k])=>!suppressed.has(k)));
+                    const committed=Object.fromEntries(result.records.map(row=>[row.key,row]));
+                    const attendance=projection.attendance(latest,committed,mergeAttendanceRecords,{startDate,endDate});
+                    for(const row of result.records){
+                        if(!attendance[row.key]||projection.protects('attendance',row))continue;
+                        attendance[row.key]={...attendance[row.key],
+                            lastAccessed:Math.max(attendance[row.key].lastAccessed||0,row.lastAccessed||0)};
+                    }
+                    stateManager.silentSetState({attendance});
+                    published=Object.entries(attendance).filter(([k,r])=>{
+                        const day=attendanceDateForRecord(k,r);
+                        return day&&(!startDate||day>=startDate)&&(!endDate||day<=endDate);
+                    }).map(([,r])=>r);
+                },{isCurrent,localOnly:!identity.expectedUid});
+                return published;
             },
             onApplied: () => {
-                if (_datasetEpochRef.value !== capturedEpoch || isDatasetMutationIsolationInProgress() || isLocalDataWipeInProgress()) return;
+                check();
                 invalidateAllStats();
                 buildAttendanceIndex();
             }
@@ -337,18 +379,31 @@ export function initSyncPersistence() {
  * Encolar un id de empleado para borrar del cloud en el próximo save.
  * Defensivo: ignora ids falsy.
  */
+function stageHardDelete(entity,key,set){
+    const ownerUid=captureVerifiedEntityContext()?.expectedUid??null;
+    // Include already persisted ambiguous IDs before adding a new backup.
+    if(ownerUid)loadDeleteQueuesFromStorage();
+    const wasRetained=set.has(key);
+    set.add(key);
+    _persistDeleteQueues();
+    let fallbackSnapshot=null;
+    try{fallbackSnapshot=localStorage.getItem(_PENDING_DELETES_LS_KEY);}catch(_){}
+    const admission=MainSyncStore.enqueueDelete(entity,key,state?.settings?.schemaVersion,{ownerUid});
+    // Do not remove an older ambiguous ID even if a new, owned operation
+    // with the same ID is successfully admitted. Unowned fallbacks remain.
+    admission.then(()=>{
+        if(ownerUid&&!wasRetained&&getLocalOwnerUid()===ownerUid&&fallbackSnapshot!==null&&localStorage.getItem(_PENDING_DELETES_LS_KEY)===fallbackSnapshot){
+            set.delete(key);_persistDeleteQueues();
+        }
+    }).catch(()=>_notifySyncError(Error('No se pudo guardar un borrado pendiente. Conserva los datos locales.')));
+    return admission;
+}
+
 export function enqueueCloudEmployeeDelete(id) {
     if (!id) return;
     const key = String(id).trim();
     if (!key) return;
-    _pendingCloudDeletes.add(key);
-    _persistDeleteQueues();
-    // U9: TAMBIÉN encolar en el outbox durable — misma id, misma garantía
-    // extra que el resto (retry en 'online' + dead-lettering). La cola
-    // Set+localStorage sigue siendo el camino primario (drenado en cada
-    // save); esto sólo agrega la red de seguridad del outbox en paralelo.
-    MainSyncStore.enqueueDelete('employee', key, state?.settings?.schemaVersion)
-        .catch(e => console.warn('⚠️ Error encolando borrado de empleado en el outbox:', e));
+    return stageHardDelete('employee',key,_pendingCloudDeletes);
 }
 
 /**
@@ -365,28 +420,14 @@ export function enqueueEmployeeTombstone(id, deletedAt, { mergedIntoId = null } 
     const key = String(id).trim();
     if (!key) return;
     const ts = Number.isFinite(deletedAt) ? deletedAt : Date.now();
-    MainSyncStore.enqueueDelete('employee', key, state?.settings?.schemaVersion, { deletedAt: ts, mergedIntoId })
+    MainSyncStore.enqueueDelete('employee', key, state?.settings?.schemaVersion, { deletedAt: ts, mergedIntoId, ownerUid:captureVerifiedEntityContext()?.expectedUid??null })
         .catch(e => console.warn('⚠️ Error encolando tombstone de empleado en el outbox:', e));
 }
 
-/** Encola varios ids de empleados con una sola escritura a localStorage. */
+/** Encola varios ids de empleados por la misma ruta durable. */
 export function enqueueCloudEmployeeDeleteBatch(ids) {
     if (!Array.isArray(ids) || ids.length === 0) return;
-    const schemaVersion = state?.settings?.schemaVersion;
-    ids.forEach(id => {
-        if (!id) return;
-        const key = String(id).trim();
-        if (!key) return;
-        _pendingCloudDeletes.add(key);
-        // Judgment Day #2: el wizard de duplicados fusiona varios ids a la vez
-        // con este batch (no con el singular) — sin esto, esos ids sólo tenían
-        // la durabilidad extra del outbox si sobrevivían hasta el próximo
-        // loadApplicationData (que los siembra desde la cola legacy). Misma
-        // paridad que enqueueCloudEmployeeDelete.
-        MainSyncStore.enqueueDelete('employee', key, schemaVersion)
-            .catch(e => console.warn('⚠️ Error encolando borrado de empleado (batch) en el outbox:', e));
-    });
-    _persistDeleteQueues();
+    for(const id of ids)enqueueCloudEmployeeDelete(id);
 }
 
 /** Snapshot de la cola actual (copia). */
@@ -404,11 +445,7 @@ export function enqueueCloudPositionDelete(id) {
     if (!id) return;
     const key = String(id).trim();
     if (!key) return;
-    _pendingCloudPositionDeletes.add(key);
-    _persistDeleteQueues();
-    // U9: ver comentario en enqueueCloudEmployeeDelete.
-    MainSyncStore.enqueueDelete('position', key, state?.settings?.schemaVersion)
-        .catch(e => console.warn('⚠️ Error encolando borrado de cargo en el outbox:', e));
+    return stageHardDelete('position',key,_pendingCloudPositionDeletes);
 }
 export function getPendingCloudPositionDeletes() {
     return [..._pendingCloudPositionDeletes];
@@ -445,11 +482,7 @@ export function enqueueCloudLeaderDelete(id) {
     if (!id) return;
     const key = String(id).trim();
     if (!key) return;
-    _pendingCloudLeaderDeletes.add(key);
-    _persistDeleteQueues();
-    // U9: ver comentario en enqueueCloudEmployeeDelete.
-    MainSyncStore.enqueueDelete('leader', key, state?.settings?.schemaVersion)
-        .catch(e => console.warn('⚠️ Error encolando borrado de líder en el outbox:', e));
+    return stageHardDelete('leader',key,_pendingCloudLeaderDeletes);
 }
 export function getPendingCloudLeaderDeletes() {
     return [..._pendingCloudLeaderDeletes];
@@ -458,55 +491,38 @@ export function clearPendingCloudLeaderDeletes() {
     _pendingCloudLeaderDeletes.clear();
 }
 
-/**
- * Drena un Set de ids borrando su doc remoto vía repo.deleteOne(id).
- * Reintentable: los ids que fallen quedan re-encolados en el mismo Set.
- */
-async function _drainDeleteSet(set, repo) {
-    if (set.size === 0) return;
-    const ids = [...set];
-    set.clear();
-    const failed = [];
-    for (const id of ids) {
-        try {
-            await repo.deleteOne(id);
-        } catch (e) {
-            console.error(`⚠️ Error borrando doc cloud ${id}, re-encolando:`, e);
-            failed.push(id);
-        }
-    }
-    failed.forEach(id => set.add(id));
-    // Sync storage: remove drained ids, keep only failed ones.
-    _persistDeleteQueues();
-}
-
-/**
- * Drena las colas de borrado contra sus subcolecciones remotas.
- *   - Empleados: requiere schemaVersion >= 2.
- *   - Cargos y líderes: requieren schemaVersion >= 3 (granular desde v3).
- * En cuentas por debajo del umbral es noop y los ids quedan encolados
- * para cuando la cuenta migre. Sin sesión, noop total.
- */
-async function _drainPendingCloudDeletes() {
-    if (!globalThis.currentUser) return;
-    const v = state?.settings?.schemaVersion;
-    const vNum = typeof v === 'number' ? v : 0;
-
-    if (vNum >= 2) {
-        await _drainDeleteSet(_pendingCloudDeletes, EmployeeRepository);
-    }
-    if (vNum >= 3) {
-        await _drainDeleteSet(_pendingCloudPositionDeletes, PositionRepository);
-        await _drainDeleteSet(_pendingCloudLeaderDeletes, LeaderRepository);
-    }
-}
-
+// Historical IDs have no recorded owner. Never send them directly.
+// The existing localStorage backup is retained until explicit recovery.
 /**
  * 🚚 Guards inyectados para MainSyncStore.flush() (U7 — bandeja de pendientes
  * hacia la nube). Se construyen FRESCOS en cada llamada (no una vez y
  * cacheados): sesión/pausa/estado pueden cambiar entre que una entrada se
  * encoló y el momento en que efectivamente se vacía la cola.
  */
+export function captureVerifiedEntityContext() {
+    const context = FirebaseService.captureEntitySyncContext();
+    return context?.expectedUid && context.expectedUid === globalThis.currentUser?.uid &&
+        context.expectedUid === getLocalOwnerUid() ? context : null;
+}
+
+export function isVerifiedEntityContextCurrent(context) {
+    return !!context?.expectedUid && FirebaseService.isEntitySyncContextCurrent(context) &&
+        context.expectedUid === globalThis.currentUser?.uid && context.expectedUid === getLocalOwnerUid() &&
+        !isDetachedRestoreSyncBlocked();
+}
+
+async function savePayrollEmployeesVerified(employees,schemaVersion,ensureCurrent=null,closure=null){
+    if(Number(schemaVersion)<2)throw new TypeError('Unsupported payroll employee schema');
+    if(!Array.isArray(employees))throw new TypeError('Invalid payroll employees');
+    const ids=employees.map(employee=>String(employee?.id||'').trim());
+    if(ids.some(id=>!id)||new Set(ids).size!==ids.length)throw Object.assign(Error('Identificadores de nómina inválidos.'),{code:'invalid-argument'});
+    const evidence=payrollPaymentEvidence(closure,employees);
+    if(!ids.length)return;
+    if(ensureCurrent&&!await ensureCurrent())throw Object.assign(Error('Payroll context changed'),{code:'aborted'});
+    const result=await EmployeeRepository.saveMany(employees,{mergeRemote:true,suppressSyncStatus:true,...(ensureCurrent?{ensureCurrent}:{}),...(evidence.size?{verifyMerged:employee=>assertPayrollPaymentEvidence(employee,evidence.get(String(employee.id)))}:{})});
+    const savedIds=new Set((result?.saved||[]).map(employee=>String(employee?.id||'')));
+    if(result?.failed?.length||ids.some(id=>!savedIds.has(id)))throw Object.assign(Error('No se pudo sincronizar el estado de pagos de la nómina'),{code:result?.failed?.[0]?.code||'failed-precondition'});
+}
 function _mainSyncGuards() {
     const REPO_BY_ENTITY = { employee: EmployeeRepository, position: PositionRepository, leader: LeaderRepository };
     return {
@@ -515,37 +531,42 @@ function _mainSyncGuards() {
         isApplyingRemote: () => !!globalThis._isApplyingRemoteData,
         isPaused: () => SYNC_PAUSE_ENABLED && isSyncPaused(),
         cloudWatermark: () => state._lastKnownCloudUpdatedAt || 0,
+        requireVerifiedOwner:true,
+        saveRestoreCash:(col,record,fence)=>{
+            if(!['projects','periods','movements'].includes(col))throw Error('Colección de restauración inválida.');
+            return PettyCashRepository[col].saveRestoreExact(record,fence);
+        },
+        saveRestorePayroll:(closure,fence,paymentEvidenceEmployees)=>PayrollClosureRepository.saveRestoreExact(closure,fence,paymentEvidenceEmployees),
+        saveRestoreDaily:(date,records,scope,fence,options)=>FirebaseService.saveRestoreDaily(date,records,scope,fence,options),
+        saveRestoreSettings:(settings,fence,mirror)=>FirebaseService.saveRestoreSettings(settings,fence,mirror),
+        saveRestoreEntities:(employees,positions,leaders,schemaVersion,context,progress,review,fence)=>FirebaseService.saveEntities(employees,positions,leaders,schemaVersion,context,progress,review,fence,true),
+        captureEntityContext: captureVerifiedEntityContext,
+        isEntityContextCurrent: isVerifiedEntityContextCurrent,
         // Fase 2 U1 (fix de regresión): saveFullState vuelve a escribir las
         // entidades por default (ver FirebaseService.saveFullState) — pero acá
         // se saltan con skipEntities:true porque la entrada 'entities' del
         // outbox (encolada aparte en _executeSave, sin gate de watermark) YA
         // las escribe por su cuenta; sin este flag se subirían dos veces.
         saveMirror: (snapshot) => FirebaseService.saveFullState(snapshot, { skipEntities: true }),
+        saveMirrorGuarded:(snapshot,ensureCurrent)=>FirebaseService.saveFullState(snapshot,{skipEntities:true,ensureCurrent}),
         saveDaily: (dateKey, records, scope) => FirebaseService.saveDailyAttendance(dateKey, records, { scope }),
         saveDailyBatch: (items) => FirebaseService.saveDailyAttendanceBatch(items),
-        saveEntities: (employees, positions, leaders, schemaVersion) => FirebaseService.saveEntities(employees, positions, leaders, schemaVersion),
+        saveDailyGuarded:(dateKey,records,scope,ensureCurrent)=>FirebaseService.saveDailyAttendance(dateKey,records,{scope,ensureCurrent}),
+        saveDailyBatchGuarded:(items,ensureCurrent)=>FirebaseService.saveDailyAttendanceBatch(items,{ensureCurrent}),
+        saveEntities: (employees, positions, leaders, schemaVersion, captured, progress, review, fence) => FirebaseService.saveEntities(employees, positions, leaders, schemaVersion, captured, progress, review, fence),
         // Fase 2B U2: settings viaja por su propio kind del outbox
         // (MainSyncStore.enqueueSettings en _executeSave), sin gate de
         // watermark en _resolveCloudCall — mismo motivo que saveEntities:
         // FirebaseService.saveSettings ya es un full-replace LWW por
         // dispositivo.
         saveSettings: (settingsMap) => FirebaseService.saveSettings(settingsMap),
-        savePayrollEmployees: async (employees, schemaVersion) => {
-            if (Number(schemaVersion) < 2) {
-                throw new TypeError('Unsupported payroll employee schema');
-            }
-            const expectedIds = [...new Set(
-                (employees || []).map(employee => String(employee?.id || '')).filter(Boolean)
-            )];
-            if (expectedIds.length === 0) return;
-            const result = await EmployeeRepository.saveMany(employees, { mergeRemote: true });
-            const savedIds = new Set((result?.saved || []).map(employee => String(employee?.id || '')));
-            if (expectedIds.some(id => !savedIds.has(id))) {
-                throw new Error('No se pudo sincronizar el estado de pagos de la nómina');
-            }
-        },
+        saveSettingsGuarded:(settings,ensureCurrent)=>FirebaseService.saveSettings(settings,{ensureCurrent}),
+        savePayrollEmployees: savePayrollEmployeesVerified,
+        savePayrollEmployeesGuarded: savePayrollEmployeesVerified,
         savePayrollClosure: (closure) => PayrollClosureRepository.saveOne(closure),
+        savePayrollClosureGuarded:(closure,ensureCurrent,employees)=>PayrollClosureRepository.saveOne(closure,{ensureCurrent,...(employees?{paymentEvidence:payrollPaymentEvidence(closure,employees)}:{})}),
         savePayrollRecoveredClosure: (closure) => PayrollClosureRepository.saveRecoveredClosure(closure),
+        savePayrollRecoveredClosureGuarded:(closure,ensureCurrent)=>PayrollClosureRepository.saveRecoveredClosure(closure,{ensureCurrent}),
         deleteEntity: (entity, id, deletedAt, mergedIntoId) => {
             const repo = REPO_BY_ENTITY[entity];
             if (!repo) return Promise.resolve();
@@ -601,25 +622,30 @@ export function drainMainSyncOutbox() {
  * primero, la llamada explícita resuelve al instante sin subir nada. La
  * restauración necesita la garantía real ("la nube ya tiene el estado
  * restaurado antes de reanudar la descarga"), así que acá se sondea
- * pendingCount entre flushes hasta que el outbox quede en 0 o se agoten los
- * intentos. Devuelve true si quedó vacío; false si quedaron pendientes (el
+ * getQueueStatus entre flushes hasta que el outbox quede en 0 o se agoten los
+ * intentos. Devuelve true si quedó vacío y verificado; false si hay bloqueados o fallidos (el
  * outbox es durable y reintenta solo — el caller debe AVISAR, no mentir).
  */
-export async function drainMainSyncOutboxUntilEmpty({ maxAttempts = 12, delayMs = 500 } = {}) {
+export async function drainMainSyncOutboxUntilEmpty({ maxAttempts = 12, delayMs = 500, requiredContext = null, requiredOperationId = null } = {}) {
+    const current=()=>!requiredContext||isVerifiedEntityContextCurrent(requiredContext);
     for (let i = 0; i < maxAttempts; i++) {
+        if(!current())return false;
         try {
             await MainSyncStore.flush(_mainSyncGuards());
         } catch (e) {
             console.warn('⚠️ drainMainSyncOutboxUntilEmpty: flush falló (reintenta):', e);
         }
-        let pending;
-        try {
-            pending = await MainSyncStore.pendingCount();
-        } catch (e) {
-            console.warn('⚠️ drainMainSyncOutboxUntilEmpty: no se pudo leer pendingCount:', e);
-            return false;
+        const owner=captureVerifiedEntityContext()?.expectedUid??null;
+        if(requiredOperationId){
+            const confirmed=await MainSyncStore.confirmRestoreOperation(requiredOperationId,owner);
+            if(!current())return false;
+            if(confirmed)return true;
         }
-        if (pending === 0) return true;
+        const status=await MainSyncStore.getQueueStatus(owner);
+        if(!current()||!status.verified)return false;
+        if(status.pending===0)return !requiredOperationId&&status.dead===0;
+        // Do not spin on rows that cannot be safely sent under this session.
+        if(status.runnable===0)return false;
         await new Promise(resolve => setTimeout(resolve, delayMs));
     }
     return false;
@@ -643,7 +669,7 @@ export async function drainMainSyncOutboxUntilEmpty({ maxAttempts = 12, delayMs 
  * algo que ya falló varias veces.
  */
 export async function retryFailedCloudSync() {
-    await MainSyncStore.requeueDeadEntries();
+    await MainSyncStore.requeueDeadEntries(captureVerifiedEntityContext()?.expectedUid??null);
     return drainMainSyncOutbox();
 }
 
@@ -695,7 +721,10 @@ export const syncFirebaseMirrorDebounced = (function() {
     });
     const cadence = createMirrorCadence({
         intervalMs: () => getMirrorCadenceMs(state?.settings?.mirrorCadence),
-        emit: (snapshot) => MainSyncStore.enqueueMirror(snapshot).then(flushOutbox),
+        emit: ({snapshot,enqueueOnly,ownerUid}) => MainSyncStore.enqueueMirror(snapshot,...(ownerUid===undefined?[]:[ownerUid])).then(() => {
+            // Cadence acknowledges durable admission, not completion of network I/O.
+            if(!enqueueOnly)void flushOutbox();
+        }),
         onError: (e) => console.warn('⚠️ Error encolando el mirror diferido:', e)
     });
 
@@ -703,7 +732,7 @@ export const syncFirebaseMirrorDebounced = (function() {
         // El guard de DataOps va ANTES del gate: una operación destructiva no
         // puede dejar un trailing que repueble el outbox después de la purga.
         if (isDataOperationInProgress()) return Promise.resolve(false);
-        return cadence.offer(state, options).catch(e => {
+        return cadence.offer({snapshot:state,enqueueOnly:options.enqueueOnly===true,ownerUid:Object.prototype.hasOwnProperty.call(options,"ownerUid")?options.ownerUid:captureVerifiedEntityContext()?.expectedUid??null}, options).catch(e => {
             console.warn('⚠️ Error encolando el mirror:', e);
             return false;
         });
@@ -714,7 +743,7 @@ export const syncFirebaseMirrorDebounced = (function() {
         // Mantener el drenado inmediato histórico aunque no haya trailing. Si
         // sí lo hay, su emit vuelve a drenar DESPUÉS de encolarlo.
         const draining = flushOutbox();
-        const pending = arguments.length > 0 ? cadence.flush(state) : cadence.flush();
+        const pending = arguments.length > 0 ? cadence.flush({snapshot:state,enqueueOnly:false,ownerUid:captureVerifiedEntityContext()?.expectedUid??null}) : cadence.flush();
         return Promise.all([pending, draining]).then(([emitted]) => emitted).catch(e => {
             console.warn('⚠️ Error vaciando el mirror pendiente:', e);
             return false;
@@ -794,6 +823,7 @@ let _dataOperationDepth = 0;
 export function beginLocalDataWipe() {
     syncFirebaseMirrorDebounced.discard();
     _localDataWipeInProgress = true;
+    if(typeof window!=='undefined')window._attendanceBatchedSaver?.cancel?.();
 }
 
 /** Restaura el guardado normal — para flujos de borrado/reemplazo que abortan. */
@@ -1022,7 +1052,7 @@ export function saveApplicationData(options = {}) {
     // (e.g., creating a loan, recording a payment) where data loss on a fast F5
     // would be unacceptable. Without this, a refresh within ~300ms can discard
     // the pending save entirely.
-    if (options.immediate) {
+    if (options.immediate || options.awaitOutboxEnqueue) {
         clearTimeout(_saveDebounceTimer);
         const opts = _pendingSaveOptions;
         _pendingSaveOptions = {};
@@ -1087,7 +1117,7 @@ export function flushPendingSave() {
 
 // Some writes must be durable on this device before they are eligible for
 // cloud synchronization. This helper exposes the real local fallback result.
-async function _persistLocalState(options = {}) {
+async function _persistLocalState(options = {}, restoreSnapshot=null) {
     if (globalThis._isApplyingRemoteData || isDatasetMutationIsolationInProgress()) return false;
 
     let localOk = false;
@@ -1097,12 +1127,12 @@ async function _persistLocalState(options = {}) {
             // persist a bounded attendance slice.
             const isGranularSave = !!options.dateKey ||
                 (Array.isArray(options.dateKeys) && options.dateKeys.length > 0);
-            if (!isGranularSave && !options.skipValidation) {
+            if (!restoreSnapshot && !isGranularSave && !options.skipValidation) {
                 await validateDataIntegrity('local-save');
             }
 
             if (isDatasetMutationIsolationInProgress()) return false;
-            const rawState = stateManager.getState();
+            const rawState = restoreSnapshot||stateManager.getState();
             _stampDatasetEpoch(options);
             _notifyOrphanWritesSkipped(await indexedDBService.saveState(rawState, options));
             // C01-NEW-1 (b): saveState es awaited — durante esa ventana un
@@ -1126,6 +1156,7 @@ async function _persistLocalState(options = {}) {
             // ese estado provisional a localStorage ('asistencia-data') vía
             // dataService.saveAll() corrompería el respaldo local legítimo.
             if (isDatasetMutationIsolationInProgress()) return false;
+            if(restoreSnapshot)return false; // no false ACK via an unrelated localStorage fallback
             const errorName = error?.name || '';
             const errorMessage = error?.message || 'Error desconocido';
 
@@ -1146,6 +1177,7 @@ async function _persistLocalState(options = {}) {
             }
         }
     } else {
+        if(restoreSnapshot)return false;
         const fallbackOk = dataService ? dataService.saveAll() : false;
         localOk = fallbackOk === true;
     }
@@ -1153,6 +1185,7 @@ async function _persistLocalState(options = {}) {
 }
 
 async function _executeSave(options = {}) {
+    const entityContext = captureVerifiedEntityContext();
     if (isDatasetMutationIsolationInProgress()) {
         return {
             localOk: false,
@@ -1219,8 +1252,31 @@ async function _executeSave(options = {}) {
 
     let _localOk = true;
     let _localConfirmed = false;
-    if (options.requireLocalSuccess) {
-        _localOk = await _persistLocalState(options);
+    let _cloudEnqueueOk = false, _restoreOperationId=null;
+    const _requireLocal = options.requireLocalSuccess || options.awaitOutboxEnqueue || options.restoreAllProjects;
+    let restoreSnapshot=null, restoreScope=null;
+    if(options.restoreAllProjects===true){
+        try{restoreSnapshot=JSON.parse(JSON.stringify(stateManager.getState()));sanitizeExportConfig(restoreSnapshot);validateRestorableState(restoreSnapshot);restoreScope={...peekEntityScope()};}
+        catch(_){return {localOk:false,cloudRequested:false,cloudEnqueueOk:false};}
+    }
+    const atomicRestore=options.restoreAllProjects===true;
+    if (_requireLocal) {
+        if(restoreSnapshot){
+            // Freeze the scope and the identity before the local transaction.
+            options.entityScope={...restoreScope,projectId:null};
+            options.ensureRestoreCurrent=()=>isVerifiedEntityContextCurrent(entityContext);
+        }
+        if(atomicRestore){
+            try{
+                if(!_canSyncFirebase||_hasOutgoingConflict||!state.useIndexedDB||!isVerifiedEntityContextCurrent(entityContext))throw Error('No se puede admitir la restauración financiera.');
+                const financial=options.restoreFinancialSurface===undefined?undefined:JSON.parse(JSON.stringify(options.restoreFinancialSurface));
+                _stampDatasetEpoch(options);
+                const admission=await MainSyncStore.enqueueRestoreBatch(restoreSnapshot,restoreScope,entityContext.expectedUid,
+                    {state:restoreSnapshot,options:{...options,restoreFinancialSurface:financial}});
+                _localOk=_cloudEnqueueOk=!!admission?.restoreId&&isVerifiedEntityContextCurrent(entityContext);
+                if(_cloudEnqueueOk)_restoreOperationId=admission.restoreId;
+            }catch(_){_localOk=false;_cloudEnqueueOk=false;}
+        }else _localOk = await _persistLocalState(options,restoreSnapshot);
         _localConfirmed = true;
         if (!_localOk && !globalThis._isApplyingRemoteData) {
             stateManager.batchSetState(() => {
@@ -1251,8 +1307,11 @@ async function _executeSave(options = {}) {
     // el resultado de la nube (verde/amarillo) o anunciar solo el local (verde).
     const _cloudAttempted = _canSyncFirebase && !_hasOutgoingConflict &&
         !isDatasetMutationIsolationInProgress() &&
-        (!options.requireLocalSuccess || _localOk);
-    if (_cloudAttempted) {
+        (!_requireLocal || _localOk) &&
+        (!options.awaitOutboxEnqueue || isVerifiedEntityContextCurrent(entityContext));
+    if(atomicRestore){
+        if(_cloudEnqueueOk&&_cloudAttempted)void MainSyncStore.flush(_mainSyncGuards()).catch(e=>console.warn('No se pudo procesar la restauración financiera.',e));
+    } else if (_cloudAttempted) {
         // 1+2. U7 — Bandeja de pendientes hacia la nube (MainSyncStore) en vez
         // de llamar a Firestore directo. Si la pestaña se cierra antes de que
         // la subida termine, la entrada sigue en IndexedDB y se reintenta sola
@@ -1296,7 +1355,7 @@ async function _executeSave(options = {}) {
             } catch (e) {
                 console.warn('⚠️ No se pudo clonar la asistencia diaria para la nube; se sube la referencia viva:', e);
             }
-            _outboxEnqueues.push(MainSyncStore.enqueueDaily(dk, _dayRecords, _dailyScope));
+            _outboxEnqueues.push(MainSyncStore.enqueueDaily(dk, _dayRecords, _dailyScope, isVerifiedEntityContextCurrent(entityContext)?entityContext.expectedUid:null));
         }
         // Foto INMUTABLE capturada AHORA — MainSyncStore coalesce a una sola
         // entrada 'mirror' pendiente (la última gana). Judgment Day #6:
@@ -1326,7 +1385,11 @@ async function _executeSave(options = {}) {
             delete _mirrorSnapshot.exportConfig; // idempotent if helper already did, ensures no live mutation path missed
         }
         _outboxEnqueues.push(syncFirebaseMirrorDebounced(_mirrorSnapshot, {
-            force: options.forceMirror || options.awaitOutboxEnqueue
+            force: options.forceMirror || options.awaitOutboxEnqueue,
+            enqueueOnly: options.awaitOutboxEnqueue===true,
+            ownerUid: isVerifiedEntityContextCurrent(entityContext)?entityContext.expectedUid:null
+        }).then(emitted=>{
+            if(options.awaitOutboxEnqueue&&emitted!==true)throw Error('No se pudo encolar el espejo.');
         }));
 
         // Judgment Day / Fase 2 U1: las entidades (empleados/puestos/líderes) se
@@ -1339,7 +1402,8 @@ async function _executeSave(options = {}) {
             _mirrorSnapshot.employees || [],
             _mirrorSnapshot.positions || [],
             _mirrorSnapshot.leaders || [],
-            _mirrorSnapshot.settings?.schemaVersion
+            _mirrorSnapshot.settings?.schemaVersion,
+            isVerifiedEntityContextCurrent(entityContext) ? entityContext.expectedUid : null
         ));
 
         // Fase 2B U2: settings (preferencias del dispositivo) también viaja
@@ -1347,15 +1411,21 @@ async function _executeSave(options = {}) {
         // kind del outbox, sin gate de watermark (FirebaseService.saveSettings
         // ya es un full-replace LWW por dispositivo). Reusa el mismo
         // _mirrorSnapshot ya clonado, sin re-serializar.
-        _outboxEnqueues.push(MainSyncStore.enqueueSettings(_mirrorSnapshot.settings || {}));
+        _outboxEnqueues.push(MainSyncStore.enqueueSettings(_mirrorSnapshot.settings || {}, isVerifiedEntityContextCurrent(entityContext)?entityContext.expectedUid:null));
 
         // Disparar el drenado recién DESPUÉS de que las entradas terminen de
         // encolarse (evita la carrera de que flush() lea el outbox antes de
         // que el enqueue haya escrito) — pero sin `await` acá: el guardado
         // LOCAL (más abajo) nunca debe esperar a la nube.
-        const _outboxReady = Promise.all(_outboxEnqueues)
-            .catch(e => console.warn('⚠️ Error encolando al outbox:', e));
-        _outboxReady.finally(() => {
+        const _outboxReady = Promise.allSettled(_outboxEnqueues).then(results=>{
+            const ok=results.every(result=>result.status==='fulfilled');
+            if(!ok)console.warn('⚠️ No se pudo completar el encolado de sincronización.');
+            return ok;
+        });
+        _outboxReady.then(ok => {
+            // A critical admission failure must not launch a new drain that
+            // could be mistaken for a complete restoration.
+            if(options.awaitOutboxEnqueue&&(!ok||!isVerifiedEntityContextCurrent(entityContext)))return;
             MainSyncStore.flush(_mainSyncGuards()).catch(e =>
                 console.warn('⚠️ Error vaciando la bandeja de pendientes cloud:', e)
             );
@@ -1365,16 +1435,12 @@ async function _executeSave(options = {}) {
         // outbox antes de sondear pendingCount — si no, un sondeo temprano ve
         // 0 y "drena" en falso. Encolar es una escritura LOCAL a IndexedDB;
         // esperar esto NO es esperar a la nube.
-        if (options.awaitOutboxEnqueue) await _outboxReady;
+        if (options.awaitOutboxEnqueue) {
+            _cloudEnqueueOk=(await _outboxReady)&&isVerifiedEntityContextCurrent(entityContext);
+            if(!_cloudEnqueueOk)_notifySyncError(Error('No se pudo confirmar el encolado completo.'));
+        }
 
-        // 2.b Drenar la cola de borrados pendientes en la nube.
-        // Ocurre solo si schemaVersion >= 2 (cuentas migradas). Es seguro
-        // hacerlo en paralelo con el mirror debounced — operan sobre rutas
-        // distintas (data/current vs employees/{id}).
-        _drainPendingCloudDeletes().catch(e =>
-            console.warn('⚠️ Error drenando cola de cloud deletes (no crítico):', e)
-        );
-
+        // No parallel remote delete path. Only the verified outbox sends deletes.
         // 3. Backup Automático (Snapshots)
         const freq = state.settings?.backupFrequency || 'none';
         if (freq !== 'none') {
@@ -1393,7 +1459,7 @@ async function _executeSave(options = {}) {
                 // fallo no dispara un reintento inmediato en el próximo save.
                 try { localStorage.setItem(_SNAPSHOT_ATTEMPT_LS_KEY, String(now)); } catch (_) { /* noop */ }
                 const rawState = stateManager.getState();
-                FirebaseService.createSnapshot(rawState, 'auto', 'daily-auto').then(() => {
+                FirebaseService.createSnapshot(rawState, 'auto', {reason:'daily-auto',collectLocalFinancial:true}).then(() => {
                     state.settings.lastSnapshotTimestamp = now;
                 }).catch(e => console.error('Error en backup automático:', e));
             }
@@ -1421,7 +1487,7 @@ async function _executeSave(options = {}) {
         globalThis.eventBus.emit('data:saved', { timestamp: Date.now() });
     }
 
-    return { localOk: _localOk, cloudRequested: _cloudAttempted };
+    return { localOk: _localOk, cloudRequested: _cloudAttempted, ...(options.awaitOutboxEnqueue?{cloudEnqueueOk:_cloudEnqueueOk}:{}), ...(options.restoreAllProjects?{operationId:_restoreOperationId}:{}) };
 }
 
 /**
@@ -1612,7 +1678,23 @@ export const TOMBSTONE_RETENTION_MS = 60 * 24 * 60 * 60 * 1000; // 60 días
  * 🛡️ VALIDACIÓN DE INTEGRIDAD
  * Limpia referencias huérfanas para evitar crashes en la UI.
  */
-export async function validateDataIntegrity(source='manual') {
+export async function validateDataIntegrity(source='manual',{isCurrent=()=>true}={}) {
+    const epoch=_datasetEpochRef.value,identity=captureWriterAuth(),owner=getLocalOwnerUid();
+    const entityScope=peekEntityScope(),scope=JSON.stringify(entityScope),pauseRevision=getDownloadPauseRevision();
+    const current=()=>isCurrent()&&!isLocalDataWipeInProgress()&&!isDatasetMutationIsolationInProgress()&&
+        _datasetEpochRef.value===epoch&&getLocalOwnerUid()===owner&&
+        captureWriterAuth().expectedUid===identity.expectedUid&&captureWriterAuth().expectedGeneration===identity.expectedGeneration&&
+        JSON.stringify(peekEntityScope())===scope&&getDownloadPauseRevision()===pauseRevision;
+    try {
+        return await indexedDBService.withIntegritySnapshot(snapshot=>applyIntegritySnapshot(source,snapshot),{isCurrent:current,readProjects:entityScope.enabled});
+    } catch(error) {
+        // Absence of a readable queue is not proof that repair is safe.
+        if(current())console.warn('Se difiere el saneamiento: no se pudo comprobar la integridad local.',error);
+        return 0;
+    }
+}
+
+function applyIntegritySnapshot(source,{projects,unconfirmedDateKeys}) {
     let fixes = 0;
     const observationContext=captureLogicalObservation();
     recordIntegrityStartTracking(observationContext);
@@ -1744,12 +1826,8 @@ export async function validateDataIntegrity(source='manual') {
     // Sin catálogo legible no se desvincula nada.
     let _knownProjectIds = null;
     if (_entityScope.enabled && !leadersCatalogSuspicious) {
-        try {
-            _knownProjectIds = new Set((await indexedDBService.getAll('projects') || [])
-                .map(project => String(project?.id ?? '').trim()).filter(Boolean));
-        } catch (_) {
-            _knownProjectIds = null;
-        }
+        _knownProjectIds = new Set((projects || [])
+            .map(project => String(project?.id ?? '').trim()).filter(Boolean));
     }
     const _hasKnownProject = item => Boolean(_knownProjectIds)
         && _knownProjectIds.has(String(effectiveProjectId(item, _entityScope) ?? '').trim());
@@ -1803,13 +1881,13 @@ export async function validateDataIntegrity(source='manual') {
     }
     const resolveLegacyPosition = (pid, att) => {
         if (!pid || positionIds.has(pid)) return { target: pid, preserve: false };
+        if(att?.positionAssignments?.[pid]?.schemaVersion===1)return {target:null,preserve:true};
         const owner = explicitOwner(att);
         const candidates = positionsBySlug.get(slugify(String(pid).replace(/-\d{10,}$/, '').replace(/-/g, ' '))) || [];
         if (scopedCatalog || owner) {
             // A recorded assignment is keyed by the historical position ID.
             // A name match alone cannot transfer its payer or salary terms.
             // Keep that ID so payroll can still use the captured snapshot.
-            if (att?.positionAssignments?.[pid]?.schemaVersion === 1) return { target: null, preserve: true };
             // No owner, unknown candidate owner, ambiguous match, or absent
             // catalog entry: leave the original ID and hours intact for review.
             if (!owner || candidates.some(p => !explicitOwner(p))) return { target: null, preserve: true };
@@ -1884,7 +1962,7 @@ export async function validateDataIntegrity(source='manual') {
     // Keep all tombstones and avoid the outbox scan/compaction save cycle.
     if (ATTENDANCE_TOMBSTONE_COMPACTION_ENABLED) {
         const now = Date.now();
-        const unconfirmedDateKeys = await MainSyncStore.getUnconfirmedDailyDateKeys();
+
         let compactedTombstones = 0;
         stateManager.batchSetState(() => {
             Object.entries(state.attendance).forEach(([key, att]) => {
@@ -2168,33 +2246,47 @@ export async function testConflictedRestore() {
 // Puestos fusionados por nombre cuyo registro local aún existe en IndexedDB.
 // El guardado normal solo escribe (no borra), así que sin esta purga el
 // duplicado volvía en cada arranque y se fusionaba y encolaba otra vez.
-const _mergedPositionIdsPendingLocalDelete = new Set();
+const _mergedPositionIdsPendingLocalDelete = new Map();
 
 /**
  * Borra de IndexedDB los puestos ya fusionados. Solo después de guardar el
  * remapeo, y solo si nada en memoria los sigue usando.
  * @returns {Promise<number>} cuántos se borraron
  */
-export async function purgeMergedPositionsFromLocalStore() {
-    if (_mergedPositionIdsPendingLocalDelete.size === 0) return 0;
-    const inUse = new Set((state.positions || []).map(pos => String(pos?.id)));
-    for (const emp of state.employees || []) {
-        for (const id of emp?.positions || []) inUse.add(String(id));
-        for (const id of Object.keys(emp?.positionSalaries || {})) inUse.add(String(id));
-    }
-    let removed = 0;
-    for (const id of [..._mergedPositionIdsPendingLocalDelete]) {
-        if (inUse.has(id)) continue;
-        try {
-            await indexedDBService.delete('positions', id);
+export async function purgeMergedPositionsFromLocalStore({isCurrent=()=>true}={}) {
+    if (!_mergedPositionIdsPendingLocalDelete.size) return 0;
+    const candidates=[];
+    for(const [id,candidate] of _mergedPositionIdsPendingLocalDelete){
+        if(!candidate.isCurrent()){
             _mergedPositionIdsPendingLocalDelete.delete(id);
-            removed++;
-        } catch (error) {
-            console.warn(`⚠️ No se pudo borrar el puesto fusionado ${id} del dispositivo:`, error?.message || error);
+            continue;
         }
+        candidates.push(candidate);
     }
-    if (removed) debug.log(`🧹 ${removed} puesto(s) duplicado(s) ya fusionado(s) borrado(s) del dispositivo.`);
-    return removed;
+    if(!candidates.length)return 0;
+    const memorySurface=()=>[state.positions,state.employees,state.attendance,state.settings,state.tempAssignments];
+    const referenced=collectPositionReferences(memorySurface(),new Set(candidates.map(candidate=>String(candidate.position.id))));
+    const eligible=candidates.filter(candidate=>!referenced.has(String(candidate.position.id)));
+    if(!eligible.length)return 0;
+    const byId=new Map(eligible.map(candidate=>[String(candidate.position.id),candidate]));
+    const current=()=>isCurrent()&&eligible.every(candidate=>candidate.isCurrent())&&
+        !isLocalDataWipeInProgress()&&!isDatasetMutationIsolationInProgress();
+    const stillUnused=id=>current()&&_mergedPositionIdsPendingLocalDelete.get(id)===byId.get(id)&&
+        !collectPositionReferences(memorySurface(),new Set([id])).has(id);
+    try{
+        const removed=await indexedDBService.purgeMergedPositions(eligible,{isCurrent:current,stillUnused});
+        for(const id of removed){
+            if(_mergedPositionIdsPendingLocalDelete.get(id)===byId.get(id))_mergedPositionIdsPendingLocalDelete.delete(id);
+        }
+        if(removed.length)debug.log(`🧹 ${removed.length} puesto(s) duplicado(s) sin referencias durables borrado(s) del dispositivo.`);
+        // Local proof is NOT proof that other devices have no references.
+        // Automatic cloud hard-delete is intentionally deferred to the
+        // explicit deletion/review protocol (#362–364).
+        return removed.length;
+    }catch(error){
+        if(current())console.warn('⚠️ No se pudo comprobar la purga de puestos fusionados:',error?.message||error);
+        return 0;
+    }
 }
 
 /**
@@ -2214,6 +2306,7 @@ export function sanitizePositions(state) {
     const idMap = new Map();          // ID_viejo (duplicado) -> ID_master estable
     const uniquePositions = [];
     const masterIdByKey = new Map();  // clave de dedup -> ID_master estable
+    const mappedSourcesByMaster = new Map();
     let hasChanges = false;
     // F1.4: con flag ON la identidad de dedup es `proyectoEfectivo::slug`
     // — homónimos en proyectos distintos conviven (mismo patrón que
@@ -2240,13 +2333,34 @@ export function sanitizePositions(state) {
             uniquePositions.push(pos);
         } else {
             // Duplicado por NOMBRE → fusionar al master, conservando el id
-            // estable del master. El doc del duplicado queda obsoleto → encolar
-            // su borrado de la subcolección remota (positions/{id}).
+            // estable del master. El doc del duplicado queda obsoleto →
+            // revisar su retirada local; la baja remota requiere evidencia propia.
             const masterId = masterIdByKey.get(dedupKey);
+            const master=uniquePositions.find(item=>item.id===masterId);
+            const priorSources=mappedSourcesByMaster.get(masterId)||[];
+            if(!master||!canRemapPosition(state,pos,master)||
+                priorSources.some(prior=>!canRemapPosition(state,pos,prior)||!canRemapPosition(state,prior,pos))){
+                // Keep both records and all reference keys unchanged.
+                idMap.set(pos.id,pos.id);
+                uniquePositions.push(pos);
+                return;
+            }
             idMap.set(pos.id, masterId);
+            if(pos.id!==masterId)mappedSourcesByMaster.set(masterId,[...priorSources,pos]);
             if (pos.id && pos.id !== masterId) {
-                enqueueCloudPositionDelete(pos.id);
-                _mergedPositionIdsPendingLocalDelete.add(String(pos.id));
+                // No destructive cloud operation from a name match alone.
+                // Retain the exact source snapshot and dataset identity for
+                // local proof after the remapped records have been persisted.
+                const identity=captureWriterAuth(),owner=getLocalOwnerUid();
+                const dataset=stampDatasetEpochOptions();
+                const position=JSON.parse(JSON.stringify(pos));
+                _mergedPositionIdsPendingLocalDelete.set(String(pos.id),{
+                    position,masterId,
+                    isCurrent:()=>getLocalOwnerUid()===owner&&
+                        dataset.__datasetEpochRef.value===dataset.__datasetEpoch&&
+                        captureWriterAuth().expectedUid===identity.expectedUid&&
+                        captureWriterAuth().expectedGeneration===identity.expectedGeneration
+                });
             }
             hasChanges = true;
             console.log(`🔗 Fusionando duplicado por nombre: ${pos.name} (${pos.id} -> ${masterId})`);

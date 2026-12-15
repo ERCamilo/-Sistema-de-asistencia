@@ -14,8 +14,9 @@
  *
  * Garantías:
  *   1. Si migrate o loadEmployees fallan, NO romper la app: devolver
- *      empleados del legacy (remoteData.employees) como fallback. Mejor
- *      ver datos viejos que pantalla rota.
+ *      empleados legacy sólo si ese modelo sigue siendo la fuente.
+ *      En modo granular, null conserva el estado local: el mirror inline
+ *      puede contener copias antiguas y no es un fallback válido.
  *   2. El llamador puede inspeccionar `result.error` si quiere reportar.
  *   3. Después de una migración exitosa, loadEmployees recibe un
  *      remoteData con schemaVersion>=2 para que tome el camino nuevo.
@@ -44,7 +45,11 @@ export async function loadAndMigrateEmployees({
         return result;
     }
 
-    const legacyArr = (key) => Array.isArray(remoteData[key]) ? remoteData[key] : [];
+    const legacyArr = (key, source=remoteData) => {
+        const threshold = key === 'employees' ? 2 : 3;
+        if (typeof source.schemaVersion === 'number' && source.schemaVersion >= threshold) return null;
+        return Array.isArray(remoteData[key]) ? remoteData[key] : [];
+    };
 
     // 1. Intentar migrar (si aplica).
     try {
@@ -84,9 +89,9 @@ export async function loadAndMigrateEmployees({
             result.employees = Array.isArray(emps) ? emps : [];
         }
     } catch (e) {
-        console.error('❌ EmployeeLoader: loadEmployees falló, fallback al legacy:', e);
+        console.error('❌ EmployeeLoader: loadEmployees falló, conservando fuente válida:', e);
         result.error = e;
-        result.employees = legacyArr('employees');
+        result.employees = legacyArr('employees', payloadForLoad);
     }
 
     // 2b. Cargos (loader opcional — sin él, fallback al arreglo legacy).
@@ -100,12 +105,12 @@ export async function loadAndMigrateEmployees({
                 result.positions = Array.isArray(pos) ? pos : [];
             }
         } catch (e) {
-            console.error('❌ EmployeeLoader: loadPositions falló, fallback al legacy:', e);
+            console.error('❌ EmployeeLoader: loadPositions falló, conservando fuente válida:', e);
             result.error = result.error || e;
-            result.positions = legacyArr('positions');
+            result.positions = legacyArr('positions', payloadForLoad);
         }
     } else {
-        result.positions = legacyArr('positions');
+        result.positions = legacyArr('positions', payloadForLoad);
     }
 
     // 2c. Líderes (loader opcional — sin él, fallback al arreglo legacy).
@@ -119,12 +124,12 @@ export async function loadAndMigrateEmployees({
                 result.leaders = Array.isArray(leads) ? leads : [];
             }
         } catch (e) {
-            console.error('❌ EmployeeLoader: loadLeaders falló, fallback al legacy:', e);
+            console.error('❌ EmployeeLoader: loadLeaders falló, conservando fuente válida:', e);
             result.error = result.error || e;
-            result.leaders = legacyArr('leaders');
+            result.leaders = legacyArr('leaders', payloadForLoad);
         }
     } else {
-        result.leaders = legacyArr('leaders');
+        result.leaders = legacyArr('leaders', payloadForLoad);
     }
 
     return result;

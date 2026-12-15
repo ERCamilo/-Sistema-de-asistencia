@@ -256,10 +256,10 @@ testRunner.addSuite("app.js — mensajería honesta por reason (ronda 2)", {
         const appSource = fs.readFileSync(path.resolve(__dirname, '../app.js'), 'utf8');
         const idx = appSource.indexOf('window.restoreSnapshot');
         testRunner.assert(idx !== -1, 'debe existir window.restoreSnapshot');
-        const block = appSource.slice(idx, idx + 6500);
+        const block = appSource.slice(idx, appSource.indexOf('async function _ensureSelectedAttendanceRange',idx));
         // Incidente 2026-07-11: el snapshot ahora pasa por prepareRestoredState
         // (re-estampado para ganar el LWW); los líderes se restauran desde ahí.
-        testRunner.assert(block.includes('prepareRestoredState(snapshot.state)'),
+        testRunner.assert(/prepareRestoredState\(snapshot\.state,\s*\{strict:true\}\)/.test(block),
             'onRestore debe preparar el snapshot completo (incluye leaders)');
         testRunner.assert(/state\.leaders\s*=\s*prepared\.leaders/.test(block),
             'onRestore debe restaurar los leaders preparados');

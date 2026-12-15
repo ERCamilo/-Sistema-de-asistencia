@@ -16,10 +16,11 @@
  * los items borrados. Un item "re-creado" recibe SIEMPRE un id nuevo, así
  * que los tombstones nunca bloquean entradas nuevas.
  *
- * Cap: las listas se capan a MAX_TOMBSTONES_PER_FIELD conservando los más
+ * Cap: adelantos y ajustes se capan a MAX_TOMBSTONES_PER_FIELD conservando los más
  * recientes (el final del arreglo). Si un tombstone antiquísimo se cae del
  * cap y un dispositivo congelado por meses reintroduce ese item, el usuario
- * puede volver a borrarlo — costo aceptable a cambio de no crecer sin tope.
+ * puede volver a borrarlo. Los préstamos no se podan por cantidad: su solicitud
+ * de baja puede estar asociada a historial financiero todavía offline.
  */
 
 export const TOMBSTONE_FIELDS = Object.freeze(['loans', 'advances', 'bonuses', 'deductions']);
@@ -46,7 +47,7 @@ export function recordNestedTombstone(emp, field, id) {
     }
     const list = Array.isArray(emp.deletedItemIds[field]) ? emp.deletedItemIds[field] : [];
     if (!list.includes(key)) list.push(key);
-    emp.deletedItemIds[field] = list.slice(-MAX_TOMBSTONES_PER_FIELD);
+    emp.deletedItemIds[field] = field==="loans"?list:list.slice(-MAX_TOMBSTONES_PER_FIELD);
     emp.updatedAt = Date.now();
     return true;
 }
@@ -69,7 +70,7 @@ export function mergeTombstoneMaps(a, b) {
             seen.add(key);
             union.push(key);
         }
-        out[field] = union.slice(-MAX_TOMBSTONES_PER_FIELD);
+        out[field] = field==="loans"?union.sort():union.slice(-MAX_TOMBSTONES_PER_FIELD);
     }
     return out;
 }

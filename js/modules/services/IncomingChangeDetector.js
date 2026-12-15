@@ -37,15 +37,16 @@ function detectEntityChanges(localArr, remoteArr, entityType, accumulator) {
     const localIdx = indexById(localArr);
     const remoteIdx = indexById(remoteArr);
 
-    // Borrados: en local pero NO en remoto.
+    // Una omisión no prueba una baja. Mantener la revisión significativa
+    // mientras el mirror legacy pueda sustituir listas completas.
     localIdx.forEach((emp, id) => {
         if (!remoteIdx.has(id)) {
             accumulator.push({
-                kind: 'deletion',
+                kind: 'unverified-absence',
                 severity: 'significant',
                 entityType,
                 entityId: id,
-                description: `${entityType} ${emp.name || id} eliminado en la nube`,
+                description: `${entityType} ${emp.name || id} no incluido en la respuesta remota; baja no verificada`,
                 before: emp,
                 after: null
             });
