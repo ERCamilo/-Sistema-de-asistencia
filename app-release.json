@@ -1,6 +1,14 @@
 {
-  "version": "1.7.170",
+  "version": "1.7.171",
   "changelog": [
+    {
+      "version": "1.7.171",
+      "date": "2026-12-15",
+      "title": "Corrección crítica del almacenamiento local",
+      "items": [
+        "Restablece IndexedDB como almacenamiento predeterminado incluso en instalaciones vacías y evita confirmar guardados locales fallidos."
+      ]
+    },
     {
       "version": "1.7.170",
       "date": "2026-12-04",

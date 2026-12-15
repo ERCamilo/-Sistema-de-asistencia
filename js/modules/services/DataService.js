@@ -49,7 +49,7 @@ export class DataService {
         };
 
         const result = this.storage.save(data);
-        console.log(`💾 Datos guardados (${data.employees.length} emp, ${Object.keys(data.attendance).length} att)`);
+        if (result === true) console.log(`💾 Datos guardados (${data.employees.length} emp, ${Object.keys(data.attendance).length} att)`);
 
         return result;
     }
