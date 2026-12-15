@@ -330,6 +330,105 @@ describe('SaPublicationModal y cableado en Ajustes', () => {
         modal.close();
     });
 
+    test('buildSaPublicationPayload con scope habilitado filtra empleados del proyecto activo sin fallar por saProjectId', () => {
+        const scope = { enabled: true, projectId: 'PRJ-LOCAL-A', defaultProjectId: 'PRJ-LOCAL-A' };
+        const scopedEmps = [
+            { id: 'emp-1', number: '001', name: 'Ana', positions: ['pos-1'], active: true, projectId: 'PRJ-LOCAL-A' },
+            { id: 'emp-2', number: '001', name: 'Otro Proyecto', positions: ['pos-2'], active: true, projectId: 'PRJ-OTRO' },
+            { id: 'emp-3', number: '002', name: 'Eliminado', positions: ['pos-1'], active: true, projectId: 'PRJ-LOCAL-A', deletedAt: 1700000000000 }
+        ];
+        const scopedPositions = [
+            { id: 'pos-1', name: 'Albañil', projectId: 'PRJ-LOCAL-A' },
+            { id: 'pos-2', name: 'Carpintero', projectId: 'PRJ-OTRO' }
+        ];
+
+        const { payload, summary } = buildSaPublicationPayload({
+            saProjectId: 'PRJ-PRUEBAS-01',
+            origenSaId: 'PRJ-LOCAL-A',
+            employees: scopedEmps,
+            positions: scopedPositions,
+            settings: { regularHoursPerDay: 8, holidays: [] },
+            scope
+        });
+
+        expect(summary.employeeCount).toBe(1);
+        expect(payload.personal.employees).toEqual([
+            { saEmployeeId: 'emp-1', number: '001', name: 'Ana', position: 'Albañil', paused: false }
+        ]);
+    });
+
+    test('al cambiar obra desde una ya vinculada, crear obra nueva genera un ID nuevo y publica sin chocar con la existente', async () => {
+        const client = { publish: jest.fn(async () => ({ personal: { insertados: 1, actualizados: 0 } })) };
+        const financesClient = {
+            me: jest.fn(async () => ({
+                owner: { estado: 'aprobado', empresa: 'Contrutek' },
+                proyectos: [{
+                    sa_project_id: 'PRJ-PROD-1',
+                    nombre: 'Mi obra',
+                    empresa: 'Contrutek',
+                    rol: 'admin',
+                    origenes: ['PRJ-LOCAL-1'],
+                    conteos: { empleados: 10, tarjetas: 5 }
+                }]
+            })),
+            registerProject: jest.fn(async () => ({ creado: true })),
+            publishFinances: jest.fn(async () => ({ sueldos: 1, prestamos: 0 }))
+        };
+
+        const scope = { enabled: true, projectId: 'PRJ-LOCAL-1', defaultProjectId: 'PRJ-LOCAL-1' };
+        const modal = new SaPublicationModal({
+            saProjectId: 'PRJ-LOCAL-1',
+            projectName: 'Contrutek',
+            employees: [{ id: 'emp-1', number: '001', name: 'Ana', positions: ['pos-1'], active: true, customSalary: 250, projectId: 'PRJ-LOCAL-1' }],
+            positions: [{ id: 'pos-1', name: 'Albañil', hourlyRate: 200, projectId: 'PRJ-LOCAL-1' }],
+            settings: { regularHoursPerDay: 8, holidays: [] },
+            scope,
+            client,
+            financesClient
+        }).open();
+
+        await modal.loadAccountContext();
+        expect(modal.linkedProject?.sa_project_id).toBe('PRJ-PROD-1');
+
+        document.querySelector('[data-pub-change-binding]').click();
+        document.querySelector('[data-pub-mode="create"]').click();
+
+        const submitBtn = document.querySelector('[data-pub-submit]');
+        expect(submitBtn.disabled).toBe(false);
+        expect(document.body.textContent).toContain('1 emp.');
+
+        await modal.handlePublish();
+
+        expect(financesClient.registerProject).toHaveBeenCalledTimes(1);
+        const registeredId = financesClient.registerProject.mock.calls[0][0].saProjectId;
+        expect(registeredId).toMatch(/^PRJ-/);
+        expect(registeredId).not.toBe('PRJ-PROD-1');
+        expect(registeredId).not.toBe('PRJ-LOCAL-1');
+        expect(client.publish).toHaveBeenCalledTimes(1);
+        expect(client.publish.mock.calls[0][0].sa_project_id).toBe(registeredId);
+        expect(client.publish.mock.calls[0][0].origen_sa_id).toBe(registeredId);
+        modal.close();
+    });
+
+    test('muestra advertencia visible si el roster tiene error de validación en vez de fallar en silencio', () => {
+        const scope = { enabled: true, projectId: 'PRJ-LOCAL-1', defaultProjectId: 'PRJ-LOCAL-1' };
+        const modal = new SaPublicationModal({
+            saProjectId: 'PRJ-LOCAL-1',
+            employees: [
+                { id: 'emp-1', number: '001', name: 'Ana', positions: [], active: true, projectId: 'PRJ-LOCAL-1' },
+                { id: 'emp-2', number: '001', name: 'Luis', positions: [], active: true, projectId: 'PRJ-LOCAL-1' }
+            ],
+            positions: [],
+            settings: { regularHoursPerDay: 8, holidays: [] },
+            scope
+        }).open();
+
+        const alert = document.querySelector('[role="alert"]');
+        expect(alert).not.toBeNull();
+        expect(alert.textContent).toContain('colisiona');
+        modal.close();
+    });
+
     test('SettingsDataTab, SettingsUI y app.js conectan Publicar respaldo en Supabase', () => {
         const dataTab = fs.readFileSync(path.resolve('js/modules/ui/settings/SettingsDataTab.js'), 'utf8');
         const settings = fs.readFileSync(path.resolve('js/modules/ui/SettingsUI.js'), 'utf8');

@@ -1,6 +1,16 @@
 {
-  "version": "1.7.200",
+  "version": "1.7.201",
   "changelog": [
+    {
+      "version": "1.7.201",
+      "date": "2026-12-15",
+      "title": "Corrección al vincular o publicar obras nuevas en Supabase",
+      "items": [
+        "Corrige el conteo y armado del personal del proyecto activo al publicar o vincular obras en Supabase.",
+        "Al cambiar de obra y publicar como obra nueva, genera un identificador independiente sin chocar con la obra ya vinculada.",
+        "Muestra avisos claros si algún empleado tiene un problema de validación antes de publicar."
+      ]
+    },
     {
       "version": "1.7.200",
       "date": "2026-12-15",
