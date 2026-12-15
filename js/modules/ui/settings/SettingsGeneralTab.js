@@ -81,6 +81,9 @@ function renderSettingsCompanyAndProjects(state, currentAddress, currentOrigin) 
                     <button type="button" data-settings-action="open-project-setup" class="btn-secondary" style="width:100%;justify-content:center;padding:10px;border-radius:8px;">
                         Configurar proyecto
                     </button>
+                    <button type="button" data-settings-action="open-mini-operators" class="btn-secondary" style="width:100%;justify-content:center;padding:10px;border-radius:8px;margin-top:8px;">
+                        Encargados de Mini
+                    </button>
                 </div>
 
 `;

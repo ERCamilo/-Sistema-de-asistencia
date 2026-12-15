@@ -537,6 +537,7 @@ self.SW_PRECACHE_MANIFEST = [
     "./js/modules/ui/modals/LeaderIconModal.js",
     "./js/modules/ui/modals/LeaderModal.js",
     "./js/modules/ui/modals/MiniAttendanceImportModal.js",
+    "./js/modules/ui/modals/MiniOperatorsModal.js",
     "./js/modules/ui/modals/PersonnelIconPickerModal.js",
     "./js/modules/ui/modals/PositionIconModal.js",
     "./js/modules/ui/modals/PositionModal.js",
