@@ -1,6 +1,7 @@
 // Release logic: pure data and injected IO, without browser globals.
-const APP_VERSION = '1.7.197';
+const APP_VERSION = '1.7.198';
 const CHANGELOG = [
+    { version: '1.7.198', date: '2026-12-15', title: 'Invitación por enlace para encargados de Mini', items: ['Desde Ajustes → Encargados de Mini ahora puedes generar y copiar un enlace de invitación sin pedir códigos técnicos UID.', 'Aprueba o rechaza en un clic las solicitudes de acceso enviadas desde Mini con cuenta Google.'] },
     { version: '1.7.197', date: '2026-12-15', title: 'Conexión amigable con Supabase y vinculación segura', items: ['Elige tu obra de Supabase por nombre, empresa y rol, o publícala como obra nueva sin copiar códigos técnicos.', 'Al vincular a una obra existente, si hay diferencias o posibles duplicados el respaldo queda guardado para aprobarse en Revisiones sin perder datos en SA ni en Supabase.', 'Importar desde Revisiones respeta automáticamente la obra vinculada y los alias de empleados.'] },
     { version: '1.7.196', date: '2026-12-15', title: 'Ajustes con buscador y navegación por categorías', items: ['Busca una opción y salta directamente a su control, incluidos Encargados de Mini y Publicar respaldo en Supabase.', 'En escritorio puedes consultar las categorías junto a sus opciones. En móvil, usa Atrás para volver a la lista.', 'Consulta la versión y las actualizaciones en Aplicación y elige el tema de alto contraste para Ajustes.'] },
     { version: '1.7.195', date: '2026-12-15', title: 'Corrección al abrir Publicar respaldo en Supabase', items: ['Corrige el error al abrir el diálogo de publicación a Supabase desde Ajustes → Datos usando getEntityScope correctamente.'] },

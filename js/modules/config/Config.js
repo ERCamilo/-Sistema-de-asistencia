@@ -37,7 +37,11 @@ export const APP_CONFIG = {
     // 🔄 Puente SA ↔ Supabase (Revisiones, NFC y gestión de Mini).
     SA_API_URL: "https://odokvayemjbrjgkhbtqj.supabase.co/functions/v1/sa-api",
     // ☁️ Publicación de respaldo SA → Supabase (alimenta Revisiones, Mini y NFC).
-    SA_PUBLICATION_URL: "https://odokvayemjbrjgkhbtqj.supabase.co/functions/v1/sa-publicacion-api"
+    SA_PUBLICATION_URL: "https://odokvayemjbrjgkhbtqj.supabase.co/functions/v1/sa-publicacion-api",
+    // 🔗 Invitaciones y solicitudes de acceso (Revisiones, Mi Asistencia y Mini).
+    ACCESO_API_URL: "https://odokvayemjbrjgkhbtqj.supabase.co/functions/v1/acceso-api",
+    // 📱 URL pública de Mini para enlaces de invitación.
+    MINI_APP_URL: "https://miniasist.erlin.do"
 };
 
 // Cache en memoria del id de ESTA pestaña (contexto de página). Garantiza un

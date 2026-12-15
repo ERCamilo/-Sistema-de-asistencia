@@ -92,6 +92,52 @@ describe('MiniOperatorsModal', () => {
         modal.close();
     });
 
+    test('genera enlace de invitación de Mini y aprueba solicitudes pendientes', async () => {
+        const client = {
+            listMiniOperators: jest.fn(async () => [])
+        };
+        const accessClient = {
+            getInbox: jest.fn(async () => ({
+                enlaces: { mini: { id: '11111111-1111-4111-8111-111111111111', expira_en: '2026-12-22T00:00:00Z' } },
+                solicitudes: [
+                    { id: '22222222-2222-4222-8222-222222222222', destino: 'mini', estado: 'pendiente', correo: 'capataz@obra.test', nombre: 'Pedro Capataz' },
+                    { id: '33333333-3333-4333-8333-333333333333', destino: 'revision', estado: 'pendiente', correo: 'rev@obra.test', nombre: 'Otro' }
+                ]
+            })),
+            manageLink: jest.fn(async () => ({ id: '44444444-4444-4444-8444-444444444444', expira_en: '2026-12-25T00:00:00Z' })),
+            resolveRequest: jest.fn(async () => ({ estado: 'aprobada' }))
+        };
+        const notify = jest.fn();
+
+        const modal = new MiniOperatorsModal({
+            saProjectId: 'PRJ-PRUEBAS-01',
+            client,
+            accessClient,
+            notify
+        }).open();
+
+        await flushPromises();
+        expect(document.body.textContent).toContain('Pedro Capataz');
+        expect(document.body.textContent).not.toContain('rev@obra.test');
+        expect(document.querySelector('[data-mini-invite-url]').value).toContain('?miniInvite=11111111-1111-4111-8111-111111111111');
+
+        await modal.handleManageInvite('generar');
+        expect(accessClient.manageLink).toHaveBeenCalledWith({
+            saProjectId: 'PRJ-PRUEBAS-01',
+            destino: 'mini',
+            operacion: 'generar'
+        });
+
+        await modal.handleResolveRequest('22222222-2222-4222-8222-222222222222', 'aprobada');
+        expect(accessClient.resolveRequest).toHaveBeenCalledWith({
+            saProjectId: 'PRJ-PRUEBAS-01',
+            id: '22222222-2222-4222-8222-222222222222',
+            decision: 'aprobada'
+        });
+        expect(notify).toHaveBeenCalled();
+        modal.close();
+    });
+
     test('SettingsGeneralTab y SettingsUI conectan el botón Encargados de Mini', () => {
         const general = fs.readFileSync(path.resolve('js/modules/ui/settings/SettingsGeneralTab.js'), 'utf8');
         const settings = fs.readFileSync(path.resolve('js/modules/ui/SettingsUI.js'), 'utf8');

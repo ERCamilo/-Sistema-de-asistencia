@@ -169,5 +169,38 @@ export class SaApiClient {
     }
 }
 
+export class AccesoApiClient extends SaApiClient {
+    constructor({
+        endpoint = APP_CONFIG.ACCESO_API_URL,
+        getIdToken = defaultGetIdToken,
+        fetchImpl = globalThis.fetch
+    } = {}) {
+        super({ endpoint, getIdToken, fetchImpl });
+    }
+
+    async getInbox({ saProjectId, signal } = {}) {
+        return await this.request('inbox', { sa_project_id: saProjectId }, { signal });
+    }
+
+    async manageLink({ saProjectId, destino = 'mini', operacion = 'generar', signal } = {}) {
+        return await this.request('manage_link', {
+            sa_project_id: saProjectId,
+            destino,
+            operacion
+        }, { signal });
+    }
+
+    async resolveRequest({ saProjectId, id, decision, employeeId = null, signal } = {}) {
+        const params = {
+            sa_project_id: saProjectId,
+            id,
+            decision
+        };
+        if (employeeId != null) params.employee_id = employeeId;
+        return await this.request('resolve_request', params, { signal });
+    }
+}
+
 export const saApiClient = new SaApiClient();
+export const accesoApiClient = new AccesoApiClient();
 export default SaApiClient;
