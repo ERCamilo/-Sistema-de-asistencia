@@ -1,6 +1,14 @@
 {
-  "version": "1.7.194",
+  "version": "1.7.195",
   "changelog": [
+    {
+      "version": "1.7.195",
+      "date": "2026-12-15",
+      "title": "Corrección al abrir Publicar respaldo en Supabase",
+      "items": [
+        "Corrige el error al abrir el diálogo de publicación a Supabase desde Ajustes → Datos usando getEntityScope correctamente."
+      ]
+    },
     {
       "version": "1.7.194",
       "date": "2026-12-15",

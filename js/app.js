@@ -3665,7 +3665,7 @@ window.openSupabasePublicationModal = async () => {
     const [{ SaPublicationModal }, saProjectId, entityScope, closures] = await Promise.all([
         import('./modules/ui/modals/SaPublicationModal.js'),
         projectContext.getActiveProjectId().catch(() => null),
-        projectContext.getEntityScope().catch(() => null),
+        getEntityScope().catch(() => null),
         indexedDBService.getAll('payrollClosures').catch(() => [])
     ]);
     return new SaPublicationModal({
