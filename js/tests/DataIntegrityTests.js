@@ -9,7 +9,7 @@
 
 import { validateDataIntegrity, TOMBSTONE_RETENTION_MS } from '../modules/services/PersistenceService.js';
 import { state } from '../modules/core/AppState.js';
-import { MainSyncStore } from '../modules/services/MainSyncStore.js';
+import {indexedDBService} from '../modules/services/IndexedDBService.js';
 
 // ─────────────────────────────────────────────────────────────
 // Helpers
@@ -322,8 +322,8 @@ testRunner.addSuite("Data Integrity — Compactación de tombstones vencidos (Fa
     // "descargar todo") resucitaría el día "borrado" sin forma de detectarlo.
     async "NO compacta un tombstone vencido cuya subida diaria sigue pendiente/muerta en el outbox"() {
         const snap = snapshotState();
-        const unconfirmedSpy = jest.spyOn(MainSyncStore, 'getUnconfirmedDailyDateKeys')
-            .mockResolvedValue(new Set(['2026-04-01']));
+        indexedDBService.withIntegritySnapshot
+            .mockImplementationOnce(async apply=>apply({projects:[],unconfirmedDateKeys:new Set(['2026-04-01'])}));
         try {
             state.positions = [];
             state.employees = [{ id: 'emp-1', name: 'Test', positions: [] }];
@@ -337,7 +337,6 @@ testRunner.addSuite("Data Integrity — Compactación de tombstones vencidos (Fa
             testRunner.assert(!!state.attendance['emp-1-2026-04-01'],
                 "un tombstone vencido NO debe compactarse mientras su subida diaria siga pendiente/muerta en el outbox");
         } finally {
-            unconfirmedSpy.mockRestore();
             restoreState(snap);
         }
     },
@@ -346,8 +345,8 @@ testRunner.addSuite("Data Integrity — Compactación de tombstones vencidos (Fa
     // vencida (comportamiento base ya cubierto arriba) sigue funcionando igual.
     async "SÍ compacta un tombstone vencido si su fecha NO figura como pendiente/muerta en el outbox (control)"() {
         const snap = snapshotState();
-        const unconfirmedSpy = jest.spyOn(MainSyncStore, 'getUnconfirmedDailyDateKeys')
-            .mockResolvedValue(new Set());
+        indexedDBService.withIntegritySnapshot
+            .mockImplementationOnce(async apply=>apply({projects:[],unconfirmedDateKeys:new Set()}));
         try {
             state.positions = [];
             state.employees = [{ id: 'emp-1', name: 'Test', positions: [] }];
@@ -361,7 +360,6 @@ testRunner.addSuite("Data Integrity — Compactación de tombstones vencidos (Fa
             testRunner.assertEquals(state.attendance['emp-1-2026-04-01'], undefined,
                 "control: sin nada pendiente en el outbox, el tombstone vencido sigue compactándose normalmente");
         } finally {
-            unconfirmedSpy.mockRestore();
             restoreState(snap);
         }
     }

@@ -13,7 +13,8 @@
         "El mirror cancela guardados diferidos obsoletos y comprueba la restauración antes del saneamiento.",
         "Los lotes de asistencia se guardan en serie, con protección propia y contexto vigente.",
         "La retirada local de puestos fusionados comprueba referencias durables, condiciones y restauraciones pendientes.",
-        "El saneamiento conserva puestos homónimos con condiciones incompatibles y asignaciones históricas."
+        "El saneamiento conserva puestos homónimos con condiciones incompatibles y asignaciones históricas.",
+        "La validación de integridad comprueba la cola de restauración antes de sanear los datos."
       ]
     },
     {

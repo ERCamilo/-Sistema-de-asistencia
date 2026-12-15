@@ -1104,6 +1104,46 @@ export class IndexedDBService {
      */
     // Apply the synchronous memory projection while the readonly transaction
     // still owns the queue/store snapshot. No awaited UI work in the callback.
+    // Keep admission and the synchronous integrity pass ordered across tabs.
+    // Read every dependency before touching memory; never await in apply().
+    async withIntegritySnapshot(apply,{isCurrent=()=>true,readProjects=false}={}){
+        const identity=captureWriterAuth(),owner=getLocalOwnerUid();
+        const current=()=>isCurrent()&&getLocalOwnerUid()===owner&&!this._isDatasetEpochStale()&&
+            (!identity.expectedUid||!owner||identity.expectedUid===owner)&&
+            (identity.expectedUid?_isCapturedAuthCurrent(identity):
+                captureWriterAuth().expectedUid==null&&captureWriterAuth().expectedGeneration===identity.expectedGeneration);
+        const stale=()=>Object.assign(Error('Integrity context changed'),{code:'stale-session'});
+        if(!current())throw stale();
+        await this.init();
+        if(!current())throw stale();
+        return new Promise((resolve,reject)=>{
+            const tx=this.db.transaction(readProjects?['mainSyncOutbox','projects']:['mainSyncOutbox'],'readonly');
+            let failure,result=0;
+            const abort=error=>{failure=failure||error;try{tx.abort();}catch(_){}};
+            tx.onabort=()=>reject(failure||tx.error||Error('Integrity snapshot aborted'));
+            tx.onerror=()=>{failure=failure||tx.error;};
+            tx.oncomplete=()=>resolve(result);
+            const queue=tx.objectStore('mainSyncOutbox').getAll();
+            queue.onerror=()=>abort(queue.error);
+            queue.onsuccess=()=>{try{
+                if(!current())throw stale();
+                if(queue.result.some(row=>row.restoreId&&['pending','dead'].includes(row.status)&&
+                    (!owner||!row.ownerUid||row.ownerUid===owner)))return;
+                const publish=projects=>{
+                    if(!current())throw stale();
+                    const unconfirmedDateKeys=new Set(queue.result.filter(row=>row.kind==='daily'&&
+                        ['pending','dead'].includes(row.status)).map(row=>row.dateKey));
+                    result=apply({projects,unconfirmedDateKeys});
+                    if(result&&typeof result.then==='function')throw Error('Integrity callback must be synchronous');
+                };
+                if(!readProjects){publish([]);return;}
+                const projects=tx.objectStore('projects').getAll();
+                projects.onerror=()=>abort(projects.error);
+                projects.onsuccess=()=>{try{publish(projects.result);}catch(error){abort(error);}};
+            }catch(error){abort(error);}};
+        });
+    }
+
     async withRemoteRestoreProjection(fields,apply,{isCurrent=()=>true,localOnly=false}={}){
         if(!Array.isArray(fields)||fields.some(field=>!['employees','positions','leaders','settings','attendance'].includes(field))||
             typeof apply!=='function')throw TypeError('Invalid remote projection');

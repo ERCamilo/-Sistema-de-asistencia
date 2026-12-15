@@ -1678,7 +1678,23 @@ export const TOMBSTONE_RETENTION_MS = 60 * 24 * 60 * 60 * 1000; // 60 días
  * 🛡️ VALIDACIÓN DE INTEGRIDAD
  * Limpia referencias huérfanas para evitar crashes en la UI.
  */
-export async function validateDataIntegrity(source='manual') {
+export async function validateDataIntegrity(source='manual',{isCurrent=()=>true}={}) {
+    const epoch=_datasetEpochRef.value,identity=captureWriterAuth(),owner=getLocalOwnerUid();
+    const entityScope=peekEntityScope(),scope=JSON.stringify(entityScope),pauseRevision=getDownloadPauseRevision();
+    const current=()=>isCurrent()&&!isLocalDataWipeInProgress()&&!isDatasetMutationIsolationInProgress()&&
+        _datasetEpochRef.value===epoch&&getLocalOwnerUid()===owner&&
+        captureWriterAuth().expectedUid===identity.expectedUid&&captureWriterAuth().expectedGeneration===identity.expectedGeneration&&
+        JSON.stringify(peekEntityScope())===scope&&getDownloadPauseRevision()===pauseRevision;
+    try {
+        return await indexedDBService.withIntegritySnapshot(snapshot=>applyIntegritySnapshot(source,snapshot),{isCurrent:current,readProjects:entityScope.enabled});
+    } catch(error) {
+        // Absence of a readable queue is not proof that repair is safe.
+        if(current())console.warn('Se difiere el saneamiento: no se pudo comprobar la integridad local.',error);
+        return 0;
+    }
+}
+
+function applyIntegritySnapshot(source,{projects,unconfirmedDateKeys}) {
     let fixes = 0;
     const observationContext=captureLogicalObservation();
     recordIntegrityStartTracking(observationContext);
@@ -1810,12 +1826,8 @@ export async function validateDataIntegrity(source='manual') {
     // Sin catálogo legible no se desvincula nada.
     let _knownProjectIds = null;
     if (_entityScope.enabled && !leadersCatalogSuspicious) {
-        try {
-            _knownProjectIds = new Set((await indexedDBService.getAll('projects') || [])
-                .map(project => String(project?.id ?? '').trim()).filter(Boolean));
-        } catch (_) {
-            _knownProjectIds = null;
-        }
+        _knownProjectIds = new Set((projects || [])
+            .map(project => String(project?.id ?? '').trim()).filter(Boolean));
     }
     const _hasKnownProject = item => Boolean(_knownProjectIds)
         && _knownProjectIds.has(String(effectiveProjectId(item, _entityScope) ?? '').trim());
@@ -1950,7 +1962,7 @@ export async function validateDataIntegrity(source='manual') {
     // Keep all tombstones and avoid the outbox scan/compaction save cycle.
     if (ATTENDANCE_TOMBSTONE_COMPACTION_ENABLED) {
         const now = Date.now();
-        const unconfirmedDateKeys = await MainSyncStore.getUnconfirmedDailyDateKeys();
+
         let compactedTombstones = 0;
         stateManager.batchSetState(() => {
             Object.entries(state.attendance).forEach(([key, att]) => {

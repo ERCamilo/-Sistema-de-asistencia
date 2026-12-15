@@ -28,6 +28,15 @@ const mockService = {
     deleteEmployeePhoto: jest.fn().mockResolvedValue(true),
     // Métodos genéricos usados por PettyCashStore (caja chica v10)
     getAll: jest.fn().mockResolvedValue([]),
+    // Unit-test fixture only; race/rollback tests bind the actual IDB method.
+    withIntegritySnapshot:jest.fn().mockImplementation(async (apply,{isCurrent=()=>true,readProjects=false}={})=>{
+        if(!isCurrent())return 0;
+        const rows=await mockService.getAll('mainSyncOutbox');
+        if(!isCurrent()||(rows||[]).some(row=>row.restoreId&&['pending','dead'].includes(row.status)))return 0;
+        const projects=readProjects?await mockService.getAll('projects'):[];
+        if(!isCurrent())return 0;
+        return apply({projects:projects||[],unconfirmedDateKeys:new Set((rows||[]).filter(row=>row.kind==='daily'&&['pending','dead'].includes(row.status)).map(row=>row.dateKey))});
+    }),
     readSnapshotFinancialSurface:jest.fn().mockResolvedValue({payrollClosures:[],pettyCash:{projects:[],periods:[],movements:[]}}),
     get: jest.fn().mockResolvedValue(null),
     query: jest.fn().mockResolvedValue([]),

@@ -349,7 +349,7 @@ testRunner.addSuite("app.js — Coherencia de asistencia (contrato, Fase 4 Paso 
         testRunner.assert(body.includes('invalidateAllStats()'), 'debe limpiar todas las stats (bulk)');
         testRunner.assert(TOTAL_REBUILD.test(body), 'debe reconstruir el índice TOTAL (sin argumento)');
         // Orden: coherencia DESPUÉS de validateDataIntegrity (que muta in-place) y ANTES del render.
-        const vdiIdx = body.indexOf("validateDataIntegrity('zonal-initial')");
+        const vdiIdx = body.indexOf("validateDataIntegrity('zonal-initial',{isCurrent:current})");
         const cohIdx = body.search(/invalidateAllStats\(\)/);
         const renderIdx = body.indexOf('render()');
         testRunner.assert(vdiIdx !== -1 && renderIdx !== -1, 'deben existir validateDataIntegrity y render');
@@ -369,7 +369,7 @@ testRunner.addSuite("app.js — Coherencia de asistencia (contrato, Fase 4 Paso 
     "Firebase onInitialLoad reubica el reset de _isApplyingRemoteData DESPUÉS del await validateDataIntegrity y de buildAttendanceIndex (Judgment Day Fase 1 R2)"() {
         const body = between('onInitialLoad: async (allAttendance) =>', 'onModified:');
         testRunner.assert(body.length > 0, 'debe existir el cuerpo de onInitialLoad');
-        const awaitIdx = body.indexOf("validateDataIntegrity('zonal-initial')");
+        const awaitIdx = body.indexOf("validateDataIntegrity('zonal-initial',{isCurrent:current})");
         const buildIdx = body.search(/buildAttendanceIndex\(\s*\)/);
         const resetIdx = body.indexOf("finishCallback();", buildIdx);
         testRunner.assert(
@@ -398,7 +398,7 @@ testRunner.addSuite("app.js — Coherencia de asistencia (contrato, Fase 4 Paso 
     "Firebase onInitialLoad conserva la protección propia durante validación y entrega al saver"() {
         const body=between('onInitialLoad: async (allAttendance) =>','onModified:');
         const acquire=body.indexOf('holdCallback()');
-        const validate=body.indexOf("validateDataIntegrity('zonal-initial')");
+        const validate=body.indexOf("validateDataIntegrity('zonal-initial',{isCurrent:current})");
         const index=body.indexOf('buildAttendanceIndex()');
         const enqueue=body.indexOf('_attendanceBatchedSaver.add(');
         const release=body.indexOf('finishCallback();');

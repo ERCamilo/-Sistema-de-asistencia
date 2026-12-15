@@ -8656,7 +8656,7 @@ function _initOutgoingConflictGuard() {
                         if(!mirrorCurrent())return;
                         let validation=null;
                         await indexedDBService.withRemoteRestoreProjection([],projection=>{
-                            if(!projection.active&&mirrorCurrent())validation=Promise.resolve(validateDataIntegrity('post-mirror')).then(value=>({value}),error=>({error}));
+                            if(!projection.active&&mirrorCurrent())validation=Promise.resolve(validateDataIntegrity('post-mirror',{isCurrent:mirrorCurrent})).then(value=>({value}),error=>({error}));
                         },{isCurrent:mirrorCurrent});
                         if(!validation)return;
                         const validationResult = await validation;
@@ -8792,7 +8792,7 @@ function _initOutgoingConflictGuard() {
                                 if(!recoveryActive){
                                     let validation;
                                     await indexedDBService.withRemoteRestoreProjection([],projection=>{
-                                        if(!projection.active)validation=Promise.resolve(validateDataIntegrity('zonal-initial'))
+                                        if(!projection.active)validation=Promise.resolve(validateDataIntegrity('zonal-initial',{isCurrent:current}))
                                             .then(value=>({value}),error=>({error}));
                                     },{isCurrent:current});
                                     if(validation){
