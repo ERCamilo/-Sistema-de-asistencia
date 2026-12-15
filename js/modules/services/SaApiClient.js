@@ -124,6 +124,14 @@ export class SaApiClient {
         if (nombre != null) params.nombre = nombre;
         return await this.request('manage_mini_operator', params, { signal });
     }
+
+    async publishFinances(payload, { signal } = {}) {
+        return await this.request('publish_finances', payload, { signal });
+    }
+
+    async getFinances({ saProjectId, signal } = {}) {
+        return await this.request('get_finances', { sa_project_id: saProjectId }, { signal });
+    }
 }
 
 export const saApiClient = new SaApiClient();
