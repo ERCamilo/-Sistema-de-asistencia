@@ -1,6 +1,14 @@
 {
-  "version": "1.7.199",
+  "version": "1.7.200",
   "changelog": [
+    {
+      "version": "1.7.200",
+      "date": "2026-12-15",
+      "title": "Escáner de código QR para vincular con Revisiones",
+      "items": [
+        "Desde Conexión y respaldo en Supabase ahora puedes pulsar Escanear QR para usar la cámara directamente y solicitar acceso a una obra de Revisiones sin escribir códigos."
+      ]
+    },
     {
       "version": "1.7.199",
       "date": "2026-12-15",

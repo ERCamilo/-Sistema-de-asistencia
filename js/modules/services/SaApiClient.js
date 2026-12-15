@@ -199,6 +199,16 @@ export class AccesoApiClient extends SaApiClient {
         if (employeeId != null) params.employee_id = employeeId;
         return await this.request('resolve_request', params, { signal });
     }
+
+    async requestAccess({ codigo, destino = 'revision', enviar = true, numero = null, signal } = {}) {
+        const params = {
+            codigo,
+            destino,
+            enviar: Boolean(enviar)
+        };
+        if (numero != null && String(numero).trim()) params.numero = String(numero).trim();
+        return await this.request('request_access', params, { signal });
+    }
 }
 
 export const saApiClient = new SaApiClient();

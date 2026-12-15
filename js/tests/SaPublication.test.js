@@ -296,6 +296,40 @@ describe('SaPublicationModal y cableado en Ajustes', () => {
         modal.close();
     });
 
+    test('permite solicitar acceso con código/QR de Revisiones desde SaPublicationModal', async () => {
+        const financesClient = {
+            me: jest.fn(async () => ({ owner: null, proyectos: [] }))
+        };
+        const accessClient = {
+            requestAccess: jest.fn(async () => ({ obra: 'Mi obra', estado: 'pendiente' }))
+        };
+
+        const modal = new SaPublicationModal({
+            saProjectId: 'PRJ-LOCAL-1',
+            employees: [{ id: 'emp-1', number: '001', name: 'Ana', positions: ['pos-1'], active: true }],
+            positions: [{ id: 'pos-1', name: 'Albañil', hourlyRate: 200 }],
+            settings: { regularHoursPerDay: 8, holidays: [] },
+            financesClient,
+            accessClient
+        }).open();
+
+        await modal.loadAccountContext();
+        modal.mode = 'link';
+        modal._renderBody();
+        expect(document.querySelector('[data-pub-qr-scan]')).not.toBeNull();
+
+        modal.inviteCodeDraft = 'https://revisiones.erlin.do/#acceso=11111111-1111-4111-8111-111111111111';
+        await modal.handleRequestInviteAccess();
+
+        expect(accessClient.requestAccess).toHaveBeenCalledWith({
+            codigo: '11111111-1111-4111-8111-111111111111',
+            destino: 'revision',
+            enviar: true
+        });
+        expect(document.body.textContent).toContain('Solicitud enviada para Mi obra');
+        modal.close();
+    });
+
     test('SettingsDataTab, SettingsUI y app.js conectan Publicar respaldo en Supabase', () => {
         const dataTab = fs.readFileSync(path.resolve('js/modules/ui/settings/SettingsDataTab.js'), 'utf8');
         const settings = fs.readFileSync(path.resolve('js/modules/ui/SettingsUI.js'), 'utf8');
