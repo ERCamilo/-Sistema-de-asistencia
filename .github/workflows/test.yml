@@ -59,20 +59,30 @@ jobs:
       - name: Production build
         run: npm run build
 
+      - name: Select Run 05 Chromium checks
+        id: run05
+        env:
+          RUN05_BASE: ${{ github.event.pull_request.base.sha }}
+          RUN05_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/run05-ci-selection.cjs
+
       # jsdom cannot detect clipped controls or mobile navigation overlap.
       # ubuntu-latest provides Chrome; this fixture uses only local assets.
       - name: Attendance render stability in Chromium (Run 05)
+        if: steps.run05.outputs.stability == 'true'
         env:
           CHROMIUM_PATH: /usr/bin/google-chrome
           RUN05_IDLE_ONLY: '1'
         run: node scripts/check-run05-attendance.cjs
 
       - name: Attendance adaptive window in Chromium (Run 05 S9)
+        if: steps.run05.outputs.virtual == 'true'
         env:
           CHROMIUM_PATH: /usr/bin/google-chrome
         run: node scripts/check-run05-virtual.cjs
 
       - name: Attendance full-page review in Chromium (Run 05)
+        if: steps.run05.outputs.review == 'true'
         env:
           CHROMIUM_PATH: /usr/bin/google-chrome
         run: node scripts/check-run05-review.cjs

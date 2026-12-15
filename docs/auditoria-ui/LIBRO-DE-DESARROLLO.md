@@ -34,6 +34,12 @@ Este documento actúa como índice vivo del proceso de mejora continua sobre **C
 
 ---
 
+### Pruebas de Chromium del Run 5 en CI
+
+En un PR, GitHub Actions compara los cambios acumulados desde el ancestro común con la rama base. Un cambio limitado a documentación, pruebas unitarias aisladas o funciones de Supabase permite omitir las tres comprobaciones de Chromium del Run 5. Si solo cambia uno de sus scripts, se ejecuta esa comprobación. Los archivos de la aplicación, las dependencias compartidas, los estilos, el workflow y las rutas sin clasificar activan las tres.
+
+La subida a `main` ejecuta las tres comprobaciones. Cuando CI no puede calcular el diff, también las ejecuta. El job `Jest suite` sigue ejecutando Jest, el build y las demás verificaciones. Si cambia el alcance de una prueba de Chromium, revisa la selección en `scripts/run05-ci-selection.cjs` junto con la prueba.
+
 ## 2. Decisiones Bloqueadas
 
 | Tema | Decisión | Estado |
