@@ -1,6 +1,10 @@
 import fs from 'fs';
 import path from 'path';
-import { buildSaPublicationPayload, SaPublicationClient } from '../modules/services/SaPublicationService.js';
+import {
+    buildSaPublicationPayload,
+    buildSaFinancesPayload,
+    SaPublicationClient
+} from '../modules/services/SaPublicationService.js';
 import { SaPublicationModal } from '../modules/ui/modals/SaPublicationModal.js';
 
 describe('SaPublicationService', () => {
@@ -117,6 +121,58 @@ describe('SaPublicationService', () => {
         expect(init.headers.Authorization).toBe('Bearer tok-firebase');
         expect(JSON.parse(init.body).action).toBe('publish');
     });
+    test('buildSaFinancesPayload calcula tarifa por hora/día y desglose capital + interés de préstamos', () => {
+        const empsWithLoans = [
+            {
+                id: 'emp-1',
+                number: '001',
+                name: 'Ana',
+                positions: ['pos-1'],
+                active: true,
+                customSalary: 250,
+                loans: [
+                    {
+                        id: 'LOAN-1',
+                        startDate: '2026-12-01',
+                        principal: 5000,
+                        interestRate: 10,
+                        status: 'active',
+                        payments: [
+                            { id: 'pay-1', date: '2026-12-08', amount: 1500 }
+                        ]
+                    }
+                ]
+            }
+        ];
+
+        const { payload, summary } = buildSaFinancesPayload({
+            saProjectId: 'PRJ-PRUEBAS-01',
+            employees: empsWithLoans,
+            positions: [{ id: 'pos-1', name: 'Albañil', hourlyRate: 200 }],
+            settings: { regularHoursPerDay: 8 },
+            exportedAt: '2026-12-15T04:00:00.000Z'
+        });
+
+        expect(summary).toEqual({ salaryCount: 1, loanCount: 1 });
+        expect(payload.sueldos[0]).toMatchObject({
+            saEmployeeId: 'emp-1',
+            horasJornada: 8,
+            tarifaHora: 250,
+            tarifaDiaria: 2000
+        });
+        expect(payload.prestamos[0]).toMatchObject({
+            saEmployeeId: 'emp-1',
+            loanId: 'LOAN-1',
+            fechaOtorgado: '2026-12-01',
+            capitalOriginal: 5000,
+            saldoCapital: 4000,
+            saldoInteres: 0,
+            capitalPagado: 1000,
+            interesPagado: 500,
+            tasaInteres: 10,
+            estado: 'abierto'
+        });
+    });
 });
 
 describe('SaPublicationModal y cableado en Ajustes', () => {
@@ -124,26 +180,33 @@ describe('SaPublicationModal y cableado en Ajustes', () => {
         document.body.innerHTML = '';
     });
 
-    test('publica el respaldo y muestra confirmación', async () => {
+    test('publica bloque operativo y bloque financiero privado y muestra confirmación', async () => {
         const client = {
             publish: jest.fn(async () => ({ personal: { insertados: 1, actualizados: 2 } }))
+        };
+        const financesClient = {
+            publishFinances: jest.fn(async () => ({ sueldos: 1, prestamos: 0 }))
         };
         const notify = jest.fn();
 
         const modal = new SaPublicationModal({
             saProjectId: 'PRJ-PRUEBAS-01',
-            employees: [{ id: 'emp-1', number: '001', name: 'Ana', positions: ['pos-1'], active: true }],
-            positions: [{ id: 'pos-1', name: 'Albañil' }],
+            employees: [{ id: 'emp-1', number: '001', name: 'Ana', positions: ['pos-1'], active: true, customSalary: 250 }],
+            positions: [{ id: 'pos-1', name: 'Albañil', hourlyRate: 200 }],
             settings: { regularHoursPerDay: 8, holidays: [] },
             client,
+            financesClient,
             notify
         }).open();
 
         await modal.handlePublish();
 
         expect(client.publish).toHaveBeenCalledTimes(1);
+        expect(financesClient.publishFinances).toHaveBeenCalledTimes(1);
         expect(notify).toHaveBeenCalled();
-        expect(document.querySelector('[role="status"]').textContent).toContain('Respaldo publicado correctamente');
+        const statusText = document.querySelector('[role="status"]').textContent;
+        expect(statusText).toContain('Respaldo publicado correctamente');
+        expect(statusText).toContain('Finanzas privadas: 1 sueldos');
         modal.close();
     });
 
