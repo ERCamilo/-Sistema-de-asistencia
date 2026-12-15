@@ -1,6 +1,15 @@
 {
-  "version": "1.7.197",
+  "version": "1.7.198",
   "changelog": [
+    {
+      "version": "1.7.198",
+      "date": "2026-12-15",
+      "title": "Invitación por enlace para encargados de Mini",
+      "items": [
+        "Desde Ajustes → Encargados de Mini ahora puedes generar y copiar un enlace de invitación sin pedir códigos técnicos UID.",
+        "Aprueba o rechaza en un clic las solicitudes de acceso enviadas desde Mini con cuenta Google."
+      ]
+    },
     {
       "version": "1.7.197",
       "date": "2026-12-15",
