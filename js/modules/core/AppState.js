@@ -192,6 +192,7 @@ const initialState = {
     tempPositionSelection: {},
     listDisplayMode: 'relaxed',
     attendanceListColumns: 1,
+    useIndexedDB: true, // Default for business data, including a fresh device.
     isDataLoaded: false,
     syncStatus: 'idle',
     showFloatingCard: false,

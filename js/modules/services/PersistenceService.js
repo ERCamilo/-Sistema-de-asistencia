@@ -1417,7 +1417,7 @@ async function _executeSave(options = {}) {
     }
 
     // 📡 Emitir evento de guardado
-    if (globalThis.eventBus && (!options.requireLocalSuccess || _localOk)) {
+    if (globalThis.eventBus && _localOk) {
         globalThis.eventBus.emit('data:saved', { timestamp: Date.now() });
     }
 
@@ -1538,7 +1538,9 @@ export async function loadApplicationData() {
                 console.log('🚀 Migrando datos de LocalStorage a IndexedDB...');
                 await indexedDBService.saveState(state);
                 state.useIndexedDB = true;
-                localStorage.setItem('migrated-to-idb', 'true');
+                // The IDB commit is authoritative; an optional legacy marker
+                // must not turn a successful migration into a quota failure.
+                try { localStorage.setItem('migrated-to-idb', 'true'); } catch (_) { /* best-effort */ }
                 // 🛡️ H5: eliminar la copia legacy de localStorage. Si se queda,
                 // un desalojo futuro de IndexedDB la "resucitaría" como verdad
                 // (datos congelados de meses atrás) y podría subirla a la nube.
@@ -1554,6 +1556,9 @@ export async function loadApplicationData() {
         }
 
         console.log('ℹ️ No hay datos guardados para cargar');
+        // loadFullState already opened/read IDB successfully. An empty database
+        // is not a reason to fall back to LocalStorage for business writes.
+        stateManager.batchSetState(() => { state.useIndexedDB = indexedDBService.isSupported(); });
         state.isDataLoaded = true;
         return false;
 
