@@ -1,6 +1,16 @@
 {
-  "version": "1.7.172",
+  "version": "1.7.173",
   "changelog": [
+    {
+      "version": "1.7.173",
+      "date": "2026-12-16",
+      "title": "Revisión de asistencias, nómina y respaldos",
+      "items": [
+        "Revisa las fechas y horas con obra pendiente y selecciona una persona a la vez.",
+        "Compara cuotas con cierres anulados y consulta los préstamos de la obra activa sin cambiar saldos.",
+        "Antes de guardar una copia parcial puedes abrir Caja Chica para verificar los períodos."
+      ]
+    },
     {
       "version": "1.7.172",
       "date": "2026-12-16",
