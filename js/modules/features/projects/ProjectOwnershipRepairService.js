@@ -1,3 +1,4 @@
+import { ownerStamp } from '../../services/OutboxOwner.js';
 import { planFinancialRecovery } from './ProjectFinancialRecovery.js';
 import { reviewFinancialPlanRepair } from './ProjectFinancialPlanRepair.js';
 import { findProjectNameConflict, duplicateProjectNameMessage } from './ProjectNames.js';
@@ -2388,7 +2389,7 @@ function computeWholeFinancialRecovery(action, reads, tx, p) {
     for (const config of financial.configs) txPut(tx, 'projectPayrollConfigs', config);
     for (const closure of financial.closures) {
         txPut(tx, 'payrollClosures', closure);
-        txPut(tx, 'mainSyncOutbox', { kind: 'payrollRecoveredClosure', closureId: closure.id, closure, ts: p.repairTimestamp, status: 'pending' });
+        txPut(tx, 'mainSyncOutbox', { ...p.outboxStamp, kind: 'payrollRecoveredClosure', closureId: closure.id, closure, ts: p.repairTimestamp, status: 'pending' });
     }
     const changed = financial.employees.length + financial.closures.length + financial.configs.length;
     return { ...base,
@@ -2764,6 +2765,7 @@ export async function applyOwnershipRepair(params = {}) {
     const repairTimestamp = Date.now();
 
     const computeParams = {
+        outboxStamp: ownerStamp(),
         targetProjectId,
         projectId,
         projectName,

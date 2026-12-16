@@ -58,6 +58,7 @@ export async function enqueueReceiptRemoteDelete({ db, txId, receipt, ownerUid =
         // Versión exacta que subió este dispositivo; si no se conoce (subida en
         // curso o registro anterior a M3) se consulta antes de borrar.
         ifUploadedAt: receipt.remoteVersion || null,
+        originalId: receipt.originalId || null,
         ownerUid,
         status: 'pending',
         attempts: 0,
@@ -93,6 +94,8 @@ async function resolveVersion({ entry, lookup }) {
     if (entry.ifUploadedAt) return entry.ifUploadedAt;
     try {
         const remote = await lookup(entry.txId);
+        if (entry.originalId && remote?.receipt?.storage_path !==
+            [entry.ownerUid,entry.txId,entry.originalId].join('/')) return '';
         return remote?.receipt?.uploaded_at || null;
     } catch (error) {
         // Nada que borrar: no existe o ya está borrado.
@@ -124,7 +127,11 @@ export async function drainReceiptRemoteDeletes({
         // Nunca se borra el comprobante de un movimiento que existe en este
         // dispositivo (restaurado de un respaldo, recreado o aún sin retirar).
         // Si el movimiento se guardó después de la petición, esta caducó.
-        const live = await db.get(MOVEMENTS_STORE, entry.txId).catch(() => null);
+        const live = await db.get(MOVEMENTS_STORE, entry.txId);
+        if (entry.originalId && await db.get('pettyCashReceipts',entry.txId)) {
+            summary.waiting++;
+            continue;
+        }
         if (live) {
             if (Number(live.updatedAt) > Number(entry.ts)) {
                 await removeIfUnchanged(db, entry);

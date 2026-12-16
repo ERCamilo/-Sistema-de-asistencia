@@ -87,17 +87,19 @@ Deno.serve(async (request: Request) => {
             auth: { persistSession: false, autoRefreshToken: false },
         });
 
-        if (action === "delete" && (!movement.projectId || !movement.periodId)) {
-            const { error } = await supabase
-                .from("petty_cash_movements")
-                .update({
-                    deleted_at: new Date().toISOString(),
-                    updated_at: new Date().toISOString(),
-                })
-                .eq("firebase_uid", uid)
-                .eq("transaction_id", transactionId);
+        async function apply(item: Record<string, unknown>, removing: boolean) {
+            const { data: outcome, error } = await supabase.rpc("apply_cash_movement", { item, removing });
             if (error) throw error;
-            return respond({ ok: true, transactionId, deleted: true });
+            if (outcome !== "applied" && outcome !== "already-applied") {
+                return respond({ ok: false, outcome, error: "MOVEMENT_VERSION_CONFLICT" }, 409);
+            }
+            return respond({ ok: true, outcome, transactionId, deleted: removing });
+        }
+        if (action === "delete") {
+            const version = movement.updatedAt || movement.createdAt;
+            if (!version) return respond({ ok: false, error: "MISSING_DELETE_VERSION" }, 409);
+            return await apply({ firebase_uid: uid, transaction_id: transactionId,
+                source_updated_at: sourceTimestamp(version), payload: movement }, true);
         }
 
         const projectId = requiredId(movement.projectId, "PROJECT_ID");
@@ -128,15 +130,11 @@ Deno.serve(async (request: Request) => {
             rnc_emisor: optionalText(movement.rncEmisor, 32),
             source_created_at: sourceTimestamp(movement.createdAt),
             source_updated_at: sourceTimestamp(movement.updatedAt || movement.createdAt),
-            deleted_at: action === "delete" ? now : null,
+            deleted_at: null,
             payload: movement,
             updated_at: now,
         };
-        const { error } = await supabase
-            .from("petty_cash_movements")
-            .upsert(row, { onConflict: "firebase_uid,transaction_id" });
-        if (error) throw error;
-        return respond({ ok: true, transactionId, deleted: action === "delete" });
+        return await apply(row, false);
     } catch (error) {
         const message = error instanceof Error ? error.message : "UNKNOWN_ERROR";
         const status = message === "INVALID_FIREBASE_TOKEN"

@@ -1,3 +1,6 @@
+import {
+    bindAuthOwner, pauseOwner, resumeForOwner, canDrainOwner, ownerStamp, belongsToDataset
+} from './OutboxOwner.js';
 /**
  * MainSyncStore.js — bandeja de pendientes para la nube (asistencia/empleados/
  * puestos/líderes/settings). Copia el patrón ya probado de PettyCashStore.js:
@@ -36,7 +39,44 @@ const OUTBOX_LOCK = 'attendance-app-main-sync-outbox';
 let _purgeGeneration = 0;
 
 // A0.5: bump dedicado para cortar flush en vuelo durante adopción (sin purgar).
-export function bumpGeneration() { _purgeGeneration++; }
+export function bumpGeneration() {
+    cancelRetry();
+    _purgeGeneration++;
+}
+
+const retryDelays = [5000, 15000, 45000, 120000];
+let timer = null;
+let scheduledAt = 0;
+function cancelRetry() {
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+    scheduledAt = 0;
+}
+
+// Una sola alarma por pestaña. La fecha en IndexedDB protege también frente
+// a sondeos, recargas y otras pestañas que obtengan el candado más tarde.
+function scheduleRetry(at, guards, generation) {
+    if (generation !== _purgeGeneration || !canDrainOwner()) return;
+    if (timer !== null && scheduledAt <= at) return;
+    cancelRetry();
+    scheduledAt = at;
+    timer = setTimeout(async () => {
+        timer = null;
+        scheduledAt = 0;
+        if (generation !== _purgeGeneration || !canDrainOwner() ||
+            !guards.hasSession() || guards.isPaused() || globalThis.navigator?.onLine === false) return;
+        if (_flushing || guards.isApplyingRemote()) {
+            scheduleRetry(Date.now() + 5000, guards, generation);
+            return;
+        }
+        try { await MainSyncStore.flush(guards); }
+        catch { console.warn('No se pudo revisar la cola de sincronización.'); }
+    }, Math.max(0, at - Date.now()));
+}
+
+function notifyQueueChange() {
+    if (typeof window !== 'undefined') window.dispatchEvent(new Event('sa:outbox-change'));
+}
 export function _testBumpGeneration() { _purgeGeneration++; }
 // Espeja PettyCashStore.MAX_FLUSH_ATTEMPTS: tras este número de intentos
 // fallidos, la entrada pasa a 'dead' y deja de bloquear el resto de la cola.
@@ -52,10 +92,9 @@ const OUTGOING_CONFLICT_GRACE_MS = 10_000;
 // path es "muerto" — nada lee ese doc todavía — y el borrado debe esperar.
 const DELETE_SCHEMA_MIN = { employee: 2, position: 3, leader: 3 };
 
-/** Lee todas las entradas del outbox (defensivo ante error). */
-async function _getAll() {
-    try { return (await indexedDBService.getAll(OUTBOX)) || []; }
-    catch { return []; }
+async function _getAll(stamp = ownerStamp()) {
+    const rows = await indexedDBService.getAll(OUTBOX);
+    return (rows || []).filter(entry => belongsToDataset(entry, stamp));
 }
 
 /** Borra por key, sin propagar error (best-effort, igual que PettyCashStore). */
@@ -70,7 +109,7 @@ async function _deleteQuiet(key) {
  * @returns {(() => Promise)|null} el thunk a ejecutar, o null si hay que
  *   diferir esta entrada (dejarla pending sin tocarla ni contarla como fallo).
  */
-function _resolveCloudCall(entry, guards) {
+function _resolveCloudCall(entry, guards, canContinue) {
     if (entry.kind === 'mirror') {
         const localTs = entry.snapshot?.settings?.localUpdatedAt || 0;
         // Diferir, NO es un fallo: la nube ya tiene algo más nuevo que este
@@ -97,6 +136,9 @@ function _resolveCloudCall(entry, guards) {
         // vive dentro del propio writer.
         return () => guards.saveSettings(entry.settings);
     }
+    if (entry.kind === 'loanLedger') {
+        return () => guards.saveLoanLedger(entry.ledger, entry.ownerUid);
+    }
     if (entry.kind === 'payrollRecoveredClosure') return () => guards.savePayrollRecoveredClosure(entry.closure);
     if (entry.kind === 'payrollClosure') {
         return () => guards.savePayrollClosure(entry.closure);
@@ -111,6 +153,7 @@ function _resolveCloudCall(entry, guards) {
                 throw new TypeError('Payroll employee sync guard is required');
             }
             await guards.savePayrollEmployees(entry.employees || [], schemaVersion);
+            if (!canContinue()) return;
             await guards.savePayrollClosure(entry.closure);
         };
     }
@@ -142,6 +185,7 @@ function _dailyBatchAt(pending, start, guards) {
     const dates = new Set();
     for (let i = start; i < pending.length && group.length < MAX_DAILY_BATCH; i++) {
         const entry = pending[i];
+        if (entry?.retryAt > Date.now()) break;
         if (!entry || entry.kind !== 'daily' || !entry.dateKey || dates.has(entry.dateKey)) break;
         dates.add(entry.dateKey);
         group.push(entry);
@@ -150,6 +194,66 @@ function _dailyBatchAt(pending, start, guards) {
 }
 
 export const MainSyncStore = {
+    bindAuthOwner(readUid) {
+        bumpGeneration();
+        bindAuthOwner(readUid);
+    },
+    pauseForAuthChange() {
+        bumpGeneration();
+        pauseOwner();
+    },
+    resumeForOwner,
+    captureSession() {
+        const generation = _purgeGeneration;
+        return () => generation === _purgeGeneration && canDrainOwner();
+    },
+    async summary({forReplacement = false} = {}) {
+        const generation = _purgeGeneration;
+        const tasks = indexedDBService.queueMetadata
+            ? await indexedDBService.queueMetadata()
+            : (await Promise.all([OUTBOX,'pettyCashOutbox','pettyCashMirrorOutbox']
+                .map(name => indexedDBService.getAll(name)))).flat();
+        const legacy = typeof localStorage !== 'undefined' && localStorage.getItem('asistencia_pending_cloud_deletes');
+        if (legacy) {
+            const {ownerUid,employees=[],positions=[],leaders=[]} = JSON.parse(legacy);
+            for (const [entity,ids] of [['employee',employees],['position',positions],['leader',leaders]]) {
+                for (const id of ids) tasks.push({ownerUid,kind:'delete',entity,id,status:'pending'});
+            }
+        }
+        // Un movimiento y su réplica pertenecen a la misma operación. Un fallo
+        // prevalece sobre un pendiente. Las tareas antiguas sin identidad van aparte.
+        const operations = new Map();
+        for (const row of tasks) {
+            if (!row || !['pending','dead'].includes(row.status)) continue;
+            const key = row.kind === 'delete' && row.entity && row.id != null
+                ? JSON.stringify([row.ownerUid,row.entity,String(row.id)])
+                : row.operationId ? JSON.stringify([row.ownerUid,row.operationId]) : row;
+            if (!operations.has(key) || row.status === 'dead') operations.set(key,row);
+        }
+        const rows = operations.values();
+        if (generation !== _purgeGeneration) throw new Error('Cambió la sesión');
+        const totals = {pending:0, failed:0, unassigned:0, retryAt:0};
+        for (const row of rows || []) {
+            if (!row || !['pending','dead'].includes(row.status)) continue;
+            if (!row.ownerUid) { totals.unassigned++; continue; }
+            if (!belongsToDataset(row)) {
+                if (forReplacement) throw new Error('Existen envíos de otra cuenta');
+                continue;
+            }
+            if (row.status === 'dead') totals.failed++;
+            else {
+                totals.pending++;
+                if (row.retryAt > Date.now() && (!totals.retryAt || row.retryAt < totals.retryAt)) {
+                    totals.retryAt = row.retryAt;
+                }
+            }
+        }
+        return totals;
+    },
+    async unassignedCount() {
+        const rows = await indexedDBService.getAll(OUTBOX);
+        return (rows || []).filter(e => e && !e.ownerUid && ['pending', 'dead'].includes(e.status)).length;
+    },
 
     /**
      * Encola el espejo de estado completo. Coalescing: sólo queda UNA entrada
@@ -160,19 +264,20 @@ export const MainSyncStore = {
      * `stateManager.getState()`, el estado raw sin proxy) — este módulo no
      * lee `state` directamente.
      */
-    async enqueueMirror(snapshot) {
-        const all = await _getAll();
+    async enqueueMirror(snapshot, stamp = ownerStamp()) {
+        const all = await _getAll(stamp);
         const stalePending = all.filter(e => e && e.kind === 'mirror' && e.status === 'pending');
-        for (const e of stalePending) await _deleteQuiet(e.key);
 
         const schemaVersion = snapshot?.settings?.schemaVersion;
         await indexedDBService.update(OUTBOX, {
+            ...stamp,
             kind: 'mirror', snapshot, schemaVersion, ts: Date.now(), status: 'pending'
         });
+        for (const e of stalePending) await _deleteQuiet(e.key);
     },
 
     /**
-     * Encola la asistencia de un día puntual. Coalescing por dateKey: una
+     * Encola la asistencia de un día puntual. Coalescing por fecha y alcance: una
      * nueva entrada para el MISMO día reemplaza a la anterior; días distintos
      * conviven en la cola sin pisarse.
      *
@@ -185,18 +290,33 @@ export const MainSyncStore = {
      * no con el scope vivo del flush (el usuario pudo cambiar de proyecto
      * entre ambas — filtrar con el vivo perdería ediciones del anterior).
      */
-    async enqueueDaily(dateKey, records, scope = null) {
-        const all = await _getAll();
+    async enqueueDaily(dateKey, records, scope = null, receiptId) {
+        const stamp = { ...ownerStamp(), ...(receiptId ? {receiptId} : {}) };
+        const all = await _getAll(stamp);
         // R07 A2c-2: nunca coalescer un patch de ownership-repair pendiente de la
         // misma fecha — es un canal distinto (registros reparados + scope del
         // proyecto reparado) y pisarlo perdería la propagación del repair.
         const stalePending = all.filter(e => e && e.kind === 'daily' && e.status === 'pending'
-            && e.dateKey === dateKey && e.source !== 'ownership-repair');
-        for (const e of stalePending) await _deleteQuiet(e.key);
+            && e.dateKey === dateKey && e.source !== 'ownership-repair'
+            && !!e.scope?.enabled === !!scope?.enabled
+            && (e.scope?.projectId ?? null) === (scope?.projectId ?? null)
+            && (e.scope?.defaultProjectId ?? null) === (scope?.defaultProjectId ?? null));
 
+        // #511: conservar la foto anterior si IndexedDB rechaza la nueva.
         await indexedDBService.update(OUTBOX, {
+            ...stamp,
             kind: 'daily', dateKey, records, scope: scope || null, ts: Date.now(), status: 'pending'
         });
+        for (const e of stalePending) await _deleteQuiet(e.key);
+    },
+
+    async enqueueLoanLedger(ledger) {
+        const stamp = ownerStamp();
+        if (!stamp.ownerUid) throw new Error('Cuenta del préstamo sin verificar');
+        await indexedDBService.update(OUTBOX, {
+            ...stamp, kind:'loanLedger', ledger, ts:Date.now(), status:'pending'
+        });
+        notifyQueueChange();
     },
 
     /**
@@ -211,7 +331,9 @@ export const MainSyncStore = {
      * reparados de ese día (nunca el día completo).
      */
     async enqueueDailyRepairPatch(dateKey, records, scope = null) {
+        const stamp = ownerStamp();
         await indexedDBService.update(OUTBOX, {
+            ...stamp,
             kind: 'daily',
             source: 'ownership-repair',
             dateKey,
@@ -236,14 +358,19 @@ export const MainSyncStore = {
      * `employees`/`positions`/`leaders` deben ser arrays INMUTABLES ya
      * clonados por el caller (mismo contrato que `enqueueMirror`).
      */
-    async enqueueEntities(employees, positions, leaders, schemaVersion) {
-        const all = await _getAll();
-        const stalePending = all.filter(e => e && e.kind === 'entities' && e.status === 'pending');
-        for (const e of stalePending) await _deleteQuiet(e.key);
+    async enqueueEntities(employees, positions, leaders, schemaVersion, receiptId, protectedIds = []) {
+        const stamp = { ...ownerStamp(), ...(receiptId ? {receiptId} : {}) };
+        const all = await _getAll(stamp);
+        // Una ficha pendiente puede ser el alta del empleado. El libro granular
+        // no crea fichas, por lo que debe conservarse el envío anterior en orden.
+        const stalePending = all.filter(e => e && e.kind === 'entities' && e.status === 'pending'
+            && !e.employees?.some(emp => protectedIds.includes(emp.id)));
 
         await indexedDBService.update(OUTBOX, {
+            ...stamp,
             kind: 'entities', employees, positions, leaders, schemaVersion, ts: Date.now(), status: 'pending'
         });
+        for (const e of stalePending) await _deleteQuiet(e.key);
     },
 
     /**
@@ -259,14 +386,16 @@ export const MainSyncStore = {
      * `settingsMap` debe ser un objeto INMUTABLE ya clonado por el caller
      * (mismo contrato que `enqueueMirror`/`enqueueEntities`).
      */
-    async enqueueSettings(settingsMap) {
-        const all = await _getAll();
+    async enqueueSettings(settingsMap, receiptId) {
+        const stamp = { ...ownerStamp(), ...(receiptId ? {receiptId} : {}) };
+        const all = await _getAll(stamp);
         const stalePending = all.filter(e => e && e.kind === 'settings' && e.status === 'pending');
-        for (const e of stalePending) await _deleteQuiet(e.key);
 
         await indexedDBService.update(OUTBOX, {
+            ...stamp,
             kind: 'settings', settings: settingsMap, ts: Date.now(), status: 'pending'
         });
+        for (const e of stalePending) await _deleteQuiet(e.key);
     },
 
     /**
@@ -275,21 +404,23 @@ export const MainSyncStore = {
      * reemplaza cualquier intento pendiente o muerto del mismo cierre.
      */
     async enqueuePayrollClosure(closure) {
+        const stamp = ownerStamp();
         const closureId = String(closure?.id || '').trim();
         if (!closureId) throw new TypeError('Payroll closure id is required');
-        const all = await _getAll();
+        const all = await _getAll(stamp);
         const stale = all.filter(entry => entry &&
             entry.kind === 'payrollClosure' &&
             entry.closureId === closureId &&
             (entry.status === 'pending' || entry.status === 'dead'));
-        for (const entry of stale) await _deleteQuiet(entry.key);
         await indexedDBService.update(OUTBOX, {
+            ...stamp,
             kind: 'payrollClosure',
             closureId,
             closure,
             ts: Date.now(),
             status: 'pending'
         });
+        for (const entry of stale) await _deleteQuiet(entry.key);
     },
 
     /**
@@ -300,7 +431,8 @@ export const MainSyncStore = {
      * gatear el drenado sin depender del estado en vivo en ese momento futuro.
      */
     async enqueueDelete(entity, id, schemaVersion, opts = {}) {
-        const all = await _getAll();
+        const stamp = ownerStamp();
+        const all = await _getAll(stamp);
         const dup = all.some(e => e && e.kind === 'delete' && e.status === 'pending' && e.entity === entity && e.id === id);
         if (dup) return;
 
@@ -309,6 +441,7 @@ export const MainSyncStore = {
         // el ts del BORRADO (no el del flush) — el LWW necesita el momento real
         // para que una edición posterior pueda revivir al empleado.
         const entry = {
+            ...stamp,
             kind: 'delete', entity, id, schemaVersion, ts: Date.now(), status: 'pending'
         };
         if (Number.isFinite(opts.deletedAt)) entry.deletedAt = opts.deletedAt;
@@ -342,6 +475,8 @@ export const MainSyncStore = {
      *   vivo — este módulo no lee `state`/`globalThis` directamente.
      */
     async flush(guards) {
+        if (!canDrainOwner() || globalThis.navigator?.onLine === false) return;
+        const generationAtStart = _purgeGeneration;
         if (_flushing) return; // otro flush ya está en vuelo — evita duplicar subidas
         if (!guards.hasSession() || guards.isApplyingRemote() || guards.isPaused()) return;
 
@@ -353,7 +488,9 @@ export const MainSyncStore = {
                 // logout, pausa o una aplicación remota iniciada en la espera.
                 if (!guards.hasSession() || guards.isApplyingRemote() || guards.isPaused()) return false;
 
-                const generationAtStart = _purgeGeneration; // JD-F5: foto de la generación
+                if (generationAtStart !== _purgeGeneration || !canDrainOwner()) return false;
+                const canContinue = () => generationAtStart === _purgeGeneration
+                    && canDrainOwner() && guards.hasSession() && !guards.isPaused() && !guards.isApplyingRemote();
                 const all = await _getAll();
                 const pending = all
                     .filter(e => e && e.status === 'pending')
@@ -363,11 +500,18 @@ export const MainSyncStore = {
                 // viajan en una sola transacción, en su lugar de la cola. Si el
                 // lote falla, esas entradas siguen el camino normal de a una,
                 // así el reintento y el error quedan en la fecha que falla.
+                if (!canContinue()) return false;
+                cancelRetry();
                 let retryOneByOneUntil = -1;
                 for (let index = 0; index < pending.length; index++) {
                     // JD-F5: si hubo una purga desde que arrancó este flush, la
                     // lista en memoria es stale — cortar sin subir nada más.
-                    if (generationAtStart !== _purgeGeneration) break;
+                    if (!canContinue()) break;
+                    const entry = pending[index];
+                    if (entry.retryAt > Date.now()) {
+                        scheduleRetry(entry.retryAt, guards, generationAtStart);
+                        break;
+                    }
                     const group = index > retryOneByOneUntil ? _dailyBatchAt(pending, index, guards) : [];
                     if (group.length >= 2) {
                         try {
@@ -375,26 +519,49 @@ export const MainSyncStore = {
                                 dateKey: e.dateKey, records: e.records, scope: e.scope || null
                             })));
                         } catch (err) {
+                            // La sesión puede cambiar mientras responde el lote.
+                            if (!canContinue()) break;
                             console.warn(`⚠️ Subida agrupada de ${group.length} fecha(s) falló; se reintenta fecha por fecha:`, err);
                             retryOneByOneUntil = index + group.length - 1;
                         }
                         if (retryOneByOneUntil < index) {
                             for (const e of group) {
-                                await _deleteQuiet(e.key);
-                                guards.onCloudResult(true, null, e);
+                                if (!canContinue()) return false;
+                                try { await indexedDBService.delete(OUTBOX,e.key); }
+                                catch (error) {
+                                    if (canContinue()) {
+                                        guards.onCloudResult(false,error,e);
+                                        scheduleRetry(Date.now()+5000,guards,generationAtStart);
+                                    }
+                                    return false;
+                                }
+                                if (canContinue()) guards.onCloudResult(true, null, e);
                             }
                             index += group.length - 1;
                             continue;
                         }
                     }
 
-                    const entry = pending[index];
-                    const cloudCall = _resolveCloudCall(entry, guards);
+                    const cloudCall = _resolveCloudCall(entry, guards, canContinue);
                     if (!cloudCall) continue; // diferido (watermark/schemaVersion) — no es un fallo
 
                     try {
                         await cloudCall();
-                        await _deleteQuiet(entry.key);
+                        if (!canContinue()) break;
+                        if (entry.kind === 'payrollClosureBundle' && entry.revision) {
+                            const removed = await indexedDBService.atomicMutate(OUTBOX, entry.key, current => {
+                                const same = canContinue() && current?.revision === entry.revision
+                                    && current.ownerUid === entry.ownerUid;
+                                return {write:false, remove:same, value:same};
+                            });
+                            if (!removed) {
+                                if (canContinue()) scheduleRetry(Date.now()+5000, guards, generationAtStart);
+                                break;
+                            }
+                        } else {
+                            await indexedDBService.delete(OUTBOX,entry.key);
+                            if (!canContinue()) break;
+                        }
                         // El 3er argumento (entry) es sólo CONTEXTO para que el caller
                         // decida qué hacer según el `kind` — MainSyncStore no conoce esa
                         // lógica de negocio (toasts, eventos de UI), sólo la reenvía.
@@ -404,6 +571,7 @@ export const MainSyncStore = {
                         // intento y guarda lastError. Un error PERMANENTE (permisos,
                         // argumento inválido) dead-letterea de inmediato sin gastar los
                         // MAX_FLUSH_ATTEMPTS — nunca se va a resolver reintentando.
+                        if (!canContinue()) break;
                         guards.onCloudResult(false, err, entry);
                         // R2-5 (ronda 2): si hubo una purga mientras esta entrada
                         // estaba en vuelo, NO re-escribirla — el update la
@@ -411,7 +579,24 @@ export const MainSyncStore = {
                         // flush subiría exactamente lo que la purga debía impedir.
                         if (generationAtStart !== _purgeGeneration) break;
                         const next = nextEntryState(entry, err, MAX_FLUSH_ATTEMPTS);
-                        await indexedDBService.update(OUTBOX, { ...entry, ...next });
+                        if (entry.ownerUid) {
+                            next.retryAt = next.status === 'pending'
+                                ? Date.now() + retryDelays[next.attempts - 1] : 0;
+                            const saved = await indexedDBService.atomicMutate(OUTBOX, entry.key, current => {
+                                if (!canContinue() || !current || current.status !== 'pending' ||
+                                    current.ownerUid !== entry.ownerUid || current.ts !== entry.ts || current.revision !== entry.revision) {
+                                    return {write:false, value:null};
+                                }
+                                return {write:true, value:{...current, ...next}};
+                            });
+                            if (!saved) {
+                                if (canContinue()) scheduleRetry(Date.now()+5000, guards, generationAtStart);
+                                break;
+                            }
+                            if (saved.retryAt) scheduleRetry(saved.retryAt, guards, generationAtStart);
+                        } else {
+                            await indexedDBService.update(OUTBOX, { ...entry, ...next });
+                        }
                         if (next.status === 'dead') continue; // envenenada: la cola sigue con la próxima
                         break; // fallo transitorio: cortar el ciclo para no martillar la red
                     }
@@ -420,6 +605,7 @@ export const MainSyncStore = {
             });
         } finally {
             _flushing = false;
+            notifyQueueChange();
         }
     },
 
@@ -443,7 +629,8 @@ export const MainSyncStore = {
      * borrado antes de que llegara a propagarse.
      */
     async getUnconfirmedDailyDateKeys() {
-        const all = await _getAll();
+        // Una fecha sin dueño verificable tampoco se puede descartar.
+        const all = (await indexedDBService.getAll(OUTBOX) || []).filter(e => !e?.ownerUid || belongsToDataset(e));
         return new Set(
             all.filter(e => e && e.kind === 'daily' && (e.status === 'pending' || e.status === 'dead'))
                .map(e => e.dateKey)
@@ -462,7 +649,7 @@ export const MainSyncStore = {
     async clearAll() {
         // JD-F5: incrementar la generación ANTES de limpiar, para que un flush
         // en vuelo corte su iteración stale aunque el clear tarde o falle.
-        _purgeGeneration++;
+        bumpGeneration();
         try {
             await indexedDBService.clear(OUTBOX);
             return true;
@@ -480,12 +667,25 @@ export const MainSyncStore = {
      * @returns {Promise<number>} cuántas revivió
      */
     async requeueDeadEntries() {
+        const generation = _purgeGeneration;
         const all = await _getAll();
         let revived = 0;
         for (const e of all) {
             if (!e || e.status !== 'dead') continue;
             try {
-                await indexedDBService.update(OUTBOX, { ...e, status: 'pending', attempts: 0, lastError: null });
+                const reset = {status:'pending', attempts:0, lastError:null, retryAt:0};
+                if (e.ownerUid) {
+                    const saved = await indexedDBService.atomicMutate(OUTBOX, e.key, current => {
+                        if (generation !== _purgeGeneration || !canDrainOwner() ||
+                            current?.status !== 'dead' || current.ownerUid !== e.ownerUid || current.ts !== e.ts || current.revision !== e.revision) {
+                            return {write:false, value:null};
+                        }
+                        return {write:true, value:{...current, ...reset}};
+                    });
+                    if (!saved) continue;
+                } else {
+                    await indexedDBService.update(OUTBOX, {...e, ...reset});
+                }
                 revived++;
             } catch { /* noop */ }
         }

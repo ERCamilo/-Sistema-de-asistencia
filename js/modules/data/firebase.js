@@ -1,13 +1,13 @@
-import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
+import { initializeApp } from "https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js";
 // 🔇 Firebase Analytics desactivado (2026-05-17):
 // - No se usaba en la aplicación (variable nunca leída)
 // - Añadía ~70-100ms al arranque
 // - Bloqueado por Tracking Prevention en Edge/Brave (logs "ERR_BLOCKED_BY_CLIENT")
 // Para reactivarlo: descomentar el import y la línea `getAnalytics(app)` abajo.
-// import { getAnalytics } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-analytics.js";
-import { getFirestore, doc, getDoc as sdk_getDoc, getDocFromServer as sdk_getDocFromServer, setDoc as sdk_setDoc, updateDoc as sdk_updateDoc, deleteDoc as sdk_deleteDoc, collection, serverTimestamp, query as sdk_query, orderBy, limit, getDocs as sdk_getDocs, Timestamp, onSnapshot as sdk_onSnapshot, where, documentId, writeBatch as sdk_writeBatch, runTransaction as sdk_runTransaction, startAfter } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
-import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js";
-import { getStorage, ref, uploadString, getDownloadURL, deleteObject, getBlob } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-storage.js";
+// import { getAnalytics } from "https://www.gstatic.com/firebasejs/13.1.0/firebase-analytics.js";
+import { getFirestore, doc, getDoc as sdk_getDoc, getDocFromServer as sdk_getDocFromServer, setDoc as sdk_setDoc, updateDoc as sdk_updateDoc, deleteDoc as sdk_deleteDoc, collection, serverTimestamp, query as sdk_query, orderBy, limit, getDocs as sdk_getDocs, Timestamp, onSnapshot as sdk_onSnapshot, where, documentId, writeBatch as sdk_writeBatch, runTransaction as sdk_runTransaction, startAfter } from "https://www.gstatic.com/firebasejs/13.1.0/firebase-firestore.js";
+import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/13.1.0/firebase-auth.js";
+import { getStorage, ref, uploadString, getDownloadURL, deleteObject, getBlob } from "https://www.gstatic.com/firebasejs/13.1.0/firebase-storage.js";
 
 import { instrumentFirestore } from '../services/diagnostics/TrackedFirestore.js';
 import { firestoreTracker } from '../services/diagnostics/FirestoreTracking.js';

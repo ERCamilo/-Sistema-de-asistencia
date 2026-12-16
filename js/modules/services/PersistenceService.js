@@ -1,3 +1,4 @@
+import { captureOutboxDataset, ownerStamp, canDrainOwner, belongsToDataset, canQueueInterruptedDaily } from './OutboxOwner.js';
 import { createIntegrityRound } from './diagnostics/IntegrityDiagnostics.js';
 /**
  * 💾 PersistenceService.js - Central de Persistencia
@@ -229,6 +230,10 @@ const _pendingCloudLeaderDeletes = new Set();
 // ids pendientes y sus docs en Firestore quedarían huérfanos.
 // ─────────────────────────────────────────────────────────────────────────────
 
+let deleteStamp = null;
+function belongsToDeleteQueue() {
+    return !deleteStamp || belongsToDataset(deleteStamp);
+}
 const _PENDING_DELETES_LS_KEY = 'asistencia_pending_cloud_deletes';
 // Marca DEVICE-LOCAL del último INTENTO de snapshot automático (no se mirror-ea
 // a la nube, a diferencia de state.settings.lastSnapshotTimestamp). Frena la
@@ -237,13 +242,18 @@ const _SNAPSHOT_ATTEMPT_LS_KEY = 'asistencia_last_snapshot_attempt';
 
 function _persistDeleteQueues() {
     if (typeof localStorage === 'undefined') return;
+    if (!belongsToDeleteQueue()) return;
+    deleteStamp = ownerStamp();
     const data = {
+        ...deleteStamp,
         employees: [..._pendingCloudDeletes],
         positions: [..._pendingCloudPositionDeletes],
         leaders:   [..._pendingCloudLeaderDeletes]
     };
     const total = data.employees.length + data.positions.length + data.leaders.length;
     try {
+        const previous = localStorage.getItem(_PENDING_DELETES_LS_KEY);
+        if (previous && !belongsToDataset(JSON.parse(previous))) return;
         if (total === 0) {
             localStorage.removeItem(_PENDING_DELETES_LS_KEY);
         } else {
@@ -261,6 +271,8 @@ export function loadDeleteQueuesFromStorage() {
         const raw = localStorage.getItem(_PENDING_DELETES_LS_KEY);
         if (!raw) return;
         const data = JSON.parse(raw);
+        if (!belongsToDataset(data)) return;
+        deleteStamp = ownerStamp();
         (data.employees || []).forEach(id => { if (id) _pendingCloudDeletes.add(String(id)); });
         (data.positions || []).forEach(id => { if (id) _pendingCloudPositionDeletes.add(String(id)); });
         (data.leaders   || []).forEach(id => { if (id) _pendingCloudLeaderDeletes.add(String(id)); });
@@ -433,6 +445,7 @@ export function clearPendingCloudPositionDeletes() {
  * @returns {Promise<boolean>} true si TODO se purgó; false si el outbox falló
  */
 export async function purgeAllPendingCloudWrites() {
+    deleteStamp = null;
     _pendingCloudDeletes.clear();
     _pendingCloudPositionDeletes.clear();
     _pendingCloudLeaderDeletes.clear();
@@ -469,6 +482,7 @@ async function _drainDeleteSet(set, repo) {
     const failed = [];
     for (const id of ids) {
         try {
+            if (!canDrainOwner() || !belongsToDeleteQueue()) { failed.push(id); continue; }
             await repo.deleteOne(id);
         } catch (e) {
             console.error(`⚠️ Error borrando doc cloud ${id}, re-encolando:`, e);
@@ -488,7 +502,7 @@ async function _drainDeleteSet(set, repo) {
  * para cuando la cuenta migre. Sin sesión, noop total.
  */
 async function _drainPendingCloudDeletes() {
-    if (!globalThis.currentUser) return;
+    if (!globalThis.currentUser || !canDrainOwner() || !belongsToDeleteQueue()) return;
     const v = state?.settings?.schemaVersion;
     const vNum = typeof v === 'number' ? v : 0;
 
@@ -521,7 +535,7 @@ function _mainSyncGuards() {
         // outbox (encolada aparte en _executeSave, sin gate de watermark) YA
         // las escribe por su cuenta; sin este flag se subirían dos veces.
         saveMirror: (snapshot) => FirebaseService.saveFullState(snapshot, { skipEntities: true }),
-        saveDaily: (dateKey, records, scope) => FirebaseService.saveDailyAttendance(dateKey, records, { scope }),
+        saveDaily: (dateKey, records, scope) => FirebaseService.saveDailyAttendance(dateKey, records, { scope, requireTransaction: true }),
         saveDailyBatch: (items) => FirebaseService.saveDailyAttendanceBatch(items),
         saveEntities: (employees, positions, leaders, schemaVersion) => FirebaseService.saveEntities(employees, positions, leaders, schemaVersion),
         // Fase 2B U2: settings viaja por su propio kind del outbox
@@ -530,6 +544,7 @@ function _mainSyncGuards() {
         // FirebaseService.saveSettings ya es un full-replace LWW por
         // dispositivo.
         saveSettings: (settingsMap) => FirebaseService.saveSettings(settingsMap),
+        saveLoanLedger: (ledger, uid) => EmployeeRepository.saveLoanLedger(ledger, uid),
         savePayrollEmployees: async (employees, schemaVersion) => {
             if (Number(schemaVersion) < 2) {
                 throw new TypeError('Unsupported payroll employee schema');
@@ -561,7 +576,7 @@ function _mainSyncGuards() {
         // al outbox reporta a SaveOutcomeNotifier. Los anillos de asistencia
         // confirman de inmediato con la subida 'daily' o con 'mirror'.
         onCloudResult: (ok, err, entry) => {
-            saveOutcomeNotifier.recordCloudResult(ok);
+            saveOutcomeNotifier.recordCloudResult(ok, entry);
             if (entry?.kind === 'mirror' || entry?.kind === 'daily') {
                 globalThis.eventBus?.emit?.('sync:mirror-result', { ok });
             }
@@ -615,6 +630,7 @@ export async function drainMainSyncOutboxUntilEmpty({ maxAttempts = 12, delayMs 
         let pending;
         try {
             pending = await MainSyncStore.pendingCount();
+            if (pending === 0 && await MainSyncStore.deadCount() > 0) return false;
         } catch (e) {
             console.warn('⚠️ drainMainSyncOutboxUntilEmpty: no se pudo leer pendingCount:', e);
             return false;
@@ -643,8 +659,20 @@ export async function drainMainSyncOutboxUntilEmpty({ maxAttempts = 12, delayMs 
  * algo que ya falló varias veces.
  */
 export async function retryFailedCloudSync() {
+    const current = MainSyncStore.captureSession();
     await MainSyncStore.requeueDeadEntries();
-    return drainMainSyncOutbox();
+    if (!current()) return {verified:false};
+    const guards = _mainSyncGuards();
+    const observe = guards.onCloudResult;
+    let confirmed = 0;
+    guards.onCloudResult = (ok, error, entry) => {
+        if (ok && current()) confirmed++;
+        observe(ok, error, entry);
+    };
+    const drained = await MainSyncStore.flush(guards);
+    if (!current() || drained !== true) return {verified:false};
+    const totals = await MainSyncStore.summary();
+    return current() ? {...totals,confirmed,verified:true} : {verified:false};
 }
 
 // 🔘 U12: cablear el botón "Reintentar" del toast honesto (SaveOutcomeNotifier)
@@ -669,6 +697,7 @@ saveOutcomeNotifier.setCloudRetryHandler(retryFailedCloudSync);
  * cola legacy — sólo la LEE (getPendingCloud*Deletes ya devuelve copias).
  */
 function _seedMainSyncOutboxFromLegacyDeletes() {
+    if (!belongsToDeleteQueue()) return;
     const schemaVersion = state?.settings?.schemaVersion;
     getPendingCloudDeletes().forEach(id =>
         MainSyncStore.enqueueDelete('employee', id, schemaVersion).catch(() => { /* noop, ya está en la cola legacy */ })
@@ -695,7 +724,12 @@ export const syncFirebaseMirrorDebounced = (function() {
     });
     const cadence = createMirrorCadence({
         intervalMs: () => getMirrorCadenceMs(state?.settings?.mirrorCadence),
-        emit: (snapshot) => MainSyncStore.enqueueMirror(snapshot).then(flushOutbox),
+        emit: ({snapshot, stamp}) => {
+            const write = 'ownerUid' in stamp
+                ? MainSyncStore.enqueueMirror(snapshot, stamp)
+                : MainSyncStore.enqueueMirror(snapshot);
+            return write.then(flushOutbox);
+        },
         onError: (e) => console.warn('⚠️ Error encolando el mirror diferido:', e)
     });
 
@@ -703,7 +737,7 @@ export const syncFirebaseMirrorDebounced = (function() {
         // El guard de DataOps va ANTES del gate: una operación destructiva no
         // puede dejar un trailing que repueble el outbox después de la purga.
         if (isDataOperationInProgress()) return Promise.resolve(false);
-        return cadence.offer(state, options).catch(e => {
+        return cadence.offer({snapshot: state, stamp: {...options.receipt,...ownerStamp()}}, options).catch(e => {
             console.warn('⚠️ Error encolando el mirror:', e);
             return false;
         });
@@ -714,7 +748,7 @@ export const syncFirebaseMirrorDebounced = (function() {
         // Mantener el drenado inmediato histórico aunque no haya trailing. Si
         // sí lo hay, su emit vuelve a drenar DESPUÉS de encolarlo.
         const draining = flushOutbox();
-        const pending = arguments.length > 0 ? cadence.flush(state) : cadence.flush();
+        const pending = arguments.length > 0 ? cadence.flush({snapshot: state, stamp: ownerStamp()}) : cadence.flush();
         return Promise.all([pending, draining]).then(([emitted]) => emitted).catch(e => {
             console.warn('⚠️ Error vaciando el mirror pendiente:', e);
             return false;
@@ -993,8 +1027,14 @@ export function saveApplicationData(options = {}) {
     // (immediate/clearFirst/skipValidation/force) siguen la última llamada (no
     // deben arrastrarse: p.ej. un clearFirst previo no debe colarse en un save
     // de asistencia), pero `announce` y las FECHAS sí son pegajosos.
+    const previousNotice = _pendingSaveOptions.notice;
     const _prevAnnounce = _pendingSaveOptions.announce;
+    const loans = new Set([...(_pendingSaveOptions.loanEmployeeIds || []), ...(options.loanEmployeeIds || [])]);
     _pendingSaveOptions = mergeSaveObservation({ ...options }, _pendingSaveOptions, observationContext);
+    if (loans.size) {
+        _pendingSaveOptions.loanEmployeeIds = [...loans];
+        _pendingSaveOptions.requireLocalSuccess = true;
+    }
     if (_pendingDates.size > 0) {
         _pendingSaveOptions.dateKeys = [..._pendingDates];
         delete _pendingSaveOptions.dateKey; // canal unificado: _executeSave lee dateKeys
@@ -1007,7 +1047,7 @@ export function saveApplicationData(options = {}) {
         // síncrono con la acción del usuario. La escritura local completa puede
         // tardar ~1s; sin esto el usuario no ve nada durante ese tiempo.
         if (state.isDataLoaded && !globalThis._isApplyingRemoteData) {
-            saveOutcomeNotifier.recordSaveStarted({
+            _pendingSaveOptions.notice = saveOutcomeNotifier.recordSaveStarted({
                 label: typeof options.announce === 'string' ? options.announce : null
             });
         }
@@ -1016,6 +1056,7 @@ export function saveApplicationData(options = {}) {
         // conservar la etiqueta para que el guardado colapsado igual reporte su
         // resultado. NO se re-dispara recordSaveStarted (ya corrió en la 1ra).
         _pendingSaveOptions.announce = _prevAnnounce;
+        _pendingSaveOptions.notice = previousNotice;
     }
 
     // ⚡ Immediate-save mode: bypass the 300ms debounce for critical operations
@@ -1126,6 +1167,14 @@ async function _persistLocalState(options = {}) {
             // ese estado provisional a localStorage ('asistencia-data') vía
             // dataService.saveAll() corrompería el respaldo local legítimo.
             if (isDatasetMutationIsolationInProgress()) return false;
+            if (error?.code === 'stale-intent' || options.__datasetEpoch < _datasetEpochRef.value
+                || (options.__dailyIntent && !options.__dailyIntent.valid())
+                || (options.__loanIntent && !options.__loanIntent.valid())) return false;
+            // Al reabrir se prefiere IndexedDB. Una copia secundaria no confirma el commit.
+            if (options.__dailyIntent || options.__loanIntent) {
+                NotificationSystem.error('No se pudo confirmar el guardado. Conserva la edición y vuelve a intentar.');
+                return false;
+            }
             const errorName = error?.name || '';
             const errorMessage = error?.message || 'Error desconocido';
 
@@ -1150,6 +1199,26 @@ async function _persistLocalState(options = {}) {
         localOk = fallbackOk === true;
     }
     return localOk;
+}
+
+function captureDailySnapshots(options) {
+    const snapshots = [];
+    const _dailyDateKeys = Array.isArray(options.dateKeys)
+        ? options.dateKeys.filter(Boolean)
+        : (options.dateKey ? [options.dateKey] : []);
+    const _dailyScope = peekEntityScope();
+    for (const dk of _dailyDateKeys) {
+        const dayRecords = {};
+        const suffixes = [`-${dk}`, `_${dk}`];
+        Object.entries(state.attendance).forEach(([key, record]) => {
+            if (suffixes.some(s => key.endsWith(s)) && entityInScope(record, _dailyScope)) {
+                dayRecords[key] = record;
+            }
+        });
+        if (!Object.keys(dayRecords).length) continue;
+        snapshots.push({date:dk, records:JSON.parse(JSON.stringify(dayRecords)), scope:{..._dailyScope}});
+    }
+    return snapshots;
 }
 
 async function _executeSave(options = {}) {
@@ -1198,15 +1267,16 @@ async function _executeSave(options = {}) {
     // M2: tras «Desconectar y restaurar», nada sube hasta que el usuario decide
     // al volver a iniciar sesión (DetachedRestoreGuard).
     const _detachedRestorePending = isDetachedRestoreSyncBlocked();
-    const _canSyncFirebase = globalThis.currentUser
+    const _cloudTime = state._lastKnownCloudUpdatedAt || 0;
+    // Already set in saveApplicationData(); reflects when save was requested.
+    const _localTime = state.settings?.localUpdatedAt || 0;
+    const _canSyncFirebase = !!globalThis.currentUser
+        && canDrainOwner()
         && !globalThis._isApplyingRemoteData
         && !isDataOperationInProgress()
         && !_isPausedEffective
         && !options.localOnly
         && !_detachedRestorePending;
-    const _cloudTime = state._lastKnownCloudUpdatedAt || 0;
-    // Already set in saveApplicationData(); reflects when save was requested.
-    const _localTime = state.settings?.localUpdatedAt || 0;
     const _hasOutgoingConflict = _canSyncFirebase
         && !options.force
         && _cloudTime > _localTime + OUTGOING_CONFLICT_GRACE_MS;
@@ -1219,8 +1289,66 @@ async function _executeSave(options = {}) {
 
     let _localOk = true;
     let _localConfirmed = false;
+    const interruptedSave = !globalThis.currentUser && canQueueInterruptedDaily()
+        && !globalThis._isApplyingRemoteData && !isDataOperationInProgress()
+        && !_isPausedEffective && !options.localOnly && !_detachedRestorePending
+        && !_localDataWipeInProgress && !state._outgoingConflictReviewPending;
+    const initialOwner = ownerStamp();
+    const sameDataset = captureOutboxDataset();
+    const epoch = _datasetEpochRef.value;
+    const validIntent = () => sameDataset() && epoch === _datasetEpochRef.value
+        && !_localDataWipeInProgress && !isDatasetMutationIsolationInProgress()
+        && !isDataOperationInProgress() && !isDetachedRestoreSyncBlocked()
+        && !globalThis._isApplyingRemoteData && !(SYNC_PAUSE_ENABLED && isSyncPaused())
+        && !state._outgoingConflictReviewPending;
+    let dailySnapshots = [];
+    let loanLedgers = [];
+    let captureFailed = false;
+    if (_canSyncFirebase || interruptedSave) {
+        try { dailySnapshots = captureDailySnapshots(options); }
+        catch { captureFailed = true; }
+    }
+    if ((interruptedSave || (_canSyncFirebase && initialOwner.ownerUid)) && options.loanEmployeeIds?.length) {
+        const ids = new Set(options.loanEmployeeIds.map(String));
+        const scope = peekEntityScope();
+        try {
+            const employees = state.employees.filter(emp => ids.has(String(emp.id))
+                && !emp.deletedAt && entityInScope(emp,scope));
+            if (employees.length !== ids.size || !(Number(state.settings?.schemaVersion) >= 2)) {
+                captureFailed = true;
+            } else {
+                loanLedgers = employees.map(({id,projectId,updatedAt,loans,loanAgreements}) =>
+                    JSON.parse(JSON.stringify({id,projectId,updatedAt,loans,loanAgreements})));
+            }
+        } catch { captureFailed = true; }
+    }
+    // Los datos y su intención de envío comparten la transacción de IndexedDB.
+    // El propietario se captura antes del primer await y nunca se toma de otra sesión.
+    const protect = !!initialOwner.ownerUid && !_hasOutgoingConflict
+        && (interruptedSave || (_canSyncFirebase && (options.requireLocalSuccess || dailySnapshots.length > 0)));
+    if (protect) options = {...options,requireLocalSuccess:true};
+    const required = dailySnapshots.map(({date}) => 'daily:'+date);
+    required.push('entities','settings');
+    if (protect && state.useIndexedDB) {
+        required.push(...loanLedgers.map(ledger => 'loanLedger:'+ledger.id));
+    }
+    if (!(state.settings?.schemaVersion >= 3)) required.push('mirror');
+    const receiptId = options.announce && _canSyncFirebase && initialOwner.ownerUid
+        ? saveOutcomeNotifier.trackSave({ownerUid:initialOwner.ownerUid,required,
+            valid:() => sameDataset() && epoch === _datasetEpochRef.value && canDrainOwner(),
+            started:options.notice}) : undefined;
+    const receipt = receiptId ? {receiptId} : {};
+    const makeIntent = entries => ({valid:validIntent, committed:false,
+        entries:entries.map(entry => ({...initialOwner,...receipt,...entry,ts:Date.now(),status:'pending'}))});
+    const dailyIntent = protect && dailySnapshots.length ? makeIntent(dailySnapshots.map(
+        ({date,records,scope}) => ({kind:'daily',dateKey:date,records,scope}))) : null;
+    const loanIntent = protect && loanLedgers.length
+        ? makeIntent(loanLedgers.map(ledger => ({kind:'loanLedger',ledger}))) : null;
+    const localOptions = dailyIntent || loanIntent
+        ? {...options,__dailyIntent:dailyIntent,__loanIntent:loanIntent} : options;
+    let queuedOffline;
     if (options.requireLocalSuccess) {
-        _localOk = await _persistLocalState(options);
+        _localOk = await _persistLocalState(localOptions);
         _localConfirmed = true;
         if (!_localOk && !globalThis._isApplyingRemoteData) {
             stateManager.batchSetState(() => {
@@ -1249,7 +1377,9 @@ async function _executeSave(options = {}) {
     // _cloudAttempted = ¿se está intentando escribir a la nube en este guardado?
     // Lo usa el toast honesto (SaveOutcomeNotifier) para saber si debe esperar
     // el resultado de la nube (verde/amarillo) o anunciar solo el local (verde).
-    const _cloudAttempted = _canSyncFirebase && !_hasOutgoingConflict &&
+    const _cloudAttempted = _canSyncFirebase && canDrainOwner() && sameDataset()
+        && (!protect || validIntent())
+        && belongsToDataset(initialOwner) && !_hasOutgoingConflict &&
         !isDatasetMutationIsolationInProgress() &&
         (!options.requireLocalSuccess || _localOk);
     if (_cloudAttempted) {
@@ -1263,40 +1393,8 @@ async function _executeSave(options = {}) {
         // procesan en UN _executeSave → un daily por fecha pero UN solo mirror/
         // entities/flush, en vez de N _executeSave (Judgment Day Ronda 2: N
         // llamadas immediate encolaban N mirrors completos = write amplification).
-        const _dailyDateKeys = Array.isArray(options.dateKeys)
-            ? options.dateKeys.filter(Boolean)
-            : (options.dateKey ? [options.dateKey] : []);
-        // F1.5 (ADR-008 slice 2) — dueño del payload saliente por día: el
-        // snapshot síncrono de EntityScope se captura AHORA (momento del
-        // guardado) y viaja en la entrada del outbox, para que el flush filtre
-        // con el scope DEL REMITENTE aunque el usuario cambie de proyecto
-        // antes de que la cola se vacíe. Flag OFF ⇒ scope disabled ⇒
-        // entityInScope es identidad (paridad legacy exacta).
-        const _dailyScope = peekEntityScope();
-        for (const dk of _dailyDateKeys) {
-            const dayRecords = {};
-            // Guion (-) y guion bajo (_): simétrico con IndexedDBService.saveState.
-            // Sin el guion bajo, un registro con esa clave se guardaría local
-            // pero jamás se encolaría a la nube (el mirror excluye attendance).
-            const suffixes = [`-${dk}`, `_${dk}`];
-            Object.entries(state.attendance).forEach(([key, record]) => {
-                if (suffixes.some(s => key.endsWith(s)) && entityInScope(record, _dailyScope)) {
-                    dayRecords[key] = record;
-                }
-            });
-            // Judgment Day ronda 2 (Juez A): mismo hueco async que JD#6 cerró
-            // para el mirror — enqueueDaily también hace await antes de
-            // escribir a IndexedDB, y dayRecords guardaba referencias PROXY
-            // (vivas) a state.attendance[key], no una copia. Clon con el
-            // mismo fallback defensivo que el mirror: si algo no serializa,
-            // subir la referencia viva es mejor que abortar el guardado local.
-            let _dayRecords = dayRecords;
-            try {
-                _dayRecords = JSON.parse(JSON.stringify(dayRecords));
-            } catch (e) {
-                console.warn('⚠️ No se pudo clonar la asistencia diaria para la nube; se sube la referencia viva:', e);
-            }
-            _outboxEnqueues.push(MainSyncStore.enqueueDaily(dk, _dayRecords, _dailyScope));
+        for (const {date, records, scope} of dailyIntent?.committed ? [] : dailySnapshots) {
+            _outboxEnqueues.push(MainSyncStore.enqueueDaily(date, records, scope, ...(receiptId ? [receiptId] : [])));
         }
         // Foto INMUTABLE capturada AHORA — MainSyncStore coalesce a una sola
         // entrada 'mirror' pendiente (la última gana). Judgment Day #6:
@@ -1325,9 +1423,9 @@ async function _executeSave(options = {}) {
             sanitizeExportConfig(_mirrorSnapshot);
             delete _mirrorSnapshot.exportConfig; // idempotent if helper already did, ensures no live mutation path missed
         }
-        _outboxEnqueues.push(syncFirebaseMirrorDebounced(_mirrorSnapshot, {
-            force: options.forceMirror || options.awaitOutboxEnqueue
-        }));
+        const mirrorReady = syncFirebaseMirrorDebounced(_mirrorSnapshot, {
+            receipt, force: options.forceMirror || options.awaitOutboxEnqueue
+        });
 
         // Judgment Day / Fase 2 U1: las entidades (empleados/puestos/líderes) se
         // encolan APARTE del mirror — mismo snapshot ya clonado (_mirrorSnapshot),
@@ -1336,10 +1434,14 @@ async function _executeSave(options = {}) {
         // y edita un préstamo ya no queda atrapado detrás de "la nube parece más
         // nueva" — cada entidad se mergea fino por su propio updatedAt.
         _outboxEnqueues.push(MainSyncStore.enqueueEntities(
-            _mirrorSnapshot.employees || [],
+            // El libro ya tiene su propio acuse. No reenviar la ficha completa del prestatario.
+            loanIntent?.committed
+                ? (_mirrorSnapshot.employees || []).filter(e => !loanLedgers.some(l => l.id === e.id))
+                : _mirrorSnapshot.employees || [],
             _mirrorSnapshot.positions || [],
             _mirrorSnapshot.leaders || [],
-            _mirrorSnapshot.settings?.schemaVersion
+            _mirrorSnapshot.settings?.schemaVersion, ...(loanIntent?.committed
+                ? [receiptId,loanLedgers.map(l => l.id)] : receiptId ? [receiptId] : [])
         ));
 
         // Fase 2B U2: settings (preferencias del dispositivo) también viaja
@@ -1347,14 +1449,20 @@ async function _executeSave(options = {}) {
         // kind del outbox, sin gate de watermark (FirebaseService.saveSettings
         // ya es un full-replace LWW por dispositivo). Reusa el mismo
         // _mirrorSnapshot ya clonado, sin re-serializar.
-        _outboxEnqueues.push(MainSyncStore.enqueueSettings(_mirrorSnapshot.settings || {}));
+        _outboxEnqueues.push(MainSyncStore.enqueueSettings(_mirrorSnapshot.settings || {}, ...(receiptId ? [receiptId] : [])));
 
         // Disparar el drenado recién DESPUÉS de que las entradas terminen de
         // encolarse (evita la carrera de que flush() lea el outbox antes de
         // que el enqueue haya escrito) — pero sin `await` acá: el guardado
         // LOCAL (más abajo) nunca debe esperar a la nube.
-        const _outboxReady = Promise.all(_outboxEnqueues)
-            .catch(e => console.warn('⚠️ Error encolando al outbox:', e));
+        // El espejo puede esperar a la red. Un guardado protegido solo necesita
+        // esperar las escrituras locales de la cola antes de liberar el borrador.
+        const localQueueReady = Promise.allSettled(_outboxEnqueues).then(results => {
+            const failed = results.some(result => result.status === 'rejected');
+            if (failed) console.warn('⚠️ No se pudo completar el encolado local');
+            return !failed;
+        });
+        const _outboxReady = Promise.all([localQueueReady, mirrorReady]);
         _outboxReady.finally(() => {
             MainSyncStore.flush(_mainSyncGuards()).catch(e =>
                 console.warn('⚠️ Error vaciando la bandeja de pendientes cloud:', e)
@@ -1366,6 +1474,10 @@ async function _executeSave(options = {}) {
         // 0 y "drena" en falso. Encolar es una escritura LOCAL a IndexedDB;
         // esperar esto NO es esperar a la nube.
         if (options.awaitOutboxEnqueue) await _outboxReady;
+        if (protect || options.awaitOutboxEnqueue || receiptId) {
+            const complete = await localQueueReady;
+            if (!complete || captureFailed || (protect && !validIntent())) queuedOffline = false;
+        }
 
         // 2.b Drenar la cola de borrados pendientes en la nube.
         // Ocurre solo si schemaVersion >= 2 (cuentas migradas). Es seguro
@@ -1403,7 +1515,30 @@ async function _executeSave(options = {}) {
     // 💾 Persistencia Local. Guarded operations already completed this
     // step before any cloud enqueue; ordinary saves retain the legacy order.
     if (!_localConfirmed) {
-        _localOk = await _persistLocalState(options);
+        _localOk = await _persistLocalState(localOptions);
+    }
+
+    // Si Auth cayó o regresó durante la escritura, conservar la intención de A.
+    // El fallback cubre localStorage y adaptadores sin transacción conjunta.
+    if (protect && !_cloudAttempted && _localOk && (dailySnapshots.length || loanLedgers.length || captureFailed)) {
+        queuedOffline = false;
+        if (validIntent()) {
+            const results = await Promise.allSettled([
+                ...(dailyIntent?.committed ? [] : dailySnapshots).map(({date,records,scope}) =>
+                    MainSyncStore.enqueueDaily(date, records, scope)),
+                ...(loanIntent?.committed ? [] : loanLedgers).map(ledger => MainSyncStore.enqueueLoanLedger(ledger))
+            ]);
+            queuedOffline = validIntent() && !captureFailed && results.every(result => result.status === 'fulfilled');
+            if (queuedOffline && canDrainOwner() && globalThis.currentUser?.uid === initialOwner.ownerUid) {
+                MainSyncStore.flush(_mainSyncGuards()).catch(() => console.warn('Envío pendiente tras reconectar'));
+            }
+        }
+    }
+    if ((dailyIntent?.committed || loanIntent?.committed) && typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('sa:outbox-change'));
+    }
+    if (_localOk && (queuedOffline === false || captureFailed)) {
+        NotificationSystem.error('Cambios guardados localmente. No se pudo asegurar su envío. Revisa la sincronización.');
     }
 
     // 💬 Toast HONESTO del resultado (solo si el caller lo pidió con announce).
@@ -1413,7 +1548,8 @@ async function _executeSave(options = {}) {
     // detalle: el spinner de la fase 0 no puede quedarse colgado).
     if (options.announce && !globalThis._isApplyingRemoteData) {
         const _label = typeof options.announce === 'string' ? options.announce : null;
-        saveOutcomeNotifier.recordLocalResult({ localOk: _localOk, cloudExpected: _cloudAttempted, label: _label });
+        saveOutcomeNotifier.recordLocalResult({ localOk: _localOk, cloudExpected: _cloudAttempted,
+            label: _label, receiptId, started:options.notice, queuedOffline });
     }
 
     // 📡 Emitir evento de guardado
@@ -1421,7 +1557,8 @@ async function _executeSave(options = {}) {
         globalThis.eventBus.emit('data:saved', { timestamp: Date.now() });
     }
 
-    return { localOk: _localOk, cloudRequested: _cloudAttempted };
+    return { localOk: _localOk, cloudRequested: _cloudAttempted,
+        ...(queuedOffline === undefined ? {} : { queuedOffline }) };
 }
 
 /**

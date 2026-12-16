@@ -110,6 +110,8 @@ export class Notification {
         const variantClass = this.variant ? ` notification-${this.variant}` : '';
         this.element.className = `notification notification-${this.type}${variantClass} notification-enter`;
         this.element.dataset.type = this.type;
+        this.element.setAttribute('role', this.type === 'error' ? 'alert' : 'status');
+        this.element.setAttribute('aria-atomic', 'true');
 
         this.element.innerHTML = this.variant === 'update' ? this._renderUpdateMarkup() : `
             <div class="notification-icon-wrapper">
@@ -255,6 +257,8 @@ export class Notification {
         // Actualizar visualmente
         this.element.classList.add('notification-updating');
         this.element.dataset.type = this.type;
+        this.element.setAttribute('role', this.type === 'error' ? 'alert' : 'status');
+        this.element.setAttribute('aria-atomic', 'true');
         
         // Cambiar clases de tipo
         const typeClasses = ['success', 'error', 'warning', 'info', 'loading'].map(t => `notification-${t}`);

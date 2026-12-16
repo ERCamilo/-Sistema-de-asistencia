@@ -7,7 +7,6 @@ import {
     ReceiptActionError,
     receiptStoragePath,
     restoreReceipt,
-    supersededVersion,
 } from "./receipt-actions.js";
 
 const FIREBASE_API_KEY = "AIzaSyDF8sJaHAMx4mRqMWo_J6Cpd6_ZjIc4jYA";
@@ -188,6 +187,19 @@ Deno.serve(async (request: Request) => {
                 .eq("transaction_id", txId)
                 .maybeSingle();
             if (lookupError) throw lookupError;
+            if (body.uploadToken) {
+                const path = receiptStoragePath(uid, txId, body.uploadToken);
+                if (receipt?.storage_path !== path) {
+                    const { data: archived, error } = await supabase.from("petty_cash_receipt_versions")
+                        .select("transaction_id,storage_bucket,storage_path,mime_type,file_size_bytes,uploaded_at,deleted_at")
+                        .eq("firebase_uid",uid).eq("transaction_id",txId).eq("storage_path",path).maybeSingle();
+                    if (error) throw error;
+                    if (!archived || archived.deleted_at) return respond({ok:false,error:"RECEIPT_NOT_FOUND"},404);
+                    const signed = await supabase.storage.from(archived.storage_bucket).createSignedUrl(path,600);
+                    if (signed.error) throw signed.error;
+                    return respond({ok:true,archived:true,receipt:archived,signedUrl:signed.data.signedUrl});
+                }
+            }
             if (!receipt) return respond({ ok: false, error: "RECEIPT_NOT_FOUND" }, 404);
             if (isReceiptDeleted(receipt)) return respond({ ok: false, error: "RECEIPT_DELETED" }, 404);
 
@@ -202,6 +214,7 @@ Deno.serve(async (request: Request) => {
             return respond({ ok: false, error: "INVALID_ACTION" }, 400);
         }
 
+        if (!(Number(body.userConfirmedAt) > 0)) return respond({ok:false,error:"MISSING_RECEIPT_REVISION"},409);
         const file = parseReceiptFile(body.fileBase64 || body.imageBase64, body.mimeType);
         const requestedPageCount = body.pageCount == null ? null : Number(body.pageCount);
         if (
@@ -210,29 +223,28 @@ Deno.serve(async (request: Request) => {
         ) {
             return respond({ ok: false, error: "INVALID_PAGE_COUNT" }, 400);
         }
-        // Con uploadToken cada versión local tiene su propia ruta (el reintento de
-        // la misma versión es idempotente y reemplazar la foto no sobrescribe la
-        // anterior). Sin token (clientes anteriores) se mantiene la ruta estable.
-        const uploadToken = body.uploadToken == null ? null : String(body.uploadToken);
+        // Nunca sobrescribir un archivo anterior. Los clientes sin token reciben una
+        // ruta por contenido. Un reintento debe coincidir byte a byte con el objeto.
+        const digest = async (bytes: Uint8Array) => Array.from(new Uint8Array(
+            await crypto.subtle.digest("SHA-256", new Uint8Array(bytes))
+        ), b => b.toString(16).padStart(2,"0")).join("");
+        const uploadToken = body.uploadToken ? String(body.uploadToken) : await digest(file.binary);
         const storagePath = receiptStoragePath(uid, txId, uploadToken);
-        const previous = await receiptStore.getReceipt(uid, txId);
         const { error: uploadError } = await supabase.storage
             .from(BUCKET)
             .upload(storagePath, file.binary, {
                 contentType: file.mimeType,
-                upsert: true,
+                upsert: false,
                 cacheControl: "3600",
             });
-        if (uploadError) throw uploadError;
-
-        const now = new Date();
-        const archived = supersededVersion(previous, storagePath, now);
-        if (archived) {
-            const { error: archiveError } = await supabase
-                .from("petty_cash_receipt_versions")
-                .upsert(archived, { onConflict: "storage_bucket,storage_path", ignoreDuplicates: true });
-            if (archiveError) throw archiveError;
+        if (uploadError) {
+            const { data: stored, error } = await supabase.storage.from(BUCKET).download(storagePath);
+            if (error || !stored) throw uploadError;
+            if (await digest(new Uint8Array(await stored.arrayBuffer())) !== await digest(file.binary)) {
+                return respond({ ok:false, error:"RECEIPT_VERSION_CONFLICT" },409);
+            }
         }
+        const now = new Date();
         const row = buildUploadRow({
             uid,
             txId,
@@ -248,6 +260,9 @@ Deno.serve(async (request: Request) => {
             .upsert(row, { onConflict: "firebase_uid,transaction_id" })
             .select("transaction_id, storage_bucket, storage_path, mime_type, file_size_bytes, page_count, status, confirmed_at, uploaded_at")
             .single();
+        if (upsertError?.message.includes("RECEIPT_SUPERSEDED")) {
+            return respond({ok:false,error:"RECEIPT_SUPERSEDED"},409);
+        }
         if (upsertError) throw upsertError;
 
         return respond({ ok: true, path: `${BUCKET}/${storagePath}`, receipt });

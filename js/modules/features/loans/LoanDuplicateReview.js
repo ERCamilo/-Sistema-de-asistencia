@@ -257,7 +257,7 @@ export function dismissLoanDuplicateGroup(employeeId, key) {
             const selected = selections.get(item.loanId);
             group?.copies.forEach(copy => selected?.delete(copy.id));
         }
-        saveApplicationData({ immediate: true, announce: pair ? 'Se conservan ambos préstamos' : 'Marcado como registro real' });
+        saveApplicationData({ immediate: true, loanEmployeeIds:[emp.id], announce: pair ? 'Se conservan ambos préstamos' : 'Marcado como registro real' });
         rerender();
     } catch (error) {
         alertMsg(`❌ ${error.message}`);
@@ -303,7 +303,7 @@ export function voidSelectedLoanDuplicates() {
             alertMsg(`❌ ${error.message}`);
         }
         if (done > 0) {
-            saveApplicationData({ immediate: true, announce: `${done} registro${done === 1 ? '' : 's'} repetido${done === 1 ? '' : 's'} anulado${done === 1 ? '' : 's'}` });
+            saveApplicationData({ immediate: true, loanEmployeeIds:work.map(item=>item.employeeId), announce: `${done} registro${done === 1 ? '' : 's'} repetido${done === 1 ? '' : 's'} anulado${done === 1 ? '' : 's'}` });
         }
         rerender();
     };
@@ -345,7 +345,7 @@ export function deleteDuplicateLoanFromReview(employeeId, loanId) {
                 const current = findEmployee(employeeId);
                 if (!current) return;
                 resolveDuplicateByDeleting(current, loanId);
-                saveApplicationData({ immediate: true, announce: 'Préstamo repetido eliminado' });
+                saveApplicationData({ immediate: true, loanEmployeeIds:[emp.id], announce: 'Préstamo repetido eliminado' });
                 rerender();
             } catch (error) {
                 alertMsg(`❌ ${error.message}`);

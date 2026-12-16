@@ -54,6 +54,7 @@ export function isReceiptReadyForBackup(receipt, now = Date.now()) {
 // El servidor la usa como ruta física propia, así un reintento de la misma
 // versión es idempotente y reemplazar la foto no sobrescribe la anterior.
 export function receiptUploadToken(receipt) {
+    if (receipt?.originalId) return receipt.originalId;
     const confirmedAt = Math.trunc(Number(receipt?.userConfirmedAt) || 0);
     const size = Math.trunc(Number(receipt?.originalSize || receipt?.originalBlob?.size) || 0);
     return confirmedAt > 0 ? `v${confirmedAt}-${size}` : null;
@@ -144,7 +145,16 @@ export async function lookupReceiptBackup({
     });
 }
 
-export function isReceiptBackupVerified(result, txId) {
+export function isReceiptBackupVerified(result, txId, upload, expected) {
+    if (expected) {
+        const row = result?.receipt;
+        const path = [expected.ownerUid,txId,expected.token].join('/');
+        const sent = upload?.receipt;
+        return !!result?.signedUrl && !!sent?.uploaded_at && row?.uploaded_at === sent.uploaded_at
+            && row.transaction_id === txId && (!sent.transaction_id || sent.transaction_id === txId)
+            && (sent.storage_path || upload.path) === path && row.storage_path === path
+            && (!sent.storage_path || sent.storage_path === path);
+    }
     if (!result?.signedUrl) return false;
     const remoteTxId = result?.receipt?.transaction_id;
     return !remoteTxId || String(remoteTxId) === String(txId || '');

@@ -54,6 +54,11 @@ import { getActivePayrollSettings, getActiveDayHours } from './modules/features/
 import { computeAttendanceDetailEarnings, resolveAttendanceDetailRange } from './modules/features/attendance/AttendanceDetailEarnings.js';
 import { absorbIncomingMergeMarkers, persistDuplicateResolution } from './modules/features/employees/EmployeeDuplicateService.js';
 import { resetEntityScope, getScopedSidebarCounters } from './modules/features/projects/EntityProjectScope.js';
+import { canDrainOwner } from './modules/services/OutboxOwner.js';
+import { reviewLegacy, recoverDay } from './modules/services/LegacyAttendanceRecovery.js';
+import { legacySession } from './modules/services/LegacyAttendanceSession.js';
+import { retryFeedback } from './modules/services/SaveOutcomeNotifier.js';
+import { refreshQueueView } from './modules/services/SyncQueueView.js';
 import { MainSyncStore } from './modules/services/MainSyncStore.js';
 import { PayrollClosureLiveSync } from './modules/features/payroll/PayrollClosureLiveSync.js';
 import { startPayrollLiveSyncAfterOutboxDrain } from './modules/features/payroll/PayrollClosureLiveSyncStartup.js';
@@ -149,6 +154,7 @@ import { normalizeRegularHoursPerDay, resolveDailyTargetHours } from './modules/
 import { escapeHTML as _escapeHTML_split } from './modules/utils/Sanitize.js';
 // Local alias so the detail panel can use escapeHTML(...) without colliding
 // with any other escapeHTML helper defined later in this file.
+MainSyncStore.bindAuthOwner(() => auth.currentUser?.uid ?? null);
 const escapeHTML = _escapeHTML_split;
 import { formatCurrency } from './modules/utils/Formatters.js';
 
@@ -209,7 +215,7 @@ import {
     PettyCashTab, registerPettyCashGlobals, canCapturePettyCashReceipt,
     openReceiptCamera, pettyCashVoiceContext, prepareReceiptCapture,
     scanPettyCashDraftReceipt, savePettyCashMovementDraft,
-    openPettyCashVoiceMovement, discardPettyCashVoiceDraft
+    openPettyCashVoiceMovement, discardPettyCashVoiceDraft, uploadPendingReceipts, drainPendingReceiptDeletes
 } from './modules/features/pettycash/PettyCashUI.js';
 import { VoicePettyCashUI } from './modules/features/voice/VoicePettyCashUI.js';
 import { initBottomNav, watchMicPermission } from './modules/ui/navigation/BottomNav.js';
@@ -604,6 +610,13 @@ window.App.Sync = {
             return;
         }
         try {
+            const expectedUid = window.currentUser.uid;
+            const verifyOwner = () => {
+                if (!canDrainOwner() || auth.currentUser?.uid !== expectedUid) {
+                    throw new Error('La cuenta cambió durante la sincronización');
+                }
+            };
+            verifyOwner();
             SyncStatus.markSyncing();   // spinner del badge (dos flechas girando)
             state.syncStatus = 'syncing';
             render();
@@ -622,6 +635,7 @@ window.App.Sync = {
                 mergeAttendance: mergeAttendanceRecords
             });
 
+            verifyOwner();
             if (mergeResult.ok && mergeResult.merged) {
                 stateManager.batchSetState(() => {
                     state.employees = mergeResult.merged.employees.map(e => e instanceof Employee ? e : new Employee(e));
@@ -635,11 +649,23 @@ window.App.Sync = {
             }
 
             // 2. PUSH: Subir el estado combinado resultante a Firebase
+            verifyOwner();
             await FirebaseService.saveFullState(state);
+            verifyOwner();
             if (state.settingsActiveTab === 'data') {
                 state.snapshots = await FirebaseService.listSnapshots();
             }
 
+            const totals = await MainSyncStore.summary();
+            if (totals.pending || totals.failed || totals.unassigned) {
+                stateManager.batchSetState(() => {
+                    state.syncStatus = 'idle';
+                });
+                SyncStatus.clearError();
+                showNotification('Quedan cambios locales sin enviar. Revisa Sincronización.', 'warning');
+                render();
+                return;
+            }
             state.syncStatus = 'synced';
             SyncStatus.markSynced();    // apaga el spinner → ✓ al día
             showNotification('✅ Sincronización completa (datos combinados y actualizados)', 'success');
@@ -704,18 +730,25 @@ window.App.Sync = {
         // cambio que aún no llegó a la nube se perdería con la descarga (caso
         // #004 Wilmer, 2026-09-29).
         let pendingUploads = 0;
+        let uploading;
         try {
-            pendingUploads = await MainSyncStore.pendingCount();
-            if (pendingUploads > 0) {
-                const uploading = showNotification(`☁️ Subiendo ${pendingUploads} cambio(s) pendiente(s) antes de descargar...`, 'loading');
-                await drainMainSyncOutboxUntilEmpty().catch(() => {});
-                pendingUploads = await MainSyncStore.pendingCount();
-                uploading.update({
-                    message: pendingUploads ? `⚠️ ${pendingUploads} cambio(s) no se pudieron subir.` : '✅ Cambios pendientes subidos.',
-                    type: pendingUploads ? 'warning' : 'success', closable: true, duration: 5000
-                });
+            const before = await MainSyncStore.summary({forReplacement:true});
+            if (before.pending) {
+                uploading = showNotification('Subiendo cambios antes de descargar…', 'loading');
+                await drainMainSyncOutboxUntilEmpty();
             }
-        } catch (_) { /* sin outbox legible: se avisa igual con el texto general */ }
+            const after = await MainSyncStore.summary({forReplacement:true});
+            pendingUploads = after.pending + after.failed + after.unassigned;
+            uploading?.update({
+                message: pendingUploads ? 'Quedan cambios sin enviar.' : 'Cambios pendientes subidos.',
+                type: pendingUploads ? 'warning' : 'success', closable: true, duration: 5000
+            });
+        } catch {
+            const message = 'No se pudo comprobar la cola local. Se canceló el reemplazo para proteger tus cambios.';
+            if (uploading) uploading.update({message, type:'error', closable:true});
+            else showNotification(message, 'error');
+            return;
+        }
         const confirmed = await confirmDataOperation({
             title: '⚠️ Descargar y Reemplazar',
             flow: 'cloud-to-device',
@@ -4221,11 +4254,28 @@ window.openCuentasPorCobrar = () => {
 //   ❌ rojo   = error.
 //   🔌 rojo   = sin conexión a Internet.
 //   👤 gris   = sin sesión.
+let badgeQueue;
+let queueRequest = 0;
+function readBadgeQueue() {
+    return badgeQueue?.uid === window.currentUser?.uid && canDrainOwner()
+        ? badgeQueue?.summary || {unknown:true} : {unknown:true};
+}
+async function updateBadgeQueue() {
+    const request = ++queueRequest;
+    const uid = window.currentUser?.uid;
+    badgeQueue = null;
+    if (!uid) return;
+    const summary = await MainSyncStore.summary().catch(() => null);
+    if (request !== queueRequest || uid !== window.currentUser?.uid) return;
+    badgeQueue = {uid,summary};
+    SyncStatus.refresh();
+}
 window.renderSyncStatusBadgeForHeader = () => {
     // Sin sesión el badge DESAPARECE: no hay nada que sincronizar y el login
     // se hace desde el botón "Iniciar sesión" (avatar). Ver AuthHeaderTests.
     if (!window.currentUser) return '';
     const badge = renderSyncStatusBadge({
+        ...readBadgeQueue(),
         lastSyncedAt: SyncStatus.getLastSyncedAt(),
         hasError:     SyncStatus.hasError(),
         isSyncing:    SyncStatus.isSyncing(),
@@ -4258,6 +4308,7 @@ if (typeof window !== 'undefined') {
     // al que se entra por el avatar. Esto elimina el doble comportamiento
     // (abrir modal Y ejecutar acción en el mismo clic) que confundía.
     attachLiveBadge({
+        getQueue: readBadgeQueue,
         getAuth:          () => !!window.currentUser,
         getOnline:        () => typeof navigator !== 'undefined' ? navigator.onLine !== false : true,
         getUploadPaused:  () => SYNC_PAUSE_ENABLED && isSyncPaused(),
@@ -5506,26 +5557,107 @@ function AttendanceLayoutModal() {
     `;
 }
 
+let reviewingLegacy = false;
+window.syncCenterReviewLegacy = async () => {
+    if (reviewingLegacy) return;
+    reviewingLegacy = true;
+    try {
+        const api = legacySession(({day,count,projectId,account,voiceCount,verifyCount}) => confirmDataOperation({
+            title:'Confirmar asistencia del '+day,
+            flow:'device-to-cloud',
+            bullets:[
+                'Cuenta de destino: '+account+' · Obra: '+projectId,
+                'La cola antigua no identifica al dueño. Confirma que estos '+count+' registros pertenecen a esta cuenta y obra.',
+                ...(voiceCount ? ['Registros con notas dictadas: '+voiceCount+'. Si faltan, se enviarán el texto y sus referencias de voz. El audio queda fuera del envío.'] : []),
+                ...(verifyCount ? ['Notas sin autor verificable: '+verifyCount+'. Deben existir idénticas en la nube para continuar.'] : []),
+                'Se comprobarán los empleados y el día en la nube. Solo se agregarán registros ausentes. Una diferencia detiene el día completo.'
+            ],
+            requireTyping:voiceCount ? 'RECUPERAR CON NOTAS' : 'RECUPERAR',
+            confirmText:'Comprobar y recuperar'
+        }), () => SyncStatus.isSyncing());
+        const {days} = await reviewLegacy(api);
+        if (!days.length) {
+            showNotification('Sin días aptos en la obra activa. Solo se revisa asistencia antigua con copia local idéntica y hasta 50 registros por día. Los pendientes se conservan.', 'warning');
+            return;
+        }
+        const choice = await confirmDataOperation({
+            title:'Revisar asistencia antigua',
+            flow:'device-to-cloud',
+            bullets:['Selecciona un solo día. Esta revisión local aún no envía datos.'],
+            checkboxes:days.map((day,i)=>({id:'day'+i,label:day,checked:days.length === 1})),
+            confirmText:'Continuar'
+        });
+        if (!choice) return;
+        const selected = days.filter((_,i)=>choice['day'+i]);
+        if (selected.length !== 1) return showNotification('Selecciona un solo día.', 'warning');
+        const result = await recoverDay(api,selected[0]);
+        if (result === 'cancelled') return;
+        const messages = {
+            unverified:'Una nota sin autor verificable falta en la nube. Se conserva el día completo en este dispositivo.',
+            matched:'La nube ya tenía la misma asistencia. Se verificó el día sin volver a subirlo.',
+            recovered:'Se completó la asistencia faltante del '+selected[0]+'.',
+            conflict:'Hay diferencias en la nube. Se conserva el pendiente sin sobrescribir datos.',
+            blocked:'No se pudo validar la cuenta, la obra o los registros. Se conserva el pendiente.',
+            stale:'La sesión o los datos cambiaron. Vuelve a revisar el día para verificar su estado.'
+        };
+        showNotification(messages[result], ['matched','recovered'].includes(result) ? 'success' : 'warning');
+    } catch {
+        showNotification('No se pudo confirmar la recuperación. Revisa el día de nuevo al recuperar la conexión.', 'warning');
+    } finally {
+        reviewingLegacy = false;
+        await updateQueueView();
+    }
+};
+
+function updateQueueView() {
+    return refreshQueueView(MainSyncStore, () => ({
+        online: navigator.onLine !== false,
+        signedIn: !!window.currentUser,
+        verified: canDrainOwner(),
+        paused: SYNC_PAUSE_ENABLED && isSyncPaused(),
+        syncing: SyncStatus.isSyncing()
+    }));
+}
+for (const event of ['sa:outbox-change', 'online', 'offline', 'focus']) {
+    window.addEventListener(event, updateQueueView);
+    window.addEventListener(event, updateBadgeQueue);
+}
+// Entre pestañas solo circula una invalidación, nunca datos de las cuentas.
+if (typeof BroadcastChannel !== 'undefined') {
+    const changes = new BroadcastChannel('sa-outbox-v1');
+    window.addEventListener('sa:outbox-change', () => changes.postMessage('refresh'));
+    changes.onmessage = () => { updateBadgeQueue(); updateQueueView(); };
+}
+updateBadgeQueue();
+window.syncCenterRetryFailed = async () => {
+    if (!canDrainOwner() || !window.currentUser || navigator.onLine === false || isSyncPaused()) return;
+    const button = document.querySelector('[data-sync-outbox] button');
+    if (!button || button.disabled) return;
+    button.disabled = true;
+    try {
+        const session = MainSyncStore.captureSession();
+        const channels = {...await PettyCashStore.retryAll(),receipts:0};
+        if (!session()) return;
+        const [,deletes] = await Promise.all([uploadPendingReceipts(channels),drainPendingReceiptDeletes()]);
+        channels.receipts += deletes?.done || 0;
+        if (!session()) return;
+        const report = await retryFailedCloudSync();
+        if (!session()) return;
+        const {complete,message} = retryFeedback({...report,channels});
+        showNotification(message, complete ? 'success' : 'warning');
+    }
+    catch { showNotification('No se pudo reintentar el envío. Revisa la conexión.', 'warning'); }
+    finally { button.disabled = false; await updateQueueView(); await updateBadgeQueue(); }
+};
+
 function SyncCenterModal() {
     const lastSyncedAt = SyncStatus.getLastSyncedAt();
-    const isOnline = typeof navigator !== 'undefined' ? navigator.onLine !== false : true;
     const hasUser = !!window.currentUser;
     const userLabel = window.currentUser?.displayName || window.currentUser?.email || 'Sin sesión';
     const lastSyncLabel = lastSyncedAt
         ? new Date(lastSyncedAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
         : 'Aún no sincronizado';
-    const stateLabel = !isOnline
-        ? 'Sin conexión'
-        : !hasUser
-            ? 'Sin sesión'
-            : state.syncStatus === 'syncing'
-                ? 'Sincronizando'
-                : state.syncStatus === 'error'
-                    ? 'Error'
-                    : lastSyncedAt
-                        ? 'Sincronizado'
-                        : 'Pendiente';
-
+    requestAnimationFrame(updateQueueView);
     const isPaused = SYNC_PAUSE_ENABLED && isSyncPaused();
     const isDownloadPausedNow = isDownloadPaused();
     const notesIcon = `
@@ -5558,9 +5690,12 @@ function SyncCenterModal() {
                     <button type="button" class="sync-center-close" data-app-fn="close-modal" aria-label="Cerrar">×</button>
                 </div>
 
-                <div class="sync-center-status-line">
-                    <strong>${escapeHTML(stateLabel)}</strong>
-                    <span>${escapeHTML(lastSyncLabel)} · ${escapeHTML(userLabel)}</span>
+                <div class="sync-center-status-line" data-sync-outbox aria-live="polite">
+                    <strong>Revisando envíos…</strong>
+                    <span>${escapeHTML(userLabel)} · ${escapeHTML(lastSyncLabel)}</span>
+                    <span data-counts></span>
+                    <button type="button" hidden data-app-fn="syncCenterRetryFailed">Reintentar envíos fallidos</button>
+                    <button type="button" hidden data-app-fn="syncCenterReviewLegacy">Revisar asistencia antigua</button>
                 </div>
 
                 <div class="sync-pause-switches compact">
@@ -6620,6 +6755,24 @@ if (typeof window !== 'undefined') {
     });
 }
 
+async function prepareOutboxSession(uid, isCurrent) {
+    const unassigned = await MainSyncStore.unassignedCount().catch(() => null);
+    if (!isCurrent()) return false;
+    if (unassigned === null || !MainSyncStore.resumeForOwner(uid)) {
+        MainSyncStore.pauseForAuthChange();
+        state.syncStatus = 'error';
+        showNotification(unassigned === null
+            ? 'No se pudo leer la cola local. Sincronización en pausa.'
+            : 'No se pudo verificar la cuenta local. Sincronización en pausa.', 'error');
+        return false;
+    }
+    updateBadgeQueue();
+    if (unassigned) showNotification(
+        'Hay cambios locales sin cuenta verificada. Se conservarán sin enviar hasta revisarlos.', 'warning'
+    );
+    return true;
+}
+
 async function passDetachedRestoreGate(user, isCurrent) {
     const marker = getDetachedRestore();
     if (!marker) return { proceed: true, prepared: false };
@@ -6642,6 +6795,7 @@ async function passDetachedRestoreGate(user, isCurrent) {
             try { await initProjectsInfrastructure({ uid: user.uid }); } catch (_) { /* igual que el login */ }
             prepared = true;
             if (!isCurrent()) return { ok: false };
+            if (!MainSyncStore.resumeForOwner(user.uid)) return { ok: false };
             return uploadDetachedRestoreToAccount();
         },
         useCloud: () => replaceLocalWithCloud(),
@@ -8206,6 +8360,7 @@ function _initOutgoingConflictGuard() {
 
         // 4. Inicializar Auth y Sincronización (Tiempo Real)
         FirebaseService.onAuthStateChanged(async (user) => {
+            MainSyncStore.pauseForAuthChange();
             const _authCallback = _authStartupGuard.begin(user);
             const _isCurrentAuthCallback = _authCallback.isCurrent;
 
@@ -8222,9 +8377,9 @@ function _initOutgoingConflictGuard() {
                     state.modalType = null;
                 });
             }
-            // A0.5 G2–G5: aislamiento por uid — limpiar scope/colas/listeners al cambiar de cuenta o cerrar sesión
-            { const _prevUid=_lastAuthUid; const _nextUid=user?String(user.uid):null; const _isSwitch=!!(_prevUid&&_nextUid&&_prevUid!==_nextUid); const _isLogout=!!(_prevUid&&!_nextUid); if(_isSwitch||_isLogout){ try{PayrollClosureLiveSync.stop()}catch(_){} try{resetEntityScope()}catch(_){} try{await MainSyncStore.clearAll()}catch(_){} if(!_isCurrentAuthCallback())return; try{if(typeof _mirrorUnsub==='function')_mirrorUnsub()}catch(_){} try{if(typeof _settingsUnsub==='function')_settingsUnsub()}catch(_){} try{if(typeof window._attendanceUnsubscribe==='function')window._attendanceUnsubscribe()}catch(_){} try{if(typeof EmployeesLiveSync.stop==='function')EmployeesLiveSync.stop()}catch(_){} try{if(typeof PositionsLiveSync.stop==='function')PositionsLiveSync.stop()}catch(_){} try{if(typeof LeadersLiveSync.stop==='function')LeadersLiveSync.stop()}catch(_){} try{stopProjectCatalogLiveSync()}catch(_){} try{await window.stopPettyCashSync?.()}catch(_){} if(!_isCurrentAuthCallback())return; _mirrorUnsub=null;_settingsUnsub=null; if(typeof window._attendanceUnsubscribe!=='undefined')window._attendanceUnsubscribe=null; if(typeof window._currentSubRange!=='undefined')window._currentSubRange=null; if(_isSwitch){ try{localStorage.removeItem('asistencia_default_project_id')}catch(_){} try{localStorage.removeItem('asistencia_active_project_id')}catch(_){} try{localStorage.removeItem('migration.projectAdoption.v1')}catch(_){} } } _lastAuthUid=_nextUid; if(!user) try{PayrollClosureLiveSync.stop()}catch(_){} }
-            state.syncStatus = user ? 'synced' : 'idle';
+            // A0.5 G2–G5: aislamiento por uid — detener envíos y limpiar scope/listeners al cambiar de cuenta o cerrar sesión
+            { const _prevUid=_lastAuthUid; const _nextUid=user?String(user.uid):null; const _isSwitch=!!(_prevUid&&_nextUid&&_prevUid!==_nextUid); const _isLogout=!!(_prevUid&&!_nextUid); if(_isSwitch||_isLogout){ try{PayrollClosureLiveSync.stop()}catch(_){} try{resetEntityScope()}catch(_){}  if(!_isCurrentAuthCallback())return; try{if(typeof _mirrorUnsub==='function')_mirrorUnsub()}catch(_){} try{if(typeof _settingsUnsub==='function')_settingsUnsub()}catch(_){} try{if(typeof window._attendanceUnsubscribe==='function')window._attendanceUnsubscribe()}catch(_){} try{if(typeof EmployeesLiveSync.stop==='function')EmployeesLiveSync.stop()}catch(_){} try{if(typeof PositionsLiveSync.stop==='function')PositionsLiveSync.stop()}catch(_){} try{if(typeof LeadersLiveSync.stop==='function')LeadersLiveSync.stop()}catch(_){} try{stopProjectCatalogLiveSync()}catch(_){} try{await window.stopPettyCashSync?.()}catch(_){} if(!_isCurrentAuthCallback())return; _mirrorUnsub=null;_settingsUnsub=null; if(typeof window._attendanceUnsubscribe!=='undefined')window._attendanceUnsubscribe=null; if(typeof window._currentSubRange!=='undefined')window._currentSubRange=null; if(_isSwitch){ try{localStorage.removeItem('asistencia_default_project_id')}catch(_){} try{localStorage.removeItem('asistencia_active_project_id')}catch(_){} try{localStorage.removeItem('migration.projectAdoption.v1')}catch(_){} } } _lastAuthUid=_nextUid; if(!user) try{PayrollClosureLiveSync.stop()}catch(_){} }
+            state.syncStatus = 'idle';
             render(); // Actualización inmediata de UI (Perfil/SyncStatus)
 
             if (user) {
@@ -8270,9 +8425,8 @@ function _initOutgoingConflictGuard() {
                 if (!_restoreGate.proceed) return;
                 if (!_restoreGate.prepared) { claimLocalOwnership(user.uid);try{await initProjectsInfrastructure({uid:user.uid})}catch(_){} }
                 if (!_isCurrentAuthCallback()) return;
-                // 🚚 U8: reanudar subidas a la nube que quedaron pendientes de una
-                // sesión anterior (pestaña cerrada a medio subir). No espera a que
-                // el usuario haga otro cambio cualquiera para disparar la sync.
+                // Verificar dueño y drenar antes de iniciar LiveSync.
+                if (!await prepareOutboxSession(user.uid, _isCurrentAuthCallback)) return;
                 await runAuthStartupAfterDrain({
                     isCurrent: _isCurrentAuthCallback,
                     startAfterDrain: () => startPayrollLiveSyncAfterOutboxDrain({

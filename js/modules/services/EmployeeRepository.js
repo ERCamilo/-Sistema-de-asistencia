@@ -42,6 +42,31 @@ function employeeDocRef(employeeId) {
 }
 
 export const EmployeeRepository = {
+    // Recuperar solo el libro de préstamos. No recrear empleados eliminados
+    // ni reemplazar el salario, la obra o la ficha con una copia sin conexión.
+    async saveLoanLedger(ledger, uid) {
+        const verify = () => {
+            if (!uid || auth.currentUser?.uid !== uid) throw new Error('Cambió la cuenta de préstamos');
+        };
+        verify();
+        const ref = employeeDocRef(ledger.id);
+        await runTransaction(db, async tx => {
+            const snap = await tx.get(ref);
+            verify();
+            const remote = snap.exists() ? snap.data() : null;
+            if (!remote || remote.deletedAt != null ||
+                (remote.id != null && String(remote.id) !== String(ledger.id)) ||
+                (remote.projectId ?? null) !== (ledger.projectId ?? null)) {
+                throw Object.assign(new Error('Revisa el empleado y su obra antes de recuperar préstamos'),
+                    {code:'failed-precondition'});
+            }
+            const merged = mergeEmployees(remote, ledger);
+            const patch = {loans: merged.loans, updatedAt: Math.max(Number(remote.updatedAt)||0, Number(ledger.updatedAt)||0)};
+            if (Array.isArray(merged.loanAgreements)) patch.loanAgreements = merged.loanAgreements;
+            tx.set(ref, patch, {merge:true});
+        });
+    },
+
 
     async savePhotoSignal(employeeId, signal) {
         const id = String(employeeId || '').trim();

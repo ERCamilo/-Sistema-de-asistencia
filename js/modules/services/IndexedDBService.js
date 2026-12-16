@@ -1,3 +1,4 @@
+import { generateUUID } from '../utils/Helpers.js';
 import { payrollClosureRestoreOptions, resolveRestoredPayrollClosure } from '../features/payroll/PayrollClosureBackup.js';
 /**
  * 💾 INDEXEDDB SERVICE
@@ -363,11 +364,91 @@ export class IndexedDBService {
             const transaction = this.db.transaction([storeName], 'readwrite');
             const store = transaction.objectStore(storeName);
             const request = store.put(this._serializeForIDB(data));
+            // #511: el put puede tener éxito y la transacción abortar después.
+            // La cola retira la versión anterior solo tras confirmar el commit.
+            if (['mainSyncOutbox', 'pettyCashOutbox', 'pettyCashMirrorOutbox'].includes(storeName)) {
+                transaction.oncomplete = () => resolve(request.result);
+                transaction.onabort = () => reject(transaction.error || new Error('Outbox transaction aborted'));
+                return;
+            }
             request.onsuccess = () => resolve(request.result);
             request.onerror = () => {
                 console.error(`❌ Error en put (${storeName}):`, request.error);
                 reject(request.error || new Error('Error en solicitud IndexedDB (request.error es null)'));
             };
+        });
+    }
+
+    // La baja necesita leer la versión previa dentro del mismo bloqueo de escritura.
+    async commitPettyCash(storeName, entry, mirror, valid) {
+        const task = this._serializeForIDB(entry);
+        const replica = this._serializeForIDB(mirror);
+        await this.init();
+        if (!valid()) throw Error('Cambió la cuenta de caja chica');
+        return new Promise((resolve,reject) => {
+            const stores = [storeName,'pettyCashOutbox'];
+            if (replica) stores.push('pettyCashMirrorOutbox');
+            if (task.receiptToken) stores.push('pettyCashReceipts');
+            const tx = this.db.transaction(stores,'readwrite');
+            tx.oncomplete = () => resolve(true);
+            tx.onabort = () => reject(tx.error || Error('Caja chica sin confirmar'));
+            if (task.receiptToken) {
+                const receipt = tx.objectStore('pettyCashReceipts').get(task.id);
+                receipt.onsuccess = () => {
+                    if (receipt.result?.remoteUploadToken !== task.receiptToken
+                        || receipt.result.ownerUid !== task.ownerUid) tx.abort();
+                };
+            }
+            const local = tx.objectStore(storeName);
+            const read = local.get(task.id);
+            read.onsuccess = () => {
+                try {
+                    if (!valid()) throw Error('Cambió la cuenta');
+                    if (task.op === 'delete') {
+                        if (replica && read.result) replica.data = read.result;
+                        task.expectedUpdatedAt = read.result?.updatedAt || read.result?.createdAt || null;
+                        task.expectedOperationId = read.result?.cashOperationId || null;
+                        local.delete(task.id);
+                    } else {
+                        if (task.receiptToken) {
+                            if (!read.result) throw Error('Movimiento eliminado');
+                            const {receiptStatus,receiptStorage,receiptUrl,updatedAt} = task.data;
+                            task.data = {...read.result,receiptStatus,receiptStorage,receiptUrl,updatedAt};
+                        }
+                        if (read.result?.updatedAt > task.data.updatedAt) throw Error('Movimiento obsoleto');
+                        task.data.updatedAt ||= task.ts;
+                        task.data.cashOperationId = task.operationId;
+                        if (replica) replica.data = task.data;
+                        local.put(task.data);
+                    }
+                    tx.objectStore('pettyCashOutbox').add(task);
+                    if (replica) tx.objectStore('pettyCashMirrorOutbox').put(replica);
+                } catch { tx.abort(); }
+            };
+        });
+    }
+
+    // Solo se retiran las revisiones leídas antes de salir a la red, nunca altas posteriores.
+    async retireCashGroup(entries, valid) {
+        await this.init();
+        return new Promise((resolve,reject) => {
+            const tx = this.db.transaction(['pettyCashOutbox'],'readwrite');
+            const store = tx.objectStore('pettyCashOutbox');
+            tx.oncomplete = () => resolve(true);
+            tx.onabort = () => reject(tx.error || Error('Cierre de caja pendiente'));
+            for (const entry of entries) {
+                const read = store.get(entry.key);
+                read.onsuccess = () => {
+                    const row = read.result;
+                    if (!valid() || !row || row.ownerUid !== entry.ownerUid
+                        || row.operationId !== entry.operationId || row.ts !== entry.ts
+                        || row.id !== entry.id || row.op !== entry.op || row.col !== entry.col) {
+                        tx.abort();
+                        return;
+                    }
+                    store.delete(entry.key);
+                };
+            }
         });
     }
 
@@ -438,81 +519,77 @@ export class IndexedDBService {
      */
     async saveReceiptOriginal(txId, originalBlob, previewDataUrl = null, metadata = {}) {
         if (!txId || !originalBlob) return;
-        await this.init();
-        const existing = await this.getReceipt(txId);
         const now = Date.now();
-        const record = {
-            ...(existing || {}),
-            ...metadata,
-            txId,
-            originalBlob,
-            previewDataUrl: previewDataUrl || existing?.previewDataUrl || null,
-            status: 'local-only',
-            storage: 'local-only',
-            queueStatus: metadata.queueStatus || existing?.queueStatus || 'queued',
-            ocrStatus: metadata.ocrStatus || existing?.ocrStatus || 'pending',
-            uploadStatus: 'deferred',
-            attempts: Number.isFinite(Number(existing?.attempts)) ? Number(existing.attempts) : 0,
-            lastError: metadata.lastError ?? existing?.lastError ?? null,
-            createdAt: existing?.createdAt || now,
-            updatedAt: now
-        };
-        return new Promise((resolve, reject) => {
-            const tx = this.db.transaction(['pettyCashReceipts'], 'readwrite');
-            const req = tx.objectStore('pettyCashReceipts').put(record);
-            req.onsuccess = () => resolve(record);
-            req.onerror = () => reject(req.error);
-        });
+        return this._mutateReceipt(txId, existing => ({
+            ...existing, ...metadata, txId, originalBlob,
+            originalId: globalThis.crypto?.randomUUID?.() || generateUUID(),
+            previewDataUrl,
+            status: 'local-only', storage: 'local-only',
+            queueStatus: metadata.queueStatus || 'queued',
+            ocrStatus: metadata.ocrStatus || 'pending',
+            userConfirmedAt: metadata.userConfirmedAt || null,
+            uploadStatus: 'deferred', uploadAttempts: 0, nextUploadRetryAt: 0,
+            remoteVersion: null, remotePath: null, remoteUploadToken: null,
+            remoteVerifiedAt: null, localOriginalPrunedAt: null,
+            attempts: 0, lastError: metadata.lastError ?? null,
+            createdAt: existing?.createdAt || now, updatedAt: now
+        }));
     }
 
-    /** Actualiza estados de una captura sin reemplazar su Blob original. */
-    async updateReceiptJob(txId, patch = {}) {
-        if (!txId) return null;
+    // Conservar el Blob nativo. null indica ausencia y false una versión sustituida.
+    async _mutateReceipt(txId, mutate) {
         await this.init();
-        const existing = await this.getReceipt(txId);
-        if (!existing) return null;
-        const record = { ...existing, ...patch, txId, updatedAt: Date.now() };
-        return new Promise((resolve, reject) => {
-            const tx = this.db.transaction(['pettyCashReceipts'], 'readwrite');
-            const req = tx.objectStore('pettyCashReceipts').put(record);
-            req.onsuccess = () => resolve(record);
-            req.onerror = () => reject(req.error);
+        return new Promise((resolve,reject) => {
+            const tx = this.db.transaction(['pettyCashReceipts'],'readwrite');
+            const store = tx.objectStore('pettyCashReceipts');
+            const read = store.get(txId);
+            let result;
+            tx.oncomplete = () => resolve(result);
+            tx.onabort = () => reject(tx.error || Error('Comprobante sin confirmar'));
+            read.onsuccess = () => {
+                try {
+                    result = mutate(read.result);
+                    if (result) store.put(result);
+                } catch (error) { tx.abort(); reject(error); }
+            };
         });
     }
 
-    /**
-     * Marca el respaldo remoto como verificado y libera el original local sólo
-     * cuando existe una miniatura y una ruta recuperable en Supabase.
-     */
+    _sameReceipt(existing, expected) {
+        return !!expected.ownerUid && existing.ownerUid === expected.ownerUid
+            && existing.originalId === expected.originalId
+            && existing.userConfirmedAt === expected.userConfirmedAt
+            && existing.queueStatus === 'confirmed' && existing.uploadStatus !== 'uploaded'
+            && !!existing.originalBlob && expected.valid();
+    }
+
+    async updateReceiptJob(txId, patch = {}, expected = null) {
+        if (!txId) return null;
+        return this._mutateReceipt(txId, existing => {
+            if (!existing) return null;
+            if (expected && !this._sameReceipt(existing,expected)) return false;
+            return {...existing,...patch,txId,updatedAt:Date.now()};
+        });
+    }
+
     async finalizeReceiptBackup(txId, patch = {}) {
         if (!txId) return null;
-        await this.init();
-        const existing = await this.getReceipt(txId);
-        if (!existing) return null;
-        const now = Date.now();
-        const record = {
-            ...existing,
-            ...patch,
-            txId,
-            status: 'uploaded',
-            storage: 'supabase',
-            uploadStatus: 'uploaded',
-            updatedAt: now
-        };
-        const canPruneOriginal = !!(
-            record.previewDataUrl &&
-            record.remotePath &&
-            Number(record.remoteVerifiedAt) > 0
-        );
-        if (canPruneOriginal) {
-            delete record.originalBlob;
-            record.localOriginalPrunedAt = now;
-        }
-        return new Promise((resolve, reject) => {
-            const tx = this.db.transaction(['pettyCashReceipts'], 'readwrite');
-            const req = tx.objectStore('pettyCashReceipts').put(record);
-            req.onsuccess = () => resolve(record);
-            req.onerror = () => reject(req.error);
+        const {expected,...remote} = patch;
+        return this._mutateReceipt(txId, existing => {
+            if (!existing) return null;
+            if (!expected || !this._sameReceipt(existing,expected)
+                || !remote.remoteVersion || !remote.remoteUploadToken
+                || remote.remoteUploadToken !== (existing.originalId || expected.token)
+                || remote.remotePath !== [existing.ownerUid,txId,remote.remoteUploadToken].join('/')
+                || !(remote.remoteVerifiedAt > 0)) return false;
+            const now = Date.now();
+            const record = {...existing,...remote,txId,status:'uploaded',storage:'supabase',
+                uploadStatus:'uploaded',updatedAt:now};
+            if (record.previewDataUrl && record.remotePath && record.remoteVerifiedAt > 0) {
+                delete record.originalBlob;
+                record.localOriginalPrunedAt = now;
+            }
+            return record;
         });
     }
 
@@ -614,27 +691,90 @@ export class IndexedDBService {
      * @param {string} storeName - Nombre del store
      * @param {Array} records - Registros a guardar
      */
-    async batchUpdate(storeName, records) {
+    async batchUpdate(storeName, records, intent = null) {
         if (isSaveStateOwnedStore(storeName) && this._isDatasetEpochStale()) return 0;
-        if (!records || records.length === 0) return 0;
+        if (!records || records.length === 0) {
+            if (intent) throw Error('Sin registros para el envío protegido');
+            return 0;
+        }
         await this.init();
         if (isSaveStateOwnedStore(storeName) && this._isDatasetEpochStale()) return 0;
         return new Promise((resolve, reject) => {
-            const transaction = this.db.transaction([storeName], 'readwrite');
+            if (intent && !intent.valid()) {
+                reject(Object.assign(new Error('Guardado interrumpido por cambio de contexto'), {code:'stale-intent'}));
+                return;
+            }
+            const queue = !!intent;
+            const stores = queue ? [storeName, 'mainSyncOutbox'] : [storeName];
+            if (intent?.loan) stores.push('employees');
+            const transaction = this.db.transaction(stores, 'readwrite');
             const store = transaction.objectStore(storeName);
             let count = 0;
-            transaction.oncomplete = () => resolve(count);
+            transaction.onabort = () => reject(transaction.error || new Error('Guardado cancelado'));
+            transaction.oncomplete = () => {
+                if (queue) intent.committed = true;
+                if (intent?.loan) intent.loan.committed = true;
+                resolve(count);
+            };
             transaction.onerror = () => {
                 const err = transaction.error || new Error('Transacción abortada o fallida sin error explícito');
                 console.error(`❌ Transacción fallida en ${storeName}:`, err);
                 reject(err);
             };
-            records.forEach(record => {
-                // 🛡️ Saneamiento defensivo: elimina cualquier Timestamp u objeto
-                // de clase de Firestore que rompería el Structured Clone Algorithm.
-                store.put(this._serializeForIDB(record));
-                count++;
-            });
+            try {
+                // El último valor local y la tarea salen de la misma copia serializada.
+                // Las lecturas y los put comparten transacción para excluir otra pestaña.
+                const write = (target, rows, plan) => {
+                    const byKey = new Map();
+                    for (const record of rows) {
+                        const row = this._serializeForIDB(record);
+                        byKey.set(row[target.keyPath], row);
+                        if (!plan) { target.put(row); continue; }
+                        const read = target.get(row[target.keyPath]);
+                        read.onsuccess = () => {
+                            const old = read.result;
+                            if (!plan.valid() || this._isDatasetEpochStale()
+                                || Number(old?.updatedAt || 0) > Number(row.updatedAt || 0)
+                                || Number(old?.noteUpdatedAt || 0) > Number(row.noteUpdatedAt || 0)
+                                || (old?.deletedAt && !row.deletedAt && old.deletedAt >= (row.updatedAt || 0))) {
+                                transaction.abort();
+                                return;
+                            }
+                            if (old?.recoveryProtected && target.name === 'attendance') row.recoveryProtected = true;
+                            target.put(row);
+                        };
+                    }
+                    if (!plan) return;
+                    const outbox = transaction.objectStore('mainSyncOutbox');
+                    for (const entry of plan.entries) {
+                        if (entry.kind === 'daily') {
+                            const payload = {};
+                            for (const key of Object.keys(entry.records)) {
+                                const row = byKey.get(key);
+                                if (!row || row.employeeId !== entry.records[key].employeeId
+                                    || row.date !== entry.records[key].date
+                                    || row.projectId !== entry.records[key].projectId) throw Error('Cambió el alcance del día');
+                                const {key: localKey, recoveryProtected, ...data} = row;
+                                payload[key] = data;
+                            }
+                            outbox.add(this._serializeForIDB({...entry,records:payload}));
+                        } else {
+                            const row = byKey.get(entry.ledger.id);
+                            if (!row || row.deletedAt || row.projectId !== entry.ledger.projectId
+                                || JSON.stringify(row.loans) !== JSON.stringify(entry.ledger.loans)
+                                || JSON.stringify(row.loanAgreements) !== JSON.stringify(entry.ledger.loanAgreements))
+                                throw Error('Cambió el libro de préstamos');
+                            outbox.add(this._serializeForIDB(entry));
+                        }
+                    }
+                };
+                write(store, records, intent);
+                count = records.length;
+                if (intent?.loan) write(transaction.objectStore('employees'), intent.employees, intent.loan);
+            } catch (error) {
+                transaction.abort();
+                reject(error);
+            }
         });
     }
 
@@ -691,7 +831,9 @@ export class IndexedDBService {
                     if (!result || typeof result.write !== 'boolean' || !('value' in result)) {
                         throw new TypeError('atomicMutate mutator must return { write, value }');
                     }
-                    if (result.write) {
+                    if (result.remove === true && !result.write) {
+                        store.delete(key);
+                    } else if (result.write) {
                         store.put(this._serializeForIDB(result.value));
                     }
                 } catch (error) {
@@ -766,6 +908,36 @@ export class IndexedDBService {
         });
     }
 
+    // Una sola vista consistente. No retener fotos, fichas ni copias completas en el indicador.
+    async queueMetadata() {
+        await this.init();
+        const stores = ['mainSyncOutbox','pettyCashOutbox','pettyCashMirrorOutbox','pettyCashReceipts'];
+        return new Promise((resolve,reject) => {
+            const tx = this.db.transaction(stores,'readonly');
+            const rows = [];
+            tx.onabort = () => reject(tx.error || Error('No se pudo leer la cola'));
+            tx.oncomplete = () => resolve(rows);
+            for (const name of stores) {
+                const request = tx.objectStore(name).openCursor();
+                request.onsuccess = () => {
+                    const cursor = request.result;
+                    if (!cursor) return;
+                    const r = cursor.value;
+                    if (name === 'pettyCashReceipts') {
+                        if (r.queueStatus === 'confirmed' && r.originalBlob && r.userConfirmedAt > 0
+                            && r.uploadStatus !== 'uploaded') {
+                            rows.push({ownerUid:r.ownerUid,status:'pending',retryAt:r.nextUploadRetryAt});
+                        }
+                    } else if (r.status === 'pending' || r.status === 'dead') {
+                        const {ownerUid,status,operationId,kind,entity,id} = r;
+                        rows.push({ownerUid,status,operationId,kind,entity,id,retryAt:r.retryAt || r.nextRetryAt});
+                    }
+                    cursor.continue();
+                };
+            }
+        });
+    }
+
     async getAll(storeName) {
         await this.init();
         return new Promise((resolve, reject) => {
@@ -836,6 +1008,11 @@ export class IndexedDBService {
             const transaction = this.db.transaction([storeName], 'readwrite');
             const store = transaction.objectStore(storeName);
             const request = store.delete(key);
+            if (['mainSyncOutbox','pettyCashOutbox','pettyCashMirrorOutbox'].includes(storeName)) {
+                transaction.oncomplete = () => resolve(true);
+                transaction.onabort = () => reject(transaction.error || Error('No se pudo retirar el envío'));
+                return;
+            }
             request.onsuccess = () => resolve(true);
             request.onerror = () => reject(request.error);
         });
@@ -1378,7 +1555,7 @@ export class IndexedDBService {
                 });
 
                 // GUARDADO DE METADATOS
-                stats.employees = await this.batchUpdate('employees', [...empMap.values()].filter(writable('employees', e => e?.id)));
+                stats.employees = await this.batchUpdate('employees', [...empMap.values()].filter(writable('employees', e => e?.id)), options.__loanIntent);
                 // 🛡️ C02-NEW-1: re-verificar la época tras CADA await — si un
                 // mutación durable del dataset comprometió durante el vuelo, no emitir los
                 // writes restantes (silencioso, sin lanzar: un throw caería al
@@ -1453,7 +1630,21 @@ export class IndexedDBService {
                 return true;
             });
 
-            stats.attendance = await this.batchUpdate('attendance', attToSave.filter(writable('attendance', r => r?.key)));
+            const daily = options.__dailyIntent;
+            if (isGranular && (options.__loanIntent || options.loanEmployeeIds?.length)) {
+                const ids = new Set((options.loanEmployeeIds || options.__loanIntent.entries.map(e => e.ledger.id)).map(String));
+                const employees = (state.employees || []).filter(e => ids.has(String(e.id)))
+                    .filter(writable('employees', e => e?.id));
+                if (employees.length !== ids.size) throw Error('Falta un empleado del abono');
+                if (daily && options.__loanIntent) {
+                    daily.loan = options.__loanIntent;
+                    daily.employees = employees;
+                } else {
+                    stats.employees = await this.batchUpdate('employees', employees, options.__loanIntent);
+                }
+            }
+            stats.attendance = await this.batchUpdate('attendance', attToSave.filter(writable('attendance', r => r?.key)), daily);
+            if (daily?.loan?.committed) stats.employees = daily.employees.length;
 
             // 🛡️ C02-NEW-1: misma re-verificación de época antes de pisar
             // settings — es el upsert final del vuelo y el más persistente
