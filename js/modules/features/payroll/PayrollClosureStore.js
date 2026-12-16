@@ -1,3 +1,4 @@
+import { financialStamp, payrollQueueKey, belongsToDataset } from '../../services/OutboxOwner.js';
 import indexedDBService from '../../services/IndexedDBService.js';
 import {
     PAYROLL_CLOSURE_IDENTITY_KIND,
@@ -193,10 +194,13 @@ export class PayrollClosureStore {
         };
         const batches = [{ storeName: 'employees', records: clone(employees || []) }];
         if (enqueueCloud) {
+            const stamp = financialStamp();
             batches.push({
                 storeName: 'mainSyncOutbox',
                 records: [{
-                    key: `payroll:${incoming.id}`,
+                    ...stamp,
+                    key: payrollQueueKey(incoming.id, stamp),
+                    ...(stamp.ownerUid ? {revision: globalThis.crypto?.randomUUID?.() || Date.now()+'-'+Math.random()} : {}),
                     kind: 'payrollClosureBundle',
                     closureId: incoming.id,
                     closure: incoming,
@@ -436,6 +440,7 @@ export class PayrollClosureStore {
             const wanted = new Set(ids);
             const entries = await this.db.getAll('mainSyncOutbox').catch(() => []);
             for (const entry of entries || []) {
+            if (!belongsToDataset(entry)) continue;
                 const id = String(entry?.closureId || '');
                 if (!['payrollClosure', 'payrollClosureBundle', 'payrollRecoveredClosure'].includes(entry?.kind) || !wanted.has(id)) continue;
                 if (entry.status === 'dead') states[id] = 'dead';
@@ -456,6 +461,7 @@ export class PayrollClosureStore {
         const entries = await this.db.getAll('mainSyncOutbox').catch(() => []);
         ensureNotStale(pid);
         for (const entry of entries || []) {
+            if (!belongsToDataset(entry)) continue;
             const id = String(entry?.closureId || '');
             if (!ownedIds.has(id)) continue;
             if (!['payrollClosure', 'payrollClosureBundle', 'payrollRecoveredClosure'].includes(entry?.kind)) continue;

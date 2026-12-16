@@ -363,6 +363,13 @@ export class IndexedDBService {
             const transaction = this.db.transaction([storeName], 'readwrite');
             const store = transaction.objectStore(storeName);
             const request = store.put(this._serializeForIDB(data));
+            // #511: el put puede tener éxito y la transacción abortar después.
+            // La cola retira la versión anterior solo tras confirmar el commit.
+            if (['mainSyncOutbox', 'pettyCashOutbox', 'pettyCashMirrorOutbox'].includes(storeName)) {
+                transaction.oncomplete = () => resolve(request.result);
+                transaction.onabort = () => reject(transaction.error || new Error('Outbox transaction aborted'));
+                return;
+            }
             request.onsuccess = () => resolve(request.result);
             request.onerror = () => {
                 console.error(`❌ Error en put (${storeName}):`, request.error);
@@ -691,7 +698,9 @@ export class IndexedDBService {
                     if (!result || typeof result.write !== 'boolean' || !('value' in result)) {
                         throw new TypeError('atomicMutate mutator must return { write, value }');
                     }
-                    if (result.write) {
+                    if (result.remove === true && !result.write) {
+                        store.delete(key);
+                    } else if (result.write) {
                         store.put(this._serializeForIDB(result.value));
                     }
                 } catch (error) {

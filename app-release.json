@@ -1,6 +1,15 @@
 {
-  "version": "1.7.171",
+  "version": "1.7.172",
   "changelog": [
+    {
+      "version": "1.7.172",
+      "date": "2026-12-15",
+      "title": "Protección de cambios pendientes al perder la sesión",
+      "items": [
+        "Actualiza Firebase y pausa los envíos cuando se interrumpe la sesión. La sincronización se reanuda al verificar la cuenta correspondiente.",
+        "El Centro de sincronización muestra los envíos pendientes y fallidos. Permite reintentar envíos y revisar por día las asistencias antiguas que cumplen las comprobaciones de recuperación."
+      ]
+    },
     {
       "version": "1.7.171",
       "date": "2026-12-15",

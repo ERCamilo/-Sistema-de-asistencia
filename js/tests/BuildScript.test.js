@@ -69,7 +69,7 @@ describe('scripts/build.cjs', () => {
         const bundle = read('js/app.js');
         expect(bundle).not.toMatch(/\bfrom\s*["']\.{1,2}\//);
         expect(bundle).not.toMatch(/\bimport\s*\(?\s*["']\.{1,2}\//);
-        expect(bundle).toContain('https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js');
+        expect(bundle).toContain('https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js');
         expect(bundle).toMatch(/\/\/# sourceMappingURL=app\.js\.map\s*$/);
         expect(exists('js/app.js.map')).toBe(true);
         expect(result.bundledModules).toBeGreaterThan(300);
