@@ -116,6 +116,37 @@ test('configuration recovery never replaces current destination rules', () => {
     data.projectPayrollConfigs.pop();
     expect(planFinancialRecovery(data).configs[0]).toMatchObject({ projectId: 'A', hours: 8 });
 });
+function batchFixture(data, otherProject = 'A') {
+    const first = data.employees[0].loans[0].payments[0];
+    Object.assign(first, { payrollBatchId: 'batch', payrollExpectedPaymentCount: 2,
+        payrollBatchTotal: 150, payrollBatchEmployeeCount: 2 });
+    data.employees.push({ id:'other', projectId:otherProject, loans:[{id:'l2',payments:[
+        {...first, id:'p2', amount:50, payrollProjectId:otherProject}
+    ]}]});
+    return data;
+}
+
+test('contrasta el lote completo y permite conservar un abono coherente sin repetirlo', () => {
+    const data = batchFixture(fixture());
+    const row = diagnoseExtendedProjectData(data, projects).find(issue => issue.kind === 'payments');
+    expect(row.batchReview).toMatchObject({count:2,expected:2,unassigned:1,projectId:'A',problem:''});
+    expect(planFinancialRecovery(data).employees[0].loans[0].payments).toHaveLength(1);
+});
+
+test.each(['duplicate','missing','amount','voided','other-owner','conflicting-total'])('evita reasignar un lote dudoso (%s)', reason => {
+    const data = batchFixture(fixture());
+    const second = data.employees[1].loans[0].payments[0];
+    if (reason === 'duplicate') second.id = 'p';
+    if (reason === 'missing') data.employees.pop();
+    if (reason === 'amount') second.amount = 51;
+    if (reason === 'voided') second.voided = true;
+    if (reason === 'other-owner') second.payrollProjectId = 'B';
+    if (reason === 'conflicting-total') second.payrollBatchTotal = 160;
+    const before = JSON.stringify(data);
+    expect(() => planFinancialRecovery(data)).toThrow(/lote/i);
+    expect(JSON.stringify(data)).toBe(before);
+});
+
 describe('atomic financial assignment', () => {
     let db, originalState, data;
     beforeEach(async () => {
@@ -161,6 +192,34 @@ describe('atomic financial assignment', () => {
         db.db.close(); db.db = null; db.isInitialized = false; await db.init();
         expect((await db.getAll('employees'))[0]).toEqual(saved);
     });
+    test('un abono de otra obra en el lote bloquea la operación completa en IndexedDB', async () => {
+        batchFixture(data, 'B');
+        for (const e of data.employees) await db.update('employees',e);
+        const before = await db.getAll('employees');
+        expect(await applyOwnershipRepair(params())).toMatchObject({status:REPAIR_STATUS.CONFLICT,reason:expect.stringMatching(/lote/i)});
+        expect(await db.getAll('employees')).toEqual(before);
+        expect(await db.getAll('payrollClosures')).toEqual(data.payrollClosures);
+        expect(await db.getAll('mainSyncOutbox')).toEqual([]);
+    });
+    test('conserva el vínculo al reabrir IndexedDB y al repetir la reparación', async () => {
+        data = linkedFixture();
+        data.employees[0].projectId = 'missing';
+        await db.update('employees', data.employees[0]);
+        await db.update('payrollClosures', data.payrollClosures[0]);
+        stateManager.setState({ employees: data.employees }, { silent: true });
+        expect((await applyOwnershipRepair(params())).status).toBe(REPAIR_STATUS.OK);
+        db.db.close(); db.db = null; db.isInitialized = false; await db.init();
+        const [saved] = await db.getAll('employees');
+        const restored = (await db.getAll('payrollClosures')).find(c => c.projectId === 'A');
+        expect(saved.loans[0].payments).toHaveLength(1);
+        expect(saved.loans[0].payments[0]).toMatchObject({
+            id: 'p', payrollProjectId: 'A', payrollClosureId: restored.id, amount: 100
+        });
+        expect(saved.loans[0].balance).toBe(900);
+        expect((await applyOwnershipRepair(params())).status).toBe(REPAIR_STATUS.NO_OP);
+        expect(await db.getAll('employees')).toEqual([saved]);
+        expect(await db.getAll('mainSyncOutbox')).toHaveLength(1);
+    });
     test('foreign closure conflict leaves personnel and financial stores unchanged', async () => {
         await db.update('payrollClosures', { ...data.payrollClosures[0], projectId: 'B' });
         expect((await applyOwnershipRepair(params())).status).toBe(REPAIR_STATUS.CONFLICT);
@@ -181,4 +240,80 @@ describe('atomic financial assignment', () => {
         expect(await db.getAll('payrollClosures')).toEqual(data.payrollClosures);
         expect(stateManager._state.employees[0]).toEqual(data.employees[0]);
     });
+});
+
+test('detecta préstamos intercambiados aunque el total y el número de pagos coincidan', () => {
+    const data = batchFixture(fixture());
+    const payment = data.employees[0].loans[0].payments[0];
+    data.employees[1].loans[0].payments[0].amount = 100;
+    for (const e of data.employees) e.loans[0].payments[0].payrollBatchTotal = 200;
+    payment.payrollBatchSnapshot = { id:'batch', total:200, paymentRefs:[
+        {employeeId:'e', loanId:'l2', paymentId:'p'},
+        {employeeId:'other', loanId:'l', paymentId:'p2'}
+    ] };
+    expect(() => planFinancialRecovery(data)).toThrow(/referencias del lote/);
+    payment.payrollBatchSnapshot.paymentRefs[0].loanId = 'l';
+    payment.payrollBatchSnapshot.paymentRefs[1].loanId = 'l2';
+    const result = planFinancialRecovery(data);
+    expect(result.employees[0].loans[0].payments[0]).toMatchObject({id:'p', amount:100});
+});
+
+function linkedFixture() {
+    const data = fixture();
+    const loan = data.employees[0].loans[0];
+    loan.projectId = 'A';
+    const payment = loan.payments[0];
+    delete payment.payrollProjectId;
+    delete payment.payrollClosureId;
+    Object.assign(payment, { projectId: 'A', payrollBatchId: 'b', payrollBatchTotal: 100,
+        payrollExpectedPaymentCount: 1, payrollPeriodStart: '2026-09-01', payrollPeriodEnd: '2026-09-15' });
+    Object.assign(data.payrollClosures[0], { loanSettlementBatchId: 'b',
+        paymentRefs: [{ employeeId: 'e', loanId: 'l', paymentId: 'p' }] });
+    return data;
+}
+
+test('recupera la obra de nómina y el cierre por referencia exacta sin duplicar el pago', () => {
+    const data = linkedFixture();
+    const result = planFinancialRecovery(data);
+    const loan = result.employees[0].loans[0];
+    expect(loan.balance).toBe(900);
+    expect(loan.payments).toHaveLength(1);
+    expect(loan.payments[0]).toMatchObject({ id: 'p', amount: 100, projectId: 'A', payrollProjectId: 'A',
+        payrollClosureId: result.closures[0].id, payrollBatchId: 'b',
+        projectRecovery: { paymentLink: { employeeId: 'e', loanId: 'l', paymentId: 'p', originalPayrollProjectId: null } } });
+    const next = { ...data, employees: result.employees, payrollClosures: [...data.payrollClosures, ...result.closures] };
+    expect(diagnoseExtendedProjectData(next, projects)).toEqual([]);
+    expect(planFinancialRecovery(next)).toMatchObject({ employees: [], closures: [] });
+});
+
+test.each(['loan', 'employee', 'payment', 'period', 'voided', 'ambiguous'])('rechaza el cierre incompatible (%s)', reason => {
+    const data = linkedFixture();
+    const c = data.payrollClosures[0];
+    if (reason === 'period') data.employees[0].loans[0].payments[0].payrollPeriodEnd = '2026-09-30';
+    else if (reason === 'voided') c.status = 'voided';
+    else if (reason === 'ambiguous') data.payrollClosures.push({ ...c, id: 'other', projectId: 'B' });
+    else c.paymentRefs[0][reason + 'Id'] = 'other';
+    const before = JSON.stringify(data);
+    expect(() => planFinancialRecovery(data)).toThrow();
+    expect(JSON.stringify(data)).toBe(before);
+});
+
+test.each([true, false])('corrige la obra general sin inventar un cierre y conserva la auditoría (lote %s)', withBatch => {
+    const data = linkedFixture();
+    data.payrollClosures = [];
+    const employee = data.employees[0];
+    employee.deductions = [];
+    const payment = employee.loans[0].payments[0];
+    if (!withBatch) delete payment.payrollBatchId;
+    payment.projectRecovery = { recoveredAt: 123 };
+    const original = JSON.stringify(data);
+    expect(diagnoseExtendedProjectData(data, projects).some(r => r.kind === 'payments')).toBe(true);
+    const { employees } = planFinancialRecovery(data);
+    expect(JSON.stringify(data)).toBe(original);
+    const saved = employees[0].loans[0].payments[0];
+    expect(saved.payrollProjectId).toBe('A');
+    expect(saved.payrollClosureId).toBeUndefined();
+    expect(saved.projectRecovery.recoveredAt).toBe(123);
+    expect(diagnoseExtendedProjectData({ employees }, projects)).toEqual([]);
+    expect(planFinancialRecovery({ ...data, employees }).employees).toEqual([]);
 });

@@ -90,6 +90,7 @@ export function buildProjectDiagnosticLog(snapshot = {}, {
         ['employeesPending', list(snapshot.employeeRows).length],
         ['catalogIssues', list(snapshot.otherIssues).length],
         ['financialAndSpecialIssues', list(snapshot.diagnosticIssues).length],
+        ['attendanceWithEmployeePending', list(snapshot.employeeRows).reduce((n, row) => n + list(row?.attendanceIssues).length, 0)],
         ['orphanAttendance', list(snapshot.orphanAttendanceKeys).length],
         ['pettyCashWithoutProject', list(snapshot.pettyCashRows).length],
         ['archivedCases', safelyCount(snapshot.archivedCount)],

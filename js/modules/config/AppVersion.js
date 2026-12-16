@@ -1,6 +1,7 @@
 // Release logic: pure data and injected IO, without browser globals.
-const APP_VERSION = '1.7.172';
+const APP_VERSION = '1.7.173';
 const CHANGELOG = [
+    { version: '1.7.173', date: '2026-12-16', title: 'Revisión de préstamos y abonos de nómina', items: ['Consulta el período y el importe de los abonos sin obra válida y abre los préstamos de la ficha activa.', 'Antes de reasignar abonos de nómina se revisan las referencias, el número de pagos y el total del lote.', 'Compara cuotas con cierres anulados y revisa las asistencias pendientes por persona.'] },
     { version: '1.7.172', date: '2026-12-16', title: 'Protección de cambios pendientes al perder la sesión', items: ['Actualiza Firebase y pausa los envíos cuando se interrumpe la sesión. La sincronización se reanuda al verificar la cuenta correspondiente.', 'El Centro de sincronización muestra los envíos pendientes y fallidos. Permite reintentar envíos y revisar por día las asistencias antiguas que cumplen las comprobaciones de recuperación.', 'Protege los abonos guardados junto con la asistencia. Caja chica conserva los movimientos y sus envíos pendientes, y los avisos distinguen los cambios pendientes de los confirmados.'] },
     { version: '1.7.171', date: '2026-12-15', title: 'Corrección crítica del almacenamiento local', items: ['Restablece IndexedDB como almacenamiento predeterminado incluso en instalaciones vacías y evita confirmar guardados locales fallidos.'] },
     { version: '1.7.170', date: '2026-12-04', title: 'Preparación de diagnóstico por cuenta', items: ['Se prepara la separación local de las observaciones de Firestore por contexto de inicio de sesión, sin imponer cuotas ni enviar telemetría adicional.'] },

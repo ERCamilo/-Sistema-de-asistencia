@@ -1,6 +1,16 @@
 {
-  "version": "1.7.172",
+  "version": "1.7.173",
   "changelog": [
+    {
+      "version": "1.7.173",
+      "date": "2026-12-16",
+      "title": "Revisión de préstamos y abonos de nómina",
+      "items": [
+        "Consulta el período y el importe de los abonos sin obra válida y abre los préstamos de la ficha activa.",
+        "Antes de reasignar abonos de nómina se revisan las referencias, el número de pagos y el total del lote.",
+        "Compara cuotas con cierres anulados y revisa las asistencias pendientes por persona."
+      ]
+    },
     {
       "version": "1.7.172",
       "date": "2026-12-16",

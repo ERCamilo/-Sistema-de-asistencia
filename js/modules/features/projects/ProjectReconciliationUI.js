@@ -1,3 +1,5 @@
+import { needsPaymentRecovery } from './PayrollPaymentReview.js';
+import { peekEntityScope } from './EntityProjectScope.js';
 import { reviewFinancialPlanRepair } from './ProjectFinancialPlanRepair.js';
 import { diagnoseExtendedProjectData } from './ProjectExtendedDiagnostics.js';
 import { recoveredClosureSources } from './ProjectFinancialRecovery.js';
@@ -433,7 +435,7 @@ function hasFinancialRecoveryData() {
     const known = new Set(snapshot.projects.map(p => String(p.id)));
     return (state.employees || []).some(e => ['loans', 'advances', 'bonuses', 'deductions'].some(kind =>
         (e[kind] || []).some(r => r && (!known.has(String(r.projectId || ''))
-            || (r.payments || []).some(p => !known.has(String(p.payrollProjectId || p.projectId || p.payrollBatchSnapshot?.projectId || '')))))))
+            || (r.payments || []).some(p => needsPaymentRecovery(p, known))))))
         || snapshot.payrollClosures.some(c => !known.has(String(c.projectId || '')) && c.rows?.length
             && !recoveredClosureSources(snapshot.payrollClosures).has(String(c.id || '')))
         || snapshot.projectPayrollConfigs.some(c => !known.has(String(c.projectId || '')) && Object.keys(c).length > 1);
@@ -1298,7 +1300,60 @@ function financialReviewFor(selection) {
     if (snapshot.diagnosticReadErrors.includes('payrollClosures')) return { employee, ok: false, reason: 'No se pudieron leer los cierres. Reintenta la revisión antes de asignar el plan.' };
     return { employee, ...reviewFinancialPlanRepair(employee, selection?.kind, selection?.planId, snapshot.projects, snapshot.payrollClosures) };
 }
+function paymentEmployee(row) {
+    return (state.employees || []).find(e => row?.paymentEmployeeId && String(e.id) === row.paymentEmployeeId);
+}
+
+function renderPaymentReview(row) {
+    const employee = paymentEmployee(row);
+    if (!employee) return '';
+    const project = snapshot.projects.find(p => p.id === employee.projectId);
+    const batch = row.batchReview;
+    const batchHint = batch ? '<p class="r07-recon-hint">Lote de nómina · ' + batch.count
+        + (batch.expected == null ? '' : ' de ' + batch.expected) + ' abonos · Sin obra válida: ' + batch.unassigned
+        + '. ' + escapeHTML(batch.problem || 'La cantidad y el importe coinciden con el lote.')
+        + (batch.projectId && batch.projectId !== employee.projectId
+            ? ' Hay referencias a una obra distinta de la ficha actual. Revisa el cierre original.' : '')
+        + '</p>' : '';
+    const canOpen = project && peekEntityScope().projectId === project.id && typeof window.openAttendanceEmployeeLoans === 'function';
+    return '<p class="r07-recon-hint">Abono ' + escapeHTML(row.paymentAmount || 'sin importe')
+        + (row.paymentPeriod ? ' · ' + escapeHTML(row.paymentPeriod) : '')
+        + (row.paymentClosureMissing ? ' · Cierre sin verificar en este dispositivo.' : '')
+        + ' Compara el abono con la nómina original. No vuelvas a registrarlo.</p>'
+        + batchHint
+        + (canOpen ? '<button type="button" class="btn-secondary r07-recon-note-action" data-r07-action="inspect-payment" data-payment-key="'
+            + escapeHTML(row.key) + '">Ver préstamos del empleado</button>'
+            : '<p>Consulta la ficha en ' + escapeHTML(project?.name || 'la obra del empleado') + ' → Préstamos.</p>');
+}
+
+function renderAttendanceReview(preflight) {
+    const rows = snapshot.employeeRows.filter(row => row.attendanceIssueCount);
+    if (!rows.length) return '';
+    const count = rows.reduce((n, row) => n + row.attendanceIssueCount, 0);
+    return '<details class="r07-wizard-details" data-r07-attendance-guide><summary>' + count
+        + ' asistencias con obra pendiente</summary><p>Elige arriba la obra de destino. Revisa cada persona antes de guardar. Si los días corresponden a obras distintas, deja el caso pendiente.</p>'
+        + rows.map(row => '<div class="r07-recon-fieldset"><strong>'
+            + escapeHTML([row.employee.number, row.employee.name].filter(Boolean).join(' · ')) + '</strong>'
+            + (row.employeeIssue ? '<p>También se revisará la asignación del empleado.</p>' : '')
+            + '<ul>' + row.attendanceIssues.map(({record}) => '<li>'
+                + escapeHTML(String(record?.date || 'Fecha sin verificar'))
+                + (Number.isFinite(record?.hoursWorked) ? ' · ' + record.hoursWorked + ' h' : '')
+                + (Number.isFinite(record?.overtimeHours) && record.overtimeHours > 0 ? ' + ' + record.overtimeHours + ' h extra' : '')
+                + '</li>').join('') + '</ul>'
+            + '<button type="button" class="btn-secondary r07-recon-note-action" data-r07-action="review-person" data-person-id="'
+            + escapeHTML(row.id) + '"' + (wizardHint(preflight) ? ' disabled' : '') + '>Revisar solo esta persona</button></div>').join('')
+        + '</details>';
+}
+
 function renderFinancialReviewAction(row) {
+    if (row.kind === 'payments') return renderPaymentReview(row);
+    if (row.disputed?.length) {
+        return '<details class="r07-wizard-details"><summary>Comparar con el cierre anulado</summary>'
+            + row.disputed.map(item => '<p>' + escapeHTML(item.period || 'Período sin verificar')
+                + ' · Cuota aplicada: ' + escapeHTML(item.amount || 'sin importe')
+                + ' · En el cierre: ' + escapeHTML(item.recorded || 'sin coincidencia única') + '</p>').join('')
+            + '<p>Comprueba el recibo de nómina. El cierre anulado no demuestra que se cobró la cuota. Evita repetir el cobro o devolver dinero sin verificarlo.</p></details>';
+    }
     if (!row.planSelection) return '';
     const review = financialReviewFor(row.planSelection);
     if (review.noOp) return '';
@@ -1452,8 +1507,7 @@ function hasFinancialRecoveryOutsideHistoricalClosures() {
         ['loans', 'advances', 'bonuses', 'deductions'].some(kind => (person[kind] || []).some(record =>
             record && (!known.has(String(record.projectId || ''))
                 || (record.payments || []).some(payment =>
-                    !known.has(String(payment.payrollProjectId || payment.projectId
-                        || payment.payrollBatchSnapshot?.projectId || '')))))));
+                    needsPaymentRecovery(payment, known))))));
     const configs = snapshot.projectPayrollConfigs.some(row =>
         !known.has(String(row.projectId || '')) && Object.keys(row).length > 1);
     const closures = snapshot.payrollClosures.some(row =>
@@ -1817,6 +1871,7 @@ function modalContent() {
             + renderChoice('map', 'Usar una obra existente', 'Asigna los datos a una obra activa.')
             + renderChoice('create', 'Crear una obra', 'Define el nombre de la nueva obra.')
             + '</div>' + renderActionControl(preflight) + '</fieldset>'
+            + renderAttendanceReview(preflight)
             + '<div class="r07-wizard-quick"><button type="button" class="btn-secondary r07-recon-note-action" data-r07-action="quick-assign"'
             + (wizardHint(preflight) ? ' disabled' : '') + '>Asignar todo a esta obra</button>'
             + '<small>Incluye los datos pendientes y revisa el resumen antes de guardar.</small></div>'
@@ -2363,6 +2418,31 @@ function handleClick(event) {
         return;
     }
     if (modalState.outcome) return;
+    if (action === 'review-person' && modalState.step === 0 && !wizardHint(currentPreflight())) {
+        const row = snapshot.employeeRows.find(item => item.id === target.dataset.personId && item.attendanceIssueCount);
+        if (!row) return;
+        modalState.selectedIds = new Set([row.id]);
+        modalState.entitySelectedIds.clear();
+        modalState.pettyCashIds.clear();
+        modalState.includeOrphanAttendance = false;
+        modalState.recoverFinancial = false;
+        modalState.configurationSource = '';
+        modalState.positionRemaps = {};
+        modalState.positionCopies = {};
+        modalState.leaderRemaps = {};
+        modalState.leaderCopies = {};
+        changeWizardStep(1);
+        return;
+    }
+    if (action === 'inspect-payment') {
+        const row = snapshot.diagnosticIssues.find(item => item.kind === 'payments' && item.key === target.dataset.paymentKey);
+        const employee = paymentEmployee(row);
+        if (!employee?.projectId || peekEntityScope().projectId !== employee.projectId
+            || typeof window.openAttendanceEmployeeLoans !== 'function') return;
+        closeProjectReconciliation();
+        window.openAttendanceEmployeeLoans(employee.id);
+        return;
+    }
     if (action === 'review-plan') {
         const row = snapshot.diagnosticIssues.find(item => item.key === target.dataset.planKey);
         const review = financialReviewFor(row?.planSelection);

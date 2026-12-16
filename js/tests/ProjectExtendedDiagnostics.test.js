@@ -83,6 +83,42 @@ describe('diagnostic-only UI', () => {
         expect(writes).not.toHaveBeenCalled();
     });
 
+    test('permite revisar una persona sin seleccionar las demás ni guardar', async () => {
+        state.employees = [{id:'e',name:'Ana',projectId:'A'}, {id:'y',name:'Leo',projectId:'missing'}];
+        state.attendance = {one:{employeeId:'e',projectId:'gone',date:'2026-11-09',hoursWorked:8}};
+        const apply = jest.spyOn(repair, 'applyOwnershipRepair');
+        await openProjectReconciliation();
+        const guide = () => document.querySelector('[data-r07-attendance-guide]');
+        expect(guide().textContent).toContain('2026-11-09 · 8 h');
+        expect(guide().querySelector('button').disabled).toBe(true);
+        document.querySelector('input[name="r07-recon-action"][value="map"]').click();
+        const select = document.querySelector('[data-r07-control="target-project"]');
+        select.value = 'A'; select.dispatchEvent(new Event('change', { bubbles:true }));
+        guide().querySelector('button').click();
+        expect([...document.querySelectorAll('[data-r07-select]:checked')].map(el=>el.dataset.r07Select)).toEqual(['e']);
+        expect(apply).not.toHaveBeenCalled();
+    });
+
+    test('revalida la obra antes de abrir el préstamo y no modifica el abono', async () => {
+        const scope = require('../modules/features/projects/EntityProjectScope.js');
+        const current = jest.spyOn(scope,'peekEntityScope').mockReturnValue({enabled:true, projectId:'A'});
+        const prior = window.openAttendanceEmployeeLoans;
+        window.openAttendanceEmployeeLoans = jest.fn();
+        try {
+            state.employees = [{id:'e',projectId:'A',loans:[{id:'l',payments:[{id:'p',amount:30,source:'payroll',payrollProjectId:'other'}]}]}];
+            const before = JSON.stringify(state.employees);
+            await openProjectReconciliation();
+            const button = document.querySelector('[data-r07-action="inspect-payment"]');
+            current.mockReturnValue({enabled:true,projectId:'B'});
+            button.click();
+            expect(window.openAttendanceEmployeeLoans).not.toHaveBeenCalled();
+            current.mockReturnValue({enabled:true,projectId:'A'});
+            button.click();
+            expect(window.openAttendanceEmployeeLoans).toHaveBeenCalledWith('e');
+            expect(JSON.stringify(state.employees)).toBe(before);
+        } finally { window.openAttendanceEmployeeLoans = prior; }
+    });
+
     test('orphan attendance of missing employees is offered by «Asignar todo a esta obra»', async () => {
         state.attendance = fixture().attendance;
         await openProjectReconciliation();
@@ -184,4 +220,28 @@ describe('financial history provenance', () => {
         expect(diagnoseExtendedProjectData({ ...input([{ source: 'manual' }, { source: 'payroll', payrollClosureId: 'c' }]),
             payrollClosures: [{ id: 'c', projectId: 'A' }] }, projects)).toEqual([]);
     });
+});
+
+test('avisa de una cuota activa de cierre anulado aun con obra coincidente, sin duplicar ni alterar el plan', () => {
+    const history = [{ source: 'payroll', payrollClosureId: 'c', sequence: 2, amount: 500, action: 'applied', voided: false }];
+    const data = { employees: [{ id:'e', projectId:'B', deductions:[{ ...plan, history }] }],
+        payrollClosures:[{id:'c',status:'voided',projectId:'B',rows:[{employeeId:'e',deductionDetails:[{planId:'plan',sequence:2,amount:450}]}],periodStart:'2026-09-11',periodEnd:'2026-10-01'}] };
+    const before = JSON.stringify(data);
+    const rows = diagnoseExtendedProjectData(data, projects);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].reason).toContain('cierre anulado');
+    expect(rows[0].disputed[0]).toMatchObject({amount:'500',recorded:'450'});
+    expect(rows[0].reason).not.toContain('500');
+    expect(rows[0].informational).not.toBe(true);
+    expect(JSON.stringify(data)).toBe(before);
+    history[0].voided = true;
+    expect(diagnoseExtendedProjectData(data, projects)).toHaveLength(0);
+});
+test('distingue asistencias con empleado y obra inválida de las que no tienen empleado', () => {
+    const model = buildLocalReconciliationViewModel({employees:[{id:'e',projectId:'A'}],
+        attendance:{one:{employeeId:'e',projectId:'gone',date:'2026-11-09',hoursWorked:8}}},setup);
+    const log = require('../modules/features/projects/ProjectDiagnosticLog.js').buildProjectDiagnosticLog(model).content;
+    expect(log).toContain('orphanAttendance=0');
+    expect(log).toContain('attendanceWithEmployeePending=1');
+    expect(log).not.toContain('2026-11-09');
 });

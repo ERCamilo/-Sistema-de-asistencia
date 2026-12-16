@@ -1,3 +1,4 @@
+import { needsPaymentRecovery, reviewPayrollPayments } from './PayrollPaymentReview.js';
 import { buildPayrollClosureId, validatePayrollClosureForScopedWrite } from '../payroll/PayrollClosure.js';
 
 const id = value => String(value ?? '').trim();
@@ -90,6 +91,29 @@ export function planFinancialRecovery({
             recoverClosure(closure);
         }
     }
+    // Original and restored closures represent one settlement. Only the restored
+    // identity may be attached to a payment in the destination project.
+    const batchClosures = new Map();
+    for (const closure of [...payrollClosures, ...newClosures]) {
+        const batchId = id(closure.loanSettlementBatchId);
+        if (!batchId || closureMap.has(id(closure.id))) continue;
+        if (!batchClosures.has(batchId)) batchClosures.set(batchId, []);
+        batchClosures.get(batchId).push(closure);
+    }
+    const batches = reviewPayrollPayments(employees, known, batchClosures);
+    function verifiedClosure(payment) {
+        const candidates = batchClosures.get(id(payment.payrollBatchId)) || [];
+        if (!candidates.length) return null;
+        const [closure] = candidates;
+        if (candidates.length !== 1 || !id(closure.id) || closure.status !== 'closed'
+            || id(closure.projectId) !== target
+            || (id(payment.payrollPeriodStart) && payment.payrollPeriodStart !== closure.periodStart)
+            || (id(payment.payrollPeriodEnd) && payment.payrollPeriodEnd !== closure.periodEnd)) {
+            throw new Error('El cierre del lote no identifica de forma única el abono. Revisa la nómina original.');
+        }
+        validatePayrollClosureForScopedWrite(closure, target);
+        return closure.id;
+    }
     function rewriteReferences(value, context = '', recovery) {
         if (Array.isArray(value)) return value.map(item => rewriteReferences(item, context, recovery));
         if (!value || typeof value !== 'object') return value;
@@ -143,12 +167,42 @@ export function planFinancialRecovery({
                 if (Array.isArray(record.payments)) next.payments = record.payments.map(payment => {
                     const previous = payment.payrollProjectId || payment.projectId || payment.payrollBatchSnapshot?.projectId;
                     if (!orphan(previous) && id(previous) !== target) return copy(payment);
-                    const patched = rewriteReferences(copy(payment), 'el pago "' + id(payment.id) + '" de "' + (employee.name || employee.id) + '" (' + employee.id + '), registro "' + id(record.id) + '"', { ...recovery, allowMissing: recovery.allowMissing || orphan(previous) });
-                    if (orphan(previous) || !same(patched, payment)) {
-                        patched.projectRecovery = payment.projectRecovery || {
+                    const batch = kind === 'loans' && batches.get(id(payment.payrollBatchId));
+                    const repairOwner = needsPaymentRecovery(payment, known);
+                    if ((repairOwner || orphan(previous)) && [payment.projectId, payment.payrollBatchSnapshot?.projectId]
+                        .some(value => known.has(id(value)) && id(value) !== target)) {
+                        throw new Error('El lote o pago tiene referencias a otra obra.');
+                    }
+                    if (batch && repairOwner) {
+                        if (batch.problem) throw new Error('Revisa el lote de abonos. ' + batch.problem + ' Comprueba la nómina antes de reasignar.');
+                        if (batch.projectId && batch.projectId !== target) {
+                            throw new Error('El lote de abonos tiene referencias a otra obra. Revisa la nómina original antes de continuar.');
+                        }
+                    }
+                    const patched = rewriteReferences(copy(payment), 'el pago "' + id(payment.id) + '" de "' + (employee.name || employee.id) + '" (' + employee.id + '), registro "' + id(record.id) + '"', { ...recovery, allowMissing: recovery.allowMissing || orphan(previous) || repairOwner });
+                    if (batch && repairOwner) {
+                        const closureId = verifiedClosure(patched);
+                        if (closureId) {
+                            for (const ref of [patched.payrollClosureId, patched.payrollBatchSnapshot?.closureId]) {
+                                if (id(ref) && id(ref) !== id(closureId)) throw new Error('El lote apunta a otro cierre.');
+                            }
+                            patched.payrollClosureId = closureId;
+                            if (patched.payrollBatchSnapshot) patched.payrollBatchSnapshot.closureId = closureId;
+                        }
+                    }
+                    if (orphan(previous) || repairOwner || !same(patched, payment)) {
+                        patched.projectRecovery = patched.projectRecovery || {
                             originalProjectId: previous ?? null, originalClosureId: payment.payrollClosureId ?? null,
                             originalBatchSnapshot: copy(payment.payrollBatchSnapshot) || null, recoveredAt: timestamp
                         };
+                        if (repairOwner && kind === 'loans' && (payment.source === 'payroll' || batch)) {
+                            patched.projectRecovery.paymentLink ||= {
+                                employeeId: employee.id, loanId: record.id, paymentId: payment.id,
+                                originalPayrollProjectId: payment.payrollProjectId ?? null,
+                                originalPaymentProjectId: payment.projectId ?? null,
+                                linkedAt: timestamp
+                            };
+                        }
                         patched.projectId = target;
                         if (payment.source === 'payroll' || 'payrollProjectId' in payment || payment.payrollClosureId || payment.payrollBatchId) {
                             patched.payrollProjectId = target;
