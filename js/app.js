@@ -6462,45 +6462,17 @@ function attachPettyCashBackupCoverage(exportData, pettyCashBackup) {
     const coverage = typeof window.getPettyCashBackupCoverage === 'function'
         ? window.getPettyCashBackupCoverage()
         : null;
-    if (pettyCashBackup && coverage) exportData.data.pettyCashCoverage = coverage;
-}
-
-function offerCashBackupReview(data, proceed, owner = auth?.currentUser?.uid || null) {
-    const changed = () => (auth?.currentUser?.uid || null) !== owner;
-    const restart = () => showNotification('La cuenta cambió. Vuelve a exportar.', 'warning');
-    if (changed()) return restart();
-    const cash = data.pettyCash;
-    const coverage = data.pettyCashCoverage;
-    const count = cash?.movements?.length || 0;
-    if (cash && coverage?.mode === 'verified-complete' && coverage.remoteSynced
-        && (count || coverage.isLocalEmpty)) return proceed();
-    const warning = !cash ? 'No se pudo leer Caja Chica. Esta copia la excluye.'
-        : count ? 'La copia incluye ' + count + ' movimientos locales. Puede faltar información de otros dispositivos.'
-            : 'Esta copia contiene 0 movimientos de Caja Chica. No permite recuperar movimientos anteriores.';
-    const missing = Number(coverage?.missingPeriodCount);
-    const modal = new Modal({
-        title: 'Revisar respaldo de Caja Chica',
-        content: '<p>' + warning + '</p>'
-            + (missing > 0 ? '<p>Períodos sin verificar: ' + missing + '.</p>' : '')
-            + '<p>Abre Caja Chica con conexión, consulta los períodos que quieras incluir y vuelve a exportar. Conserva tu copia anterior.</p>',
-        buttons: [
-            { text: 'Guardar copia parcial', class: 'btn-secondary', onClick() {
-                this.close();
-                if (changed()) return restart();
-                proceed(true);
-            } },
-            { text: 'Abrir Caja Chica', class: 'btn-primary', onClick() {
-                this.close();
-                window.changeTab('pettycash');
-            } }
-        ]
-    });
-    modal.open();
+    if (!pettyCashBackup || !coverage) return;
+    exportData.data.pettyCashCoverage = coverage;
+    if (auth?.currentUser && coverage.mode === 'partial-remote') {
+        showNotification(`⚠️ Respaldo parcial de Caja Chica: faltan movimientos de ${coverage.missingPeriodCount} periodo(s) no abiertos.`, 'warning');
+    } else if (auth?.currentUser && coverage.mode !== 'verified-complete') {
+        showNotification('⚠️ Respaldo con copia local de Caja Chica (abre Caja Chica para verificar la nube).', 'warning');
+    }
 }
 
 window.exportData = async function () {
     try {
-        const exportOwner = auth?.currentUser?.uid || null;
         const payrollClosures = await readPayrollClosuresForBackup(indexedDBService);
         // 💵 M3: incluir la caja chica en el backup. Se lee de PettyCashStore
         // (IndexedDB, la verdad durable) y NO de state.pettyCash, que puede
@@ -6548,12 +6520,12 @@ window.exportData = async function () {
         const blob = new Blob([JSON.stringify(exportData, null, 2)], { type: 'application/json' });
 
         // Mostrar menú de exportar
-        offerCashBackupReview(exportData.data, partial => showExportMenu({
-            filename: partial ? filename.replace(/\.json$/, '-parcial.json') : filename,
+        showExportMenu({
+            filename: filename,
             blob: blob,
             title: `Backup - ${state.settings.companyName}`,
             text: `Respaldo de datos del ${new Date().toLocaleDateString('es-DO')}`
-        }), exportOwner);
+        });
 
     } catch (error) {
         console.error('Error exportando datos:', error);

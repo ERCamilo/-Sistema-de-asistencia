@@ -1,3 +1,4 @@
+import { reviewPayrollPayments } from './PayrollPaymentReview.js';
 /** Read-only diagnostics. Financial snapshots and embedded plans are never rewritten. */
 import { recoveredClosureSources } from './ProjectFinancialRecovery.js';
 import { isPayrollAdjustmentInstallmentPlan } from '../payroll/PayrollAdjustmentInstallmentPlan.js';
@@ -10,6 +11,7 @@ export function diagnoseExtendedProjectData(data = {}, projects = []) {
     const employeeIds = new Set(employees.map(employee => id(employee.id)).filter(Boolean));
     const issues = [];
     const recovered = recoveredClosureSources(data.payrollClosures);
+    const batches = reviewPayrollPayments(employees, known);
     const closures = new Map(list(data.payrollClosures).map(closure => [id(closure.id), closure]));
     const ownershipReason = record => !id(record.projectId) ? 'Sin obra asignada'
         : !known.has(id(record.projectId)) ? 'La obra de origen no está disponible' : '';
@@ -90,6 +92,8 @@ export function diagnoseExtendedProjectData(data = {}, projects = []) {
                     projectId ? 'La obra original del pago no está disponible' : 'El pago de nómina no identifica su obra',
                     projectId);
                 const issue = issues[issues.length - 1];
+                const batch = batches.get(id(payment.payrollBatchId));
+                if (batch) issue.batchReview = batch;
                 issue.paymentEmployeeId = id(employee.id);
                 issue.paymentAmount = id(payment.amount);
                 issue.paymentPeriod = [payment.payrollPeriodStart, payment.payrollPeriodEnd].filter(Boolean).join(' — ');

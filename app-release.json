@@ -4,11 +4,11 @@
     {
       "version": "1.7.173",
       "date": "2026-12-16",
-      "title": "Revisión de asistencias, nómina y respaldos",
+      "title": "Revisión de préstamos y abonos de nómina",
       "items": [
-        "Revisa las fechas y horas con obra pendiente y selecciona una persona a la vez.",
-        "Compara cuotas con cierres anulados y consulta los préstamos de la obra activa sin cambiar saldos.",
-        "Antes de guardar una copia parcial puedes abrir Caja Chica para verificar los períodos."
+        "Consulta el período y el importe de los abonos sin obra válida y abre los préstamos de la ficha activa.",
+        "Antes de reasignar abonos de nómina se revisan las referencias, el número de pagos y el total del lote.",
+        "Compara cuotas con cierres anulados y revisa las asistencias pendientes por persona."
       ]
     },
     {

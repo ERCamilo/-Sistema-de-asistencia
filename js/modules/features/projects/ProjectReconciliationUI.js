@@ -1307,11 +1307,19 @@ function renderPaymentReview(row) {
     const employee = paymentEmployee(row);
     if (!employee) return '';
     const project = snapshot.projects.find(p => p.id === employee.projectId);
+    const batch = row.batchReview;
+    const batchHint = batch ? '<p class="r07-recon-hint">Lote de nómina · ' + batch.count
+        + (batch.expected == null ? '' : ' de ' + batch.expected) + ' abonos · Sin obra válida: ' + batch.unassigned
+        + '. ' + escapeHTML(batch.problem || 'La cantidad y el importe coinciden con el lote.')
+        + (batch.projectId && batch.projectId !== employee.projectId
+            ? ' Hay referencias a una obra distinta de la ficha actual. Revisa el cierre original.' : '')
+        + '</p>' : '';
     const canOpen = project && peekEntityScope().projectId === project.id && typeof window.openAttendanceEmployeeLoans === 'function';
     return '<p class="r07-recon-hint">Abono ' + escapeHTML(row.paymentAmount || 'sin importe')
         + (row.paymentPeriod ? ' · ' + escapeHTML(row.paymentPeriod) : '')
         + (row.paymentClosureMissing ? ' · Cierre sin verificar en este dispositivo.' : '')
         + ' Compara el abono con la nómina original. No vuelvas a registrarlo.</p>'
+        + batchHint
         + (canOpen ? '<button type="button" class="btn-secondary r07-recon-note-action" data-r07-action="inspect-payment" data-payment-key="'
             + escapeHTML(row.key) + '">Ver préstamos del empleado</button>'
             : '<p>Consulta la ficha en ' + escapeHTML(project?.name || 'la obra del empleado') + ' → Préstamos.</p>');

@@ -1,3 +1,4 @@
+import { reviewPayrollPayments } from './PayrollPaymentReview.js';
 import { buildPayrollClosureId, validatePayrollClosureForScopedWrite } from '../payroll/PayrollClosure.js';
 
 const id = value => String(value ?? '').trim();
@@ -26,6 +27,7 @@ export function planFinancialRecovery({
     const selected = new Set(employeeIds.map(id));
     const orphan = value => !known.has(id(value));
     const employeeMap = new Map(employees.map(e => [id(e.id), e]));
+    const batches = reviewPayrollPayments(employees, known);
     const closures = new Map(payrollClosures.map(c => [id(c.id), c]));
     const closureMap = new Map(), newClosures = [], visiting = new Set();
     const ensureEmployee = (employeeId, closureId = '') => {
@@ -143,6 +145,13 @@ export function planFinancialRecovery({
                 if (Array.isArray(record.payments)) next.payments = record.payments.map(payment => {
                     const previous = payment.payrollProjectId || payment.projectId || payment.payrollBatchSnapshot?.projectId;
                     if (!orphan(previous) && id(previous) !== target) return copy(payment);
+                    const batch = batches.get(id(payment.payrollBatchId));
+                    if (batch && orphan(payment.payrollProjectId || payment.payrollBatchSnapshot?.projectId)) {
+                        if (batch.problem) throw new Error('Revisa el lote de abonos. ' + batch.problem + ' Comprueba la nómina antes de reasignar.');
+                        if (batch.projectId && batch.projectId !== target) {
+                            throw new Error('El lote de abonos tiene referencias a otra obra. Revisa la nómina original antes de continuar.');
+                        }
+                    }
                     const patched = rewriteReferences(copy(payment), 'el pago "' + id(payment.id) + '" de "' + (employee.name || employee.id) + '" (' + employee.id + '), registro "' + id(record.id) + '"', { ...recovery, allowMissing: recovery.allowMissing || orphan(previous) });
                     if (orphan(previous) || !same(patched, payment)) {
                         patched.projectRecovery = payment.projectRecovery || {

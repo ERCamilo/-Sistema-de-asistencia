@@ -116,6 +116,37 @@ test('configuration recovery never replaces current destination rules', () => {
     data.projectPayrollConfigs.pop();
     expect(planFinancialRecovery(data).configs[0]).toMatchObject({ projectId: 'A', hours: 8 });
 });
+function batchFixture(data, otherProject = 'A') {
+    const first = data.employees[0].loans[0].payments[0];
+    Object.assign(first, { payrollBatchId: 'batch', payrollExpectedPaymentCount: 2,
+        payrollBatchTotal: 150, payrollBatchEmployeeCount: 2 });
+    data.employees.push({ id:'other', projectId:otherProject, loans:[{id:'l2',payments:[
+        {...first, id:'p2', amount:50, payrollProjectId:otherProject}
+    ]}]});
+    return data;
+}
+
+test('contrasta el lote completo y permite conservar un abono coherente sin repetirlo', () => {
+    const data = batchFixture(fixture());
+    const row = diagnoseExtendedProjectData(data, projects).find(issue => issue.kind === 'payments');
+    expect(row.batchReview).toMatchObject({count:2,expected:2,unassigned:1,projectId:'A',problem:''});
+    expect(planFinancialRecovery(data).employees[0].loans[0].payments).toHaveLength(1);
+});
+
+test.each(['duplicate','missing','amount','voided','other-owner','conflicting-total'])('evita reasignar un lote dudoso (%s)', reason => {
+    const data = batchFixture(fixture());
+    const second = data.employees[1].loans[0].payments[0];
+    if (reason === 'duplicate') second.id = 'p';
+    if (reason === 'missing') data.employees.pop();
+    if (reason === 'amount') second.amount = 51;
+    if (reason === 'voided') second.voided = true;
+    if (reason === 'other-owner') second.payrollProjectId = 'B';
+    if (reason === 'conflicting-total') second.payrollBatchTotal = 160;
+    const before = JSON.stringify(data);
+    expect(() => planFinancialRecovery(data)).toThrow(/lote/i);
+    expect(JSON.stringify(data)).toBe(before);
+});
+
 describe('atomic financial assignment', () => {
     let db, originalState, data;
     beforeEach(async () => {
@@ -161,6 +192,15 @@ describe('atomic financial assignment', () => {
         db.db.close(); db.db = null; db.isInitialized = false; await db.init();
         expect((await db.getAll('employees'))[0]).toEqual(saved);
     });
+    test('un abono de otra obra en el lote bloquea la operación completa en IndexedDB', async () => {
+        batchFixture(data, 'B');
+        for (const e of data.employees) await db.update('employees',e);
+        const before = await db.getAll('employees');
+        expect(await applyOwnershipRepair(params())).toMatchObject({status:REPAIR_STATUS.CONFLICT,reason:expect.stringMatching(/lote/i)});
+        expect(await db.getAll('employees')).toEqual(before);
+        expect(await db.getAll('payrollClosures')).toEqual(data.payrollClosures);
+        expect(await db.getAll('mainSyncOutbox')).toEqual([]);
+    });
     test('foreign closure conflict leaves personnel and financial stores unchanged', async () => {
         await db.update('payrollClosures', { ...data.payrollClosures[0], projectId: 'B' });
         expect((await applyOwnershipRepair(params())).status).toBe(REPAIR_STATUS.CONFLICT);
@@ -181,4 +221,20 @@ describe('atomic financial assignment', () => {
         expect(await db.getAll('payrollClosures')).toEqual(data.payrollClosures);
         expect(stateManager._state.employees[0]).toEqual(data.employees[0]);
     });
+});
+
+test('detecta préstamos intercambiados aunque el total y el número de pagos coincidan', () => {
+    const data = batchFixture(fixture());
+    const payment = data.employees[0].loans[0].payments[0];
+    data.employees[1].loans[0].payments[0].amount = 100;
+    for (const e of data.employees) e.loans[0].payments[0].payrollBatchTotal = 200;
+    payment.payrollBatchSnapshot = { id:'batch', total:200, paymentRefs:[
+        {employeeId:'e', loanId:'l2', paymentId:'p'},
+        {employeeId:'other', loanId:'l', paymentId:'p2'}
+    ] };
+    expect(() => planFinancialRecovery(data)).toThrow(/referencias del lote/);
+    payment.payrollBatchSnapshot.paymentRefs[0].loanId = 'l';
+    payment.payrollBatchSnapshot.paymentRefs[1].loanId = 'l2';
+    const result = planFinancialRecovery(data);
+    expect(result.employees[0].loans[0].payments[0]).toMatchObject({id:'p', amount:100});
 });
