@@ -215,7 +215,7 @@ import {
     PettyCashTab, registerPettyCashGlobals, canCapturePettyCashReceipt,
     openReceiptCamera, pettyCashVoiceContext, prepareReceiptCapture,
     scanPettyCashDraftReceipt, savePettyCashMovementDraft,
-    openPettyCashVoiceMovement, discardPettyCashVoiceDraft
+    openPettyCashVoiceMovement, discardPettyCashVoiceDraft, uploadPendingReceipts, drainPendingReceiptDeletes
 } from './modules/features/pettycash/PettyCashUI.js';
 import { VoicePettyCashUI } from './modules/features/voice/VoicePettyCashUI.js';
 import { initBottomNav, watchMicPermission } from './modules/ui/navigation/BottomNav.js';
@@ -4254,11 +4254,28 @@ window.openCuentasPorCobrar = () => {
 //   ❌ rojo   = error.
 //   🔌 rojo   = sin conexión a Internet.
 //   👤 gris   = sin sesión.
+let badgeQueue;
+let queueRequest = 0;
+function readBadgeQueue() {
+    return badgeQueue?.uid === window.currentUser?.uid && canDrainOwner()
+        ? badgeQueue?.summary || {unknown:true} : {unknown:true};
+}
+async function updateBadgeQueue() {
+    const request = ++queueRequest;
+    const uid = window.currentUser?.uid;
+    badgeQueue = null;
+    if (!uid) return;
+    const summary = await MainSyncStore.summary().catch(() => null);
+    if (request !== queueRequest || uid !== window.currentUser?.uid) return;
+    badgeQueue = {uid,summary};
+    SyncStatus.refresh();
+}
 window.renderSyncStatusBadgeForHeader = () => {
     // Sin sesión el badge DESAPARECE: no hay nada que sincronizar y el login
     // se hace desde el botón "Iniciar sesión" (avatar). Ver AuthHeaderTests.
     if (!window.currentUser) return '';
     const badge = renderSyncStatusBadge({
+        ...readBadgeQueue(),
         lastSyncedAt: SyncStatus.getLastSyncedAt(),
         hasError:     SyncStatus.hasError(),
         isSyncing:    SyncStatus.isSyncing(),
@@ -4291,6 +4308,7 @@ if (typeof window !== 'undefined') {
     // al que se entra por el avatar. Esto elimina el doble comportamiento
     // (abrir modal Y ejecutar acción en el mismo clic) que confundía.
     attachLiveBadge({
+        getQueue: readBadgeQueue,
         getAuth:          () => !!window.currentUser,
         getOnline:        () => typeof navigator !== 'undefined' ? navigator.onLine !== false : true,
         getUploadPaused:  () => SYNC_PAUSE_ENABLED && isSyncPaused(),
@@ -5602,18 +5620,25 @@ function updateQueueView() {
 }
 for (const event of ['sa:outbox-change', 'online', 'offline', 'focus']) {
     window.addEventListener(event, updateQueueView);
+    window.addEventListener(event, updateBadgeQueue);
 }
+updateBadgeQueue();
 window.syncCenterRetryFailed = async () => {
     if (!canDrainOwner() || !window.currentUser || navigator.onLine === false || isSyncPaused()) return;
     const button = document.querySelector('[data-sync-outbox] button');
     if (!button || button.disabled) return;
     button.disabled = true;
     try {
+        const session = MainSyncStore.captureSession();
+        await PettyCashStore.retryAll();
+        if (!session()) return;
+        await Promise.all([uploadPendingReceipts(),drainPendingReceiptDeletes()]);
+        if (!session()) return;
         const {complete,message} = retryFeedback(await retryFailedCloudSync());
         showNotification(message, complete ? 'success' : 'warning');
     }
     catch { showNotification('No se pudo reintentar el envío. Revisa la conexión.', 'warning'); }
-    finally { button.disabled = false; await updateQueueView(); }
+    finally { button.disabled = false; await updateQueueView(); await updateBadgeQueue(); }
 };
 
 function SyncCenterModal() {
@@ -6732,6 +6757,7 @@ async function prepareOutboxSession(uid, isCurrent) {
             : 'No se pudo verificar la cuenta local. Sincronización en pausa.', 'error');
         return false;
     }
+    updateBadgeQueue();
     if (unassigned) showNotification(
         'Hay cambios locales sin cuenta verificada. Se conservarán sin enviar hasta revisarlos.', 'warning'
     );

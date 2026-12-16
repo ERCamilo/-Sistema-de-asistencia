@@ -131,6 +131,57 @@ async function run() {
                 };
                 saveApplicationData({immediate:true,dateKeys:dates,requireLocalSuccess:true});
             };
+            window.audit=async mode=>{
+                const date='2026-12-15',key='e1-'+date;
+                const emp={id:'e1',number:1,name:'Test',projectId:'p1',loans:[]};
+                const loan=createLoan(emp,{concept:'Prueba',principal:1000,startDate:'2026-12-01'});
+                const a={employeeId:'e1',date,hoursWorked:0,updatedAt:222,notes:'a',noteUpdatedAt:222};
+                auth.currentUser=window.currentUser={uid:'A'};
+                login('A');
+                await db.init();
+                await db.update('employees',emp);
+                recordPayment(emp,loan.id,{id:'pay1',amount:250,date:'2026-12-02'});
+                Object.assign(state,{isDataLoaded:true,useIndexedDB:true,settings:{schemaVersion:4},
+                    employees:[emp],positions:[],leaders:[],attendance:{[key]:a}});
+                const read=db.getAttendanceRecoveryProtectedKeys.bind(db);
+                db.getAttendanceRecoveryProtectedKeys=async()=>{
+                    if(mode==='revision') state.attendance[key]={...a,hoursWorked:6,updatedAt:333,notes:'b',noteUpdatedAt:333};
+                    return read();
+                };
+                if(mode==='cash'){
+                    const commit=db.commitPettyCash.bind(db);
+                    db.commitPettyCash=async(...args)=>{
+                        await commit(...args);
+                        window.atCommit=true;
+                        await new Promise(()=>{});
+                    };
+                    cash.save('movements',{id:'m1',amount:250},{requireLocal:true});
+                    return;
+                }
+                const batch=db.batchUpdate.bind(db);
+                db.batchUpdate=async(...args)=>{
+                    const result=await batch(...args);
+                    if(args[0]===(mode==='loan'?'employees':'attendance')){
+                        window.atCommit=true;
+                        await new Promise(()=>{});
+                    }
+                    return result;
+                };
+                const opts={immediate:true,requireLocalSuccess:true,skipValidation:true};
+                if(mode!=='loan') opts.dateKey=date;
+                if(mode!=='revision') opts.loanEmployeeIds=['e1'];
+                saveApplicationData(opts).catch(e=>window.err=e.message);
+            };
+            window.readCash=()=>db.get("pettyCashMovements","m1");
+            window.inspectAudit=async()=>{
+                const e=await db.get('employees','e1');
+                const a=await db.get('attendance','e1-2026-12-15');
+                const entries=await allRows();
+                const queued=entries.find(r=>r.kind==='daily')?.records['e1-2026-12-15'];
+                return {balance:getBalance(e.loans[0]),payments:e.loans[0].payments.length,
+                    persisted:a&&[a.hoursWorked,a.updatedAt,a.notes],
+                    queue:entries.map(r=>[r.kind,r.ownerUid]),queued:queued&&[queued.hoursWorked,queued.updatedAt,queued.notes]};
+            };
             window.localHours=async()=>(await db.getAll('attendance')).map(r=>r.hours);
             let uid;
             q.bindAuthOwner(()=>uid);
@@ -167,7 +218,7 @@ async function run() {
     });
     const browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN || '/snap/bin/chromium'});
     try {
-        const ctx=await browser.createBrowserContext();
+        let ctx=await browser.createBrowserContext();
         const open=async()=>{
             const page=await ctx.newPage();
             await page.setRequestInterception(true);
@@ -272,6 +323,43 @@ async function run() {
             assert.deepEqual(sent,['2026-12-19','2026-12-20']);
             await next.close();
             console.log('PASS cierre tras commit de dos fechas, reapertura y envío solo a A',mode);
+        }
+        for (const mode of ['revision','loan','mixed','cash']) {
+            ctx=await browser.createBrowserContext();
+            const tab=await open();
+            await tab.evaluate(mode=>audit(mode),mode);
+            await tab.waitForFunction(()=>window.atCommit||window.err,{timeout:8000});
+            assert.equal(await tab.evaluate(()=>window.err),undefined);
+            await tab.close();
+            const next=await open();
+            if(mode==='cash'){
+                assert.deepEqual(await next.evaluate(()=>cashOwners()),[['A'],['A']]);
+                assert.equal(await next.evaluate(async()=> (await readCash()).amount),250);
+            } else {
+                const result=await next.evaluate(()=>inspectAudit());
+                if(mode!=='loan') {
+                    assert.deepEqual(result.persisted,mode==='revision'?[6,333,'b']:[0,222,'a']);
+                    assert.deepEqual(result.queued,result.persisted);
+                }
+                if(mode!=='revision'){
+                    assert.equal(result.balance,750);
+                    assert.equal(result.payments,1);
+                    assert.deepEqual(result.queue.filter(([kind])=>kind==='loanLedger'),[['loanLedger','A']]);
+                    const replay=uid=>next.evaluate(async uid=>{
+                        login(uid);
+                        const sent=[];
+                        await queue.flush({hasSession:()=>true,isPaused:()=>false,isApplyingRemote:()=>false,
+                            saveDaily:async()=>{},saveLoanLedger:async ledger=>sent.push(ledger.loans[0].payments[0].amount),
+                            onCloudResult:()=>{}});
+                        return sent;
+                    },uid);
+                    assert.deepEqual(await replay('B'),[]);
+                    assert.deepEqual(await replay('A'),[250]);
+                    assert.deepEqual(await replay('A'),[]);
+                }
+            }
+            await ctx.close();
+            console.log('PASS cierre al confirmar IndexedDB y reapertura',mode);
         }
     } finally { await browser.close(); }
 }

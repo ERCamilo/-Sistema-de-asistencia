@@ -20,7 +20,7 @@ import { PettyCashPersistenceMetrics } from './PettyCashPersistenceMetrics.js';
 import { createCrossTabLock } from '../../services/CrossTabLock.js';
 import { normalizeOfficialProjectId } from './PettyCashOfficialLink.js';
 import { isDetachedRestoreSyncBlocked } from '../../services/DetachedRestoreGuard.js';
-import { canDrainOwner, financialStamp, ownerStamp } from '../../services/OutboxOwner.js';
+import { captureOutboxDataset, canDrainOwner, financialStamp, ownerStamp } from '../../services/OutboxOwner.js';
 import { getLocalOwnerUid } from '../../services/LocalDataOwner.js';
 
 const STORE = { projects: 'pettyCashProjects', periods: 'pettyCashPeriods', movements: 'pettyCashMovements' };
@@ -104,6 +104,37 @@ function cashSessionActive(uid) {
     return !!uid && auth?.currentUser?.uid === uid && canDrainOwner() && !isDetachedRestoreSyncBlocked();
 }
 
+function queueChanged() {
+    if (typeof window !== 'undefined') window.dispatchEvent(new Event('sa:outbox-change'));
+}
+
+async function commitCash(store, col, op, item, opts, ownerUid, receiptId) {
+    const valid = captureOutboxDataset();
+    const source = opts.source || 'unspecified';
+    const base = {op,source,ownerUid,ts:Date.now(),status:'pending',
+        operationId:crypto.randomUUID(), ...(receiptId ? {receiptId} : {})};
+    const task = {...base,col,id:item.id,...(op === 'save' ? {data:item} : {})};
+    const mirror = col === 'movements' ? {...base,id:['movement',ownerUid || '',item.id],
+        part:'replica',movementId:item.id,data:item,attempts:0,lastError:null} : null;
+    let localOk = false;
+    try {
+        await indexedDBService.commitPettyCash(STORE[col],task,mirror,
+            () => (!ownerUid || valid()) && resolveOwnerUid() === ownerUid);
+        localOk = true;
+    } catch (error) {
+        console.warn('Caja chica sin confirmar', error);
+    }
+    PettyCashPersistenceMetrics.record({operation:op,collection:col,source,
+        stage:localOk ? 'local-success' : 'local-failure',status:localOk ? 'ok' : 'error'});
+    if (opts.announce) saveOutcomeNotifier.recordLocalResult({localOk,receiptId,
+        cloudExpected:localOk && cashSessionActive(ownerUid),label:opts.announce});
+    if (!localOk) return {localOk:false,queuedOffline:false};
+    queueChanged();
+    store.scheduleFlush(opts);
+    if (mirror) store.scheduleFlushMirror(opts);
+    return {localOk:true};
+}
+
 function clearScheduledFlush() {
     if (_flushTimer !== null) {
         clearTimeout(_flushTimer);
@@ -176,8 +207,12 @@ export const PettyCashStore = {
         const ownerUid = resolveOwnerUid();
         if (!STORE[col] || !item || !item.id) return;
         const receiptId = opts.announce && ownerUid && cashSessionActive(ownerUid)
-            ? saveOutcomeNotifier.trackSave?.({ownerUid,required:['cash'],cash:true,
+            ? saveOutcomeNotifier.trackSave?.({ownerUid,required:col === 'movements' && indexedDBService.commitPettyCash && APP_CONFIG?.PETTY_CASH_MIRROR_URL
+                ? ['cash','replica'] : ['cash'],cash:true,
                 valid:()=>cashSessionActive(ownerUid)}) : undefined;
+        if (typeof indexedDBService.commitPettyCash === 'function') {
+            return commitCash(this,col,'save',item,opts,ownerUid,receiptId);
+        }
         let queued = false;
         const source = opts.source || 'unspecified';
         PettyCashPersistenceMetrics.record({
@@ -244,8 +279,12 @@ export const PettyCashStore = {
         const ownerUid = resolveOwnerUid();
         if (!STORE[col] || !id) return;
         const receiptId = opts.announce && ownerUid && cashSessionActive(ownerUid)
-            ? saveOutcomeNotifier.trackSave?.({ownerUid,required:['cash'],cash:true,
+            ? saveOutcomeNotifier.trackSave?.({ownerUid,required:col === 'movements' && indexedDBService.commitPettyCash && APP_CONFIG?.PETTY_CASH_MIRROR_URL
+                ? ['cash','replica'] : ['cash'],cash:true,
                 valid:()=>cashSessionActive(ownerUid)}) : undefined;
+        if (typeof indexedDBService.commitPettyCash === 'function') {
+            return commitCash(this,col,'delete',{id},opts,ownerUid,receiptId);
+        }
         let queued = false;
         const source = opts.source || 'unspecified';
         PettyCashPersistenceMetrics.record({
@@ -417,6 +456,13 @@ export const PettyCashStore = {
                             if (!cashSessionActive(expectedUid)) return;
                             // No borrar una edición más nueva que haya reemplazado esta
                             // entrada mientras la petición estaba en vuelo.
+                            if (entry.operationId) {
+                                await indexedDBService.atomicMutate(MIRROR_OUTBOX,entry.id,current => ({
+                                    write:false, remove:current?.operationId === entry.operationId, value:null
+                                }));
+                                saveOutcomeNotifier.recordCloudResult(true,entry);
+                                continue;
+                            }
                             const current = await indexedDBService.get(MIRROR_OUTBOX, entry.id).catch(() => null);
                             if (current && current.ts === entry.ts && current.op === entry.op) {
                                 await indexedDBService.delete(MIRROR_OUTBOX, entry.id);
@@ -435,6 +481,7 @@ export const PettyCashStore = {
                             if (!current || current.ts !== entry.ts || current.op !== entry.op) {
                                 continue;
                             }
+                            if (entry.operationId) saveOutcomeNotifier.recordCloudResult(false,entry);
                             const attempts = (Number(entry.attempts) || 0) + 1;
                             const updated = {
                                 ...entry,
@@ -442,7 +489,11 @@ export const PettyCashStore = {
                                 lastError: String(error?.message || error),
                                 status: attempts >= MAX_FLUSH_ATTEMPTS ? 'dead' : 'pending'
                             };
-                            await indexedDBService.update(MIRROR_OUTBOX, updated).catch(() => null);
+                            if (entry.operationId) {
+                                await indexedDBService.atomicMutate(MIRROR_OUTBOX,entry.id,row => ({
+                                    write:row?.operationId === entry.operationId,value:updated
+                                }));
+                            } else await indexedDBService.update(MIRROR_OUTBOX, updated).catch(() => null);
                             if (updated.status === 'dead') {
                                 console.error(`☠️ Espejo de Caja Chica: ${entry.id} agotó sus reintentos.`, error);
                                 continue;
@@ -459,6 +510,7 @@ export const PettyCashStore = {
             console.warn('⚠️ No se pudo iniciar el espejo de Caja Chica:', error);
         } finally {
             _flushingMirror = false;
+            queueChanged();
             if (_flushMirrorRequested) {
                 _flushMirrorRequested = false;
                 queueMicrotask(() => this.flushMirror());
@@ -672,15 +724,14 @@ export const PettyCashStore = {
                                 await repo.saveOne(entry.data, { source: entry.source });
                             }
                             if (!cashSessionActive(expectedUid)) return;
-                            await deleteOutboxKeys(group.keys);
                             // El espejo de Supabase no compara versiones: un movimiento
                             // restaurado solo se refleja cuando Firestore ya lo aceptó.
                             if (entry.col === 'movements' && entry.op === 'save'
                                 && Object.values(RESTORE_SOURCE).includes(entry.source)) {
-                                await this.enqueueMovementMirror('save', entry.data, { source: entry.source, ownerUid: expectedUid })
-                                    .then(() => { this.flushMirror(); })
-                                    .catch((error) => console.warn('pc restore mirror enqueue:', error));
+                                await this.enqueueMovementMirror('save', entry.data, { source: entry.source, ownerUid: expectedUid });
+                                this.flushMirror();
                             }
+                            await deleteOutboxKeys(group.keys);
                             // 💬 Toast honesto: si hay un guardado anunciado esperando,
                             // confirmar que la nube ya lo tiene (el notifier ignora el
                             // reporte si no hay nada pendiente).
@@ -729,6 +780,7 @@ export const PettyCashStore = {
             });
         } finally {
             _flushing = false;
+            queueChanged();
             // Una petición puede llegar entre la última comprobación del bucle
             // y este finally. Programarla evita dejar la entrada dormida hasta
             // otro evento de red/guardado.
@@ -825,6 +877,23 @@ export const PettyCashStore = {
      * reintentarlas — p. ej. después de corregir reglas de Firestore.
      * @returns {Promise<number>} cuántas revivió
      */
+    async retryAll() {
+        const uid = auth?.currentUser?.uid;
+        const valid = captureOutboxDataset();
+        if (!cashSessionActive(uid) || !valid()) return;
+        for (const name of [OUTBOX,MIRROR_OUTBOX]) {
+            for (const row of await indexedDBService.getAll(name)) {
+                if (row.status !== 'dead' || row.ownerUid !== uid) continue;
+                await indexedDBService.atomicMutate(name,name === OUTBOX ? row.key : row.id, current => {
+                    const same = valid() && cashSessionActive(uid) && current?.ownerUid === uid
+                        && current.status === 'dead' && current.ts === row.ts && current.operationId === row.operationId;
+                    return {write:same,value:same ? {...current,status:'pending',attempts:0,nextRetryAt:0,lastError:null} : null};
+                });
+            }
+        }
+        if (valid() && cashSessionActive(uid)) await Promise.all([this.flush(),this.flushMirror()]);
+    },
+
     async requeueDeadEntries() {
         let revived = 0;
         try {

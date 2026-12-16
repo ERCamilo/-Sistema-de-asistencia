@@ -1029,7 +1029,12 @@ export function saveApplicationData(options = {}) {
     // de asistencia), pero `announce` y las FECHAS sí son pegajosos.
     const previousNotice = _pendingSaveOptions.notice;
     const _prevAnnounce = _pendingSaveOptions.announce;
+    const loans = new Set([...(_pendingSaveOptions.loanEmployeeIds || []), ...(options.loanEmployeeIds || [])]);
     _pendingSaveOptions = mergeSaveObservation({ ...options }, _pendingSaveOptions, observationContext);
+    if (loans.size) {
+        _pendingSaveOptions.loanEmployeeIds = [...loans];
+        _pendingSaveOptions.requireLocalSuccess = true;
+    }
     if (_pendingDates.size > 0) {
         _pendingSaveOptions.dateKeys = [..._pendingDates];
         delete _pendingSaveOptions.dateKey; // canal unificado: _executeSave lee dateKeys
@@ -1165,6 +1170,11 @@ async function _persistLocalState(options = {}) {
             if (error?.code === 'stale-intent' || options.__datasetEpoch < _datasetEpochRef.value
                 || (options.__dailyIntent && !options.__dailyIntent.valid())
                 || (options.__loanIntent && !options.__loanIntent.valid())) return false;
+            // Al reabrir se prefiere IndexedDB. Una copia secundaria no confirma el commit.
+            if (options.__dailyIntent || options.__loanIntent) {
+                NotificationSystem.error('No se pudo confirmar el guardado. Conserva la edición y vuelve a intentar.');
+                return false;
+            }
             const errorName = error?.name || '';
             const errorMessage = error?.message || 'Error desconocido';
 
@@ -1298,7 +1308,7 @@ async function _executeSave(options = {}) {
         try { dailySnapshots = captureDailySnapshots(options); }
         catch { captureFailed = true; }
     }
-    if ((interruptedSave || (_canSyncFirebase && options.requireLocalSuccess && initialOwner.ownerUid)) && options.loanEmployeeIds?.length) {
+    if ((interruptedSave || (_canSyncFirebase && initialOwner.ownerUid)) && options.loanEmployeeIds?.length) {
         const ids = new Set(options.loanEmployeeIds.map(String));
         const scope = peekEntityScope();
         try {
@@ -1315,9 +1325,13 @@ async function _executeSave(options = {}) {
     // Los datos y su intención de envío comparten la transacción de IndexedDB.
     // El propietario se captura antes del primer await y nunca se toma de otra sesión.
     const protect = !!initialOwner.ownerUid && !_hasOutgoingConflict
-        && (interruptedSave || (_canSyncFirebase && options.requireLocalSuccess));
+        && (interruptedSave || (_canSyncFirebase && (options.requireLocalSuccess || dailySnapshots.length > 0)));
+    if (protect) options = {...options,requireLocalSuccess:true};
     const required = dailySnapshots.map(({date}) => 'daily:'+date);
     required.push('entities','settings');
+    if (protect && state.useIndexedDB) {
+        required.push(...loanLedgers.map(ledger => 'loanLedger:'+ledger.id));
+    }
     if (!(state.settings?.schemaVersion >= 3)) required.push('mirror');
     const receiptId = options.announce && _canSyncFirebase && initialOwner.ownerUid
         ? saveOutcomeNotifier.trackSave({ownerUid:initialOwner.ownerUid,required,
@@ -1328,7 +1342,7 @@ async function _executeSave(options = {}) {
         entries:entries.map(entry => ({...initialOwner,...receipt,...entry,ts:Date.now(),status:'pending'}))});
     const dailyIntent = protect && dailySnapshots.length ? makeIntent(dailySnapshots.map(
         ({date,records,scope}) => ({kind:'daily',dateKey:date,records,scope}))) : null;
-    const loanIntent = protect && interruptedSave && !dailySnapshots.length && loanLedgers.length
+    const loanIntent = protect && loanLedgers.length
         ? makeIntent(loanLedgers.map(ledger => ({kind:'loanLedger',ledger}))) : null;
     const localOptions = dailyIntent || loanIntent
         ? {...options,__dailyIntent:dailyIntent,__loanIntent:loanIntent} : options;
@@ -1420,10 +1434,14 @@ async function _executeSave(options = {}) {
         // y edita un préstamo ya no queda atrapado detrás de "la nube parece más
         // nueva" — cada entidad se mergea fino por su propio updatedAt.
         _outboxEnqueues.push(MainSyncStore.enqueueEntities(
-            _mirrorSnapshot.employees || [],
+            // El libro ya tiene su propio acuse. No reenviar la ficha completa del prestatario.
+            loanIntent?.committed
+                ? (_mirrorSnapshot.employees || []).filter(e => !loanLedgers.some(l => l.id === e.id))
+                : _mirrorSnapshot.employees || [],
             _mirrorSnapshot.positions || [],
             _mirrorSnapshot.leaders || [],
-            _mirrorSnapshot.settings?.schemaVersion, ...(receiptId ? [receiptId] : [])
+            _mirrorSnapshot.settings?.schemaVersion, ...(loanIntent?.committed
+                ? [receiptId,loanLedgers.map(l => l.id)] : receiptId ? [receiptId] : [])
         ));
 
         // Fase 2B U2: settings (preferencias del dispositivo) también viaja

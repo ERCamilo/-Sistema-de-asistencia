@@ -76,4 +76,24 @@ jest.mock('../../modules/services/IndexedDBService.js',()=>({}));
         expect(api.finish).not.toHaveBeenCalled();
         expect((await sdk.getDocFromServer(ref('attendance',day))).data().records[key]).toEqual(newer);
     });
+    test('repetir el abono conserva un solo pago y respeta una edición concurrente',async()=>{
+        const {EmployeeRepository}=require('../../modules/services/EmployeeRepository.js');
+        const employee=ref('employees','e2');
+        const loan={id:'l1',principal:1000,payments:[]};
+        const ledger={id:'e2',projectId:'p1',updatedAt:200,loans:[{...loan,payments:[{id:'pay1',amount:250}]}]};
+        await sdk.setDoc(employee,{id:'e2',projectId:'p1',name:'Original',loans:[loan],updatedAt:100});
+        let reads=0;
+        shim.__hooks.afterTransactionGet=async({path})=>{
+            if(path===employee.path && ++reads===1) {
+                await sdk.setDoc(employee,{name:'Actualizado',updatedAt:300},{merge:true});
+            }
+        };
+        await EmployeeRepository.saveLoanLedger(ledger,uid);
+        expect(reads).toBeGreaterThan(1);
+        await EmployeeRepository.saveLoanLedger(ledger,uid);
+        const saved=(await sdk.getDocFromServer(employee)).data();
+        expect(saved.name).toBe('Actualizado');
+        expect(saved.loans[0].payments).toEqual([{id:'pay1',amount:250}]);
+        await expect(EmployeeRepository.saveLoanLedger(ledger,'otra')).rejects.toThrow();
+    });
 });

@@ -22,6 +22,7 @@ import { registerLoanAccountGlobals } from './LoanAccountController.js';
 import { nextLoanNumber } from './LoanDataBackfill.js';
 import { state, stateManager } from '../../core/AppState.js';
 import { render } from '../../core/RenderManager.js';
+import { captureOutboxDataset } from '../../services/OutboxOwner.js';
 import { saveApplicationData } from '../../services/PersistenceService.js';
 import { getDateKey } from '../../utils/DateUtils.js';
 import {
@@ -461,6 +462,23 @@ export function setLoanDraftField(field, value) {
     }
 }
 
+// Reintentar el mismo libro en memoria, sin crear un segundo préstamo o abono.
+function persistLedger(emp, {announce}) {
+    const current = captureOutboxDataset();
+    const attempt = async () => {
+        if (!current() || findScopedLoanEmployee(emp.id) !== emp) return;
+        const result = await saveApplicationData({immediate:true,requireLocalSuccess:true,
+            loanEmployeeIds:[emp.id],announce});
+        if (!current() || findScopedLoanEmployee(emp.id) !== emp || result?.localOk !== false) return;
+        window.showConfirm?.({
+            title:'Guardado sin confirmar',
+            message:'La edición sigue en memoria. No cierres la aplicación ni registres el importe otra vez.',
+            confirmText:'Reintentar guardado',cancelText:'Volver',type:'warning',onConfirm:attempt
+        });
+    };
+    return attempt();
+}
+
 function _doCreateLoan(emp) {
     const draft = state.loansLedger.newLoanDraft;
     try {
@@ -471,7 +489,7 @@ function _doCreateLoan(emp) {
         state.loansLedger.newLoanDraft = createEmptyLoanDraft();
         // Toast honesto: lo emite SaveOutcomeNotifier con el resultado REAL.
         // concept escapado: el toast lo renderiza por innerHTML (Notification.render).
-        saveApplicationData({ immediate: true, loanEmployeeIds:[emp.id], announce: `Préstamo registrado: ${escapeHTML(loan.concept)}` });
+        persistLedger(emp, {announce: `Préstamo registrado: ${escapeHTML(loan.concept)}`});
         render();
     } catch (err) {
         alertMsg(`❌ ${err.message}`);
@@ -576,7 +594,7 @@ export function submitPayment(loanId) {
         const resolvedDraft = resolveLoanPaymentDraft(loan, state.loansLedger.paymentDraft);
         const payment = recordPayment(emp, loanId, resolvedDraft, { projectScope: captureEntityProjectScope() });
         state.loansLedger.showPaymentFormForLoan = null;
-        saveApplicationData({ immediate: true, loanEmployeeIds:[emp.id], announce: `Abono registrado: ${payment.amount.toFixed(2)}` });
+        persistLedger(emp, {announce: `Abono registrado: ${payment.amount.toFixed(2)}`});
         render();
     } catch (err) {
         alertMsg(`❌ ${err.message}`);

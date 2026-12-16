@@ -276,7 +276,9 @@ export function createSaveOutcomeNotifier({ notify, setTimer, clearTimer, cloudT
             if (current) {
                 if (!entry || entry.receiptId !== current.id || entry.ownerUid !== current.ownerUid
                     || !current.valid()) return;
-                const part = current.cash ? 'cash' : entry.kind === 'daily' ? 'daily:'+entry.dateKey : entry.kind;
+                const part = current.cash ? (entry.part || 'cash')
+                    : entry.kind === 'loanLedger' ? 'loanLedger:'+entry.ledger.id
+                    : entry.kind === 'daily' ? 'daily:'+entry.dateKey : entry.kind;
                 if (!current.required.delete(part)) return;
                 if (ok !== true) current.failed = true;
                 settleReceipt();

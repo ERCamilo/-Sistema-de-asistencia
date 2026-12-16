@@ -3,11 +3,12 @@
   "changelog": [
     {
       "version": "1.7.172",
-      "date": "2026-12-15",
+      "date": "2026-12-16",
       "title": "Protección de cambios pendientes al perder la sesión",
       "items": [
         "Actualiza Firebase y pausa los envíos cuando se interrumpe la sesión. La sincronización se reanuda al verificar la cuenta correspondiente.",
-        "El Centro de sincronización muestra los envíos pendientes y fallidos. Permite reintentar envíos y revisar por día las asistencias antiguas que cumplen las comprobaciones de recuperación."
+        "El Centro de sincronización muestra los envíos pendientes y fallidos. Permite reintentar envíos y revisar por día las asistencias antiguas que cumplen las comprobaciones de recuperación.",
+        "Protege los abonos guardados junto con la asistencia. Caja chica conserva los movimientos y sus envíos pendientes, y los avisos distinguen los cambios pendientes de los confirmados."
       ]
     },
     {

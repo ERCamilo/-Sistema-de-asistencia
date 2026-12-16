@@ -17,13 +17,16 @@ const {outputFiles} = buildSync({stdin:{resolveDir:process.cwd(),contents:`
         return 'matched';
     };
     const showNotification=msg=>{window.feedback=msg};
-    const SyncStatus={getLastSyncedAt:()=>Date.now(),isSyncing:()=>false};
+    const SyncStatus={refresh:()=>{},getLastSyncedAt:()=>Date.now(),isSyncing:()=>false};
     const SYNC_PAUSE_ENABLED=true, isSyncPaused=()=>false,isDownloadPaused=()=>false;
     const escapeHTML=x=>x,canDrainOwner=()=>true;
-    const MainSyncStore={summary:async()=>window.totals};
+    const MainSyncStore={summary:async()=>window.totals,captureSession:()=>()=>true};
+    const PettyCashStore={retryAll:async()=>{}};
+    const uploadPendingReceipts=async()=>{},drainPendingReceiptDeletes=async()=>{};
     const retryFailedCloudSync=async()=>{window.totals={pending:0,failed:0,unassigned:0};return {...window.totals,verified:true,confirmed:3}};
     window.currentUser={uid:'A',displayName:'Prueba'};
     window.totals={pending:2,failed:1,unassigned:3};
+    ${src.slice(src.indexOf('let badgeQueue;'),src.indexOf('window.renderSyncStatusBadgeForHeader ='))}
     ${modal}
     document.body.innerHTML=SyncCenterModal();
 `},bundle:true,write:false});

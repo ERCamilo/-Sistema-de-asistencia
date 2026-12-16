@@ -209,7 +209,28 @@ export const MainSyncStore = {
     },
     async summary({forReplacement = false} = {}) {
         const generation = _purgeGeneration;
-        const rows = await indexedDBService.getAll(OUTBOX);
+        const tasks = indexedDBService.queueMetadata
+            ? await indexedDBService.queueMetadata()
+            : (await Promise.all([OUTBOX,'pettyCashOutbox','pettyCashMirrorOutbox']
+                .map(name => indexedDBService.getAll(name)))).flat();
+        const legacy = typeof localStorage !== 'undefined' && localStorage.getItem('asistencia_pending_cloud_deletes');
+        if (legacy) {
+            const {ownerUid,employees=[],positions=[],leaders=[]} = JSON.parse(legacy);
+            for (const [entity,ids] of [['employee',employees],['position',positions],['leader',leaders]]) {
+                for (const id of ids) tasks.push({ownerUid,kind:'delete',entity,id,status:'pending'});
+            }
+        }
+        // Un movimiento y su réplica pertenecen a la misma operación. Un fallo
+        // prevalece sobre un pendiente. Las tareas antiguas sin identidad van aparte.
+        const operations = new Map();
+        for (const row of tasks) {
+            if (!row || !['pending','dead'].includes(row.status)) continue;
+            const key = row.kind === 'delete' && row.entity && row.id != null
+                ? JSON.stringify([row.ownerUid,row.entity,String(row.id)])
+                : row.operationId ? JSON.stringify([row.ownerUid,row.operationId]) : row;
+            if (!operations.has(key) || row.status === 'dead') operations.set(key,row);
+        }
+        const rows = operations.values();
         if (generation !== _purgeGeneration) throw new Error('Cambió la sesión');
         const totals = {pending:0, failed:0, unassigned:0, retryAt:0};
         for (const row of rows || []) {
@@ -337,10 +358,13 @@ export const MainSyncStore = {
      * `employees`/`positions`/`leaders` deben ser arrays INMUTABLES ya
      * clonados por el caller (mismo contrato que `enqueueMirror`).
      */
-    async enqueueEntities(employees, positions, leaders, schemaVersion, receiptId) {
+    async enqueueEntities(employees, positions, leaders, schemaVersion, receiptId, protectedIds = []) {
         const stamp = { ...ownerStamp(), ...(receiptId ? {receiptId} : {}) };
         const all = await _getAll(stamp);
-        const stalePending = all.filter(e => e && e.kind === 'entities' && e.status === 'pending');
+        // Una ficha pendiente puede ser el alta del empleado. El libro granular
+        // no crea fichas, por lo que debe conservarse el envío anterior en orden.
+        const stalePending = all.filter(e => e && e.kind === 'entities' && e.status === 'pending'
+            && !e.employees?.some(emp => protectedIds.includes(emp.id)));
 
         await indexedDBService.update(OUTBOX, {
             ...stamp,
@@ -503,8 +527,15 @@ export const MainSyncStore = {
                         if (retryOneByOneUntil < index) {
                             for (const e of group) {
                                 if (!canContinue()) return false;
-                                await _deleteQuiet(e.key);
-                                guards.onCloudResult(true, null, e);
+                                try { await indexedDBService.delete(OUTBOX,e.key); }
+                                catch (error) {
+                                    if (canContinue()) {
+                                        guards.onCloudResult(false,error,e);
+                                        scheduleRetry(Date.now()+5000,guards,generationAtStart);
+                                    }
+                                    return false;
+                                }
+                                if (canContinue()) guards.onCloudResult(true, null, e);
                             }
                             index += group.length - 1;
                             continue;
@@ -528,7 +559,8 @@ export const MainSyncStore = {
                                 break;
                             }
                         } else {
-                            await _deleteQuiet(entry.key);
+                            await indexedDBService.delete(OUTBOX,entry.key);
+                            if (!canContinue()) break;
                         }
                         // El 3er argumento (entry) es sólo CONTEXTO para que el caller
                         // decida qué hacer según el `kind` — MainSyncStore no conoce esa

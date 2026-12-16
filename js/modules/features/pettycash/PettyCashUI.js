@@ -76,6 +76,7 @@ import {
     receiptDeleteTransport
 } from './PettyCashReceiptRemoteDelete.js';
 import { isDetachedRestoreSyncBlocked } from '../../services/DetachedRestoreGuard.js';
+import { financialStamp, canDrainOwner, captureOutboxDataset } from '../../services/OutboxOwner.js';
 import { getLocalOwnerUid } from '../../services/LocalDataOwner.js';
 import {
     formatPettyCashDate,
@@ -1119,29 +1120,31 @@ export async function uploadPendingReceipts() {
     if (_uploadingReceipts) return;
     const url = APP_CONFIG && APP_CONFIG.RECEIPT_UPLOAD_URL;
     const user = auth && auth.currentUser;
-    if (!url || !user) return;
+    if (!url || !user || !canDrainOwner()) return;
+    const current = captureOutboxDataset();
     if (isDetachedRestoreSyncBlocked()) return;
     let pend = [];
     try {
         const confirmed = await indexedDBService.listReceiptJobs(['confirmed']);
-        pend = confirmed.filter(isReceiptReadyForBackup);
+        pend = confirmed.filter(rec => rec.ownerUid === user.uid && isReceiptReadyForBackup(rec));
     } catch { return; }
     if (!pend || !pend.length) return;
     const expectedUid = user.uid;
     _uploadingReceipts = true;
     try {
         const idToken = await user.getIdToken();
-        if (auth?.currentUser?.uid !== expectedUid) return;
+        if (!current() || !canDrainOwner() || auth?.currentUser?.uid !== expectedUid) return;
         for (const rec of pend) {
-            if (auth?.currentUser?.uid !== expectedUid) return;
+            if (!current() || !canDrainOwner() || auth?.currentUser?.uid !== expectedUid) return;
             try {
                 const movement = pc().movements.find(m => m.id === rec.txId);
                 const fileDataUrl = await blobToDataUrl(rec.originalBlob);
-                if (auth?.currentUser?.uid !== expectedUid) return;
+                if (!current() || !canDrainOwner() || auth?.currentUser?.uid !== expectedUid) return;
                 await indexedDBService.updateReceiptJob(rec.txId, {
                     uploadStatus: 'uploading',
                     uploadLastError: null
                 });
+                if (!current() || !canDrainOwner() || auth?.currentUser?.uid !== expectedUid) return;
                 const data = await uploadReceiptBackup({
                     url,
                     idToken,
@@ -1162,7 +1165,7 @@ export async function uploadPendingReceipts() {
                     idToken,
                     txId: rec.txId
                 });
-                if (auth?.currentUser?.uid !== expectedUid) return;
+                if (!current() || !canDrainOwner() || auth?.currentUser?.uid !== expectedUid) return;
                 if (!isReceiptBackupVerified(remote, rec.txId)) {
                     throw new Error('El respaldo remoto no pudo verificarse.');
                 }
@@ -1198,6 +1201,7 @@ export async function uploadPendingReceipts() {
                     });
                 }
             } catch (e) {
+                if (!current() || !canDrainOwner() || auth?.currentUser?.uid !== expectedUid) return;
                 console.warn('⚠️ uploadPendingReceipts(' + rec.txId + '):', e);
                 const attempts = (Number(rec.uploadAttempts) || 0) + 1;
                 await indexedDBService.updateReceiptJob(rec.txId, {
@@ -1211,6 +1215,7 @@ export async function uploadPendingReceipts() {
         persist(); window.render?.();
     } finally {
         _uploadingReceipts = false;
+        window.dispatchEvent(new Event('sa:outbox-change'));
     }
     drainPendingReceiptDeletes();
 }
@@ -2263,7 +2268,7 @@ export async function savePettyCashMovementDraft(form, fields, { periodId = null
                 await saveLocalReceiptCapture(mov.id, form.photoCapture, {
                     periodId: period.id,
                     projectId: period.projectId,
-                    queueStatus: 'confirmed',
+                    queueStatus: 'confirmed', ownerUid: financialStamp().ownerUid || null,
                     ocrStatus: form.ocr ? 'extracted' : 'skipped',
                     userConfirmedAt: Date.now()
                 });
@@ -2271,7 +2276,7 @@ export async function savePettyCashMovementDraft(form, fields, { periodId = null
                 await indexedDBService.updateReceiptJob(mov.id, {
                     periodId: period.id,
                     projectId: period.projectId,
-                    queueStatus: 'confirmed',
+                    queueStatus: 'confirmed', ownerUid: financialStamp().ownerUid || null,
                     ocrStatus: form.ocr ? 'extracted' : 'skipped',
                     userConfirmedAt: Date.now()
                 });
@@ -2301,9 +2306,10 @@ export async function savePettyCashMovementDraft(form, fields, { periodId = null
     if (voiceRequestId && outcome?.localOk && outcome.queuedOffline === false) {
         throw new Error('El gasto está en este dispositivo. Conservamos el borrador para reintentar el envío del mismo movimiento.');
     }
-    if (voiceRequestId && outcome?.localOk !== true) {
+    if (outcome?.localOk === false || (voiceRequestId && outcome?.localOk !== true)) {
         if (photo) await indexedDBService.updateReceiptJob(mov.id, { queueStatus: 'draft', userConfirmedAt: null }).catch(() => {});
-        throw new Error('No se pudo conservar el cargo localmente. Reintenta sin crear otra grabación.');
+        throw new Error(voiceRequestId ? 'No se pudo conservar el cargo localmente. Reintenta sin crear otra grabación.'
+            : 'No se pudo guardar el movimiento. Conservamos el formulario para reintentar.');
     }
     guard();
     if (!d.movements.some(item => item.id === mov.id)) d.movements.push(mov);
@@ -2905,7 +2911,7 @@ export function registerPettyCashGlobals() {
         if (mov.receiptStatus) {
             try {
                 await indexedDBService.updateReceiptJob(movId, {
-                    queueStatus: 'confirmed',
+                    queueStatus: 'confirmed', ownerUid: financialStamp().ownerUid || null,
                     userConfirmedAt: Date.now()
                 });
                 await refreshReceiptQueueSummary();
@@ -3469,7 +3475,7 @@ export function registerPettyCashGlobals() {
                 await saveLocalReceiptCapture(mov.id, pendingCapture, {
                     periodId: mov.periodId,
                     projectId: mov.projectId,
-                    queueStatus: 'confirmed',
+                    queueStatus: 'confirmed', ownerUid: financialStamp().ownerUid || null,
                     ocrStatus: 'pending',
                     userConfirmedAt: Date.now()
                 });
@@ -3490,7 +3496,7 @@ export function registerPettyCashGlobals() {
         } else if (mov.receiptStatus) {
             try {
                 await indexedDBService.updateReceiptJob(mov.id, {
-                    queueStatus: 'confirmed',
+                    queueStatus: 'confirmed', ownerUid: financialStamp().ownerUid || null,
                     userConfirmedAt: Date.now()
                 });
                 receiptReadyForBackup = true;

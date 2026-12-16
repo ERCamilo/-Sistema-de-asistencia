@@ -54,10 +54,20 @@ describe('M3: borrado de comprobantes desde la interfaz', () => {
         jest.restoreAllMocks();
     });
 
+    test.each([undefined,'otra-cuenta'])('aísla el comprobante de %s antes de subirlo',async ownerUid=>{
+        indexedDBService.listReceiptJobs.mockResolvedValue([{
+            ownerUid,txId:'incompatible',originalBlob:new Blob(['test']),userConfirmedAt:111,queueStatus:'confirmed'
+        }]);
+        global.fetch=jest.fn();
+        await uploadPendingReceipts();
+        expect(global.fetch).not.toHaveBeenCalled();
+        expect(indexedDBService.updateReceiptJob).not.toHaveBeenCalled();
+    });
+
     test('movimiento borrado durante la subida: no se resucita y se pide borrar esa versión', async () => {
         resetPettyCash([movement('mov-ui-1')]);
         indexedDBService.listReceiptJobs.mockResolvedValue([{
-            txId: 'mov-ui-1', originalBlob: new Blob([new Uint8Array([0xff, 0xd8, 0xff, 1, 2])], { type: 'image/jpeg' }),
+            ownerUid: UID, txId: 'mov-ui-1', originalBlob: new Blob([new Uint8Array([0xff, 0xd8, 0xff, 1, 2])], { type: 'image/jpeg' }),
             originalSize: 5, userConfirmedAt: 111, queueStatus: 'confirmed', uploadStatus: 'deferred'
         }]);
         indexedDBService.finalizeReceiptBackup.mockResolvedValue(null);   // el registro local ya no existe
