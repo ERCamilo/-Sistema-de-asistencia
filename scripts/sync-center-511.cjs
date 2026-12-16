@@ -6,6 +6,7 @@ const {buildSync} = require('esbuild');
 const src = fs.readFileSync('js/app.js', 'utf8');
 const modal = src.slice(src.indexOf('let reviewingLegacy = false;'),src.indexOf('function AttendanceTab()'));
 const {outputFiles} = buildSync({stdin:{resolveDir:process.cwd(),contents:`
+    import {retryFeedback} from './js/modules/services/SaveOutcomeNotifier.js';
     import {refreshQueueView} from './js/modules/services/SyncQueueView.js';
     import {confirmDataOperation} from './js/modules/ui/DataOpsModals.js';
     const legacySession=confirm=>({confirm});
@@ -20,7 +21,7 @@ const {outputFiles} = buildSync({stdin:{resolveDir:process.cwd(),contents:`
     const SYNC_PAUSE_ENABLED=true, isSyncPaused=()=>false,isDownloadPaused=()=>false;
     const escapeHTML=x=>x,canDrainOwner=()=>true;
     const MainSyncStore={summary:async()=>window.totals};
-    const retryFailedCloudSync=async()=>{window.totals={pending:0,failed:0,unassigned:0}};
+    const retryFailedCloudSync=async()=>{window.totals={pending:0,failed:0,unassigned:0};return {...window.totals,verified:true,confirmed:3}};
     window.currentUser={uid:'A',displayName:'Prueba'};
     window.totals={pending:2,failed:1,unassigned:3};
     ${modal}
@@ -74,8 +75,9 @@ const {outputFiles} = buildSync({stdin:{resolveDir:process.cwd(),contents:`
                 const height=button.offsetHeight;
                 const overflow=modal.scrollWidth-modal.clientWidth;
                 await window[button.dataset.appFn]();
-                return {before,height,overflow,after:line.innerText,hidden:button.hidden};
+                return {before,height,overflow,after:line.innerText,hidden:button.hidden,feedback:window.feedback};
             });
+            assert.match(result.feedback,/Confirmados: 3.*Pendientes: 0/);
             assert.match(result.before,/2 envíos pendientes/);
             assert.match(result.before,/1 envío fallido/);
             assert.match(result.after,/Sin envíos pendientes/);

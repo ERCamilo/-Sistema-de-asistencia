@@ -281,13 +281,24 @@ class FirebaseService {
         const isMigratedEmployees = typeof schemaVersion === 'number' && schemaVersion >= 2;
         const isMigratedGranular = typeof schemaVersion === 'number' && schemaVersion >= 3;
 
+        // Conservar el crédito de las versiones confirmadas aunque otra
+        // entidad del lote haya fallado. El siguiente intento filtra las ya subidas.
+        let incomplete = false;
+        const confirmedVersions = (requested, result) => {
+            const saved = result?.saved || [];
+            const versions = new Map(saved.map(item => [item.id, item.updatedAt]));
+            const confirmed = requested.filter(item => versions.has(item.id) &&
+                versions.get(item.id) === item.updatedAt);
+            if (confirmed.length !== requested.length) incomplete = true;
+            return confirmed;
+        };
         if (isMigratedEmployees) {
             if (!_isCapturedAuthCurrent(_captured)) return;
             const emps = _employeeUploadTracker.filterChanged(Array.isArray(employees) ? employees : []);
             if (emps.length > 0) {
                 const res = await EmployeeRepository.saveMany(emps, { mergeRemote: true });
-                _employeeUploadTracker.markUploaded(res.saved);
                 if (!_isCapturedAuthCurrent(_captured)) return;
+                _employeeUploadTracker.markUploaded(confirmedVersions(emps, res));
             }
         }
 
@@ -296,17 +307,18 @@ class FirebaseService {
             const pos = _positionUploadTracker.filterChanged(Array.isArray(positions) ? positions : []);
             if (pos.length > 0) {
                 const res = await PositionRepository.saveMany(pos, { mergeRemote: true });
-                _positionUploadTracker.markUploaded(res.saved);
                 if (!_isCapturedAuthCurrent(_captured)) return;
+                _positionUploadTracker.markUploaded(confirmedVersions(pos, res));
             }
             if (!_isCapturedAuthCurrent(_captured)) return;
             const leads = _leaderUploadTracker.filterChanged(Array.isArray(leaders) ? leaders : []);
             if (leads.length > 0) {
                 const res = await LeaderRepository.saveMany(leads, { mergeRemote: true });
-                _leaderUploadTracker.markUploaded(res.saved);
                 if (!_isCapturedAuthCurrent(_captured)) return;
+                _leaderUploadTracker.markUploaded(confirmedVersions(leads, res));
             }
         }
+        if (incomplete) throw new Error('Quedan entidades sin confirmar en la nube.');
     }
 
     /**

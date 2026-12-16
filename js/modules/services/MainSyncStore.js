@@ -269,8 +269,8 @@ export const MainSyncStore = {
      * no con el scope vivo del flush (el usuario pudo cambiar de proyecto
      * entre ambas — filtrar con el vivo perdería ediciones del anterior).
      */
-    async enqueueDaily(dateKey, records, scope = null) {
-        const stamp = ownerStamp();
+    async enqueueDaily(dateKey, records, scope = null, receiptId) {
+        const stamp = { ...ownerStamp(), ...(receiptId ? {receiptId} : {}) };
         const all = await _getAll(stamp);
         // R07 A2c-2: nunca coalescer un patch de ownership-repair pendiente de la
         // misma fecha — es un canal distinto (registros reparados + scope del
@@ -337,8 +337,8 @@ export const MainSyncStore = {
      * `employees`/`positions`/`leaders` deben ser arrays INMUTABLES ya
      * clonados por el caller (mismo contrato que `enqueueMirror`).
      */
-    async enqueueEntities(employees, positions, leaders, schemaVersion) {
-        const stamp = ownerStamp();
+    async enqueueEntities(employees, positions, leaders, schemaVersion, receiptId) {
+        const stamp = { ...ownerStamp(), ...(receiptId ? {receiptId} : {}) };
         const all = await _getAll(stamp);
         const stalePending = all.filter(e => e && e.kind === 'entities' && e.status === 'pending');
 
@@ -362,8 +362,8 @@ export const MainSyncStore = {
      * `settingsMap` debe ser un objeto INMUTABLE ya clonado por el caller
      * (mismo contrato que `enqueueMirror`/`enqueueEntities`).
      */
-    async enqueueSettings(settingsMap) {
-        const stamp = ownerStamp();
+    async enqueueSettings(settingsMap, receiptId) {
+        const stamp = { ...ownerStamp(), ...(receiptId ? {receiptId} : {}) };
         const all = await _getAll(stamp);
         const stalePending = all.filter(e => e && e.kind === 'settings' && e.status === 'pending');
 

@@ -175,6 +175,10 @@ export const PettyCashStore = {
     async save(col, item, opts = {}) {
         const ownerUid = resolveOwnerUid();
         if (!STORE[col] || !item || !item.id) return;
+        const receiptId = opts.announce && ownerUid && cashSessionActive(ownerUid)
+            ? saveOutcomeNotifier.trackSave?.({ownerUid,required:['cash'],cash:true,
+                valid:()=>cashSessionActive(ownerUid)}) : undefined;
+        let queued = false;
         const source = opts.source || 'unspecified';
         PettyCashPersistenceMetrics.record({
             operation: 'save', collection: col, stage: 'requested', source
@@ -203,9 +207,10 @@ export const PettyCashStore = {
         try {
             await indexedDBService.update(OUTBOX, {
                 op: 'save', col, id: item.id, data: item, source,
-                ownerUid,
+                ownerUid, ...(receiptId ? {receiptId} : {}),
                 ts: Date.now(), status: 'pending'
             });
+            queued = true;
             PettyCashPersistenceMetrics.record({
                 operation: 'queue', collection: 'outbox', stage: 'queue-success', source
             });
@@ -223,13 +228,14 @@ export const PettyCashStore = {
         if (opts.announce) {
             saveOutcomeNotifier.recordLocalResult({
                 localOk,
-                cloudExpected: !!(auth && auth.currentUser),
+                receiptId, queuedOffline:queued ? undefined : false,
+                cloudExpected: queued && !!(auth && auth.currentUser),
                 label: opts.announce
             });
         }
         this.scheduleFlush(opts);
         if (col === 'movements') this.scheduleFlushMirror(opts);
-        return { localOk };
+        return queued ? { localOk } : { localOk, queuedOffline:false };
     },
 
     /** Borra un item: local + encola delete + intenta flush.
@@ -237,6 +243,10 @@ export const PettyCashStore = {
     async remove(col, id, opts = {}) {
         const ownerUid = resolveOwnerUid();
         if (!STORE[col] || !id) return;
+        const receiptId = opts.announce && ownerUid && cashSessionActive(ownerUid)
+            ? saveOutcomeNotifier.trackSave?.({ownerUid,required:['cash'],cash:true,
+                valid:()=>cashSessionActive(ownerUid)}) : undefined;
+        let queued = false;
         const source = opts.source || 'unspecified';
         PettyCashPersistenceMetrics.record({
             operation: 'delete', collection: col, stage: 'requested', source
@@ -264,9 +274,10 @@ export const PettyCashStore = {
         try {
             await indexedDBService.update(OUTBOX, {
                 op: 'delete', col, id, source,
-                ownerUid,
+                ownerUid, ...(receiptId ? {receiptId} : {}),
                 ts: Date.now(), status: 'pending'
             });
+            queued = true;
             PettyCashPersistenceMetrics.record({
                 operation: 'queue', collection: 'outbox', stage: 'queue-success', source
             });
@@ -284,12 +295,14 @@ export const PettyCashStore = {
         if (opts.announce) {
             saveOutcomeNotifier.recordLocalResult({
                 localOk,
-                cloudExpected: !!(auth && auth.currentUser),
+                receiptId, queuedOffline:queued ? undefined : false,
+                cloudExpected: queued && !!(auth && auth.currentUser),
                 label: opts.announce
             });
         }
         this.scheduleFlush(opts);
         if (col === 'movements') this.scheduleFlushMirror(opts);
+        if (!queued) return {localOk,queuedOffline:false};
     },
 
     /** Compacta por id la última operación que falta reflejar en Supabase. */
@@ -671,7 +684,7 @@ export const PettyCashStore = {
                             // 💬 Toast honesto: si hay un guardado anunciado esperando,
                             // confirmar que la nube ya lo tiene (el notifier ignora el
                             // reporte si no hay nada pendiente).
-                            saveOutcomeNotifier.recordCloudResult(true);
+                            saveOutcomeNotifier.recordCloudResult(true, entry);
                         } catch (e) {
                             if (!cashSessionActive(expectedUid)) return;
                             if (isRestoreMergeEntry(entry) && isVersionConflict(e)) {
@@ -688,7 +701,7 @@ export const PettyCashStore = {
                             // representadas por la última. Quitarlas evita que vuelvan
                             // a generar escrituras cuando se reintente.
                             await deleteOutboxKeys(group.keys, entry.key);
-                            saveOutcomeNotifier.recordCloudResult(false);
+                            saveOutcomeNotifier.recordCloudResult(false, entry);
                             const attempts = (Number(entry.attempts) || 0) + 1;
                             const updated = { ...entry, attempts, lastError: String(e?.message || e) };
                             if (attempts >= MAX_FLUSH_ATTEMPTS) {

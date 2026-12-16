@@ -24,6 +24,7 @@
  * UI real actualizando el MISMO toast (Notification.update).
  */
 
+import { ownerStamp } from './OutboxOwner.js';
 import { Notification as NotificationSystem } from '../components/Notification.js';
 
 /**
@@ -92,7 +93,27 @@ function provisionalMessage(label) {
  *   colgado para siempre cuando la nube no responde (p. ej. offline con el
  *   SDK bufferizando).
  */
+export function retryFeedback(report) {
+    if (!report?.verified) return {complete:false,message:'No se pudo verificar el resultado del reintento. Revisa Sincronización.'};
+    const {confirmed,pending,failed,unassigned} = report;
+    const complete = confirmed > 0 && pending === 0 && failed === 0 && unassigned === 0;
+    const message = 'Cola principal · Confirmados: '+confirmed+' · Pendientes: '+pending+
+        ' · Fallidos: '+failed+' · Sin cuenta verificada: '+unassigned;
+    return {complete,message};
+}
+
 export function createSaveOutcomeNotifier({ notify, setTimer, clearTimer, cloudTimeoutMs = 12000 }) {
+    let current = null;
+    let view = 0;
+    let retryView = 0;
+    let retryToken = 0;
+    // El ID cambia con cada revisión de una acción. Los acuses pueden llegar
+    // antes de que se complete el guardado local y deben esperar esa barrera.
+    function settleReceipt() {
+        if (!pending || !current || !current.valid()) return;
+        if (current.failed) _resolveCloud(false);
+        else if (current.required.size === 0) _resolveCloud(true);
+    }
     let pending = false;       // ¿hay un guardado anunciado esperando la nube?
     let timerHandle = null;
     let pendingLabel = null;   // etiqueta de la acción en espera (la última de la ráfaga)
@@ -117,17 +138,20 @@ export function createSaveOutcomeNotifier({ notify, setTimer, clearTimer, cloudT
         if (retryTimerHandle != null) { clearTimer(retryTimerHandle); retryTimerHandle = null; }
     }
 
-    function _resolveCloud(cloudOk) {
+    function _resolveCloud(cloudOk, timeout = false) {
         _clearTimer();
         pending = false;
         const label = pendingLabel;
         pendingLabel = null;
         const outcome = decideSaveOutcome({ localOk: true, cloudConnected: true, cloudOk, label });
+        if (timeout) outcome.message = 'Guardado en este equipo. Aún no se recibió confirmación de la nube.';
+        const cash = current?.cash;
+        current = null;
         // U12: el botón "Reintentar" sólo tiene sentido en un fallo de nube
         // (level 'warning' — local ya está a salvo) y sólo si alguien inyectó
         // un handler (PettyCash, p. ej., tiene su propia recuperación y no
         // setea uno — sin retry, sin botón).
-        const retry = (!cloudOk && typeof retryHandler === 'function') ? retryHandler : null;
+        const retry = (!cash && !cloudOk && typeof retryHandler === 'function') ? retryHandler : null;
         notify({ ...outcome, kind: cloudOk ? 'confirm' : 'final', retry });
     }
 
@@ -138,15 +162,33 @@ export function createSaveOutcomeNotifier({ notify, setTimer, clearTimer, cloudT
      * nombrar — mismo comportamiento genérico que ya tenía el retry antes de
      * este fix (recordRetryStarted nunca seteó pendingLabel).
      */
-    function _resolveRetry(cloudOk) {
+    function _resolveRetry(cloudOk, message) {
         _clearRetryTimer();
         retryPending = false;
         const outcome = decideSaveOutcome({ localOk: true, cloudConnected: true, cloudOk, label: null });
         const retry = (!cloudOk && typeof retryHandler === 'function') ? retryHandler : null;
-        notify({ ...outcome, kind: cloudOk ? 'confirm' : 'final', retry });
+        if (message) outcome.message = message;
+        notify({ ...outcome, kind: cloudOk ? 'confirm' : 'final', retry, staleRetry:retryView !== view });
     }
 
     return {
+        trackSave({ownerUid, required, valid, cash = false, started}) {
+            if (started !== undefined && started !== view) return null;
+            // El aviso nunca debe impedir la persistencia al faltar Web Crypto.
+            let id;
+            try {
+                id = globalThis.crypto.randomUUID?.() ||
+                    Array.from(globalThis.crypto.getRandomValues(new Uint32Array(4))).join('-');
+            } catch { return null; }
+            current = {id,ownerUid,required:new Set(required),valid,cash,failed:false};
+            pending = false;
+            return id;
+        },
+        finishRetry(token, report) {
+            if (!retryPending || token !== retryToken) return;
+            const {complete,message} = retryFeedback(report);
+            _resolveRetry(complete,message);
+        },
         /**
          * Fase 0 — reconocimiento INSTANTÁNEO. Llamar en el momento de la
          * acción del usuario (antes del debounce y de la escritura local, que
@@ -155,6 +197,8 @@ export function createSaveOutcomeNotifier({ notify, setTimer, clearTimer, cloudT
          * @param {{label?:string}} p
          */
         recordSaveStarted({ label = null } = {}) {
+            view++;
+            current = null;
             // A cloud response from an earlier save cannot confirm this local write.
             pending = false;
             pendingLabel = (typeof label === 'string') ? label : null;
@@ -174,6 +218,7 @@ export function createSaveOutcomeNotifier({ notify, setTimer, clearTimer, cloudT
                 kind: 'start',
                 message: L ? `Guardando — ${L}…` : 'Guardando…'
             });
+            return view;
         },
 
         /**
@@ -183,10 +228,24 @@ export function createSaveOutcomeNotifier({ notify, setTimer, clearTimer, cloudT
          *   (false si no hay sesión, está pausado, es localOnly, o hay
          *   conflicto saliente pendiente de revisión del usuario).
          */
-        recordLocalResult({ localOk, cloudExpected, label = null }) {
+        recordLocalResult({ localOk, cloudExpected, label = null, receiptId, started, queuedOffline }) {
+            if (started !== undefined && started !== view) return;
+            if (receiptId && receiptId !== current?.id) return;
+            if (!receiptId) current = null;
+            view++;
+            if (localOk && queuedOffline !== undefined && (!cloudExpected || !queuedOffline)) {
+                _clearTimer();
+                pending = false;
+                current = null;
+                notify({kind:'final',level:'warning',message:queuedOffline
+                    ? 'Guardado en este equipo · pendiente de envío.'
+                    : 'Guardado en este equipo. No se pudo asegurar el envío. Revisa Sincronización.'});
+                return;
+            }
             const l = (typeof label === 'string') ? label : null;
 
             if (localOk !== true) {
+                current = null;
                 _clearTimer();
                 pending = false;
                 pendingLabel = null;
@@ -194,6 +253,7 @@ export function createSaveOutcomeNotifier({ notify, setTimer, clearTimer, cloudT
                 return;
             }
             if (!cloudExpected) {
+                current = null;
                 _clearTimer();
                 pending = false;
                 pendingLabel = null;
@@ -206,23 +266,25 @@ export function createSaveOutcomeNotifier({ notify, setTimer, clearTimer, cloudT
             pendingLabel = l;
             pending = true;
             _clearTimer();
-            timerHandle = setTimer(() => { _resolveCloud(false); }, cloudTimeoutMs);
+            timerHandle = setTimer(() => { _resolveCloud(false, true); }, cloudTimeoutMs);
             notify({ level: 'success', message: provisionalMessage(l), kind: 'provisional' });
+            settleReceipt();
         },
 
-        /**
-         * Reporta el resultado de la escritura a la nube (fase 2). Se ignora si
-         * no hay un guardado propio esperando (evita toasts por ecos de sync
-         * entrante o flushes de fondo).
-         *
-         * Judgment Day #4: si hay un retry en vuelo, ES la explicación más
-         * relevante de este resultado — el usuario pidió explícitamente
-         * reintentar y está esperando ESA respuesta. Resolverlo por su cuenta
-         * evita atribuírselo al guardado ordinario que pudiera haber arrancado
-         * mientras tanto (que sigue esperando su PROPIA resolución).
-         * @param {boolean} ok
-         */
-        recordCloudResult(ok) {
+        // Una respuesta individual jamás termina un reintento de toda la cola.
+        recordCloudResult(ok, entry) {
+            if (current) {
+                if (!entry || entry.receiptId !== current.id || entry.ownerUid !== current.ownerUid
+                    || !current.valid()) return;
+                const part = current.cash ? 'cash' : entry.kind === 'daily' ? 'daily:'+entry.dateKey : entry.kind;
+                if (!current.required.delete(part)) return;
+                if (ok !== true) current.failed = true;
+                settleReceipt();
+                return;
+            }
+            // Adaptadores sin identidad de cuenta. En SA, un acuse sin ID
+            // nunca certifica una escritura ni un reintento.
+            if (entry || (ok && 'ownerUid' in ownerStamp())) return;
             if (retryPending) { _resolveRetry(ok === true); return; }
             if (!pending) return;
             _resolveCloud(ok === true);
@@ -238,6 +300,10 @@ export function createSaveOutcomeNotifier({ notify, setTimer, clearTimer, cloudT
          */
         setCloudRetryHandler(fn) {
             retryHandler = (typeof fn === 'function') ? fn : null;
+            if (!retryHandler) {
+                _clearRetryTimer();
+                retryPending = false;
+            }
         },
 
         /**
@@ -257,8 +323,11 @@ export function createSaveOutcomeNotifier({ notify, setTimer, clearTimer, cloudT
         recordRetryStarted() {
             if (retryPending) return;
             retryPending = true;
+            retryView = view;
+            retryToken++;
             _clearRetryTimer();
-            retryTimerHandle = setTimer(() => { _resolveRetry(false); }, cloudTimeoutMs);
+            retryTimerHandle = setTimer(() => { _resolveRetry(false, 'Aún no se recibió confirmación del reintento.'); }, cloudTimeoutMs);
+            return retryToken;
         },
 
         /** Judgment Day #4: para que la UI pueda deshabilitar el botón Reintentar mientras el retry sigue en vuelo. */
@@ -283,6 +352,7 @@ function _toastAlive() {
 }
 
 const _notify = (o) => {
+    if (o.staleRetry) return;
     try {
         if (o.kind === 'start') {
             // Fase 0: spinner instantáneo. Sticky — las fases siguientes (o el
@@ -340,7 +410,7 @@ const _notify = (o) => {
                 // otra vez — recordRetryStarted() ya sería un no-op, pero
                 // evitamos también la llamada redundante a o.retry().
                 if (saveOutcomeNotifier.isRetryInFlight()) return;
-                saveOutcomeNotifier.recordRetryStarted();
+                const token = saveOutcomeNotifier.recordRetryStarted();
                 if (_toastAlive() && _toast.element) {
                     const btn = _toast.element.querySelector('.notification-action');
                     if (btn) {
@@ -350,7 +420,13 @@ const _notify = (o) => {
                         if (label) label.textContent = 'Reintentando...';
                     }
                 }
-                try { o.retry(); } catch (_) { /* defensivo — drainMainSyncOutbox no debería rechazar */ }
+                try {
+                    const response = o.retry();
+                    if (response?.then) response.then(
+                        report => saveOutcomeNotifier.finishRetry(token,report),
+                        () => saveOutcomeNotifier.finishRetry(token,null)
+                    );
+                } catch { saveOutcomeNotifier.finishRetry(token,null); }
             }
         }] : [];
         if (_toastAlive()) {

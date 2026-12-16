@@ -57,6 +57,7 @@ import { resetEntityScope, getScopedSidebarCounters } from './modules/features/p
 import { canDrainOwner } from './modules/services/OutboxOwner.js';
 import { reviewLegacy, recoverDay } from './modules/services/LegacyAttendanceRecovery.js';
 import { legacySession } from './modules/services/LegacyAttendanceSession.js';
+import { retryFeedback } from './modules/services/SaveOutcomeNotifier.js';
 import { refreshQueueView } from './modules/services/SyncQueueView.js';
 import { MainSyncStore } from './modules/services/MainSyncStore.js';
 import { PayrollClosureLiveSync } from './modules/features/payroll/PayrollClosureLiveSync.js';
@@ -5607,7 +5608,10 @@ window.syncCenterRetryFailed = async () => {
     const button = document.querySelector('[data-sync-outbox] button');
     if (!button || button.disabled) return;
     button.disabled = true;
-    try { await retryFailedCloudSync(); }
+    try {
+        const {complete,message} = retryFeedback(await retryFailedCloudSync());
+        showNotification(message, complete ? 'success' : 'warning');
+    }
     catch { showNotification('No se pudo reintentar el envío. Revisa la conexión.', 'warning'); }
     finally { button.disabled = false; await updateQueueView(); }
 };

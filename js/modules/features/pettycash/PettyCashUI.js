@@ -2298,6 +2298,9 @@ export async function savePettyCashMovementDraft(form, fields, { periodId = null
         photo ? 'receipt-confirm' : 'manual',
         { requireLocal: !!voiceRequestId }
     );
+    if (voiceRequestId && outcome?.localOk && outcome.queuedOffline === false) {
+        throw new Error('El gasto está en este dispositivo. Conservamos el borrador para reintentar el envío del mismo movimiento.');
+    }
     if (voiceRequestId && outcome?.localOk !== true) {
         if (photo) await indexedDBService.updateReceiptJob(mov.id, { queueStatus: 'draft', userConfirmedAt: null }).catch(() => {});
         throw new Error('No se pudo conservar el cargo localmente. Reintenta sin crear otra grabación.');
