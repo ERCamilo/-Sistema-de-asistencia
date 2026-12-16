@@ -1,3 +1,4 @@
+import { needsPaymentRecovery } from './PayrollPaymentReview.js';
 import { peekEntityScope } from './EntityProjectScope.js';
 import { reviewFinancialPlanRepair } from './ProjectFinancialPlanRepair.js';
 import { diagnoseExtendedProjectData } from './ProjectExtendedDiagnostics.js';
@@ -434,7 +435,7 @@ function hasFinancialRecoveryData() {
     const known = new Set(snapshot.projects.map(p => String(p.id)));
     return (state.employees || []).some(e => ['loans', 'advances', 'bonuses', 'deductions'].some(kind =>
         (e[kind] || []).some(r => r && (!known.has(String(r.projectId || ''))
-            || (r.payments || []).some(p => !known.has(String(p.payrollProjectId || p.projectId || p.payrollBatchSnapshot?.projectId || '')))))))
+            || (r.payments || []).some(p => needsPaymentRecovery(p, known))))))
         || snapshot.payrollClosures.some(c => !known.has(String(c.projectId || '')) && c.rows?.length
             && !recoveredClosureSources(snapshot.payrollClosures).has(String(c.id || '')))
         || snapshot.projectPayrollConfigs.some(c => !known.has(String(c.projectId || '')) && Object.keys(c).length > 1);
@@ -1506,8 +1507,7 @@ function hasFinancialRecoveryOutsideHistoricalClosures() {
         ['loans', 'advances', 'bonuses', 'deductions'].some(kind => (person[kind] || []).some(record =>
             record && (!known.has(String(record.projectId || ''))
                 || (record.payments || []).some(payment =>
-                    !known.has(String(payment.payrollProjectId || payment.projectId
-                        || payment.payrollBatchSnapshot?.projectId || '')))))));
+                    needsPaymentRecovery(payment, known))))));
     const configs = snapshot.projectPayrollConfigs.some(row =>
         !known.has(String(row.projectId || '')) && Object.keys(row).length > 1);
     const closures = snapshot.payrollClosures.some(row =>

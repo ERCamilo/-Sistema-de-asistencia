@@ -1,4 +1,4 @@
-import { reviewPayrollPayments } from './PayrollPaymentReview.js';
+import { payrollOwner, reviewPayrollPayments } from './PayrollPaymentReview.js';
 /** Read-only diagnostics. Financial snapshots and embedded plans are never rewritten. */
 import { recoveredClosureSources } from './ProjectFinancialRecovery.js';
 import { isPayrollAdjustmentInstallmentPlan } from '../payroll/PayrollAdjustmentInstallmentPlan.js';
@@ -85,7 +85,7 @@ export function diagnoseExtendedProjectData(data = {}, projects = []) {
         for (const loan of list(employee.loans)) {
             for (const [index, payment] of list(loan.payments).entries()) {
                 if (payment.source !== 'payroll' && !payment.payrollProjectId && !payment.payrollBatchId) continue;
-                const projectId = id(payment.payrollProjectId || payment.payrollBatchSnapshot?.projectId);
+                const projectId = payrollOwner(payment);
                 if (known.has(projectId)) continue;
                 add('payments', id(employee.id) + ':' + id(loan.id) + ':' + (payment.id || index),
                     [employee.number, employee.name, payment.date || 'Pago de préstamo'].filter(Boolean).join(' · '),
