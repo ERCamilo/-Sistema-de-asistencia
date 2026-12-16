@@ -149,3 +149,11 @@ test('los formularios de préstamo y abono conservan ambos cambios sin conexión
     expect(writes[1].ledger.loans[0].payments[0].amount).toBe(250);
     expect(writes.map(row=>row.ownerUid)).toEqual(['A','A']);
 });
+
+test.each(['cae','vuelve'])('se mantiene el abono si la sesión %s durante el guardado',async mode=>{
+    if(mode==='cae') login('A');
+    db.saveState.mockImplementationOnce(async()=>login(mode==='cae'?null:'A'));
+    const result=await saveApplicationData({immediate:true,requireLocalSuccess:true,loanEmployeeIds:['e1']});
+    expect(result.queuedOffline).toBe(true);
+    expect(writes.filter(r=>r.kind==='loanLedger').map(r=>[r.ownerUid,r.ledger.loans[0].payments[0].amount])).toEqual([['A',250]]);
+});

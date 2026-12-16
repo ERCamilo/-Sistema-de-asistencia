@@ -621,27 +621,50 @@ export class IndexedDBService {
      * @param {string} storeName - Nombre del store
      * @param {Array} records - Registros a guardar
      */
-    async batchUpdate(storeName, records) {
+    async batchUpdate(storeName, records, intent = null) {
         if (isSaveStateOwnedStore(storeName) && this._isDatasetEpochStale()) return 0;
         if (!records || records.length === 0) return 0;
         await this.init();
         if (isSaveStateOwnedStore(storeName) && this._isDatasetEpochStale()) return 0;
         return new Promise((resolve, reject) => {
-            const transaction = this.db.transaction([storeName], 'readwrite');
+            if (intent && !intent.valid()) {
+                reject(Object.assign(new Error('Guardado interrumpido por cambio de contexto'), {code:'stale-intent'}));
+                return;
+            }
+            const queue = !!intent;
+            const stores = queue ? [storeName, 'mainSyncOutbox'] : [storeName];
+            const transaction = this.db.transaction(stores, 'readwrite');
             const store = transaction.objectStore(storeName);
             let count = 0;
-            transaction.oncomplete = () => resolve(count);
+            transaction.onabort = () => reject(transaction.error || new Error('Guardado cancelado'));
+            transaction.oncomplete = () => {
+                if (queue) intent.committed = true;
+                resolve(count);
+            };
             transaction.onerror = () => {
                 const err = transaction.error || new Error('Transacción abortada o fallida sin error explícito');
                 console.error(`❌ Transacción fallida en ${storeName}:`, err);
                 reject(err);
             };
-            records.forEach(record => {
-                // 🛡️ Saneamiento defensivo: elimina cualquier Timestamp u objeto
-                // de clase de Firestore que rompería el Structured Clone Algorithm.
-                store.put(this._serializeForIDB(record));
-                count++;
-            });
+            try {
+                for (const record of records) {
+                    store.put(this._serializeForIDB(record));
+                    count++;
+                }
+                // Si el navegador se cierra, se conservan ambos lados o ninguno.
+                if (queue) {
+                    const outbox = transaction.objectStore('mainSyncOutbox');
+                    const keys = new Set(records.map(record => record[store.keyPath]));
+                    for (const entry of intent.entries) {
+                        const required = entry.kind === 'daily' ? Object.keys(entry.records) : [entry.ledger.id];
+                        if (!required.every(key => keys.has(key))) throw Error('Registro excluido del guardado local');
+                        outbox.add(this._serializeForIDB(entry));
+                    }
+                }
+            } catch (error) {
+                transaction.abort();
+                reject(error);
+            }
         });
     }
 
@@ -1387,7 +1410,7 @@ export class IndexedDBService {
                 });
 
                 // GUARDADO DE METADATOS
-                stats.employees = await this.batchUpdate('employees', [...empMap.values()].filter(writable('employees', e => e?.id)));
+                stats.employees = await this.batchUpdate('employees', [...empMap.values()].filter(writable('employees', e => e?.id)), options.__loanIntent);
                 // 🛡️ C02-NEW-1: re-verificar la época tras CADA await — si un
                 // mutación durable del dataset comprometió durante el vuelo, no emitir los
                 // writes restantes (silencioso, sin lanzar: un throw caería al
@@ -1462,7 +1485,7 @@ export class IndexedDBService {
                 return true;
             });
 
-            stats.attendance = await this.batchUpdate('attendance', attToSave.filter(writable('attendance', r => r?.key)));
+            stats.attendance = await this.batchUpdate('attendance', attToSave.filter(writable('attendance', r => r?.key)), options.__dailyIntent);
 
             // 🛡️ C02-NEW-1: misma re-verificación de época antes de pisar
             // settings — es el upsert final del vuelo y el más persistente

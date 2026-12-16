@@ -7,8 +7,21 @@ let datasetUid = null;
 let admitted = null;
 let interrupted = null;
 let explicitLogout = false;
+let datasetGeneration = 0;
 
-export function markExplicitLogout(value) { explicitLogout = value; }
+// Una reconexión del mismo usuario conserva el vuelo. A → B → A lo invalida.
+export function captureOutboxDataset() {
+    const generation = datasetGeneration;
+    const owner = datasetUid;
+    return () => generation === datasetGeneration && owner === datasetUid
+        && (!readSession || (!!owner && owner === getLocalOwnerUid() && !explicitLogout
+            && (!readSession() || readSession() === owner)));
+}
+
+export function markExplicitLogout(value) {
+    if (value) datasetGeneration++;
+    explicitLogout = value;
+}
 
 export function canQueueInterruptedDaily() {
     return !!interrupted && !explicitLogout && !readSession?.()
@@ -18,13 +31,16 @@ export function canQueueInterruptedDaily() {
 export function bindAuthOwner(readUid) {
     interrupted = null;
     explicitLogout = false;
+    datasetGeneration++;
     readSession = readUid;
     datasetUid = getLocalOwnerUid();
     admitted = null;
 }
 
 export function pauseOwner() {
-    interrupted = readSession?.() || explicitLogout ? null : (admitted || interrupted);
+    const uid = readSession?.();
+    if (uid && uid !== datasetUid) datasetGeneration++;
+    interrupted = uid || explicitLogout ? null : (admitted || interrupted);
     admitted = null;
 }
 
@@ -33,6 +49,7 @@ export function resumeForOwner(uid) {
     if (!uid || readSession?.() !== uid || getLocalOwnerUid() !== uid) return false;
     explicitLogout = false;
     interrupted = null;
+    if (datasetUid !== uid) datasetGeneration++;
     admitted = datasetUid = uid;
     return true;
 }

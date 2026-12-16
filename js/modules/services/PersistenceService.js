@@ -1,4 +1,4 @@
-import { ownerStamp, canDrainOwner, belongsToDataset, canQueueInterruptedDaily } from './OutboxOwner.js';
+import { captureOutboxDataset, ownerStamp, canDrainOwner, belongsToDataset, canQueueInterruptedDaily } from './OutboxOwner.js';
 import { createIntegrityRound } from './diagnostics/IntegrityDiagnostics.js';
 /**
  * 💾 PersistenceService.js - Central de Persistencia
@@ -1148,6 +1148,9 @@ async function _persistLocalState(options = {}) {
             // ese estado provisional a localStorage ('asistencia-data') vía
             // dataService.saveAll() corrompería el respaldo local legítimo.
             if (isDatasetMutationIsolationInProgress()) return false;
+            if (error?.code === 'stale-intent' || options.__datasetEpoch < _datasetEpochRef.value
+                || (options.__dailyIntent && !options.__dailyIntent.valid())
+                || (options.__loanIntent && !options.__loanIntent.valid())) return false;
             const errorName = error?.name || '';
             const errorMessage = error?.message || 'Error desconocido';
 
@@ -1267,6 +1270,13 @@ async function _executeSave(options = {}) {
         && !_isPausedEffective && !options.localOnly && !_detachedRestorePending
         && !_localDataWipeInProgress && !state._outgoingConflictReviewPending;
     const initialOwner = ownerStamp();
+    const sameDataset = captureOutboxDataset();
+    const epoch = _datasetEpochRef.value;
+    const validIntent = () => sameDataset() && epoch === _datasetEpochRef.value
+        && !_localDataWipeInProgress && !isDatasetMutationIsolationInProgress()
+        && !isDataOperationInProgress() && !isDetachedRestoreSyncBlocked()
+        && !globalThis._isApplyingRemoteData && !(SYNC_PAUSE_ENABLED && isSyncPaused())
+        && !state._outgoingConflictReviewPending;
     let dailySnapshots = [];
     let loanLedgers = [];
     let captureFailed = false;
@@ -1274,7 +1284,7 @@ async function _executeSave(options = {}) {
         try { dailySnapshots = captureDailySnapshots(options); }
         catch { captureFailed = true; }
     }
-    if (interruptedSave && options.loanEmployeeIds?.length) {
+    if ((interruptedSave || (_canSyncFirebase && options.requireLocalSuccess && initialOwner.ownerUid)) && options.loanEmployeeIds?.length) {
         const ids = new Set(options.loanEmployeeIds.map(String));
         const scope = peekEntityScope();
         try {
@@ -1288,8 +1298,21 @@ async function _executeSave(options = {}) {
             }
         } catch { captureFailed = true; }
     }
+    // Los datos y su intención de envío comparten la transacción de IndexedDB.
+    // El propietario se captura antes del primer await y nunca se toma de otra sesión.
+    const protect = !!initialOwner.ownerUid && !_hasOutgoingConflict
+        && (interruptedSave || (_canSyncFirebase && options.requireLocalSuccess));
+    const makeIntent = entries => ({valid:validIntent, committed:false,
+        entries:entries.map(entry => ({...initialOwner,...entry,ts:Date.now(),status:'pending'}))});
+    const dailyIntent = protect && dailySnapshots.length ? makeIntent(dailySnapshots.map(
+        ({date,records,scope}) => ({kind:'daily',dateKey:date,records,scope}))) : null;
+    const loanIntent = protect && interruptedSave && !dailySnapshots.length && loanLedgers.length
+        ? makeIntent(loanLedgers.map(ledger => ({kind:'loanLedger',ledger}))) : null;
+    const localOptions = dailyIntent || loanIntent
+        ? {...options,__dailyIntent:dailyIntent,__loanIntent:loanIntent} : options;
+    let queuedOffline;
     if (options.requireLocalSuccess) {
-        _localOk = await _persistLocalState(options);
+        _localOk = await _persistLocalState(localOptions);
         _localConfirmed = true;
         if (!_localOk && !globalThis._isApplyingRemoteData) {
             stateManager.batchSetState(() => {
@@ -1318,7 +1341,8 @@ async function _executeSave(options = {}) {
     // _cloudAttempted = ¿se está intentando escribir a la nube en este guardado?
     // Lo usa el toast honesto (SaveOutcomeNotifier) para saber si debe esperar
     // el resultado de la nube (verde/amarillo) o anunciar solo el local (verde).
-    const _cloudAttempted = _canSyncFirebase && canDrainOwner()
+    const _cloudAttempted = _canSyncFirebase && canDrainOwner() && sameDataset()
+        && (!protect || validIntent())
         && belongsToDataset(initialOwner) && !_hasOutgoingConflict &&
         !isDatasetMutationIsolationInProgress() &&
         (!options.requireLocalSuccess || _localOk);
@@ -1333,7 +1357,7 @@ async function _executeSave(options = {}) {
         // procesan en UN _executeSave → un daily por fecha pero UN solo mirror/
         // entities/flush, en vez de N _executeSave (Judgment Day Ronda 2: N
         // llamadas immediate encolaban N mirrors completos = write amplification).
-        for (const {date, records, scope} of dailySnapshots) {
+        for (const {date, records, scope} of dailyIntent?.committed ? [] : dailySnapshots) {
             _outboxEnqueues.push(MainSyncStore.enqueueDaily(date, records, scope));
         }
         // Foto INMUTABLE capturada AHORA — MainSyncStore coalesce a una sola
@@ -1363,9 +1387,9 @@ async function _executeSave(options = {}) {
             sanitizeExportConfig(_mirrorSnapshot);
             delete _mirrorSnapshot.exportConfig; // idempotent if helper already did, ensures no live mutation path missed
         }
-        _outboxEnqueues.push(syncFirebaseMirrorDebounced(_mirrorSnapshot, {
+        const mirrorReady = syncFirebaseMirrorDebounced(_mirrorSnapshot, {
             force: options.forceMirror || options.awaitOutboxEnqueue
-        }));
+        });
 
         // Judgment Day / Fase 2 U1: las entidades (empleados/puestos/líderes) se
         // encolan APARTE del mirror — mismo snapshot ya clonado (_mirrorSnapshot),
@@ -1391,8 +1415,14 @@ async function _executeSave(options = {}) {
         // encolarse (evita la carrera de que flush() lea el outbox antes de
         // que el enqueue haya escrito) — pero sin `await` acá: el guardado
         // LOCAL (más abajo) nunca debe esperar a la nube.
-        const _outboxReady = Promise.all(_outboxEnqueues)
-            .catch(e => console.warn('⚠️ Error encolando al outbox:', e));
+        // El espejo puede esperar a la red. Un guardado protegido solo necesita
+        // esperar las escrituras locales de la cola antes de liberar el borrador.
+        const localQueueReady = Promise.allSettled(_outboxEnqueues).then(results => {
+            const failed = results.some(result => result.status === 'rejected');
+            if (failed) console.warn('⚠️ No se pudo completar el encolado local');
+            return !failed;
+        });
+        const _outboxReady = Promise.all([localQueueReady, mirrorReady]);
         _outboxReady.finally(() => {
             MainSyncStore.flush(_mainSyncGuards()).catch(e =>
                 console.warn('⚠️ Error vaciando la bandeja de pendientes cloud:', e)
@@ -1404,6 +1434,10 @@ async function _executeSave(options = {}) {
         // 0 y "drena" en falso. Encolar es una escritura LOCAL a IndexedDB;
         // esperar esto NO es esperar a la nube.
         if (options.awaitOutboxEnqueue) await _outboxReady;
+        if (protect || options.awaitOutboxEnqueue) {
+            const complete = await localQueueReady;
+            if (!complete || captureFailed || (protect && !validIntent())) queuedOffline = false;
+        }
 
         // 2.b Drenar la cola de borrados pendientes en la nube.
         // Ocurre solo si schemaVersion >= 2 (cuentas migradas). Es seguro
@@ -1441,24 +1475,27 @@ async function _executeSave(options = {}) {
     // 💾 Persistencia Local. Guarded operations already completed this
     // step before any cloud enqueue; ordinary saves retain the legacy order.
     if (!_localConfirmed) {
-        _localOk = await _persistLocalState(options);
+        _localOk = await _persistLocalState(localOptions);
     }
 
-    // #511: durante una interrupción solo se encolan fechas y préstamos explícitos.
-    // Esperar la confirmación local antes de dar el pendiente por protegido.
-    let queuedOffline;
-    if (interruptedSave && _localOk && (dailySnapshots.length || loanLedgers.length)) {
+    // Si Auth cayó o regresó durante la escritura, conservar la intención de A.
+    // El fallback cubre localStorage y adaptadores sin transacción conjunta.
+    if (protect && !_cloudAttempted && _localOk && (dailySnapshots.length || loanLedgers.length || captureFailed)) {
         queuedOffline = false;
-        if (canQueueInterruptedDaily() && belongsToDataset(initialOwner)
-            && !_localDataWipeInProgress && !isDatasetMutationIsolationInProgress()
-            && !isDataOperationInProgress() && !isDetachedRestoreSyncBlocked()
-            && !globalThis._isApplyingRemoteData && !(SYNC_PAUSE_ENABLED && isSyncPaused())) {
+        if (validIntent()) {
             const results = await Promise.allSettled([
-                ...dailySnapshots.map(({date,records,scope}) => MainSyncStore.enqueueDaily(date, records, scope)),
-                ...loanLedgers.map(ledger => MainSyncStore.enqueueLoanLedger(ledger))
+                ...(dailyIntent?.committed ? [] : dailySnapshots).map(({date,records,scope}) =>
+                    MainSyncStore.enqueueDaily(date, records, scope)),
+                ...(loanIntent?.committed ? [] : loanLedgers).map(ledger => MainSyncStore.enqueueLoanLedger(ledger))
             ]);
-            queuedOffline = !captureFailed && results.every(result => result.status === 'fulfilled');
+            queuedOffline = validIntent() && !captureFailed && results.every(result => result.status === 'fulfilled');
+            if (queuedOffline && canDrainOwner() && globalThis.currentUser?.uid === initialOwner.ownerUid) {
+                MainSyncStore.flush(_mainSyncGuards()).catch(() => console.warn('Envío pendiente tras reconectar'));
+            }
         }
+    }
+    if ((dailyIntent?.committed || loanIntent?.committed) && typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('sa:outbox-change'));
     }
     if (_localOk && (queuedOffline === false || captureFailed)) {
         NotificationSystem.error('Cambios guardados localmente. No se pudo asegurar su envío. Revisa la sincronización.');

@@ -105,6 +105,32 @@ async function run() {
                     attendance:{['1-'+day]:{employeeId:'1',date:day,hours:0,updatedAt:Date.now()}}});
                 return saveApplicationData({dateKey:day,immediate:true});
             };
+            // Detener el guardado después del commit de asistencia, antes de
+            // guardar settings y antes de que saveApplicationData pueda retornar.
+            window.interruptAtCommit=mode=>{
+                const session=id=>{
+                    auth.currentUser=window.currentUser=id?{uid:id}:null;
+                    login(id);
+                };
+                session('A');
+                if(mode==='resume') session(null);
+                const dates=['2026-12-19','2026-12-20'];
+                const attendance=Object.fromEntries(dates.map((date,i)=>['e1-'+date,
+                    {employeeId:'e1',date,hoursWorked:i?0:8,updatedAt:123}]));
+                Object.assign(state,{isDataLoaded:true,useIndexedDB:true,settings:{schemaVersion:4},
+                    employees:[{id:'e1'}],positions:[],leaders:[],attendance});
+                const batch=db.batchUpdate.bind(db);
+                db.batchUpdate=async(...args)=>{
+                    if(args[0]==='attendance') session(mode==='resume'?'A':null);
+                    const result=await batch(...args);
+                    if(args[0]==='attendance'){
+                        window.atCommit=true;
+                        await new Promise(()=>{});
+                    }
+                    return result;
+                };
+                saveApplicationData({immediate:true,dateKeys:dates,requireLocalSuccess:true});
+            };
             window.localHours=async()=>(await db.getAll('attendance')).map(r=>r.hours);
             let uid;
             q.bindAuthOwner(()=>uid);
@@ -225,6 +251,28 @@ async function run() {
         assert.equal(await reopened.evaluate(async()=> (await allRows())[1].status),'reconciled');
         console.log('PASS nota dictada sin marcar asistencia, texto exacto y audio de otro borrador intacto');
         console.log('PASS asistencia antigua, cambio de sesión, 0h, conservación y reapertura sin reenvío');
+        await reopened.close();
+        for (const mode of ['loss','resume']) {
+            const interrupted=await open();
+            await interrupted.evaluate(mode=>interruptAtCommit(mode),mode);
+            await interrupted.waitForFunction(()=>window.atCommit===true,{timeout:5000});
+            await interrupted.close();
+            const next=await open();
+            const pending=await next.evaluate(async()=> (await allRows()).filter(r=>r.status==='pending')
+                .map(r=>[r.ownerUid,r.dateKey,Object.values(r.records)[0].hoursWorked]));
+            assert.deepEqual(pending,[['A','2026-12-19',8],['A','2026-12-20',0]]);
+            assert.deepEqual(await next.evaluate(()=>{login('B');return send();}),[]);
+            const sent=await next.evaluate(async()=>{
+                login('A');
+                const sent=[];
+                await queue.flush({hasSession:()=>true,isPaused:()=>false,isApplyingRemote:()=>false,
+                    saveDaily:async day=>sent.push(day),onCloudResult:()=>{}});
+                return sent;
+            });
+            assert.deepEqual(sent,['2026-12-19','2026-12-20']);
+            await next.close();
+            console.log('PASS cierre tras commit de dos fechas, reapertura y envío solo a A',mode);
+        }
     } finally { await browser.close(); }
 }
 run().catch(e=>{console.error(e);process.exitCode=1;});

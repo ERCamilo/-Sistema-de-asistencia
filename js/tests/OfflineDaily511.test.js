@@ -99,3 +99,50 @@ test('el historial se detiene si cambia la cuenta tras el primer lote de 500 fec
     expect(set).toHaveBeenCalledTimes(500);
     expect(doc.mock.calls.some(args=>args[2]==='B')).toBe(false);
 });
+test('INDEPENDENT P0: session lost during confirmed local note save retains daily pending',async()=>{
+    auth.currentUser=globalThis.currentUser={uid:'A'};
+    expect(queue.resumeForOwner('A')).toBe(true);
+    db.saveState.mockImplementationOnce(async()=>{
+        auth.currentUser=globalThis.currentUser=null;
+        queue.pauseForAuthChange();
+    });
+    const result=await save({requireLocalSuccess:true});
+    expect(result.localOk).toBe(true);
+    const daily=db.update.mock.calls.filter(([store,row])=>store==='mainSyncOutbox'&&row.kind==='daily');
+    expect(daily.map(([,row])=>[row.ownerUid,row.dateKey])).toEqual([['A',day],['A',next]]);
+});
+test('INDEPENDENT P0: session recovered during offline local save retains daily pending',async()=>{
+    db.saveState.mockImplementationOnce(async()=>{
+        auth.currentUser=globalThis.currentUser={uid:'A'};
+        queue.pauseForAuthChange();
+        queue.resumeForOwner('A');
+    });
+    const result=await save({requireLocalSuccess:true});
+    expect(result.localOk).toBe(true);
+    const daily=db.update.mock.calls.filter(([store,row])=>store==='mainSyncOutbox'&&row.kind==='daily');
+    expect(daily.map(([,row])=>[row.ownerUid,row.dateKey])).toEqual([['A',day],['A',next]]);
+});
+
+test('A → B → A durante la escritura no reactiva un vuelo del conjunto anterior',async()=>{
+    db.saveState.mockImplementationOnce(async()=>{
+        for (const uid of ['B','A']) {
+            auth.currentUser=globalThis.currentUser={uid};
+            queue.pauseForAuthChange();
+            claimLocalOwnership(uid);
+            queue.resumeForOwner(uid);
+        }
+    });
+    expect(await save({requireLocalSuccess:true})).toMatchObject({queuedOffline:false});
+    expect(db.update).not.toHaveBeenCalled();
+});
+
+test('un fallo de cuota al perder la sesión exige conservar el borrador',async()=>{
+    auth.currentUser=globalThis.currentUser={uid:'A'};
+    queue.resumeForOwner('A');
+    db.saveState.mockImplementationOnce(async()=>{
+        auth.currentUser=globalThis.currentUser=null;
+        queue.pauseForAuthChange();
+    });
+    db.update.mockRejectedValueOnce(new Error('quota'));
+    expect(await save({requireLocalSuccess:true})).toMatchObject({localOk:true,queuedOffline:false,cloudRequested:false});
+});

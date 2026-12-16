@@ -84,18 +84,33 @@ function options(extra = {}) {
     return { projectScope: captureEntityProjectScope(), by: (typeof window !== 'undefined' && window.currentUser?.email) || null, ...extra };
 }
 
-function commit(announce, loanEmployeeIds) {
-    saveApplicationData({ immediate: true, announce, loanEmployeeIds });
+function commit(announce, loanEmployeeIds, voice) {
+    return saveApplicationData({ immediate: true, announce, loanEmployeeIds,
+        ...(voice ? {requireLocalSuccess:true} : {}) });
 }
 
 /** Ejecuta una acción sobre el empleado elegido; si falla, muestra el error. */
-function act(fn, announce, after = view => { view.modal = null; view.ask = null; view.fixWhy = ''; }) {
+function act(fn, announce, after = view => { view.modal = null; view.ask = null; view.fixWhy = ''; }, voice = null) {
     const emp = selectedEmployee();
     if (!emp) { alertMsg('Empleado no disponible en el proyecto activo'); return null; }
     try {
         const result = fn(emp);
-        commit(typeof announce === 'function' ? announce(result) : announce, [emp.id]);
+        const saved = commit(typeof announce === 'function' ? announce(result) : announce, [emp.id], voice);
         update(after);
+        if (voice) {
+            return Promise.resolve(saved).then(outcome => {
+                if (!outcome?.localOk || outcome.queuedOffline === false) {
+                    alertMsg('No se pudo asegurar el guardado del abono. Se conserva el borrador. Revisa el saldo antes de reintentar.');
+                    return null;
+                }
+                if (voicePaymentContext === voice) voicePaymentContext = null;
+                voice.onSaved?.();
+                return result;
+            }, () => {
+                alertMsg('No se confirmó el abono. Revisa el saldo antes de reutilizar el borrador.');
+                return null;
+            });
+        }
         return result;
     } catch (error) {
         alertMsg(`❌ ${error.message}`);
@@ -308,9 +323,8 @@ export function laSave() {
             ...(context ? { voiceRequestId: context.requestId, voiceActorUid: context.uid } : {}),
             payrollPeriodStart: period?.start, payrollPeriodEnd: period?.end
         };
-        const result = act(emp => m.target === 'account' ? recordAccountPayment(emp, params, options()) : recordDirectPayment(emp, m.target, params, options()),
-            r => `Abono registrado: ${money(m.amount).toFixed(2)}${r?.payments ? ` en ${r.payments.length} préstamo(s)` : ''}`);
-        if (result && context) { voicePaymentContext = null; context.onSaved?.(); }
+        return act(emp => m.target === 'account' ? recordAccountPayment(emp, params, options()) : recordDirectPayment(emp, m.target, params, options()),
+            r => `Abono registrado: ${money(m.amount).toFixed(2)}${r?.payments ? ` en ${r.payments.length} préstamo(s)` : ''}`, undefined, context);
     } else if (m.type === 'refi') {
         const failed = periods.find(p => p.payDate === m.period);
         const next = followingPayPeriod(periods, m.period);
