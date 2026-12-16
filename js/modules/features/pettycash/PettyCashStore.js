@@ -69,19 +69,31 @@ function compactPendingEntries(entries) {
     const groups = new Map();
     entries.forEach((entry) => {
         const groupKey = `${entry.col || ''}\u0000${entry.id || ''}`;
-        const current = groups.get(groupKey) || { entry, keys: [] };
+        const current = groups.get(groupKey) || { entry, keys: [], rows: [] };
         current.entry = entry;
         current.keys.push(entry.key);
+        current.rows.push(entry);
         groups.set(groupKey, current);
     });
     return [...groups.values()];
 }
 
-async function deleteOutboxKeys(keys, except = null) {
-    for (const key of keys) {
-        if (key === except) continue;
-        try { await indexedDBService.delete(OUTBOX, key); } catch { /* noop */ }
+async function retireGroup(group, valid, except = null) {
+    const rows = group.rows.filter(row => row.key !== except);
+    if (!rows.length) return;
+    if (indexedDBService.retireCashGroup) return indexedDBService.retireCashGroup(rows,valid);
+    for (const row of rows) {
+        if (!valid()) throw Error('Cambió la cuenta');
+        await indexedDBService.delete(OUTBOX,row.key);
     }
+}
+
+async function rememberAck(entry,valid) {
+    if (!entry.operationId || !indexedDBService.atomicMutate) return;
+    await indexedDBService.atomicMutate(OUTBOX,entry.key,row => {
+        const same = valid() && row?.ownerUid === entry.ownerUid && row?.operationId === entry.operationId;
+        return {write:same,value:same ? {...row,cloudAck:entry.operationId} : null};
+    });
 }
 
 let _flushDebounceMs = (typeof process !== 'undefined' && process?.env?.NODE_ENV === 'test') ? 0 : 1200;
@@ -113,7 +125,7 @@ async function commitCash(store, col, op, item, opts, ownerUid, receiptId) {
     const source = opts.source || 'unspecified';
     const base = {op,source,ownerUid,ts:Date.now(),status:'pending',
         operationId:crypto.randomUUID(), ...(receiptId ? {receiptId} : {})};
-    const task = {...base,col,id:item.id,...(op === 'save' ? {data:item} : {})};
+    const task = {...base,col,id:item.id,...(opts.receiptToken ? {receiptToken:opts.receiptToken} : {}),...(op === 'save' ? {data:item} : {})};
     const mirror = col === 'movements' ? {...base,id:['movement',ownerUid || '',item.id],
         part:'replica',movementId:item.id,data:item,attempts:0,lastError:null} : null;
     let localOk = false;
@@ -313,6 +325,8 @@ export const PettyCashStore = {
         try {
             await indexedDBService.update(OUTBOX, {
                 op: 'delete', col, id, source,
+                expectedUpdatedAt:removedSnapshot?.updatedAt || removedSnapshot?.createdAt || null,
+                expectedOperationId:removedSnapshot?.cashOperationId || null,
                 ownerUid, ...(receiptId ? {receiptId} : {}),
                 ts: Date.now(), status: 'pending'
             });
@@ -403,7 +417,7 @@ export const PettyCashStore = {
      * Drena el espejo de Supabase sin bloquear ni alterar la cola principal de
      * Firebase. Una edición posterior con el mismo id reemplaza la anterior.
      */
-    async flushMirror() {
+    async flushMirror(report) {
         clearScheduledFlushMirror();
         if (_flushingMirror) {
             _flushMirrorRequested = true;
@@ -414,12 +428,14 @@ export const PettyCashStore = {
         if (!user || typeof user.getIdToken !== 'function' || !url) return;
         if (isDetachedRestoreSyncBlocked()) return; // M2: igual que flush()
         const expectedUid = user.uid;
+        const dataset = captureOutboxDataset();
+        const valid = () => dataset() && cashSessionActive(expectedUid);
         _flushingMirror = true;
         try {
             await _crossTabLock.run(MIRROR_LOCK, async () => {
                 do {
                     _flushMirrorRequested = false;
-                    if (!cashSessionActive(expectedUid)) return;
+                    if (!valid()) return;
                     let pending = [];
                     try { pending = (await indexedDBService.getAll(MIRROR_OUTBOX)) || []; } catch { pending = []; }
                     // Las peticiones de borrado de comprobantes (M3) comparten el store
@@ -430,11 +446,11 @@ export const PettyCashStore = {
                     if (pending.length === 0) return;
 
                     const idToken = await user.getIdToken();
-                    if (!cashSessionActive(expectedUid)) return;
+                    if (!valid()) return;
                     let transientFailure = false;
 
                     for (const entry of pending) {
-                        if (!cashSessionActive(expectedUid)) return;
+                        if (!valid()) return;
                         const source = entry.source || 'unspecified';
                         const startedAt = Date.now();
                         try {
@@ -444,6 +460,13 @@ export const PettyCashStore = {
                                 stage: 'cloud-attempt',
                                 source
                             });
+                            if (entry.op === 'delete' && entry.operationId) {
+                                const current = await indexedDBService.get(MIRROR_OUTBOX,entry.id);
+                                if (current?.operationId !== entry.operationId) continue;
+                                const waiting = await indexedDBService.getAll(OUTBOX);
+                                if (waiting.some(row => row.operationId === entry.operationId)) continue;
+                                if (!valid()) return;
+                            }
                             const payload = entry.movementId ? {...entry, id:entry.movementId} : entry;
                             await sendMovementMirror({ url, entry:payload, idToken });
                             PettyCashPersistenceMetrics.record({
@@ -453,19 +476,23 @@ export const PettyCashStore = {
                                 source,
                                 durationMs: Date.now() - startedAt
                             });
-                            if (!cashSessionActive(expectedUid)) return;
+                            if (!valid()) return;
                             // No borrar una edición más nueva que haya reemplazado esta
                             // entrada mientras la petición estaba en vuelo.
                             if (entry.operationId) {
-                                await indexedDBService.atomicMutate(MIRROR_OUTBOX,entry.id,current => ({
-                                    write:false, remove:current?.operationId === entry.operationId, value:null
-                                }));
+                                const removed = await indexedDBService.atomicMutate(MIRROR_OUTBOX,entry.id,current => {
+                                    const same = valid() && current?.operationId === entry.operationId && current.ownerUid === expectedUid;
+                                    return {write:false,remove:same,value:same};
+                                });
+                                if (!removed) continue;
+                                if (report) report.replicas++;
                                 saveOutcomeNotifier.recordCloudResult(true,entry);
                                 continue;
                             }
                             const current = await indexedDBService.get(MIRROR_OUTBOX, entry.id).catch(() => null);
                             if (current && current.ts === entry.ts && current.op === entry.op) {
                                 await indexedDBService.delete(MIRROR_OUTBOX, entry.id);
+                                if (report) report.replicas++;
                             }
                         } catch (error) {
                             PettyCashPersistenceMetrics.record({
@@ -476,7 +503,7 @@ export const PettyCashStore = {
                                 status: 'error',
                                 durationMs: Date.now() - startedAt
                             });
-                            if (!cashSessionActive(expectedUid)) return;
+                            if (!valid()) return;
                             const current = await indexedDBService.get(MIRROR_OUTBOX, entry.id).catch(() => null);
                             if (!current || current.ts !== entry.ts || current.op !== entry.op) {
                                 continue;
@@ -674,7 +701,7 @@ export const PettyCashStore = {
         return null;
     },
 
-    async flush() {
+    async flush(report) {
         clearScheduledFlush();
         if (_flushing) {
             _flushRequested = true;
@@ -684,6 +711,8 @@ export const PettyCashStore = {
         // M2: restauración desconectada sin decidir → la cola espera la elección.
         if (isDetachedRestoreSyncBlocked()) return;
         const expectedUid = auth.currentUser.uid;
+        const dataset = captureOutboxDataset();
+        const valid = () => dataset() && cashSessionActive(expectedUid);
         _flushing = true;
         try {
             await _crossTabLock.run(OUTBOX_LOCK, async () => {
@@ -713,17 +742,22 @@ export const PettyCashStore = {
                             });
                         }
                         const repo = REPO[entry.col];
-                        if (!repo) {
-                            await deleteOutboxKeys(group.keys);
-                            continue;
-                        }
+                        if (!repo || !valid()) return;
+                        let confirmed = !!entry.operationId && entry.cloudAck === entry.operationId;
                         try {
-                            if (entry.op === 'delete') {
-                                await repo.deleteOne(entry.id, { source: entry.source });
-                            } else if (entry.data) {
-                                await repo.saveOne(entry.data, { source: entry.source });
+                            if (!confirmed) {
+                                const context = {source:entry.source,ownerUid:entry.ownerUid,
+                                    operationId:entry.operationId,valid};
+                                if (entry.op === 'delete') {
+                                    await repo.deleteOne(entry.id,{...context,
+                                        expectedUpdatedAt:entry.expectedUpdatedAt,
+                                        expectedOperationId:entry.expectedOperationId});
+                                } else if (entry.data) {
+                                    await repo.saveOne(entry.data,context);
+                                } else throw Error('Faltan datos del movimiento');
+                                confirmed = true;
                             }
-                            if (!cashSessionActive(expectedUid)) return;
+                            if (!valid()) return;
                             // El espejo de Supabase no compara versiones: un movimiento
                             // restaurado solo se refleja cuando Firestore ya lo aceptó.
                             if (entry.col === 'movements' && entry.op === 'save'
@@ -731,17 +765,30 @@ export const PettyCashStore = {
                                 await this.enqueueMovementMirror('save', entry.data, { source: entry.source, ownerUid: expectedUid });
                                 this.flushMirror();
                             }
-                            await deleteOutboxKeys(group.keys);
+                            await retireGroup(group,valid);
+                            if (!valid()) return;
+                            if (report) report.cash++;
+                            if (entry.col === 'movements' && entry.op === 'delete' && entry.operationId) {
+                                await this.flushMirror(report);
+                            }
                             // 💬 Toast honesto: si hay un guardado anunciado esperando,
                             // confirmar que la nube ya lo tiene (el notifier ignora el
                             // reporte si no hay nada pendiente).
                             saveOutcomeNotifier.recordCloudResult(true, entry);
                         } catch (e) {
                             if (!cashSessionActive(expectedUid)) return;
+                            if (!valid()) return;
+                            if (confirmed) {
+                                // El servidor aceptó la operación. Si la limpieza aborta, conservar
+                                // el grupo y, si es posible, persistir el acuse para reintentar solo el cierre.
+                                try { await rememberAck(entry,valid); } catch { /* el grupo sigue íntegro */ }
+                                if (valid()) saveOutcomeNotifier.recordCloudResult(false,{...entry,cleanupPending:true});
+                                return;
+                            }
                             if (isRestoreMergeEntry(entry) && isVersionConflict(e)) {
                                 // La nube ya tiene una versión más reciente: en modo fusión
                                 // gana la nube y la entrada del respaldo queda resuelta.
-                                await deleteOutboxKeys(group.keys);
+                                await retireGroup(group,valid);
                                 PettyCashPersistenceMetrics.record({
                                     operation: 'flush', collection: 'outbox', stage: 'restore-superseded',
                                     source: entry.source
@@ -751,7 +798,7 @@ export const PettyCashStore = {
                             // Las operaciones anteriores del mismo documento ya están
                             // representadas por la última. Quitarlas evita que vuelvan
                             // a generar escrituras cuando se reintente.
-                            await deleteOutboxKeys(group.keys, entry.key);
+                            await retireGroup(group,valid,entry.key);
                             saveOutcomeNotifier.recordCloudResult(false, entry);
                             const attempts = (Number(entry.attempts) || 0) + 1;
                             const updated = { ...entry, attempts, lastError: String(e?.message || e) };
@@ -891,7 +938,10 @@ export const PettyCashStore = {
                 });
             }
         }
-        if (valid() && cashSessionActive(uid)) await Promise.all([this.flush(),this.flushMirror()]);
+        const report = {cash:0,replicas:0};
+        if (valid() && cashSessionActive(uid)) await this.flush(report);
+        if (valid() && cashSessionActive(uid)) await this.flushMirror(report);
+        return report;
     },
 
     async requeueDeadEntries() {

@@ -78,10 +78,10 @@ describe('M3: borrado de comprobantes desde la interfaz', () => {
             if (body.action === 'upload') {
                 // El usuario borra el movimiento mientras la subida está en vuelo.
                 state.pettyCash.movements = [];
-                return { ok: true, status: 200, json: async () => ({ ok: true, path: 'b/uid/mov-ui-1/v111-5', receipt: { uploaded_at: '2026-09-28T10:00:00.000Z' } }) };
+                return { ok: true, status: 200, json: async () => ({ ok: true, path: 'firebase-uid-ui/mov-ui-1/v111-5', receipt: { uploaded_at: '2026-09-28T10:00:00.000Z' } }) };
             }
             if (body.action === 'lookup') {
-                return { ok: true, status: 200, json: async () => ({ ok: true, signedUrl: 'signed://x', receipt: { transaction_id: 'mov-ui-1', uploaded_at: '2026-09-28T10:00:00.000Z' } }) };
+                return { ok: true, status: 200, json: async () => ({ ok: true, signedUrl: 'signed://x', receipt: { transaction_id: 'mov-ui-1', storage_path:'firebase-uid-ui/mov-ui-1/v111-5', uploaded_at: '2026-09-28T10:00:00.000Z' } }) };
             }
             return { ok: true, status: 200, json: async () => ({ ok: true, deleted: true }) };
         });

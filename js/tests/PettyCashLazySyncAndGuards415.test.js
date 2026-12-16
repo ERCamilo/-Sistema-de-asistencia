@@ -173,7 +173,8 @@ describe('Issue #415 — Caja Chica lazy startup, active-period scope, and sync/
         });
 
         test('uploadPendingReceipts enforces isDetachedRestoreSyncBlocked() before uploading (R1-DETACHED-GATE)', () => {
-            const fnIdx = pettyCashUiSource.indexOf('export async function uploadPendingReceipts()');
+            const fnIdx = pettyCashUiSource.indexOf('async function uploadConfirmedReceipts(');
+            expect(fnIdx).toBeGreaterThan(-1);
             const fnEnd = pettyCashUiSource.indexOf('// M3: borra el comprobante local', fnIdx + 1);
             const block = pettyCashUiSource.slice(fnIdx, fnEnd);
             expect(block).toContain('isDetachedRestoreSyncBlocked()');

@@ -54,9 +54,10 @@ jest.mock('../modules/data/firebase.js', () => {
                     const data = cloud.docs.get(ref.path);
                     return { exists: () => data !== undefined, data: () => (data ? clone(data) : null) };
                 },
+                delete: ref => writes.push([ref,null]),
                 set: (ref, data, opts) => writes.push([ref, data, opts])
             });
-            writes.forEach(([ref, data, opts]) => write(ref, data, opts));
+            writes.forEach(([ref, data, opts]) => data === null ? cloud.docs.delete(ref.path) : write(ref, data, opts));
             if (writes.length) notify();
             return result;
         }
@@ -87,7 +88,7 @@ function loadDevice(name) {
         const mock = require('../modules/services/IndexedDBService.js').default;
         const db = new IndexedDBService(`pc-restore-${name}-${Math.random()}`);
         for (const method of ['getAll', 'get', 'update', 'delete', 'clear', 'batchUpdate',
-            'reconcilePettyCashSnapshot', 'acquireLease', 'renewLease', 'releaseLease']) {
+            'retireCashGroup', 'atomicMutate', 'reconcilePettyCashSnapshot', 'acquireLease', 'renewLease', 'releaseLease']) {
             mock[method] = (...args) => db[method](...args);
         }
         const { APP_CONFIG } = require('../modules/config/Config.js');
@@ -119,7 +120,7 @@ async function restoreFile(device, backup, mode) {
     await device.store.applyRemote('projects', backup.projects);
     await device.store.applyRemote('periods', backup.periods);
     await device.store.applyRemote('movements', backup.movements);
-    if (mode !== 'none') await device.store.enqueueRestored(backup, { mode });
+    if (mode !== 'none') await device.store.enqueueRestored(backup, { mode, awaitFlush:true });
 }
 
 // Ruta FULL (ExportController): reemplazo atómico de stores y luego cola en fusión.

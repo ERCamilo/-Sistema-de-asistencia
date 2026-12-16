@@ -5622,6 +5622,12 @@ for (const event of ['sa:outbox-change', 'online', 'offline', 'focus']) {
     window.addEventListener(event, updateQueueView);
     window.addEventListener(event, updateBadgeQueue);
 }
+// Entre pestañas solo circula una invalidación, nunca datos de las cuentas.
+if (typeof BroadcastChannel !== 'undefined') {
+    const changes = new BroadcastChannel('sa-outbox-v1');
+    window.addEventListener('sa:outbox-change', () => changes.postMessage('refresh'));
+    changes.onmessage = () => { updateBadgeQueue(); updateQueueView(); };
+}
 updateBadgeQueue();
 window.syncCenterRetryFailed = async () => {
     if (!canDrainOwner() || !window.currentUser || navigator.onLine === false || isSyncPaused()) return;
@@ -5630,11 +5636,14 @@ window.syncCenterRetryFailed = async () => {
     button.disabled = true;
     try {
         const session = MainSyncStore.captureSession();
-        await PettyCashStore.retryAll();
+        const channels = {...await PettyCashStore.retryAll(),receipts:0};
         if (!session()) return;
-        await Promise.all([uploadPendingReceipts(),drainPendingReceiptDeletes()]);
+        const [,deletes] = await Promise.all([uploadPendingReceipts(channels),drainPendingReceiptDeletes()]);
+        channels.receipts += deletes?.done || 0;
         if (!session()) return;
-        const {complete,message} = retryFeedback(await retryFailedCloudSync());
+        const report = await retryFailedCloudSync();
+        if (!session()) return;
+        const {complete,message} = retryFeedback({...report,channels});
         showNotification(message, complete ? 'success' : 'warning');
     }
     catch { showNotification('No se pudo reintentar el envío. Revisa la conexión.', 'warning'); }

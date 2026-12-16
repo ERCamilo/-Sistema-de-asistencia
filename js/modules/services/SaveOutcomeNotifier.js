@@ -96,8 +96,11 @@ function provisionalMessage(label) {
 export function retryFeedback(report) {
     if (!report?.verified) return {complete:false,message:'No se pudo verificar el resultado del reintento. Revisa Sincronización.'};
     const {confirmed,pending,failed,unassigned} = report;
-    const complete = confirmed > 0 && pending === 0 && failed === 0 && unassigned === 0;
-    const message = 'Cola principal · Confirmados: '+confirmed+' · Pendientes: '+pending+
+    const {cash=0,replicas=0,receipts=0} = report.channels || {};
+    const complete = confirmed+cash+replicas+receipts > 0 && pending === 0 && failed === 0 && unassigned === 0;
+    const message = 'Cola principal · Confirmados: '+confirmed+
+        (report.channels ? ' · Caja: '+cash+' · Réplicas: '+replicas+' · Comprobantes: '+receipts : '')+
+        ' · Todas las colas · Pendientes: '+pending+
         ' · Fallidos: '+failed+' · Sin cuenta verificada: '+unassigned;
     return {complete,message};
 }
@@ -144,6 +147,7 @@ export function createSaveOutcomeNotifier({ notify, setTimer, clearTimer, cloudT
         const label = pendingLabel;
         pendingLabel = null;
         const outcome = decideSaveOutcome({ localOk: true, cloudConnected: true, cloudOk, label });
+        if (current?.cleanupPending) outcome.message = 'La nube confirmó el movimiento. Falta cerrar el envío en este dispositivo.';
         if (timeout) outcome.message = 'Guardado en este equipo. Aún no se recibió confirmación de la nube.';
         const cash = current?.cash;
         current = null;
@@ -280,6 +284,7 @@ export function createSaveOutcomeNotifier({ notify, setTimer, clearTimer, cloudT
                     : entry.kind === 'loanLedger' ? 'loanLedger:'+entry.ledger.id
                     : entry.kind === 'daily' ? 'daily:'+entry.dateKey : entry.kind;
                 if (!current.required.delete(part)) return;
+                if (entry.cleanupPending) current.cleanupPending = true;
                 if (ok !== true) current.failed = true;
                 settleReceipt();
                 return;

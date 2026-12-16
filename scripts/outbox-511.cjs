@@ -131,6 +131,45 @@ async function run() {
                 };
                 saveApplicationData({immediate:true,dateKeys:dates,requireLocalSuccess:true});
             };
+            import {PettyCashRepository as cashRepo} from './js/modules/services/PettyCashRepository.js';
+            import {isReceiptBackupVerified} from './js/modules/features/pettycash/PettyCashReceiptBackup.js';
+            window.savePhoto=async text=>{
+                const photo=await db.saveReceiptOriginal('m1',new Blob([text],{type:'image/jpeg'}),'preview',
+                    {ownerUid:'A',queueStatus:'confirmed',userConfirmedAt:100});
+                return photo.originalId;
+            };
+            window.finishPhoto=async token=>{
+                const expected={ownerUid:'A',userConfirmedAt:100,originalId:token,token,valid:()=>true};
+                const path='A/m1/'+token;
+                const receipt={storage_path:path,uploaded_at:'r1',transaction_id:'m1'};
+                const upload={path:'bucket/'+path,receipt};
+                const lookup={signedUrl:'signed',receipt};
+                if (!isReceiptBackupVerified(lookup,'m1',upload,expected)
+                    || isReceiptBackupVerified({...lookup,receipt:{...receipt,uploaded_at:'r2'}},'m1',upload,expected))
+                    throw Error('Verificación remota inconsistente');
+                return !!await db.finalizeReceiptBackup('m1',{expected,remotePath:path,remoteVersion:'r1',
+                    remoteUploadToken:token,remoteVerifiedAt:300});
+            };
+            window.photoState=async()=>{
+                const photo=await db.getReceipt('m1');
+                return [await photo.originalBlob?.text()||null,photo.uploadStatus,(await db.queueMetadata()).length];
+            };
+            window.probeCashAck=async first=>{
+                login('A');
+                auth.currentUser=window.currentUser={uid:'A'};
+                const out='pettyCashOutbox',actions=[];
+                cashRepo.movements.saveOne=async item=>actions.push(['save',item.amount]);
+                cashRepo.movements.deleteOne=async()=>actions.push(['delete']);
+                if(first){
+                    const base={col:'movements',id:'m1',ownerUid:'A',status:'pending'};
+                    await db.update(out,{...base,op:'delete',operationId:'old'});
+                    await db.update(out,{...base,op:'save',operationId:'new',data:{id:'m1',amount:250}});
+                    const retire=db.retireCashGroup.bind(db);
+                    db.retireCashGroup=rows=>retire(rows,()=>false);
+                }
+                await cash.flush();
+                return {actions,remaining:(await db.getAll(out)).map(row=>[row.operationId,!!row.cloudAck])};
+            };
             window.audit=async mode=>{
                 const date='2026-12-15',key='e1-'+date;
                 const emp={id:'e1',number:1,name:'Test',projectId:'p1',loans:[]};
@@ -361,6 +400,28 @@ async function run() {
             await ctx.close();
             console.log('PASS cierre al confirmar IndexedDB y reapertura',mode);
         }
+        ctx=await browser.createBrowserContext();
+        const firstTab=await open(),secondTab=await open();
+        const old=await firstTab.evaluate(()=>savePhoto('old'));
+        const fresh=await secondTab.evaluate(()=>savePhoto('new'));
+        assert.notEqual(old,fresh);
+        assert.equal(await firstTab.evaluate(token=>finishPhoto(token),old),false);
+        await firstTab.close();
+        await secondTab.close();
+        const reopenedPhoto=await open();
+        assert.deepEqual(await reopenedPhoto.evaluate(()=>photoState()),['new','deferred',1]);
+        assert.equal(await reopenedPhoto.evaluate(token=>finishPhoto(token),fresh),true);
+        assert.deepEqual(await reopenedPhoto.evaluate(()=>photoState()),[null,'uploaded',0]);
+        console.log('PASS dos pestañas, foto nueva del mismo tamaño y fecha, reapertura y acuse exacto');
+        await ctx.close();
+        ctx=await browser.createBrowserContext();
+        const interrupted=await open();
+        assert.deepEqual(await interrupted.evaluate(()=>probeCashAck(true)),
+            {actions:[['save',250]],remaining:[['old',false],['new',true]]});
+        await interrupted.close();
+        const retry=await open();
+        assert.deepEqual(await retry.evaluate(()=>probeCashAck(false)),{actions:[],remaining:[]});
+        console.log('PASS retiro abortado, reapertura sin reenvío ni borrado obsoleto');
     } finally { await browser.close(); }
 }
 run().catch(e=>{console.error(e);process.exitCode=1;});

@@ -65,6 +65,7 @@ jobs:
         env:
           CHROME_BIN: /usr/bin/google-chrome
         run: |
+          node scripts/check-cash-mirror-512.cjs
           node scripts/outbox-511.cjs
           node scripts/sync-center-511.cjs
 

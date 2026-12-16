@@ -1,3 +1,4 @@
+import { generateUUID } from '../utils/Helpers.js';
 import { payrollClosureRestoreOptions, resolveRestoredPayrollClosure } from '../features/payroll/PayrollClosureBackup.js';
 /**
  * 💾 INDEXEDDB SERVICE
@@ -387,9 +388,17 @@ export class IndexedDBService {
         return new Promise((resolve,reject) => {
             const stores = [storeName,'pettyCashOutbox'];
             if (replica) stores.push('pettyCashMirrorOutbox');
+            if (task.receiptToken) stores.push('pettyCashReceipts');
             const tx = this.db.transaction(stores,'readwrite');
             tx.oncomplete = () => resolve(true);
             tx.onabort = () => reject(tx.error || Error('Caja chica sin confirmar'));
+            if (task.receiptToken) {
+                const receipt = tx.objectStore('pettyCashReceipts').get(task.id);
+                receipt.onsuccess = () => {
+                    if (receipt.result?.remoteUploadToken !== task.receiptToken
+                        || receipt.result.ownerUid !== task.ownerUid) tx.abort();
+                };
+            }
             const local = tx.objectStore(storeName);
             const read = local.get(task.id);
             read.onsuccess = () => {
@@ -397,15 +406,49 @@ export class IndexedDBService {
                     if (!valid()) throw Error('Cambió la cuenta');
                     if (task.op === 'delete') {
                         if (replica && read.result) replica.data = read.result;
+                        task.expectedUpdatedAt = read.result?.updatedAt || read.result?.createdAt || null;
+                        task.expectedOperationId = read.result?.cashOperationId || null;
                         local.delete(task.id);
                     } else {
+                        if (task.receiptToken) {
+                            if (!read.result) throw Error('Movimiento eliminado');
+                            const {receiptStatus,receiptStorage,receiptUrl,updatedAt} = task.data;
+                            task.data = {...read.result,receiptStatus,receiptStorage,receiptUrl,updatedAt};
+                        }
                         if (read.result?.updatedAt > task.data.updatedAt) throw Error('Movimiento obsoleto');
+                        task.data.updatedAt ||= task.ts;
+                        task.data.cashOperationId = task.operationId;
+                        if (replica) replica.data = task.data;
                         local.put(task.data);
                     }
                     tx.objectStore('pettyCashOutbox').add(task);
                     if (replica) tx.objectStore('pettyCashMirrorOutbox').put(replica);
                 } catch { tx.abort(); }
             };
+        });
+    }
+
+    // Solo se retiran las revisiones leídas antes de salir a la red, nunca altas posteriores.
+    async retireCashGroup(entries, valid) {
+        await this.init();
+        return new Promise((resolve,reject) => {
+            const tx = this.db.transaction(['pettyCashOutbox'],'readwrite');
+            const store = tx.objectStore('pettyCashOutbox');
+            tx.oncomplete = () => resolve(true);
+            tx.onabort = () => reject(tx.error || Error('Cierre de caja pendiente'));
+            for (const entry of entries) {
+                const read = store.get(entry.key);
+                read.onsuccess = () => {
+                    const row = read.result;
+                    if (!valid() || !row || row.ownerUid !== entry.ownerUid
+                        || row.operationId !== entry.operationId || row.ts !== entry.ts
+                        || row.id !== entry.id || row.op !== entry.op || row.col !== entry.col) {
+                        tx.abort();
+                        return;
+                    }
+                    store.delete(entry.key);
+                };
+            }
         });
     }
 
@@ -476,81 +519,77 @@ export class IndexedDBService {
      */
     async saveReceiptOriginal(txId, originalBlob, previewDataUrl = null, metadata = {}) {
         if (!txId || !originalBlob) return;
-        await this.init();
-        const existing = await this.getReceipt(txId);
         const now = Date.now();
-        const record = {
-            ...(existing || {}),
-            ...metadata,
-            txId,
-            originalBlob,
-            previewDataUrl: previewDataUrl || existing?.previewDataUrl || null,
-            status: 'local-only',
-            storage: 'local-only',
-            queueStatus: metadata.queueStatus || existing?.queueStatus || 'queued',
-            ocrStatus: metadata.ocrStatus || existing?.ocrStatus || 'pending',
-            uploadStatus: 'deferred',
-            attempts: Number.isFinite(Number(existing?.attempts)) ? Number(existing.attempts) : 0,
-            lastError: metadata.lastError ?? existing?.lastError ?? null,
-            createdAt: existing?.createdAt || now,
-            updatedAt: now
-        };
-        return new Promise((resolve, reject) => {
-            const tx = this.db.transaction(['pettyCashReceipts'], 'readwrite');
-            const req = tx.objectStore('pettyCashReceipts').put(record);
-            req.onsuccess = () => resolve(record);
-            req.onerror = () => reject(req.error);
-        });
+        return this._mutateReceipt(txId, existing => ({
+            ...existing, ...metadata, txId, originalBlob,
+            originalId: globalThis.crypto?.randomUUID?.() || generateUUID(),
+            previewDataUrl,
+            status: 'local-only', storage: 'local-only',
+            queueStatus: metadata.queueStatus || 'queued',
+            ocrStatus: metadata.ocrStatus || 'pending',
+            userConfirmedAt: metadata.userConfirmedAt || null,
+            uploadStatus: 'deferred', uploadAttempts: 0, nextUploadRetryAt: 0,
+            remoteVersion: null, remotePath: null, remoteUploadToken: null,
+            remoteVerifiedAt: null, localOriginalPrunedAt: null,
+            attempts: 0, lastError: metadata.lastError ?? null,
+            createdAt: existing?.createdAt || now, updatedAt: now
+        }));
     }
 
-    /** Actualiza estados de una captura sin reemplazar su Blob original. */
-    async updateReceiptJob(txId, patch = {}) {
-        if (!txId) return null;
+    // Conservar el Blob nativo. null indica ausencia y false una versión sustituida.
+    async _mutateReceipt(txId, mutate) {
         await this.init();
-        const existing = await this.getReceipt(txId);
-        if (!existing) return null;
-        const record = { ...existing, ...patch, txId, updatedAt: Date.now() };
-        return new Promise((resolve, reject) => {
-            const tx = this.db.transaction(['pettyCashReceipts'], 'readwrite');
-            const req = tx.objectStore('pettyCashReceipts').put(record);
-            req.onsuccess = () => resolve(record);
-            req.onerror = () => reject(req.error);
+        return new Promise((resolve,reject) => {
+            const tx = this.db.transaction(['pettyCashReceipts'],'readwrite');
+            const store = tx.objectStore('pettyCashReceipts');
+            const read = store.get(txId);
+            let result;
+            tx.oncomplete = () => resolve(result);
+            tx.onabort = () => reject(tx.error || Error('Comprobante sin confirmar'));
+            read.onsuccess = () => {
+                try {
+                    result = mutate(read.result);
+                    if (result) store.put(result);
+                } catch (error) { tx.abort(); reject(error); }
+            };
         });
     }
 
-    /**
-     * Marca el respaldo remoto como verificado y libera el original local sólo
-     * cuando existe una miniatura y una ruta recuperable en Supabase.
-     */
+    _sameReceipt(existing, expected) {
+        return !!expected.ownerUid && existing.ownerUid === expected.ownerUid
+            && existing.originalId === expected.originalId
+            && existing.userConfirmedAt === expected.userConfirmedAt
+            && existing.queueStatus === 'confirmed' && existing.uploadStatus !== 'uploaded'
+            && !!existing.originalBlob && expected.valid();
+    }
+
+    async updateReceiptJob(txId, patch = {}, expected = null) {
+        if (!txId) return null;
+        return this._mutateReceipt(txId, existing => {
+            if (!existing) return null;
+            if (expected && !this._sameReceipt(existing,expected)) return false;
+            return {...existing,...patch,txId,updatedAt:Date.now()};
+        });
+    }
+
     async finalizeReceiptBackup(txId, patch = {}) {
         if (!txId) return null;
-        await this.init();
-        const existing = await this.getReceipt(txId);
-        if (!existing) return null;
-        const now = Date.now();
-        const record = {
-            ...existing,
-            ...patch,
-            txId,
-            status: 'uploaded',
-            storage: 'supabase',
-            uploadStatus: 'uploaded',
-            updatedAt: now
-        };
-        const canPruneOriginal = !!(
-            record.previewDataUrl &&
-            record.remotePath &&
-            Number(record.remoteVerifiedAt) > 0
-        );
-        if (canPruneOriginal) {
-            delete record.originalBlob;
-            record.localOriginalPrunedAt = now;
-        }
-        return new Promise((resolve, reject) => {
-            const tx = this.db.transaction(['pettyCashReceipts'], 'readwrite');
-            const req = tx.objectStore('pettyCashReceipts').put(record);
-            req.onsuccess = () => resolve(record);
-            req.onerror = () => reject(req.error);
+        const {expected,...remote} = patch;
+        return this._mutateReceipt(txId, existing => {
+            if (!existing) return null;
+            if (!expected || !this._sameReceipt(existing,expected)
+                || !remote.remoteVersion || !remote.remoteUploadToken
+                || remote.remoteUploadToken !== (existing.originalId || expected.token)
+                || remote.remotePath !== [existing.ownerUid,txId,remote.remoteUploadToken].join('/')
+                || !(remote.remoteVerifiedAt > 0)) return false;
+            const now = Date.now();
+            const record = {...existing,...remote,txId,status:'uploaded',storage:'supabase',
+                uploadStatus:'uploaded',updatedAt:now};
+            if (record.previewDataUrl && record.remotePath && record.remoteVerifiedAt > 0) {
+                delete record.originalBlob;
+                record.localOriginalPrunedAt = now;
+            }
+            return record;
         });
     }
 

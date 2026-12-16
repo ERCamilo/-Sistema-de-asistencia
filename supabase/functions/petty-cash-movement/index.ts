@@ -87,15 +87,17 @@ Deno.serve(async (request: Request) => {
             auth: { persistSession: false, autoRefreshToken: false },
         });
 
-        if (action === "delete" && (!movement.projectId || !movement.periodId)) {
-            const { error } = await supabase
-                .from("petty_cash_movements")
-                .update({
-                    deleted_at: new Date().toISOString(),
-                    updated_at: new Date().toISOString(),
-                })
+        // Una baja retrasada nunca debe recrear una fila ni eliminar una revisión posterior.
+        if (action === "delete") {
+            const version = movement.updatedAt || movement.createdAt;
+            if (!version) return respond({ ok: false, error: "MISSING_DELETE_VERSION" }, 409);
+            const now = new Date().toISOString();
+            const { error } = await supabase.from("petty_cash_movements")
+                .update({ deleted_at: now, updated_at: now })
                 .eq("firebase_uid", uid)
-                .eq("transaction_id", transactionId);
+                .eq("transaction_id", transactionId)
+                .lte("source_updated_at", sourceTimestamp(version))
+                .is("deleted_at", null);
             if (error) throw error;
             return respond({ ok: true, transactionId, deleted: true });
         }
@@ -128,7 +130,7 @@ Deno.serve(async (request: Request) => {
             rnc_emisor: optionalText(movement.rncEmisor, 32),
             source_created_at: sourceTimestamp(movement.createdAt),
             source_updated_at: sourceTimestamp(movement.updatedAt || movement.createdAt),
-            deleted_at: action === "delete" ? now : null,
+            deleted_at: null,
             payload: movement,
             updated_at: now,
         };
@@ -136,7 +138,7 @@ Deno.serve(async (request: Request) => {
             .from("petty_cash_movements")
             .upsert(row, { onConflict: "firebase_uid,transaction_id" });
         if (error) throw error;
-        return respond({ ok: true, transactionId, deleted: action === "delete" });
+        return respond({ ok: true, transactionId, deleted: false });
     } catch (error) {
         const message = error instanceof Error ? error.message : "UNKNOWN_ERROR";
         const status = message === "INVALID_FIREBASE_TOKEN"

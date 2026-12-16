@@ -1116,7 +1116,16 @@ function receiptOcrMetadata(movement) {
 // Respalda en Supabase (vía n8n) únicamente originales ya confirmados por el
 // usuario. El Blob local se conserva; los reintentos son idempotentes por txId.
 let _uploadingReceipts = false;
-export async function uploadPendingReceipts() {
+export async function uploadPendingReceipts(report = null) {
+    // Serializar también la escritura de la referencia remota entre pestañas.
+    if (globalThis.navigator?.locks?.request) {
+        const same = captureOutboxDataset();
+        return navigator.locks.request('sa-receipt-uploads', () => same() && uploadConfirmedReceipts(report));
+    }
+    return uploadConfirmedReceipts(report);
+}
+
+async function uploadConfirmedReceipts(report) {
     if (_uploadingReceipts) return;
     const url = APP_CONFIG && APP_CONFIG.RECEIPT_UPLOAD_URL;
     const user = auth && auth.currentUser;
@@ -1135,15 +1144,18 @@ export async function uploadPendingReceipts() {
         const idToken = await user.getIdToken();
         if (!current() || !canDrainOwner() || auth?.currentUser?.uid !== expectedUid) return;
         for (const rec of pend) {
+            const expected = {ownerUid:expectedUid,originalId:rec.originalId,
+                userConfirmedAt:rec.userConfirmedAt,token:receiptUploadToken(rec),
+                valid:()=>current() && canDrainOwner() && auth?.currentUser?.uid === expectedUid};
             if (!current() || !canDrainOwner() || auth?.currentUser?.uid !== expectedUid) return;
             try {
                 const movement = pc().movements.find(m => m.id === rec.txId);
                 const fileDataUrl = await blobToDataUrl(rec.originalBlob);
                 if (!current() || !canDrainOwner() || auth?.currentUser?.uid !== expectedUid) return;
-                await indexedDBService.updateReceiptJob(rec.txId, {
-                    uploadStatus: 'uploading',
-                    uploadLastError: null
-                });
+                const started = await indexedDBService.updateReceiptJob(rec.txId, {
+                    uploadStatus: 'uploading', uploadLastError: null
+                },expected);
+                if (!started) continue;
                 if (!current() || !canDrainOwner() || auth?.currentUser?.uid !== expectedUid) return;
                 const data = await uploadReceiptBackup({
                     url,
@@ -1166,31 +1178,23 @@ export async function uploadPendingReceipts() {
                     txId: rec.txId
                 });
                 if (!current() || !canDrainOwner() || auth?.currentUser?.uid !== expectedUid) return;
-                if (!isReceiptBackupVerified(remote, rec.txId)) {
+                if (!isReceiptBackupVerified(remote, rec.txId, data, expected)) {
                     throw new Error('El respaldo remoto no pudo verificarse.');
                 }
-                const remotePath = data.path || data.receipt?.storage_path || remote.receipt?.storage_path || null;
+                const remotePath = remote.receipt.storage_path;
                 // Versión del servidor: el borrado remoto solo afecta a esta versión.
                 const remoteVersion = data.receipt?.uploaded_at || remote.receipt?.uploaded_at || null;
                 const verifiedAt = Date.now();
-                // El movimiento pudo borrarse mientras se subía: no resucitarlo.
-                const liveMovement = pc().movements.find(m => m.id === rec.txId) || null;
-                if (liveMovement) {
-                    liveMovement.receiptStatus = 'uploaded';
-                    liveMovement.receiptStorage = 'supabase';
-                    liveMovement.receiptUrl = remotePath;
-                    liveMovement.updatedAt = verifiedAt;
-                    await saveMovement(liveMovement, null, 'receipt-backup');
-                }
                 const finalized = await indexedDBService.finalizeReceiptBackup(rec.txId, {
-                    remotePath,
+                    expected, remotePath,
                     remoteVersion,
                     remoteUploadToken: receiptUploadToken(rec),
                     remoteUploadedAt: verifiedAt,
                     remoteVerifiedAt: verifiedAt,
                     uploadLastError: null
                 });
-                if (!finalized) {
+                if (!expected.valid() || finalized === false) continue;
+                if (finalized === null) {
                     // El comprobante local ya no existe (movimiento borrado a mitad
                     // de la subida): pedir el borrado lógico de lo que se acaba de subir.
                     await enqueueReceiptRemoteDelete({
@@ -1199,6 +1203,20 @@ export async function uploadPendingReceipts() {
                         receipt: { uploadStatus: 'uploaded', remoteVersion },
                         ownerUid: user.uid
                     });
+                    continue;
+                }
+                if (report && typeof report.receipts === 'number') report.receipts++;
+                // El movimiento pudo borrarse mientras se subía: no resucitarlo.
+                const liveMovement = pc().movements.find(m => m.id === rec.txId) || null;
+                if (liveMovement && liveMovement === movement) {
+                    const saved = await saveMovement({...liveMovement,receiptStatus:'uploaded',
+                        receiptStorage:'supabase',receiptUrl:remotePath,updatedAt:verifiedAt},
+                        null,'receipt-backup',{receiptToken:expected.token});
+                    if (!expected.valid() || saved?.localOk === false) continue;
+                    liveMovement.receiptStatus = 'uploaded';
+                    liveMovement.receiptStorage = 'supabase';
+                    liveMovement.receiptUrl = remotePath;
+                    liveMovement.updatedAt = verifiedAt;
                 }
             } catch (e) {
                 if (!current() || !canDrainOwner() || auth?.currentUser?.uid !== expectedUid) return;
@@ -1209,7 +1227,7 @@ export async function uploadPendingReceipts() {
                     uploadAttempts: attempts,
                     uploadLastError: e.message || 'Error de respaldo',
                     nextUploadRetryAt: Date.now() + Math.min(60 * 60 * 1000, 15_000 * (2 ** Math.min(attempts, 6)))
-                }).catch(() => null);
+                },expected).catch(() => null);
             }
         }
         persist(); window.render?.();

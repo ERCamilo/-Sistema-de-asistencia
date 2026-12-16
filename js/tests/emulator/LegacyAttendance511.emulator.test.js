@@ -96,4 +96,22 @@ jest.mock('../../modules/services/IndexedDBService.js',()=>({}));
         expect(saved.loans[0].payments).toEqual([{id:'pay1',amount:250}]);
         await expect(EmployeeRepository.saveLoanLedger(ledger,'otra')).rejects.toThrow();
     });
+    test('una baja en vuelo no elimina el movimiento recreado por otro dispositivo',async()=>{
+        const repo=require('../../modules/services/PettyCashRepository.js').PettyCashRepository.movements;
+        const item=ref('pettyCash','m1');
+        const op={valid:()=>true,ownerUid:uid,operationId:'first'};
+        await repo.saveOne({id:'m1',amount:100,updatedAt:100},op);
+        let reads=0;
+        shim.__hooks.afterTransactionGet=async({path})=>{
+            if(path===item.path && ++reads===1) await sdk.setDoc(item,
+                {id:'m1',amount:250,updatedAt:200,cashOperationId:'new'});
+        };
+        const remove=()=>repo.deleteOne('m1',{...op,operationId:'remove',expectedUpdatedAt:100,expectedOperationId:'first'});
+        await expect(remove()).rejects.toMatchObject({code:'failed-precondition'});
+        expect(reads).toBeGreaterThan(1);
+        expect((await sdk.getDocFromServer(item)).data().amount).toBe(250);
+        await repo.deleteOne('m1',{...op,expectedUpdatedAt:200,expectedOperationId:'new'});
+        await remove();
+        expect((await sdk.getDocFromServer(item)).exists()).toBe(false);
+    });
 });

@@ -20,7 +20,7 @@ const {outputFiles} = buildSync({stdin:{resolveDir:process.cwd(),contents:`
     const SyncStatus={refresh:()=>{},getLastSyncedAt:()=>Date.now(),isSyncing:()=>false};
     const SYNC_PAUSE_ENABLED=true, isSyncPaused=()=>false,isDownloadPaused=()=>false;
     const escapeHTML=x=>x,canDrainOwner=()=>true;
-    const MainSyncStore={summary:async()=>window.totals,captureSession:()=>()=>true};
+    const MainSyncStore={summary:async()=>{if(window.badRead) throw Error('IDB');return window.totals;},captureSession:()=>()=>true};
     const PettyCashStore={retryAll:async()=>{}};
     const uploadPendingReceipts=async()=>{},drainPendingReceiptDeletes=async()=>{};
     const retryFailedCloudSync=async()=>{window.totals={pending:0,failed:0,unassigned:0};return {...window.totals,verified:true,confirmed:3}};
@@ -29,6 +29,7 @@ const {outputFiles} = buildSync({stdin:{resolveDir:process.cwd(),contents:`
     ${src.slice(src.indexOf('let badgeQueue;'),src.indexOf('window.renderSyncStatusBadgeForHeader ='))}
     ${modal}
     document.body.innerHTML=SyncCenterModal();
+    window.readQueue=readBadgeQueue;
 `},bundle:true,write:false});
 (async()=>{
     const browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN||'/snap/bin/chromium'});
@@ -88,5 +89,22 @@ const {outputFiles} = buildSync({stdin:{resolveDir:process.cwd(),contents:`
             console.log('PASS',width,'px, botón',result.height,'px, sin desbordamiento');
             await page.close();
         }
+        const open=async()=>{
+            const page=await browser.newPage();
+            await page.setRequestInterception(true);
+            page.on('request',r=>r.respond({contentType:'text/html',body:'<body></body>'}));
+            await page.goto('http://127.0.0.1:8123/');
+            await page.evaluate(outputFiles[0].text);
+            return page;
+        };
+        const target=await open(),sender=await open();
+        await target.evaluate(()=>{window.totals={pending:7,failed:0,unassigned:0};});
+        await sender.evaluate(()=>window.dispatchEvent(new Event('sa:outbox-change')));
+        await target.waitForFunction(()=>window.readQueue().pending===7,{polling:50,timeout:5000});
+        await target.evaluate(()=>{window.badRead=true;});
+        await sender.evaluate(()=>window.dispatchEvent(new Event('sa:outbox-change')));
+        await target.waitForFunction(()=>window.readQueue().unknown &&
+            document.querySelector('[data-sync-outbox]').textContent.includes('Estado desconocido'),{polling:50,timeout:5000});
+        console.log('PASS otra pestaña actualiza sin foco y un error de lectura invalida el indicador');
     } finally {await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1});
