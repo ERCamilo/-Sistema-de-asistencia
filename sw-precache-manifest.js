@@ -287,6 +287,7 @@ self.SW_PRECACHE_MANIFEST = [
     "./js/modules/features/profile/index.js",
     "./js/modules/features/projects/DefaultProject.js",
     "./js/modules/features/projects/EntityProjectScope.js",
+    "./js/modules/features/projects/PayrollPaymentReview.js",
     "./js/modules/features/projects/Project.js",
     "./js/modules/features/projects/ProjectActionDialog.js",
     "./js/modules/features/projects/ProjectAdoption.js",
