@@ -29,9 +29,11 @@ begin
    if fence=incoming.source_updated_at and (prior.id is null or prior.deleted_at is not null) then
      return 'already-applied';
    end if;
-   if prior.source_updated_at=incoming.source_updated_at and prior.payload->>'cashOperationId' is not null
-      and prior.payload->>'cashOperationId' is distinct from incoming.payload->>'cashOperationId'
-      then return 'conflict'; end if;
+   -- Legacy clients lack an operation ID. Require the original snapshot on a tie.
+   if prior.source_updated_at=incoming.source_updated_at and (
+      prior.payload->>'cashOperationId' is distinct from incoming.payload->>'cashOperationId'
+      or (nullif(prior.payload->>'cashOperationId','') is null and prior.payload is distinct from incoming.payload)
+   ) then return 'conflict'; end if;
    insert into public.cash_delete_fences values(incoming.firebase_uid,incoming.transaction_id,incoming.source_updated_at)
      on conflict(firebase_uid,transaction_id) do update set revision=excluded.revision;
    update public.petty_cash_movements set deleted_at=coalesce(deleted_at,now()),updated_at=now()
@@ -71,6 +73,9 @@ begin
  end if;
  if new.confirmed_at is null or old.confirmed_at is null or new.confirmed_at<=old.confirmed_at
     or new.confirmed_at<=old.deleted_at then raise exception 'RECEIPT_SUPERSEDED'; end if;
+ -- Clients compare uploaded_at at millisecond precision. Advance even if the
+ -- Edge clock repeats or goes backwards. RETURNING supplies the actual version.
+ new.uploaded_at := greatest(new.uploaded_at, old.uploaded_at + interval '1 millisecond');
  insert into public.petty_cash_receipt_versions
  (firebase_uid,transaction_id,storage_bucket,storage_path,mime_type,file_size_bytes,uploaded_at,deleted_at)
  values(old.firebase_uid,old.transaction_id,old.storage_bucket,old.storage_path,old.mime_type,old.file_size_bytes,old.uploaded_at,old.deleted_at)

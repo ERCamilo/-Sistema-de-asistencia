@@ -91,6 +91,34 @@ if(process.env.SA_TEST_PG_SOCKET) test('PostgreSQL aislado, dos clientes y compr
         await assert.rejects(photo('late',200),/SUPERSEDED/);
         assert.equal((await query('select storage_path from petty_cash_receipts')).rows[0].storage_path,'two');
         assert.equal((await query('select storage_path from petty_cash_receipt_versions')).rows[0].storage_path,'one');
+
+        // Older clients have no operation ID. An equal clock alone cannot authorize a delete.
+        assert.equal((await run(700,250,'upsert','legacy')).status,200);
+        const staleDelete=await run(700,100,'delete','legacy');
+        const legacy=await query("select deleted_at from petty_cash_movements where transaction_id='legacy'");
+
+        // Force a clock collision, then issue the old client's conditional delete.
+        const version=async()=> (await query("select uploaded_at::text as v from petty_cash_receipts where transaction_id='m1'")).rows[0].v;
+        const previous=await version();
+        const replacePhoto=(path,confirmed,stamp)=>query(`
+            insert into petty_cash_receipts(firebase_uid,transaction_id,storage_path,mime_type,confirmed_at,uploaded_at)
+            values('owner','m1',$1,'image/jpeg',to_timestamp($2),$3)
+            on conflict(firebase_uid,transaction_id) do update set storage_path=excluded.storage_path,
+              confirmed_at=excluded.confirmed_at,uploaded_at=excluded.uploaded_at`,[path,confirmed,stamp]);
+        const removePhoto=stamp=>query(`update petty_cash_receipts set deleted_at=now(),status='deleted'
+            where firebase_uid='owner' and transaction_id='m1' and uploaded_at=$1 and deleted_at is null`,[stamp]);
+        await replacePhoto('three',400,previous);
+        const current=await version();
+        const stalePhoto=await removePhoto(previous);
+        assert.deepEqual({movement:staleDelete.status,photoRows:stalePhoto.rowCount},{movement:409,photoRows:0});
+        assert.equal(legacy.rows[0].deleted_at,null);
+        assert.equal((await run(700,250,'delete','legacy')).status,200);
+        assert.ok(Date.parse(current)>Date.parse(previous));
+        await replacePhoto('four',500,previous);
+        const latest=await version();
+        assert.ok(Date.parse(latest)>Date.parse(current));
+        assert.equal((await removePhoto(current)).rowCount,0);
+        assert.equal((await removePhoto(latest)).rowCount,1);
     } finally {await pool.end();}
 });
 
