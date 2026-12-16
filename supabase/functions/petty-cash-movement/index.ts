@@ -87,19 +87,19 @@ Deno.serve(async (request: Request) => {
             auth: { persistSession: false, autoRefreshToken: false },
         });
 
-        // Una baja retrasada nunca debe recrear una fila ni eliminar una revisión posterior.
+        async function apply(item: Record<string, unknown>, removing: boolean) {
+            const { data: outcome, error } = await supabase.rpc("apply_cash_movement", { item, removing });
+            if (error) throw error;
+            if (outcome !== "applied" && outcome !== "already-applied") {
+                return respond({ ok: false, outcome, error: "MOVEMENT_VERSION_CONFLICT" }, 409);
+            }
+            return respond({ ok: true, outcome, transactionId, deleted: removing });
+        }
         if (action === "delete") {
             const version = movement.updatedAt || movement.createdAt;
             if (!version) return respond({ ok: false, error: "MISSING_DELETE_VERSION" }, 409);
-            const now = new Date().toISOString();
-            const { error } = await supabase.from("petty_cash_movements")
-                .update({ deleted_at: now, updated_at: now })
-                .eq("firebase_uid", uid)
-                .eq("transaction_id", transactionId)
-                .lte("source_updated_at", sourceTimestamp(version))
-                .is("deleted_at", null);
-            if (error) throw error;
-            return respond({ ok: true, transactionId, deleted: true });
+            return await apply({ firebase_uid: uid, transaction_id: transactionId,
+                source_updated_at: sourceTimestamp(version), payload: movement }, true);
         }
 
         const projectId = requiredId(movement.projectId, "PROJECT_ID");
@@ -134,11 +134,7 @@ Deno.serve(async (request: Request) => {
             payload: movement,
             updated_at: now,
         };
-        const { error } = await supabase
-            .from("petty_cash_movements")
-            .upsert(row, { onConflict: "firebase_uid,transaction_id" });
-        if (error) throw error;
-        return respond({ ok: true, transactionId, deleted: false });
+        return await apply(row, false);
     } catch (error) {
         const message = error instanceof Error ? error.message : "UNKNOWN_ERROR";
         const status = message === "INVALID_FIREBASE_TOKEN"

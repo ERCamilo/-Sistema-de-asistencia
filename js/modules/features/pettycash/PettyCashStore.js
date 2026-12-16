@@ -514,7 +514,7 @@ export const PettyCashStore = {
                                 ...entry,
                                 attempts,
                                 lastError: String(error?.message || error),
-                                status: attempts >= MAX_FLUSH_ATTEMPTS ? 'dead' : 'pending'
+                                status: error?.message === 'MOVEMENT_VERSION_CONFLICT' || attempts >= MAX_FLUSH_ATTEMPTS ? 'dead' : 'pending'
                             };
                             if (entry.operationId) {
                                 await indexedDBService.atomicMutate(MIRROR_OUTBOX,entry.id,row => ({
