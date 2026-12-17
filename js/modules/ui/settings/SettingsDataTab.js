@@ -2,8 +2,8 @@
  * SettingsDataTab.js - Componente de la pestaña Datos, Sincronización y Backups
  * Estilo visual: SyncCenter (stg-* classes)
  */
-import { escapeHTML, escapeAttr } from '../../utils/Sanitize.js';
-import { getAccountProfile } from '../AccountProfile.js';
+import { escapeHTML } from '../../utils/Sanitize.js';
+import { getAccountProfile, renderAccountAvatar } from '../AccountProfile.js';
 import { DateUtils } from '../../utils/DateUtils.js';
 import { getReasonInfo } from '../../services/SnapshotReasons.js';
 import { renderProjectReconciliationSettingsAction } from '../../features/projects/ProjectReconciliationUI.js';
@@ -32,10 +32,7 @@ export function SettingsDataTab(context) {
                             </button>
                         ` : `
                             <div class="stg-user-card">
-                                <span class="stg-account-avatar" aria-hidden="true" data-memo-f="${escapeAttr(JSON.stringify(['account-avatar', currentUser.uid || currentUser.email, profile.initials, profile.photoURL]))}">
-                                    <span>${escapeHTML(profile.initials)}</span>
-                                    ${profile.photoURL ? `<img src="${escapeAttr(profile.photoURL)}" alt="" referrerpolicy="no-referrer" decoding="async" onerror="this.remove()">` : ''}
-                                </span>
+                                ${renderAccountAvatar(currentUser, profile, 'stg-account-avatar')}
                                 <div class="stg-user-card-info">
                                     <div class="stg-user-card-name">${escapeHTML(profile.displayName)}</div>
                                     <div class="stg-user-card-email">${escapeHTML(profile.email)}</div>

@@ -75,7 +75,7 @@ testRunner.addSuite('AuthHeader — avatar abre el CS; login sin sesión', {
         } finally { global.window.currentUser = prev; }
     },
 
-    'la foto de Google llena el círculo y conserva iniciales como respaldo'() {
+    'la foto de Google y las iniciales se incluyen en el botón de cuenta'() {
         global.window = global.window || {};
         const prev = global.window.currentUser;
         global.window.currentUser = {
@@ -85,12 +85,12 @@ testRunner.addSuite('AuthHeader — avatar abre el CS; login sin sesión', {
         };
         try {
             const html = renderHeader();
-            testRunner.assert(/class="header-user-avatar"/.test(html),
+            testRunner.assert(/class="header-user-avatar account-avatar"/.test(html),
                 'el círculo del avatar debe envolver foto e iniciales');
-            testRunner.assert(/class="header-user-avatar-img"/.test(html),
+            testRunner.assert(/class="account-avatar-photo"/.test(html),
                 'debe renderizar la foto recibida desde Google');
-            testRunner.assert(/header-user-initials[^>]*>EC</.test(html),
-                'las iniciales permanecen detrás de la foto como fallback');
+            testRunner.assert(/account-avatar-initials[^>]*>EC</.test(html),
+                'las iniciales se conservan junto a la foto');
             testRunner.assert(/onerror="this\.remove\(\)"/.test(html),
                 'si Google no entrega la imagen, se revelan las iniciales');
         } finally { global.window.currentUser = prev; }

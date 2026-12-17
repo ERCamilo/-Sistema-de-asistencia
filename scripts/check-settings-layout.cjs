@@ -19,8 +19,9 @@ const saveStart = appSource.indexOf('window.saveSettings = function');
 const saveEnd = appSource.indexOf('\n};', saveStart) + 3;
 const saveHandler = appSource.slice(saveStart, saveEnd).replace('window.saveSettings = ', '').replace(/;\s*$/, '');
 const fixture = `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">${styles}</head>
-<body class="has-sidebar"><main class="main-content"><div class="container"><div id="screen"></div></div></main><nav class="bottom-nav" aria-label="Navegación de prueba">Navegación inferior</nav>
+<body class="has-sidebar"><div id="account-header-fixture"></div><main class="main-content"><div class="container"><div id="screen"></div></div></main><nav class="bottom-nav" aria-label="Navegación de prueba">Navegación inferior</nav>
 <script type="module">
+import {Header} from '/js/modules/ui/Header.js';
 import {SettingsTab,initSettingsUI,reconcileSettingsDraftBeforeSave} from '/js/modules/ui/SettingsUI.js';
 import {state,stateManager} from '/js/modules/core/AppState.js';
 import {DOMDiff} from '/js/modules/utils/DOMDiff.js';
@@ -44,6 +45,11 @@ initSettingsUI(context);
 window.fixtureSyncStatus=SyncStatus;
 window.fixtureSetUser=async(user)=>{context.currentUser=user;await refreshDeviceSettingsDiagnostics();};
 window.fixtureRefresh=refreshDeviceSettingsDiagnostics;
+window.drawAccount = user => {
+    window.currentUser = context.currentUser = user;
+    DOMDiff.apply(document.getElementById('account-header-fixture'), Header({companyName:'Empresa de prueba',activeTab:'settings'}));
+    window.draw('data');
+};
 window.enableExperiments=()=>stateManager.batchSetState(raw=>{raw.settings.newReceiptCamera=true;raw.settings.newBottomNav=true;raw.settings.voiceMvpEnabled=true;raw.settings.weatherEnabled=true;});
 window.draw=tab=>{clearSettingsFormErrors();discardSettingsDraft({});state.settingsActiveTab=tab;document.getElementById('screen').innerHTML=SettingsTab();refreshSettingsDraftBar();};
 window.changeSettingsTab=tab=>window.draw(tab);
@@ -191,6 +197,38 @@ window.draw('general');await refreshDeviceSettingsDiagnostics();window.ready=tru
         const dirtyFields=await page.evaluate(()=>[...document.querySelectorAll('#settings-screen input,#settings-screen select')].filter(el=>['companyName','weatherApiKey','weatherLocationInput','scrollbarMode','showAttendanceCardDeficit','attendanceDeficitUnit','regularHoursPerDay','overtimeFactor','holidayFactor','restDayFactor','defaultDeductionPercentage'].includes(el.id)).map(el=>({id:el.id,value:el.value,defaultValue:el.defaultValue,checked:el.checked,defaultChecked:el.defaultChecked,options:el.options?[...el.options].map(o=>({value:o.value,defaultSelected:o.defaultSelected})):null})));
         assert.equal(await page.$eval('#settings-draft-bar',el=>el.hidden),true,JSON.stringify(dirtyFields));
         console.log('PASS handler real: error inline, borrador preservado, corrección y guardado contextual único');
+        const account = {uid:'avatar-test',displayName:'Ana Pérez',email:'ana@example.invalid'};
+        for (const width of [320, 1280]) {
+            await page.setViewport({width,height:844});
+            await page.evaluate(user=>window.drawAccount({...user,photoURL:'/icon-192.png'}),account);
+            await page.waitForFunction(()=>document.querySelectorAll('.account-avatar-photo[data-photo-loaded]').length===2);
+            const avatars = await page.$$eval('.account-avatar', nodes=>nodes.map(node=>{
+                const initials = node.querySelector('.account-avatar-initials');
+                const photo = node.querySelector('.account-avatar-photo');
+                const hit = initials.getBoundingClientRect();
+                return {
+                    initials: initials.textContent,
+                    paintedOnTop: document.elementFromPoint(hit.x+hit.width/2,hit.y+hit.height/2)===initials,
+                    photoVisible: getComputedStyle(photo).opacity==='1' && photo.naturalWidth>0
+                };
+            }));
+            assert.deepEqual(avatars, [
+                {initials:'AP',paintedOnTop:true,photoVisible:true},
+                {initials:'AP',paintedOnTop:true,photoVisible:true}
+            ], `${width}px: initials remain visible over a loaded account picture`);
+            await page.evaluate(user=>window.drawAccount({...user,displayName:'Ana López',photoURL:'/icon-192.png'}),account);
+            assert.equal(await page.$eval('.header-user-avatar .account-avatar-photo', el=>el.hasAttribute('data-photo-loaded')),true);
+            assert.equal(await page.$eval('.header-user-avatar .account-avatar-initials', el=>el.textContent),'AL');
+            await page.evaluate(user=>window.drawAccount({...user,photoURL:'/missing-avatar.png'}),account);
+            await page.waitForFunction(()=>document.querySelectorAll('.account-avatar-photo').length===0);
+            assert.deepEqual(await page.$$eval('.account-avatar-initials', nodes=>nodes.map(node=>({
+                initials:node.textContent,position:getComputedStyle(node).position
+            }))), [
+                {initials:'AP',position:'static'},
+                {initials:'AP',position:'static'}
+            ], `${width}px: failed image leaves centered initials in both views`);
+        }
+        console.log('PASS cuenta: foto con iniciales visibles y respaldo cuando falla la imagen, en móvil y escritorio');
         assert.deepEqual(errors,[]);console.log('PASS sin errores JavaScript ni llamadas a cuentas reales');
     } finally {if(browser) await browser.close();await new Promise(resolve=>server.close(resolve));}
 })().catch(error=>{console.error(error);process.exitCode=1;});
