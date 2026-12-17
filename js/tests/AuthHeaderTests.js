@@ -112,6 +112,20 @@ testRunner.addSuite('AuthHeader — avatar abre el CS; login sin sesión', {
         } finally { global.window.currentUser = prev; }
     },
 
+    'omite el avatar generado por Google cuando no hay una foto personalizada'() {
+        const previous = window.currentUser;
+        window.currentUser = {
+            displayName: 'Ana Pérez',
+            photoURL: 'https://lh3.googleusercontent.com/a/generated-avatar-fixture=s96-c',
+            providerData: [{ providerId: 'google.com', photoURL: 'https://ssl.gstatic.com/accounts/ui/avatar_2x.png' }]
+        };
+        try {
+            const html = renderHeader();
+            testRunner.assert(/account-avatar-initials[^>]*>AP</.test(html));
+            testRunner.assert(!html.includes('account-avatar-photo'));
+        } finally { window.currentUser = previous; }
+    },
+
     'sin sesión, aparece el botón Iniciar sesión que abre el modal de login'() {
         global.window = global.window || {};
         const prev = global.window.currentUser;

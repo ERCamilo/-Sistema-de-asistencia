@@ -706,17 +706,6 @@
     opacity: 1;
 }
 
-/* Even a successfully loaded Google image can be a generic silhouette. */
 .account-avatar-photo[data-photo-loaded] + .account-avatar-initials {
-    position: absolute;
-    right: -2px;
-    bottom: -1px;
-    min-width: 18px;
-    padding: 2px 3px;
-    border: 1px solid #64748b;
-    border-radius: 8px;
-    background: #0f172a;
-    color: #fff;
-    font-size: 10px;
-    text-align: center;
+    visibility: hidden;
 }

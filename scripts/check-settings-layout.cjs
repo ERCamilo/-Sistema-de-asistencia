@@ -79,7 +79,15 @@ window.draw('general');await refreshDeviceSettingsDiagnostics();window.ready=tru
         browser=await puppeteer.launch({executablePath:process.env.CHROMIUM_PATH||'/usr/bin/google-chrome',headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
         const page=await browser.newPage();const errors=[];page.on('pageerror',error=>errors.push(error.message));
         await page.setRequestInterception(true);
-        page.on('request',request=>new URL(request.url()).hostname==='127.0.0.1'?request.continue():request.abort());
+        const profilePhoto = 'https://lh3.googleusercontent.com/a-/profile-fixture';
+        const defaultAvatar = 'https://lh3.googleusercontent.com/a/generated-avatar-fixture';
+        const requestedDefaultAvatars = [];
+        const photoBody = fs.readFileSync(path.join(ROOT, 'icon-192.png'));
+        page.on('request', request => {
+            if (request.url() === profilePhoto) return request.respond({ contentType: 'image/png', body: photoBody });
+            if (request.url() === defaultAvatar) requestedDefaultAvatars.push(request.url());
+            return new URL(request.url()).hostname === '127.0.0.1' ? request.continue() : request.abort();
+        });
         await page.goto(`http://127.0.0.1:${server.address().port}/settings-fixture`);
         await page.waitForFunction(()=>window.ready);
         await page.addScriptTag({path:require.resolve('axe-core/axe.min.js')});
@@ -200,35 +208,37 @@ window.draw('general');await refreshDeviceSettingsDiagnostics();window.ready=tru
         const account = {uid:'avatar-test',displayName:'Ana Pérez',email:'ana@example.invalid'};
         for (const width of [320, 1280]) {
             await page.setViewport({width,height:844});
-            await page.evaluate(user=>window.drawAccount({...user,photoURL:'/icon-192.png'}),account);
+            await page.evaluate(user=>window.drawAccount(user), {...account,photoURL:profilePhoto});
             await page.waitForFunction(()=>document.querySelectorAll('.account-avatar-photo[data-photo-loaded]').length===2);
             const avatars = await page.$$eval('.account-avatar', nodes=>nodes.map(node=>{
                 const initials = node.querySelector('.account-avatar-initials');
                 const photo = node.querySelector('.account-avatar-photo');
-                const hit = initials.getBoundingClientRect();
+                const bounds = photo.getBoundingClientRect();
                 return {
-                    initials: initials.textContent,
-                    paintedOnTop: document.elementFromPoint(hit.x+hit.width/2,hit.y+hit.height/2)===initials,
+                    initialsHidden: getComputedStyle(initials).visibility==='hidden',
                     photoVisible: getComputedStyle(photo).opacity==='1' && photo.naturalWidth>0
+                        && document.elementFromPoint(bounds.x+bounds.width/2,bounds.y+bounds.height/2)===photo
                 };
             }));
             assert.deepEqual(avatars, [
-                {initials:'AP',paintedOnTop:true,photoVisible:true},
-                {initials:'AP',paintedOnTop:true,photoVisible:true}
-            ], `${width}px: initials remain visible over a loaded account picture`);
-            await page.evaluate(user=>window.drawAccount({...user,displayName:'Ana López',photoURL:'/icon-192.png'}),account);
+                {initialsHidden:true,photoVisible:true},
+                {initialsHidden:true,photoVisible:true}
+            ], `${width}px: a loaded profile photo is shown on its own`);
+            await page.evaluate(user=>window.drawAccount(user), {...account,displayName:'Ana López',photoURL:profilePhoto});
             assert.equal(await page.$eval('.header-user-avatar .account-avatar-photo', el=>el.hasAttribute('data-photo-loaded')),true);
-            assert.equal(await page.$eval('.header-user-avatar .account-avatar-initials', el=>el.textContent),'AL');
-            await page.evaluate(user=>window.drawAccount({...user,photoURL:'/missing-avatar.png'}),account);
-            await page.waitForFunction(()=>document.querySelectorAll('.account-avatar-photo').length===0);
-            assert.deepEqual(await page.$$eval('.account-avatar-initials', nodes=>nodes.map(node=>({
-                initials:node.textContent,position:getComputedStyle(node).position
-            }))), [
-                {initials:'AP',position:'static'},
-                {initials:'AP',position:'static'}
-            ], `${width}px: failed image leaves centered initials in both views`);
+            for (const photoURL of [defaultAvatar,'','https://lh3.googleusercontent.com/a-/missing-avatar']) {
+                await page.evaluate(user=>window.drawAccount(user), {...account,photoURL});
+                await page.waitForFunction(()=>document.querySelectorAll('.account-avatar-photo').length===0);
+                assert.deepEqual(await page.$$eval('.account-avatar-initials', nodes=>nodes.map(node=>({
+                    initials:node.textContent,visible:getComputedStyle(node).visibility==='visible'
+                }))), [
+                    {initials:'AP',visible:true},
+                    {initials:'AP',visible:true}
+                ], `${width}px: default, missing and failed photos leave visible initials in both views`);
+            }
         }
-        console.log('PASS cuenta: foto con iniciales visibles y respaldo cuando falla la imagen, en móvil y escritorio');
+        assert.deepEqual(requestedDefaultAvatars, [], 'generated avatar URLs are never fetched');
+        console.log('PASS cuenta: solo foto personalizada o iniciales, en móvil y escritorio');
         assert.deepEqual(errors,[]);console.log('PASS sin errores JavaScript ni llamadas a cuentas reales');
     } finally {if(browser) await browser.close();await new Promise(resolve=>server.close(resolve));}
 })().catch(error=>{console.error(error);process.exitCode=1;});

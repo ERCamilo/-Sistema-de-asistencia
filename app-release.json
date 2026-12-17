@@ -6,7 +6,7 @@
       "date": "2026-12-17",
       "title": "Perfil de Google y continuidad de sesión",
       "items": [
-        "Tus iniciales se ven en el encabezado y en Ajustes, también junto a la foto de Google cuando está disponible.",
+        "El encabezado y Ajustes muestran la foto personalizada de Google. Si Google entrega su avatar genérico o la foto no carga, aparecen tus iniciales.",
         "Actualiza Firebase y reutiliza el SDK guardado para abrir la aplicación con el perfil local cuando se corta la conexión."
       ]
     },

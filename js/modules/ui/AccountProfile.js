@@ -1,5 +1,20 @@
 import { escapeAttr, escapeHTML } from '../utils/Sanitize.js';
 
+function getProfilePhoto(url) {
+    if (!url) return '';
+    try {
+        const { protocol, hostname, pathname } = new URL(url);
+        if (protocol !== 'https:') return '';
+        // Google Accounts serves its generated avatars under /a/. Custom
+        // profile photos normally use /a-/ or another profile photo path.
+        if (/^lh[3-6]\.googleusercontent\.com$/u.test(hostname) && pathname.startsWith('/a/')) return '';
+        if (hostname === 'ssl.gstatic.com' && /^\/accounts\/ui\/avatar(?:_2x)?\.png$/u.test(pathname)) return '';
+        return url;
+    } catch {
+        return '';
+    }
+}
+
 // Google may supply profile fields only in the linked provider record.
 export function getAccountProfile(user) {
     const google = user.providerData?.find(provider => provider?.providerId === 'google.com');
@@ -12,7 +27,7 @@ export function getAccountProfile(user) {
         displayName,
         email,
         initials,
-        photoURL: user.photoURL?.trim() || google?.photoURL?.trim() || ''
+        photoURL: getProfilePhoto(user.photoURL?.trim()) || getProfilePhoto(google?.photoURL?.trim())
     };
 }
 
