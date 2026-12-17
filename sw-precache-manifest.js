@@ -473,6 +473,7 @@ self.SW_PRECACHE_MANIFEST = [
     "./js/modules/services/diagnostics/IntegrityDiagnostics.js",
     "./js/modules/services/diagnostics/TrackedFirestore.js",
     "./js/modules/services/index.js",
+    "./js/modules/ui/AccountProfile.js",
     "./js/modules/ui/AppUpdateFeedback.js",
     "./js/modules/ui/AppUpdates.js",
     "./js/modules/ui/AttendanceHandlers.js",

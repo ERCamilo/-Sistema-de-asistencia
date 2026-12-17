@@ -49,10 +49,21 @@ describe('Ajustes: selector real de ayuda y controlador', () => {
     });
 });
 
-test('Datos: dos errores de avatar terminan en respaldo local sin nuevas URLs remotas', () => {
-    const ctx=context({settings:settings(),snapshots:[]});ctx.currentUser={uid:'account',displayName:'Ana Perez',email:'a@example.invalid',photoURL:'https://lh3.googleusercontent.com/missing.png'};
+test('Datos: usa el perfil de Google y conserva las iniciales si falla la foto', () => {
+    const ctx = context({ settings: settings(), snapshots: [] });
+    ctx.currentUser = {
+        uid: 'account',
+        email: 'a@example.invalid',
+        providerData: [{
+            providerId: 'google.com',
+            displayName: 'Ana Perez',
+            photoURL: 'https://lh3.googleusercontent.com/missing.png'
+        }]
+    };
     const root=document.createElement('div');document.body.append(root);DOMDiff.apply(root,SettingsDataTab(ctx));
     const img=root.querySelector('.stg-user-card img');
+    expect(img.src).toBe('https://lh3.googleusercontent.com/missing.png');
+    expect(root.querySelector('.stg-user-card-name').textContent).toBe('Ana Perez');
     // jsdom does not fetch images or execute inline handlers; execute the actual attribute.
     const onerror=new Function(img.getAttribute('onerror'));
     onerror.call(img);onerror.call(img);

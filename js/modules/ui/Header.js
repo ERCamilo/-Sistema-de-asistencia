@@ -1,4 +1,5 @@
 import icons from './IconSystem.js';
+import { getAccountProfile } from './AccountProfile.js';
 import { escapeHTML, escapeAttr } from '../utils/Sanitize.js';
 import { isProjectsEnabled } from '../config/FeatureFlags.js';
 
@@ -60,16 +61,12 @@ function _renderUserPill() {
                     <span class="header-login-text">Iniciar sesión</span>
                 </button>`;
     }
-    const displayName = u.displayName || u.email || 'Usuario';
+    const { displayName, initials, photoURL } = getAccountProfile(u);
     // Compact name: "Erlin C." from "Erlin Camilo"
     const parts = displayName.split(/\s+/).filter(Boolean);
     const compact = parts.length >= 2
         ? `${parts[0]} ${parts[1][0]}.`
         : parts[0] || 'Usuario';
-    const initials = (parts[0]?.[0] || 'U').toUpperCase() + (parts[1]?.[0] || '').toUpperCase();
-    const photoURL = u.photoURL
-        || u.providerData?.find((provider) => provider?.photoURL)?.photoURL
-        || '';
     const avatar = `
         <span class="header-user-avatar" aria-hidden="true">
             <span class="header-user-initials">${escapeHTML(initials)}</span>

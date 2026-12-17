@@ -5,6 +5,8 @@ const http = require('node:http');
 const assert = require('node:assert/strict');
 const puppeteer = require('puppeteer-core');
 const root = path.resolve(__dirname, '../..');
+const firebaseModule = fs.readFileSync(path.join(root, 'js/modules/data/firebase.js'), 'utf8');
+const sdkPath = firebaseModule.match(/\/firebasejs\/[\d.]+\//)[0];
 const origin = 'http://127.0.0.1:9185';
 const project = 'demo-sa-sync-lab';
 const blocked = [];
@@ -44,7 +46,7 @@ const server = http.createServer((req, res) => {
             page.on('request', req => {
                 const url = new URL(req.url());
                 const local = url.hostname === '127.0.0.1' && ['9180','9185','9199'].includes(url.port);
-                const sdk = url.origin === 'https://www.gstatic.com' && url.pathname.startsWith('/firebasejs/13.1.0/') && req.method() === 'GET';
+                const sdk = url.origin === 'https://www.gstatic.com' && url.pathname.startsWith(sdkPath) && req.method() === 'GET';
                 if (local || sdk) req.continue(); else { blocked.push(url.origin + url.pathname); req.abort(); }
             });
             await page.goto(origin);

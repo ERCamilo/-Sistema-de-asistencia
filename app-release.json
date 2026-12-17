@@ -1,6 +1,15 @@
 {
-  "version": "1.7.172",
+  "version": "1.7.174",
   "changelog": [
+    {
+      "version": "1.7.174",
+      "date": "2026-12-17",
+      "title": "Perfil de Google y continuidad de sesión",
+      "items": [
+        "El encabezado y Ajustes muestran la foto de Google o tus iniciales si la imagen no está disponible.",
+        "Actualiza Firebase y reutiliza el SDK guardado para abrir la aplicación con el perfil local cuando se corta la conexión."
+      ]
+    },
     {
       "version": "1.7.172",
       "date": "2026-12-16",

@@ -678,7 +678,7 @@
     font-weight: 700;
     overflow: hidden;
 }
-.stg-account-avatar img { position: absolute; inset: 0; object-fit: cover; }
+.stg-account-avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .stg-switch-row:focus-within { outline: 2px solid #67e8f9; outline-offset: 2px; }
 .stg-choice-copy { display: grid; gap: 4px; }
 .stg-choice-copy small { font-weight: 400; line-height: 1.4; }

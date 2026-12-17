@@ -6,7 +6,7 @@
  * Formato: YYYY.MMDD.HHmm — NO editar manualmente.
  */
 
-const CACHE_VERSION = '2026.1216.093554'
+const CACHE_VERSION = '2026.1217.084911'
 const CACHE_NAME = `asistencia-v${CACHE_VERSION}`;
 
 // Grafo completo de módulos de arranque, generado por scripts/sw-precache.cjs
@@ -495,8 +495,12 @@ self.addEventListener('fetch', (event) => {
     // 3) Nunca interceptar chrome-extension, blob, etc.
     if (!url.protocol.startsWith('http')) return;
 
+    // Las URLs versionadas del SDK son estáticas. Conserva la versión exacta
+    // para que Firebase Auth pueda leer la sesión local al arrancar sin red.
+    const isFirebaseSdk = url.origin === 'https://www.gstatic.com'
+        && /^\/firebasejs\/\d+\.\d+\.\d+\/firebase-[a-z-]+\.js$/.test(url.pathname);
     // 4) CDN externos → Cache First (rara vez cambian)
-    if (CDN_HOSTS.some((host) => url.hostname.includes(host))) {
+    if (isFirebaseSdk || CDN_HOSTS.some((host) => url.hostname.includes(host))) {
         event.respondWith(cacheFirst(event.request));
         return;
     }
@@ -537,8 +541,9 @@ async function cacheFirst(request) {
     try {
         const response = await fetch(request);
         if (response.ok) {
-            const cache = await caches.open(CACHE_NAME);
-            cache.put(request, response.clone());
+            await caches.open(CACHE_NAME)
+                .then(cache => cache.put(request, response.clone()))
+                .catch(() => { /* El módulo también puede cargarse si la caché está llena. */ });
         }
         return response;
     } catch (error) {

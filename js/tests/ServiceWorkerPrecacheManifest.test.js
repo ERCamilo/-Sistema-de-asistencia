@@ -73,6 +73,21 @@ describe('Service Worker — manifiesto de precache del grafo de arranque', () =
         expect(sw.store.has('https://app.test/manifest.json')).toBe(true);
     });
 
+    test('reutiliza el módulo versionado de Auth sin almacenar solicitudes de sesión', async () => {
+        const sdk = 'https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js';
+        const refresh = 'https://securetoken.googleapis.com/v1/token';
+        let online = true;
+        const sw = loadServiceWorker({
+            network: (url) => ({ body: url === sdk ? 'firebase auth' : 'otro recurso', fail: !online })
+        });
+
+        expect((await sw.request(sdk)).text).toBe('firebase auth');
+        online = false;
+        expect((await sw.request(sdk)).text).toBe('firebase auth');
+        expect(sw.fetchLog).toEqual([sdk]);
+        expect(await sw.request(refresh)).toBeNull();
+    });
+
     test('un recurso caído no impide precachear el resto', async () => {
         const sw = loadServiceWorker({
             manifest: ['./js/a.js', './js/broken.js', './js/b.js'],
