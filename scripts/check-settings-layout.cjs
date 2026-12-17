@@ -83,7 +83,8 @@ window.draw('general');await refreshDeviceSettingsDiagnostics();window.ready=tru
         const profilePhoto = 'https://lh3.googleusercontent.com/a-/profile-fixture';
         const defaultAvatar = 'https://lh3.googleusercontent.com/a/generated-avatar-fixture';
         const opaqueAvatar = 'https://lh3.googleusercontent.com/a-/generated-silhouette-fixture';
-        const photoWithoutCors = 'https://lh3.googleusercontent.com/a-/profile-without-cors-fixture';
+        const silhouetteWithoutCors = 'https://lh3.googleusercontent.com/a-/silhouette-without-cors-fixture';
+        let uncheckedSilhouetteRequests = 0;
         const defaultGoogleIcon = 'https://www.gstatic.com/images/branding/product/2x/avatar_circle_blue_512dp.png';
         const requestedDefaultAvatars = [];
         const photoBody = fs.readFileSync(path.join(ROOT, 'icon-192.png'));
@@ -93,7 +94,10 @@ window.draw('general');await refreshDeviceSettingsDiagnostics();window.ready=tru
         page.on('request', request => {
             if (request.url() === profilePhoto) return request.respond({ contentType: 'image/png', body: photoBody, headers: {'Access-Control-Allow-Origin':'*'} });
             if (request.url() === opaqueAvatar) return request.respond({ ...silhouette, headers: {'Access-Control-Allow-Origin':'*'} });
-            if (request.url() === photoWithoutCors) return request.respond({ contentType: 'image/png', body: photoBody });
+            if (request.url() === silhouetteWithoutCors) {
+                uncheckedSilhouetteRequests++;
+                return request.respond(silhouette);
+            }
             if ([defaultAvatar,defaultGoogleIcon].includes(request.url())) requestedDefaultAvatars.push(request.url());
             return new URL(request.url()).hostname === '127.0.0.1' ? request.continue() : request.abort();
         });
@@ -244,9 +248,7 @@ window.draw('general');await refreshDeviceSettingsDiagnostics();window.ready=tru
             await page.waitForFunction(()=>document.querySelectorAll('.account-avatar-photo[data-photo-loaded]').length===2);
             assert.equal(await page.$eval(initialsSwitch, el=>el.getAttribute('aria-checked')), 'false');
             assert.equal(await page.evaluate(()=>localStorage.getItem('sa.accountAvatarInitials.v1')), null);
-            await page.evaluate(user=>window.drawAccount(user), {...account,photoURL:photoWithoutCors});
-            await page.waitForFunction(()=>document.querySelectorAll('.account-avatar-photo[data-photo-loaded]:not([crossorigin])').length===2);
-            for (const photoURL of [defaultAvatar,defaultGoogleIcon,opaqueAvatar,'','https://lh3.googleusercontent.com/a-/missing-avatar']) {
+            for (const photoURL of [defaultAvatar,defaultGoogleIcon,opaqueAvatar,silhouetteWithoutCors,'','https://lh3.googleusercontent.com/a-/missing-avatar']) {
                 await page.evaluate(user=>window.drawAccount(user), {...account,photoURL});
                 await page.waitForFunction(()=>document.querySelectorAll('.account-avatar-photo').length===0);
                 assert.deepEqual(await page.$$eval('.account-avatar-initials', nodes=>nodes.map(node=>({
@@ -258,6 +260,7 @@ window.draw('general');await refreshDeviceSettingsDiagnostics();window.ready=tru
             }
         }
         assert.deepEqual(requestedDefaultAvatars, [], 'generated avatar URLs are never fetched');
+        assert.ok(uncheckedSilhouetteRequests > 0, 'the fixture must exercise a silhouette response without CORS');
         console.log('PASS cuenta: solo foto personalizada o iniciales, en móvil y escritorio');
         assert.deepEqual(errors,[]);console.log('PASS sin errores JavaScript ni llamadas a cuentas reales');
     } finally {if(browser) await browser.close();await new Promise(resolve=>server.close(resolve));}

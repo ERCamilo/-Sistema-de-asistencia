@@ -20,15 +20,16 @@ const SILHOUETTE_SAMPLES = [
 ].join('');
 
 export function isGoogleProfileImageHost(hostname) {
-    return /^lh[3-6]\.googleusercontent\.com$/u.test(hostname);
+    return hostname === 'googleusercontent.com' || hostname.endsWith('.googleusercontent.com');
 }
 
+// Returns null when the image cannot be inspected.
 export function isGoogleBluePlaceholder(image) {
     try {
         const canvas = document.createElement('canvas');
         canvas.width = canvas.height = 16;
         const context = canvas.getContext('2d', { willReadFrequently: true });
-        if (!context) return false;
+        if (!context) return null;
         context.drawImage(image, 0, 0, 16, 16);
         const { data } = context.getImageData(0, 0, 16, 16);
 
@@ -53,7 +54,7 @@ export function isGoogleBluePlaceholder(image) {
         }
         return Object.values(agreement).every(({ matches, total }) => matches / total >= 0.9);
     } catch {
-        // A photo that cannot be read through canvas remains available to display.
-        return false;
+        // The browser did not let us check this image. Keep the initials.
+        return null;
     }
 }

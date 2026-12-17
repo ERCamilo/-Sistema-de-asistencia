@@ -54,19 +54,14 @@ test('Datos: usa el perfil de Google y conserva las iniciales si falla la foto',
     ctx.currentUser = {
         uid: 'account',
         email: 'a@example.invalid',
-        providerData: [{
-            providerId: 'google.com',
-            displayName: 'Ana Perez',
-            photoURL: 'https://lh3.googleusercontent.com/missing.png'
-        }]
+        photoURL: 'https://lh3.googleusercontent.com/missing.png',
+        providerData: [{ providerId: 'google.com', displayName: 'Ana Perez' }]
     };
     const root=document.createElement('div');document.body.append(root);DOMDiff.apply(root,SettingsDataTab(ctx));
     const img=root.querySelector('.stg-user-card img');
     expect(img.src).toBe('https://lh3.googleusercontent.com/missing.png');
     expect(root.querySelector('.stg-user-card-name').textContent).toBe('Ana Perez');
-    // The first failure retries without CORS. A second failure leaves the initials.
-    img.dispatchEvent(new Event('error'));
-    expect(img.hasAttribute('crossorigin')).toBe(false);
+    // A CORS or image failure leaves the initials without retrying an unchecked URL.
     img.dispatchEvent(new Event('error'));
     expect(root.querySelector('.stg-user-card img')).toBeNull();
     DOMDiff.apply(root,SettingsDataTab(ctx));

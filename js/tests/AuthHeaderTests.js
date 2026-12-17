@@ -96,7 +96,7 @@ testRunner.addSuite('AuthHeader — avatar abre el CS; login sin sesión', {
         } finally { global.window.currentUser = prev; }
     },
 
-    'usa la foto del proveedor de Google si photoURL principal está vacío'() {
+    'conserva las iniciales si la cuenta no tiene foto principal, como en Mini'() {
         global.window = global.window || {};
         const prev = global.window.currentUser;
         global.window.currentUser = {
@@ -107,8 +107,9 @@ testRunner.addSuite('AuthHeader — avatar abre el CS; login sin sesión', {
         };
         try {
             const html = renderHeader();
-            testRunner.assert(html.includes('provider-photo.jpg'),
-                'debe recuperar la foto publicada por el proveedor de Google');
+            testRunner.assert(!html.includes('provider-photo.jpg'),
+                'solo se considera photoURL de la cuenta');
+            testRunner.assert(/account-avatar-initials[^>]*>EC</.test(html));
         } finally { global.window.currentUser = prev; }
     },
 
