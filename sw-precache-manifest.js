@@ -483,6 +483,7 @@ self.SW_PRECACHE_MANIFEST = [
     "./js/modules/ui/DetachedRestoreChoiceModal.js",
     "./js/modules/ui/DuplicatesScreen.js",
     "./js/modules/ui/DuplicatesScreenBoot.js",
+    "./js/modules/ui/GoogleAvatarPlaceholder.js",
     "./js/modules/ui/Header.js",
     "./js/modules/ui/HoldGuard.js",
     "./js/modules/ui/IconSystem.js",

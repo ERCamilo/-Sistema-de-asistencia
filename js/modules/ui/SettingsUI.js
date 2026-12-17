@@ -16,6 +16,7 @@ import {
     guardSettingsDraftOnLeave
 } from './settings/SettingsDraftBar.js';
 import { SettingsDataTab } from './settings/SettingsDataTab.js';
+import { prefersAccountInitials, setAccountInitialsPreference } from './AccountProfile.js';
 import { SettingsTabCalendar } from './settings/SettingsCalendarTab.js';
 import { SettingsTestsTab } from './settings/SettingsTestsTab.js';
 import { openNfcReadTest } from './settings/NfcReadTest.js';
@@ -80,6 +81,11 @@ const _SETTINGS_ACTION_MAP = {
     // validación falla no hay render, y la barra correctamente queda visible.
     'save-settings': () => window.saveSettings?.(),
     'discard-settings-draft': () => { clearSettingsFormErrors(); discardSettingsDraft({}); },
+    'use-account-initials': () => {
+        if (!context.currentUser) return;
+        setAccountInitialsPreference(!prefersAccountInitials());
+        context.render?.();
+    },
     'login-with-google': () => window.loginWithGoogle?.(),
     'logout-firebase': () => window.logoutFirebase?.(),
     'sync-firebase-now': () => window.syncFirebaseNow?.(),

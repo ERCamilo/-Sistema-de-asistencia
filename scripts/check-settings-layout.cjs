@@ -50,6 +50,7 @@ window.drawAccount = user => {
     DOMDiff.apply(document.getElementById('account-header-fixture'), Header({companyName:'Empresa de prueba',activeTab:'settings'}));
     window.draw('data');
 };
+context.render = () => window.drawAccount(context.currentUser);
 window.enableExperiments=()=>stateManager.batchSetState(raw=>{raw.settings.newReceiptCamera=true;raw.settings.newBottomNav=true;raw.settings.voiceMvpEnabled=true;raw.settings.weatherEnabled=true;});
 window.draw=tab=>{clearSettingsFormErrors();discardSettingsDraft({});state.settingsActiveTab=tab;document.getElementById('screen').innerHTML=SettingsTab();refreshSettingsDraftBar();};
 window.changeSettingsTab=tab=>window.draw(tab);
@@ -81,11 +82,19 @@ window.draw('general');await refreshDeviceSettingsDiagnostics();window.ready=tru
         await page.setRequestInterception(true);
         const profilePhoto = 'https://lh3.googleusercontent.com/a-/profile-fixture';
         const defaultAvatar = 'https://lh3.googleusercontent.com/a/generated-avatar-fixture';
+        const opaqueAvatar = 'https://lh3.googleusercontent.com/a-/generated-silhouette-fixture';
+        const photoWithoutCors = 'https://lh3.googleusercontent.com/a-/profile-without-cors-fixture';
+        const defaultGoogleIcon = 'https://www.gstatic.com/images/branding/product/2x/avatar_circle_blue_512dp.png';
         const requestedDefaultAvatars = [];
         const photoBody = fs.readFileSync(path.join(ROOT, 'icon-192.png'));
+        const silhouette = process.env.SA_ACCOUNT_AVATAR_REFERENCE_PNG
+            ? { contentType: 'image/png', body: fs.readFileSync(process.env.SA_ACCOUNT_AVATAR_REFERENCE_PNG) }
+            : { contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160"><clipPath id="frame"><circle cx="80" cy="80" r="80"/></clipPath><g clip-path="url(#frame)"><path fill="#adc6ff" d="M0 0h160v160H0z"/><circle cx="80" cy="64" r="25" fill="#4379df"/><path fill="#4379df" d="M29 160v-30c0-16 23-29 51-29s51 13 51 29v30z"/></g></svg>' };
         page.on('request', request => {
-            if (request.url() === profilePhoto) return request.respond({ contentType: 'image/png', body: photoBody });
-            if (request.url() === defaultAvatar) requestedDefaultAvatars.push(request.url());
+            if (request.url() === profilePhoto) return request.respond({ contentType: 'image/png', body: photoBody, headers: {'Access-Control-Allow-Origin':'*'} });
+            if (request.url() === opaqueAvatar) return request.respond({ ...silhouette, headers: {'Access-Control-Allow-Origin':'*'} });
+            if (request.url() === photoWithoutCors) return request.respond({ contentType: 'image/png', body: photoBody });
+            if ([defaultAvatar,defaultGoogleIcon].includes(request.url())) requestedDefaultAvatars.push(request.url());
             return new URL(request.url()).hostname === '127.0.0.1' ? request.continue() : request.abort();
         });
         await page.goto(`http://127.0.0.1:${server.address().port}/settings-fixture`);
@@ -226,7 +235,18 @@ window.draw('general');await refreshDeviceSettingsDiagnostics();window.ready=tru
             ], `${width}px: a loaded profile photo is shown on its own`);
             await page.evaluate(user=>window.drawAccount(user), {...account,displayName:'Ana López',photoURL:profilePhoto});
             assert.equal(await page.$eval('.header-user-avatar .account-avatar-photo', el=>el.hasAttribute('data-photo-loaded')),true);
-            for (const photoURL of [defaultAvatar,'','https://lh3.googleusercontent.com/a-/missing-avatar']) {
+            const initialsSwitch = '[data-settings-action="use-account-initials"]';
+            await page.locator(initialsSwitch).click();
+            assert.equal(await page.$eval(initialsSwitch, el=>el.getAttribute('aria-checked')), 'true');
+            assert.equal(await page.$$eval('.account-avatar-photo', images=>images.length), 0);
+            assert.equal(await page.evaluate(()=>localStorage.getItem('sa.accountAvatarInitials.v1')), '1');
+            await page.locator(initialsSwitch).click();
+            await page.waitForFunction(()=>document.querySelectorAll('.account-avatar-photo[data-photo-loaded]').length===2);
+            assert.equal(await page.$eval(initialsSwitch, el=>el.getAttribute('aria-checked')), 'false');
+            assert.equal(await page.evaluate(()=>localStorage.getItem('sa.accountAvatarInitials.v1')), null);
+            await page.evaluate(user=>window.drawAccount(user), {...account,photoURL:photoWithoutCors});
+            await page.waitForFunction(()=>document.querySelectorAll('.account-avatar-photo[data-photo-loaded]:not([crossorigin])').length===2);
+            for (const photoURL of [defaultAvatar,defaultGoogleIcon,opaqueAvatar,'','https://lh3.googleusercontent.com/a-/missing-avatar']) {
                 await page.evaluate(user=>window.drawAccount(user), {...account,photoURL});
                 await page.waitForFunction(()=>document.querySelectorAll('.account-avatar-photo').length===0);
                 assert.deepEqual(await page.$$eval('.account-avatar-initials', nodes=>nodes.map(node=>({

@@ -3,7 +3,7 @@
  * Estilo visual: SyncCenter (stg-* classes)
  */
 import { escapeHTML } from '../../utils/Sanitize.js';
-import { getAccountProfile, renderAccountAvatar } from '../AccountProfile.js';
+import { getAccountProfile, prefersAccountInitials, renderAccountAvatar } from '../AccountProfile.js';
 import { DateUtils } from '../../utils/DateUtils.js';
 import { getReasonInfo } from '../../services/SnapshotReasons.js';
 import { renderProjectReconciliationSettingsAction } from '../../features/projects/ProjectReconciliationUI.js';
@@ -14,6 +14,7 @@ export function SettingsDataTab(context) {
     const icons = context.icons;
     const currentUser = context.currentUser;
     const profile = currentUser ? getAccountProfile(currentUser) : null;
+    const initialsActive = !!profile?.photoURL && prefersAccountInitials();
 
     return `
                     <!-- Sincronización con Firebase (Google) -->
@@ -41,6 +42,14 @@ export function SettingsDataTab(context) {
                                     Salir
                                 </button>
                             </div>
+
+                            ${profile.photoURL ? `
+                                <button type="button" class="stg-switch-row ${initialsActive ? 'is-active' : ''}" role="switch" aria-checked="${initialsActive}"
+                                    data-settings-action="use-account-initials">
+                                    <span class="stg-switch-copy"><strong>Usar iniciales</strong><small>Preferencia de este dispositivo</small></span>
+                                    <span class="stg-switch-track" aria-hidden="true"><span class="stg-switch-handle"></span></span>
+                                </button>
+                            ` : ''}
 
                             <!-- Herramientas de Nube -->
                             <div class="stg-card-title">Respaldos en la nube</div>

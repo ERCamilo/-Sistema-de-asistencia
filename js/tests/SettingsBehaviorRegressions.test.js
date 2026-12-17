@@ -64,9 +64,10 @@ test('Datos: usa el perfil de Google y conserva las iniciales si falla la foto',
     const img=root.querySelector('.stg-user-card img');
     expect(img.src).toBe('https://lh3.googleusercontent.com/missing.png');
     expect(root.querySelector('.stg-user-card-name').textContent).toBe('Ana Perez');
-    // jsdom does not fetch images or execute inline handlers; execute the actual attribute.
-    const onerror=new Function(img.getAttribute('onerror'));
-    onerror.call(img);onerror.call(img);
+    // The first failure retries without CORS. A second failure leaves the initials.
+    img.dispatchEvent(new Event('error'));
+    expect(img.hasAttribute('crossorigin')).toBe(false);
+    img.dispatchEvent(new Event('error'));
     expect(root.querySelector('.stg-user-card img')).toBeNull();
     DOMDiff.apply(root,SettingsDataTab(ctx));
     expect(root.querySelector('.stg-user-card img')).toBeNull();

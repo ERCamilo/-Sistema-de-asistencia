@@ -91,8 +91,8 @@ testRunner.addSuite('AuthHeader — avatar abre el CS; login sin sesión', {
                 'debe renderizar la foto recibida desde Google');
             testRunner.assert(/account-avatar-initials[^>]*>EC</.test(html),
                 'las iniciales se conservan junto a la foto');
-            testRunner.assert(/onerror="this\.remove\(\)"/.test(html),
-                'si Google no entrega la imagen, se revelan las iniciales');
+            testRunner.assert(html.includes('crossorigin="anonymous"'),
+                'las fotos de Google deben permitir comprobar si son la silueta genérica');
         } finally { global.window.currentUser = prev; }
     },
 
