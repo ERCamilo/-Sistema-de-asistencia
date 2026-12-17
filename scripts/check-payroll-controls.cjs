@@ -60,10 +60,10 @@ const server = http.createServer((req, res) => {
             const visibleForm = '.payroll-guide-panel:not([hidden]) .payroll-adjustment-form';
             for (const step of ['deductions', 'bonuses']) {
                 await page.evaluate(id => window.step(id), step);
-                await page.$eval(visibleForm + ' label:has(> input[name="scope"][value="employee"])', el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
-                await page.click(visibleForm + ' label:has(> input[name="scope"][value="employee"])');
-                await page.$eval(visibleForm + ' [data-payroll-action="open-adjustment-employee-picker"]', el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
-                await page.click(visibleForm + ' [data-payroll-action="open-adjustment-employee-picker"]');
+                // Render updates can replace the form between finding and clicking a control.
+                // Locators wait for a stable target and find it again if it detaches.
+                await page.locator(visibleForm + ' label:has(> input[name="scope"][value="employee"])').click();
+                await page.locator(visibleForm + ' [data-payroll-action="open-adjustment-employee-picker"]').click();
                 await page.waitForSelector('.payroll-adjustment-picker-modal');
                 await page.waitForFunction(() => getComputedStyle(document.querySelector('.payroll-adjustment-picker-modal')).opacity === '1');
                 const checkGeometry = async () => page.evaluate(() => {
