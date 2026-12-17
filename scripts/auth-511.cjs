@@ -1,12 +1,12 @@
 // #511. Run from repo root with a local copy of the four gstatic modules
 // in <sdkDir>/<version>/firebase-{app,auth,firestore,storage}.js.
-// node scripts/auth-511.cjs <sdkDir>
+// node scripts/auth-511.cjs <sdkDir> [previousSdkVersion]
 const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
 const puppeteer = require('puppeteer-core');
 const { build } = require('esbuild');
-const baseline = '10.8.0';
+const baseline = process.argv[3] || '10.8.0';
 const origin = 'http://127.0.0.1:8123/';
 const prefix = 'https://www.gstatic.com/firebasejs/';
 const entry = 'js/modules/data/firebase.js';
@@ -53,10 +53,11 @@ async function run() {
                         const js = body=>req.respond({contentType:'application/javascript',headers,body});
                         if (url===origin) return req.respond({contentType:'text/html',headers,body:
                             `<script type="module">
-                            import {auth,db,storage,googleProvider,onAuthStateChanged} from '/sa.js';
+                            import {auth,db,storage,googleProvider,onAuthStateChanged,signOut} from '/sa.js';
                             import {signInWithEmailAndPassword} from '${prefix}${sdk}/firebase-auth.js';
                             if(!db || !storage || !googleProvider) throw Error('SDK init');
                             window.login=()=>signInWithEmailAndPassword(auth,'test@example.invalid','test-only').then(()=>true);
+                            window.logout=()=>signOut(auth);
                             onAuthStateChanged(auth,u=>window.uid=u?.uid || null);
                             </script>`});
                         if (url===origin+'sa.js') return js(bundle.replaceAll(prefix+version+'/',prefix+sdk+'/'));
@@ -94,6 +95,10 @@ async function run() {
                     assert.deepEqual(errors,[]);
                     const expected=['USER_DISABLED','TOKEN_EXPIRED'].includes(fault)?null:user.localId;
                     assert.deepEqual([interrupted,recovered],[expected,expected]);
+                    if (expected) {
+                        await page.evaluate(() => window.logout());
+                        assert.equal(await read(), null);
+                    }
                     console.log('PASS',migrate?'upgrade':'same',version,fault);
                 } catch (error) {
                     console.error('FAIL',migrate?'upgrade':'same',version,fault,error.message);

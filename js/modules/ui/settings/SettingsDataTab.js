@@ -2,7 +2,8 @@
  * SettingsDataTab.js - Componente de la pestaña Datos, Sincronización y Backups
  * Estilo visual: SyncCenter (stg-* classes)
  */
-import { escapeHTML, escapeAttr } from '../../utils/Sanitize.js';
+import { escapeHTML } from '../../utils/Sanitize.js';
+import { getAccountProfile, prefersAccountInitials, renderAccountAvatar } from '../AccountProfile.js';
 import { DateUtils } from '../../utils/DateUtils.js';
 import { getReasonInfo } from '../../services/SnapshotReasons.js';
 import { renderProjectReconciliationSettingsAction } from '../../features/projects/ProjectReconciliationUI.js';
@@ -12,7 +13,8 @@ export function SettingsDataTab(context) {
     const state = context.state;
     const icons = context.icons;
     const currentUser = context.currentUser;
-    const initials = (currentUser?.displayName || 'Usuario').trim().split(/\s+/).slice(0, 2).map(part => part[0] || '').join('').toUpperCase();
+    const profile = currentUser ? getAccountProfile(currentUser) : null;
+    const initialsActive = !!profile?.photoURL && prefersAccountInitials();
 
     return `
                     <!-- Sincronización con Firebase (Google) -->
@@ -31,18 +33,23 @@ export function SettingsDataTab(context) {
                             </button>
                         ` : `
                             <div class="stg-user-card">
-                                <span class="stg-account-avatar" aria-hidden="true" data-memo-f="${escapeAttr(JSON.stringify(['account-avatar', currentUser.uid || currentUser.email, currentUser.displayName, currentUser.photoURL]))}">
-                                    <span>${escapeHTML(initials)}</span>
-                                    ${currentUser.photoURL ? `<img src="${escapeAttr(currentUser.photoURL)}" alt="" onerror="this.remove()">` : ''}
-                                </span>
+                                ${renderAccountAvatar(currentUser, profile, 'stg-account-avatar')}
                                 <div class="stg-user-card-info">
-                                    <div class="stg-user-card-name">${escapeHTML(currentUser.displayName || 'Usuario')}</div>
-                                    <div class="stg-user-card-email">${escapeHTML(currentUser.email)}</div>
+                                    <div class="stg-user-card-name">${escapeHTML(profile.displayName)}</div>
+                                    <div class="stg-user-card-email">${escapeHTML(profile.email)}</div>
                                 </div>
                                 <button type="button" data-settings-action="logout-firebase" style="padding: 6px 12px; background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.2); color: #ef4444; border-radius: 6px; font-size: 0.75rem; cursor: pointer;">
                                     Salir
                                 </button>
                             </div>
+
+                            ${profile.photoURL ? `
+                                <button type="button" class="stg-switch-row ${initialsActive ? 'is-active' : ''}" role="switch" aria-checked="${initialsActive}"
+                                    data-settings-action="use-account-initials">
+                                    <span class="stg-switch-copy"><strong>Usar iniciales</strong><small>Preferencia de este dispositivo</small></span>
+                                    <span class="stg-switch-track" aria-hidden="true"><span class="stg-switch-handle"></span></span>
+                                </button>
+                            ` : ''}
 
                             <!-- Herramientas de Nube -->
                             <div class="stg-card-title">Respaldos en la nube</div>

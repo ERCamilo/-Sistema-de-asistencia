@@ -19,8 +19,9 @@ const saveStart = appSource.indexOf('window.saveSettings = function');
 const saveEnd = appSource.indexOf('\n};', saveStart) + 3;
 const saveHandler = appSource.slice(saveStart, saveEnd).replace('window.saveSettings = ', '').replace(/;\s*$/, '');
 const fixture = `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">${styles}</head>
-<body class="has-sidebar"><main class="main-content"><div class="container"><div id="screen"></div></div></main><nav class="bottom-nav" aria-label="Navegación de prueba">Navegación inferior</nav>
+<body class="has-sidebar"><div id="account-header-fixture"></div><main class="main-content"><div class="container"><div id="screen"></div></div></main><nav class="bottom-nav" aria-label="Navegación de prueba">Navegación inferior</nav>
 <script type="module">
+import {Header} from '/js/modules/ui/Header.js';
 import {SettingsTab,initSettingsUI,reconcileSettingsDraftBeforeSave} from '/js/modules/ui/SettingsUI.js';
 import {state,stateManager} from '/js/modules/core/AppState.js';
 import {DOMDiff} from '/js/modules/utils/DOMDiff.js';
@@ -44,6 +45,12 @@ initSettingsUI(context);
 window.fixtureSyncStatus=SyncStatus;
 window.fixtureSetUser=async(user)=>{context.currentUser=user;await refreshDeviceSettingsDiagnostics();};
 window.fixtureRefresh=refreshDeviceSettingsDiagnostics;
+window.drawAccount = user => {
+    window.currentUser = context.currentUser = user;
+    DOMDiff.apply(document.getElementById('account-header-fixture'), Header({companyName:'Empresa de prueba',activeTab:'settings'}));
+    window.draw('data');
+};
+context.render = () => window.drawAccount(context.currentUser);
 window.enableExperiments=()=>stateManager.batchSetState(raw=>{raw.settings.newReceiptCamera=true;raw.settings.newBottomNav=true;raw.settings.voiceMvpEnabled=true;raw.settings.weatherEnabled=true;});
 window.draw=tab=>{clearSettingsFormErrors();discardSettingsDraft({});state.settingsActiveTab=tab;document.getElementById('screen').innerHTML=SettingsTab();refreshSettingsDraftBar();};
 window.changeSettingsTab=tab=>window.draw(tab);
@@ -73,7 +80,27 @@ window.draw('general');await refreshDeviceSettingsDiagnostics();window.ready=tru
         browser=await puppeteer.launch({executablePath:process.env.CHROMIUM_PATH||'/usr/bin/google-chrome',headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
         const page=await browser.newPage();const errors=[];page.on('pageerror',error=>errors.push(error.message));
         await page.setRequestInterception(true);
-        page.on('request',request=>new URL(request.url()).hostname==='127.0.0.1'?request.continue():request.abort());
+        const profilePhoto = 'https://lh3.googleusercontent.com/a-/profile-fixture';
+        const defaultAvatar = 'https://lh3.googleusercontent.com/a/generated-avatar-fixture';
+        const opaqueAvatar = 'https://lh3.googleusercontent.com/a-/generated-silhouette-fixture';
+        const silhouetteWithoutCors = 'https://lh3.googleusercontent.com/a-/silhouette-without-cors-fixture';
+        let uncheckedSilhouetteRequests = 0;
+        const defaultGoogleIcon = 'https://www.gstatic.com/images/branding/product/2x/avatar_circle_blue_512dp.png';
+        const requestedDefaultAvatars = [];
+        const photoBody = fs.readFileSync(path.join(ROOT, 'icon-192.png'));
+        const silhouette = process.env.SA_ACCOUNT_AVATAR_REFERENCE_PNG
+            ? { contentType: 'image/png', body: fs.readFileSync(process.env.SA_ACCOUNT_AVATAR_REFERENCE_PNG) }
+            : { contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160"><clipPath id="frame"><circle cx="80" cy="80" r="80"/></clipPath><g clip-path="url(#frame)"><path fill="#adc6ff" d="M0 0h160v160H0z"/><circle cx="80" cy="64" r="25" fill="#4379df"/><path fill="#4379df" d="M29 160v-30c0-16 23-29 51-29s51 13 51 29v30z"/></g></svg>' };
+        page.on('request', request => {
+            if (request.url() === profilePhoto) return request.respond({ contentType: 'image/png', body: photoBody, headers: {'Access-Control-Allow-Origin':'*'} });
+            if (request.url() === opaqueAvatar) return request.respond({ ...silhouette, headers: {'Access-Control-Allow-Origin':'*'} });
+            if (request.url() === silhouetteWithoutCors) {
+                uncheckedSilhouetteRequests++;
+                return request.respond(silhouette);
+            }
+            if ([defaultAvatar,defaultGoogleIcon].includes(request.url())) requestedDefaultAvatars.push(request.url());
+            return new URL(request.url()).hostname === '127.0.0.1' ? request.continue() : request.abort();
+        });
         await page.goto(`http://127.0.0.1:${server.address().port}/settings-fixture`);
         await page.waitForFunction(()=>window.ready);
         await page.addScriptTag({path:require.resolve('axe-core/axe.min.js')});
@@ -191,6 +218,50 @@ window.draw('general');await refreshDeviceSettingsDiagnostics();window.ready=tru
         const dirtyFields=await page.evaluate(()=>[...document.querySelectorAll('#settings-screen input,#settings-screen select')].filter(el=>['companyName','weatherApiKey','weatherLocationInput','scrollbarMode','showAttendanceCardDeficit','attendanceDeficitUnit','regularHoursPerDay','overtimeFactor','holidayFactor','restDayFactor','defaultDeductionPercentage'].includes(el.id)).map(el=>({id:el.id,value:el.value,defaultValue:el.defaultValue,checked:el.checked,defaultChecked:el.defaultChecked,options:el.options?[...el.options].map(o=>({value:o.value,defaultSelected:o.defaultSelected})):null})));
         assert.equal(await page.$eval('#settings-draft-bar',el=>el.hidden),true,JSON.stringify(dirtyFields));
         console.log('PASS handler real: error inline, borrador preservado, corrección y guardado contextual único');
+        const account = {uid:'avatar-test',displayName:'Ana Pérez',email:'ana@example.invalid'};
+        for (const width of [320, 1280]) {
+            await page.setViewport({width,height:844});
+            await page.evaluate(user=>window.drawAccount(user), {...account,photoURL:profilePhoto});
+            await page.waitForFunction(()=>document.querySelectorAll('.account-avatar-photo[data-photo-loaded]').length===2);
+            const avatars = await page.$$eval('.account-avatar', nodes=>nodes.map(node=>{
+                const initials = node.querySelector('.account-avatar-initials');
+                const photo = node.querySelector('.account-avatar-photo');
+                const bounds = photo.getBoundingClientRect();
+                return {
+                    initialsHidden: getComputedStyle(initials).visibility==='hidden',
+                    photoVisible: getComputedStyle(photo).opacity==='1' && photo.naturalWidth>0
+                        && document.elementFromPoint(bounds.x+bounds.width/2,bounds.y+bounds.height/2)===photo
+                };
+            }));
+            assert.deepEqual(avatars, [
+                {initialsHidden:true,photoVisible:true},
+                {initialsHidden:true,photoVisible:true}
+            ], `${width}px: a loaded profile photo is shown on its own`);
+            await page.evaluate(user=>window.drawAccount(user), {...account,displayName:'Ana López',photoURL:profilePhoto});
+            assert.equal(await page.$eval('.header-user-avatar .account-avatar-photo', el=>el.hasAttribute('data-photo-loaded')),true);
+            const initialsSwitch = '[data-settings-action="use-account-initials"]';
+            await page.locator(initialsSwitch).click();
+            assert.equal(await page.$eval(initialsSwitch, el=>el.getAttribute('aria-checked')), 'true');
+            assert.equal(await page.$$eval('.account-avatar-photo', images=>images.length), 0);
+            assert.equal(await page.evaluate(()=>localStorage.getItem('sa.accountAvatarInitials.v1')), '1');
+            await page.locator(initialsSwitch).click();
+            await page.waitForFunction(()=>document.querySelectorAll('.account-avatar-photo[data-photo-loaded]').length===2);
+            assert.equal(await page.$eval(initialsSwitch, el=>el.getAttribute('aria-checked')), 'false');
+            assert.equal(await page.evaluate(()=>localStorage.getItem('sa.accountAvatarInitials.v1')), null);
+            for (const photoURL of [defaultAvatar,defaultGoogleIcon,opaqueAvatar,silhouetteWithoutCors,'','https://lh3.googleusercontent.com/a-/missing-avatar']) {
+                await page.evaluate(user=>window.drawAccount(user), {...account,photoURL});
+                await page.waitForFunction(()=>document.querySelectorAll('.account-avatar-photo').length===0);
+                assert.deepEqual(await page.$$eval('.account-avatar-initials', nodes=>nodes.map(node=>({
+                    initials:node.textContent,visible:getComputedStyle(node).visibility==='visible'
+                }))), [
+                    {initials:'AP',visible:true},
+                    {initials:'AP',visible:true}
+                ], `${width}px: default, missing and failed photos leave visible initials in both views`);
+            }
+        }
+        assert.deepEqual(requestedDefaultAvatars, [], 'generated avatar URLs are never fetched');
+        assert.ok(uncheckedSilhouetteRequests > 0, 'the fixture must exercise a silhouette response without CORS');
+        console.log('PASS cuenta: solo foto personalizada o iniciales, en móvil y escritorio');
         assert.deepEqual(errors,[]);console.log('PASS sin errores JavaScript ni llamadas a cuentas reales');
     } finally {if(browser) await browser.close();await new Promise(resolve=>server.close(resolve));}
 })().catch(error=>{console.error(error);process.exitCode=1;});
