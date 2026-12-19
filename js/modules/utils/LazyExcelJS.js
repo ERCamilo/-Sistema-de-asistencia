@@ -18,7 +18,7 @@
  * @returns {Promise<void>} resolves when window.ExcelJS is ready
  */
 
-const SCRIPT_URL = 'https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.3.0/exceljs.min.js';
+const SCRIPT_URL = 'https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js';
 
 let _loadPromise = null;
 
@@ -40,11 +40,14 @@ export function ensureExcelJSLoaded() {
             if (window.ExcelJS) {
                 resolve();
             } else {
+                _loadPromise = null; // Allow retry after a script execution failure
+                script.remove();
                 reject(new Error('ExcelJS loaded but window.ExcelJS is undefined'));
             }
         };
         script.onerror = () => {
             _loadPromise = null; // Allow retry
+            script.remove();
             reject(new Error('Failed to load ExcelJS from CDN'));
         };
         document.head.appendChild(script);

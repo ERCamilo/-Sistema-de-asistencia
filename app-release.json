@@ -1,6 +1,15 @@
 {
-  "version": "1.7.201",
+  "version": "1.7.202",
   "changelog": [
+    {
+      "version": "1.7.202",
+      "date": "2026-12-19",
+      "title": "Exportación de Excel compatible con la seguridad del navegador",
+      "items": [
+        "Actualiza el cargador de Excel para recuperar la exportación de Caja chica, Préstamos y Reportes sin relajar la política de seguridad.",
+        "Permite reintentar si falla la carga de la biblioteca."
+      ]
+    },
     {
       "version": "1.7.201",
       "date": "2026-12-15",
