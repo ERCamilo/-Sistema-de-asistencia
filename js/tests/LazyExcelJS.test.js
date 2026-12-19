@@ -1,0 +1,24 @@
+import { ensureExcelJSLoaded, isExcelJSReady } from '../modules/utils/LazyExcelJS.js';
+test('shares pending load and retries after missing global or network error', async () => {
+    delete window.ExcelJS;
+    const first = ensureExcelJSLoaded();
+    expect(ensureExcelJSLoaded()).toBe(first);
+    let script = document.head.querySelector('script[src*="exceljs"]');
+    expect(script.src).toContain('/4.4.0/');
+    script.onload();
+    await expect(first).rejects.toThrow('undefined');
+    expect(script.isConnected).toBe(false);
+    const second = ensureExcelJSLoaded();
+    script = document.head.querySelector('script[src*="exceljs"]');
+    script.onerror();
+    await expect(second).rejects.toThrow('CDN');
+    expect(script.isConnected).toBe(false);
+    const third = ensureExcelJSLoaded();
+    script = document.head.querySelector('script[src*="exceljs"]');
+    window.ExcelJS = { Workbook: function () {} };
+    script.onload();
+    await expect(third).resolves.toBeUndefined();
+    expect(isExcelJSReady()).toBe(true);
+    script.remove();
+    delete window.ExcelJS;
+});
