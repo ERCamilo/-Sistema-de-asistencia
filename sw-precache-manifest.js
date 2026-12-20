@@ -462,6 +462,7 @@ self.SW_PRECACHE_MANIFEST = [
     "./js/modules/services/RecordKey.js",
     "./js/modules/services/RestorePrepare.js",
     "./js/modules/services/SaApiClient.js",
+    "./js/modules/services/SaLinkReview.js",
     "./js/modules/services/SaPublicationService.js",
     "./js/modules/services/SanitizeLoopBreaker.js",
     "./js/modules/services/SaveOutcomeNotifier.js",
