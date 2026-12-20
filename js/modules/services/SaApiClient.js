@@ -212,5 +212,6 @@ export class AccesoApiClient extends SaApiClient {
 }
 
 export const saApiClient = new SaApiClient();
+export const revisionApiClient = new SaApiClient({ endpoint: APP_CONFIG.REVISION_API_URL });
 export const accesoApiClient = new AccesoApiClient();
 export default SaApiClient;

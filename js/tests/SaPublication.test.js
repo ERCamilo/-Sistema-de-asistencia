@@ -224,6 +224,7 @@ describe('SaPublicationModal y cableado en Ajustes', () => {
                     conteos: { empleados: 12, tarjetas: 10 }
                 }]
             })),
+            listLinkRequests: jest.fn(async () => []),
             requestLink: jest.fn(async () => ({
                 modo: 'pendiente_revision',
                 requestId: 'req-1',
@@ -242,6 +243,7 @@ describe('SaPublicationModal y cableado en Ajustes', () => {
         const modal = new SaPublicationModal({
             saProjectId: 'PRJ-LOCAL-1',
             projectName: 'Torre Norte Local',
+            revisionClient: { request: jest.fn(async () => [{ employee_id: 'EMP-99', name: 'Ana', number: '005' }]) },
             employees: [{ id: 'emp-1', number: '001', name: 'Ana', positions: ['pos-1'], active: true }],
             positions: [{ id: 'pos-1', name: 'Albañil', hourlyRate: 200 }],
             settings: { regularHoursPerDay: 8, holidays: [] },
@@ -256,7 +258,16 @@ describe('SaPublicationModal y cableado en Ajustes', () => {
 
         await modal.handlePublish();
 
+        expect(financesClient.requestLink).not.toHaveBeenCalled();
+        expect(document.body.textContent).toContain('Posible coincidencia');
+        await modal.handlePublish();
         expect(financesClient.requestLink).toHaveBeenCalledTimes(1);
+        const [request] = financesClient.requestLink.mock.calls[0];
+        expect(request.forzar_staging).toBe(true);
+        expect(request.exportado_en).toEqual(request.personal.generatedAt);
+        expect(request).not.toHaveProperty('cierres');
+        expect(request).not.toHaveProperty('calendario');
+        expect(request.personal.employees[0]).not.toHaveProperty('sueldo');
         expect(client.publish).not.toHaveBeenCalled();
         expect(financesClient.publishFinances).not.toHaveBeenCalled();
         expect(document.querySelector('[role="status"]').textContent).toContain('Respaldo guardado para revisión en Revisiones');

@@ -3668,6 +3668,7 @@ window.openRevisionesAttendanceImport = async () => {
 };
 
 window.openSupabasePublicationModal = async () => {
+    const session = auth.currentUser;
     const [{ SaPublicationModal }, saProjectId, entityScope, closures] = await Promise.all([
         import('./modules/ui/modals/SaPublicationModal.js'),
         projectContext.getActiveProjectId().catch(() => null),
@@ -3686,6 +3687,14 @@ window.openSupabasePublicationModal = async () => {
         dayHoursConfig: state.dayHoursConfig,
         payrollClosures: closures || [],
         scope: entityScope,
+        readCurrent: async () => {
+            const scope = await getEntityScope();
+            if (!session || auth.currentUser !== session || !scope?.enabled ||
+                scope.projectId !== saProjectId || entityScope?.projectId !== saProjectId) {
+                throw new Error('Comprueba la sesión y la obra activa. Vuelve a abrir la conexión.');
+            }
+            return { scope, employees: state.employees, positions: state.positions };
+        },
         notify: (msg, type) => {
             if (typeof showNotification === 'function') showNotification(msg, type);
         }

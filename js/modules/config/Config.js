@@ -36,6 +36,7 @@ export const APP_CONFIG = {
     PETTY_CASH_MIRROR_URL: "https://odokvayemjbrjgkhbtqj.supabase.co/functions/v1/petty-cash-movement",
     // 🔄 Puente SA ↔ Supabase (Revisiones, NFC y gestión de Mini).
     SA_API_URL: "https://odokvayemjbrjgkhbtqj.supabase.co/functions/v1/sa-api",
+    REVISION_API_URL: "https://odokvayemjbrjgkhbtqj.supabase.co/functions/v1/revision-api",
     // ☁️ Publicación de respaldo SA → Supabase (alimenta Revisiones, Mini y NFC).
     SA_PUBLICATION_URL: "https://odokvayemjbrjgkhbtqj.supabase.co/functions/v1/sa-publicacion-api",
     // 🔗 Invitaciones y solicitudes de acceso (Revisiones, Mi Asistencia y Mini).

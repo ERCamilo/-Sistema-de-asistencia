@@ -4,8 +4,7 @@
  * Modal amigable para conectar la obra activa de SA con Supabase y publicar respaldos:
  * - Consulta `sa_me` para mostrar obras por nombre, empresa y rol (sin exigir códigos PRJ-...).
  * - Si la obra local aún no está vinculada, permite:
- *   1) Vincular a una obra existente mediante `request_link` (fusión directa si es limpia;
- *      staging seguro pendiente de aprobar en Revisiones si hay diferencias o posibles duplicados).
+ *   1) Comparar y enviar el personal para aprobación en Revisiones.
  *   2) Publicar como obra nueva en Supabase (`register_project` + respaldo).
  * - Si ya está vinculada, publica en 1 clic el bloque operativo (`sa-publicacion-api`)
  *   y, opcionalmente para admin, el espejo financiero privado (`sa-api -> publish_finances`).
@@ -18,7 +17,8 @@ import {
     buildSaFinancesPayload,
     saPublicationClient
 } from '../../services/SaPublicationService.js';
-import { saApiClient, accesoApiClient } from '../../services/SaApiClient.js';
+import { reviewLink } from '../../services/SaLinkReview.js';
+import { saApiClient, accesoApiClient, revisionApiClient } from '../../services/SaApiClient.js';
 
 const BINDING_STORAGE_PREFIX = 'sa_supabase_binding_v1:';
 const UUID_V4_RE = /[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/i;
@@ -99,6 +99,8 @@ export class SaPublicationModal {
         client = saPublicationClient,
         financesClient = saApiClient,
         accessClient = accesoApiClient,
+        revisionClient = revisionApiClient,
+        readCurrent = null,
         notify = null
     } = {}) {
         this.origenSaId = saProjectId ? String(saProjectId).trim() : '';
@@ -125,7 +127,10 @@ export class SaPublicationModal {
         this.includeClosures = true;
         this.includeSalaries = true;
         this.includeLoans = true;
-        this.forzarStaging = false;
+        this.revisionClient = revisionClient;
+        this.readCurrent = readCurrent;
+        this.review = null;
+        this.closed = false;
 
         this.accountInfo = null;
         this.projects = [];
@@ -157,6 +162,7 @@ export class SaPublicationModal {
                 ? `Obra local: ${this.origenNombre}`
                 : (this.origenSaId ? `Obra local: ${this.origenSaId}` : 'Sin obra activa'),
             size: 'medium',
+            onClose: () => { this.closed = true; this.review = null; },
             content: this._buildMarkup()
         });
         this.modal.open();
@@ -174,6 +180,7 @@ export class SaPublicationModal {
 
     async loadAccountContext() {
         if (typeof this.financesClient?.me !== 'function') return null;
+        this.review = null;
         this.loadingAccount = true;
         this.accountError = '';
         this._renderBody();
@@ -282,11 +289,11 @@ export class SaPublicationModal {
         return this.origenSaId || targetId;
     }
 
-    _previewOperational() {
+    _previewOperational(personalOnly = this._isLinkFlow()) {
         this.previewError = '';
         const target = this._effectiveTargetId();
         if (!target) return null;
-        if (!this.includePersonal && !this.includeCalendar && !this.includeClosures) return null;
+        if (!personalOnly && !this.includePersonal && !this.includeCalendar && !this.includeClosures) return null;
         try {
             return buildSaPublicationPayload({
                 saProjectId: target,
@@ -297,9 +304,9 @@ export class SaPublicationModal {
                 dayHoursConfig: this.dayHoursConfig,
                 payrollClosures: this.payrollClosures,
                 scope: this.scope,
-                includePersonal: this.includePersonal,
-                includeCalendar: this.includeCalendar,
-                includeClosures: this.includeClosures
+                includePersonal: personalOnly || this.includePersonal,
+                includeCalendar: !personalOnly && this.includeCalendar,
+                includeClosures: !personalOnly && this.includeClosures
             });
         } catch (error) {
             this.previewError = error?.message || 'No se pudo preparar el respaldo operativo.';
@@ -364,6 +371,8 @@ export class SaPublicationModal {
                     <span>🪪 ${cardCount} tarjetas</span>
                     <span>🕒 ${formatSyncDate(p.ultima_sync)}</span>
                 </div>
+                <button type="button" class="btn-secondary" data-compare-linked ${this.publishing ? 'disabled' : ''}>Comparar personal sin publicar</button>
+                ${this.review ? this._renderReview(this.review.count) : ''}
                 ${p.vinculaciones_pendientes > 0 ? html`
                     <div style="font-size:0.78rem;color:#fbbf24;">
                         ⏳ Hay ${p.vinculaciones_pendientes} solicitud(es) de vinculación pendiente(s) en Revisiones.
@@ -495,12 +504,6 @@ export class SaPublicationModal {
                                    ${this.publishing ? 'disabled' : ''}
                                    style="padding:6px 9px;border-radius:6px;border:1px solid #334155;background:#020617;color:#f8fafc;">
                         </label>
-                        ${this.mode === 'link' ? html`
-                            <label style="display:flex;align-items:center;gap:8px;color:#cbd5e1;cursor:pointer;">
-                                <input type="checkbox" data-pub-force-staging ${this.forzarStaging ? 'checked' : ''} ${this.publishing ? 'disabled' : ''}>
-                                <span>Guardar siempre como respaldo pendiente en Revisiones (no fusionar directo)</span>
-                            </label>
-                        ` : ''}
                     </div>
                 </details>
             </div>
@@ -536,7 +539,7 @@ export class SaPublicationModal {
 
     _buildMarkup() {
         const opPreview = this._previewOperational();
-        const finPreview = this._previewFinances();
+        const finPreview = this._isLinkFlow() ? null : this._previewFinances();
         const canFinances = this._canPublishFinances();
         const summary = opPreview?.summary || {
             employeeCount: 0,
@@ -555,7 +558,8 @@ export class SaPublicationModal {
         if (this.publishing) {
             actionLabel = isLinkFlow ? 'Verificando y enviando...' : (isCreateFlow ? 'Creando obra...' : 'Publicando...');
         } else if (isLinkFlow) {
-            actionLabel = 'Vincular y enviar respaldo';
+            actionLabel = this.pendingLinkResult ? 'Solicitud enviada'
+                : this.review ? 'Enviar a Revisiones' : 'Comparar personal';
         } else if (isCreateFlow) {
             actionLabel = 'Crear obra y publicar';
         }
@@ -563,6 +567,8 @@ export class SaPublicationModal {
         const canSubmit = Boolean(
             !this.publishing
             && !this.loadingAccount
+            && (!this.financesClient?.me || Boolean(this.accountInfo && !this.accountError))
+            && (!isLinkFlow || !this.pendingLinkResult)
             && (!isCreateFlow || isApprovedOwner)
             && (isLinkFlow ? Boolean(opPreview?.payload?.personal) : Boolean(opPreview || finPreview))
         );
@@ -595,6 +601,7 @@ export class SaPublicationModal {
                             </label>
                         `)}
 
+                ${isLinkFlow ? (this.pendingLinkResult ? '' : this._renderReview(summary.employeeCount)) : html`
                 <div style="display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:8px;background:#0f172a;border:1px solid #1e293b;">
                     <div style="font-size:0.76rem;text-transform:uppercase;letter-spacing:0.04em;color:#64748b;">Operativo (Revisiones, Mini y NFC)</div>
                     <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:0.86rem;color:#e2e8f0;cursor:pointer;">
@@ -650,6 +657,7 @@ export class SaPublicationModal {
                     </div>
                 `}
 
+                `}
                 ${this.errorMessage ? html`
                     <p role="alert" style="margin:0;padding:10px 12px;border-radius:8px;background:rgba(239,68,68,0.14);color:#fca5a5;font-size:0.86rem;">
                         ${this.errorMessage}
@@ -683,8 +691,24 @@ export class SaPublicationModal {
         const root = this.modal?.element?.querySelector('.sa-pub-root');
         if (!root) return;
 
+        root.querySelector('[data-compare-linked]')?.addEventListener('click', async () => {
+            this.publishing = true;
+            this.errorMessage = '';
+            this.review = null;
+            this._renderBody();
+            try {
+                await this._reviewOrSend(this.targetProjectId, this._previewOperational(true)?.payload.personal, true);
+            } catch (error) {
+                this.errorMessage = error.message;
+            } finally {
+                this.publishing = false;
+                this._renderBody();
+            }
+        });
+
         root.querySelector('[data-pub-change-binding]')?.addEventListener('click', () => {
             this.changingBinding = true;
+            this.review = null;
             this.mode = 'link';
             this.errorMessage = '';
             this.pendingLinkResult = null;
@@ -693,6 +717,7 @@ export class SaPublicationModal {
 
         root.querySelector('[data-pub-cancel-binding]')?.addEventListener('click', () => {
             this.changingBinding = false;
+            this.review = null;
             if (this.linkedProject?.sa_project_id) {
                 this.targetProjectId = this.linkedProject.sa_project_id;
             }
@@ -704,6 +729,7 @@ export class SaPublicationModal {
         root.querySelectorAll('[data-pub-mode]').forEach(btn => {
             btn.addEventListener('click', () => {
                 this.mode = btn.getAttribute('data-pub-mode') || 'link';
+                this.review = null;
                 this.errorMessage = '';
                 this.pendingLinkResult = null;
                 this._renderBody();
@@ -712,7 +738,9 @@ export class SaPublicationModal {
 
         root.querySelectorAll('[data-pub-pick-project]').forEach(radio => {
             radio.addEventListener('change', (e) => {
+                this.pendingLinkResult = null;
                 this.targetProjectId = String(e.target.value || '').trim();
+                this.review = null;
                 const picked = this._selectedProject();
                 if (picked && picked.rol !== 'admin') {
                     this.includeSalaries = false;
@@ -726,12 +754,11 @@ export class SaPublicationModal {
             this.newProjectName = e.target.value;
         });
 
-        root.querySelector('[data-pub-target]')?.addEventListener('input', (e) => {
+        root.querySelector('[data-pub-target]')?.addEventListener('change', (e) => {
             this.targetProjectId = e.target.value.trim();
-        });
-
-        root.querySelector('[data-pub-force-staging]')?.addEventListener('change', (e) => {
-            this.forzarStaging = Boolean(e.target.checked);
+            this.pendingLinkResult = null;
+            this.review = null;
+            this._renderBody();
         });
 
         root.querySelector('[data-pub-personal]')?.addEventListener('change', (e) => {
@@ -885,8 +912,73 @@ export class SaPublicationModal {
         }
     }
 
+    _renderReview(count) {
+        const review = this.review;
+        const matches = review?.rows.filter(r => r.title === 'Coincide') || [];
+        const differences = review?.rows.filter(r => r.title !== 'Coincide') || [];
+        return html`<section style="padding:14px;background:#0f172a;border:1px solid #334155;border-radius:12px;color:#e2e8f0;overflow-wrap:anywhere;">
+            <strong>${count} empleados en SA</strong>
+            ${review ? html`
+                <p aria-live="polite">Destino · ${review.name} · ${review.target}</p>
+                <p>${matches.length} coincidencias por ID · ${differences.length} registros por revisar</p>
+                ${[differences, matches].map((rows, i) => rows.length ? html`
+                    <details ${i ? '' : 'open'}>
+                        <summary style="cursor:pointer;padding:10px 0;color:#7dd3fc;">${i ? 'Coincidencias' : 'Revisar identidades'}</summary>
+                        <ul tabindex="0" style="max-height:26vh;overflow:auto;list-style:none;margin:0;padding:0;">
+                            ${rows.map(row => html`<li style="padding:9px 0;border-top:1px solid #334155;">
+                                <strong>${row.title}</strong>
+                                ${row.local ? html`<div>SA · ${row.local}</div>` : ''}
+                                ${row.remote ? html`<div>Supabase · ${row.remote}</div>` : ''}
+                            </li>`)}
+                        </ul>
+                    </details>` : '')}
+                ${this._isLinkedView() ? html`<p>Consulta de identidades sin cambios. Las equivalencias provienen del historial disponible en Revisiones.</p>` : html`<p>Al enviar, Revisiones recibirá identificadores, números, nombres, puesto principal y estado. El personal se actualizará al aprobar la solicitud.</p>`}
+            ` : html`<p>Compara los números y nombres antes de enviar. La comparación solo consulta datos.</p>`}
+            ${this._isLinkFlow() ? html`<small>La vinculación excluye sueldos, préstamos, calendario y cierres.</small>` : ''}
+        </section>`;
+    }
+
+    async _reviewOrSend(target, personal, readOnly = false) {
+        if (!personal?.employees?.length || !this.origenSaId || !this._selectedProject()) {
+            throw new Error('Selecciona una obra autorizada y una obra local con personal.');
+        }
+        const previous = this.review;
+        if (this.scope?.enabled && this.scope.projectId !== this.origenSaId) {
+            throw new Error('Vuelve a seleccionar la obra local.');
+        }
+        const next = await reviewLink(this.financesClient, this.revisionClient, personal, target, readOnly);
+        if (this.closed || !(readOnly ? this._isLinkedView() : this._isLinkFlow()) || target !== this.targetProjectId) return;
+        if (this.readCurrent) {
+            const current = await this.readCurrent();
+            const fresh = buildSaPublicationPayload({
+                ...current, saProjectId: target, origenSaId: this.origenSaId,
+                includeCalendar: false, includeClosures: false
+            });
+            if (JSON.stringify(fresh.payload.personal?.employees) !== JSON.stringify(personal.employees)) {
+                throw new Error('El personal local cambió. Vuelve a abrir la conexión.');
+            }
+        }
+        if (this.closed || target !== this.targetProjectId) return;
+        this.review = next;
+        if (readOnly || !previous) return;
+        if (previous.signature !== next.signature) {
+            this.errorMessage = 'Los datos cambiaron. Revisa la comparación actualizada antes de continuar.';
+            return;
+        }
+        this.review = null;
+        const result = await this.financesClient.requestLink({
+            sa_project_id: target, origen_sa_id: this.origenSaId,
+            origen_nombre: this.origenNombre || null, exportado_en: personal.generatedAt,
+            personal, forzar_staging: true
+        });
+        if (result?.modo !== 'pendiente_revision') throw new Error('Comprueba la solicitud en Revisiones.');
+        this.pendingLinkResult = result;
+        this.notify?.('Solicitud pendiente de aprobación en Revisiones.', 'info');
+    }
+
     async handlePublish() {
-        if (this.publishing) return;
+        if (this.publishing || this.loadingAccount || this.closed || this.pendingLinkResult) return;
+        if (this.financesClient?.me && (!this.accountInfo || this.accountError)) return;
         const exportedAt = new Date().toISOString();
         const isLinkFlow = this._isLinkFlow();
         const isCreateFlow = this._isCreateFlow();
@@ -909,11 +1001,11 @@ export class SaPublicationModal {
                     scope: this.scope,
                     exportedAt,
                     includePersonal: isLinkFlow ? true : this.includePersonal,
-                    includeCalendar: this.includeCalendar,
-                    includeClosures: this.includeClosures
+                    includeCalendar: !isLinkFlow && this.includeCalendar,
+                    includeClosures: !isLinkFlow && this.includeClosures
                 });
             }
-            if (this._canPublishFinances() && (this.includeSalaries || this.includeLoans)) {
+            if (!isLinkFlow && this._canPublishFinances() && (this.includeSalaries || this.includeLoans)) {
                 finBuilt = buildSaFinancesPayload({
                     saProjectId: targetId,
                     origenSaId: origenId,
@@ -943,45 +1035,8 @@ export class SaPublicationModal {
         this._renderBody();
 
         try {
-            if (isLinkFlow && typeof this.financesClient?.requestLink === 'function') {
-                const linkRes = await this.financesClient.requestLink({
-                    sa_project_id: targetId,
-                    origen_sa_id: origenId,
-                    origen_nombre: this.origenNombre || this.newProjectName || null,
-                    exportado_en: exportedAt,
-                    personal: opBuilt.payload.personal,
-                    calendario: opBuilt.payload.calendario,
-                    cierres: opBuilt.payload.cierres,
-                    forzar_staging: this.forzarStaging
-                });
-
-                if (linkRes?.modo === 'pendiente_revision') {
-                    this.pendingLinkResult = linkRes;
-                    if (typeof this.notify === 'function') {
-                        this.notify('Respaldo guardado para aprobar la vinculación en Revisiones.', 'info');
-                    }
-                    return;
-                }
-
-                // Fusión directa aplicada con éxito
-                this.result = linkRes?.publicacion || { ok: true };
-                const picked = this._selectedProject();
-                if (picked) {
-                    this.linkedProject = picked;
-                    this.changingBinding = false;
-                    saveStoredBinding(this.origenSaId, {
-                        targetProjectId: picked.sa_project_id,
-                        nombre: picked.nombre,
-                        empresa: picked.empresa,
-                        rol: picked.rol
-                    });
-                }
-                if (finBuilt) {
-                    this.financesResult = (await this.financesClient.publishFinances(finBuilt.payload)) || { ok: true };
-                }
-                if (typeof this.notify === 'function') {
-                    this.notify('Obra vinculada y respaldo publicado en Supabase.', 'success');
-                }
+            if (isLinkFlow) {
+                await this._reviewOrSend(targetId, opBuilt.payload.personal);
                 return;
             }
 
@@ -1024,6 +1079,7 @@ export class SaPublicationModal {
                 this.notify('Respaldo publicado en Supabase correctamente.', 'success');
             }
         } catch (error) {
+            this.review = null;
             this.errorMessage = error?.message || 'No se pudo publicar el respaldo en Supabase.';
         } finally {
             this.publishing = false;

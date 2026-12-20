@@ -1,6 +1,15 @@
 {
-  "version": "1.7.201",
+  "version": "1.7.203",
   "changelog": [
+    {
+      "version": "1.7.203",
+      "date": "2026-12-20",
+      "title": "Vinculación de obras con Supabase",
+      "items": [
+        "Compara nombres y números antes de vincular una obra. Revisiones recibe la solicitud para aprobar las equivalencias sin enviar información financiera.",
+        "En obras vinculadas puedes comparar el personal sin publicar cambios."
+      ]
+    },
     {
       "version": "1.7.201",
       "date": "2026-12-15",
