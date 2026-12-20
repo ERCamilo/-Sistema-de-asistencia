@@ -1,301 +1,209 @@
-/**
- * 📥 RevisionesImportService.js
- *
- * Planifica y aplica asistencias confirmadas descargadas desde Revisiones
- * (`sa-api` -> `pull_confirmed_days`) hacia el estado canónico de SA.
- *
- * Reglas de seguridad:
- * - Nunca sobrescribe días que caigan dentro de un periodo cerrado (ni en
- *   Supabase `cierres` ni en los `localClosures` de SA).
- * - Nunca sobrescribe un día ya registrado en SA con horas distintas salvo que
- *   el usuario active explícitamente `overwriteExisting`.
- * - Idempotente: si el registro en SA ya coincide en presencia y horas, se
- *   clasifica como `unchanged` y no genera escrituras innecesarias.
- * - Toda escritura pasa por `captureAttendancePositionAssignments` +
- *   `stampAttendanceWrite` + `batchSetState` + `saveApplicationData`.
- */
-
+/** Reconciliación por jornada. Solo las decisiones confirmadas aportan horas. */
 import { captureAttendancePositionAssignments } from '../employees/EmployeePositionAssignments.js';
 import { state, stateManager, invalidateEmployeeStats, buildAttendanceIndex } from '../../core/AppState.js';
 import { saveApplicationData } from '../../services/PersistenceService.js';
 import { stampAttendanceWrite, attendanceNoteFields } from './AttendanceRecordWriter.js';
+import { entityInScope } from '../projects/EntityProjectScope.js';
 
-const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const stamp = row => JSON.stringify(row ?? null);
+const equal = (a, b) => Math.round(a * 100) === Math.round(b * 100);
+const idOf = row => String(row?.id ?? row ?? '').trim();
+const splitId = item => String(item?.positionId || item?.position_id || '').trim();
+const jobName = name => String(name || '').trim().toLocaleLowerCase('es');
+const statuses = new Set(['verificado', 'editado', 'rechazado']);
 
-function roundHours(value) {
-    const num = Number(value);
-    if (!Number.isFinite(num) || num < 0) return 0;
-    return Math.round(num * 100) / 100;
+export function validDate(value) {
+    return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
+        && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
 }
 
-function isDateClosed(dateKey, closures = []) {
-    if (!ISO_DATE.test(String(dateKey || ''))) return false;
-    return (closures || []).some(c => {
-        if (!c || c.status !== 'closed') return false;
-        const start = String(c.periodStart || c.period_start || '').slice(0, 10);
-        const end = String(c.periodEnd || c.period_end || '').slice(0, 10);
-        return Boolean(start && end && dateKey >= start && dateKey <= end);
+function hours(value) {
+    return Number.isFinite(value) && value >= 0 && value <= 24 ? Math.round(value * 100) / 100 : NaN;
+}
+
+function closuresFor(closures) {
+    return closures.filter(c => c?.status === 'closed').map(c => {
+        const start = c.periodStart || c.period_start, end = c.periodEnd || c.period_end;
+        if (!validDate(start) || !validDate(end) || start > end) throw new Error('No se pudo comprobar un cierre de nómina.');
+        return { start, end };
     });
 }
 
-function resolvePositionHours(day, employee, positionIdsSet) {
-    const normalHours = roundHours(day?.horasNormales);
-    const overtimeHours = roundHours(day?.horasExtraAutorizadas);
-
-    if (Array.isArray(day?.positionHours) && day.positionHours.length > 0) {
-        const mapped = [];
-        const seen = new Set();
-        let sumNormal = 0;
-        let sumOvertime = 0;
-        let valid = true;
-
-        for (const item of day.positionHours) {
-            const posId = String(item?.positionId || item?.position_id || '').trim();
-            const h = roundHours(item?.hours ?? item?.horasNormales ?? item?.normalHours ?? 0);
-            const ot = roundHours(item?.overtimeHours ?? item?.horasExtra ?? 0);
-            if (!posId || seen.has(posId) || (positionIdsSet.size > 0 && !positionIdsSet.has(posId))) {
-                valid = false;
-                break;
-            }
-            seen.add(posId);
-            sumNormal = roundHours(sumNormal + h);
-            sumOvertime = roundHours(sumOvertime + ot);
-            mapped.push({ positionId: posId, hours: h, overtimeHours: ot });
-        }
-
-        if (valid && mapped.length > 0 && sumNormal === normalHours && sumOvertime === overtimeHours) {
-            return mapped;
-        }
+function assignment(day, jobs, regular, extra) {
+    const split = day.positionHours;
+    if (split != null && !Array.isArray(split)) return null;
+    if (split?.length) {
+        const mapped = split.map(item => ({
+            positionId: splitId(item), hours: hours(item?.hours ?? item?.horasNormales ?? item?.normalHours),
+            overtimeHours: hours(item?.overtimeHours ?? item?.horasExtra ?? 0)
+        }));
+        const sum = field => mapped.reduce((total, part) => total + part[field], 0);
+        if (new Set(mapped.map(item => item.positionId)).size !== mapped.length ||
+            mapped.some(item => !jobs.some(p => idOf(p) === item.positionId)) ||
+            !equal(sum('hours'), regular) || !equal(sum('overtimeHours'), extra)) return null;
+        return mapped;
     }
-
-    const empPositions = Array.isArray(employee?.positions)
-        ? employee.positions.map(p => (typeof p === 'string' ? p : p?.id)).filter(Boolean)
-        : [];
-    const fallbackPos = empPositions.find(id => positionIdsSet.size === 0 || positionIdsSet.has(id))
-        || empPositions[0]
-        || [...positionIdsSet][0]
-        || null;
-
-    if (!fallbackPos) return null;
-    return [{ positionId: fallbackPos, hours: normalHours, overtimeHours }];
+    // Mini aporta una referencia de puesto, nunca la distribución aprobada.
+    if (jobs.length !== 1) return null;
+    if (day.puestosMini?.some(pos => pos?.id ? idOf(pos) !== idOf(jobs[0]) :
+        jobName(pos?.name) !== jobName(jobs[0].name))) return null;
+    return [{ positionId: idOf(jobs[0]), hours: regular, overtimeHours: extra }];
 }
 
-function sameEffectiveAttendance(existing, candidate) {
-    if (!existing || existing.deletedAt != null) return false;
-    const exPresent = existing.present === true;
-    const candPresent = candidate.present === true;
-    if (exPresent !== candPresent) return false;
-    if (!candPresent) return true;
-    return roundHours(existing.hoursWorked) === roundHours(candidate.hoursWorked)
-        && roundHours(existing.overtimeHours) === roundHours(candidate.overtimeHours);
+function splitKey(record, jobs) {
+    const position = record.selectedPosition || (jobs.length === 1 ? idOf(jobs[0]) : '');
+    const parts = record.positionHours?.length ? record.positionHours : [{
+        positionId: position, hours: record.hoursWorked, overtimeHours: record.overtimeHours || 0
+    }];
+    return JSON.stringify(parts.map(item => [splitId(item), hours(item.hours), hours(item.overtimeHours ?? 0)])
+        .sort((a, b) => a[0].localeCompare(b[0])));
 }
 
-function buildCandidateRecord(day, employee, existing, positionIdsSet) {
-    const dateKey = String(day.fecha || '').slice(0, 10);
-    const isAbsence = day.ausencia === true
-        || (roundHours(day.horasNormales) === 0 && roundHours(day.horasExtraAutorizadas) === 0);
+function sameDay(a, b, jobs) {
+    if (!a || a.deletedAt != null || a.present !== b.present || (a.notes || '') !== b.notes) return false;
+    if (!b.present) return !a.hoursWorked && !a.overtimeHours;
+    return equal(a.hoursWorked, b.hoursWorked) && equal(a.overtimeHours || 0, b.overtimeHours)
+        && splitKey(a, jobs) === splitKey(b, jobs);
+}
 
-    const existingNotes = attendanceNoteFields(existing);
-    const revNote = typeof day.nota === 'string' ? day.nota.trim() : '';
-    const mergedNotes = revNote
-        ? (existingNotes.notes && !existingNotes.notes.includes(revNote)
-            ? `${existingNotes.notes} | ${revNote}`
-            : revNote)
-        : existingNotes.notes;
-
-    const baseNoteFields = {
-        ...existingNotes,
-        notes: mergedNotes || ''
-    };
-
-    if (isAbsence) {
-        return {
-            employeeId: employee.id,
-            date: dateKey,
-            present: false,
-            hoursWorked: 0,
-            overtimeHours: 0,
-            selectedPosition: null,
-            positionHours: [],
-            multiPosition: false,
-            deletedAt: null,
-            ...baseNoteFields
-        };
-    }
-
-    const normalHours = roundHours(day.horasNormales);
-    const overtimeHours = roundHours(day.horasExtraAutorizadas);
-    const total = roundHours(normalHours + overtimeHours);
-    if (total <= 0 || total > 24) {
-        return null;
-    }
-
-    const positionHours = resolvePositionHours(day, employee, positionIdsSet);
-    if (!positionHours || positionHours.length === 0) {
-        return null;
-    }
-
+function candidate(item, chosen, scope) {
+    const { day, employee, existing, jobs, date } = item;
+    const absence = day.ausencia === true;
+    const regular = absence ? 0 : hours(day.horasNormales);
+    const extra = absence ? 0 : hours(day.horasExtraAutorizadas ?? 0);
+    if (!Number.isFinite(regular + extra) || regular + extra > 24 || (!absence && regular + extra === 0)
+        || (day.extraAutorizada === false && extra > 0)
+        || (absence && (day.horasNormales > 0 || day.horasExtraAutorizadas > 0))) return null;
+    const noteFields = attendanceNoteFields(existing);
+    const remoteNote = typeof day.nota === 'string' ? day.nota.trim() : '';
+    const notes = noteFields.notes || '';
+    const parts = absence ? [] : assignment(day, jobs, regular, extra);
+    item.needsPosition = !parts;
+    const selected = jobs.find(p => idOf(p) === chosen?.positionId);
+    const positionHours = parts || (selected ? [{ positionId: idOf(selected), hours: regular, overtimeHours: extra }] : []);
     return {
-        employeeId: employee.id,
-        date: dateKey,
-        present: true,
-        hoursWorked: normalHours,
-        overtimeHours,
-        selectedPosition: positionHours[0].positionId,
-        positionHours,
-        multiPosition: positionHours.length > 1,
-        deletedAt: null,
-        ...baseNoteFields
+        ...noteFields,
+        ...(scope?.enabled ? { projectId: scope.projectId } : {}),
+        employeeId: employee.id, date, present: !absence, hoursWorked: regular, overtimeHours: extra,
+        selectedPosition: positionHours[0]?.positionId || null, positionHours,
+        multiPosition: positionHours.length > 1, deletedAt: null,
+        notes: remoteNote && !notes.split(' | ').includes(remoteNote) ? [notes, remoteNote].filter(Boolean).join(' | ') : notes
     };
 }
 
-/**
- * Función pura: clasifica los días confirmados recibidos de `sa_pull_confirmed_days`
- * contra el estado local de SA antes de escribir nada.
- */
 export function planRevisionesImport({
-    days = [],
-    cierres = [],
-    localClosures = [],
-    employees = [],
-    positions = [],
-    attendance = {},
-    overwriteExisting = false
+    days = [], cierres = [], localClosures = [], employees = [], positions = [], attendance = {},
+    scope = null, decisions = new Map()
 } = {}) {
-    const employeeById = new Map((employees || []).map(emp => [String(emp?.id), emp]));
-    const positionIdsSet = new Set((positions || []).map(pos => String(pos?.id)).filter(Boolean));
-    const allClosures = [...(cierres || []), ...(localClosures || [])];
-
-    const toApply = [];
-    const conflicts = [];
-    const unchanged = [];
-    const blockedClosed = [];
-    const unmatched = [];
-    const skippedRejected = [];
-
-    for (const day of (days || [])) {
-        const aliasEmpId = String(day?.origenEmployeeId || '').trim();
-        const canonicalEmpId = String(day?.saEmployeeId || '').trim();
-        const empId = aliasEmpId || canonicalEmpId;
-        const dateKey = String(day?.fecha || '').slice(0, 10);
-        if (!empId || !ISO_DATE.test(dateKey)) continue;
-
-        if (isDateClosed(dateKey, allClosures)) {
-            blockedClosed.push({ employeeId: empId, date: dateKey, day });
+    const inScope = item => item && item.deletedAt == null && entityInScope(item, scope);
+    const employeeById = new Map(employees.filter(inScope).map(emp => [idOf(emp), emp]));
+    const positionById = new Map(positions.filter(inScope).map(pos => [idOf(pos), pos]));
+    const closed = closuresFor([...cierres, ...localClosures]);
+    const plan = { toApply: [], conflicts: [], review: [], kept: [], unchanged: [], blockedClosed: [], unmatched: [], skippedRejected: [], scope };
+    const seen = new Set();
+    for (const day of days) {
+        const date = day?.fecha;
+        const employeeId = String(day?.origenEmployeeId || day?.saEmployeeId || '').trim();
+        const key = employeeId + '-' + date;
+        const employee = employeeById.get(employeeId);
+        const item = { day, employee, employeeId, key, date };
+        if (!validDate(date) || !employeeId || !statuses.has(day?.estado) || (day.estado === 'rechazado' && day.ausencia !== true)) {
+            plan.skippedRejected.push(item);
             continue;
         }
-
-        const employee = (aliasEmpId ? employeeById.get(aliasEmpId) : null) || employeeById.get(canonicalEmpId);
-        if (!employee) {
-            unmatched.push({ employeeId: empId, date: dateKey, number: day?.number || '', name: day?.name || '', day });
+        if (seen.has(key)) throw new Error('Revisiones devolvió dos registros de la misma jornada. Actualiza la consulta.');
+        seen.add(key);
+        if (closed.some(c => date >= c.start && date <= c.end)) {
+            plan.blockedClosed.push(item);
             continue;
         }
-
-        if (day.estado === 'rechazado' && day.ausencia !== true) {
-            skippedRejected.push({ employeeId: empId, date: dateKey, employee, day });
+        const existing = attendance[key] || null;
+        if (!employee || (existing && (!entityInScope(existing, scope) || (existing.employeeId && idOf(existing.employeeId) !== employeeId)
+            || (existing.date && existing.date !== date)))) {
+            plan.unmatched.push(item);
             continue;
         }
-
-        const key = `${employee.id}-${dateKey}`;
-        const existing = attendance?.[key] || null;
-        const record = buildCandidateRecord(day, employee, existing, positionIdsSet);
-        if (!record) {
-            skippedRejected.push({ employeeId: empId, date: dateKey, employee, day, reason: 'invalid_hours_or_position' });
-            continue;
-        }
-
-        if (sameEffectiveAttendance(existing, record)) {
-            unchanged.push({ key, employeeId: employee.id, date: dateKey, employee, record, day });
-            continue;
-        }
-
-        const hasExistingActive = Boolean(existing && existing.deletedAt == null && (existing.present === true || roundHours(existing.hoursWorked) > 0));
-        const item = { key, employeeId: employee.id, date: dateKey, employee, record, existing, day };
-
-        if (hasExistingActive && !overwriteExisting) {
-            conflicts.push(item);
+        item.existing = existing;
+        item.before = stamp(existing);
+        item.jobs = (employee.positions || []).map(id => positionById.get(idOf(id))).filter(Boolean);
+        const decision = decisions.get(key);
+        item.record = candidate(item, decision, scope);
+        if (!item.record) {
+            plan.skippedRejected.push(item);
+        } else if (!item.needsPosition && sameDay(existing, item.record, item.jobs)) {
+            plan.unchanged.push(item);
+        } else if (existing || item.needsPosition) {
+            plan.review.push(item);
+            if (decision?.action === 'local') plan.kept.push(item);
+            else if (decision?.action === 'remote' && (!item.needsPosition || item.record.selectedPosition)) plan.toApply.push(item);
+            else plan.conflicts.push(item);
         } else {
-            toApply.push(item);
+            plan.toApply.push(item);
         }
     }
-
-    const touchedDates = [...new Set(toApply.map(item => item.date))].sort();
-
-    return {
-        toApply,
-        conflicts,
-        unchanged,
-        blockedClosed,
-        unmatched,
-        skippedRejected,
-        touchedDates,
-        overwriteExisting: Boolean(overwriteExisting)
-    };
+    plan.touchedDates = [...new Set(plan.toApply.map(item => item.date))].sort();
+    return plan;
 }
 
-function runtimeDependencies(overrides = {}) {
-    return {
-        state,
-        stampAttendanceWrite,
-        batchSetState: callback => stateManager.batchSetState(callback),
-        invalidateEmployeeStats,
-        buildAttendanceIndex,
-        saveApplicationData,
-        ...overrides
-    };
-}
-
-/**
- * Aplica los registros listos (`plan.toApply`) al estado de SA y persiste.
- */
-export async function applyRevisionesImportPlan(plan, {
-    now = Date.now(),
-    announce = 'Asistencia importada desde Revisiones',
-    deps = {}
-} = {}) {
-    if (!plan || !Array.isArray(plan.toApply)) {
-        throw new TypeError('Plan de importación de Revisiones inválido');
-    }
-    const runtime = runtimeDependencies(deps);
-    if (!runtime.state?.attendance || typeof runtime.state.attendance !== 'object') {
-        throw new TypeError('Estado de asistencia no disponible');
-    }
-    if (plan.toApply.length === 0) {
-        return { appliedCount: 0, writtenKeys: [], touchedDates: [] };
-    }
-
-    const stampedWrites = plan.toApply.map(item => ({
-        key: item.key,
-        employeeId: item.employeeId,
-        date: item.date,
-        record: runtime.stampAttendanceWrite(
-            captureAttendancePositionAssignments({ ...item.record, positionHours: item.record.positionHours.map(p => ({ ...p })) }, runtime.state, now),
-            now
-        )
+// Firma de la información que el usuario comparó. No se guarda fuera de memoria.
+export function comparisonState(data, days) {
+    const ids = new Set(days.map(d => String(d.origenEmployeeId || d.saEmployeeId)));
+    const employees = data.employees.filter(e => ids.has(idOf(e))).map(e => ({
+        id: e.id, name: e.name, number: e.number, positions: e.positions, positionAssignments: e.positionAssignments,
+        positionSalaries: e.positionSalaries, updatedAt: e.updatedAt
     }));
+    return JSON.stringify([data.scope, data.localClosures, employees, data.positions,
+        days.map(d => {
+            const row = data.attendance[(d.origenEmployeeId || d.saEmployeeId) + '-' + d.fecha];
+            if (!row) return null;
+            // La recarga del historial actualiza la marca de lectura y añade la clave de IndexedDB.
+            const { lastAccessed, key, ...content } = row;
+            return content;
+        })]);
+}
 
-    const touchedEmployees = [...new Set(stampedWrites.map(w => w.employeeId))];
-    const touchedDates = [...new Set(stampedWrites.map(w => w.date))].sort();
-
-    runtime.batchSetState(batchState => {
-        const target = batchState || runtime.state;
-        for (const write of stampedWrites) {
-            target.attendance[write.key] = write.record;
-        }
-        touchedEmployees.forEach(empId => runtime.invalidateEmployeeStats(empId));
-        touchedDates.forEach(dateKey => runtime.buildAttendanceIndex(dateKey));
-    });
-
-    await runtime.saveApplicationData({
-        dateKey: touchedDates[touchedDates.length - 1],
-        announce
-    });
-
-    return {
-        appliedCount: stampedWrites.length,
-        writtenKeys: stampedWrites.map(w => w.key),
-        touchedDates
+export async function applyRevisionesImportPlan(plan, { now = Date.now(), deps = {} } = {}) {
+    if (!Array.isArray(plan?.toApply)) throw new TypeError('Plan de importación inválido.');
+    if (!plan.toApply.length) return { appliedCount: 0, writtenKeys: [], touchedDates: [] };
+    const io = {
+        state, stampAttendanceWrite, invalidateEmployeeStats, buildAttendanceIndex, saveApplicationData,
+        batchSetState: callback => stateManager.batchSetState(callback), ...deps
     };
+    const attendance = io.state.attendance;
+    const writes = plan.toApply.map(item => {
+        if (stamp(attendance?.[item.key]) !== item.before) throw new Error('La jornada cambió en SA. Vuelve a consultar.');
+        const record = captureAttendancePositionAssignments({
+            ...item.record, positionHours: item.record.positionHours.map(part => ({ ...part }))
+        }, io.state, now);
+        return { ...item, record: io.stampAttendanceWrite(record, now) };
+    });
+    const touchedDates = [...new Set(writes.map(item => item.date))].sort();
+    const employees = [...new Set(writes.map(item => item.employeeId))];
+    function commit(rollback) {
+        io.batchSetState(() => {
+            for (const write of writes) {
+                if (!rollback) attendance[write.key] = write.record;
+                else if (attendance[write.key] === write.record) {
+                    if (write.existing) attendance[write.key] = write.existing;
+                    else delete attendance[write.key];
+                }
+            }
+            employees.forEach(id => io.invalidateEmployeeStats(id));
+            touchedDates.forEach(day => io.buildAttendanceIndex(day));
+        });
+    }
+    commit(false);
+    try {
+        const saved = await io.saveApplicationData({
+            dateKeys: touchedDates, attendanceScope: plan.scope, immediate: true, requireLocalSuccess: true,
+            announce: 'Asistencia importada desde Revisiones'
+        });
+        if (!saved?.localOk) throw new Error('No se pudieron guardar las jornadas en SA. Vuelve a consultar.');
+    } catch (error) {
+        if (io.state.attendance === attendance) commit(true);
+        throw error;
+    }
+    return { appliedCount: writes.length, writtenKeys: writes.map(item => item.key), touchedDates };
 }
 
 export default { planRevisionesImport, applyRevisionesImportPlan };

@@ -14,6 +14,8 @@
 import { APP_CONFIG } from '../config/Config.js';
 import { SaApiClient } from './SaApiClient.js';
 import { buildSaMiniRosterPayload, selectSaMiniRosterEmployees } from '../features/export/SaMiniRosterExport.js';
+import { entityInScope } from '../features/projects/EntityProjectScope.js';
+import { getEmployeePositionAssignment } from '../features/employees/EmployeePositionAssignments.js';
 import { hourlyToDaily } from '../features/payroll/SalaryConversion.js';
 import { LOAN_STATUS, round2, getActiveLoanTerms } from '../features/loans/LoansService.js';
 import { replayLoan } from '../features/loans/LoanTimeline.js';
@@ -49,7 +51,8 @@ function normalizeIsoInstant(value) {
 function buildCalendarBlock(settings = {}, dayHoursConfig = {}) {
     const jornadaHoras = roundHours(settings?.regularHoursPerDay, { min: 0.01, fallback: 8 });
     const rawHolidays = Array.isArray(settings?.holidays) ? settings.holidays : [];
-    const feriados = [...new Set(rawHolidays.filter(isValidIsoDate))].sort().slice(0, 366);
+    const feriados = [...new Set(rawHolidays.filter(isValidIsoDate))].sort();
+    if (feriados.length > 366) throw new Error('El calendario supera el límite de 366 feriados.');
 
     const calendario = {
         jornada_horas: jornadaHoras,
@@ -71,8 +74,8 @@ function buildCalendarBlock(settings = {}, dayHoursConfig = {}) {
     if (dayHoursConfig && typeof dayHoursConfig === 'object' && !Array.isArray(dayHoursConfig)) {
         const entries = Object.entries(dayHoursConfig)
             .filter(([day, amount]) => isValidIsoDate(day) && roundHours(amount, { min: 0, fallback: null }) !== null)
-            .slice(0, 1500)
             .map(([day, amount]) => [day, roundHours(amount, { min: 0, fallback: 0 })]);
+        if (entries.length > 1500) throw new Error('El calendario supera las 1.500 jornadas especiales.');
         if (entries.length > 0) {
             calendario.jornadas_sa = Object.fromEntries(entries);
         }
@@ -83,9 +86,9 @@ function buildCalendarBlock(settings = {}, dayHoursConfig = {}) {
 
 function buildClosuresBlock(payrollClosures = [], sourceProjectId = null) {
     if (!Array.isArray(payrollClosures) || payrollClosures.length === 0) return null;
-    const seen = new Set();
-    const out = [];
-
+    // El almacén conserva las anulaciones y los cierres posteriores del mismo período.
+    // Su orden físico no identifica la versión vigente.
+    const latest = new Map();
     for (const row of payrollClosures) {
         if (!row || typeof row !== 'object') continue;
         if (sourceProjectId && row.projectId && row.projectId !== sourceProjectId) continue;
@@ -94,73 +97,87 @@ function buildClosuresBlock(payrollClosures = [], sourceProjectId = null) {
         if (!isValidIsoDate(periodStart) || !isValidIsoDate(periodEnd) || periodStart > periodEnd) continue;
         const periodKey = `${periodStart}:${periodEnd}`;
         if (row.periodKey && row.periodKey !== periodKey) continue;
-        if (seen.has(periodKey)) continue;
         const status = row.status === 'closed' || row.status === 'voided' ? row.status : null;
         const closedAt = normalizeIsoInstant(row.closedAt);
         if (!status || !closedAt) continue;
 
-        seen.add(periodKey);
-        out.push({ periodKey, periodStart, periodEnd, status, closedAt });
-        if (out.length >= 500) break;
+        const prior = latest.get(periodKey);
+        if (prior && (prior.closedAt > closedAt || (prior.closedAt === closedAt && prior.status === 'voided'))) continue;
+        latest.set(periodKey, { periodKey, periodStart, periodEnd, status, closedAt });
+        if (latest.size > 500) throw new Error('Hay más de 500 cierres. Desmarca los cierres para enviar otros datos.');
     }
 
-    return out.length > 0 ? out : null;
+    return latest.size ? Array.from(latest.values()).sort((a, b) => a.periodKey.localeCompare(b.periodKey)) : null;
+}
+
+function inProject(rows, scope) {
+    return (rows || []).filter(row => row && row.deletedAt == null && entityInScope(row, scope));
+}
+
+function employeePositions(employee, posById) {
+    const ids = (employee.positions || []).map(row => String(row?.id ?? row));
+    if (ids.length > 3) throw new Error(`${employee.name} tiene más de tres puestos. Revisa sus asignaciones antes de publicar.`);
+    if (ids.length !== new Set(ids).size) throw new Error(`${employee.name} tiene puestos repetidos.`);
+    return ids.map(id => {
+        const pos = posById.get(id);
+        if (!pos?.name?.trim()) throw new Error(`Revisa los puestos de ${employee.name}. Falta uno en la obra activa.`);
+        return pos;
+    });
 }
 
 function buildPersonalBlock({ employees = [], positions = [], scope = null, sourceProjectId, exportedAt }) {
-    if (!Array.isArray(employees) || employees.length === 0) return null;
-
-    let rawRoster;
-    if (scope && scope.enabled === true) {
-        const scopedEmployees = selectSaMiniRosterEmployees(employees, scope);
-        if (scopedEmployees.length === 0) return null;
-        rawRoster = buildSaMiniRosterPayload({
-            saProjectId: scope.projectId || sourceProjectId,
-            employees: scopedEmployees,
-            positions,
-            scope,
-            generatedAt: exportedAt
-        });
-    } else {
-        const posById = new Map((positions || []).map(p => [String(p?.id), p?.name || null]));
-        const mapped = employees
-            .filter(emp => emp && emp.id && emp.name && emp.number != null && String(emp.number).trim() !== '')
-            .map(emp => {
-                const firstPos = Array.isArray(emp.positions) ? emp.positions[0] : null;
-                const posId = typeof firstPos === 'string' ? firstPos : firstPos?.id;
-                return {
-                    saEmployeeId: String(emp.id).trim(),
-                    number: String(emp.number).trim(),
-                    name: String(emp.name).trim(),
-                    position: posId ? (posById.get(String(posId)) || null) : null,
-                    paused: emp.active === false
-                };
-            });
-        rawRoster = {
-            schema: 'sa-roster/v1',
-            version: '1',
-            saProjectId: sourceProjectId,
-            generatedAt: exportedAt,
-            employees: mapped
-        };
-    }
-
-    if (!Array.isArray(rawRoster?.employees) || rawRoster.employees.length === 0) return null;
-
-    // Lista cerrada sin sueldos y con `version` como texto (contrato `sa-publicacion-api`).
+    const people = scope?.enabled ? selectSaMiniRosterEmployees(employees, scope) : inProject(employees, scope);
+    if (!people.length) return null;
+    if (scope?.enabled && scope.projectId !== sourceProjectId) throw new Error('Cambió la obra activa.');
+    const byId = new Map(inProject(positions, scope).map(p => [String(p.id), p]));
+    const normalized = people.map(e => ({
+        ...e, positions: employeePositions(e, byId).map(p => String(p.id))
+    }));
+    const roster = buildSaMiniRosterPayload({
+        saProjectId: sourceProjectId, employees: normalized, positions, scope, generatedAt: exportedAt
+    });
     return {
-        schema: 'sa-roster/v1',
-        version: String(rawRoster.version ?? '1'),
-        saProjectId: sourceProjectId,
-        generatedAt: exportedAt,
-        employees: rawRoster.employees.map(row => ({
-            saEmployeeId: String(row.saEmployeeId).trim(),
-            number: String(row.number).trim(),
-            name: String(row.name).trim(),
-            position: row.position == null ? null : String(row.position).trim() || null,
-            paused: row.paused === true
-        }))
+        schema: 'sa-roster/v1', version: String(roster.version),
+        saProjectId: sourceProjectId, generatedAt: exportedAt,
+        employees: roster.employees.map((row, i) => {
+            const assigned = normalized[i].positions.map(id => ({ id, name: byId.get(id).name.trim() }));
+            return {
+                saEmployeeId: row.saEmployeeId, number: row.number, name: row.name,
+                position: assigned[0]?.name || null, ...(assigned.length ? { positions: assigned } : {}),
+                paused: row.paused === true
+            };
+        })
     };
+}
+
+const week = values => Array.isArray(values) ? [...new Set(values.map(Number))] : [1, 2, 3, 4, 5];
+const leaderId = value => value == null || value === '' ? null : String(value);
+
+/** Lista cerrada. La configuración de tarifas y el historial de cada persona quedan fuera del padrón. */
+export function buildSaStructure({ employees, positions, leaders, scope }) {
+    const lideres = inProject(leaders, scope).map(row => ({ id: String(row.id), name: String(row.name || '').trim() }));
+    const available = new Set(lideres.map(row => row.id));
+    const checkedLeader = value => {
+        const id = leaderId(value);
+        if (id && !available.has(id)) throw new Error('Un puesto tiene un líder que no pertenece a la obra activa.');
+        return id;
+    };
+    const positionsHere = inProject(positions, scope);
+    const byId = new Map(positionsHere.map(p => [String(p.id), p]));
+    const puestos = positionsHere.map(p => ({
+        id: String(p.id), name: String(p.name || '').trim(), leaderId: checkedLeader(p.leaderId), workingDays: week(p.workingDays)
+    }));
+    const asignaciones = inProject(employees, scope).flatMap(emp => employeePositions(emp, byId).map(pos => {
+        const { isLoanPosition, workLeaderId, payerLeaderId } = getEmployeePositionAssignment(emp, pos);
+        const work = checkedLeader(workLeaderId);
+        const payer = isLoanPosition ? checkedLeader(payerLeaderId) : work;
+        if (isLoanPosition && (!work || !payer)) throw new Error(`Revisa los líderes de trabajo y pago de ${emp.name}.`);
+        return {
+            saEmployeeId: String(emp.id).trim(), positionId: String(pos.id), isLoanPosition,
+            workLeaderId: work, payerLeaderId: payer, workingDays: week(emp.customWorkingDays?.[pos.id] ?? pos.workingDays)
+        };
+    }));
+    return { lideres, puestos, asignaciones };
 }
 
 /**
@@ -224,9 +241,9 @@ function round4(value) {
     return Number(num.toFixed(4));
 }
 
-function resolveEmployeeHourlyRate(employee, position) {
+function resolveEmployeeHourlyRate(employee, position, horasJornada) {
     const posId = position?.id ? String(position.id) : null;
-    if (posId && employee?.positionSalaries && Number.isFinite(Number(employee.positionSalaries[posId]))) {
+    if (posId && employee?.positionSalaries?.[posId] != null && Number.isFinite(Number(employee.positionSalaries[posId]))) {
         return Math.max(0, Number(employee.positionSalaries[posId]));
     }
     if (employee?.customSalary != null && Number.isFinite(Number(employee.customSalary))) {
@@ -235,6 +252,9 @@ function resolveEmployeeHourlyRate(employee, position) {
     if (position?.hourlyRate != null && Number.isFinite(Number(position.hourlyRate))) {
         return Math.max(0, Number(position.hourlyRate));
     }
+    if (position?.salaryConfig?.amount != null && Number.isFinite(Number(position.salaryConfig.amount))) {
+        return Math.max(0, Number(position.salaryConfig.amount) / 30 / horasJornada);
+    }
     if (position?.salary != null && Number.isFinite(Number(position.salary))) {
         return Math.max(0, Number(position.salary));
     }
@@ -242,7 +262,7 @@ function resolveEmployeeHourlyRate(employee, position) {
 }
 
 function mapLoanStatus(loan, replay) {
-    if (loan?.status === LOAN_STATUS.VOIDED || loan?.voided || loan?.deletedAt != null) return 'anulado';
+    if (loan?.status === LOAN_STATUS.WRITTEN_OFF || loan?.status === 'voided' || loan?.voided || loan?.deletedAt != null) return 'anulado';
     const balance = round2((replay?.capital ?? 0) + (replay?.interest ?? 0));
     if (loan?.status === LOAN_STATUS.PAID || balance <= 0.004) return 'saldado';
     return 'abierto';
@@ -273,10 +293,11 @@ export function buildSaFinancesPayload({
 
     const scopedEmployees = scope && scope.enabled === true
         ? selectSaMiniRosterEmployees(employees, scope)
-        : (employees || []).filter(emp => emp && emp.id);
+        : inProject(employees, scope).filter(emp => emp.id);
+    if (scope?.enabled && scope.projectId !== sourceProject) throw new Error('Cambió la obra activa.');
 
     const horasJornada = roundHours(settings?.regularHoursPerDay, { min: 0.01, fallback: 8 });
-    const posById = new Map((positions || []).map(p => [String(p?.id), p]));
+    const posById = new Map(inProject(positions, scope).map(p => [String(p.id), p]));
 
     let sueldos = null;
     if (includeSalaries) {
@@ -284,12 +305,9 @@ export function buildSaFinancesPayload({
         for (const emp of scopedEmployees) {
             const empId = String(emp.id).trim();
             if (!empId) continue;
-            const empPosIds = Array.isArray(emp.positions)
-                ? emp.positions.map(p => (typeof p === 'string' ? p : p?.id)).filter(Boolean)
-                : [];
-            const tarifasPuestos = empPosIds.map(pid => {
-                const pos = posById.get(String(pid)) || { id: pid, name: String(pid) };
-                const tarifaHora = round4(resolveEmployeeHourlyRate(emp, pos));
+            const tarifasPuestos = employeePositions(emp, posById).map(pos => {
+                const pid = pos.id;
+                const tarifaHora = round4(resolveEmployeeHourlyRate(emp, pos, horasJornada));
                 const tarifaDiaria = round2(hourlyToDaily(tarifaHora, horasJornada));
                 return {
                     puestoId: String(pid),
@@ -300,7 +318,7 @@ export function buildSaFinancesPayload({
             });
             const primaryHora = tarifasPuestos.length > 0
                 ? tarifasPuestos[0].tarifaHora
-                : round4(resolveEmployeeHourlyRate(emp, null));
+                : round4(resolveEmployeeHourlyRate(emp, null, horasJornada));
             const primaryDiaria = tarifasPuestos.length > 0
                 ? tarifasPuestos[0].tarifaDiaria
                 : round2(hourlyToDaily(primaryHora, horasJornada));
@@ -329,21 +347,21 @@ export function buildSaFinancesPayload({
                 const terms = getActiveLoanTerms(loan);
                 const replay = replayLoan(loan);
                 const estado = mapLoanStatus(loan, replay);
-                if (estado === 'anulado') continue;
+                const nota = [loan.notes, loan.concept].find(value => typeof value === 'string' && value.trim());
 
                 const fechaRaw = String(loan.startDate || loan.date || loan.createdAt || '').slice(0, 10);
                 list.push({
                     saEmployeeId: empId,
                     loanId: String(loan.id).trim(),
                     fechaOtorgado: isValidIsoDate(fechaRaw) ? fechaRaw : null,
-                    capitalOriginal: round2(terms?.principal ?? loan.principal ?? loan.amount ?? 0),
-                    saldoCapital: round2(replay?.capital ?? 0),
-                    saldoInteres: round2(replay?.interest ?? 0),
+                    capitalOriginal: round2(loan.principal ?? loan.amount ?? terms?.principal ?? 0),
+                    saldoCapital: estado === 'anulado' ? 0 : round2(replay?.capital ?? 0),
+                    saldoInteres: estado === 'anulado' ? 0 : round2(replay?.interest ?? 0),
                     capitalPagado: round2(replay?.collected?.capital ?? 0),
                     interesPagado: round2(replay?.collected?.interest ?? 0),
                     tasaInteres: Number.isFinite(Number(terms?.interestRate)) ? round2(terms.interestRate) : null,
                     estado,
-                    nota: typeof loan.notes === 'string' && loan.notes.trim() ? loan.notes.trim().slice(0, 500) : null
+                    nota: nota ? nota.trim().slice(0, 500) : null
                 });
             }
         }

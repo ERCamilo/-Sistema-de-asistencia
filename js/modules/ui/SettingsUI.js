@@ -334,6 +334,7 @@ const _SETTINGS_ACTION_MAP = {
     }),
     'open-mini-operators': () => window.openMiniOperatorsModal?.(),
     'open-import-input': () => document.getElementById('import-file-input')?.click(),
+    'receive-confirmed-days': () => window.openRevisionesAttendanceImport?.(),
     'open-supabase-publication': () => window.openSupabasePublicationModal?.(),
     'delete-all-data': () => window.deleteAllData?.(),
     'download-from-cloud': () => window.downloadFromCloudNow?.(),

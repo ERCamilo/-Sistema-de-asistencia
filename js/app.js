@@ -3642,80 +3642,42 @@ window.openMiniAttendanceImport = async () => {
     }).open();
 };
 
-window.openRevisionesAttendanceImport = async () => {
-    const [{ RevisionesImportModal }, saProjectId, closures] = await Promise.all([
-        import('./modules/ui/modals/RevisionesImportModal.js'),
-        projectContext.getActiveProjectId().catch(() => null),
-        indexedDBService.getAll('payrollClosures').catch(() => [])
-    ]);
-    const localClosures = (closures || []).filter(c =>
-        c && c.status === 'closed' && (!saProjectId || !c.projectId || c.projectId === saProjectId)
-    );
-    return new RevisionesImportModal({
-        saProjectId,
-        selectedDate: getDateKey(state.selectedDate),
-        employees: state.employees,
-        positions: state.positions,
-        attendance: state.attendance,
-        localClosures,
-        onApplied: () => {
-            if (typeof renderApp === 'function') renderApp();
-        },
-        notify: (msg, type) => {
-            if (typeof showNotification === 'function') showNotification(msg, type);
+async function openWorksiteConnection(screen) {
+    try {
+        const [{ activeConnection }, { SaPublicationModal }] = await Promise.all([
+            import('./modules/services/SaActiveConnection.js'),
+            import('./modules/ui/modals/SaPublicationModal.js'),
+            ensureCss('settings')
+        ]);
+        const context = await activeConnection({ state, detached: getDetachedRestore, needDestination: screen !== 'connect' });
+        const notify = (message, type) => showNotification(message, type);
+        if (screen === 'connect' || context.problem) return new SaPublicationModal({ ...context, notify }).open();
+        if (screen === 'attendance') {
+            const { RevisionesImportModal } = await import('./modules/ui/modals/RevisionesImportModal.js');
+            context.assertCurrent();
+            return new RevisionesImportModal({
+                ...context, selectedDate: getDateKey(state.selectedDate), notify,
+                onApplied: () => { if (typeof renderApp === 'function') renderApp(); }
+            }).open();
         }
-    }).open();
-};
+        const { MiniOperatorsModal } = await import('./modules/ui/modals/MiniOperatorsModal.js');
+        context.assertCurrent();
+        return new MiniOperatorsModal({
+            saProjectId: context.destination.sa_project_id,
+            projectName: context.destination.nombre,
+            observe: context.observe,
+            currentUserUid: auth.currentUser.uid,
+            currentUserName: auth.currentUser.displayName,
+            notify
+        }).open();
+    } catch (error) {
+        showNotification(error?.message || 'No se pudieron comprobar la obra y sus cierres.', 'warning');
+    }
+}
 
-window.openSupabasePublicationModal = async () => {
-    const session = auth.currentUser;
-    const [{ SaPublicationModal }, saProjectId, entityScope, closures] = await Promise.all([
-        import('./modules/ui/modals/SaPublicationModal.js'),
-        projectContext.getActiveProjectId().catch(() => null),
-        getEntityScope().catch(() => null),
-        indexedDBService.getAll('payrollClosures').catch(() => [])
-    ]);
-    const activeProjectName = (typeof projectContext.getActiveProjectName === 'function'
-        ? await projectContext.getActiveProjectName().catch(() => '')
-        : '') || state.settings?.companyName || '';
-    return new SaPublicationModal({
-        saProjectId,
-        projectName: activeProjectName,
-        employees: state.employees,
-        positions: state.positions,
-        settings: state.settings,
-        dayHoursConfig: state.dayHoursConfig,
-        payrollClosures: closures || [],
-        scope: entityScope,
-        readCurrent: async () => {
-            const scope = await getEntityScope();
-            if (!session || auth.currentUser !== session || !scope?.enabled ||
-                scope.projectId !== saProjectId || entityScope?.projectId !== saProjectId) {
-                throw new Error('Comprueba la sesión y la obra activa. Vuelve a abrir la conexión.');
-            }
-            return { scope, employees: state.employees, positions: state.positions };
-        },
-        notify: (msg, type) => {
-            if (typeof showNotification === 'function') showNotification(msg, type);
-        }
-    }).open();
-};
-
-window.openMiniOperatorsModal = async () => {
-    const [{ MiniOperatorsModal }, saProjectId] = await Promise.all([
-        import('./modules/ui/modals/MiniOperatorsModal.js'),
-        projectContext.getActiveProjectId().catch(() => null)
-    ]);
-    const user = auth?.currentUser || null;
-    return new MiniOperatorsModal({
-        saProjectId,
-        currentUserUid: user?.uid || null,
-        currentUserName: user?.displayName || null,
-        notify: (msg, type) => {
-            if (typeof showNotification === 'function') showNotification(msg, type);
-        }
-    }).open();
-};
+window.openRevisionesAttendanceImport = async () => openWorksiteConnection('attendance');
+window.openSupabasePublicationModal = async () => openWorksiteConnection('connect');
+window.openMiniOperatorsModal = async () => openWorksiteConnection('mini');
 
 window.openAdvancedAttendanceForFraction = (empId) => {
     modalManager.openAdvanced(empId, true); // Forzar modo fraccionado

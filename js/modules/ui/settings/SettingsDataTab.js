@@ -252,14 +252,6 @@ export function SettingsDataTab(context) {
                     Mis copias privadas en Supabase
                 </button>
                 <small>Guarda o recupera el archivo JSON de todas tus obras. Solo tu cuenta puede abrirlo desde SA.</small>
-            </div>
-        </div>
-        <div class="stg-m3-section">
-            <div class="stg-m3-section-title">Sincronización de la obra con Mini y Revisiones</div>
-            <div class="stg-m3-group stg-m3-group--padded">
-                <button type="button" id="settings-supabase-btn" data-settings-action="open-supabase-publication" class="btn btn-secondary stg-full-btn">
-                    Publicar respaldo en Supabase
-                </button>
                 <input type="file" id="import-file-input" class="stg-visually-hidden-file" accept=".json" aria-label="Seleccionar archivo de respaldo JSON" data-ui-change="importData">
             </div>
         </div>

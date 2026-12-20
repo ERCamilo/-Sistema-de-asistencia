@@ -158,6 +158,36 @@ export function SettingsGeneralTab(context) {
         </div>
     `);
 
+    const connectionsPanel = page('connections', `
+        <div class="stg-m3-section sa-connect-settings">
+            <div class="stg-m3-group">
+                <button type="button" class="stg-m3-row" id="settings-supabase-btn" data-settings-action="open-supabase-publication">
+                    <span class="stg-m3-icon is-green">${settingsIcon('cloud', { size: 22 })}</span>
+                    <span class="stg-m3-copy"><strong>Conectar con Supabase</strong><small>Vincula la obra activa o actualiza su personal, puestos, horarios y finanzas.</small></span>
+                    ${settingsIcon('chevronRight', { size: 18 })}
+                </button>
+                <button type="button" class="stg-m3-row" id="settings-confirmed-days-btn" data-settings-action="receive-confirmed-days">
+                    <span class="stg-m3-icon is-sky">${settingsIcon('clipboard', { size: 21 })}</span>
+                    <span class="stg-m3-copy"><strong>Recibir asistencia revisada</strong><small>Compara con SA los días aprobados en Mini y Revisiones. Elige cómo resolver cada diferencia.</small></span>
+                    ${settingsIcon('chevronRight', { size: 18 })}
+                </button>
+                <button type="button" class="stg-m3-row" data-settings-action="open-mini-operators">
+                    <span class="stg-m3-icon is-sky">${settingsIcon('building', { size: 21 })}</span>
+                    <span class="stg-m3-copy"><strong>Encargados de Mini</strong><small>Consulta quién puede registrar asistencia en la obra vinculada y gestiona su acceso.</small></span>
+                    ${settingsIcon('chevronRight', { size: 18 })}
+                </button>
+            </div>
+            <div class="stg-m3-section-title">Copia completa</div>
+            <div class="stg-m3-group">
+                <button type="button" class="stg-m3-row" data-settings-action="private-backups">
+                    <span class="stg-m3-icon is-green">${settingsIcon('cloud', { size: 22 })}</span>
+                    <span class="stg-m3-copy"><strong>Mis copias privadas</strong><small>Guarda o recupera el archivo JSON de todas tus obras en tu cuenta.</small></span>
+                    ${settingsIcon('chevronRight', { size: 18 })}
+                </button>
+            </div>
+        </div>
+    `);
+
     const appearancePanel = page('appearance', `
         <div class="stg-m3-section">
             <div class="stg-m3-section-title">Tema de Ajustes</div>
@@ -552,6 +582,7 @@ export function SettingsGeneralTab(context) {
     return `
         ${hubHTML}
         ${companyPanel}
+        ${connectionsPanel}
         ${appearancePanel}
         ${attendancePanel}
         ${loansPanel}

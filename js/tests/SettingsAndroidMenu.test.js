@@ -93,7 +93,8 @@ describe('SettingsNavigationModel — modelo puro y buscador', () => {
 
     test.each([
         ['encargados', 'general', 'company', 'settings-mini-operators-btn'],
-        ['supabase', 'data', 'storage', 'settings-supabase-btn']
+        ['supabase', 'general', 'connections', 'settings-supabase-btn'],
+        ['recibir asistencia', 'general', 'connections', 'settings-confirmed-days-btn']
     ])('conserva el acceso a %s desde la búsqueda', (query, tab, section, focusId) => {
         expect(searchSettings(query)).toContainEqual(expect.objectContaining({ tab, section, focusId }));
     });
@@ -140,7 +141,7 @@ describe('Ajustes estilo Android — Hub y subpantallas en General', () => {
         expect(sections).toEqual(GENERAL_SECTION_GROUPS.map(g => g.title));
 
         const rows = [...hub.querySelectorAll('[data-settings-action="open-settings-section"]')].map(el => el.dataset.value);
-        expect(rows).toEqual(['company', 'appearance', 'attendance', 'loans', 'maintenance', 'app']);
+        expect(rows).toEqual(['company', 'connections', 'appearance', 'attendance', 'loans', 'maintenance', 'app']);
 
         expect(hub.querySelector('[data-settings-action="open-voice-settings"]')).not.toBeNull();
         expect(hub.textContent).toContain('Constructora Horizonte');

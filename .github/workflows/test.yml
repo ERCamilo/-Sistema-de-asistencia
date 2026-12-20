@@ -66,6 +66,11 @@ jobs:
       - name: Production build
         run: npm run build
 
+      - name: Verify worksite linking, updates and attendance in Chromium
+        env:
+          CHROMIUM_PATH: /usr/bin/google-chrome
+        run: node scripts/check-sa-connections.cjs
+
       - name: Select Run 05 Chromium checks
         id: run05
         env:

@@ -179,7 +179,6 @@ describe('RevisionesImportService', () => {
             employees,
             positions,
             attendance,
-            overwriteExisting: false
         });
 
         expect(plan.toApply).toHaveLength(2);
@@ -208,14 +207,14 @@ describe('RevisionesImportService', () => {
         expect(plan.blockedClosed).toHaveLength(1);
         expect(plan.unmatched).toHaveLength(1);
 
-        // Con overwriteExisting=true, el conflicto pasa a toApply (pero el periodo cerrado sigue bloqueado)
+        // Solo la jornada elegida puede usar un puesto explícito.
         const planOverwrite = planRevisionesImport({
             days,
             cierres,
             employees,
             positions,
             attendance,
-            overwriteExisting: true
+            decisions: new Map([['emp-1-2026-12-11', { action: 'remote', positionId: 'pos-a' }]])
         });
         expect(planOverwrite.toApply).toHaveLength(3);
         expect(planOverwrite.conflicts).toHaveLength(0);
@@ -230,7 +229,7 @@ describe('RevisionesImportService', () => {
         };
         const invalidateEmployeeStats = jest.fn();
         const buildAttendanceIndex = jest.fn();
-        const saveApplicationData = jest.fn(async () => {});
+        const saveApplicationData = jest.fn(async () => ({ localOk: true }));
         const stampAttendanceWrite = jest.fn((rec, now) => ({ ...rec, updatedAt: now }));
 
         const plan = planRevisionesImport({
@@ -241,7 +240,8 @@ describe('RevisionesImportService', () => {
                     estado: 'verificado',
                     ausencia: false,
                     horasNormales: 8,
-                    horasExtraAutorizadas: 1
+                    horasExtraAutorizadas: 1,
+                    positionHours: [{ positionId: 'pos-a', hours: 8, overtimeHours: 1 }]
                 }
             ],
             employees,
@@ -277,6 +277,93 @@ describe('RevisionesImportService', () => {
         });
         expect(invalidateEmployeeStats).toHaveBeenCalledWith('emp-1');
         expect(buildAttendanceIndex).toHaveBeenCalledWith('2026-12-12');
+        expect(saveApplicationData).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('Conciliación de la obra activa', () => {
+    const scope = { enabled: true, defaultProjectId: 'local', projectId: 'local' };
+    const date = '2026-12-10';
+    const key = 'a-' + date;
+    const split = positionId => ({ positionId, hours: 8, overtimeHours: 0 });
+    const day = { saEmployeeId: 'servidor', origenEmployeeId: 'a', fecha: date,
+        estado: 'verificado', horasNormales: 8, horasExtra: 1, horasExtraAutorizadas: 0,
+        positionHours: [split('p2')] };
+    const data = () => ({
+        employees: [{ id: 'a', name: 'Ana', positions: ['p1','p2'] }, { id: 'b', name: 'Beto', positions: ['p1'] },
+            { id: 'c', name: 'Carmen', positions: ['p2'], projectId: 'otra' }],
+        positions: [{ id: 'p1', name: 'Pintura' }, { id: 'p2', name: 'Electricidad' }],
+        attendance: { [key]: { employeeId: 'a', date, projectId: 'local', present: true, selectedPosition: 'p1',
+            hoursWorked: 8, overtimeHours: 0, positionHours: [split('p1')], notes: 'Revisar', noteCard: { title: 'Informe' } } },
+        scope, localClosures: [], days: [day]
+    });
+    const useRemote = new Map([[key,{action:'remote'}]]);
+
+    test('mismas horas en otro puesto, alias recordado y decisión por jornada', () => {
+        const args = data();
+        expect(planRevisionesImport(args)).toMatchObject({ conflicts: [{ key }], toApply: [] });
+        expect(planRevisionesImport({ ...args, decisions: new Map([[key,{ action: 'local' }]]) }))
+            .toMatchObject({ kept: [{ key }], toApply: [], conflicts: [] });
+        args.days = [{ ...day, nota: 'Nota revisada' }];
+        const plan = planRevisionesImport({ ...args, decisions: useRemote });
+        expect(plan.toApply[0].record).toMatchObject({ employeeId: 'a', projectId: 'local', selectedPosition: 'p2',
+            hoursWorked: 8, overtimeHours: 0, notes: 'Revisar | Nota revisada', noteCard: { title: 'Informe' } });
+        args.attendance[key] = plan.toApply[0].record;
+        expect(planRevisionesImport(args).unchanged).toHaveLength(1);
+    });
+
+    test.each([null, [split('inexistente')], [{ ...split('p2'), hours: 7 }], [split('p1'),split('p1')]])(
+        'un reparto ambiguo o incorrecto requiere elegir un puesto asignado (%j)', positionHours => {
+            const args = { ...data(), days: [{ ...day, positionHours }], attendance: {} };
+            for (const positionId of [undefined, 'ajeno']) {
+                const plan = planRevisionesImport({ ...args, decisions: new Map([[key,{action:'remote',positionId}]]) });
+                expect(plan.conflicts[0].needsPosition).toBe(true);
+                expect(plan.toApply).toHaveLength(0);
+            }
+            const plan = planRevisionesImport({ ...args, decisions: new Map([[key,{action:'remote',positionId:'p1'}]]) });
+            expect(plan.toApply[0].record.positionHours).toEqual([split('p1')]);
+        });
+
+    test('Mini en un puesto diferente al único asignado en SA necesita una decisión aunque coincidan las horas', () => {
+        const args = { ...data(), days: [{ ...day, origenEmployeeId: 'b', positionHours: null, puestosMini: [{ id: 'p2' }] }] };
+        expect(planRevisionesImport(args)).toMatchObject({ toApply: [], conflicts: [{ needsPosition: true }] });
+    });
+
+    test('excluye pendientes, rechazadas sin ausencia y horas no aprobadas o inválidas', () => {
+        for (const change of [{estado:'pendiente'}, {estado:'rechazado'}, {horasNormales:-1},
+            {horasExtraAutorizadas:1, extraAutorizada:false}, {horasNormales:24, horasExtraAutorizadas:1},
+            {fecha:'2026-02-30'}, {ausencia:true}]) {
+            const result = planRevisionesImport({ ...data(), days: [{ ...day, ...change }], decisions: useRemote });
+            expect(result.toApply).toHaveLength(0);
+            expect(result.skippedRejected).toHaveLength(1);
+        }
+    });
+
+    test('una ficha de otra obra, una clave ocupada, un duplicado y un cierre no pueden reemplazar una jornada', () => {
+        const args = data();
+        expect(planRevisionesImport({ ...args, days: [{ ...day, origenEmployeeId: 'c' }] }).unmatched).toHaveLength(1);
+        expect(() => planRevisionesImport({ ...args, days: [day, day] })).toThrow('dos registros');
+        args.attendance[key].projectId = 'otra';
+        expect(planRevisionesImport({ ...args, decisions: useRemote }).unmatched).toHaveLength(1);
+        args.localClosures.push({ periodStart: date, periodEnd: date, status: 'closed' });
+        expect(planRevisionesImport({ ...args, decisions: useRemote }).blockedClosed).toHaveLength(1);
+    });
+
+    test('si falla el guardado, restaura el registro anterior y elimina las altas de varias fechas', async () => {
+        const args = data();
+        const original = args.attendance[key];
+        args.days.push({ ...day, fecha: '2026-12-11' });
+        const plan = planRevisionesImport({ ...args, decisions: useRemote });
+        const saveApplicationData = jest.fn(async () => ({ localOk: false }));
+        const deps = { state: args, batchSetState: cb => cb(), invalidateEmployeeStats: jest.fn(),
+            buildAttendanceIndex: jest.fn(), saveApplicationData };
+        await expect(applyRevisionesImportPlan(plan, { deps })).rejects.toThrow('guardar');
+        expect(saveApplicationData).toHaveBeenCalledWith(expect.objectContaining({
+            dateKeys: [date,'2026-12-11'], attendanceScope: scope, immediate: true, requireLocalSuccess: true
+        }));
+        expect(args.attendance).toEqual({ [key]: original });
+        args.attendance[key].hoursWorked = 5;
+        await expect(applyRevisionesImportPlan(plan, { deps })).rejects.toThrow('cambió');
         expect(saveApplicationData).toHaveBeenCalledTimes(1);
     });
 });

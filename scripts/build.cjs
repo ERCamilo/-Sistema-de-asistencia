@@ -104,7 +104,7 @@ const FEATURE_CSS = {
     personnel: ['personnel'],
     payroll: ['payroll-redesign'],
     loans: ['loan-account'],
-    settings: ['settings', 'nfc-test'],
+    settings: ['settings', 'sa-connections', 'nfc-test'],
     'voice-notes': ['voice-mvp', 'notes-center', 'voice-settings'],
     pettycash: ['pettycash-camera', 'pettycash-screen']
 };

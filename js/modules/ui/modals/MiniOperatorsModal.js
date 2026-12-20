@@ -13,20 +13,6 @@ import { html, safeJoin } from '../../utils/SafeHtml.js';
 import { APP_CONFIG } from '../../config/Config.js';
 import { saApiClient, accesoApiClient } from '../../services/SaApiClient.js';
 
-function readStoredBinding(origenSaId) {
-    if (!origenSaId || typeof localStorage === 'undefined') return null;
-    try {
-        const raw = localStorage.getItem(`sa_supabase_binding_v1:${origenSaId}`);
-        if (!raw) return null;
-        const parsed = JSON.parse(raw);
-        return parsed && typeof parsed.targetProjectId === 'string' && parsed.targetProjectId.trim()
-            ? parsed
-            : null;
-    } catch {
-        return null;
-    }
-}
-
 function buildMiniInviteUrl(code, baseUrl = APP_CONFIG.MINI_APP_URL) {
     const cleanBase = String(baseUrl || 'https://miniasist.erlin.do').replace(/\/+$/, '');
     return `${cleanBase}/?miniInvite=${encodeURIComponent(String(code || '').trim())}`;
@@ -46,6 +32,8 @@ function formatDateShort(iso) {
 export class MiniOperatorsModal {
     constructor({
         saProjectId,
+        projectName = null,
+        observe = null,
         currentUserUid = null,
         currentUserName = null,
         client = saApiClient,
@@ -53,11 +41,9 @@ export class MiniOperatorsModal {
         miniAppUrl = APP_CONFIG.MINI_APP_URL,
         notify = null
     } = {}) {
-        const rawId = saProjectId ? String(saProjectId).trim() : '';
-        const binding = readStoredBinding(rawId);
-        this.origenSaId = rawId;
-        this.saProjectId = binding?.targetProjectId || rawId;
-        this.projectDisplayName = binding?.nombre || this.saProjectId;
+        this.saProjectId = String(saProjectId || '').trim();
+        this.projectDisplayName = projectName || this.saProjectId;
+        this.observe = observe;
 
         this.currentUserUid = currentUserUid ? String(currentUserUid).trim() : null;
         this.currentUserName = currentUserName ? String(currentUserName).trim() : null;
@@ -82,11 +68,13 @@ export class MiniOperatorsModal {
     open() {
         this.modal = new Modal({
             title: 'Encargados de Mini',
+            onClose: () => this.unsubscribe?.(),
             subtitle: this.projectDisplayName ? `Obra: ${this.projectDisplayName}` : 'Sin obra activa',
             size: 'large',
             content: this._buildMarkup()
         });
         this.modal.open();
+        this.unsubscribe = this.observe?.(() => this.modal.close());
         this._bindEvents();
         if (this.saProjectId) {
             this.loadOperators();
