@@ -2508,3 +2508,25 @@
     }
 }
 }
+
+dialog.backup-library {
+    box-sizing: border-box;
+    width: min(95vw, 620px);
+    max-height: 88dvh;
+    overflow: auto;
+    overflow-wrap: anywhere;
+    background: var(--panel, #242424);
+    color: var(--text, #fafafa);
+    border: 1px solid var(--border, #484848);
+    border-radius: 18px;
+    padding: 20px;
+    line-height: 1.45;
+}
+.backup-library::backdrop { background: #000a; }
+.backup-library h2 { font-size: 1.2rem; margin: 0; }
+.backup-library p { margin: 12px 0; }
+.backup-library .backup-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 0; }
+.backup-library .backup-row > :first-child { flex: 1 1 185px; }
+.backup-library [data-list] .backup-row { border-top: 1px solid var(--border, #484848); }
+.backup-library button { min-height: 44px; width: auto; }
+.backup-library [data-preview] button { margin: 4px 6px 4px 0; }

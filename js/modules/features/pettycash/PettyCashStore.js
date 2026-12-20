@@ -109,7 +109,7 @@ function clearScheduledFlushMirror() {
 export const PettyCashStore = {
 
     /** Carga las 3 colecciones desde IndexedDB. */
-    async loadLocal() {
+    async loadLocal({ strict = false } = {}) {
         try {
             const [projects, periods, movements] = await Promise.all([
                 indexedDBService.getAll(STORE.projects),
@@ -118,6 +118,7 @@ export const PettyCashStore = {
             ]);
             return { projects: projects || [], periods: periods || [], movements: movements || [] };
         } catch (e) {
+            if (strict) throw e;
             console.warn('⚠️ PettyCashStore.loadLocal:', e);
             return { projects: [], periods: [], movements: [] };
         }
