@@ -192,7 +192,7 @@ function comparison(s) {
         ${visible.length ? html`<div class="sc-table">
             <div class="sc-labels"><span>SA · Local</span><span>Supabase</span><span>Resultado</span></div>
             ${visible.slice(page * 30, page * 30 + 30).map(row => rowView(s, row))}
-        </div>` : html`<p>El personal coincide en ambas obras.</p>`}
+        </div>` : html`<p>${s.review.identitiesOnly ? 'Los nombres y números coinciden en ambas obras.' : 'El personal coincide en ambas obras.'}</p>`}
         ${maxPage > 0 ? html`<div class="sc-split">
             <button type="button" data-page="${page - 1}" ${disabled(page === 0)}>Anterior</button>
             <small>${page + 1} de ${maxPage + 1}</small>
@@ -257,7 +257,9 @@ export function renderConnections(s) {
         ${ready && !s.problem ? pending ? html`<div class="sc-stack"><h3>Solicitud en Revisiones</h3>
             <p>El vínculo queda pendiente hasta que se comprueben las fichas. Cuando se apruebe, pulsa Actualizar estado.</p></div>`
             : s.screen === 'readonly' ? html`<div class="sc-stack">
-                <p role="status" class="sc-notice sc-warn">Solo lectura. Puedes comparar el personal mientras se actualiza el servidor de Conexiones.</p>
+                <p role="status" class="sc-notice sc-warn">Solo lectura. ${s.review.identitiesOnly
+                    ? 'Se comparan solo nombres y números de ficha. Los puestos y el estado del personal no están disponibles.'
+                    : 'Puedes comparar el personal mientras se actualiza el servidor de Conexiones.'}</p>
                 ${comparison(s)}
                 <div class="sc-actions"><button type="button" data-con="back">${icon('arrowLeft')} Volver</button></div>
             </div>` : s.screen === 'home' ? home(s) : s.screen === 'options' ? options(s)

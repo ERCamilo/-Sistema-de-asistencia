@@ -200,6 +200,39 @@ test('un rechazo de acceso nunca activa la lectura de compatibilidad', async () 
     expect(api.saveConnection).not.toHaveBeenCalled();
 });
 
+test('si Revisiones no responde, el propietario puede comparar números y nombres sin inferir puestos', async () => {
+    const { api } = await setup({ linked: true });
+    api.inspectConnection.mockRejectedValueOnce(Object.assign(new Error(), { code: 'ACCION_DESCONOCIDA' }));
+    api.listLinkRequests.mockResolvedValueOnce([{ estado: 'aprobada', origenSaId: 'source', saProjectId: 'target', mapeoEmpleados: [pair] }]);
+    modal.revisionClient = { request: jest.fn().mockRejectedValue(Object.assign(new Error(), { code: 'NETWORK_ERROR' })) };
+    api.request = jest.fn().mockResolvedValue({
+        empleados: [{ employee_id: 'B', nombre: 'Ana', numero: '1', visibilidad: { ver_horas: true } }]
+    });
+    await modal.handlePublish();
+    expect(api.request).toHaveBeenCalledWith('employee_access', { sa_project_id: 'target' }, { signal: modal.signal });
+    expect(document.body.textContent).toContain('solo nombres y números');
+    expect(document.body.textContent).toContain('Los nombres y números coinciden');
+    command('filter');
+    expect(document.body.textContent).toContain('#1 · Ana');
+    expect(document.body.textContent).not.toMatch(/Datos distintos|Sin puesto|Pintor/);
+    expect(JSON.stringify(modal.review)).not.toMatch(/visibilidad|ver_horas/);
+    expect(document.querySelector('[data-pair], [data-con="continue"]')).toBeNull();
+    expect(api.saveConnection).not.toHaveBeenCalled();
+});
+
+test.each([
+    ['admin', 'NO_AUTORIZADO'], ['admin', 'AUTH_CHANGED'], ['revisor', 'NETWORK_ERROR']
+])('no consulta la lista de propietario para %s con %s', async (role, code) => {
+    const { api } = await setup({ role });
+    api.inspectConnection.mockRejectedValueOnce(Object.assign(new Error(), { code: 'ACCION_DESCONOCIDA' }));
+    modal.revisionClient = { request: jest.fn().mockRejectedValue(Object.assign(new Error('No se pudo consultar'), { code })) };
+    api.request = jest.fn();
+    await modal.handlePublish();
+    expect(document.querySelector('[role="alert"]').textContent).toContain('No se pudo consultar');
+    expect(api.request).not.toHaveBeenCalled();
+    expect(api.saveConnection).not.toHaveBeenCalled();
+});
+
 test('una conexión con permisos insuficientes no habilita acciones', () => {
     expect(() => connectionFor([{ sa_project_id: 'target', origenes: ['source'], rol: 'lector' }], 'source')).toThrow('cuenta');
 });

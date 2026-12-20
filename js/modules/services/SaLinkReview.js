@@ -28,21 +28,40 @@ export async function requireConnection(api, origin, signal) {
     return project;
 }
 
+async function readLegacyRoster(api, revision, project, signal) {
+    const params = { sa_project_id: project.sa_project_id };
+    try {
+        const employees = await revision.request('list_roster', params, { signal });
+        return { employees, identitiesOnly: false };
+    } catch (error) {
+        // Algunas versiones de Revisiones solo admiten su propio dominio.
+        // La consulta de SA exige al propietario y no incluye los puestos.
+        if (error.code !== 'NETWORK_ERROR' || signal?.aborted || project.rol !== 'admin') throw error;
+        const data = await api.request('employee_access', params, { signal });
+        const employees = Array.isArray(data?.empleados) && data.empleados.map(e => ({
+            employee_id: e?.employee_id, name: text(e?.nombre), number: text(e?.numero)
+        }));
+        return { employees, identitiesOnly: true };
+    }
+}
+
 // Un despliegue escalonado puede dejar la API anterior en servicio.
 // Usa sus permisos de lectura y no generes una versión que permita escribir.
 export async function readOnlyComparison({ api, revision, local, project, signal }) {
     const target = project.sa_project_id;
-    const [employees, history] = await Promise.all([
-        revision.request('list_roster', { sa_project_id: target }, { signal }),
-        api.listLinkRequests({ saProjectId: target, signal })
-    ]);
-    if (!Array.isArray(employees) || employees.some(e => !e?.employee_id) || !Array.isArray(history)) {
+    const history = await api.listLinkRequests({ saProjectId: target, signal });
+    const { employees, identitiesOnly } = await readLegacyRoster(api, revision, project, signal);
+    if (!Array.isArray(employees) || employees.some(e => !e?.employee_id || !text(e.name) || !text(e.number)) || !Array.isArray(history)) {
         throw new Error('No se pudo comprobar el personal de Supabase.');
     }
     const aliases = history.filter(r => r.saProjectId === target && r.origenSaId === local.saProjectId &&
         ['aprobada', 'aplicada_directa'].includes(r.estado)).reverse().flatMap(r => r.mapeoEmpleados || []);
     const { personal } = buildConnectionChanges(local, { saProjectId: target }, 'vincular', {});
-    return { rows: compareEmployees(personal?.employees || [], employees, aliases) };
+    const people = personal?.employees || [];
+    if (!identitiesOnly) return { rows: compareEmployees(people, employees, aliases) };
+    const identities = people.map(({ saEmployeeId, name, number }) => ({ saEmployeeId, name, number }));
+    const rows = compareEmployees(identities, employees, aliases);
+    return { identitiesOnly, rows: rows.map(row => ({ ...row, localDetail: '', remoteDetail: '' })) };
 }
 
 export function assertComparison(remote, origin, id, linked) {

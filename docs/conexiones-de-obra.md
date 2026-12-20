@@ -22,7 +22,7 @@ Pulsa **Actualizar obra**, marca los bloques deseados y revisa el resumen. Para 
 - **Nombre de la obra** permite al administrador cambiar el nombre en Supabase cuando difiere del de SA.
 - **Sueldos y préstamos** requieren permisos de administrador y están desmarcados al abrir. Incluyen tarifas por hora y día, capital e interés pendientes, pagos acumulados, estado y nota del préstamo. Los datos financieros se guardan en tablas privadas. Omitir un préstamo conserva su registro.
 
-Si aparece **Solo lectura**, puedes comparar fichas. Hace falta actualizar el servidor de Conexiones para guardar el vínculo o los cambios.
+Si aparece **Solo lectura**, puedes comparar fichas. Hace falta actualizar el servidor de Conexiones para guardar el vínculo o los cambios. Si Revisiones no responde y eres propietario, SA puede mostrar una comparación limitada a nombres y números. El aviso indica cuándo se excluyen los puestos y el estado del personal.
 
 ## Recibir asistencia
 
