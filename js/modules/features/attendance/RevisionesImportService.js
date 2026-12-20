@@ -66,7 +66,27 @@ function sameDay(a, b, jobs) {
         && splitKey(a, jobs) === splitKey(b, jobs);
 }
 
-function candidate(item, chosen, scope) {
+// Si Revisiones no desglosa las horas, la elección de puesto solo vale para
+// esta obra, ficha, fecha y decisión. Nunca autoriza otra escritura.
+function positionReviewKey(item, projectId, positionId) {
+    const { day, jobs, employeeId, date } = item;
+    if (!projectId || !day.saEmployeeId || !day.decididoEn || !Number.isFinite(Date.parse(day.decididoEn))
+        || !positionId || !jobs.some(job => idOf(job) === positionId)
+        || (day.positionHours != null && (!Array.isArray(day.positionHours) || day.positionHours.length))) return null;
+    const hints = day.puestosMini?.map(pos => [idOf(pos?.id), jobName(pos?.name)]) || [];
+    return JSON.stringify([projectId, day.saEmployeeId, employeeId, date, day.decididoEn,
+        day.estado, day.horasNormales, day.horasExtraAutorizadas ?? 0, hints, positionId]);
+}
+
+function alreadyImported(item, projectId) {
+    const { existing, record, jobs } = item;
+    if (!item.needsPosition) return sameDay(existing, record, jobs);
+    if (!existing?.positionReviewKey ||
+        existing.positionReviewKey !== positionReviewKey(item, projectId, existing.selectedPosition)) return false;
+    return sameDay(existing, { ...record, selectedPosition: existing.selectedPosition }, jobs);
+}
+
+function candidate(item, chosen, scope, projectId) {
     const { day, employee, existing, jobs, date } = item;
     const absence = day.ausencia === true;
     const regular = absence ? 0 : hours(day.horasNormales);
@@ -81,9 +101,11 @@ function candidate(item, chosen, scope) {
     item.needsPosition = !parts;
     const selected = jobs.find(p => idOf(p) === chosen?.positionId);
     const positionHours = parts || (selected ? [{ positionId: idOf(selected), hours: regular, overtimeHours: extra }] : []);
+    const confirmation = !parts && selected && chosen?.action === 'remote' && positionReviewKey(item, projectId, idOf(selected));
     return {
         ...noteFields,
         ...(scope?.enabled ? { projectId: scope.projectId } : {}),
+        ...(confirmation ? { positionReviewKey: confirmation } : {}),
         employeeId: employee.id, date, present: !absence, hoursWorked: regular, overtimeHours: extra,
         selectedPosition: positionHours[0]?.positionId || null, positionHours,
         multiPosition: positionHours.length > 1, deletedAt: null,
@@ -93,7 +115,7 @@ function candidate(item, chosen, scope) {
 
 export function planRevisionesImport({
     days = [], cierres = [], localClosures = [], employees = [], positions = [], attendance = {},
-    scope = null, decisions = new Map()
+    scope = null, reviewProjectId = null, decisions = new Map()
 } = {}) {
     const inScope = item => item && item.deletedAt == null && entityInScope(item, scope);
     const employeeById = new Map(employees.filter(inScope).map(emp => [idOf(emp), emp]));
@@ -127,10 +149,10 @@ export function planRevisionesImport({
         item.before = stamp(existing);
         item.jobs = (employee.positions || []).map(id => positionById.get(idOf(id))).filter(Boolean);
         const decision = decisions.get(key);
-        item.record = candidate(item, decision, scope);
+        item.record = candidate(item, decision, scope, reviewProjectId);
         if (!item.record) {
             plan.skippedRejected.push(item);
-        } else if (!item.needsPosition && sameDay(existing, item.record, item.jobs)) {
+        } else if (alreadyImported(item, reviewProjectId)) {
             plan.unchanged.push(item);
         } else if (existing || item.needsPosition) {
             plan.review.push(item);

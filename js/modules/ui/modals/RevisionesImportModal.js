@@ -222,6 +222,7 @@ export class RevisionesImportModal {
     _plan() {
         this.plan = planRevisionesImport({
             ...this.local, cierres: this.response.cierres, decisions: this.choices,
+            reviewProjectId: this.response.saProjectId,
             days: this._remaining(this.response.dias)
         });
     }

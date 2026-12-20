@@ -60,6 +60,7 @@ const historicalKey = 'A-2026-02-10';
 await indexedDBService.batchUpdate('attendance', [{key:historicalKey,...state.attendance[historicalKey]}]);
 stateManager.batchSetState(raw=>{raw.attendance={};});
 window.stateFixture=state;
+window.releaseAttendance=()=>stateManager.batchSetState(raw=>{raw.attendance={};});
 window.readBack=()=>indexedDBService.getAll('attendance');
 const context={state,icons:{get:()=>'',getAvailableSets:()=>['unicode']},holidayService:new HolidayService(state),currentUser:auth.currentUser};
 initSettingsUI(context);
@@ -68,7 +69,7 @@ ${openers.replaceAll("import('./modules/", "import('/js/modules/")}
 window.ready=true;
 </script></body></html>`;
 
-function fakeApi() {
+function fakeApi(width) {
     const p = {sa_project_id:'target',nombre:'Los Pinos · Etapa II',empresa:'Constructora Ejemplo',rol:'admin',
         origenes:[],conteos:{empleados:2,tarjetas:2,dias_pendientes:1},vinculaciones_pendientes:0};
     let pairs=[], employees=[{employee_id:'B',name:'Ana Campos',number:'1',position:'Albañil'},
@@ -89,7 +90,8 @@ function fakeApi() {
         if(b.action==='pull_confirmed_days'){
             return {saProjectId:'target',desde:b.desde,hasta:b.hasta,huella:'fixture',cierres:[],dias:[
                 {saEmployeeId:'B',origenEmployeeId:'A',fecha:'2026-02-10',estado:'editado',horasNormales:8,horasExtraAutorizadas:0,
-                    positionHours:[{positionId:'q',hours:8,overtimeHours:0}],nota:'Trabajo en carpintería'},
+                    decididoEn:'2026-02-11T12:00:00Z',puestosMini:[{id:'q',name:'Carpintero'}],
+                    positionHours:width===360?null:[{positionId:'q',hours:8,overtimeHours:0}],nota:'Trabajo en carpintería'},
                 {saEmployeeId:'C',fecha:'2026-02-11',estado:'verificado',horasNormales:7,horasExtraAutorizadas:0}
             ]};
         }
@@ -259,7 +261,9 @@ async function run({ apiFactory = fakeApi, widths = [320, 360, 1280], screenshot
                     assert.ok(await page.$('[data-rev-choice]'));
                     assert.ok(await page.$('[data-rev-apply]:disabled'));
                 }
-                await page.select('[data-rev-choice]','remote');
+                const needsJob=await page.$('[data-rev-choice] option[value="job:q"]');
+                if(apiFactory===fakeApi)assert.equal(Boolean(needsJob),width===360);
+                await page.select('[data-rev-choice]',needsJob?'job:q':'remote');
                 await click('[data-rev-apply]');
                 await page.waitForFunction(n=>document.querySelector('.sa-connect .sc-ok[role=status]')?.textContent ===
                     'Jornadas guardadas en SA · '+n,{},width<600?1:2);
@@ -272,6 +276,20 @@ async function run({ apiFactory = fakeApi, widths = [320, 360, 1280], screenshot
                     [row.employeeId, row.date, row.projectId, row.selectedPosition, row.hoursWorked]
                 ).sort((a,b) => a[0].localeCompare(b[0])));
                 assert.deepEqual(written, [['A','2026-02-10','source','q',8], ['C','2026-02-11','source','p',7]]);
+                if(needsJob){
+                    // Tras cerrar y liberar el historial, SA vuelve a leer el puesto elegido desde IndexedDB.
+                    assert.ok(await page.evaluate(async()=> (await window.readBack()).find(r=>r.employeeId==='A')?.positionReviewKey));
+                    await click(layer+' [data-modal-close]');
+                    await page.waitForSelector('.sa-connect-layer',{hidden:true});
+                    await page.evaluate(()=>window.releaseAttendance());
+                    await click('#settings-supabase-btn');
+                    await click(layer+' [data-con="receive"]');
+                }
+                await click('[data-rev-fetch]');
+                await wait('[data-rev-results] .sc-stats');
+                const counts=await page.$$eval('[data-rev-results] .sc-stats strong',els=>els.map(el=>el.textContent));
+                assert.deepEqual(counts,['0','0','2'],'La misma consulta debe reconocer ambas jornadas ya conciliadas');
+                assert.ok(await page.$('[data-rev-apply]:disabled'));
                 assert.deepEqual(errors,[]);
                 console.log('OK · vincular, reabrir, actualizar e importar · '+width+'px');
             } catch(error) {

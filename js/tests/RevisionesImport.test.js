@@ -1,5 +1,6 @@
 import { SaApiClient, SaApiError } from '../modules/services/SaApiClient.js';
 import { planRevisionesImport, applyRevisionesImportPlan } from '../modules/features/attendance/RevisionesImportService.js';
+import { Attendance } from '../modules/features/attendance/Attendance.js';
 
 describe('SaApiClient', () => {
     test('envía Authorization Bearer y acción pull_confirmed_days', async () => {
@@ -298,6 +299,33 @@ describe('Conciliación de la obra activa', () => {
         scope, localClosures: [], days: [day]
     });
     const useRemote = new Map([[key,{action:'remote'}]]);
+
+    test('el puesto elegido se recuerda al recargar solo para la misma revisión sin reparto', () => {
+        const input = data();
+        const reviewed = { ...day, positionHours: null, decididoEn: '2026-12-10T21:04:00Z',
+            puestosMini: [{ id: 'p2', name: 'Electricidad' }] };
+        const args = { ...input, reviewProjectId: 'destino', days: [reviewed] };
+        const decisions = new Map([[key, { action: 'remote', positionId: 'p2' }]]);
+        const chosen = planRevisionesImport({ ...args, decisions }).toApply[0].record;
+        const saved = Attendance.fromJSON(chosen).toJSON();
+        expect(saved.positionReviewKey).toBeTruthy();
+        args.attendance[key] = saved;
+        expect(planRevisionesImport(args)).toMatchObject({ unchanged: [{ key }], conflicts: [], toApply: [] });
+        for (const change of [
+            { decididoEn: '2026-12-10T21:06:00Z' }, { decididoEn: undefined }, { horasNormales: 6 },
+            { saEmployeeId: 'otra' }, { puestosMini: [{ id: 'p1', name: 'Pintura' }] },
+            { positionHours: [split('p1')] }, { positionHours: [split('puesto-ajeno')] }
+        ]) {
+            expect(planRevisionesImport({ ...args, days: [{ ...reviewed, ...change }] }))
+                .toMatchObject({ conflicts: [{ key }], unchanged: [], toApply: [] });
+        }
+        expect(planRevisionesImport({ ...args, reviewProjectId: 'otro' }).conflicts).toHaveLength(1);
+        for (const edit of [{ selectedPosition: 'p1' }, { hoursWorked: 5 }, { positionHours: [split('p1')] }, { deletedAt: 1 }]) {
+            expect(planRevisionesImport({ ...args, attendance: { [key]: { ...saved, ...edit } } }).conflicts).toHaveLength(1);
+        }
+        args.employees[0].positions = ['p1'];
+        expect(planRevisionesImport(args).conflicts).toHaveLength(1);
+    });
 
     test('mismas horas en otro puesto, alias recordado y decisión por jornada', () => {
         const args = data();
