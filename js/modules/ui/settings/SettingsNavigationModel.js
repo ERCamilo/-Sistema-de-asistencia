@@ -609,6 +609,17 @@ export const SETTINGS_SEARCH_ITEMS = Object.freeze([
         keywords: 'supabase publicar respaldo mi asistencia'
     },
     {
+        id: 'private-backups',
+        title: 'Mis copias privadas en Supabase',
+        subtitle: 'Guardar, descargar o recuperar el archivo de todas las obras',
+        category: 'Datos · Almacenamiento',
+        icon: 'cloud',
+        tab: 'data',
+        section: 'storage',
+        focusId: 'settings-private-backups-btn',
+        keywords: 'backup archivo json restaurar copia privada'
+    },
+    {
         id: 'data-health',
         title: 'Salud de datos, duplicados y limpieza',
         subtitle: 'Unir empleados repetidos, obras e historial huérfano',

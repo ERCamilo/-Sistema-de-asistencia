@@ -35,6 +35,7 @@ export const APP_CONFIG = {
     // 🪞 Espejo privado de movimientos. Firebase conserva la fuente de verdad.
     PETTY_CASH_MIRROR_URL: "https://odokvayemjbrjgkhbtqj.supabase.co/functions/v1/petty-cash-movement",
     // 🔄 Puente SA ↔ Supabase (Revisiones, NFC y gestión de Mini).
+    BACKUP_STORAGE_URL: 'https://odokvayemjbrjgkhbtqj.supabase.co/functions/v1/sa-backups',
     SA_API_URL: "https://odokvayemjbrjgkhbtqj.supabase.co/functions/v1/sa-api",
     REVISION_API_URL: "https://odokvayemjbrjgkhbtqj.supabase.co/functions/v1/revision-api",
     // ☁️ Publicación de respaldo SA → Supabase (alimenta Revisiones, Mini y NFC).
