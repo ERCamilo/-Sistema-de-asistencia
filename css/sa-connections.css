@@ -91,6 +91,9 @@
     .sa-connect button { transition: background .16s, border-color .16s; }
     .sa-connect > .sc-stack { animation: scEnter .2s ease-out; }
 }
+@media (prefers-reduced-motion: reduce) {
+    .sa-connect-layer .modal-container { transition: none; }
+}
 @media (max-width: 650px) {
     .sc-route, .sc-card-actions { grid-template-columns: 1fr; gap: 9px; }
     .sc-route > div:last-child { padding-left: 15px; }

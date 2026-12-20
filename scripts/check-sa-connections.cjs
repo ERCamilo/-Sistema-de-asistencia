@@ -142,12 +142,24 @@ async function run({ apiFactory = fakeApi, widths = [320, 360, 1280], screenshot
             const errors=[];
             const layer='.sa-connect-layer:not([data-modal-closing])';
             const capture=async name=>{
-                await page.evaluate(()=>document.fonts.ready);
-                if(screenshots)await page.evaluate(()=>Promise.all(document.getAnimations().filter(a=>
-                    a.effect.getTiming().iterations!==Infinity).map(a=>a.finished.catch(()=>{}))));
+                // Axe debe medir los colores finales también en CI, sin depender
+                // de que se haya solicitado guardar capturas de pantalla.
+                if(name!=='general')await wait(layer+' .modal-visible');
+                await page.evaluate(async ()=>{
+                    await document.fonts.ready;
+                    await new Promise(requestAnimationFrame);
+                    const pending=document.getAnimations().filter(a=>
+                        a.playState==='running' && a.effect?.getTiming().iterations!==Infinity);
+                    await Promise.allSettled(pending.map(a=>a.finished));
+                });
                 const fit=await page.evaluate(selector=>{
                     const dialog=document.querySelector(selector+' [role="dialog"]');
                     if(!dialog)return true;
+                    const style=getComputedStyle(dialog);
+                    if(style.opacity!=='1')throw new Error('La ventana todavía no es opaca');
+                    if(matchMedia('(prefers-reduced-motion: reduce)').matches && style.transitionDuration!=='0s'){
+                        throw new Error('Conexiones debe respetar la preferencia de movimiento reducido');
+                    }
                     const panel=dialog.querySelector('.modal-body');
                     const rect=dialog.getBoundingClientRect();
                     return panel.scrollWidth<=panel.clientWidth+1 && rect.left>=-1 && rect.right<=innerWidth+1
@@ -160,7 +172,7 @@ async function run({ apiFactory = fakeApi, widths = [320, 360, 1280], screenshot
                     const report=await axe.run(panel,{runOnly:{type:'tag',values:[
                         'wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22a','wcag22aa'
                     ]}});
-                    return report.violations.map(v=>({id:v.id,targets:v.nodes.slice(0,3).map(n=>n.target)}));
+                    return report.violations.map(v=>({id:v.id,targets:v.nodes.slice(0,3).map(n=>[n.target,n.failureSummary])}));
                 },layer);
                 if(violations.length)console.error(name,width,JSON.stringify(violations));
                 assert.deepEqual(violations,[]);
@@ -170,7 +182,7 @@ async function run({ apiFactory = fakeApi, widths = [320, 360, 1280], screenshot
             await page.setRequestInterception(true);
             page.on('request',r=>r.url().startsWith(origin+'/')||r.url().startsWith('data:')?r.continue():r.abort());
             await page.setViewport({width,height:width===320?568:width<600?760:900});
-            await page.emulateMediaFeatures([{name:'prefers-reduced-motion',value:'reduce'}]);
+            await page.emulateMediaFeatures([{name:'prefers-reduced-motion',value:width===360?'no-preference':'reduce'}]);
             const wait=sel=>page.waitForSelector(sel,{visible:true});
             const click=async sel=>{await wait(sel);await page.click(sel);};
             const confirm=()=>click(layer+' [data-con="continue"]:not(:disabled)');
