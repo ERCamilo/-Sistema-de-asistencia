@@ -31,7 +31,7 @@
 .sa-connect .sc-primary { background: var(--mint); color: #10271d; font-weight: 700; }
 .sa-connect .sc-text { color: var(--mint); background: none; border: 0; padding: 5px; min-height: 36px; }
 .sa-connect, .sc-stack, .sc-day, .sc-destinations { display: grid; gap: 14px; }
-.sc-inline, .sc-actions, .sc-split, .sc-counts, .sc-last, .sc-pair {
+.sc-inline, .sc-actions, .sc-split, .sc-counts, .sc-last, .sc-pair, .sc-list p {
     display: flex; gap: 9px; flex-wrap: wrap; align-items: center;
 }
 .sc-split, .sc-last, .sc-list p { justify-content: space-between; }
@@ -105,9 +105,10 @@
     .sc-labels span:last-child { display: none; }
     .sc-row .sc-badge, .sc-dates button { grid-column: 1 / -1; }
     .sc-split { gap: 3px; }
+    .sc-list p { display: grid; grid-template-columns: 100%; gap: 2px; padding: 10px 12px; }
     .sa-connect select { font-size: 16px; }
 }
-@media (max-width: 359px) {
+@media (max-width: 400px) {
     .sc-actions svg, .sc-line span svg { display: none; }
     .sc-actions button { padding: 7px; }
     .sa-connect-layer .modal-header { padding: 10px 16px; }

@@ -10,6 +10,7 @@ const count = (n, singular, plural = singular + 's') => n + ' ' + (n === 1 ? sin
 const people = local => count(local.employees.length, 'empleado') + ' · ' + count(local.positions.length, 'puesto');
 const leaders = items => count(items.length, 'líder', 'líderes');
 const amount = value => Number(value ?? 0).toLocaleString('es-DO', { maximumFractionDigits: 2 });
+const day = iso => iso.split('-').reverse().join('/');
 const date = stamp => stamp && !Number.isNaN(Date.parse(stamp))
     ? new Date(stamp).toLocaleString('es-DO', { dateStyle: 'medium', timeStyle: 'short' }) : 'Sin envíos anteriores';
 
@@ -125,7 +126,7 @@ function options(s) {
     const rows = [
         ['people', 'Personal, puestos y líderes', people(local) + ' · ' + leaders(local.leaders), !local.employees.length],
         ['calendar', 'Horario y calendario', (local.settings.regularHoursPerDay || 8) + ' h por día · Feriados, jornadas especiales y período de pago'],
-        ['closures', 'Cierres de nómina', local.payrollClosures.length + ' registros · Incluye anulaciones', !local.payrollClosures.length]
+        ['closures', 'Cierres de nómina', count(local.payrollClosures.length, 'registro') + ' · Incluye anulaciones', !local.payrollClosures.length]
     ];
     if (admin && local.projectName && local.projectName !== remote.nombre) {
         rows.push(['name', 'Actualizar nombre de la obra', (remote.nombre || 'Sin nombre') + ' → ' + local.projectName]);
@@ -204,6 +205,8 @@ function preview(s) {
     const { cambios: change } = s.review.payload;
     const update = s.mode === 'actualizar', request = s.mode === 'solicitar';
     const pairs = change.pares?.length ?? 0;
+    const period = change.calendario?.periodo;
+    const specialDays = Object.keys(change.calendario?.jornadas_sa || {}).length;
     const sum = key => amount(change.prestamos.reduce((n, row) => n + row[key], 0));
     const note = request ? 'Se enviará solo el personal. Cuando se apruebe la solicitud en Revisiones, se aplicarán las fichas revisadas.'
         : update ? 'Se conservan las fichas y los préstamos que no estén en este envío.'
@@ -214,15 +217,15 @@ function preview(s) {
         ${update ? html`<div class="sc-list">
             ${change.nombre ? html`<p>Nombre <strong>${s.remote.nombre || 'Sin nombre'} → ${change.nombre}</strong></p>` : ''}
             ${change.estructura ? html`<p>Puestos y líderes <strong>${count(change.estructura.puestos.length, 'puesto')} · ${leaders(change.estructura.lideres)}</strong></p>` : ''}
-            ${change.calendario ? html`<p>Horario <strong>${s.remote.calendario?.jornada_horas != null ? s.remote.calendario.jornada_horas + ' h → ' : ''}${change.calendario.jornada_horas} h al día · ${Object.keys(change.calendario.jornadas_sa || {}).length} jornadas especiales</strong></p>
+            ${change.calendario ? html`<p>Horario <strong>${s.remote.calendario?.jornada_horas != null ? s.remote.calendario.jornada_horas + ' h → ' : ''}${change.calendario.jornada_horas} h al día · ${count(specialDays, 'jornada especial', 'jornadas especiales')}</strong></p>
                 <p>Feriados <strong>${s.remote.calendario?.feriados?.length ?? 0} → ${change.calendario.feriados.length}</strong></p>
-                ${change.calendario.periodo ? html`<p>Período <strong>${change.calendario.periodo.periodLength} días desde ${change.calendario.periodo.periodStart} · Pago ${change.calendario.periodo.payDay}</strong></p>` : ''}` : ''}
-            ${change.cierres ? html`<p>Cierres <strong>${change.cierres.length} registros · ${change.cierres.filter(c => c.status === 'voided').length} anulados</strong></p>` : ''}
-            ${change.sueldos ? html`<p>Sueldos privados <strong>${change.sueldos.length} empleados · ${change.moneda}</strong></p>` : ''}
+                ${period ? html`<p>Período <strong>${count(period.periodLength, 'día')} desde el ${day(period.periodStart)} · Pago el ${day(period.payDay)}</strong></p>` : ''}` : ''}
+            ${change.cierres ? html`<p>Cierres <strong>${count(change.cierres.length, 'registro')} · ${count(change.cierres.filter(c => c.status === 'voided').length, 'anulado')}</strong></p>` : ''}
+            ${change.sueldos ? html`<p>Sueldos privados <strong>${count(change.sueldos.length, 'empleado')} · ${change.moneda}</strong></p>` : ''}
             ${change.prestamos ? html`<p>${count(change.prestamos.length, 'préstamo')} <strong>${change.moneda} ${sum('saldoCapital')} de capital · ${sum('saldoInteres')} de interés pendiente</strong></p>` : ''}
         </div>` : ''}
         ${s.review.rows.length ? comparison(s) : ''}
-        ${pairs ? html`<p class="sc-notice">Se guardarán las equivalencias de ${pairs} fichas para futuros envíos e importaciones.</p>` : ''}
+        ${pairs ? html`<p class="sc-notice">SA recordará ${count(pairs, 'equivalencia')} para futuros envíos e importaciones.</p>` : ''}
         ${s.review.blocked ? html`<p class="sc-notice sc-warn">Hay fichas por resolver. ${s.remote.rol === 'admin'
             ? 'Confirma las coincidencias o corrige los números repetidos en SA.' : 'Pide al administrador que confirme las equivalencias.'}</p>` : ''}
         ${s.mode === 'vincular' && change.personal ? html`<button type="button" class="sc-text" data-con="delegate">Prefiero solicitar revisión en Revisiones</button>` : ''}

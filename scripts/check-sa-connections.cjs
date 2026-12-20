@@ -204,6 +204,7 @@ async function run({ apiFactory = fakeApi, widths = [320, 360, 1280], screenshot
                 assert.ok(await page.$('[data-con="continue"]:disabled'));
                 await capture('compare');
                 await page.select('[data-pair="A"]','B');
+                assert.match(await page.$eval('.sc-notice',el=>el.textContent), /recordará 1 equivalencia /);
                 await confirm();
                 await wait('[data-con="update"]');
                 const link=calls.find(b=>b.action==='save_connection');
@@ -225,6 +226,16 @@ async function run({ apiFactory = fakeApi, widths = [320, 360, 1280], screenshot
                 await confirm();
                 await wait('.sc-list');
                 await capture('update');
+                const summary=await page.$eval('.sc-list',list=>{
+                    const brokenLabels=[...list.querySelectorAll('p')].filter(row=>{
+                        const range=document.createRange();
+                        range.selectNodeContents(row.firstChild);
+                        return range.getClientRects().length>1;
+                    }).map(row=>row.firstChild.textContent.trim());
+                    return {brokenLabels,text:list.textContent};
+                });
+                assert.deepEqual(summary.brokenLabels,[],'Etiquetas partidas al revisar cambios a '+width+'px');
+                assert.match(summary.text,/14 días desde el 01\/02\/2026 · Pago el 14\/02\/2026/);
                 await confirm();
                 await wait('[data-con="receive"]');
                 const update=calls.filter(b=>b.action==='save_connection').at(-1);
