@@ -398,6 +398,7 @@ self.SW_PRECACHE_MANIFEST = [
     "./js/modules/services/AppImageClient.js",
     "./js/modules/services/AppUpdateManager.js",
     "./js/modules/services/AppUpdateWorker.js",
+    "./js/modules/services/AttendanceBackup.js",
     "./js/modules/services/AttendanceCachePruner.js",
     "./js/modules/services/AttendanceCleanup.js",
     "./js/modules/services/AttendanceCleanupRunner.js",

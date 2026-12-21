@@ -8,6 +8,7 @@ import { downloadFirestoreTracking, firestoreTracker } from './modules/services/
 import { connectHeaderNotices, refreshLoanNotices, refreshNotices } from './modules/ui/HeaderMenus.js';
 import { startAppUpdates, availableReleaseVersion, openAvailableRelease } from './modules/ui/AppUpdates.js';
 import { readPayrollClosuresForBackup, payrollClosureRestoreOptions } from './modules/features/payroll/PayrollClosureBackup.js';
+import { readAttendanceForBackup } from './modules/services/AttendanceBackup.js';
 import { beginFullImportIsolation, endFullImportIsolation, resumeSuspendedSaveOptions, beginLocalDataWipe, isLocalDataWipeInProgress } from './modules/services/PersistenceService.js';
 import { installCrossTabDatasetGuard } from './modules/services/CrossTabDatasetGuard.js';
 import FirebaseService from './modules/services/FirebaseService.js';
@@ -5606,10 +5607,10 @@ async function maybeAttachProjectBackup(exportData, strict = false) {
     try { defaultId = localStorage.getItem('asistencia_default_project_id'); } catch (_) { /* stay null */ }
     try { activeId = localStorage.getItem('asistencia_active_project_id'); } catch (_) { /* stay null */ }
     const manifest = buildProjectBackupManifest({
-        employees: state.employees,
-        positions: state.positions,
-        leaders: state.leaders,
-        attendance: state.attendance,
+        employees: exportData.data.employees,
+        positions: exportData.data.positions,
+        leaders: exportData.data.leaders,
+        attendance: exportData.data.attendance,
         projects: projectsForBackup || [],
         projectPayrollConfigs: configsForBackup || [],
         defaultProjectId: defaultId,
@@ -5638,7 +5639,11 @@ function attachPettyCashBackupCoverage(exportData, pettyCashBackup) {
 window.exportData = async function (destination) {
     const deliver = typeof destination?.saveFile === 'function';
     try {
-        const payrollClosures = await readPayrollClosuresForBackup(indexedDBService);
+        const account = auth?.currentUser, owner = getLocalOwnerUid();
+        const [payrollClosures, attendance] = await Promise.all([
+            readPayrollClosuresForBackup(indexedDBService),
+            readAttendanceForBackup(indexedDBService, state)
+        ]);
         // 💵 M3: incluir la caja chica en el backup. Se lee de PettyCashStore
         // (IndexedDB, la verdad durable) y NO de state.pettyCash, que puede
         // no estar cargado si nunca se abrió la pestaña en esta sesión.
@@ -5662,7 +5667,7 @@ window.exportData = async function (destination) {
                 positions: state.positions,
                 employees: state.employees,
                 leaders: state.leaders,
-                attendance: state.attendance,
+                attendance,
                 tempAssignments: state.tempAssignments || [],
                 dayHoursConfig: state.dayHoursConfig || {},
                 ...(pettyCashBackup ? { pettyCash: pettyCashBackup } : {})
@@ -5679,6 +5684,9 @@ window.exportData = async function (destination) {
             console.warn('⚠️ exportData: no se pudo adjuntar manifiesto de proyecto (se exporta sin él):', e);
         }
 
+        if (account !== auth?.currentUser || owner !== getLocalOwnerUid()) {
+            throw new Error('La cuenta cambió. Vuelve a preparar la copia.');
+        }
         // Generar nombre de archivo
         const dateStr = new Date().toISOString().split('T')[0];
         const filename = `backup-${state.settings.companyName.replace(/\s+/g, '-')}-${dateStr}.json`;
