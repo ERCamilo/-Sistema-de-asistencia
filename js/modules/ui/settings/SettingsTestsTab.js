@@ -8,6 +8,7 @@
 import { receiptCameraEnabled } from '../../features/pettycash/PettyCashCameraProfile.js';
 import icons from '../IconSystem.js';
 import { createCameraDiagnostics } from '../../features/pettycash/PettyCashCameraDiagnostics.js';
+import { allowsRevisionesCrossProject } from './DeveloperMode.js';
 import { SettingsNfcReadTestCard } from './NfcReadTest.js';
 import { NfcSettingsFields } from '../../features/nfc/NfcViews.js';
 
@@ -340,6 +341,7 @@ export function SettingsTestsTab(context) {
                 </div>
             </section>
 `;
+    const crossProject = allowsRevisionesCrossProject();
     return `
         <section class="stg-card" aria-labelledby="developer-mode-title" data-developer-mode>
             <h3 id="developer-mode-title">Modo desarrollador</h3>
@@ -348,6 +350,17 @@ export function SettingsTestsTab(context) {
         </section>
         <section class="stg-panel" aria-labelledby="settings-experiments-title">
             <div class="stg-header"><div><h3 id="settings-experiments-title">Funciones en prueba</h3><p>Activa las funciones que quieras probar.</p></div></div>
+            <section class="stg-card" aria-labelledby="mini-excel-test-title">
+                <h3 id="mini-excel-test-title">Importador de asistencia</h3>
+                <label class="stg-switch-row ${crossProject ? 'is-active' : ''}" role="switch" aria-checked="${crossProject}">
+                    <input type="checkbox" id="revisionesCrossProjectTest" ${crossProject ? 'checked' : ''}>
+                    <span class="stg-switch-copy">
+                        <strong>Permitir Excel de otra obra</strong>
+                        <small>Solo en este dispositivo. El importador normal te avisa si los códigos no coinciden. Si confirmas, las horas se guardan en la obra que tienes abierta.</small>
+                    </span>
+                    <span class="stg-switch-track" aria-hidden="true"><span class="stg-switch-handle"></span></span>
+                </label>
+            </section>
             ${experiments}
         </section>
         <section class="stg-panel" aria-labelledby="settings-help-title">
