@@ -1,6 +1,7 @@
 // Release logic: pure data and injected IO, without browser globals.
-const APP_VERSION = '1.7.208';
+const APP_VERSION = '1.7.209';
 const CHANGELOG = [
+    { version: '1.7.209', date: '2026-12-21', title: 'Un lugar para importar documentos de asistencia', items: ['El importador separa Texto, Documento y Conectados. En Texto puedes pegar o borrar con un toque; en Documento puedes arrastrar el Excel de Revisiones o buscarlo.', 'En Configuración → Pruebas puedes permitir un Excel de otra obra en este dispositivo. El importador avisa de la diferencia y solo aplica a la obra abierta después de revisar y confirmar.'] },
     { version: '1.7.208', date: '2026-12-21', title: 'Corrección de archivos Excel', items: ['Corrige el bloqueo al abrir el Excel de Revisiones en Importar asistencia desde Mini, sin cambiar la política de seguridad de SA.'] },
     { version: '1.7.207', date: '2026-12-21', title: 'Importar el Excel de Revisiones', items: ['En Importar asistencia desde Mini → Pegar texto puedes elegir el Excel de Revisiones de la obra activa.', 'Confirma las diferencias con SA por empleado y día. Las horas normales y las extras autorizadas se mantienen separadas.'] },
     { version: '1.7.174', date: '2026-12-17', title: 'Perfil de Google y continuidad de sesión', items: ['El encabezado y Ajustes muestran la foto personalizada de Google. Si Google entrega la silueta azul o el navegador no puede comprobar la imagen, aparecen tus iniciales. También puedes elegir Usar iniciales en Ajustes → Datos.', 'Actualiza Firebase y reutiliza el SDK guardado para abrir la aplicación con el perfil local cuando se corta la conexión.'] },

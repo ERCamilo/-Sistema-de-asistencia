@@ -15,14 +15,14 @@ const maxEmployees = 3000;
 const maxDates = 62;
 
 /** Read only the versioned SA export, without evaluating formulas or importing blanks. */
-export function readRevisionesAttendanceWorkbook(workbook, expectedProject) {
+export function readRevisionesAttendanceWorkbook(workbook, expectedProject, { allowCrossProject = false } = {}) {
     const grid = workbook.getWorksheet('Importar en SA');
     const detail = workbook.getWorksheet('Datos SA');
     if (!grid || !detail) invalid();
     const cell = (sheet, row, col) => sheet.getCell(row, col).value;
     const project = cell(grid, 1, 2);
     if (cell(grid, 1, 1) !== SCHEMA || !idValid(project)) invalid();
-    if (!expectedProject || project !== expectedProject) {
+    if (!idValid(expectedProject) || (project !== expectedProject && !allowCrossProject)) {
         throw new Error('Este Excel no corresponde a la obra abierta en SA.');
     }
     const start = cell(grid, 1, 3), end = cell(grid, 1, 4);
@@ -75,5 +75,5 @@ export function readRevisionesAttendanceWorkbook(workbook, expectedProject) {
     }
     if (details.size) invalid();
     if (!items.length) throw new Error('El Excel no contiene jornadas revisadas con horas para importar.');
-    return { saProjectId: project, items, fromRevisionesExcel: true };
+    return { saProjectId: expectedProject, sourceProjectId: project, items, fromRevisionesExcel: true };
 }

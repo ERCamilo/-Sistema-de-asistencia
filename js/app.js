@@ -72,7 +72,7 @@ import { NfcIntegration } from './modules/features/nfc/NfcIntegration.js';
 import { VoiceMvpUI } from './modules/features/voice/VoiceUI.js';
 import { VoiceSettingsUI } from './modules/features/voice/VoiceSettingsUI.js';
 import { captureVoiceRetentionUpgradeContext, createVoiceRetentionUpgradePrompt, defaultCanShowVoiceRetentionPrompt } from './modules/features/voice/VoiceRetentionUpgradePrompt.js';
-import { isDeveloperMode } from './modules/ui/settings/DeveloperMode.js';
+import { allowsRevisionesCrossProject, isDeveloperMode } from './modules/ui/settings/DeveloperMode.js';
 import { openVoiceAttendanceEmployee } from './modules/features/voice/VoiceAttendanceNavigation.js';
 import { getTotalDue as voiceLoanTotal, generateInstallmentSchedule as voiceLoanSchedule, validateLoanInput as validateVoiceLoan, round2 as roundVoiceMoney } from './modules/features/loans/LoansService.js';
 import { getAccountSummary as voiceAccountSummary } from './modules/features/loans/LoanAccount.js';
@@ -3724,6 +3724,7 @@ window.openMiniAttendanceImport = async () => {
         consolidationStore: miniAttendanceConsolidationStore,
         connectedReviewMode: state.settings?.miniConnectedReviewMode,
         getRevisionesAttendance: () => state.attendance,
+        allowsRevisionesCrossProject,
         guardRevisionesExcel: entityScope?.enabled && saProjectId ? async ({ dates, load, plan }) => {
             const check = async () => {
                 const scope = await getEntityScope();

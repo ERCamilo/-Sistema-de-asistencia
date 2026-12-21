@@ -1,6 +1,15 @@
 {
-  "version": "1.7.208",
+  "version": "1.7.209",
   "changelog": [
+    {
+      "version": "1.7.209",
+      "date": "2026-12-21",
+      "title": "Un lugar para importar documentos de asistencia",
+      "items": [
+        "El importador separa Texto, Documento y Conectados. En Texto puedes pegar o borrar con un toque; en Documento puedes arrastrar el Excel de Revisiones o buscarlo.",
+        "En Configuración → Pruebas puedes permitir un Excel de otra obra en este dispositivo. El importador avisa de la diferencia y solo aplica a la obra abierta después de revisar y confirmar."
+      ]
+    },
     {
       "version": "1.7.208",
       "date": "2026-12-21",

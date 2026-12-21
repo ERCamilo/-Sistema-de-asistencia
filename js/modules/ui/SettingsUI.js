@@ -20,7 +20,7 @@ import { prefersAccountInitials, setAccountInitialsPreference } from './AccountP
 import { SettingsTabCalendar } from './settings/SettingsCalendarTab.js';
 import { SettingsTestsTab } from './settings/SettingsTestsTab.js';
 import { openNfcReadTest } from './settings/NfcReadTest.js';
-import { createVersionTapper, isDeveloperMode, setDeveloperMode, versionTapMessage } from './settings/DeveloperMode.js';
+import { createVersionTapper, isDeveloperMode, setDeveloperMode, setRevisionesCrossProject, versionTapMessage } from './settings/DeveloperMode.js';
 import './onboarding/OnboardingPreview.js';
 import { openSafeModalPreview } from './ModalPreviewGallery.js';
 import { openSafeNotificationPreview } from './NotificationPreviewGallery.js';
@@ -406,6 +406,11 @@ function _toggleAttendanceWatermarkPanel(visible) {
 function _handleSettingsSwitch(target) {
     const row = target.closest('.stg-switch-row');
     if (!row) return;
+    if (target.id === 'revisionesCrossProjectTest') {
+        const requested = target.checked;
+        target.checked = setRevisionesCrossProject(requested);
+        if (target.checked !== requested) window.showNotification?.('No se pudo cambiar la opción de prueba.', 'warning');
+    }
     row.classList.toggle('is-active', target.checked);
     row.setAttribute('aria-checked', target.checked ? 'true' : 'false');
     commitAutoSaveSwitch({ id: target.id, checked: target.checked });

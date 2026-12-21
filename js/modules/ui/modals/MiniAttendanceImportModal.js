@@ -578,13 +578,15 @@ export class MiniAttendanceImportModal {
         confirmImportDates = confirmMiniImportDates,
         connectedReviewMode = 'daily',
         guardRevisionesExcel = null,
-        getRevisionesAttendance = null
+        getRevisionesAttendance = null,
+        allowsRevisionesCrossProject = () => false
     } = {}) {
         this.confirmImportDates = confirmImportDates;
         this.guardRevisionesExcel = guardRevisionesExcel;
         this.getRevisionesAttendance = getRevisionesAttendance;
         this.excelStatus = '';
         this.excelLoading = false;
+        this.allowsRevisionesCrossProject = allowsRevisionesCrossProject;
         // Keep the persisted key: General chooses the review for both entrances.
         // 'daily' reaches the individual reviewer; 'compare' uses the shared list.
         this.connectedReviewMode = connectedReviewMode === 'compare' ? 'compare' : 'daily';
@@ -1048,8 +1050,15 @@ export class MiniAttendanceImportModal {
         const content = this.textComparison && this.stage === 'review' && this.reviewStep === 'automatic'
             ? this.renderConnected()
             : this.stage === 'paste'
-            ? (this.importMode === 'connected' ? this.renderConnected() : this.renderPaste())
+            ? (this.importMode === 'connected' ? this.renderConnected()
+                : this.importMode === 'document' ? this.renderDocument() : this.renderPaste())
             : this.stage === 'setup' ? this.renderSetup() : this.renderReview();
+        if (this.isCrossProjectRevisiones()) {
+            const { sourceProjectId, saProjectId } = this.connectedReview.consolidation;
+            root.append(element('p',
+                `El Excel es de otra obra (${sourceProjectId}). Al confirmar, las horas se guardarán en la obra abierta (${saProjectId}).`,
+                { className: 'mini-import-test-banner', role: 'status' }));
+        }
         root.append(content);
         this.host.replaceChildren(root);
         this.host.scrollLeft = 0;
@@ -1058,6 +1067,7 @@ export class MiniAttendanceImportModal {
     }
 
     async setImportMode(mode) {
+        if (this.excelLoading || !['paste', 'document', 'connected'].includes(mode)) return;
         this.importMode = mode;
         if (mode === 'connected') {
             this.connectedView = 'request';
@@ -1242,7 +1252,8 @@ export class MiniAttendanceImportModal {
     }
 
     async openRevisionesExcel(file) {
-        if (!this.host || this.excelLoading || !this.guardRevisionesExcel || !file) return;
+        if (!this.host || this.excelLoading || !this.guardRevisionesExcel || !file ||
+            this.stage !== 'paste' || this.importMode !== 'document') return;
         const host = this.host;
         this.excelLoading = true;
         this.excelStatus = 'Leyendo el Excel de Revisiones…';
@@ -1253,11 +1264,20 @@ export class MiniAttendanceImportModal {
             }
             await ensureExcelJSLoaded();
             const workbook = new globalThis.ExcelJS.Workbook();
-            await workbook.xlsx.load(await file.arrayBuffer());
-            const consolidation = readRevisionesAttendanceWorkbook(workbook, this.saProjectId);
+            const bytes = typeof file.arrayBuffer === 'function' ? await file.arrayBuffer() : await new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => resolve(reader.result);
+                reader.onerror = () => reject(reader.error);
+                reader.readAsArrayBuffer(file);
+            });
+            await workbook.xlsx.load(bytes);
+            const consolidation = readRevisionesAttendanceWorkbook(workbook, this.saProjectId, {
+                allowCrossProject: this.allowsRevisionesCrossProject()
+            });
             const dates = [...new Set(consolidation.items.map(item => item.workDate))].sort();
             const scoped = await this.guardRevisionesExcel({ dates, load: true });
-            if (this.host !== host || this.stage !== 'paste' || this.importMode !== 'paste') return;
+            if (this.host !== host || this.stage !== 'paste' || this.importMode !== 'document') return;
+            this.assertCrossProjectRevisionesEnabled(consolidation);
             this.excelOriginalRoster = { employees: this.employees, positions: this.positions };
             this.employees = scoped.employees;
             this.positions = scoped.positions;
@@ -1267,7 +1287,10 @@ export class MiniAttendanceImportModal {
             if (this.host === host) this.excelStatus = error?.message || 'No se pudo leer el Excel de Revisiones.';
         } finally {
             this.excelLoading = false;
-            if (this.host === host) this.render();
+            if (this.host === host) {
+                this.render();
+                if (this.stage === 'paste') this.host.querySelector('[data-mini-action="choose-excel"]')?.focus();
+            }
         }
     }
 
@@ -1284,6 +1307,16 @@ export class MiniAttendanceImportModal {
             this.excelOriginalRoster = null;
         }
         this.render();
+    }
+
+    isCrossProjectRevisiones(consolidation = this.connectedReview?.consolidation) {
+        return !!consolidation?.fromRevisionesExcel && consolidation.sourceProjectId !== consolidation.saProjectId;
+    }
+
+    assertCrossProjectRevisionesEnabled(consolidation) {
+        if (this.isCrossProjectRevisiones(consolidation) && !this.allowsRevisionesCrossProject()) {
+            throw new Error('El permiso de prueba para Excel de otra obra está apagado. No se guardó este día.');
+        }
     }
 
     reviewSourceLabel() {
@@ -2057,20 +2090,22 @@ export class MiniAttendanceImportModal {
     }
 
     renderModeTabs() {
-        const tabs = element('div', null, { className: 'mini-import-mode-tabs', dataset: { miniModeTabs: '' } });
-        const connectedBtn = actionButton('Conectados', 'switch-mode-connected');
-        connectedBtn.classList.add('mini-import-mode-btn');
-        if (this.importMode === 'connected') connectedBtn.classList.add('is-active');
-        connectedBtn.dataset.miniMode = 'connected';
-        connectedBtn.addEventListener('click', () => this.setImportMode('connected'));
-
-        const pasteBtn = actionButton('Pegar texto', 'switch-mode-paste');
-        pasteBtn.classList.add('mini-import-mode-btn');
-        if (this.importMode === 'paste') pasteBtn.classList.add('is-active');
-        pasteBtn.dataset.miniMode = 'paste';
-        pasteBtn.addEventListener('click', () => this.setImportMode('paste'));
-
-        tabs.append(pasteBtn, connectedBtn);
+        const tabs = element('div', null, {
+            className: 'mini-import-mode-tabs', dataset: { miniModeTabs: '' },
+            role: 'group', 'aria-label': 'Origen de la asistencia'
+        });
+        for (const [mode, label] of [['paste', 'Texto'], ['document', 'Documento'], ['connected', 'Conectados']]) {
+            const button = actionButton(label, `switch-mode-${mode}`, this.excelLoading);
+            button.classList.add('mini-import-mode-btn');
+            button.classList.toggle('is-active', this.importMode === mode);
+            button.setAttribute('aria-pressed', String(this.importMode === mode));
+            button.dataset.miniMode = mode;
+            button.addEventListener('click', async () => {
+                await this.setImportMode(mode);
+                if (this.importMode === mode) this.host?.querySelector(`[data-mini-mode="${mode}"]`)?.focus();
+            });
+            tabs.append(button);
+        }
         return tabs;
     }
 
@@ -2083,28 +2118,115 @@ export class MiniAttendanceImportModal {
         const label = element('label', 'Pega el reporte de Mini enviado por WhatsApp', { htmlFor: id });
         const textarea = element('textarea', null, {
             id,
-            rows: 10,
+            rows: 8,
             placeholder: 'Pega aquí el reporte copiado desde WhatsApp o la app Mini...',
             value: this.source,
             dataset: { miniSource: '' }
         });
         const analyze = actionButton('Analizar reporte', 'analyze', !this.source.trim());
         analyze.classList.add('mini-import-action-primary');
-        textarea.addEventListener('input', () => {
+        const paste = actionButton('Pegar texto', 'paste-clipboard');
+        const clear = actionButton('Borrar todo', 'clear-text', !this.source);
+        const feedback = element('p', '', { className: 'mini-import-help mini-import-input-feedback', role: 'status' });
+        for (const button of [paste, clear]) button.classList.add('mini-import-action-secondary');
+        const sync = () => {
             this.source = textarea.value;
             analyze.disabled = !this.source.trim();
+            clear.disabled = !this.source;
+            feedback.textContent = '';
+        };
+        textarea.addEventListener('input', sync);
+        paste.addEventListener('click', async () => {
+            const before = textarea.value;
+            paste.disabled = true;
+            try {
+                const text = await navigator.clipboard.readText();
+                if (!textarea.isConnected || textarea.value !== before) return;
+                if (!text.trim()) {
+                    feedback.textContent = 'El portapapeles no contiene texto.';
+                    textarea.focus();
+                    return;
+                }
+                textarea.value = text;
+                sync();
+                feedback.textContent = 'Texto pegado.';
+                textarea.focus();
+            } catch {
+                feedback.textContent = 'El navegador no permitió leer el portapapeles. Pega en el cuadro con Ctrl+V, ⌘+V o con el menú del dispositivo.';
+                textarea.focus();
+            } finally {
+                paste.disabled = false;
+            }
+        });
+        clear.addEventListener('click', () => {
+            textarea.value = '';
+            sync();
+            feedback.textContent = 'Texto borrado.';
+            textarea.focus();
         });
         analyze.addEventListener('click', () => this.analyze());
+        const toolbar = element('div', null, { className: 'mini-import-text-tools' });
+        toolbar.append(paste, clear);
         const footer = element('div', null, { className: 'mini-import-footer mini-import-footer-end' });
         footer.append(analyze);
-        content.append(label, textarea, footer);
-        if (this.guardRevisionesExcel && this.saProjectId) {
-            const excelId = `mini-revisiones-excel-${this.controlId}`;
-            const file = element('input', null, { type: 'file', id: excelId, accept: '.xlsx', disabled: this.excelLoading });
-            file.addEventListener('change', () => void this.openRevisionesExcel(file.files?.[0]));
-            content.append(element('label', 'O importa el Excel de Revisiones', { htmlFor: excelId }), file);
-            if (this.excelStatus) content.append(element('p', this.excelStatus, { role: 'status' }));
-        }
+        content.append(label, toolbar, textarea, feedback, footer);
+        section.append(content);
+        return section;
+    }
+
+    renderDocument() {
+        const section = element('div', null, { className: 'mini-import-document' });
+        section.append(renderTopbar(1, 4, 'Importar asistencia desde Mini', 'Paso 1 · Documento', 'EXCEL', () => this.close()));
+        const content = element('div', null, { className: 'mini-import-content-gutter' });
+        content.append(this.renderModeTabs());
+        const canImport = Boolean(this.guardRevisionesExcel && this.saProjectId);
+        const available = canImport && !this.excelLoading;
+        const drop = element('div', null, { className: 'mini-import-excel-drop' });
+        const title = element('strong', 'Excel de Revisiones');
+        const description = element('p', canImport ? 'Arrastra y suelta el Excel aquí o búscalo en tus documentos.' : 'Abre una obra en SA para importar su Excel.', {
+            id: `mini-excel-description-${this.controlId}`
+        });
+        const file = element('input', null, { type: 'file', accept: '.xlsx', hidden: true, disabled: !available });
+        file.addEventListener('change', () => void this.openRevisionesExcel(file.files?.[0]));
+        const choose = actionButton('Buscar archivo', 'choose-excel', !available);
+        choose.classList.add('mini-import-action-primary');
+        choose.setAttribute('aria-describedby', description.id);
+        choose.addEventListener('click', () => file.click());
+        let dragDepth = 0;
+        drop.addEventListener('dragenter', event => {
+            event.preventDefault();
+            if (available) {
+                dragDepth++;
+                drop.classList.add('is-dragging');
+            }
+        });
+        drop.addEventListener('dragover', event => {
+            event.preventDefault();
+            if (event.dataTransfer) event.dataTransfer.dropEffect = available ? 'copy' : 'none';
+        });
+        drop.addEventListener('dragleave', () => {
+            if (dragDepth > 0) dragDepth--;
+            if (!dragDepth) drop.classList.remove('is-dragging');
+        });
+        drop.addEventListener('drop', event => {
+            event.preventDefault();
+            dragDepth = 0;
+            drop.classList.remove('is-dragging');
+            if (!available) return;
+            const files = event.dataTransfer?.files;
+            if (files?.length === 1) void this.openRevisionesExcel(files[0]);
+            else if (files?.length > 1) {
+                this.excelStatus = 'Suelta un solo Excel de Revisiones a la vez.';
+                this.render();
+            }
+        });
+        drop.append(title, description, choose, element('small', '.xlsx · Hasta 5 MB'), file);
+        content.append(drop);
+        if (this.excelStatus) content.append(element('p', this.excelStatus, {
+            className: 'mini-import-help mini-import-input-feedback', role: 'status'
+        }));
+        section.addEventListener('dragover', event => event.preventDefault());
+        section.addEventListener('drop', event => event.preventDefault());
         section.append(content);
         return section;
     }
@@ -4264,7 +4386,7 @@ export class MiniAttendanceImportModal {
     }
 
     async rememberSelectedMatch(item, employeeId) {
-        if (!this.aliasStore || !this.aliasScope) return;
+        if (this.isCrossProjectRevisiones() || !this.aliasStore || !this.aliasScope) return;
         const employee = this.employees.find(candidate => candidate.id === employeeId);
         if (!isMiniAttendanceEmployeeEligible(employee)) return;
         try {
@@ -4376,6 +4498,7 @@ export class MiniAttendanceImportModal {
     }
 
     async handleReactivateAndApply(item, container) {
+        if (this.isCrossProjectRevisiones()) return;
         const empId = item.inactiveEmployee?.id || item.employee?.id;
         const empName = item.inactiveEmployee?.name || item.employee?.name || 'Empleado';
         const empNumber = item.inactiveEmployee?.number || item.employee?.number || '';
@@ -4583,7 +4706,8 @@ export class MiniAttendanceImportModal {
     async applyCurrentPlan() {
         if (this.applyStatus === 'pending' || this.applyStatus === 'success') return null;
         try {
-            const excel = this.connectedReview?.consolidation.fromRevisionesExcel;
+            const review = this.connectedReview;
+            const excel = review?.consolidation.fromRevisionesExcel;
             const plan = buildMiniAttendanceApplyPlan(this.conflictPlan, {
                 source: excel ? 'revisiones-excel' : 'mini',
                 expectedDraftRevision: this.draft.revision,
@@ -4599,12 +4723,16 @@ export class MiniAttendanceImportModal {
                     this.confirmingImportDates = false;
                 }
             }
+            if (excel && this.connectedReview !== review) return null;
             this.applyStatus = 'pending';
             this.applyError = null;
             this.render();
             if (excel) {
+                this.assertCrossProjectRevisionesEnabled(review.consolidation);
                 await this.guardRevisionesExcel({ dates: [plan.date], plan });
-                const before = this.connectedReview?.attendanceBefore;
+                if (this.connectedReview !== review || !this.host) return null;
+                const before = review.attendanceBefore;
+                this.assertCrossProjectRevisionesEnabled(review.consolidation);
                 const current = toRaw(this.getRevisionesAttendance ? this.getRevisionesAttendance() : this.attendance);
                 if (!before || plan.writes.some(({key}) => before.get(key) !== JSON.stringify(current[key]))) {
                     throw new Error('La asistencia cambió mientras revisabas este día. Vuelve a abrir el Excel.');
@@ -5554,8 +5682,7 @@ export class MiniAttendanceImportModal {
             element('h3', 'Resumen final'),
             element(
                 'p',
-                'Esta es la única pantalla que escribe la asistencia en SA. ' +
-                    'Revisa los totales antes de aplicar.',
+                'Esta es la única pantalla que escribe la asistencia en SA. Revisa los totales antes de aplicar.',
                 { className: 'mini-import-help' }
             )
         );
@@ -5578,7 +5705,7 @@ export class MiniAttendanceImportModal {
         });
         const difference = Math.round((saTotal - miniTotal) * 100) / 100;
         totals.append(
-            element('span', `Mini reportó ${miniTotal} h`),
+            element('span', `${this.reviewSourceLabel()} reportó ${miniTotal} h`),
             element('span', `SA aplicará ${saTotal} h`),
             element(
                 'strong',
@@ -6074,7 +6201,7 @@ export class MiniAttendanceImportModal {
         });
         const remember = element('label', null, {
             className: 'mini-import-remember mini-import-switch',
-            hidden: model.rememberedMatch ||
+            hidden: this.isCrossProjectRevisiones() || model.rememberedMatch ||
                 !model.canRememberMatch ||
                 !this.aliasStore ||
                 !this.aliasScope
@@ -6170,7 +6297,10 @@ export class MiniAttendanceImportModal {
                 this.setReviewPage(this.reviewPageIndex + 1);
             });
 
-            actions.replaceChildren(reactivateBtn, ignoreInactiveBtn, postponeBtn);
+            if (this.isCrossProjectRevisiones()) {
+                inactiveBanner.append(element('p', 'Si necesitas reactivar a esta persona, hazlo desde Personal antes de volver a importar.'));
+                actions.replaceChildren(ignoreInactiveBtn, postponeBtn);
+            } else actions.replaceChildren(reactivateBtn, ignoreInactiveBtn, postponeBtn);
             container.prepend(inactiveBanner);
         }
 
