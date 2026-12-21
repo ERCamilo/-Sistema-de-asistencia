@@ -4065,3 +4065,88 @@
 /* El interruptor «Recordar esta asociación» respeta [hidden] (su display:flex lo anulaba). */
 .mini-import-remember[hidden],
 .mini-import-remembered[hidden] { display: none !important; }
+
+/* Import sources: text tools and keyboard-accessible document picker. */
+.mini-import-text-tools {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.mini-import-text-tools .mini-import-action,
+.mini-import-excel-drop .mini-import-action {
+    min-height: 44px;
+}
+
+.mini-import-input-feedback {
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
+.mini-import-input-feedback:empty {
+    margin-top: -16px;
+}
+
+.mini-import-excel-drop {
+    display: grid;
+    justify-items: center;
+    gap: 10px;
+    padding: clamp(16px, 5vw, 32px);
+    background: var(--mini-panel-2);
+    border: 2px dashed var(--mini-text-faint);
+    border-radius: 14px;
+    color: var(--mini-text);
+    text-align: center;
+}
+
+.mini-import-excel-drop::before {
+    content: 'XLSX';
+    display: grid;
+    place-items: center;
+    min-width: 44px;
+    height: 44px;
+    padding-inline: 5px;
+    border-radius: 10px;
+    background: var(--mini-panel);
+    border: 1px solid var(--mini-border);
+    color: var(--mini-accent);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: .06em;
+}
+
+.mini-import-excel-drop.is-dragging,
+.mini-import-excel-drop:focus-within {
+    border-color: var(--mini-accent);
+}
+
+.mini-import-excel-drop.is-dragging {
+    background: var(--mini-hover);
+    outline: 2px solid var(--mini-accent);
+    outline-offset: 2px;
+}
+
+.mini-import-excel-drop p,
+.mini-import-excel-drop small {
+    margin: 0;
+    color: var(--mini-text-dim);
+}
+
+.mini-import-test-banner {
+    margin: 0;
+    padding: 10px 14px;
+    border: 1px solid var(--mini-border);
+    border-inline-start: 3px solid var(--mini-warn);
+    border-radius: 10px;
+    background: var(--mini-panel-2);
+    color: var(--mini-text);
+    overflow-wrap: anywhere;
+}
+
+.mini-attendance-import > .mini-import-test-banner {
+    margin: 12px 14px 0;
+}
+
+@media (max-width: 640px) {
+    .mini-import-mode-tabs .mini-import-mode-btn { padding-inline: 4px; }
+}

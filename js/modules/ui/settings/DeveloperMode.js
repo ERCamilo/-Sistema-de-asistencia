@@ -9,6 +9,7 @@
  */
 
 export const DEV_MODE_KEY = 'sa.devMode.v1';
+const REVISIONS_CROSS_PROJECT_KEY = 'sa.devMode.revisionesCrossProject.v1';
 export const DEV_MODE_TAPS = 7;
 // Pausa máxima entre toques; más larga reinicia la cuenta.
 export const DEV_MODE_TAP_GAP_MS = 1500;
@@ -26,9 +27,27 @@ export function isDeveloperMode(storage = safeStorage()) {
 export function setDeveloperMode(on, storage = safeStorage()) {
     try {
         if (on) storage?.setItem(DEV_MODE_KEY, '1');
-        else storage?.removeItem(DEV_MODE_KEY);
+        else {
+            storage?.removeItem(DEV_MODE_KEY);
+            storage?.removeItem(REVISIONS_CROSS_PROJECT_KEY);
+        }
     } catch (_) { /* modo privado: queda como estaba */ }
     return isDeveloperMode(storage);
+}
+
+// Device-only: never store the import exception in an account or backup.
+export function allowsRevisionesCrossProject(storage = safeStorage()) {
+    try {
+        return isDeveloperMode(storage) && storage?.getItem(REVISIONS_CROSS_PROJECT_KEY) === '1';
+    } catch (_) { return false; }
+}
+
+export function setRevisionesCrossProject(on, storage = safeStorage()) {
+    try {
+        if (on && isDeveloperMode(storage)) storage?.setItem(REVISIONS_CROSS_PROJECT_KEY, '1');
+        else storage?.removeItem(REVISIONS_CROSS_PROJECT_KEY);
+    } catch (_) { /* Storage unavailable: the normal validation remains active. */ }
+    return allowsRevisionesCrossProject(storage);
 }
 
 /**

@@ -94,6 +94,7 @@ test('carga un registro histórico aunque SA reemplace el mapa y bloquea cambios
             confirmImportDates: () => true,
             applyPlan
         }).mount(host);
+        await modal.setImportMode('document');
         await modal.openRevisionesExcel({ name: 'revisiones.xlsx', size: 128, arrayBuffer: async () => new ArrayBuffer(128) });
         expect(modal.attendance).toBe(attendance);
         expect(modal.connectedReview.attendanceBefore.get(dateKey)).toContain('"hoursWorked":10');
@@ -107,6 +108,67 @@ test('carga un registro histórico aunque SA reemplace el mapa y bloquea cambios
         await modal.applyCurrentPlan();
         expect(applyPlan).not.toHaveBeenCalled();
         expect(modal.applyError.message).toMatch(/asistencia cambió/);
+    } finally {
+        if (old === undefined) delete globalThis.ExcelJS;
+        else globalThis.ExcelJS = old;
+    }
+});
+
+test('el interruptor solo permite ignorar la diferencia de código, nunca un formato manipulado ni un destino vacío', () => {
+    expect(readRevisionesAttendanceWorkbook(fixture(), 'copia', { allowCrossProject: true }))
+        .toMatchObject({ sourceProjectId: 'obra', saProjectId: 'copia' });
+    expect(() => readRevisionesAttendanceWorkbook(fixture(), '', { allowCrossProject: true })).toThrow(/obra abierta/);
+    expect(() => readRevisionesAttendanceWorkbook(fixture({ badGrid: 8 }), 'copia', { allowCrossProject: true }))
+        .toThrow(/formato/);
+});
+
+test('el importador normal avisa de otra obra y exige el permiso también al aplicar', async () => {
+    const old = globalThis.ExcelJS;
+    globalThis.ExcelJS = { Workbook: class {
+        constructor() { Object.assign(this, fixture(), { xlsx: { load: async () => {} } }); }
+    } };
+    const file = { name: 'revisiones.xlsx', size: 128, arrayBuffer: async () => new ArrayBuffer(128) };
+    const host = document.createElement('div');
+    const attendance = {
+        [`a-${first}`]: {
+            employeeId: 'a', date: first, hoursWorked: 10, overtimeHours: 6.5, present: true,
+            selectedPosition: 'operador', positionHours: [{ positionId: 'operador', hours: 10, overtimeHours: 6.5 }]
+        }
+    };
+    const applyPlan = jest.fn(async plan => ({ appliedCount: plan.writes.length, keptCount: plan.keptKeys.length }));
+    const guard = jest.fn(async () => ({ employees, positions }));
+    let allowed = false;
+    try {
+        const modal = new MiniAttendanceImportModal({
+            saProjectId: 'copia', attendance, proposedDate: first, guardRevisionesExcel: guard,
+            allowsRevisionesCrossProject: () => allowed, confirmImportDates: () => true, applyPlan
+        }).mount(host);
+        await modal.setImportMode('document');
+        await modal.openRevisionesExcel(file);
+        expect(host.textContent).toMatch(/no corresponde a la obra abierta/);
+        expect(guard).not.toHaveBeenCalled();
+        allowed = true;
+
+        await modal.openRevisionesExcel(file);
+        expect(host.textContent).toMatch(/otra obra \(obra\).*obra abierta \(copia\)/);
+        expect(applyPlan).not.toHaveBeenCalled();
+        host.querySelector('[data-mini-action="accept-automatic"]').click();
+        host.querySelector('[data-mini-attendance-source][value="use_imported"]').click();
+        host.querySelector('[data-mini-action="confirm-unit"]').click();
+        (host.querySelector('[data-mini-action="show-summary"]') || host.querySelector('[data-mini-action="next-unit"]')).click();
+        expect(host.querySelector('[data-mini-action="apply"]').textContent).toBe('Aplicar asistencia en SA');
+
+        allowed = false;
+        await modal.applyCurrentPlan();
+        expect(host.textContent).toMatch(/permiso de prueba.*apagado/);
+        expect(applyPlan).not.toHaveBeenCalled();
+
+        allowed = true;
+        await expect(modal.applyCurrentPlan()).resolves.toMatchObject({ appliedCount: 1 });
+        expect(guard).toHaveBeenLastCalledWith(expect.objectContaining({ dates: [first], plan: expect.any(Object) }));
+        expect(applyPlan).toHaveBeenCalledTimes(1);
+        const [plan] = applyPlan.mock.calls[0];
+        expect(plan.writes[0]).toMatchObject({ key: `a-${first}`, record: { hoursWorked: 8, overtimeHours: 8.5 } });
     } finally {
         if (old === undefined) delete globalThis.ExcelJS;
         else globalThis.ExcelJS = old;

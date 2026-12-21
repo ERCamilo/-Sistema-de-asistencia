@@ -18,13 +18,16 @@
  * @returns {Promise<void>} resolves when window.ExcelJS is ready
  */
 
-const SCRIPT_URL = 'https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.3.0/exceljs.min.js';
+// 4.3.0's browser bundle can fall back to dynamic code execution. 4.4.0
+// works with the production CSP; do not add unsafe-eval to load Excel.
+const SCRIPT_URL = 'https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js';
+const SCRIPT_INTEGRITY = 'sha384-Pqp51FUN2/qzfxZxBCtF0stpc9ONI6MYZpVqmo8m20SoaQCzf+arZvACkLkirlPz';
 
 let _loadPromise = null;
 
 export function ensureExcelJSLoaded() {
     // Already loaded
-    if (typeof window !== 'undefined' && window.ExcelJS) {
+    if (isExcelJSReady()) {
         return Promise.resolve();
     }
     // Load in progress — share the promise
@@ -36,17 +39,18 @@ export function ensureExcelJSLoaded() {
         const script = document.createElement('script');
         script.src = SCRIPT_URL;
         script.async = true;
+        script.integrity = SCRIPT_INTEGRITY;
+        script.crossOrigin = 'anonymous';
+        const fail = () => {
+            script.remove();
+            _loadPromise = null;
+            reject(new Error('No se pudo cargar la herramienta de Excel. Comprueba la conexión y vuelve a intentar.'));
+        };
         script.onload = () => {
-            if (window.ExcelJS) {
-                resolve();
-            } else {
-                reject(new Error('ExcelJS loaded but window.ExcelJS is undefined'));
-            }
+            if (isExcelJSReady()) resolve();
+            else fail();
         };
-        script.onerror = () => {
-            _loadPromise = null; // Allow retry
-            reject(new Error('Failed to load ExcelJS from CDN'));
-        };
+        script.onerror = fail;
         document.head.appendChild(script);
     });
 
@@ -58,5 +62,5 @@ export function ensureExcelJSLoaded() {
  * Useful for UIs that want to conditionally render a "loading..." state.
  */
 export function isExcelJSReady() {
-    return typeof window !== 'undefined' && !!window.ExcelJS;
+    return typeof window !== 'undefined' && typeof window.ExcelJS?.Workbook === 'function';
 }
