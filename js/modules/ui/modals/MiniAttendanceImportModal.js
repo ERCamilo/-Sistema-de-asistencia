@@ -1285,6 +1285,10 @@ export class MiniAttendanceImportModal {
         this.render();
     }
 
+    reviewSourceLabel() {
+        return this.connectedReview?.consolidation.fromRevisionesExcel ? 'Revisiones' : 'Mini';
+    }
+
     connectedReviewDate() {
         const review = this.connectedReview;
         return review ? review.dates[review.index] || null : null;
@@ -4975,7 +4979,7 @@ export class MiniAttendanceImportModal {
             className: 'mini-import-rows mini-import-auto-table',
             dataset: { miniAutomaticTable: '' }
         });
-        const labels = ['Mini', 'Empleado en SA', 'Horas', 'Cargo', 'Estado', 'Decisión'];
+        const labels = [this.reviewSourceLabel(), 'Empleado en SA', 'Horas', 'Cargo', 'Estado', 'Decisión'];
         const head = element('thead');
         const headingRow = element('tr');
         labels.forEach(label => headingRow.append(element('th', label, { scope: 'col' })));
@@ -5556,7 +5560,7 @@ export class MiniAttendanceImportModal {
                 employee: employee
                     ? `${employee.number ?? ''} · ${employee.name ?? ''}`
                     : row.employeeId,
-                decision: usingMini ? 'Usar asistencia de Mini' : 'Conservar registro de SA',
+                decision: usingMini ? `Usar asistencia de ${this.reviewSourceLabel()}` : 'Conservar registro de SA',
                 miniTotal,
                 saTotal,
                 difference: Math.round((saTotal - miniTotal) * 100) / 100
@@ -5604,7 +5608,7 @@ export class MiniAttendanceImportModal {
         content.append(cards, totals);
         if (this.connectedReview && !this.connectedReview.consolidation.fromRevisionesExcel) content.append(this.renderOvertimeMergeOption());
 
-        const labels = ['Mini', 'Empleado en SA', 'Decisión', 'Mini', 'SA', 'Diferencia'];
+        const labels = [this.reviewSourceLabel(), 'Empleado en SA', 'Decisión', this.reviewSourceLabel(), 'SA', 'Diferencia'];
         const table = element('table', null, {
             className: 'mini-import-rows mini-import-final-table'
         });
@@ -5698,7 +5702,7 @@ export class MiniAttendanceImportModal {
             className: 'mini-import-identity-card mini-import-identity-source'
         });
         identity.append(element('strong', model.probableDuplicate
-            ? 'Apariciones en Mini' : 'Mini'));
+            ? `Apariciones en ${this.reviewSourceLabel()}` : this.reviewSourceLabel()));
         if (model.probableDuplicate) {
             identity.append(element(
                 'small',
@@ -5973,7 +5977,7 @@ export class MiniAttendanceImportModal {
             'aria-label': 'Origen de la asistencia'
         });
         [
-            ['use_imported', 'Mini'],
+            ['use_imported', this.reviewSourceLabel()],
             ['keep_existing', 'SA']
         ].forEach(([value, labelText]) => {
             const id = `mini-source-${this.controlId}-${model.id}-${value}`;
@@ -6000,12 +6004,12 @@ export class MiniAttendanceImportModal {
         });
         const importedHeader = element('div', null, { className: 'mini-import-card-header' });
         importedHeader.append(
-            element('strong', 'Horas de Mini (Reporte)'),
+            element('strong', `Horas de ${this.reviewSourceLabel()} (${this.reviewSourceLabel() === 'Mini' ? 'Reporte' : 'Excel'})`),
             element('span', '', { className: 'mini-import-card-indicator' })
         );
         imported.append(
             importedHeader,
-            element('div', `${importedTotalHours}.00 h`, { className: 'mini-import-card-metric' }),
+            element('div', `${importedTotalHours.toFixed(2)} h`, { className: 'mini-import-card-metric' }),
             element(
                 'p',
                 duplicateHourTotals.length > 1
@@ -6028,7 +6032,7 @@ export class MiniAttendanceImportModal {
         );
         existing.append(
             existingHeader,
-            element('div', `${existingTotalHours}.00 h`, { className: 'mini-import-card-metric' })
+            element('div', `${existingTotalHours.toFixed(2)} h`, { className: 'mini-import-card-metric' })
         );
         model.existingBreakdown.forEach(part => existing.append(element('p',
             `${part.position?.name || part.positionId}: ${part.hours} normales · ` +
@@ -6105,7 +6109,7 @@ export class MiniAttendanceImportModal {
             element('strong', 'Recordar esta asociación')
         );
         const remembered = element('p', this.draft?.origin === 'connected'
-            ? 'Vinculado al consolidar los Minis.'
+            ? (this.reviewSourceLabel() === 'Revisiones' ? 'Vinculado por el ID del empleado en Revisiones.' : 'Vinculado al consolidar los Minis.')
             : 'Coincidencia recordada en este dispositivo.', {
             className: 'mini-import-remembered',
             hidden: !model.rememberedMatch,
@@ -6214,7 +6218,7 @@ export class MiniAttendanceImportModal {
                 !selectedMiniBaseAllocation
                 ? `Mini: ${duplicateHourTotals.join(' / ')} h · SA: ${saTotal} h · ` +
                     'Elige una base'
-                : `Mini: ${miniTotal} h · SA: ${saTotal} h · ` +
+                : `${this.reviewSourceLabel()}: ${miniTotal} h · SA: ${saTotal} h · ` +
                     `Diferencia: ${difference > 0 ? '+' : ''}${difference} h`;
             localHours.dataset.miniHoursComparison = '';
             const activeNames = allocations.map(allocation =>
