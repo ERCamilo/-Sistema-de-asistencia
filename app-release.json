@@ -1,6 +1,14 @@
 {
-  "version": "1.7.207",
+  "version": "1.7.208",
   "changelog": [
+    {
+      "version": "1.7.208",
+      "date": "2026-12-21",
+      "title": "Corrección de archivos Excel",
+      "items": [
+        "Corrige el bloqueo al abrir el Excel de Revisiones en Importar asistencia desde Mini, sin cambiar la política de seguridad de SA."
+      ]
+    },
     {
       "version": "1.7.207",
       "date": "2026-12-21",
