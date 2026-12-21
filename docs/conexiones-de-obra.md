@@ -30,7 +30,9 @@ En **Recibir asistencia revisada** elige las fechas y pulsa **Consultar días**.
 
 Por ejemplo, Ana tiene 8 horas de albañilería en SA y 8 horas de carpintería aprobadas en Revisiones. Aunque el total coincide, SA muestra la diferencia de puesto. Puedes conservar la jornada de SA, usar la revisada o dejarla pendiente. Si falta un reparto válido, confirma el puesto asignado al que corresponden las horas. Las referencias de Mini ayudan a identificarlo.
 
-El botón **Importar** muestra cuántas jornadas se guardarán. Puedes aplicar primero las que no presentan diferencias y dejar las demás para decidir después. Si confirmaste un puesto para una jornada sin reparto, SA recuerda la elección para esa revisión. Al consultar de nuevo la misma jornada aparecerá en **Sin cambios**. Si cambian las horas, el puesto o la revisión, SA volverá a comparar los datos. Los cierres siempre tienen prioridad.
+Busca por nombre o número de ficha y usa **Mostrar → Por decidir** para ver las diferencias de un día o de todo el período. Puedes deshacer cada elección antes de guardar. El aviso de extras sin autorizar permite localizar esas jornadas. Las horas normales y las extras autorizadas se cuentan por separado.
+
+En **Revisar importación** comprueba cuántas jornadas son nuevas y cuántas actualizarán un registro de SA. Los filtros solo cambian la vista. **Importar** guarda todas las jornadas listas del intervalo, incluso las que no ves con el filtro actual. Puedes aplicar primero las que no presentan diferencias y dejar las demás para decidir después. Si confirmaste un puesto para una jornada sin reparto, SA recuerda la elección para esa revisión. Al consultar de nuevo la misma jornada aparecerá en **Sin cambios**. Si cambian las horas, el puesto o la revisión, SA volverá a comparar los datos. Los cierres siempre tienen prioridad.
 
 ## Copia completa
 

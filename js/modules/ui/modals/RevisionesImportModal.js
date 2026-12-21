@@ -1,3 +1,4 @@
+import { normalizeMiniAttendanceName, normalizeMiniAttendanceNumber } from '../../features/attendance/MiniAttendanceDraft.js';
 import { placeConnectionFooter } from './SaConnectionsView.js';
 import { Modal } from '../../components/Modal.js';
 import { html } from '../../utils/SafeHtml.js';
@@ -10,7 +11,7 @@ import {
 
 const id = row => String(row.id);
 const dayMs = 86400000;
-const hours = record => record.hoursWorked + ' h' + (record.overtimeHours ? ' + ' + record.overtimeHours + ' h extra' : '');
+const hours = record => duration(record.hoursWorked) + (record.overtimeHours ? ' + ' + duration(record.overtimeHours) + ' extra' : '');
 const formatDay = value => validDate(value) ? value.split('-').reverse().join('/') : 'Fecha no válida';
 const disabled = condition => condition ? 'disabled' : '';
 const employeeName = item => '#' + (item.employee?.number || item.day.number || '—') + ' · ' +
@@ -23,96 +24,184 @@ function recordView(record, jobs) {
     const name = pid => jobs.find(p => id(p) === String(pid))?.name || pid || 'Sin puesto confirmado';
     return html`<strong>${hours(record)}</strong>
         <small>${record.positionHours?.length ? record.positionHours.map(part =>
-            name(part.positionId) + ' · ' + hours({ ...part, hoursWorked: part.hours })).join(' / ') : name(record.selectedPosition)}</small>`;
+            name(part.positionId || part.position_id) + (record.positionHours.length > 1 ? ' · ' + hours({ ...part, hoursWorked: part.hours }) : '')).join(' / ') : name(record.selectedPosition)}</small>`;
 }
 
-function decisionRow(item, selected) {
-    const remote = selected?.action === 'remote';
-    const mini = item.day.puestosMini?.map(p => p.name || p.id).join(' / ');
-    const localNote = item.existing?.notes;
-    const split = item.day.positionHours?.map(p => p.positionId || p.position_id).filter(Boolean).join(' / ');
-    return html`<div class="sc-day">
-        <div class="sc-split"><strong>${employeeName(item)}</strong><small>${formatDay(item.date)}</small></div>
+const pageSize = 12;
+const groups = {
+    conflicts: 'Por decidir', toApply: 'Para importar', kept: 'Conservar SA', unchanged: 'Sin cambios',
+    blockedClosed: 'Período cerrado', unmatched: 'Sin ficha', skippedRejected: 'Sin aprobación u horas inválidas'
+};
+const decimal = new Intl.NumberFormat('es-DO', { maximumFractionDigits: 2 });
+function duration(value) {
+    if (!Number.isFinite(value)) return 'Sin dato';
+    const minutes = Math.round(value * 60);
+    const time = [Math.floor(minutes / 60) + ' h', minutes % 60 ? (minutes % 60) + ' min' : ''].filter(Boolean);
+    return value % 1 ? time.join(' ') + ' (' + decimal.format(value) + ' h)' : time[0];
+}
+function excluded(item) {
+    const n = item.day.horasExtraSinAutorizar;
+    return Number.isFinite(n) && n > 0 ? n : 0;
+}
+function sumHours(rows, field) {
+    return duration(rows.reduce((n, item) => n + Math.round(item.record[field] * 100), 0) / 100);
+}
+
+function differences(item) {
+    const { existing: a, record: b, needsPosition } = item;
+    const reasons = [];
+    if (a?.deletedAt != null) reasons.push('Eliminada en SA');
+    else if (a) {
+        if (a.present !== b.present) reasons.push('Asistencia');
+        if (a.hoursWorked !== b.hoursWorked) reasons.push('Horas normales');
+        if ((a.overtimeHours || 0) !== b.overtimeHours) reasons.push('Horas extra');
+        if (b.present && !needsPosition) {
+            const parts = r => (r.positionHours?.length ? r.positionHours : [{
+                positionId: r.selectedPosition || (item.jobs.length === 1 && id(item.jobs[0])),
+                hours: r.hoursWorked, overtimeHours: r.overtimeHours
+            }]).map(p => [p.positionId || p.position_id, p.hours, p.overtimeHours || 0].join('|')).sort().join(';');
+            if (a.selectedPosition !== b.selectedPosition && a.selectedPosition) reasons.push('Puesto');
+            else if ((a.multiPosition || b.multiPosition) && parts(a) !== parts(b)) reasons.push('Reparto por puesto');
+        }
+        if ((a.notes || '') !== b.notes) reasons.push('Nota nueva');
+    }
+    if (needsPosition) reasons.push(item.jobs.length ? 'Confirmar puesto' : 'Falta asignar puesto');
+    return reasons.length ? reasons : ['Revisar puesto'];
+}
+
+function decisionRow(item, choice) {
+    const { jobs, key, day, existing, record, needsPosition } = item;
+    const remote = choice?.action === 'remote';
+    const mini = day.puestosMini?.map(p => p.name || p.id).join(' / ');
+    const button = (value, label, active) => html`<button type="button" data-rev-choice="${key}"
+        data-value="${value}" aria-pressed="${String(active)}" class="${active ? 'sc-ok' : ''}">${label}</button>`;
+    return html`<div class="sc-inline">${differences(item).map(label => html`<span class="sc-badge sc-warn">${label}</span>`)}</div>
         <div class="sc-compare">
-            <div><span class="sc-kicker">SA</span>${recordView(item.existing, item.jobs)}
-                ${localNote ? html`<small>${localNote}</small>` : ''}</div>
-            <div><span class="sc-kicker">Revisiones</span>${recordView(item.record, item.jobs)}
-                ${item.day.nota ? html`<small>${item.day.nota}</small>` : ''}</div>
+            <div><span class="sc-kicker">SA</span>${recordView(existing, jobs)}
+                ${existing?.notes ? html`<small>${existing.notes}</small>` : ''}</div>
+            <div><span class="sc-kicker">Revisiones</span>${recordView(record, jobs)}
+                ${day.nota ? html`<small>${day.nota}</small>` : ''}</div>
         </div>
-        ${item.needsPosition ? html`<small>El reparto por puesto requiere confirmación.
-            ${mini ? 'Mini indicó ' + mini + '.' : ''} ${split ? 'Puestos recibidos · ' + split : ''}
-            ${!item.jobs.length ? 'Asigna un puesto válido en SA antes de importar.' : ''}</small>` : ''}
-        <label>Decisión para esta jornada
-            <select data-rev-choice="${item.key}" aria-label="Decisión para ${employeeName(item)} del ${item.date}">
-                <option value="">Dejar pendiente</option>
-                <option value="local" ${selected?.action === 'local' ? 'selected' : ''}>Conservar SA</option>
-                ${item.needsPosition ? item.jobs.map(job => html`<option value="job:${job.id}"
-                    ${remote && selected.positionId === id(job) ? 'selected' : ''}>Usar las horas revisadas en ${job.name}</option>`)
-                    : html`<option value="remote" ${remote ? 'selected' : ''}>Usar Revisiones</option>`}
-            </select>
-        </label>
+        ${needsPosition ? html`<p>${mini ? 'Mini indicó ' + mini + '. ' : ''}${jobs.length
+            ? 'Elige el puesto al que se asignarán todas las horas revisadas.'
+            : 'Asigna un puesto en SA y vuelve a consultar.'}</p>` : ''}
+        ${needsPosition && jobs.length ? html`<label>Puesto para las horas de Revisiones
+            <select data-rev-job="${key}"><option value="">Seleccionar puesto…</option>
+            ${jobs.map(job => html`<option value="${id(job)}" ${choice?.positionId === id(job) ? 'selected' : ''}>${job.name}</option>`)}
+            </select></label>` : ''}
+        ${day.nota && record.notes !== day.nota ? html`<small>Al usar Revisiones se conservará la nota de SA junto con la revisada.</small>` : ''}
+        <div class="sc-inline" role="group" aria-label="Decisión para ${employeeName(item)} del ${formatDay(day.fecha)}">
+            ${button('local', existing ? 'Conservar SA' : 'Omitir jornada', choice?.action === 'local')}
+            ${needsPosition ? '' : button('remote', 'Usar Revisiones', remote)}
+            ${choice ? button('pending', 'Deshacer elección', false) : ''}
+        </div>`;
+}
+
+function viewRow({ item, group, review }, s) {
+    const { day, record, key, jobs } = item;
+    const reason = {
+        blockedClosed: 'Un cierre de nómina en SA o Supabase protege esta jornada.',
+        unmatched: 'Revisa la equivalencia de la ficha en Conexiones → Actualizar obra → Personal.',
+        skippedRejected: 'Comprueba la decisión y las horas en Revisiones antes de volver a consultar.'
+    }[group];
+    return html`<article class="sc-day">
+        <div class="sc-split"><strong>${employeeName(item)}</strong><small>${formatDay(day.fecha)}</small></div>
+        <div class="sc-inline"><span class="sc-badge ${group === 'toApply' ? 'sc-ok' : group === 'conflicts' ? 'sc-warn' : ''}">${groups[group]}</span>
+            ${day.ausencia ? html`<span class="sc-badge">Ausencia</span>` : ''}</div>
+        ${excluded(item) ? html`<p class="sc-notice sc-warn">${duration(excluded(item))} extra sin autorizar. No se suman al importar.</p>` : ''}
+        ${review ? decisionRow(item, s.choices.get(key)) : reason ? html`<p>${reason}</p>` :
+            html`<div>${recordView(record, jobs)}${record.notes ? html`<small>${record.notes}</small>` : ''}</div>`}
+    </article>`;
+}
+
+// Cada jornada tiene un único estado. Los avisos de extras y puesto pueden coincidir.
+function queue(plan) {
+    const reviews = new Set(plan.review);
+    const rows = Object.keys(groups).flatMap(group => plan[group].map(item => ({
+        item, group, review: reviews.has(item)
+    })));
+    return rows.sort((a, b) => Number(b.review) - Number(a.review) || a.item.date.localeCompare(b.item.date)
+        || employeeName(a.item).localeCompare(employeeName(b.item), 'es', { numeric: true }) || a.item.key.localeCompare(b.item.key));
+}
+function matches(row, s) {
+    const { item, group } = row;
+    if (s.filter === 'extra' ? !excluded(item) : s.filter === 'job' ? !item.needsPosition :
+        s.filter && s.filter !== group) return false;
+    if (s.dateFilter && s.dateFilter !== item.date) return false;
+    const term = normalizeMiniAttendanceName(s.query);
+    const number = normalizeMiniAttendanceNumber(s.query);
+    return !term || normalizeMiniAttendanceName(employeeName(item)).includes(term) ||
+        (number !== null && number === normalizeMiniAttendanceNumber(item.employee?.number ?? item.day.number));
+}
+function listView(s, rows = s.rows) {
+    const filtered = rows.filter(row => matches(row, s));
+    const pages = Math.ceil(filtered.length / pageSize);
+    const page = Math.max(0, Math.min(pages - 1, s.page));
+    const start = page * pageSize;
+    return html`<div class="sc-stack">
+        <div class="sc-split"><small role="status">${filtered.length ? (start + 1) + '–' + Math.min(start + pageSize, filtered.length) + ' de ' + filtered.length : 'Sin coincidencias'}</small>
+            ${s.query || s.filter || s.dateFilter ? html`<button type="button" class="sc-text" data-clear>Quitar filtros</button>` : ''}</div>
+        ${filtered.slice(start, start + pageSize).map(row => viewRow(row, s))}
+        ${pages > 1 ? html`<div class="sc-split">
+            <button type="button" data-page="${page - 1}" ${disabled(!page)}>Anterior</button>
+            <small>${page + 1} de ${pages}</small>
+            <button type="button" data-page="${page + 1}" ${disabled(page + 1 === pages)}>Siguiente</button></div>` : ''}
     </div>`;
 }
-
-function report(title, plan, group) {
-    if (!plan[group].length) return '';
-    return html`<details class="sc-fold" data-report="${group}">
-        <summary>${title} · ${plan[group].length}</summary>
-        <div class="sc-report"></div>
-    </details>`;
-}
-
-// Las listas de una quincena grande se montan al desplegarlas y en grupos pequeños.
-function showReport(node, plan, page = 0) {
-    const group = node.dataset.report;
-    const rows = plan?.[group];
-    if (!Array.isArray(rows)) return;
-    const start = page * 50, pages = Math.ceil(rows.length / 50);
-    if (!Number.isInteger(page) || page < 0 || page >= pages) return;
-    const panel = node.querySelector('.sc-report');
-    panel.innerHTML = String(html`
-        ${rows.slice(start, start + 50).map(item => html`<div>
-            <small>${formatDay(item.date)} · ${employeeName(item)}</small>
-            ${group === 'toApply' ? recordView(item.record, item.jobs) : ''}
-        </div>`)}
-        ${pages > 1 ? html`<div class="sc-split">
-            <button type="button" data-report-page="${page - 1}" ${disabled(!page)}>Anterior</button>
-            <small role="status">${page + 1} de ${pages}</small>
-            <button type="button" data-report-page="${page + 1}" ${disabled(page + 1 === pages)}>Siguiente</button>
-        </div>` : ''}
-    `);
-    panel.scrollTop = 0;
-}
-
-function resultView(s) {
-    const plan = s.plan;
-    const page = s.page;
-    if (!plan) return '';
-    const last = Math.max(0, Math.ceil(plan.review.length / 20) - 1);
+function preview(s) {
+    const p = s.plan, n = p.toApply.length;
+    const omitted = p.toApply.reduce((sum, i) => sum + Math.round(excluded(i) * 100), 0) / 100;
+    const replacements = p.toApply.filter(i => i.existing).length;
+    const absences = p.toApply.filter(i => !i.record.present).length;
     return html`<div class="sc-stack">
-        <div class="sc-stats" role="status">
-            <span><strong>${plan.toApply.length}</strong>Para importar</span>
-            <span><strong>${plan.conflicts.length}</strong>Por decidir</span>
-            <span><strong>${plan.unchanged.length}</strong>Sin cambios</span>
+        <h3>Confirmar importación</h3>
+        <p>${formatDay(s.desde)} – ${formatDay(s.hasta)} · Se aplicarán todas las jornadas listas del intervalo, incluso las ocultas por filtros.</p>
+        <div class="sc-list">
+            <p>Jornadas nuevas <strong>${n - replacements}</strong></p>
+            <p>Registros que se actualizarán <strong>${replacements}</strong></p>
+            <p>Ausencias incluidas <strong>${absences}</strong></p>
+            <p>Horas normales <strong>${sumHours(p.toApply, 'hoursWorked')}</strong></p>
+            <p>Extras autorizadas <strong>${sumHours(p.toApply, 'overtimeHours')}</strong></p>
         </div>
-        ${plan.review.length ? html`<h3>Revisar diferencias</h3>
-            <p>Solo se aplicarán las jornadas nuevas sin conflictos y las que elijas. Las pendientes conservan sus datos en SA.</p>
-            ${plan.review.slice(page * 20, page * 20 + 20).map(item => decisionRow(item, s.choices.get(item.key)))}
-            ${last ? html`<div class="sc-split">
-                <button type="button" data-page="${page - 1}" ${disabled(page === 0)}>Anterior</button>
-                <small>${page + 1} de ${last + 1}</small><button type="button" data-page="${page + 1}" ${disabled(page === last)}>Siguiente</button>
-            </div>` : ''}` : ''}
-        ${!s.response.dias.length ? html`<p>Sin jornadas revisadas en este intervalo.</p>` : ''}
-        ${report('Listas para importar', plan, 'toApply')}
-        ${report('Ya coinciden', plan, 'unchanged')}
-        ${report('Período cerrado', plan, 'blockedClosed')}
-        ${report('Conservar SA', plan, 'kept')}
-        ${report('Sin ficha en la obra activa', plan, 'unmatched')}
-        ${plan.unmatched.length ? html`<p>Revisa las equivalencias en Conexiones → Actualizar obra → Personal.</p>` : ''}
-        ${report('Sin aprobación o con horas inválidas', plan, 'skippedRejected')}
-        <div class="sc-actions"><button type="button" class="sc-primary" data-rev-apply ${disabled(!plan.toApply.length)}>
-            Importar ${plan.toApply.length} ${plan.toApply.length === 1 ? 'jornada' : 'jornadas'}
-        </button></div>
+        ${omitted ? html`<p class="sc-notice sc-warn">Quedan fuera ${duration(omitted)} de extras sin autorizar de estas jornadas.</p>` : ''}
+        <p>${p.conflicts.length} por decidir · ${p.kept.length} conservadas en SA. Esas jornadas no se modificarán.</p>
+        <button type="button" data-included>Ver jornadas incluidas</button>
+        <div class="sc-actions"><button type="button" data-back>Volver</button>
+            <button type="button" class="sc-primary" data-rev-apply>Importar ${n} ${n === 1 ? 'jornada' : 'jornadas'}</button></div>
+    </div>`;
+}
+function resultView(s) {
+    const p = s.plan;
+    if (!p) return '';
+    if (s.preview) return preview(s);
+    const rows = s.rows;
+    const extra = rows.filter(r => excluded(r.item));
+    const excludedHours = extra.reduce((sum, r) => sum + Math.round(excluded(r.item) * 100), 0) / 100;
+    const counts = Object.entries(groups).map(([key, label]) => [key, label, p[key].length]);
+    counts.push(['job','Puesto por confirmar', rows.filter(r => r.item.needsPosition).length], ['extra','Extras sin autorizar',extra.length]);
+    const dates = [...new Set(rows.map(r => r.item.date))].sort();
+    const blocked = p.blockedClosed.length + p.unmatched.length + p.skippedRejected.length;
+    return html`<div class="sc-stack">
+        <div class="sc-split"><h3>${s.response.dias.length} jornadas recibidas</h3>
+            ${s.imported.size ? html`<small>${s.imported.size} ya guardadas en esta consulta</small>` : ''}</div>
+        <div class="sc-stats" role="status">
+            <span><strong>${p.toApply.length}</strong>Para importar</span>
+            <span><strong>${p.conflicts.length}</strong>Por decidir</span>
+            <span><strong>${p.unchanged.length}</strong>Sin cambios</span>
+        </div>
+        ${blocked || p.kept.length ? html`<small>${p.blockedClosed.length} cerradas · ${p.unmatched.length} sin ficha · ${p.skippedRejected.length} inválidas o sin aprobación · ${p.kept.length} conservadas</small>` : ''}
+        ${extra.length ? html`<button type="button" class="sc-warn" data-extra>Ver ${extra.length} con extras sin autorizar · ${duration(excludedHours)}</button>` : ''}
+        <small>Solo se reciben jornadas revisadas. Las pendientes o con un cálculo posterior se revisan en Revisiones.</small>
+        ${rows.length ? html`<label>Buscar empleado<input type="search" data-rev-search placeholder="Nombre o número de ficha" value="${s.query}"></label>
+        <div class="sc-stack">
+            <label>Mostrar<select data-filter><option value="">Todas (${rows.length})</option>
+                ${counts.filter(([key,,n]) => n || key === s.filter).map(([key,label,n]) => html`<option value="${key}" ${key === s.filter ? 'selected' : ''}>${label} (${n})</option>`)}
+            </select></label>
+            <label>Día<select data-date-filter><option value="">Todo el período</option>
+                ${dates.map(date => html`<option value="${date}" ${date === s.dateFilter ? 'selected' : ''}>${formatDay(date)}</option>`)}
+            </select></label>
+        </div><div data-queue>${listView(s, rows)}</div>` : ''}
+        <div class="sc-actions"><button type="button" class="sc-primary" data-preview-import ${disabled(!p.toApply.length)}>Revisar importación · ${p.toApply.length}</button></div>
     </div>`;
 }
 
@@ -135,7 +224,7 @@ export class RevisionesImportModal {
         this.signal = this.abort.signal;
         this.choices = new Map();
         this.imported = new Set();
-        this.page = 0;
+        this._reset();
     }
 
     open() {
@@ -147,6 +236,12 @@ export class RevisionesImportModal {
         el.classList.add('sa-connect-layer');
         this.unsubscribe = this.observe?.(() => this.close());
         el.addEventListener('input', e => {
+            if (e.target.matches('[data-rev-search]') && this.plan && !this.busy) {
+                this.query = e.target.value;
+                this.page = 0;
+                el.querySelector('[data-queue]').innerHTML = String(listView(this));
+                return;
+            }
             if (!e.target.matches('[data-rev-desde], [data-rev-hasta]') || this.busy) return;
             const field = e.target.hasAttribute('data-rev-desde') ? 'desde' : 'hasta';
             this[field] = e.target.value;
@@ -156,34 +251,59 @@ export class RevisionesImportModal {
             el.querySelector('[data-rev-feedback]')?.replaceChildren();
         });
         el.addEventListener('change', e => {
-            if (!e.target.matches('[data-rev-choice]') || this.busy) return;
-            const value = e.target.value, key = e.target.dataset.revChoice;
-            if (!value) this.choices.delete(key);
-            else this.choices.set(key, { action: value === 'local' ? 'local' : 'remote',
-                positionId: value.startsWith('job:') ? value.slice(4) : undefined });
-            this._plan();
-            this._render(key);
+            if (this.busy || !this.plan) return;
+            const control = e.target;
+            if (control.matches('[data-rev-job]')) {
+                this._choose(control.dataset.revJob, control.value ? { action: 'remote', positionId: control.value } : null);
+            } else if (control.matches('[data-filter], [data-date-filter]')) {
+                this[control.matches('[data-filter]') ? 'filter' : 'dateFilter'] = control.value;
+                this.page = 0;
+                el.querySelector('[data-queue]').innerHTML = String(listView(this));
+            }
         });
-        el.addEventListener('toggle', e => {
-            if (e.target.matches('[data-report]') && e.target.open) showReport(e.target, this.plan);
-        }, true);
         el.addEventListener('click', e => {
             const btn = e.target.closest('button');
             if (!btn || btn.disabled || this.busy) return;
             if (btn.hasAttribute('data-rev-fetch')) this._handleFetch();
-            if (btn.hasAttribute('data-rev-apply')) this._handleApply();
-            if (btn.hasAttribute('data-report-page')) showReport(btn.closest('[data-report]'), this.plan, Number(btn.dataset.reportPage));
-            if (btn.hasAttribute('data-page')) { this.page = Number(btn.dataset.page); this._render(); }
+            if (!this.plan) return;
+            if (btn.hasAttribute('data-rev-choice')) {
+                this._choose(btn.dataset.revChoice, btn.dataset.value === 'pending' ? null : { action: btn.dataset.value });
+            } else if (btn.hasAttribute('data-rev-apply') && this.preview) this._handleApply();
+            else if (btn.matches('[data-preview-import], [data-back]')) {
+                this.preview = !this.preview;
+                this._render();
+                el.querySelector(this.preview ? '[data-back]' : '[data-preview-import]')?.focus({ preventScroll: true });
+            } else if (btn.matches('[data-clear], [data-extra], [data-included], [data-page]')) {
+                if (!btn.hasAttribute('data-page')) {
+                    this.preview = false;
+                    this.filter = btn.hasAttribute('data-extra') ? 'extra' : btn.hasAttribute('data-included') ? 'toApply' : '';
+                    this.dateFilter = this.query = '';
+                }
+                this.page = Number(btn.dataset.page || 0);
+                this._render();
+                el.querySelector('[data-filter]')?.focus();
+                el.querySelector('[data-queue]')?.scrollIntoView?.({ block: 'start' });
+            }
         });
         return this;
     }
 
     close() { this.modal.close(); }
 
+    _choose(key, choice) {
+        if (choice) this.choices.set(key, choice);
+        else this.choices.delete(key);
+        this._plan();
+        this._render(key);
+    }
+
     _reset() {
+        this.query = this.filter = this.dateFilter = '';
+        this.preview = false;
         this.choices.clear();
         this.imported.clear();
         this.page = 0;
+        this.rows = [];
         this.response = this.plan = this.local = this.signature = null;
         this.message = this.error = '';
     }
@@ -191,7 +311,7 @@ export class RevisionesImportModal {
     _markup() {
         return html`<div class="sa-connect">
             <div class="sc-split"><h3>${this.project.nombre || this.project.sa_project_id}</h3><span class="sc-badge sc-ok">Obra vinculada</span></div>
-            <div class="sc-dates">
+            <div class="sc-dates" ${this.preview ? 'hidden' : ''}>
                 <label>Desde<input type="date" data-rev-desde value="${this.desde}" ${disabled(this.busy)}></label>
                 <label>Hasta<input type="date" data-rev-hasta value="${this.hasta}" ${disabled(this.busy)}></label>
                 <button type="button" data-rev-fetch ${disabled(this.busy)}>Consultar días</button>
@@ -209,10 +329,17 @@ export class RevisionesImportModal {
         if (this.signal.aborted) return;
         const body = this.modal.element.querySelector('.modal-body');
         const top = body.scrollTop;
+        body.tabIndex = 0;
         body.innerHTML = String(this._markup());
         placeConnectionFooter(body);
         body.scrollTop = key ? top : 0;
-        if (key) [...body.querySelectorAll('[data-rev-choice]')].find(el => el.dataset.revChoice === key)?.focus({ preventScroll: true });
+        if (key) {
+            const controls = [...body.querySelectorAll('[data-rev-choice], [data-rev-job]')]
+                .filter(el => (el.dataset.revChoice || el.dataset.revJob) === key);
+            const target = controls.find(el => el.matches('[aria-pressed=true], select')) || controls[0];
+            if (target) target.focus({ preventScroll: true });
+            else body.querySelector('[data-filter]')?.focus();
+        }
     }
 
     _remaining(days, excluded = this.imported) {
@@ -225,6 +352,7 @@ export class RevisionesImportModal {
             reviewProjectId: this.response.saProjectId,
             days: this._remaining(this.response.dias)
         });
+        this.rows = queue(this.plan);
     }
 
     async _fetch() {
@@ -305,6 +433,8 @@ export class RevisionesImportModal {
             this.onApplied?.(result);
             if (this.signal.aborted) return;
             if (pending) {
+                this.preview = false;
+                this.query = this.filter = this.dateFilter = '';
                 this.imported = excluded;
                 this.page = 0;
                 this.signature = pendingSignature;

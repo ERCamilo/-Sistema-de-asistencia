@@ -1,6 +1,15 @@
 {
-  "version": "1.7.205",
+  "version": "1.7.206",
   "changelog": [
+    {
+      "version": "1.7.206",
+      "date": "2026-12-21",
+      "title": "Conciliar asistencia de Revisiones",
+      "items": [
+        "Busca por empleado o ficha y filtra por día, estado, puesto pendiente o extras sin autorizar.",
+        "Compara cada diferencia con SA, deshaz tus elecciones y confirma el total de jornadas y horas antes de guardar."
+      ]
+    },
     {
       "version": "1.7.205",
       "date": "2026-12-20",

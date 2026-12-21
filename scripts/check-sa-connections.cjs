@@ -251,19 +251,27 @@ async function run({ apiFactory = fakeApi, widths = [320, 360, 1280], screenshot
                 await click('[data-rev-fetch]');
                 await wait('[data-rev-choice]');
                 await capture('attendance');
-                await click('[data-report="toApply"] summary');
-                await wait('[data-report="toApply"] .sc-report strong');
+                await page.type('[data-rev-search]', 'Mateo');
+                assert.equal(await page.$$eval('[data-queue] article', rows => rows.length), 1);
+                await click('[data-clear]');
+                await click('[data-preview-import]');
+                await wait('[data-back]');
+                await capture('summary');
+                await click('[data-back]');
                 if (width < 600) {
                     // Guardar lo seguro primero mantiene el resto en la mesa de conciliación.
+                    await click('[data-preview-import]');
                     await click('[data-rev-apply]');
                     await page.waitForFunction(()=>document.querySelector('.sa-connect .sc-ok[role=status]')?.textContent.includes('Por decidir 1'));
                     assert.equal(await page.evaluate(()=>window.stateFixture.attendance['A-2026-02-10'].selectedPosition),'p');
                     assert.ok(await page.$('[data-rev-choice]'));
-                    assert.ok(await page.$('[data-rev-apply]:disabled'));
+                    assert.ok(await page.$('[data-preview-import]:disabled'));
                 }
-                const needsJob=await page.$('[data-rev-choice] option[value="job:q"]');
+                const needsJob=await page.$('[data-rev-job] option[value="q"]');
                 if(apiFactory===fakeApi)assert.equal(Boolean(needsJob),width===360);
-                await page.select('[data-rev-choice]',needsJob?'job:q':'remote');
+                if (needsJob) await page.select('[data-rev-job]', 'q');
+                else await click('[data-rev-choice][data-value="remote"]');
+                await click('[data-preview-import]');
                 await click('[data-rev-apply]');
                 await page.waitForFunction(n=>document.querySelector('.sa-connect .sc-ok[role=status]')?.textContent ===
                     'Jornadas guardadas en SA · '+n,{},width<600?1:2);
@@ -289,7 +297,7 @@ async function run({ apiFactory = fakeApi, widths = [320, 360, 1280], screenshot
                 await wait('[data-rev-results] .sc-stats');
                 const counts=await page.$$eval('[data-rev-results] .sc-stats strong',els=>els.map(el=>el.textContent));
                 assert.deepEqual(counts,['0','0','2'],'La misma consulta debe reconocer ambas jornadas ya conciliadas');
-                assert.ok(await page.$('[data-rev-apply]:disabled'));
+                assert.ok(await page.$('[data-preview-import]:disabled'));
                 assert.deepEqual(errors,[]);
                 console.log('OK · vincular, reabrir, actualizar e importar · '+width+'px');
             } catch(error) {
