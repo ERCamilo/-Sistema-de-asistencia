@@ -36,6 +36,8 @@ El botón **Importar** muestra cuántas jornadas se guardarán. Puedes aplicar p
 
 **Mis copias privadas** guarda el archivo JSON de todas las obras en tu cuenta. Puedes recuperar una versión con el asistente habitual. Esta opción es independiente de la obra vinculada y de la sincronización normal de SA con Firebase.
 
+La copia incluye el historial de asistencia guardado en el equipo, incluso los meses que no tienes abiertos. Si faltan días que solo están en Firebase, sincronízalos antes de preparar la copia. Puedes descargar el mismo archivo para conservarlo también en el equipo. Supabase admite hasta 32 MiB por copia.
+
 ## Validación técnica
 
 El servidor necesita la migración `sa_conexiones_obra` y las operaciones `inspect_connection` y `save_connection` de [sa-api](https://github.com/ERCamilo/EPS32-Asistencia/pull/68). La sesión utiliza el token de Firebase. La aplicación no necesita una clave de servicio de Supabase.

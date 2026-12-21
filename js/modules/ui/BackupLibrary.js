@@ -19,7 +19,7 @@ export function openBackupLibrary({ store, account, current, owner, observe, pre
         <div class="backup-row"><h2 id="backup-title">Copias privadas</h2>
             <button class="btn btn-secondary" type="button" data-close>Cerrar</button></div>
         <strong data-account></strong>
-        <p>Supabase guarda el mismo JSON que descargas en este equipo. Incluye todas las obras del archivo, con salarios y préstamos. No publica datos en Mini ni en Revisiones. Cada copia se conserva por separado. Máximo 32 MiB por archivo.</p>
+        <p>Supabase guarda el mismo JSON que descargas en este equipo. Incluye todas las obras del archivo, con salarios, préstamos y el historial de asistencia disponible en el equipo. Si faltan días, sincronízalos antes de guardar. Cada copia es privada y se conserva por separado de Mini y Revisiones. Máximo 32 MiB por archivo.</p>
         <button class="btn btn-primary" type="button" data-prepare>Preparar nueva copia</button>
         <div data-preview></div>
         <p role="status" aria-live="polite"></p>

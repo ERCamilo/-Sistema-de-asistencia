@@ -2,6 +2,8 @@
 
 La copia corresponde al archivo local, con todas las obras que incluye el exportador. No equivale a una copia del servidor, de Firebase Storage ni de los archivos binarios de recibos y fotos. Caja chica contiene los movimientos disponibles localmente. SA muestra una advertencia cuando no ha verificado su cobertura remota.
 
+El archivo incluye los meses de asistencia que siguen en IndexedDB aunque ya se hayan liberado de la memoria. La exportación conserva los cambios recientes, las notas y las marcas de borrado. Si faltan meses que solo están en Firebase, hay que sincronizarlos antes de preparar la copia. El límite por archivo es de 32 MiB.
+
 ## Separación de responsabilidades
 
 - El generador de SA sigue ofreciendo la descarga local sin sesión. Un destino opcional recibe el archivo serializado mediante saveFile. La biblioteca solo requiere las operaciones save, list y read del proveedor de archivos.
