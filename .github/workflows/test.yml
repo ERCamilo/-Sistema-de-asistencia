@@ -46,6 +46,13 @@ jobs:
       - name: State-write ratchet (guard)
         run: npm run lint:state
 
+      - name: Verify private JSON backup round trip and account isolation
+        env:
+          CHROMIUM_PATH: /usr/bin/google-chrome
+        run: |
+          node scripts/check-sa-backups.mjs
+          node scripts/check-backup-library.cjs
+
       - name: Run tests
         run: npm test -- --json --outputFile="$RUNNER_TEMP/jest-results.json"
 

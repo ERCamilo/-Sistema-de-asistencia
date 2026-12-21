@@ -8,6 +8,7 @@ import { downloadFirestoreTracking, firestoreTracker } from './modules/services/
 import { connectHeaderNotices, refreshLoanNotices, refreshNotices } from './modules/ui/HeaderMenus.js';
 import { startAppUpdates, availableReleaseVersion, openAvailableRelease } from './modules/ui/AppUpdates.js';
 import { readPayrollClosuresForBackup, payrollClosureRestoreOptions } from './modules/features/payroll/PayrollClosureBackup.js';
+import { readAttendanceForBackup } from './modules/services/AttendanceBackup.js';
 import { beginFullImportIsolation, endFullImportIsolation, resumeSuspendedSaveOptions, beginLocalDataWipe, isLocalDataWipeInProgress } from './modules/services/PersistenceService.js';
 import { installCrossTabDatasetGuard } from './modules/services/CrossTabDatasetGuard.js';
 import FirebaseService from './modules/services/FirebaseService.js';
@@ -5591,21 +5592,25 @@ window.saveSettings = function () {
  * llamadas a APIs de proyecto). ON lee via IndexedDB existente + helper
  * puro; nunca incluye cierres. No muta `state`, solo el objeto export.
  */
-async function maybeAttachProjectBackup(exportData) {
+async function maybeAttachProjectBackup(exportData, strict = false) {
     if (!isProjectsEnabled()) return;
+    const fallback = error => {
+        if (strict) throw error;
+        return [];
+    };
     const [projectsForBackup, configsForBackup] = await Promise.all([
-        indexedDBService.getAll('projects').catch(() => []),
-        indexedDBService.getAll('projectPayrollConfigs').catch(() => [])
+        indexedDBService.getAll('projects').catch(fallback),
+        indexedDBService.getAll('projectPayrollConfigs').catch(fallback)
     ]);
     let defaultId = null;
     let activeId = null;
     try { defaultId = localStorage.getItem('asistencia_default_project_id'); } catch (_) { /* stay null */ }
     try { activeId = localStorage.getItem('asistencia_active_project_id'); } catch (_) { /* stay null */ }
     const manifest = buildProjectBackupManifest({
-        employees: state.employees,
-        positions: state.positions,
-        leaders: state.leaders,
-        attendance: state.attendance,
+        employees: exportData.data.employees,
+        positions: exportData.data.positions,
+        leaders: exportData.data.leaders,
+        attendance: exportData.data.attendance,
         projects: projectsForBackup || [],
         projectPayrollConfigs: configsForBackup || [],
         defaultProjectId: defaultId,
@@ -5618,10 +5623,9 @@ async function maybeAttachProjectBackup(exportData) {
 }
 
 function attachPettyCashBackupCoverage(exportData, pettyCashBackup) {
-    const coverage = typeof window.getPettyCashBackupCoverage === 'function'
-        ? window.getPettyCashBackupCoverage()
-        : null;
-    if (!pettyCashBackup || !coverage) return;
+    if (!pettyCashBackup) return;
+    // En una sesión que aún no abrió Caja Chica solo consta el contenido local.
+    const coverage = window.getPettyCashBackupCoverage?.() || { mode: 'local-only' };
     exportData.data.pettyCashCoverage = coverage;
     if (auth?.currentUser && coverage.mode === 'partial-remote') {
         showNotification(`⚠️ Respaldo parcial de Caja Chica: faltan movimientos de ${coverage.missingPeriodCount} periodo(s) no abiertos.`, 'warning');
@@ -5630,17 +5634,24 @@ function attachPettyCashBackupCoverage(exportData, pettyCashBackup) {
     }
 }
 
-window.exportData = async function () {
+// The local menu and optional destinations consume the same serialized file.
+window.exportData = async function (destination) {
+    const deliver = typeof destination?.saveFile === 'function';
     try {
-        const payrollClosures = await readPayrollClosuresForBackup(indexedDBService);
+        const account = auth?.currentUser, owner = getLocalOwnerUid();
+        const [payrollClosures, attendance] = await Promise.all([
+            readPayrollClosuresForBackup(indexedDBService),
+            readAttendanceForBackup(indexedDBService, state)
+        ]);
         // 💵 M3: incluir la caja chica en el backup. Se lee de PettyCashStore
         // (IndexedDB, la verdad durable) y NO de state.pettyCash, que puede
         // no estar cargado si nunca se abrió la pestaña en esta sesión.
         // sanitize garantiza que solo van datos (sin form/fotos/estado UI).
         let pettyCashBackup = null;
         try {
-            pettyCashBackup = sanitizePettyCashForSnapshot(await PettyCashStore.loadLocal());
+            pettyCashBackup = sanitizePettyCashForSnapshot(deliver ? await PettyCashStore.loadLocal({ strict: true }) : await PettyCashStore.loadLocal());
         } catch (e) {
+            if (deliver) throw e;
             console.warn('⚠️ exportData: no se pudo leer caja chica (se exporta sin ella):', e);
         }
 
@@ -5655,7 +5666,7 @@ window.exportData = async function () {
                 positions: state.positions,
                 employees: state.employees,
                 leaders: state.leaders,
-                attendance: state.attendance,
+                attendance,
                 tempAssignments: state.tempAssignments || [],
                 dayHoursConfig: state.dayHoursConfig || {},
                 ...(pettyCashBackup ? { pettyCash: pettyCashBackup } : {})
@@ -5666,11 +5677,15 @@ window.exportData = async function () {
         // F1.9 S1: superficie project-aware aditiva, solo ON.
         // OFF queda byte-idéntica (helper retorna sin claves ni lecturas).
         try {
-            await maybeAttachProjectBackup(exportData);
+            await maybeAttachProjectBackup(exportData, deliver);
         } catch (e) {
+            if (deliver) throw e;
             console.warn('⚠️ exportData: no se pudo adjuntar manifiesto de proyecto (se exporta sin él):', e);
         }
 
+        if (account !== auth?.currentUser || owner !== getLocalOwnerUid()) {
+            throw new Error('La cuenta cambió. Vuelve a preparar la copia.');
+        }
         // Generar nombre de archivo
         const dateStr = new Date().toISOString().split('T')[0];
         const filename = `backup-${state.settings.companyName.replace(/\s+/g, '-')}-${dateStr}.json`;
@@ -5678,6 +5693,7 @@ window.exportData = async function () {
         // Crear blob
         const blob = new Blob([JSON.stringify(exportData, null, 2)], { type: 'application/json' });
 
+        if (deliver) return destination.saveFile({ filename, blob, coverage: exportData.data.pettyCashCoverage });
         // Mostrar menú de exportar
         showExportMenu({
             filename: filename,
@@ -5687,6 +5703,7 @@ window.exportData = async function () {
         });
 
     } catch (error) {
+        if (deliver) throw error;
         console.error('Error exportando datos:', error);
         showNotification('❌ Error al exportar datos', 'error');
     }
@@ -6131,6 +6148,27 @@ window.loadBackupFromFile = function (file, hooks = {}) {
         }
     };
     reader.readAsText(file);
+};
+
+window.openPrivateBackups = async function () {
+    const user = auth.currentUser;
+    if (!user?.uid || user.isAnonymous) return showNotification('Inicia sesión con Google para abrir tus copias.', 'warning');
+    try {
+        const [{ openBackupLibrary }, { createBackupStore }] = await Promise.all([
+            import('./modules/ui/BackupLibrary.js'), import('./modules/services/SupabaseBackupStore.js')
+        ]);
+        const current = () => auth.currentUser === user && window.currentUser?.uid === user.uid;
+        const owner = () => current() && state.isDataLoaded && !getDetachedRestore() && getLocalOwnerUid() === user.uid;
+        if (!current()) return;
+        openBackupLibrary({
+            store: createBackupStore({ user, current }), account: user.email || user.displayName,
+            current, owner, observe: callback => subscribeAuthSession(auth, callback),
+            prepare: () => window.exportData({ saveFile: file => file }),
+            restore: file => window.loadBackupFromFile(file)
+        });
+    } catch {
+        showNotification('No se pudo abrir la biblioteca. Puedes descargar el archivo localmente.', 'error');
+    }
 };
 
 window.deleteAllData = function () {

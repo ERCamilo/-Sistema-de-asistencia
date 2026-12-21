@@ -327,6 +327,7 @@ const _SETTINGS_ACTION_MAP = {
     'create-firebase-snapshot': () => window.createFirebaseSnapshot?.(),
     'start-maintenance-wizard': () => window.startMaintenanceWizard?.(),
     'open-project-reconciliation': () => window.openProjectReconciliation?.(),
+    'private-backups': () => window.openPrivateBackups?.(),
     'export-data': () => window.exportData?.(),
     'open-project-setup': () => guardSettingsDraftOnLeave({
         onProceed: () => window.openProjectSetupModal?.()
