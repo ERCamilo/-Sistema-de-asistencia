@@ -191,7 +191,7 @@ function hasValidExistingPosition(row) {
         row.employeePositionIds.includes(allocation.positionId)
     );
 }
-function isSafeBulkItem({ row, draftRows, probableDuplicate, stale, employee, confirmed }) {
+function isSafeBulkItem({ row, draftRows, probableDuplicate, stale, employee, confirmed, preserveHourSplit }) {
     if (confirmed || stale || probableDuplicate || !employee || row.sourceIndexes.length !== 1) {
         return false;
     }
@@ -207,7 +207,9 @@ function isSafeBulkItem({ row, draftRows, probableDuplicate, stale, employee, co
     if (!Number.isFinite(miniHours) || miniHours <= 0 || miniHours > 24) return false;
     const saHours = existingTotal(row);
     if (row.existing && saHours > 0) {
-        return hoursAreEqual(miniHours, saHours) && hasValidExistingPosition(row);
+        return hoursAreEqual(miniHours, saHours) && hasValidExistingPosition(row) &&
+            (!preserveHourSplit || (hoursAreEqual(row.imported.normalHours, Number(row.existing?.record?.hoursWorked) || 0) &&
+                hoursAreEqual(row.imported.overtimeHours, Number(row.existing?.record?.overtimeHours) || 0)));
     }
     return hasValidImportedPosition(row);
 }
@@ -334,7 +336,7 @@ export function buildMiniAttendanceReviewViewModel({
             overtimeHours: summary.overtimeHours + allocation.overtimeHours
         }), { normalHours: 0, overtimeHours: 0 });
         const safeBulk = isSafeBulkItem({
-            row, draftRows, probableDuplicate, stale, employee: employeeById.get(row.employeeId), confirmed
+            row, draftRows, probableDuplicate, stale, employee: employeeById.get(row.employeeId), confirmed, preserveHourSplit: draft.preserveHourSplit
         });
         const problems = buildProblems({
             row,
