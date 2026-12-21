@@ -46,6 +46,13 @@ export const GENERAL_SECTION_GROUPS = Object.freeze([
                 tone: 'cyan',
                 desc: 'Nombre de la empresa y obra de trabajo',
                 hasVoiceEntryAfter: true
+            },
+            {
+                id: 'connections',
+                title: 'Conexiones',
+                icon: 'cloud',
+                tone: 'green',
+                desc: 'Obra activa, Supabase, Mini y Revisiones'
             }
         ]
     },
@@ -236,6 +243,7 @@ export function buildGeneralSubtitles(state = {}, appVersion = '') {
     const versionPrefix = appVersion ? `v${appVersion} · ` : '';
 
     return {
+        connections: 'Vincular obra · Actualizar datos · Recibir asistencia',
         company: `${companyName} · Configurar proyecto`,
         appearance: `${themePrefix}${navLabel} · Iconos ${iconLabel} · Clima ${weatherLabel}`,
         attendance: `Marca de agua: ${watermarksOn ? watermarkContent : 'Oculta'} · Déficit: ${showDeficit ? deficitUnit : 'Oculto'}`,
@@ -599,14 +607,25 @@ export const SETTINGS_SEARCH_ITEMS = Object.freeze([
     },
     {
         id: 'supabase-publication',
-        title: 'Publicar respaldo en Supabase',
-        subtitle: 'Seleccionar los datos que se publican en Mi Asistencia',
-        category: 'Datos · Almacenamiento',
+        title: 'Conexiones con Supabase',
+        subtitle: 'Vincular la obra activa o actualizar los datos de una obra existente',
+        category: 'General · Conexiones',
         icon: 'cloud',
-        tab: 'data',
-        section: 'storage',
+        tab: 'general',
+        section: 'connections',
         focusId: 'settings-supabase-btn',
-        keywords: 'supabase publicar respaldo mi asistencia'
+        keywords: 'supabase publicar sincronizar obra existente vincular enlace conectar personal sueldos préstamos mini revisiones mi asistencia'
+    },
+    {
+        id: 'connections-attendance',
+        title: 'Recibir asistencia revisada',
+        subtitle: 'Comparar jornadas y puestos de Mini y Revisiones',
+        category: 'General · Conexiones',
+        icon: 'clipboard',
+        tab: 'general',
+        section: 'connections',
+        focusId: 'settings-confirmed-days-btn',
+        keywords: 'importar conciliación asistencia horas días revisiones mini conflictos'
     },
     {
         id: 'private-backups',

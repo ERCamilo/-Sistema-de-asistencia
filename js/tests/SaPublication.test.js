@@ -3,9 +3,10 @@ import path from 'path';
 import {
     buildSaPublicationPayload,
     buildSaFinancesPayload,
+    buildSaStructure,
     SaPublicationClient
 } from '../modules/services/SaPublicationService.js';
-import { SaPublicationModal } from '../modules/ui/modals/SaPublicationModal.js';
+
 
 describe('SaPublicationService', () => {
     const employees = [
@@ -61,8 +62,8 @@ describe('SaPublicationService', () => {
             saProjectId: 'PRJ-mu1p73r3-iu8a',
             generatedAt: exportedAt,
             employees: [
-                { saEmployeeId: 'emp-1', number: '001', name: 'Ana', position: 'Albañil', paused: false },
-                { saEmployeeId: 'emp-2', number: '002', name: 'Luis', position: 'Albañil', paused: true }
+                { saEmployeeId: 'emp-1', number: '001', name: 'Ana', position: 'Albañil', positions: [{ id: 'pos-1', name: 'Albañil' }], paused: false },
+                { saEmployeeId: 'emp-2', number: '002', name: 'Luis', position: 'Albañil', positions: [{ id: 'pos-1', name: 'Albañil' }], paused: true }
             ]
         });
         expect(JSON.stringify(payload)).not.toContain('2500');
@@ -180,156 +181,6 @@ describe('SaPublicationModal y cableado en Ajustes', () => {
         document.body.innerHTML = '';
     });
 
-    test('publica bloque operativo y bloque financiero privado y muestra confirmación', async () => {
-        const client = {
-            publish: jest.fn(async () => ({ personal: { insertados: 1, actualizados: 2 } }))
-        };
-        const financesClient = {
-            publishFinances: jest.fn(async () => ({ sueldos: 1, prestamos: 0 }))
-        };
-        const notify = jest.fn();
-
-        const modal = new SaPublicationModal({
-            saProjectId: 'PRJ-PRUEBAS-01',
-            employees: [{ id: 'emp-1', number: '001', name: 'Ana', positions: ['pos-1'], active: true, customSalary: 250 }],
-            positions: [{ id: 'pos-1', name: 'Albañil', hourlyRate: 200 }],
-            settings: { regularHoursPerDay: 8, holidays: [] },
-            client,
-            financesClient,
-            notify
-        }).open();
-
-        await modal.handlePublish();
-
-        expect(client.publish).toHaveBeenCalledTimes(1);
-        expect(financesClient.publishFinances).toHaveBeenCalledTimes(1);
-        expect(notify).toHaveBeenCalled();
-        const statusText = document.querySelector('[role="status"]').textContent;
-        expect(statusText).toContain('Respaldo publicado correctamente');
-        expect(statusText).toContain('Finanzas privadas: 1 sueldos');
-        modal.close();
-    });
-
-    test('flujo vincular a obra existente muestra staging pendiente si hay posibles duplicados sin tocar producción', async () => {
-        const client = { publish: jest.fn() };
-        const financesClient = {
-            me: jest.fn(async () => ({
-                owner: { estado: 'aprobado', empresa: 'Constructora Demo' },
-                proyectos: [{
-                    sa_project_id: 'PRJ-REMOTO-1',
-                    nombre: 'Torre Norte',
-                    empresa: 'Constructora Demo',
-                    rol: 'admin',
-                    origenes: [],
-                    conteos: { empleados: 12, tarjetas: 10 }
-                }]
-            })),
-            requestLink: jest.fn(async () => ({
-                modo: 'pendiente_revision',
-                requestId: 'req-1',
-                diff: {
-                    coincidenPorId: 0,
-                    nuevosEnSa: [],
-                    posiblesDuplicados: [{ origenEmployeeId: 'emp-1', saEmployeeId: 'EMP-99' }],
-                    soloEnSupabase: [{ saEmployeeId: 'EMP-98' }],
-                    cambiosEnCoincidentes: []
-                }
-            })),
-            publishFinances: jest.fn()
-        };
-        const notify = jest.fn();
-
-        const modal = new SaPublicationModal({
-            saProjectId: 'PRJ-LOCAL-1',
-            projectName: 'Torre Norte Local',
-            employees: [{ id: 'emp-1', number: '001', name: 'Ana', positions: ['pos-1'], active: true }],
-            positions: [{ id: 'pos-1', name: 'Albañil', hourlyRate: 200 }],
-            settings: { regularHoursPerDay: 8, holidays: [] },
-            client,
-            financesClient,
-            notify
-        }).open();
-
-        await modal.loadAccountContext();
-        expect(document.body.textContent).toContain('Torre Norte');
-        expect(document.body.textContent).toContain('Constructora Demo');
-
-        await modal.handlePublish();
-
-        expect(financesClient.requestLink).toHaveBeenCalledTimes(1);
-        expect(client.publish).not.toHaveBeenCalled();
-        expect(financesClient.publishFinances).not.toHaveBeenCalled();
-        expect(document.querySelector('[role="status"]').textContent).toContain('Respaldo guardado para revisión en Revisiones');
-        modal.close();
-    });
-
-    test('flujo crear obra nueva registra el proyecto con nombre amigable y publica respaldo', async () => {
-        const client = { publish: jest.fn(async () => ({ personal: { insertados: 1, actualizados: 0 } })) };
-        const financesClient = {
-            me: jest.fn(async () => ({
-                owner: { estado: 'aprobado', empresa: 'Constructora Demo' },
-                proyectos: []
-            })),
-            registerProject: jest.fn(async () => ({ creado: true })),
-            publishFinances: jest.fn(async () => ({ sueldos: 1, prestamos: 0 }))
-        };
-
-        const modal = new SaPublicationModal({
-            saProjectId: 'PRJ-NUEVA-1',
-            projectName: 'Residencial Palma',
-            employees: [{ id: 'emp-1', number: '001', name: 'Ana', positions: ['pos-1'], active: true, customSalary: 250 }],
-            positions: [{ id: 'pos-1', name: 'Albañil', hourlyRate: 200 }],
-            settings: { regularHoursPerDay: 8, holidays: [] },
-            client,
-            financesClient
-        }).open();
-
-        await modal.loadAccountContext();
-        await modal.handlePublish();
-
-        expect(financesClient.registerProject).toHaveBeenCalledWith({
-            saProjectId: 'PRJ-NUEVA-1',
-            nombre: 'Residencial Palma'
-        });
-        expect(client.publish).toHaveBeenCalledTimes(1);
-        expect(financesClient.publishFinances).toHaveBeenCalledTimes(1);
-        modal.close();
-    });
-
-    test('permite solicitar acceso con código/QR de Revisiones desde SaPublicationModal', async () => {
-        const financesClient = {
-            me: jest.fn(async () => ({ owner: null, proyectos: [] }))
-        };
-        const accessClient = {
-            requestAccess: jest.fn(async () => ({ obra: 'Mi obra', estado: 'pendiente' }))
-        };
-
-        const modal = new SaPublicationModal({
-            saProjectId: 'PRJ-LOCAL-1',
-            employees: [{ id: 'emp-1', number: '001', name: 'Ana', positions: ['pos-1'], active: true }],
-            positions: [{ id: 'pos-1', name: 'Albañil', hourlyRate: 200 }],
-            settings: { regularHoursPerDay: 8, holidays: [] },
-            financesClient,
-            accessClient
-        }).open();
-
-        await modal.loadAccountContext();
-        modal.mode = 'link';
-        modal._renderBody();
-        expect(document.querySelector('[data-pub-qr-scan]')).not.toBeNull();
-
-        modal.inviteCodeDraft = 'https://revisiones.erlin.do/#acceso=11111111-1111-4111-8111-111111111111';
-        await modal.handleRequestInviteAccess();
-
-        expect(accessClient.requestAccess).toHaveBeenCalledWith({
-            codigo: '11111111-1111-4111-8111-111111111111',
-            destino: 'revision',
-            enviar: true
-        });
-        expect(document.body.textContent).toContain('Solicitud enviada para Mi obra');
-        modal.close();
-    });
-
     test('buildSaPublicationPayload con scope habilitado filtra empleados del proyecto activo sin fallar por saProjectId', () => {
         const scope = { enabled: true, projectId: 'PRJ-LOCAL-A', defaultProjectId: 'PRJ-LOCAL-A' };
         const scopedEmps = [
@@ -353,90 +204,75 @@ describe('SaPublicationModal y cableado en Ajustes', () => {
 
         expect(summary.employeeCount).toBe(1);
         expect(payload.personal.employees).toEqual([
-            { saEmployeeId: 'emp-1', number: '001', name: 'Ana', position: 'Albañil', paused: false }
+            { saEmployeeId: 'emp-1', number: '001', name: 'Ana', position: 'Albañil', positions: [{ id: 'pos-1', name: 'Albañil' }], paused: false }
         ]);
     });
 
-    test('al cambiar obra desde una ya vinculada, crear obra nueva genera un ID nuevo y publica sin chocar con la existente', async () => {
-        const client = { publish: jest.fn(async () => ({ personal: { insertados: 1, actualizados: 0 } })) };
-        const financesClient = {
-            me: jest.fn(async () => ({
-                owner: { estado: 'aprobado', empresa: 'Contrutek' },
-                proyectos: [{
-                    sa_project_id: 'PRJ-PROD-1',
-                    nombre: 'Mi obra',
-                    empresa: 'Contrutek',
-                    rol: 'admin',
-                    origenes: ['PRJ-LOCAL-1'],
-                    conteos: { empleados: 10, tarjetas: 5 }
-                }]
-            })),
-            registerProject: jest.fn(async () => ({ creado: true })),
-            publishFinances: jest.fn(async () => ({ sueldos: 1, prestamos: 0 }))
-        };
-
-        const scope = { enabled: true, projectId: 'PRJ-LOCAL-1', defaultProjectId: 'PRJ-LOCAL-1' };
-        const modal = new SaPublicationModal({
-            saProjectId: 'PRJ-LOCAL-1',
-            projectName: 'Contrutek',
-            employees: [{ id: 'emp-1', number: '001', name: 'Ana', positions: ['pos-1'], active: true, customSalary: 250, projectId: 'PRJ-LOCAL-1' }],
-            positions: [{ id: 'pos-1', name: 'Albañil', hourlyRate: 200, projectId: 'PRJ-LOCAL-1' }],
-            settings: { regularHoursPerDay: 8, holidays: [] },
-            scope,
-            client,
-            financesClient
-        }).open();
-
-        await modal.loadAccountContext();
-        expect(modal.linkedProject?.sa_project_id).toBe('PRJ-PROD-1');
-
-        document.querySelector('[data-pub-change-binding]').click();
-        document.querySelector('[data-pub-mode="create"]').click();
-
-        const submitBtn = document.querySelector('[data-pub-submit]');
-        expect(submitBtn.disabled).toBe(false);
-        expect(document.body.textContent).toContain('1 emp.');
-
-        await modal.handlePublish();
-
-        expect(financesClient.registerProject).toHaveBeenCalledTimes(1);
-        const registeredId = financesClient.registerProject.mock.calls[0][0].saProjectId;
-        expect(registeredId).toMatch(/^PRJ-/);
-        expect(registeredId).not.toBe('PRJ-PROD-1');
-        expect(registeredId).not.toBe('PRJ-LOCAL-1');
-        expect(client.publish).toHaveBeenCalledTimes(1);
-        expect(client.publish.mock.calls[0][0].sa_project_id).toBe(registeredId);
-        expect(client.publish.mock.calls[0][0].origen_sa_id).toBe(registeredId);
-        modal.close();
-    });
-
-    test('muestra advertencia visible si el roster tiene error de validación en vez de fallar en silencio', () => {
-        const scope = { enabled: true, projectId: 'PRJ-LOCAL-1', defaultProjectId: 'PRJ-LOCAL-1' };
-        const modal = new SaPublicationModal({
-            saProjectId: 'PRJ-LOCAL-1',
-            employees: [
-                { id: 'emp-1', number: '001', name: 'Ana', positions: [], active: true, projectId: 'PRJ-LOCAL-1' },
-                { id: 'emp-2', number: '001', name: 'Luis', positions: [], active: true, projectId: 'PRJ-LOCAL-1' }
-            ],
-            positions: [],
-            settings: { regularHoursPerDay: 8, holidays: [] },
-            scope
-        }).open();
-
-        const alert = document.querySelector('[role="alert"]');
-        expect(alert).not.toBeNull();
-        expect(alert.textContent).toContain('colisiona');
-        modal.close();
-    });
-
-    test('SettingsDataTab, SettingsUI y app.js conectan Publicar respaldo en Supabase', () => {
+    test('Conexiones está en General y las copias JSON siguen disponibles desde Datos', () => {
+        const general = fs.readFileSync(path.resolve('js/modules/ui/settings/SettingsGeneralTab.js'), 'utf8');
         const dataTab = fs.readFileSync(path.resolve('js/modules/ui/settings/SettingsDataTab.js'), 'utf8');
         const settings = fs.readFileSync(path.resolve('js/modules/ui/SettingsUI.js'), 'utf8');
         const app = fs.readFileSync(path.resolve('js/app.js'), 'utf8');
 
-        expect(dataTab).toContain('data-settings-action="open-supabase-publication"');
+        expect(general).toContain('data-settings-action="open-supabase-publication"');
+        expect(general).toContain('data-settings-action="receive-confirmed-days"');
+        expect(dataTab).toContain('data-settings-action="private-backups"');
+        expect(dataTab).not.toContain('data-settings-action="open-supabase-publication"');
         expect(settings).toContain("'open-supabase-publication': () => window.openSupabasePublicationModal?.()");
         expect(app).toContain('window.openSupabasePublicationModal = async () =>');
         expect(app).not.toContain('projectContext.getEntityScope');
     });
+});
+
+describe('Datos de la obra activa', () => {
+    const scope = { enabled: true, projectId: 'local', defaultProjectId: 'otro' };
+    const data = {
+        scope, saProjectId: 'destino', origenSaId: 'local', settings: { regularHoursPerDay: 7.5 },
+        employees: [{ id: 'a', name: 'Ada', number: '01', projectId: 'local', positions: ['p', 'q'],
+            positionSalaries: { p: 225 }, customWorkingDays: { p: [2, 3] },
+            positionAssignments: { q: { workLeaderId: 'a1', payerLeaderId: 'a2', isLoanPosition: true } },
+            loans: [{ id: 'l', status: 'active', principal: 200, interestRate: 5, concept: 'Anticipo privado', startDate: '2026-04-02' }]
+        }, { id: 'b', name: 'Fuera', projectId: 'otro', positions: ['r'], customSalary: 9000 }],
+        leaders: [{ id: 'a1', name: 'Líder A', projectId: 'local' }, { id: 'a2', name: 'Líder B', projectId: 'local' },
+            { id: 'b', name: 'Fuera', projectId: 'otro' }],
+        positions: [{ id: 'p', name: 'Uno', projectId: 'local', leaderId: 'a1', hourlyRate: 100 },
+            { id: 'q', name: 'Dos', projectId: 'local', workingDays: [1,2,3], hourlyRate: 150 },
+            { id: 'r', name: 'Fuera', projectId: 'otro', hourlyRate: 4000 }]
+    };
+    test('publica varios puestos, líder responsable y pagador sin mezclar finanzas ni obras', () => {
+        const { payload: { personal } } = buildSaPublicationPayload(data);
+        expect(personal.employees[0].positions).toEqual([{ id: 'p', name: 'Uno' }, { id: 'q', name: 'Dos' }]);
+        const catalog = buildSaStructure(data);
+        expect(catalog.lideres).toHaveLength(2);
+        expect(catalog.asignaciones).toMatchObject([
+            { workLeaderId: 'a1', payerLeaderId: 'a1', workingDays: [2,3] },
+            { workLeaderId: 'a1', payerLeaderId: 'a2', workingDays: [1,2,3], isLoanPosition: true }
+        ]);
+        expect(JSON.stringify({ personal, catalog })).not.toMatch(/Fuera|salary|Salari|225|Anticipo|prestamos|loans/);
+        const { payload } = buildSaFinancesPayload(data);
+        expect(payload.sueldos).toHaveLength(1);
+        expect(payload.sueldos[0].tarifasPuestos).toMatchObject([
+            { puestoId: 'p', tarifaHora: 225, tarifaDiaria: 1687.5 }, { puestoId: 'q', tarifaHora: 150, tarifaDiaria: 1125 }
+        ]);
+        expect(payload.prestamos[0]).toMatchObject({ nota: 'Anticipo privado', saldoCapital: 200, saldoInteres: 10 });
+    });
+    test('limita el catálogo y falla si se cruza un puesto de otra obra', () => {
+        const bad = { ...data, employees: [{ ...data.employees[0], positions: ['p', 'r'] }] };
+        expect(() => buildSaPublicationPayload(bad)).toThrow(/obra activa/);
+        expect(() => buildSaFinancesPayload(bad)).toThrow(/obra activa/);
+        expect(() => buildSaStructure({ ...data, leaders: [] })).toThrow(/líder/);
+        expect(() => buildSaFinancesPayload({ ...data, origenSaId: 'otro' })).toThrow(/obra/);
+    });
+});
+
+test('si se reabre y cierra otra vez un período se publica su versión vigente en cualquier orden', () => {
+    const first = { projectId: 'obra', periodStart: '2026-08-01', periodEnd: '2026-08-14',
+        status: 'voided', closedAt: '2026-08-14T16:00:00.000Z' };
+    const next = { ...first, status: 'closed', closedAt: '2026-08-15T16:00:00.000Z' };
+    for (const payrollClosures of [[first,next], [next,first]]) {
+        const { payload } = buildSaPublicationPayload({ saProjectId: 'obra', payrollClosures,
+            includePersonal: false, includeCalendar: false, includeClosures: true });
+        expect(payload.cierres).toEqual([{ periodKey: '2026-08-01:2026-08-14', periodStart: first.periodStart,
+            periodEnd: first.periodEnd, status: 'closed', closedAt: next.closedAt }]);
+    }
 });

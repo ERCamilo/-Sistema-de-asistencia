@@ -20,7 +20,16 @@ const ERROR_MESSAGES = Object.freeze({
     NO_AUTORIZADO: 'Tu cuenta no tiene permiso de revisión en esta obra.',
     PERIODO_CERRADO: 'El rango incluye un periodo cerrado.',
     PARAMETROS_INVALIDOS: 'Los parámetros enviados no son válidos.',
-    ACCION_DESCONOCIDA: 'Esta versión del servidor no soporta la acción solicitada.',
+    ACCION_DESCONOCIDA: 'Falta actualizar el servidor de Conexiones. No se envió ningún cambio.',
+    SOLICITUD_PENDIENTE: 'Hay una vinculación pendiente. Resuélvela en Revisiones y vuelve a consultar.',
+    SIN_VINCULO: 'Primero vincula la obra activa con Supabase en General → Conexiones.',
+    OBRA_MODIFICADA: 'La obra cambió en Supabase. Actualiza la comparación antes de confirmar.',
+    CONFLICTO_IDENTIDAD: 'Dos fichas podrían corresponder a la misma persona. Revisa las equivalencias y números.',
+    EMPLEADO_NO_ENCONTRADO: 'Hay datos de una ficha sin vincular. Incluye el personal al actualizar.',
+    EMPLEADOS_CUOTA_EXCEDIDA: 'Se alcanzó el límite de empleados de esta cuenta en Supabase.',
+    CUERPO_DEMASIADO_GRANDE: 'El envío es demasiado grande. Actualiza los bloques por separado.',
+    SERVICIO_SUSPENDIDO: 'El acceso a esta obra está suspendido.',
+    PENDIENTE: 'La solicitud de acceso todavía está pendiente de aprobación.',
     NO_DISPONIBLE: 'El servidor de Revisiones no está disponible en este momento.',
     ORIGEN_YA_VINCULADO_A_OTRA_OBRA: 'Esta obra de SA ya está vinculada a otra obra en Supabase.',
     PROYECTO_YA_REGISTRADO: 'Ya existe una obra registrada con ese identificador en Supabase.',
@@ -105,6 +114,22 @@ export class SaApiClient {
 
     async me({ signal } = {}) {
         return await this.request('me', {}, { signal });
+    }
+
+    async inspectConnection({ saProjectId, origenSaId, signal }) {
+        return this.request('inspect_connection', { sa_project_id: saProjectId, origen_sa_id: origenSaId }, { signal });
+    }
+
+    async saveConnection(params, { signal } = {}) {
+        // Vincular solo valida identificadores y números. Los nombres y puestos
+        // de cada empleado permanecen en el equipo hasta publicar o solicitar revisión.
+        if (params.operacion === 'vincular' && params.cambios.personal) {
+            const { employees, saProjectId, generatedAt } = params.cambios.personal;
+            const personal = { saProjectId, generatedAt,
+                employees: employees.map(({ saEmployeeId, number }) => ({ saEmployeeId, number })) };
+            params = { ...params, cambios: { ...params.cambios, personal } };
+        }
+        return this.request('save_connection', params, { signal });
     }
 
     async registerProject({ saProjectId, nombre = null, signal } = {}) {
@@ -212,5 +237,6 @@ export class AccesoApiClient extends SaApiClient {
 }
 
 export const saApiClient = new SaApiClient();
+export const revisionApiClient = new SaApiClient({ endpoint: APP_CONFIG.REVISION_API_URL });
 export const accesoApiClient = new AccesoApiClient();
 export default SaApiClient;

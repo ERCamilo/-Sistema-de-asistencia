@@ -1,327 +1,319 @@
-/**
- * 📥 RevisionesImportModal.js
- *
- * Modal para consultar e importar asistencias confirmadas desde Revisiones
- * (`sa-api` -> `pull_confirmed_days`) hacia SA con vista previa obligatoria,
- * protección de periodos cerrados y control explícito sobre conflictos locales.
- */
-
+import { placeConnectionFooter } from './SaConnectionsView.js';
 import { Modal } from '../../components/Modal.js';
-import { html, safeJoin } from '../../utils/SafeHtml.js';
+import { html } from '../../utils/SafeHtml.js';
+import { ensureAttendanceRange } from '../../services/PersistenceService.js';
 import { saApiClient } from '../../services/SaApiClient.js';
-import { planRevisionesImport, applyRevisionesImportPlan } from '../../features/attendance/RevisionesImportService.js';
+import { requireConnection } from '../../services/SaLinkReview.js';
+import {
+    applyRevisionesImportPlan, comparisonState, planRevisionesImport, validDate
+} from '../../features/attendance/RevisionesImportService.js';
 
-function defaultRangeFor(selectedDateKey) {
-    const end = /^\d{4}-\d{2}-\d{2}$/.test(String(selectedDateKey || ''))
-        ? selectedDateKey
-        : new Date().toISOString().slice(0, 10);
-    const endDate = new Date(`${end}T00:00:00Z`);
-    const startDate = new Date(endDate.getTime() - 6 * 86400000);
-    const start = startDate.toISOString().slice(0, 10);
-    return { desde: start, hasta: end };
+const id = row => String(row.id);
+const dayMs = 86400000;
+const hours = record => record.hoursWorked + ' h' + (record.overtimeHours ? ' + ' + record.overtimeHours + ' h extra' : '');
+const formatDay = value => validDate(value) ? value.split('-').reverse().join('/') : 'Fecha no válida';
+const disabled = condition => condition ? 'disabled' : '';
+const employeeName = item => '#' + (item.employee?.number || item.day.number || '—') + ' · ' +
+    (item.employee?.name || item.day.name || 'Ficha sin vincular');
+
+function recordView(record, jobs) {
+    if (!record) return html`<small>Sin registro</small>`;
+    if (record.deletedAt != null) return html`<small>Eliminado en SA</small>`;
+    if (!record.present) return html`<strong>Ausencia</strong>`;
+    const name = pid => jobs.find(p => id(p) === String(pid))?.name || pid || 'Sin puesto confirmado';
+    return html`<strong>${hours(record)}</strong>
+        <small>${record.positionHours?.length ? record.positionHours.map(part =>
+            name(part.positionId) + ' · ' + hours({ ...part, hoursWorked: part.hours })).join(' / ') : name(record.selectedPosition)}</small>`;
 }
 
-function describeRecordHours(record) {
-    if (!record || record.present !== true) return 'Ausente (0h)';
-    const ot = Number(record.overtimeHours || 0);
-    return ot > 0 ? `${record.hoursWorked}h + ${ot}h extra` : `${record.hoursWorked}h`;
+function decisionRow(item, selected) {
+    const remote = selected?.action === 'remote';
+    const mini = item.day.puestosMini?.map(p => p.name || p.id).join(' / ');
+    const localNote = item.existing?.notes;
+    const split = item.day.positionHours?.map(p => p.positionId || p.position_id).filter(Boolean).join(' / ');
+    return html`<div class="sc-day">
+        <div class="sc-split"><strong>${employeeName(item)}</strong><small>${formatDay(item.date)}</small></div>
+        <div class="sc-compare">
+            <div><span class="sc-kicker">SA</span>${recordView(item.existing, item.jobs)}
+                ${localNote ? html`<small>${localNote}</small>` : ''}</div>
+            <div><span class="sc-kicker">Revisiones</span>${recordView(item.record, item.jobs)}
+                ${item.day.nota ? html`<small>${item.day.nota}</small>` : ''}</div>
+        </div>
+        ${item.needsPosition ? html`<small>El reparto por puesto requiere confirmación.
+            ${mini ? 'Mini indicó ' + mini + '.' : ''} ${split ? 'Puestos recibidos · ' + split : ''}
+            ${!item.jobs.length ? 'Asigna un puesto válido en SA antes de importar.' : ''}</small>` : ''}
+        <label>Decisión para esta jornada
+            <select data-rev-choice="${item.key}" aria-label="Decisión para ${employeeName(item)} del ${item.date}">
+                <option value="">Dejar pendiente</option>
+                <option value="local" ${selected?.action === 'local' ? 'selected' : ''}>Conservar SA</option>
+                ${item.needsPosition ? item.jobs.map(job => html`<option value="job:${job.id}"
+                    ${remote && selected.positionId === id(job) ? 'selected' : ''}>Usar las horas revisadas en ${job.name}</option>`)
+                    : html`<option value="remote" ${remote ? 'selected' : ''}>Usar Revisiones</option>`}
+            </select>
+        </label>
+    </div>`;
 }
 
-function readStoredSupabaseBinding(origenSaId) {
-    if (!origenSaId || typeof localStorage === 'undefined') return null;
-    try {
-        const raw = localStorage.getItem(`sa_supabase_binding_v1:${origenSaId}`);
-        if (!raw) return null;
-        const parsed = JSON.parse(raw);
-        return parsed && typeof parsed.targetProjectId === 'string' && parsed.targetProjectId.trim()
-            ? parsed
-            : null;
-    } catch {
-        return null;
-    }
+function report(title, plan, group) {
+    if (!plan[group].length) return '';
+    return html`<details class="sc-fold" data-report="${group}">
+        <summary>${title} · ${plan[group].length}</summary>
+        <div class="sc-report"></div>
+    </details>`;
+}
+
+// Las listas de una quincena grande se montan al desplegarlas y en grupos pequeños.
+function showReport(node, plan, page = 0) {
+    const group = node.dataset.report;
+    const rows = plan?.[group];
+    if (!Array.isArray(rows)) return;
+    const start = page * 50, pages = Math.ceil(rows.length / 50);
+    if (!Number.isInteger(page) || page < 0 || page >= pages) return;
+    const panel = node.querySelector('.sc-report');
+    panel.innerHTML = String(html`
+        ${rows.slice(start, start + 50).map(item => html`<div>
+            <small>${formatDay(item.date)} · ${employeeName(item)}</small>
+            ${group === 'toApply' ? recordView(item.record, item.jobs) : ''}
+        </div>`)}
+        ${pages > 1 ? html`<div class="sc-split">
+            <button type="button" data-report-page="${page - 1}" ${disabled(!page)}>Anterior</button>
+            <small role="status">${page + 1} de ${pages}</small>
+            <button type="button" data-report-page="${page + 1}" ${disabled(page + 1 === pages)}>Siguiente</button>
+        </div>` : ''}
+    `);
+    panel.scrollTop = 0;
+}
+
+function resultView(s) {
+    const plan = s.plan;
+    const page = s.page;
+    if (!plan) return '';
+    const last = Math.max(0, Math.ceil(plan.review.length / 20) - 1);
+    return html`<div class="sc-stack">
+        <div class="sc-stats" role="status">
+            <span><strong>${plan.toApply.length}</strong>Para importar</span>
+            <span><strong>${plan.conflicts.length}</strong>Por decidir</span>
+            <span><strong>${plan.unchanged.length}</strong>Sin cambios</span>
+        </div>
+        ${plan.review.length ? html`<h3>Revisar diferencias</h3>
+            <p>Solo se aplicarán las jornadas nuevas sin conflictos y las que elijas. Las pendientes conservan sus datos en SA.</p>
+            ${plan.review.slice(page * 20, page * 20 + 20).map(item => decisionRow(item, s.choices.get(item.key)))}
+            ${last ? html`<div class="sc-split">
+                <button type="button" data-page="${page - 1}" ${disabled(page === 0)}>Anterior</button>
+                <small>${page + 1} de ${last + 1}</small><button type="button" data-page="${page + 1}" ${disabled(page === last)}>Siguiente</button>
+            </div>` : ''}` : ''}
+        ${!s.response.dias.length ? html`<p>Sin jornadas revisadas en este intervalo.</p>` : ''}
+        ${report('Listas para importar', plan, 'toApply')}
+        ${report('Ya coinciden', plan, 'unchanged')}
+        ${report('Período cerrado', plan, 'blockedClosed')}
+        ${report('Conservar SA', plan, 'kept')}
+        ${report('Sin ficha en la obra activa', plan, 'unmatched')}
+        ${plan.unmatched.length ? html`<p>Revisa las equivalencias en Conexiones → Actualizar obra → Personal.</p>` : ''}
+        ${report('Sin aprobación o con horas inválidas', plan, 'skippedRejected')}
+        <div class="sc-actions"><button type="button" class="sc-primary" data-rev-apply ${disabled(!plan.toApply.length)}>
+            Importar ${plan.toApply.length} ${plan.toApply.length === 1 ? 'jornada' : 'jornadas'}
+        </button></div>
+    </div>`;
 }
 
 export class RevisionesImportModal {
-    constructor({
-        saProjectId,
-        selectedDate,
-        employees = [],
-        positions = [],
-        attendance = {},
-        localClosures = [],
-        client = saApiClient,
-        onApplied = null,
-        notify = null
-    } = {}) {
-        const range = defaultRangeFor(selectedDate);
-        this.origenSaId = saProjectId ? String(saProjectId).trim() : '';
-        const binding = readStoredSupabaseBinding(this.origenSaId);
-        this.saProjectId = binding?.targetProjectId || this.origenSaId;
-        this.projectDisplayName = binding?.nombre || this.saProjectId;
-        this.desde = range.desde;
-        this.hasta = range.hasta;
-        this.employees = employees;
-        this.positions = positions;
-        this.attendance = attendance;
-        this.localClosures = localClosures;
+    constructor({ saProjectId, destination, selectedDate, readCurrent, assertCurrent, observe,
+        client = saApiClient, ensureRange = ensureAttendanceRange, apply = applyRevisionesImportPlan, onApplied, notify } = {}) {
+        this.origin = saProjectId;
+        this.project = destination;
+        this.readCurrent = readCurrent;
+        this.assertCurrent = assertCurrent;
+        this.observe = observe;
         this.client = client;
+        this.ensureRange = ensureRange;
+        this.apply = apply;
         this.onApplied = onApplied;
         this.notify = notify;
-
-        this.loading = false;
-        this.applying = false;
-        this.errorMessage = '';
-        this.overwriteExisting = false;
-        this.pullResult = null;
-        this.plan = null;
-        this.modal = null;
+        this.hasta = validDate(selectedDate) ? selectedDate : new Date().toISOString().slice(0, 10);
+        this.desde = new Date(Date.parse(this.hasta) - 6 * dayMs).toISOString().slice(0, 10);
+        this.abort = new AbortController();
+        this.signal = this.abort.signal;
+        this.choices = new Map();
+        this.imported = new Set();
+        this.page = 0;
     }
 
     open() {
         this.modal = new Modal({
-            title: 'Importar desde Revisiones',
-            subtitle: this.projectDisplayName ? `Obra: ${this.projectDisplayName}` : 'Sin obra activa',
-            size: 'large',
-            content: this._buildMarkup()
+            title: 'Recibir asistencia revisada', size: 'large', content: this._markup(),
+            onClose: () => { this.abort.abort(); this.unsubscribe?.(); this._reset(); }
+        }).open();
+        const el = this.modal.element;
+        el.classList.add('sa-connect-layer');
+        this.unsubscribe = this.observe?.(() => this.close());
+        el.addEventListener('input', e => {
+            if (!e.target.matches('[data-rev-desde], [data-rev-hasta]') || this.busy) return;
+            const field = e.target.hasAttribute('data-rev-desde') ? 'desde' : 'hasta';
+            this[field] = e.target.value;
+            this._reset();
+            el.querySelector('[data-rev-results]')?.replaceChildren();
+            el.querySelector('.sc-actions')?.remove();
+            el.querySelector('[data-rev-feedback]')?.replaceChildren();
         });
-        this.modal.open();
-        this._bindEvents();
+        el.addEventListener('change', e => {
+            if (!e.target.matches('[data-rev-choice]') || this.busy) return;
+            const value = e.target.value, key = e.target.dataset.revChoice;
+            if (!value) this.choices.delete(key);
+            else this.choices.set(key, { action: value === 'local' ? 'local' : 'remote',
+                positionId: value.startsWith('job:') ? value.slice(4) : undefined });
+            this._plan();
+            this._render(key);
+        });
+        el.addEventListener('toggle', e => {
+            if (e.target.matches('[data-report]') && e.target.open) showReport(e.target, this.plan);
+        }, true);
+        el.addEventListener('click', e => {
+            const btn = e.target.closest('button');
+            if (!btn || btn.disabled || this.busy) return;
+            if (btn.hasAttribute('data-rev-fetch')) this._handleFetch();
+            if (btn.hasAttribute('data-rev-apply')) this._handleApply();
+            if (btn.hasAttribute('data-report-page')) showReport(btn.closest('[data-report]'), this.plan, Number(btn.dataset.reportPage));
+            if (btn.hasAttribute('data-page')) { this.page = Number(btn.dataset.page); this._render(); }
+        });
         return this;
     }
 
-    close() {
-        this.modal?.close();
+    close() { this.modal.close(); }
+
+    _reset() {
+        this.choices.clear();
+        this.imported.clear();
+        this.page = 0;
+        this.response = this.plan = this.local = this.signature = null;
+        this.message = this.error = '';
     }
 
-    _recomputePlan() {
-        if (!this.pullResult) {
-            this.plan = null;
-            return;
-        }
+    _markup() {
+        return html`<div class="sa-connect">
+            <div class="sc-split"><h3>${this.project.nombre || this.project.sa_project_id}</h3><span class="sc-badge sc-ok">Obra vinculada</span></div>
+            <div class="sc-dates">
+                <label>Desde<input type="date" data-rev-desde value="${this.desde}" ${disabled(this.busy)}></label>
+                <label>Hasta<input type="date" data-rev-hasta value="${this.hasta}" ${disabled(this.busy)}></label>
+                <button type="button" data-rev-fetch ${disabled(this.busy)}>Consultar días</button>
+            </div>
+            <div data-rev-feedback>
+                ${this.error ? html`<p role="alert" class="sc-notice sc-error">${this.error}</p>` : ''}
+                ${this.message ? html`<p role="status" class="sc-notice sc-ok">${this.message}</p>` : ''}
+                ${this.busy ? html`<div class="sc-busy" role="status"><i></i>${this.busy}</div>` : ''}
+            </div>
+            <div data-rev-results>${this.busy ? '' : resultView(this)}</div>
+        </div>`;
+    }
+
+    _render(key) {
+        if (this.signal.aborted) return;
+        const body = this.modal.element.querySelector('.modal-body');
+        const top = body.scrollTop;
+        body.innerHTML = String(this._markup());
+        placeConnectionFooter(body);
+        body.scrollTop = key ? top : 0;
+        if (key) [...body.querySelectorAll('[data-rev-choice]')].find(el => el.dataset.revChoice === key)?.focus({ preventScroll: true });
+    }
+
+    _remaining(days, excluded = this.imported) {
+        return days.filter(d => !excluded.has(String(d.origenEmployeeId || d.saEmployeeId).trim() + '-' + d.fecha));
+    }
+
+    _plan() {
         this.plan = planRevisionesImport({
-            days: this.pullResult.dias || [],
-            cierres: this.pullResult.cierres || [],
-            localClosures: this.localClosures,
-            employees: this.employees,
-            positions: this.positions,
-            attendance: this.attendance,
-            overwriteExisting: this.overwriteExisting
+            ...this.local, cierres: this.response.cierres, decisions: this.choices,
+            reviewProjectId: this.response.saProjectId,
+            days: this._remaining(this.response.dias)
         });
     }
 
-    _renderBody() {
-        const body = this.modal?.element?.querySelector('.modal-body');
-        if (!body) return;
-        body.innerHTML = String(this._buildMarkup());
-        this._bindEvents();
-    }
-
-    _buildMarkup() {
-        const plan = this.plan;
-        const canFetch = Boolean(this.saProjectId) && !this.loading && !this.applying;
-        const canApply = Boolean(plan && plan.toApply.length > 0 && !this.loading && !this.applying);
-
-        return html`
-            <div class="rev-import-root" style="display:flex;flex-direction:column;gap:14px;">
-                <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;">
-                    <label style="display:flex;flex-direction:column;gap:4px;font-size:0.85rem;color:#cbd5e1;">
-                        <span>Desde</span>
-                        <input type="date" data-rev-desde value="${this.desde}"
-                               style="padding:7px 10px;border-radius:8px;border:1px solid #334155;background:#0f172a;color:#f8fafc;">
-                    </label>
-                    <label style="display:flex;flex-direction:column;gap:4px;font-size:0.85rem;color:#cbd5e1;">
-                        <span>Hasta</span>
-                        <input type="date" data-rev-hasta value="${this.hasta}"
-                               style="padding:7px 10px;border-radius:8px;border:1px solid #334155;background:#0f172a;color:#f8fafc;">
-                    </label>
-                    <button type="button" class="btn-primary" data-rev-fetch ${canFetch ? '' : 'disabled'}
-                            style="padding:8px 14px;border-radius:8px;">
-                        ${this.loading ? 'Consultando...' : 'Consultar Revisiones'}
-                    </button>
-                </div>
-
-                ${!this.saProjectId ? html`
-                    <p style="margin:0;padding:10px 12px;border-radius:8px;background:rgba(245,158,11,0.12);color:#fbbf24;font-size:0.88rem;">
-                        Selecciona una obra activa para consultar asistencias confirmadas.
-                    </p>
-                ` : ''}
-
-                ${this.errorMessage ? html`
-                    <p role="alert" style="margin:0;padding:10px 12px;border-radius:8px;background:rgba(239,68,68,0.14);color:#fca5a5;font-size:0.88rem;">
-                        ${this.errorMessage}
-                    </p>
-                ` : ''}
-
-                ${plan ? this._buildSummaryMarkup(plan) : html`
-                    <p style="margin:0;color:#94a3b8;font-size:0.88rem;">
-                        Elige el rango de fechas y pulsa <strong>Consultar Revisiones</strong> para previsualizar los días confirmados antes de aplicarlos a SA.
-                    </p>
-                `}
-
-                <div style="display:flex;justify-content:flex-end;gap:10px;padding-top:8px;border-top:1px solid #1e293b;">
-                    <button type="button" class="btn-secondary" data-rev-close style="padding:8px 14px;border-radius:8px;">
-                        Cerrar
-                    </button>
-                    <button type="button" class="btn-primary" data-rev-apply ${canApply ? '' : 'disabled'}
-                            style="padding:8px 14px;border-radius:8px;">
-                        ${this.applying ? 'Aplicando...' : `Aplicar a SA (${plan ? plan.toApply.length : 0})`}
-                    </button>
-                </div>
-            </div>
-        `;
-    }
-
-    _buildSummaryMarkup(plan) {
-        const previewRows = plan.toApply.slice(0, 15).map(item => html`
-            <tr style="border-top:1px solid #1e293b;">
-                <td style="padding:6px 8px;white-space:nowrap;">${item.date}</td>
-                <td style="padding:6px 8px;">#${String(item.employee.number || '')} ${item.employee.name}</td>
-                <td style="padding:6px 8px;white-space:nowrap;">${describeRecordHours(item.record)}</td>
-                <td style="padding:6px 8px;color:#94a3b8;">${item.day.estado}</td>
-            </tr>
-        `);
-
-        const totalConflicts = this.overwriteExisting
-            ? plan.toApply.filter(item => item.existing && item.existing.present === true).length
-            : plan.conflicts.length;
-
-        return html`
-            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;">
-                <div style="padding:10px;border-radius:8px;background:#0f172a;border:1px solid #1e293b;">
-                    <div style="font-size:0.75rem;color:#94a3b8;">Listos para aplicar</div>
-                    <div style="font-size:1.25rem;font-weight:700;color:#4ade80;">${plan.toApply.length}</div>
-                </div>
-                <div style="padding:10px;border-radius:8px;background:#0f172a;border:1px solid #1e293b;">
-                    <div style="font-size:0.75rem;color:#94a3b8;">Sin cambios</div>
-                    <div style="font-size:1.25rem;font-weight:700;color:#cbd5e1;">${plan.unchanged.length}</div>
-                </div>
-                <div style="padding:10px;border-radius:8px;background:#0f172a;border:1px solid #1e293b;">
-                    <div style="font-size:0.75rem;color:#94a3b8;">Conflictos locales</div>
-                    <div style="font-size:1.25rem;font-weight:700;color:#fbbf24;">${plan.conflicts.length}</div>
-                </div>
-                <div style="padding:10px;border-radius:8px;background:#0f172a;border:1px solid #1e293b;">
-                    <div style="font-size:0.75rem;color:#94a3b8;">Periodo cerrado</div>
-                    <div style="font-size:1.25rem;font-weight:700;color:#f87171;">${plan.blockedClosed.length}</div>
-                </div>
-            </div>
-
-            ${totalConflicts > 0 ? html`
-                <label style="display:flex;align-items:center;gap:8px;font-size:0.86rem;color:#fbbf24;cursor:pointer;">
-                    <input type="checkbox" data-rev-overwrite ${this.overwriteExisting ? 'checked' : ''}>
-                    <span>Sobrescribir días ya registrados en SA (${totalConflicts})</span>
-                </label>
-            ` : ''}
-
-            ${plan.unmatched.length > 0 ? html`
-                <p style="margin:0;font-size:0.84rem;color:#fbbf24;">
-                    ${plan.unmatched.length} registro(s) omitidos porque el empleado no existe en el catálogo actual de esta obra.
-                </p>
-            ` : ''}
-
-            ${plan.toApply.length > 0 ? html`
-                <div style="max-height:240px;overflow:auto;border:1px solid #1e293b;border-radius:8px;">
-                    <table style="width:100%;border-collapse:collapse;font-size:0.84rem;color:#e2e8f0;">
-                        <thead style="background:#0f172a;color:#94a3b8;text-align:left;">
-                            <tr>
-                                <th style="padding:6px 8px;">Fecha</th>
-                                <th style="padding:6px 8px;">Empleado</th>
-                                <th style="padding:6px 8px;">Asistencia</th>
-                                <th style="padding:6px 8px;">Estado</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            ${safeJoin(previewRows)}
-                        </tbody>
-                    </table>
-                    ${plan.toApply.length > 15 ? html`
-                        <div style="padding:6px 8px;font-size:0.8rem;color:#94a3b8;border-top:1px solid #1e293b;">
-                            Mostrando 15 de ${plan.toApply.length} registros listos para aplicar.
-                        </div>
-                    ` : ''}
-                </div>
-            ` : html`
-                <p style="margin:0;color:#94a3b8;font-size:0.88rem;">
-                    No hay cambios pendientes por aplicar para este rango.
-                </p>
-            `}
-        `;
-    }
-
-    _bindEvents() {
-        const root = this.modal?.element?.querySelector('.rev-import-root');
-        if (!root) return;
-
-        root.querySelector('[data-rev-desde]')?.addEventListener('change', (e) => {
-            this.desde = e.target.value;
+    async _fetch() {
+        const { desde, hasta, signal } = this;
+        if (!validDate(desde) || !validDate(hasta) || desde > hasta) throw new Error('Elige un intervalo de fechas válido.');
+        const project = await requireConnection(this.client, this.origin, signal);
+        if (project.sa_project_id !== this.project.sa_project_id) throw new Error('Cambió la conexión. Vuelve a abrir la obra.');
+        this.assertCurrent();
+        const result = await this.client.pullConfirmedDays({
+            saProjectId: project.sa_project_id, origenSaId: this.origin, desde, hasta, signal
         });
-        root.querySelector('[data-rev-hasta]')?.addEventListener('change', (e) => {
-            this.hasta = e.target.value;
-        });
-        root.querySelector('[data-rev-fetch]')?.addEventListener('click', () => {
-            this._handleFetch();
-        });
-        root.querySelector('[data-rev-overwrite]')?.addEventListener('change', (e) => {
-            this.overwriteExisting = Boolean(e.target.checked);
-            this._recomputePlan();
-            this._renderBody();
-        });
-        root.querySelector('[data-rev-apply]')?.addEventListener('click', () => {
-            this._handleApply();
-        });
-        root.querySelector('[data-rev-close]')?.addEventListener('click', () => {
-            this.close();
-        });
-    }
-
-    async _handleFetch() {
-        if (!this.saProjectId || this.loading) return;
-        if (!this.desde || !this.hasta || this.desde > this.hasta) {
-            this.errorMessage = 'El rango de fechas no es válido (Desde debe ser anterior o igual a Hasta).';
-            this._renderBody();
-            return;
+        if (signal.aborted || result?.saProjectId !== project.sa_project_id || result.desde !== desde || result.hasta !== hasta ||
+            !Array.isArray(result.cierres) || !Array.isArray(result.dias) || !result.huella ||
+            result.dias.some(row => !validDate(row?.fecha) || row.fecha < desde || row.fecha > hasta)) {
+            throw new Error('No se pudo comprobar la obra y el intervalo recibido.');
         }
-        this.loading = true;
-        this.errorMessage = '';
-        this._renderBody();
+        // SA puede haber liberado meses históricos de la memoria. Recuperarlos
+        // antes de comparar y otra vez antes de guardar evita tratarlos como altas.
+        if (result.dias.length) {
+            this.assertCurrent();
+            try {
+                await this.ensureRange(desde, hasta);
+            } catch {
+                throw new Error('No se pudo comprobar el historial de SA. Revisa la conexión y vuelve a consultar.');
+            }
+            this.assertCurrent();
+        }
+        return result;
+    }
 
+    async _perform(message, callback) {
+        if (this.busy || this.signal.aborted) return;
+        this.busy = message;
+        this._render();
         try {
-            this.pullResult = await this.client.pullConfirmedDays({
-                saProjectId: this.saProjectId,
-                ...(this.origenSaId && this.origenSaId !== this.saProjectId ? { origenSaId: this.origenSaId } : {}),
-                desde: this.desde,
-                hasta: this.hasta
-            });
-            this._recomputePlan();
+            await callback();
         } catch (error) {
-            this.pullResult = null;
-            this.plan = null;
-            this.errorMessage = error?.message || 'No se pudieron consultar las asistencias confirmadas.';
+            this._reset();
+            this.error = error.message || 'No se pudo completar la consulta.';
         } finally {
-            this.loading = false;
-            this._renderBody();
+            this.busy = '';
+            this._render();
         }
     }
 
-    async _handleApply() {
-        if (!this.plan || this.plan.toApply.length === 0 || this.applying) return;
-        this.applying = true;
-        this.errorMessage = '';
-        this._renderBody();
+    _handleFetch() {
+        if (this.busy) return;
+        this._reset();
+        return this._perform('Consultando jornadas…', async () => {
+            const response = await this._fetch();
+            const local = await this.readCurrent();
+            if (this.signal.aborted) return;
+            this.response = response;
+            this.local = local;
+            this.signature = comparisonState(local, response.dias);
+            this._plan();
+        });
+    }
 
-        try {
-            const result = await applyRevisionesImportPlan(this.plan);
-            this.close();
-            if (typeof this.onApplied === 'function') {
-                await this.onApplied(result);
+    _handleApply() {
+        if (!this.plan?.toApply.length) return;
+        return this._perform('Comprobando jornadas y cierres…', async () => {
+            const remote = await this._fetch();
+            const local = await this.readCurrent();
+            if (this.signal.aborted) return;
+            if (remote.huella !== this.response.huella || comparisonState(local, this._remaining(remote.dias)) !== this.signature ||
+                JSON.stringify(remote.cierres) !== JSON.stringify(this.response.cierres) ||
+                JSON.stringify(remote.dias) !== JSON.stringify(this.response.dias)) {
+                throw new Error('Las jornadas, los puestos o los cierres cambiaron. Consulta los días de nuevo.');
             }
-            if (typeof this.notify === 'function') {
-                this.notify(`Se importaron ${result.appliedCount} asistencia(s) confirmadas desde Revisiones.`, 'success');
-            }
-        } catch (error) {
-            this.applying = false;
-            this.errorMessage = error?.message || 'No se pudieron guardar las asistencias importadas.';
-            this._renderBody();
-        }
+            this.local = local;
+            this._plan();
+            this.assertCurrent();
+            const pending = this.plan.conflicts.length;
+            const excluded = new Set([...this.imported, ...this.plan.toApply.map(item => item.key)]);
+            const pendingSignature = pending ? comparisonState(local, this._remaining(remote.dias, excluded)) : null;
+            const result = await this.apply(this.plan);
+            this.onApplied?.(result);
+            if (this.signal.aborted) return;
+            if (pending) {
+                this.imported = excluded;
+                this.page = 0;
+                this.signature = pendingSignature;
+                this._plan();
+            } else this._reset();
+            this.message = 'Jornadas guardadas en SA · ' + result.appliedCount +
+                (pending ? ' · Por decidir ' + pending : '');
+            this.notify?.(this.message, 'success');
+        });
     }
 }
 

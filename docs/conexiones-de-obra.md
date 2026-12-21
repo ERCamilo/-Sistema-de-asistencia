@@ -1,0 +1,45 @@
+# Conexiones de la obra
+
+En **Ajustes → General → Conexiones** puedes vincular la obra abierta en Sistema de Asistencia (SA) con una obra en Supabase. También puedes consultar la asistencia revisada, gestionar encargados de Mini y guardar copias privadas. La conexión es manual. Abrir la pantalla o comparar fichas no actualiza los datos.
+
+## Vincular una obra existente
+
+1. Confirma la obra activa en **General → Empresa y proyecto** e inicia sesión con la cuenta de Google que administra sus datos.
+2. En **Conexiones → Conectar con Supabase**, elige **Obra existente**. Comprueba el nombre, la empresa y tu rol. Si no aparece, solicita acceso con una invitación de Revisiones por enlace o QR.
+3. Pulsa **Comparar personal**. Revisa las posibles coincidencias. Si dos fichas representan a la misma persona, elige su ficha de destino. Un nombre parecido por sí solo nunca confirma la identidad.
+4. Como administrador, pulsa **Vincular sin publicar**. Para validar el vínculo se comprueban los identificadores y números de ficha. Se guardan el vínculo y las equivalencias elegidas. La obra conserva su nombre, sus tarjetas y sus datos.
+5. Si corresponde que otra persona revise la vinculación, envía una **solicitud a Revisiones**. Esta opción sí envía el personal para revisión. Cuando se aprueba, se aplican las fichas. Si el destino cambió durante la espera, rechaza la solicitud desactualizada y vuelve a comparar en SA.
+
+Una obra ya vinculada se abre directamente en su panel. **Crear obra** registra una obra vacía para el proyecto activo cuando la cuenta tiene permiso.
+
+## Actualizar datos desde SA
+
+Pulsa **Actualizar obra**, marca los bloques deseados y revisa el resumen. Para aplicar el envío pulsa **Confirmar actualización**. Si una comprobación falla, se cancela la operación completa.
+
+- **Personal, puestos y líderes** incluye números, nombres, estado, asignaciones, días de trabajo y líderes de trabajo y pago. Se conservan los empleados que solo estén en Supabase.
+- **Horario y calendario** incluye jornada de trabajo, feriados, horarios especiales, período de pago y reglas de nómina.
+- **Cierres de nómina** incluye el estado vigente de cada período, también las anulaciones.
+- **Nombre de la obra** permite al administrador cambiar el nombre en Supabase cuando difiere del de SA.
+- **Sueldos y préstamos** requieren permisos de administrador y están desmarcados al abrir. Incluyen tarifas por hora y día, capital e interés pendientes, pagos acumulados, estado y nota del préstamo. Los datos financieros se guardan en tablas privadas. Omitir un préstamo conserva su registro.
+
+Si aparece **Solo lectura**, puedes comparar fichas. Hace falta actualizar el servidor de Conexiones para guardar el vínculo o los cambios. Si Revisiones no responde y eres propietario, SA puede mostrar una comparación limitada a nombres y números. El aviso indica cuándo se excluyen los puestos y el estado del personal.
+
+## Recibir asistencia
+
+En **Recibir asistencia revisada** elige las fechas y pulsa **Consultar días**. Se comparan las jornadas revisadas con el historial de SA. Los períodos cerrados, las fichas sin identificar y las horas sin aprobar quedan protegidos. Una ausencia explícita sí puede importarse.
+
+Por ejemplo, Ana tiene 8 horas de albañilería en SA y 8 horas de carpintería aprobadas en Revisiones. Aunque el total coincide, SA muestra la diferencia de puesto. Puedes conservar la jornada de SA, usar la revisada o dejarla pendiente. Si falta un reparto válido, confirma el puesto asignado al que corresponden las horas. Las referencias de Mini ayudan a identificarlo.
+
+El botón **Importar** muestra cuántas jornadas se guardarán. Puedes aplicar primero las que no presentan diferencias y dejar las demás para decidir después. Si confirmaste un puesto para una jornada sin reparto, SA recuerda la elección para esa revisión. Al consultar de nuevo la misma jornada aparecerá en **Sin cambios**. Si cambian las horas, el puesto o la revisión, SA volverá a comparar los datos. Los cierres siempre tienen prioridad.
+
+## Copia completa
+
+**Mis copias privadas** guarda el archivo JSON de todas las obras en tu cuenta. Puedes recuperar una versión con el asistente habitual. Esta opción es independiente de la obra vinculada y de la sincronización normal de SA con Firebase.
+
+La copia incluye el historial de asistencia guardado en el equipo, incluso los meses que no tienes abiertos. Si faltan días que solo están en Firebase, sincronízalos antes de preparar la copia. Puedes descargar el mismo archivo para conservarlo también en el equipo. Supabase admite hasta 32 MiB por copia.
+
+## Validación técnica
+
+El servidor necesita la migración `sa_conexiones_obra` y las operaciones `inspect_connection` y `save_connection` de [sa-api](https://github.com/ERCamilo/EPS32-Asistencia/pull/68). La sesión utiliza el token de Firebase. La aplicación no necesita una clave de servicio de Supabase.
+
+Para probar el flujo con datos ficticios ejecuta `npm run build` y luego `node scripts/check-sa-connections.cjs`. Define `CHROMIUM_PATH` si Chromium no se encuentra en `/usr/bin/chromium`. La prueba ejecuta la interfaz con IndexedDB y respuestas HTTP de prueba, y bloquea las solicitudes externas.
