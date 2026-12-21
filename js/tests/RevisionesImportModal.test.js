@@ -114,3 +114,76 @@ test('permite comparar y deshacer la elección de horas sin modificar SA', async
     expect(document.querySelector('[data-preview-import]').disabled).toBe(true);
     expect(apply).not.toHaveBeenCalled();
 });
+
+test('solo las notas diferentes se agregan sin reemplazar los datos originales ni sumar horas', async () => {
+    const { local, response } = makeModal();
+    const key = 'a-2026-09-02';
+    local.attendance[key] = { present: true, hoursWorked: 8, selectedPosition: 'p', notes: 'Olvidó ponchar', extraField: 8 };
+    response.dias[0].nota = 'Revisado desde Planilla';
+    await modal._handleFetch();
+    const item = modal.plan.toApply[0];
+    expect(item.notesOnly).toBe(true);
+    expect(item.record).toEqual({ ...local.attendance[key], notes: 'Olvidó ponchar\n* Nota-1: Revisado desde Planilla' });
+    document.querySelector('[data-preview-import]').click();
+    expect(document.querySelector('[data-rev-results]').textContent).toContain('Horas normales 0 h');
+    local.attendance[key] = item.record;
+    response.dias[0].nota = ' revisado desde  planilla ';
+    await modal._handleFetch();
+    expect(modal.plan.unchanged).toHaveLength(1);
+    response.dias[0].nota = 'Otra nota';
+    await modal._handleFetch();
+    expect(modal.plan.toApply[0].record.notes).toContain('* Nota-2: Otra nota');
+});
+
+test.each([[0,8,0,1],[0,0,0,1],[8,0,0,0],[8,7,0,0],[0,8,1,0]])(
+    'SA %s, revisiones %s, extras locales %s, aplicación automática %s', async (sa,remote,extra,auto) => {
+        const { local, response } = makeModal();
+        local.attendance['a-2026-09-02'] = { present: true, hoursWorked: sa, overtimeHours: extra, selectedPosition:'p' };
+        response.dias[0].horasNormales = remote;
+        await modal._handleFetch();
+        expect(modal.plan.toApply).toHaveLength(auto);
+        expect(modal.plan.conflicts).toHaveLength(1-auto);
+    });
+
+test('reparte 3 + 5, valida extras y recuerda el reparto de la misma revisión', async () => {
+    const { local, response } = makeModal();
+    local.employees[0].positions.push('q');
+    local.positions.push({ id:'q', name:'Plomero', color:'#ff5522' });
+    Object.assign(response.dias[0], { decididoEn:'2026-09-03T10:00:00Z', horasExtraAutorizadas: 1 });
+    await modal._handleFetch();
+    const find = sel => document.querySelector(sel);
+    expect(find('[data-position="q"] svg')).toBeTruthy();
+    find('[data-mode="remote"]').click();
+    const [a,b] = document.querySelectorAll('[data-regular]');
+    a.value = '3';
+    b.value = '5';
+    b.dispatchEvent(new Event('input', { bubbles:true }));
+    expect(find('[data-save-edit]').disabled).toBe(true);
+    find('[data-overtime]').value = '1';
+    b.dispatchEvent(new Event('input', { bubbles:true }));
+    find('[data-save-edit]').click();
+    const saved = modal.plan.toApply[0].record;
+    expect(saved.positionHours.map(p=>p.hours)).toEqual([3,5]);
+    expect(saved.overtimeHours).toBe(1);
+    local.attendance['a-2026-09-02'] = saved;
+    await modal._handleFetch();
+    expect(modal.plan.unchanged).toHaveLength(1);
+});
+
+test('deja pendiente sin escritura, edita manualmente y permite deshacer', async () => {
+    const { local, apply } = makeModal();
+    local.attendance['a-2026-09-02'] = { present:true, hoursWorked:5, selectedPosition:'p' };
+    await modal._handleFetch();
+    const find = sel => document.querySelector(sel);
+    find('[data-value="pending"]').click();
+    expect(find('[data-queue]').textContent).toContain('Pendiente de revisión');
+    expect(modal.plan.toApply).toHaveLength(0);
+    find('[data-mode="manual"]').click();
+    find('[data-regular]').value = '6.5';
+    find('[data-regular]').dispatchEvent(new Event('input',{ bubbles:true }));
+    find('[data-save-edit]').click();
+    expect(modal.plan.toApply[0].record).toMatchObject({hoursWorked:6.5,notes:expect.stringContaining('manualmente')});
+    find('[data-value="undo"]').click();
+    expect(modal.plan.conflicts).toHaveLength(1);
+    expect(apply).not.toHaveBeenCalled();
+});

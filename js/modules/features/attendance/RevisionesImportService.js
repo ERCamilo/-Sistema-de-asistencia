@@ -60,7 +60,7 @@ function splitKey(record, jobs) {
 }
 
 function sameDay(a, b, jobs) {
-    if (!a || a.deletedAt != null || a.present !== b.present || (a.notes || '') !== b.notes) return false;
+    if (!a || a.deletedAt != null || a.present !== b.present) return false;
     if (!b.present) return !a.hoursWorked && !a.overtimeHours;
     return equal(a.hoursWorked, b.hoursWorked) && equal(a.overtimeHours || 0, b.overtimeHours)
         && splitKey(a, jobs) === splitKey(b, jobs);
@@ -78,17 +78,90 @@ function positionReviewKey(item, projectId, positionId) {
         day.estado, day.horasNormales, day.horasExtraAutorizadas ?? 0, hints, positionId]);
 }
 
-function alreadyImported(item, projectId) {
-    const { existing, record, jobs } = item;
-    if (!item.needsPosition) return sameDay(existing, record, jobs);
-    if (!existing?.positionReviewKey ||
-        existing.positionReviewKey !== positionReviewKey(item, projectId, existing.selectedPosition)) return false;
-    return sameDay(existing, { ...record, selectedPosition: existing.selectedPosition }, jobs);
+function confirmationKey(item, projectId, parts) {
+    const first = parts[0]?.positionId;
+    const base = positionReviewKey(item, projectId, first);
+    return !base || parts.length === 1 ? base : JSON.stringify([base, splitKey({ positionHours: parts }, item.jobs)]);
 }
 
-function candidate(item, chosen, scope, projectId) {
+function matchingAttendance(item, projectId) {
+    const { existing, record, jobs } = item;
+    if (!existing || existing.deletedAt != null) return false;
+    if (!item.needsPosition) return sameDay(existing, record, jobs);
+    const parts = assignment({ positionHours: existing.positionHours }, jobs, record.hoursWorked, record.overtimeHours);
+    if (!existing.positionReviewKey || !parts || parts[0]?.positionId !== existing.selectedPosition ||
+        existing.positionReviewKey !== confirmationKey(item, projectId, parts)) return false;
+    return sameDay(existing, { ...record, positionHours: parts }, jobs);
+}
+
+function appendNotes(current, incoming) {
+    const normalize = text => text.replace(/^\s*\*\s*Nota-\d+:\s*/i, '').trim().replace(/\s+/g, ' ').normalize().toLowerCase();
+    const split = text => text.split(/\s*\|\s*|\r?\n/);
+    const seen = new Set(split(current).map(normalize));
+    let index = Math.max(0, ...Array.from(current.matchAll(/\*\s*Nota-(\d+):/gi), m => Number(m[1])));
+    for (const line of split(incoming)) {
+        const key = normalize(line);
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        current += (current ? '\n' : '') + '* Nota-' + (++index) + ': ' + line.replace(/^\s*\*\s*Nota-\d+:\s*/i, '').trim();
+    }
+    return current;
+}
+
+// Las cantidades se validan de nuevo al guardar, incluso si cambió la interfaz.
+export function reviewAllocation(parts, jobs, source, manual) {
+    if (!Array.isArray(parts) || parts.some(p => !p || !Number.isFinite(hours(p.hours)) ||
+        !Number.isFinite(hours(p.overtimeHours)) || p.hours !== hours(p.hours) || p.overtimeHours !== hours(p.overtimeHours))) return null;
+    const total = field => parts.reduce((sum, p) => sum + Math.round(p[field] * 100), 0) / 100;
+    const regular = total('hours'), extra = total('overtimeHours');
+    if (regular + extra > 24 || extra > source.overtimeHours ||
+        (!manual && (!equal(regular, source.hoursWorked) || !equal(extra, source.overtimeHours)))) return null;
+    const used = parts.filter(p => p.hours || p.overtimeHours);
+    const mapped = used.length ? assignment({ positionHours: used }, jobs, regular, extra) : [];
+    return mapped && { present: !!used.length, hoursWorked: regular, overtimeHours: extra,
+        positionHours: mapped, selectedPosition: mapped[0]?.positionId || null, multiPosition: mapped.length > 1 };
+}
+
+function classify(plan, item, decision, projectId) {
+    const { existing, record, jobs } = item;
+    if (!record) return plan.skippedRejected.push(item);
+    if (matchingAttendance(item, projectId)) {
+        if ((existing.notes || '') === record.notes) return plan.unchanged.push(item);
+        item.notesOnly = true;
+        item.record = { ...existing, notes: record.notes };
+        return plan.toApply.push(item);
+    }
+    const zero = existing && existing.deletedAt == null && existing.hoursWorked === 0 && (existing.overtimeHours ?? 0) === 0;
+    if ((!existing || zero) && !item.needsPosition) return plan.toApply.push(item);
+    plan.review.push(item);
+    item.source = record;
+    if (decision?.action === 'local') return plan.kept.push(item);
+    const manual = decision?.action === 'manual';
+    if (manual || decision?.action === 'remote') {
+        if (!manual && !item.needsPosition) return plan.toApply.push(item);
+        const parts = decision.parts ?? (decision.positionId ? [{ positionId: decision.positionId,
+            hours: record.hoursWorked, overtimeHours: record.overtimeHours }] : null);
+        const allocation = reviewAllocation(parts, jobs, record, manual);
+        if (allocation) {
+            item.record = { ...record, ...allocation };
+            if (manual) {
+                item.manual = true;
+                item.record.notes = appendNotes(record.notes, 'Asistencia modificada manualmente en SA');
+            } else {
+                const key = confirmationKey(item, projectId, allocation.positionHours);
+                if (key) item.record.positionReviewKey = key;
+            }
+            return plan.toApply.push(item);
+        }
+    }
+    plan.conflicts.push(item);
+}
+
+function candidate(item, scope) {
     const { day, employee, existing, jobs, date } = item;
-    const absence = day.ausencia === true;
+    const zero = day.horasNormales === 0 && (day.horasExtraAutorizadas ?? 0) === 0;
+    // No crear una ausencia implícita si faltan horas por autorizar o no hay registro que comparar.
+    const absence = day.ausencia === true || (zero && existing && !(day.horasExtraSinAutorizar > 0));
     const regular = absence ? 0 : hours(day.horasNormales);
     const extra = absence ? 0 : hours(day.horasExtraAutorizadas ?? 0);
     if (!Number.isFinite(regular + extra) || regular + extra > 24 || (!absence && regular + extra === 0)
@@ -96,20 +169,17 @@ function candidate(item, chosen, scope, projectId) {
         || (absence && (day.horasNormales > 0 || day.horasExtraAutorizadas > 0))) return null;
     const noteFields = attendanceNoteFields(existing);
     const remoteNote = typeof day.nota === 'string' ? day.nota.trim() : '';
-    const notes = noteFields.notes || '';
+    const notes = existing?.deletedAt == null ? existing?.notes || '' : noteFields.notes || '';
     const parts = absence ? [] : assignment(day, jobs, regular, extra);
     item.needsPosition = !parts;
-    const selected = jobs.find(p => idOf(p) === chosen?.positionId);
-    const positionHours = parts || (selected ? [{ positionId: idOf(selected), hours: regular, overtimeHours: extra }] : []);
-    const confirmation = !parts && selected && chosen?.action === 'remote' && positionReviewKey(item, projectId, idOf(selected));
+    const positionHours = parts || [];
     return {
         ...noteFields,
         ...(scope?.enabled ? { projectId: scope.projectId } : {}),
-        ...(confirmation ? { positionReviewKey: confirmation } : {}),
         employeeId: employee.id, date, present: !absence, hoursWorked: regular, overtimeHours: extra,
         selectedPosition: positionHours[0]?.positionId || null, positionHours,
         multiPosition: positionHours.length > 1, deletedAt: null,
-        notes: remoteNote && !notes.split(' | ').includes(remoteNote) ? [notes, remoteNote].filter(Boolean).join(' | ') : notes
+        notes: existing ? appendNotes(notes, remoteNote) : remoteNote
     };
 }
 
@@ -149,19 +219,8 @@ export function planRevisionesImport({
         item.before = stamp(existing);
         item.jobs = (employee.positions || []).map(id => positionById.get(idOf(id))).filter(Boolean);
         const decision = decisions.get(key);
-        item.record = candidate(item, decision, scope, reviewProjectId);
-        if (!item.record) {
-            plan.skippedRejected.push(item);
-        } else if (alreadyImported(item, reviewProjectId)) {
-            plan.unchanged.push(item);
-        } else if (existing || item.needsPosition) {
-            plan.review.push(item);
-            if (decision?.action === 'local') plan.kept.push(item);
-            else if (decision?.action === 'remote' && (!item.needsPosition || item.record.selectedPosition)) plan.toApply.push(item);
-            else plan.conflicts.push(item);
-        } else {
-            plan.toApply.push(item);
-        }
+        item.record = candidate(item, scope);
+        classify(plan, item, decision, reviewProjectId);
     }
     plan.touchedDates = [...new Set(plan.toApply.map(item => item.date))].sort();
     return plan;
@@ -194,9 +253,11 @@ export async function applyRevisionesImportPlan(plan, { now = Date.now(), deps =
     const attendance = io.state.attendance;
     const writes = plan.toApply.map(item => {
         if (stamp(attendance?.[item.key]) !== item.before) throw new Error('La jornada cambió en SA. Vuelve a consultar.');
-        const record = captureAttendancePositionAssignments({
+        const noteChanged = item.record.notes !== (item.existing?.notes || '');
+        const record = item.notesOnly ? { ...item.record } : captureAttendancePositionAssignments({
             ...item.record, positionHours: item.record.positionHours.map(part => ({ ...part }))
         }, io.state, now);
+        if (noteChanged) record.noteUpdatedAt = now;
         return { ...item, record: io.stampAttendanceWrite(record, now) };
     });
     const touchedDates = [...new Set(writes.map(item => item.date))].sort();

@@ -1,12 +1,13 @@
 import { normalizeMiniAttendanceName, normalizeMiniAttendanceNumber } from '../../features/attendance/MiniAttendanceDraft.js';
 import { placeConnectionFooter } from './SaConnectionsView.js';
 import { Modal } from '../../components/Modal.js';
-import { html } from '../../utils/SafeHtml.js';
+import { renderPositionIconSvg, resolvePositionIcon, safePositionColor } from '../../features/employees/PositionVisuals.js';
+import { html, unsafeHtml } from '../../utils/SafeHtml.js';
 import { ensureAttendanceRange } from '../../services/PersistenceService.js';
 import { saApiClient } from '../../services/SaApiClient.js';
 import { requireConnection } from '../../services/SaLinkReview.js';
 import {
-    applyRevisionesImportPlan, comparisonState, planRevisionesImport, validDate
+    applyRevisionesImportPlan, comparisonState, planRevisionesImport, reviewAllocation, validDate
 } from '../../features/attendance/RevisionesImportService.js';
 
 const id = row => String(row.id);
@@ -65,36 +66,105 @@ function differences(item) {
         }
         if ((a.notes || '') !== b.notes) reasons.push('Nota nueva');
     }
-    if (needsPosition) reasons.push(item.jobs.length ? 'Confirmar puesto' : 'Falta asignar puesto');
+    if (needsPosition) reasons.push(item.resolved ? 'Puesto revisado' : item.jobs.length ? 'Confirmar puesto' : 'Falta asignar puesto');
     return reasons.length ? reasons : ['Revisar puesto'];
 }
 
+function jobLabel(job) {
+    const svg = renderPositionIconSvg(resolvePositionIcon(job), { size: 22 });
+    return html`<span style="color:${safePositionColor(job.color)}">${unsafeHtml(svg, 'SVG del catálogo fijo de puestos')}</span>${job.name}`;
+}
+
+function badge(manual) {
+    return html`<span class="sc-badge ${manual ? 'sc-ok' : 'sc-warn'}">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+        ${manual ? html`<path d="M6 13V5a1.5 1.5 0 0 1 3 0v6-8a1.5 1.5 0 0 1 3 0v8-7a1.5 1.5 0 0 1 3 0v8-5a1.5 1.5 0 0 1 3 0v8a7 7 0 0 1-13 4l-3-6q0-3 4 0Z"/>` :
+            html`<circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/>`}
+        </svg>${manual ? 'Modificada manualmente' : 'Pendiente de revisión'}</span>`;
+}
+
+function outline(active, color) {
+    return active ? 'border-color:' + color + ';box-shadow:0 0 0 1px ' + color + ',0 0 12px ' + color + '55' : '';
+}
+
 function decisionRow(item, choice) {
-    const { jobs, key, day, existing, record, needsPosition } = item;
-    const remote = choice?.action === 'remote';
+    const { jobs, key, day, existing, record, source, needsPosition } = item;
+    const action = choice?.action;
     const mini = day.puestosMini?.map(p => p.name || p.id).join(' / ');
-    const button = (value, label, active) => html`<button type="button" data-rev-choice="${key}"
-        data-value="${value}" aria-pressed="${String(active)}" class="${active ? 'sc-ok' : ''}">${label}</button>`;
-    return html`<div class="sc-inline">${differences(item).map(label => html`<span class="sc-badge sc-warn">${label}</span>`)}</div>
-        <div class="sc-compare">
-            <div><span class="sc-kicker">SA</span>${recordView(existing, jobs)}
-                ${existing?.notes ? html`<small>${existing.notes}</small>` : ''}</div>
-            <div><span class="sc-kicker">Revisiones</span>${recordView(record, jobs)}
-                ${day.nota ? html`<small>${day.nota}</small>` : ''}</div>
-        </div>
+    function card(local) {
+        const value = local ? 'local' : 'remote';
+        const active = action === value;
+        const color = local ? '#48acff' : '#58edaa';
+        const note = local ? existing?.notes : day.nota;
+        return html`<button type="button" data-rev-choice="${key}" data-value="${value}" aria-pressed="${String(active)}"
+            style="display:grid;align-content:start;justify-content:stretch;text-align:left;${outline(active, color)}">
+            <span class="sc-kicker" style="color:${color}">${local ? 'SA' : 'Revisiones'} ${active ? '✓' : ''}</span>
+            ${recordView(local ? existing : active ? record : source, jobs)}
+            ${note ? html`<small>${note}</small>` : ''}
+            ${local && !existing ? html`<small>Omitir jornada</small>` : ''}
+        </button>`;
+    }
+    return html`<div class="sc-inline">${differences({ ...item, record: source, resolved: !!record.selectedPosition || item.manual || action === 'local' }).map(label => html`<span class="sc-badge sc-warn">${label}</span>`)}</div>
+        <div class="sc-compare" role="group" aria-label="Elegir asistencia de ${employeeName(item)}">${card(true)}${card(false)}</div>
         ${needsPosition ? html`<p>${mini ? 'Mini indicó ' + mini + '. ' : ''}${jobs.length
-            ? 'Elige el puesto al que se asignarán todas las horas revisadas.'
-            : 'Asigna un puesto en SA y vuelve a consultar.'}</p>` : ''}
-        ${needsPosition && jobs.length ? html`<label>Puesto para las horas de Revisiones
-            <select data-rev-job="${key}"><option value="">Seleccionar puesto…</option>
-            ${jobs.map(job => html`<option value="${id(job)}" ${choice?.positionId === id(job) ? 'selected' : ''}>${job.name}</option>`)}
-            </select></label>` : ''}
-        ${day.nota && record.notes !== day.nota ? html`<small>Al usar Revisiones se conservará la nota de SA junto con la revisada.</small>` : ''}
-        <div class="sc-inline" role="group" aria-label="Decisión para ${employeeName(item)} del ${formatDay(day.fecha)}">
-            ${button('local', existing ? 'Conservar SA' : 'Omitir jornada', choice?.action === 'local')}
-            ${needsPosition ? '' : button('remote', 'Usar Revisiones', remote)}
-            ${choice ? button('pending', 'Deshacer elección', false) : ''}
+            ? 'Elige un puesto para todas las horas de Revisiones o repártelas.'
+            : 'Asigna un puesto en SA y vuelve a consultar.'}</p>
+            <div class="sc-inline">${jobs.map(job => {
+                const active = action === 'remote' && record.positionHours.length === 1 && record.selectedPosition === id(job);
+                return html`<button type="button" data-rev-job="${key}" data-position="${id(job)}" aria-pressed="${String(active)}"
+                    style="${outline(active, safePositionColor(job.color))}">${jobLabel(job)}${active ? ' ✓' : ''}</button>`;
+            })}
+            ${jobs.length > 1 ? html`<button type="button" data-edit="${key}" data-mode="remote">Repartir horas</button>` : ''}</div>` : ''}
+        ${action === 'pending' ? html`<div>${badge(false)}<small>Esta jornada no se guardará en SA.</small></div>` : ''}
+        ${item.manual ? html`<div class="sc-list">
+            ${badge(true)}${recordView(record, jobs)}</div>` : ''}
+        <div class="sc-inline">
+            <button type="button" data-rev-choice="${key}" data-value="pending">Dejar pendiente</button>
+            <button type="button" data-edit="${key}" data-mode="manual">Modificar asistencia</button>
+            ${choice ? html`<button type="button" class="sc-text" data-rev-choice="${key}" data-value="undo">Deshacer elección</button>` : ''}
         </div>`;
+}
+
+function editorView({ item, manual }) {
+    const { jobs, source, record } = item;
+    return html`<div class="sc-stack">
+        <h3>${manual ? 'Modificar asistencia' : 'Repartir horas'}</h3>
+        <strong>${employeeName(item)} · ${formatDay(item.date)}</strong>
+        <p>Revisiones · ${hours(source)}</p>
+        <small>Usa horas decimales (3.5 = 3 h 30 min). ${manual ?
+            'Puedes cambiar las horas normales o marcar ausencia. Las extras no pueden superar las autorizadas.' :
+            'El reparto debe sumar exactamente las horas normales y extras recibidas.'}</small>
+        ${manual ? html`<label><input type="checkbox" data-absent ${!record.present ? 'checked' : ''}> Marcar ausencia</label>` : ''}
+        <div class="sc-stack" data-parts>${jobs.map(job => {
+            const part = record.positionHours.find(p => p.positionId === id(job));
+            return html`<div class="sc-day" data-part="${id(job)}">
+                <strong class="sc-inline">${jobLabel(job)}</strong>
+                <div class="sc-compare">
+                <label>Normales<input type="number" inputmode="decimal" min="0" max="24" step="0.01" value="${part?.hours || 0}" data-regular></label>
+                <label>Extras<input type="number" inputmode="decimal" min="0" max="${source.overtimeHours}" step="0.01" value="${part?.overtimeHours || 0}" data-overtime ${disabled(!source.overtimeHours)}></label>
+                </div></div>`;
+        })}</div>
+        <p role="status" data-balance></p>
+        <div class="sc-actions"><button type="button" data-cancel-edit>Cancelar</button>
+            <button type="button" class="sc-primary" data-save-edit disabled>Confirmar</button></div></div>`;
+}
+
+function readEditor(el, { item, manual }) {
+    const absent = el.querySelector('[data-absent]')?.checked;
+    el.querySelector('[data-parts]').hidden = !!absent;
+    const parts = absent ? [] : [...el.querySelectorAll('[data-part]')].map(row => ({
+        positionId: row.dataset.part, hours: row.querySelector('[data-regular]').valueAsNumber,
+        overtimeHours: row.querySelector('[data-overtime]').valueAsNumber
+    }));
+    const allocation = reviewAllocation(parts, item.jobs, item.source, manual);
+    const valid = allocation && (allocation.present || absent);
+    const total = field => decimal.format(parts.reduce((sum, p) => sum + (p[field] || 0), 0));
+    const status = el.querySelector('[data-balance]');
+    status.textContent = absent ? 'Se guardará una ausencia.' :
+        `${total('hours')} h normales · ${total('overtimeHours')} h extra` + (valid ? ' ✓' :
+            manual ? ' · Revisa las horas o marca ausencia.' : ' · El reparto debe coincidir con Revisiones.');
+    el.querySelector('[data-save-edit]').disabled = !valid;
+    return valid ? { action: manual ? 'manual' : 'remote', parts } : null;
 }
 
 function viewRow({ item, group, review }, s) {
@@ -107,10 +177,11 @@ function viewRow({ item, group, review }, s) {
     return html`<article class="sc-day">
         <div class="sc-split"><strong>${employeeName(item)}</strong><small>${formatDay(day.fecha)}</small></div>
         <div class="sc-inline"><span class="sc-badge ${group === 'toApply' ? 'sc-ok' : group === 'conflicts' ? 'sc-warn' : ''}">${groups[group]}</span>
+            ${item.notesOnly ? html`<span class="sc-badge sc-ok">Solo notas · Automático</span>` : ''}
             ${day.ausencia ? html`<span class="sc-badge">Ausencia</span>` : ''}</div>
         ${excluded(item) ? html`<p class="sc-notice sc-warn">${duration(excluded(item))} extra sin autorizar. No se suman al importar.</p>` : ''}
         ${review ? decisionRow(item, s.choices.get(key)) : reason ? html`<p>${reason}</p>` :
-            html`<div>${recordView(record, jobs)}${record.notes ? html`<small>${record.notes}</small>` : ''}</div>`}
+            html`<div>${recordView(record, jobs)}${record.notes ? html`<small style="white-space:pre-line">${record.notes}</small>` : ''}</div>`}
     </article>`;
 }
 
@@ -125,7 +196,7 @@ function queue(plan) {
 }
 function matches(row, s) {
     const { item, group } = row;
-    if (s.filter === 'extra' ? !excluded(item) : s.filter === 'job' ? !item.needsPosition :
+    if (s.filter === 'extra' ? !excluded(item) : s.filter === 'job' ? group !== 'conflicts' || !item.needsPosition :
         s.filter && s.filter !== group) return false;
     if (s.dateFilter && s.dateFilter !== item.date) return false;
     const term = normalizeMiniAttendanceName(s.query);
@@ -150,18 +221,22 @@ function listView(s, rows = s.rows) {
 }
 function preview(s) {
     const p = s.plan, n = p.toApply.length;
-    const omitted = p.toApply.reduce((sum, i) => sum + Math.round(excluded(i) * 100), 0) / 100;
-    const replacements = p.toApply.filter(i => i.existing).length;
-    const absences = p.toApply.filter(i => !i.record.present).length;
+    const changed = p.toApply.filter(i => !i.notesOnly);
+    const omitted = changed.reduce((sum, i) => sum + Math.round(excluded(i) * 100), 0) / 100;
+    const updates = p.toApply.filter(i => i.existing).length;
+    const notes = p.toApply.filter(i => i.notesOnly).length;
+    const absences = changed.filter(i => !i.record.present).length;
     return html`<div class="sc-stack">
         <h3>Confirmar importación</h3>
         <p>${formatDay(s.desde)} – ${formatDay(s.hasta)} · Se aplicarán todas las jornadas listas del intervalo, incluso las ocultas por filtros.</p>
         <div class="sc-list">
-            <p>Jornadas nuevas <strong>${n - replacements}</strong></p>
-            <p>Registros que se actualizarán <strong>${replacements}</strong></p>
+            <p>Jornadas nuevas <strong>${n - updates}</strong></p>
+            <p>Solo notas <strong>${notes}</strong></p>
+            <p>Asistencias que se actualizarán <strong>${updates - notes}</strong></p>
+            <p>Ediciones manuales <strong>${changed.filter(i => i.manual).length}</strong></p>
             <p>Ausencias incluidas <strong>${absences}</strong></p>
-            <p>Horas normales <strong>${sumHours(p.toApply, 'hoursWorked')}</strong></p>
-            <p>Extras autorizadas <strong>${sumHours(p.toApply, 'overtimeHours')}</strong></p>
+            <p>Horas normales <strong>${sumHours(changed, 'hoursWorked')}</strong></p>
+            <p>Extras autorizadas <strong>${sumHours(changed, 'overtimeHours')}</strong></p>
         </div>
         ${omitted ? html`<p class="sc-notice sc-warn">Quedan fuera ${duration(omitted)} de extras sin autorizar de estas jornadas.</p>` : ''}
         <p>${p.conflicts.length} por decidir · ${p.kept.length} conservadas en SA. Esas jornadas no se modificarán.</p>
@@ -173,12 +248,13 @@ function preview(s) {
 function resultView(s) {
     const p = s.plan;
     if (!p) return '';
+    if (s.editor) return editorView(s.editor);
     if (s.preview) return preview(s);
     const rows = s.rows;
     const extra = rows.filter(r => excluded(r.item));
     const excludedHours = extra.reduce((sum, r) => sum + Math.round(excluded(r.item) * 100), 0) / 100;
     const counts = Object.entries(groups).map(([key, label]) => [key, label, p[key].length]);
-    counts.push(['job','Puesto por confirmar', rows.filter(r => r.item.needsPosition).length], ['extra','Extras sin autorizar',extra.length]);
+    counts.push(['job','Puesto por confirmar', p.conflicts.filter(item => item.needsPosition).length], ['extra','Extras sin autorizar',extra.length]);
     const dates = [...new Set(rows.map(r => r.item.date))].sort();
     const blocked = p.blockedClosed.length + p.unmatched.length + p.skippedRejected.length;
     return html`<div class="sc-stack">
@@ -236,6 +312,7 @@ export class RevisionesImportModal {
         el.classList.add('sa-connect-layer');
         this.unsubscribe = this.observe?.(() => this.close());
         el.addEventListener('input', e => {
+            if (this.editor && !this.busy) return readEditor(el, this.editor);
             if (e.target.matches('[data-rev-search]') && this.plan && !this.busy) {
                 this.query = e.target.value;
                 this.page = 0;
@@ -253,9 +330,7 @@ export class RevisionesImportModal {
         el.addEventListener('change', e => {
             if (this.busy || !this.plan) return;
             const control = e.target;
-            if (control.matches('[data-rev-job]')) {
-                this._choose(control.dataset.revJob, control.value ? { action: 'remote', positionId: control.value } : null);
-            } else if (control.matches('[data-filter], [data-date-filter]')) {
+            if (control.matches('[data-filter], [data-date-filter]')) {
                 this[control.matches('[data-filter]') ? 'filter' : 'dateFilter'] = control.value;
                 this.page = 0;
                 el.querySelector('[data-queue]').innerHTML = String(listView(this));
@@ -266,8 +341,29 @@ export class RevisionesImportModal {
             if (!btn || btn.disabled || this.busy) return;
             if (btn.hasAttribute('data-rev-fetch')) this._handleFetch();
             if (!this.plan) return;
-            if (btn.hasAttribute('data-rev-choice')) {
-                this._choose(btn.dataset.revChoice, btn.dataset.value === 'pending' ? null : { action: btn.dataset.value });
+            if (btn.hasAttribute('data-edit')) {
+                const item = this.plan.review.find(i => i.key === btn.dataset.edit);
+                this.editor = { item, manual: btn.dataset.mode === 'manual' };
+                this.listTop = el.querySelector('.modal-body').scrollTop;
+                this._render();
+                readEditor(el, this.editor);
+                el.querySelector('[data-regular], [data-absent]')?.focus();
+            } else if (btn.matches('[data-save-edit], [data-cancel-edit]') && this.editor) {
+                const key = this.editor.item.key;
+                const save = btn.hasAttribute('data-save-edit');
+                const choice = save && readEditor(el, this.editor);
+                if (save && !choice) return;
+                this.editor = null;
+                if (save) this._choose(key, choice);
+                else this._render(key);
+                el.querySelector('.modal-body').scrollTop = this.listTop;
+            } else if (btn.hasAttribute('data-rev-job')) {
+                this._choose(btn.dataset.revJob, { action: 'remote', positionId: btn.dataset.position });
+            } else if (btn.hasAttribute('data-rev-choice')) {
+                const { revChoice, value } = btn.dataset;
+                if (value !== 'remote' || this.choices.get(revChoice)?.action !== 'remote') {
+                    this._choose(revChoice, value === 'undo' ? null : { action: value });
+                }
             } else if (btn.hasAttribute('data-rev-apply') && this.preview) this._handleApply();
             else if (btn.matches('[data-preview-import], [data-back]')) {
                 this.preview = !this.preview;
@@ -300,6 +396,7 @@ export class RevisionesImportModal {
     _reset() {
         this.query = this.filter = this.dateFilter = '';
         this.preview = false;
+        this.editor = null;
         this.choices.clear();
         this.imported.clear();
         this.page = 0;
@@ -311,14 +408,14 @@ export class RevisionesImportModal {
     _markup() {
         return html`<div class="sa-connect">
             <div class="sc-split"><h3>${this.project.nombre || this.project.sa_project_id}</h3><span class="sc-badge sc-ok">Obra vinculada</span></div>
-            <div class="sc-dates" ${this.preview ? 'hidden' : ''}>
+            <div class="sc-dates" ${(this.preview || this.editor) ? 'hidden' : ''}>
                 <label>Desde<input type="date" data-rev-desde value="${this.desde}" ${disabled(this.busy)}></label>
                 <label>Hasta<input type="date" data-rev-hasta value="${this.hasta}" ${disabled(this.busy)}></label>
                 <button type="button" data-rev-fetch ${disabled(this.busy)}>Consultar días</button>
             </div>
             <div data-rev-feedback>
                 ${this.error ? html`<p role="alert" class="sc-notice sc-error">${this.error}</p>` : ''}
-                ${this.message ? html`<p role="status" class="sc-notice sc-ok">${this.message}</p>` : ''}
+                ${this.message && !this.editor ? html`<p role="status" class="sc-notice sc-ok">${this.message}</p>` : ''}
                 ${this.busy ? html`<div class="sc-busy" role="status"><i></i>${this.busy}</div>` : ''}
             </div>
             <div data-rev-results>${this.busy ? '' : resultView(this)}</div>

@@ -7,7 +7,8 @@
       "title": "Conciliar asistencia de Revisiones",
       "items": [
         "Busca por empleado o ficha y filtra por día, estado, puesto pendiente o extras sin autorizar.",
-        "Compara cada diferencia con SA, deshaz tus elecciones y confirma el total de jornadas y horas antes de guardar."
+        "Elige SA o Revisiones con un toque, reparte horas por puesto y confirma el total antes de guardar.",
+        "Las notas nuevas se agregan sin repetirlas. Las jornadas de SA en cero aceptan las horas revisadas cuando el puesto está claro."
       ]
     },
     {

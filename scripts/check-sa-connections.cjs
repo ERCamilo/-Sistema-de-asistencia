@@ -267,9 +267,16 @@ async function run({ apiFactory = fakeApi, widths = [320, 360, 1280], screenshot
                     assert.ok(await page.$('[data-rev-choice]'));
                     assert.ok(await page.$('[data-preview-import]:disabled'));
                 }
-                const needsJob=await page.$('[data-rev-job] option[value="q"]');
+                const needsJob=await page.$('[data-rev-job][data-position="q"]');
                 if(apiFactory===fakeApi)assert.equal(Boolean(needsJob),width===360);
-                if (needsJob) await page.select('[data-rev-job]', 'q');
+                if (needsJob) {
+                    await click('[data-mode="remote"]');
+                    await capture('split');
+                    assert.ok(await page.$('[data-save-edit]:disabled'));
+                    await click('[data-cancel-edit]');
+                    await click('[data-rev-job][data-position="q"]');
+                    await capture('chosen');
+                }
                 else await click('[data-rev-choice][data-value="remote"]');
                 await click('[data-preview-import]');
                 await click('[data-rev-apply]');
