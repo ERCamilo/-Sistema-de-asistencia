@@ -195,6 +195,7 @@ function viewRow({ item, group, review }, s) {
     return html`<article class="sc-day">
         <div class="sc-split"><strong>${employeeName(item)}</strong><small>${formatDay(day.fecha)}</small></div>
         <div class="sc-inline"><span class="sc-badge ${group === 'toApply' ? 'sc-ok' : group === 'conflicts' ? 'sc-warn' : ''}">${groups[group]}</span>
+            ${group === 'toApply' && item.existing?.deletedAt != null ? html`<span class="sc-badge sc-ok">Se restaurará en SA</span>` : ''}
             ${item.notesOnly ? html`<span class="sc-badge sc-ok">Solo notas · Automático</span>` : ''}
             ${day.ausencia ? html`<span class="sc-badge">Ausencia</span>` : ''}</div>
         ${excluded(item) ? html`<p class="sc-notice sc-warn">${duration(excluded(item))} extra sin autorizar. No se suman al importar.</p>` : ''}
@@ -243,6 +244,7 @@ function preview(s) {
     const omitted = changed.reduce((sum, i) => sum + Math.round(excluded(i) * 100), 0) / 100;
     const updates = p.toApply.filter(i => i.existing).length;
     const notes = p.toApply.filter(i => i.notesOnly).length;
+    const restored = changed.filter(i => i.existing?.deletedAt != null).length;
     const absences = changed.filter(i => !i.record.present).length;
     return html`<div class="sc-stack">
         <h3>Confirmar importación</h3>
@@ -250,7 +252,8 @@ function preview(s) {
         <div class="sc-list">
             <p>Jornadas nuevas <strong>${n - updates}</strong></p>
             <p>Solo notas <strong>${notes}</strong></p>
-            <p>Asistencias que se actualizarán <strong>${updates - notes}</strong></p>
+            ${restored ? html`<p>Jornadas que se restaurarán <strong>${restored}</strong></p>` : ''}
+            <p>Asistencias que se actualizarán <strong>${updates - notes - restored}</strong></p>
             <p>Ediciones manuales <strong>${changed.filter(i => i.manual).length}</strong></p>
             <p>Ausencias incluidas <strong>${absences}</strong></p>
             <p>Horas normales <strong>${sumHours(changed, 'hoursWorked')}</strong></p>

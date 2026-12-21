@@ -37,6 +37,7 @@ En **Revisar importación** comprueba cuántas jornadas son nuevas y cuántas ac
 ### Cómo elegir una jornada
 
 - Si solo cambia la nota, SA conserva el registro y agrega cada texto nuevo con numeración. Por ejemplo, `* Nota-1: Revisado desde Planilla`. Estas jornadas aparecen en el resumen sin volver a sumar sus horas.
+- Si la jornada fue eliminada en SA y Revisiones aporta una jornada válida con el puesto resuelto, se selecciona automáticamente. El resumen indica cuántas jornadas se restaurarán al pulsar **Importar**.
 - Si SA tiene cero horas normales y extras, se toma la jornada revisada con puesto válido. Si SA tiene horas y Revisiones trae cero o cantidades distintas, pulsa la tarjeta azul de SA o la verde de Revisiones. Una jornada a cero en Revisiones se presenta como ausencia al compararla con una existente.
 - Si falta el puesto, pulsa su tarjeta para asignarle todas las horas o elige **Repartir horas**. Para 8 horas puedes indicar 3 de ayudante y 5 de plomero. Las extras autorizadas se reparten en su propia columna.
 - **Dejar pendiente** marca la jornada con un reloj durante la consulta. No escribe en SA. **Modificar asistencia** permite ajustar horas o marcar una ausencia y agrega una nota al importar. La mano identifica la edición en la comparación.

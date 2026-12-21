@@ -207,3 +207,31 @@ test.each([0,8])('marca los puestos trabajados en SA y muestra ? si Revisiones t
         expect(marks('remote').textContent.trim()).toBe('?');
     }
 });
+
+test('una jornada eliminada con puesto confirmado se recupera al importar sin pedir elección', async () => {
+    const { local, response, apply } = makeModal();
+    const key = 'a-2026-09-02';
+    local.attendance[key] = { deletedAt: 123, present:false, hoursWorked:5, overtimeHours:1 };
+    local.positions[0].name = 'Ayudante';
+    Object.assign(response.dias[0], { horasExtraAutorizadas:3, nota:'Revisado día a día' });
+    await modal._handleFetch();
+    expect(modal.plan.conflicts).toHaveLength(0);
+    expect(document.querySelector('[data-rev-choice]')).toBeNull();
+    expect(modal.plan.toApply[0].record).toMatchObject({ present:true, deletedAt:null,
+        hoursWorked:8, overtimeHours:3, selectedPosition:'p', notes:'* Nota-1: Revisado día a día' });
+    document.querySelector('[data-preview-import]').click();
+    expect(document.querySelector('[data-rev-results]').textContent).toContain('Jornadas que se restaurarán 1');
+    expect(apply).not.toHaveBeenCalled();
+    expect(local.attendance[key].deletedAt).toBe(123);
+    await modal._handleApply();
+    expect(apply).toHaveBeenCalledTimes(1);
+});
+
+test('un cierre impide restaurar una jornada eliminada', async () => {
+    const { local } = makeModal();
+    local.attendance['a-2026-09-02'] = { deletedAt:123, present:false, hoursWorked:0 };
+    local.localClosures.push({ status:'closed', periodStart:'2026-09-01', periodEnd:'2026-09-07' });
+    await modal._handleFetch();
+    expect(modal.plan.blockedClosed).toHaveLength(1);
+    expect(modal.plan.toApply).toHaveLength(0);
+});

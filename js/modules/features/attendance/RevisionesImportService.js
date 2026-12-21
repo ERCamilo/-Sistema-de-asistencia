@@ -131,8 +131,10 @@ function classify(plan, item, decision, projectId) {
         item.record = { ...existing, notes: record.notes };
         return plan.toApply.push(item);
     }
-    const zero = existing && existing.deletedAt == null && existing.hoursWorked === 0 && (existing.overtimeHours ?? 0) === 0;
-    if ((!existing || zero) && !item.needsPosition) return plan.toApply.push(item);
+    // Una jornada eliminada puede conservar horas históricas, pero ya no aporta horas a SA.
+    const active = existing && existing.deletedAt == null;
+    const zero = active && existing.hoursWorked === 0 && (existing.overtimeHours ?? 0) === 0;
+    if ((!active || zero) && !item.needsPosition) return plan.toApply.push(item);
     plan.review.push(item);
     item.source = record;
     if (decision?.action === 'local') return plan.kept.push(item);
