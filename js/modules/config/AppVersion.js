@@ -1,6 +1,7 @@
 // Release logic: pure data and injected IO, without browser globals.
-const APP_VERSION = '1.7.205';
+const APP_VERSION = '1.7.206';
 const CHANGELOG = [
+    { version: '1.7.206', date: '2026-12-21', title: 'Importar el Excel de Revisiones', items: ['En Importar asistencia desde Mini → Pegar texto puedes elegir el Excel de Revisiones de la obra activa.', 'Confirma las diferencias con SA por empleado y día. Las horas normales y las extras autorizadas se mantienen separadas.'] },
     { version: '1.7.205', date: '2026-12-20', title: 'Conexiones de la obra', items: ['En Ajustes → General → Conexiones puedes comparar la obra activa con una ya creada en Supabase y confirmar qué fichas corresponden a la misma persona.', 'Elige qué actualizar en la obra vinculada. Los sueldos y préstamos son opcionales y requieren permisos de administrador.', 'Importa los días revisados en Mini y Revisiones. Si las horas o los puestos difieren, puedes decidir por empleado y día. Los períodos cerrados quedan protegidos.'] },
     { version: '1.7.204', date: '2026-12-20', title: 'Copias privadas en Supabase', items: ['En Ajustes → Datos → Almacenamiento puedes guardar el mismo archivo JSON que descargas localmente, consultar versiones y recuperar una copia con el asistente habitual.', 'La copia incluye todas las obras del archivo y queda asociada a tu cuenta de Google. La sincronización de la obra se mantiene separada.'] },
     { version: '1.7.203', date: '2026-12-20', title: 'Vinculación de obras con Supabase', items: ['Compara nombres y números antes de vincular una obra. Revisiones recibe la solicitud para aprobar las equivalencias sin enviar información financiera.', 'En obras vinculadas puedes comparar el personal sin publicar cambios.'] },
