@@ -1,14 +1,23 @@
 {
-  "version": "1.7.206",
+  "version": "1.7.207",
   "changelog": [
     {
-      "version": "1.7.206",
+      "version": "1.7.207",
       "date": "2026-12-21",
       "title": "Conciliar asistencia de Revisiones",
       "items": [
         "Busca por empleado o ficha y filtra por día, estado, puesto pendiente o extras sin autorizar.",
         "Elige SA o Revisiones con un toque, reparte horas por puesto y confirma el total antes de guardar.",
         "Las notas nuevas se agregan sin repetirlas. Las jornadas de SA en cero aceptan las horas revisadas cuando el puesto está claro."
+      ]
+    },
+    {
+      "version": "1.7.206",
+      "date": "2026-12-21",
+      "title": "Importar el Excel de Revisiones",
+      "items": [
+        "En Importar asistencia desde Mini → Pegar texto puedes elegir el Excel de Revisiones de la obra activa.",
+        "Confirma las diferencias con SA por empleado y día. Las horas normales y las extras autorizadas se mantienen separadas."
       ]
     },
     {

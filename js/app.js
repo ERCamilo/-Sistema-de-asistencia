@@ -3602,6 +3602,8 @@ window.openMiniAttendanceImport = async () => {
     const { MiniAttendanceImportModal } = module;
     const { actorUid, aliasScope, aliases, entityScope, saProjectId, linkedMinis } = context;
     const inboxStore = new AttendanceSubmissionInboxStore({ db: indexedDBService });
+    const excelAuthUid = auth.currentUser?.uid || null;
+    const excelOwnerUid = getLocalOwnerUid() || null;
 
     return new MiniAttendanceImportModal({
         employees: state.employees,
@@ -3619,6 +3621,38 @@ window.openMiniAttendanceImport = async () => {
         inboxStore,
         consolidationStore: miniAttendanceConsolidationStore,
         connectedReviewMode: state.settings?.miniConnectedReviewMode,
+        guardRevisionesExcel: entityScope?.enabled && saProjectId ? async ({ dates, load, plan }) => {
+            const check = async () => {
+                const scope = await getEntityScope();
+                if (!scope?.enabled || scope.projectId !== saProjectId || scope.defaultProjectId !== entityScope.defaultProjectId ||
+                    (auth.currentUser?.uid || null) !== excelAuthUid || !state.isDataLoaded || getDetachedRestore() ||
+                    (getLocalOwnerUid() || null) !== excelOwnerUid || (excelAuthUid && excelOwnerUid !== excelAuthUid)) {
+                    throw new Error('La obra o la cuenta cambió. Vuelve a abrir el importador.');
+                }
+                return scope;
+            };
+            await check();
+            if (load) await ensureAttendanceRange(dates[0], dates.at(-1));
+            const closures = await indexedDBService.getAll('payrollClosures');
+            const scope = await check();
+            if (!Array.isArray(closures)) throw new Error('No se pudieron comprobar los cierres de nómina.');
+            for (const closure of closures.filter(c => c.status === 'closed' && !c.deletedAt && entityInScope(c, scope))) {
+                const from = closure.periodStart || closure.period_start, to = closure.periodEnd || closure.period_end;
+                if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from > to) {
+                    throw new Error('Hay un cierre de nómina que no se pudo comprobar.');
+                }
+                if (dates.some(date => date >= from && date <= to)) {
+                    throw new Error('El Excel incluye jornadas de un período de nómina cerrado. No se aplicaron horas de ese período.');
+                }
+            }
+            const employees = state.employees.filter(employee => !employee.deletedAt && entityInScope(employee, scope));
+            const positions = state.positions.filter(position => !position.deletedAt && entityInScope(position, scope));
+            if (plan?.writes.some(({key, record}) => !employees.some(employee => employee.id === record.employeeId) ||
+                (state.attendance[key] && !entityInScope(state.attendance[key], scope)))) {
+                throw new Error('Una jornada o empleado ya no pertenece a la obra activa.');
+            }
+            return { employees, positions };
+        } : null,
         onRequestSubmissions: async ({ miniId, targetMiniIds, date, rangeStart, rangeEnd, groupingMode, onProgress, signal }) => {
             const currentProjectId = await projectContext.getActiveProjectId();
             if (!currentProjectId) {
