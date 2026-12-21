@@ -5623,10 +5623,9 @@ async function maybeAttachProjectBackup(exportData, strict = false) {
 }
 
 function attachPettyCashBackupCoverage(exportData, pettyCashBackup) {
-    const coverage = typeof window.getPettyCashBackupCoverage === 'function'
-        ? window.getPettyCashBackupCoverage()
-        : null;
-    if (!pettyCashBackup || !coverage) return;
+    if (!pettyCashBackup) return;
+    // En una sesión que aún no abrió Caja Chica solo consta el contenido local.
+    const coverage = window.getPettyCashBackupCoverage?.() || { mode: 'local-only' };
     exportData.data.pettyCashCoverage = coverage;
     if (auth?.currentUser && coverage.mode === 'partial-remote') {
         showNotification(`⚠️ Respaldo parcial de Caja Chica: faltan movimientos de ${coverage.missingPeriodCount} periodo(s) no abiertos.`, 'warning');

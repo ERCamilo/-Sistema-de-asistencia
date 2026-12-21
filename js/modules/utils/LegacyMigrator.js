@@ -56,6 +56,17 @@ export class LegacyMigrator {
         migrated.data.tempAssignments = sourceData.tempAssignments || [];
         migrated.data.dayHoursConfig = sourceData.dayHoursConfig || {};
 
+        // Basta una ficha sin updatedAt para que un archivo actual pase por aquí.
+        // Una caja incompleta o sin cobertura comprobada se restaura por fusión.
+        const cash = sourceData.pettyCash;
+        const collections = ['projects', 'periods', 'movements'];
+        if (collections.some(key => Array.isArray(cash?.[key]))) {
+            migrated.data.pettyCash = cash;
+            const coverage = sourceData.pettyCashCoverage;
+            migrated.data.pettyCashCoverage = collections.every(key => Array.isArray(cash[key])) && coverage?.mode
+                ? coverage : { mode: 'local-only' };
+        }
+
         // 3. Inyectar Timestamps (Crucial para Smart Sync)
         const referenceTime = new Date(migrated.exportDate).getTime() || Date.now();
         
