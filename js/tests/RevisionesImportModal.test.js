@@ -187,3 +187,23 @@ test('deja pendiente sin escritura, edita manualmente y permite deshacer', async
     expect(modal.plan.conflicts).toHaveLength(1);
     expect(apply).not.toHaveBeenCalled();
 });
+
+test.each([0,8])('marca los puestos trabajados en SA y muestra ? si Revisiones trae %s h sin puesto', async total => {
+    const { local, response } = makeModal();
+    local.positions.push({ id: 'q', name: 'Plomero' }, { id: 'r', name: 'Ayudante' });
+    local.employees[0].positions.push('q', 'r');
+    local.attendance['a-2026-09-02'] = { present:true, hoursWorked:8, multiPosition:true,
+        positionHours:[{ positionId:'p', hours:3 }, { positionId:'q', hours:5 }, { positionId:'r', hours:0 }] };
+    response.dias[0].horasNormales = total;
+    await modal._handleFetch();
+    const marks = value => document.querySelector('[data-value="' + value + '"] [data-watermark]');
+    expect(marks('local').querySelectorAll('svg')).toHaveLength(2);
+    expect(marks('remote').textContent.trim()).toBe('?');
+    expect(marks('remote').getAttribute('aria-hidden')).toBe('true');
+    if (total) {
+        document.querySelector('[data-position="q"]').click();
+        expect(marks('remote').querySelectorAll('svg')).toHaveLength(1);
+        document.querySelector('[data-value="undo"]').click();
+        expect(marks('remote').textContent.trim()).toBe('?');
+    }
+});

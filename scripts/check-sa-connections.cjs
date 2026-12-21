@@ -270,6 +270,8 @@ async function run({ apiFactory = fakeApi, widths = [320, 360, 1280], screenshot
                 const needsJob=await page.$('[data-rev-job][data-position="q"]');
                 if(apiFactory===fakeApi)assert.equal(Boolean(needsJob),width===360);
                 if (needsJob) {
+                    await page.$eval('[data-value="remote"][data-rev-choice]', el => el.scrollIntoView({block:"center"}));
+                    await capture("unassigned");
                     await click('[data-mode="remote"]');
                     await capture('split');
                     assert.ok(await page.$('[data-save-edit]:disabled'));

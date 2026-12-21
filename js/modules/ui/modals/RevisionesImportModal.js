@@ -87,6 +87,22 @@ function outline(active, color) {
     return active ? 'border-color:' + color + ';box-shadow:0 0 0 1px ' + color + ',0 0 12px ' + color + '55' : '';
 }
 
+function positionWatermark(row, jobs, local) {
+    const worked = row?.present && row.deletedAt == null;
+    const parts = worked ? row.positionHours || [] : [];
+    const ids = parts.length ? parts.filter(p => p.hours > 0 || p.overtimeHours > 0)
+        .map(p => p.positionId ?? p.position_id) : [worked && row.selectedPosition];
+    const positions = [...new Set(ids.filter(pid => pid != null && pid !== false).map(String))]
+        .map(pid => jobs.find(job => id(job) === pid)).filter(Boolean);
+    if (local && !positions.length) return '';
+    return html`<span aria-hidden="true" data-watermark
+        style="position:absolute;right:5px;top:6px;max-width:78%;display:flex;justify-content:flex-end;pointer-events:none;z-index:-1;opacity:.22">
+        ${positions.length ? positions.map(job => html`<span style="color:${safePositionColor(job.color)};display:flex">
+            ${unsafeHtml(renderPositionIconSvg(resolvePositionIcon(job), { size: 60 }), 'Icono del catálogo fijo de puestos')}
+        </span>`) : html`<span style="font:bold 64px/1 sans-serif;color:#b8ffda;padding-right:6px">?</span>`}
+    </span>`;
+}
+
 function decisionRow(item, choice) {
     const { jobs, key, day, existing, record, source, needsPosition } = item;
     const action = choice?.action;
@@ -95,11 +111,13 @@ function decisionRow(item, choice) {
         const value = local ? 'local' : 'remote';
         const active = action === value;
         const color = local ? '#48acff' : '#58edaa';
+        const shown = local ? existing : active ? record : source;
         const note = local ? existing?.notes : day.nota;
         return html`<button type="button" data-rev-choice="${key}" data-value="${value}" aria-pressed="${String(active)}"
-            style="display:grid;align-content:start;justify-content:stretch;text-align:left;${outline(active, color)}">
+            style="position:relative;isolation:isolate;display:grid;align-content:start;justify-content:stretch;text-align:left;${outline(active, color)}">
+            ${positionWatermark(shown, jobs, local)}
             <span class="sc-kicker" style="color:${color}">${local ? 'SA' : 'Revisiones'} ${active ? '✓' : ''}</span>
-            ${recordView(local ? existing : active ? record : source, jobs)}
+            ${recordView(shown, jobs)}
             ${note ? html`<small>${note}</small>` : ''}
             ${local && !existing ? html`<small>Omitir jornada</small>` : ''}
         </button>`;
