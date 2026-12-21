@@ -1,3 +1,5 @@
+import { ensureExcelJSLoaded } from '../../utils/LazyExcelJS.js';
+import { readRevisionesAttendanceWorkbook } from '../../features/attendance/RevisionesExcelImport.js';
 import { ensureCss } from '../../utils/LazyCss.js';
 import { Modal } from '../../components/Modal.js';
 import { eventBus } from '../../core/Events.js';
@@ -575,9 +577,13 @@ export class MiniAttendanceImportModal {
         saProjectId = null,
         entityScope = null,
         confirmImportDates = confirmMiniImportDates,
-        connectedReviewMode = 'daily'
+        connectedReviewMode = 'daily',
+        guardRevisionesExcel = null
     } = {}) {
         this.confirmImportDates = confirmImportDates;
+        this.guardRevisionesExcel = guardRevisionesExcel;
+        this.excelStatus = '';
+        this.excelLoading = false;
         // Keep the persisted key: General chooses the review for both entrances.
         // 'daily' reaches the individual reviewer; 'compare' uses the shared list.
         this.connectedReviewMode = connectedReviewMode === 'compare' ? 'compare' : 'daily';
@@ -826,7 +832,7 @@ export class MiniAttendanceImportModal {
         this.reviewStep = 'automatic';
         this.individualReviewKeys = [];
         if (typeof this.onContinue === 'function') this.onContinue(this.draft);
-        if (this.importMode === 'paste' && this.connectedReviewMode === 'compare') {
+        if (!this.connectedReview && this.importMode === 'paste' && this.connectedReviewMode === 'compare') {
             this.beginTextComparison();
             return;
         }
@@ -1235,6 +1241,50 @@ export class MiniAttendanceImportModal {
         this.loadConnectedReviewDay();
     }
 
+    async openRevisionesExcel(file) {
+        if (!this.host || this.excelLoading || !this.guardRevisionesExcel || !file) return;
+        const host = this.host;
+        this.excelLoading = true;
+        this.excelStatus = 'Leyendo el Excel de Revisiones…';
+        this.render();
+        try {
+            if (!/\.xlsx$/i.test(file.name) || file.size < 1 || file.size > 5 * 1024 * 1024) {
+                throw new Error('Selecciona un archivo .xlsx de Revisiones de hasta 5 MB.');
+            }
+            await ensureExcelJSLoaded();
+            const workbook = new globalThis.ExcelJS.Workbook();
+            await workbook.xlsx.load(await file.arrayBuffer());
+            const consolidation = readRevisionesAttendanceWorkbook(workbook, this.saProjectId);
+            const dates = [...new Set(consolidation.items.map(item => item.workDate))].sort();
+            const scoped = await this.guardRevisionesExcel({ dates, load: true });
+            if (this.host !== host || this.stage !== 'paste' || this.importMode !== 'paste') return;
+            this.excelOriginalRoster = { employees: this.employees, positions: this.positions };
+            this.employees = scoped.employees;
+            this.positions = scoped.positions;
+            this.excelStatus = '';
+            this.beginConnectedDayReview(consolidation);
+        } catch (error) {
+            if (this.host === host) this.excelStatus = error?.message || 'No se pudo leer el Excel de Revisiones.';
+        } finally {
+            this.excelLoading = false;
+            if (this.host === host) this.render();
+        }
+    }
+
+    closeRevisionesExcel(message = '') {
+        this.connectedReview = null;
+        this.stage = 'paste';
+        this.draft = null;
+        this.conflictPlan = null;
+        this.resetApplyState();
+        this.excelStatus = message;
+        if (this.excelOriginalRoster) {
+            Object.assign(this, this.excelOriginalRoster);
+            this.excelOriginalRoster = null;
+        }
+        this.render();
+    }
+
     connectedReviewDate() {
         const review = this.connectedReview;
         return review ? review.dates[review.index] || null : null;
@@ -1246,12 +1296,17 @@ export class MiniAttendanceImportModal {
         while (review.index < review.dates.length) {
             const date = review.dates[review.index];
             if (review.appliedDates.has(date)) { review.index++; continue; }
+            if (review.consolidation.fromRevisionesExcel) {
+                const prefix = '-' + date;
+                review.attendanceBefore = new Map(Object.entries(toRaw(this.attendance))
+                    .filter(([id]) => id.endsWith(prefix)).map(([id, item]) => [id, JSON.stringify(item)]));
+            }
             this.draft = createMiniAttendanceDraftFromConsolidatedDay({
                 date,
                 items: review.consolidation.items || [],
                 employees: toRaw(this.employees),
                 attendance: toRaw(this.attendance),
-                regularLimit: this.regularLimit
+                regularLimit: this.regularLimit, preserveHourSplit: !!review.consolidation.fromRevisionesExcel
             });
             // Un día sin nada que cambiar (solo «sin asistencia» sin registro en
             // SA) no requiere revisión.
@@ -1280,7 +1335,7 @@ export class MiniAttendanceImportModal {
         return review.dates.slice(review.index + 1).filter(date =>
             !review.appliedDates.has(date) &&
             createMiniAttendanceDraftFromConsolidatedDay({
-                date, items: review.consolidation.items || [], employees, attendance, regularLimit: this.regularLimit
+                date, items: review.consolidation.items || [], employees, attendance, regularLimit: this.regularLimit, preserveHourSplit: !!review.consolidation.fromRevisionesExcel
             }).rows.length > 0
         );
     }
@@ -1289,7 +1344,7 @@ export class MiniAttendanceImportModal {
         const review = this.connectedReview;
         if (!review || !date) return;
         review.appliedDates.add(date);
-        if (this.consolidationStore && this.saProjectId && this.activeConsolidationId) {
+        if (!review.consolidation.fromRevisionesExcel && this.consolidationStore && this.saProjectId && this.activeConsolidationId) {
             try {
                 this.activeConsolidationRecord = await this.consolidationStore.updateStatus(
                     this.saProjectId, this.activeConsolidationId, 'comparing_sa',
@@ -1309,6 +1364,7 @@ export class MiniAttendanceImportModal {
     }
 
     leaveConnectedReview() {
+        if (this.connectedReview?.consolidation.fromRevisionesExcel) return this.closeRevisionesExcel();
         this.connectedReview = null;
         this.stage = 'paste';
         this.draft = null;
@@ -1319,6 +1375,11 @@ export class MiniAttendanceImportModal {
 
     async completeConnectedDayReview() {
         const review = this.connectedReview;
+        if (review?.consolidation.fromRevisionesExcel) {
+            const count = review.appliedDates.size;
+            this.closeRevisionesExcel(count ? `Importación de Revisiones completada. Días revisados en SA: ${count}.` : 'El Excel no tiene cambios pendientes para SA.');
+            return;
+        }
         const drafts = this.savedDrafts.filter(draft => this.selectedDraftIds.has(draft.submissionId));
         const incorporatedAt = Date.now();
         const workDates = review ? [...review.dates] : [];
@@ -2028,6 +2089,13 @@ export class MiniAttendanceImportModal {
         const footer = element('div', null, { className: 'mini-import-footer mini-import-footer-end' });
         footer.append(analyze);
         content.append(label, textarea, footer);
+        if (this.guardRevisionesExcel && this.saProjectId) {
+            const excelId = `mini-revisiones-excel-${this.controlId}`;
+            const file = element('input', null, { type: 'file', id: excelId, accept: '.xlsx', disabled: this.excelLoading });
+            file.addEventListener('change', () => void this.openRevisionesExcel(file.files?.[0]));
+            content.append(element('label', 'O importa el Excel de Revisiones', { htmlFor: excelId }), file);
+            if (this.excelStatus) content.append(element('p', this.excelStatus, { role: 'status' }));
+        }
         section.append(content);
         return section;
     }
@@ -4531,9 +4599,11 @@ export class MiniAttendanceImportModal {
     async applyCurrentPlan() {
         if (this.applyStatus === 'pending' || this.applyStatus === 'success') return null;
         try {
+            const excel = this.connectedReview?.consolidation.fromRevisionesExcel;
             const plan = buildMiniAttendanceApplyPlan(this.conflictPlan, {
+                source: excel ? 'revisiones-excel' : 'mini',
                 expectedDraftRevision: this.draft.revision,
-                mergeOvertimeIntoNormal: Boolean(this.connectedReview) && this.mergeOvertimeIntoNormal
+                mergeOvertimeIntoNormal: !excel && Boolean(this.connectedReview) && this.mergeOvertimeIntoNormal
             });
             if (this.confirmingImportDates) return null;
             const gate = this.guardMiniImportDates([plan.date], [plan]);
@@ -4548,8 +4618,16 @@ export class MiniAttendanceImportModal {
             this.applyStatus = 'pending';
             this.applyError = null;
             this.render();
+            if (excel) {
+                await this.guardRevisionesExcel({ dates: [plan.date], plan });
+                const before = this.connectedReview?.attendanceBefore;
+                const current = toRaw(this.attendance);
+                if (!before || plan.writes.some(({key}) => before.get(key) !== JSON.stringify(current[key]))) {
+                    throw new Error('La asistencia cambió mientras revisabas este día. Vuelve a abrir el Excel.');
+                }
+            }
             const result = await this.applyPlan(plan, {
-                announce: 'Asistencia de Mini importada'
+                announce: excel ? 'Asistencia de Revisiones importada' : 'Asistencia de Mini importada'
             });
             this.applyResult = result;
             this.applyStatus = 'success';
@@ -4593,7 +4671,7 @@ export class MiniAttendanceImportModal {
         const date = this.connectedReviewDate();
         if (!review || !date) return fallback;
         const total = review.dates.length;
-        return `Conectados · Día ${review.index + 1} de ${total} · ${displayDate(date)}`;
+        return `${review.consolidation.fromRevisionesExcel ? 'Excel de Revisiones' : 'Conectados'} · Día ${review.index + 1} de ${total} · ${displayDate(date)}`;
     }
 
     positionName(positionId) {
@@ -5524,7 +5602,7 @@ export class MiniAttendanceImportModal {
             )
         );
         content.append(cards, totals);
-        if (this.connectedReview) content.append(this.renderOvertimeMergeOption());
+        if (this.connectedReview && !this.connectedReview.consolidation.fromRevisionesExcel) content.append(this.renderOvertimeMergeOption());
 
         const labels = ['Mini', 'Empleado en SA', 'Decisión', 'Mini', 'SA', 'Diferencia'];
         const table = element('table', null, {

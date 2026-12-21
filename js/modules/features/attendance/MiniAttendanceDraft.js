@@ -474,7 +474,8 @@ export function createMiniAttendanceDraftFromConsolidatedDay({
     items = [],
     employees = [],
     attendance = {},
-    regularLimit = 8
+    regularLimit = 8,
+    preserveHourSplit = false
 }) {
     const eligibleEmployees = employees.filter(isMiniAttendanceEmployeeEligible);
     const byId = new Map(employees.map(employee => [employee.id, employee]));
@@ -550,6 +551,7 @@ export function createMiniAttendanceDraftFromConsolidatedDay({
     return finalize({
         revision: 1,
         origin: 'connected',
+        preserveHourSplit,
         parsed,
         proposedDate: date,
         ...inspectDate(parsed, date, true),
@@ -891,7 +893,7 @@ export function reviewMiniAttendanceConflict(plan, rowIndex, review) {
     });
 }
 
-function importedRecord(row, date, { mergeOvertimeIntoNormal = false } = {}) {
+function importedRecord(row, date, { mergeOvertimeIntoNormal = false, source = 'mini' } = {}) {
     const existing = row.existing?.record || {};
     const importedTotal = Number(row.imported?.normalHours || 0) + Number(row.imported?.overtimeHours || 0);
     const explicitZeroHours = importedTotal === 0;
@@ -924,7 +926,7 @@ function importedRecord(row, date, { mergeOvertimeIntoNormal = false } = {}) {
         multiPosition: !explicitZeroHours && positionHours.length > 1,
         positionHours,
         miniImportAudit: {
-            source: 'mini',
+            source,
             original: {
                 normalHours: row.imported.normalHours,
                 overtimeHours: row.imported.overtimeHours,
@@ -939,7 +941,7 @@ function importedRecord(row, date, { mergeOvertimeIntoNormal = false } = {}) {
     };
 }
 
-export function buildMiniAttendanceApplyPlan(plan, { expectedDraftRevision, mergeOvertimeIntoNormal = false } = {}) {
+export function buildMiniAttendanceApplyPlan(plan, { expectedDraftRevision, mergeOvertimeIntoNormal = false, source = 'mini' } = {}) {
     if (expectedDraftRevision !== plan.draftRevision) throw new Error('Stale draft revision');
     if (plan.hasBlockingIssues) throw new Error('Conflict plan has unresolved blockers');
     const writes = [];
@@ -952,7 +954,7 @@ export function buildMiniAttendanceApplyPlan(plan, { expectedDraftRevision, merg
         }
         if (writtenKeys.has(row.key)) throw new Error(`Duplicate write key: ${row.key}`);
         writtenKeys.add(row.key);
-        writes.push({ key: row.key, record: importedRecord(row, plan.date, { mergeOvertimeIntoNormal }) });
+        writes.push({ key: row.key, record: importedRecord(row, plan.date, { mergeOvertimeIntoNormal, source }) });
     }
     return deepFreeze({
         draftRevision: plan.draftRevision,
