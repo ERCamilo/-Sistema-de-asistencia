@@ -4326,3 +4326,61 @@
 }
 .mini-import-foreign-record small { color: var(--mini-text-dim); }
 .mini-import-foreign-record > button { justify-self: start; min-height: 44px; max-width: 100%; white-space: normal; }
+
+/* The shared individual-review picker opens inside the scrollable card.
+   Expanding in flow keeps every option reachable above the sticky footer,
+   including in compact/mobile layouts. */
+.mini-import-identity-local .mini-employee-combobox {
+    flex: none;
+    width: 100%;
+}
+.mini-import-identity-local .mini-employee-combobox-trigger {
+    min-height: 44px;
+    border: 1px solid var(--mini-border);
+    border-radius: 8px;
+    padding: 6px 30px 6px 10px;
+    font-size: 12.5px;
+    overflow-wrap: anywhere;
+}
+.mini-import-identity-local .mini-employee-combobox-trigger:focus-visible {
+    outline: 2px solid var(--mini-accent);
+}
+.mini-import-identity-local .mini-employee-combobox-trigger[aria-invalid="true"] {
+    border-color: var(--mini-bad);
+}
+.mini-import-identity-local .mini-employee-combobox-panel {
+    position: static;
+    max-height: min(340px, 48vh);
+    margin-top: 6px;
+    border: 1px solid var(--mini-border);
+}
+.mini-import-identity-local .mini-employee-search {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    box-sizing: border-box;
+    min-width: 0;
+}
+.mini-import-identity-local .mini-employee-option-copy strong {
+    font-size: 12px;
+    text-transform: none;
+    letter-spacing: normal;
+    color: var(--mini-text);
+}
+.mini-import-identity-map:has(.mini-employee-combobox-panel:not([hidden])) {
+    align-items: start;
+}
+.mini-employee-option-section[hidden],
+.mini-employee-option[hidden] {
+    display: none !important;
+}
+
+
+/* Recommendations never mean confirmed. A weak match is visually distinct
+   from a strong recommendation, with the explanation always in text. */
+.mini-employee-option.is-recommended[data-mini-confidence="low"] {
+    background: color-mix(in oklch, var(--mini-warn) 14%, var(--mini-panel-2));
+}
+.mini-employee-option.is-recommended[data-mini-confidence="low"]:is(:hover, :focus-visible, [aria-selected="true"]) {
+    background: color-mix(in oklch, var(--mini-warn) 24%, var(--mini-panel-2));
+}

@@ -923,3 +923,31 @@ test('aplica dos días consecutivos con la ficha vinculada una vez y mantiene in
             .toEqual([[['local-120-'+first,8]],[['local-120-'+second,9]]]);
     }finally{cleanup();}
 });
+
+test('Excel ofrece los más parecidos de la obra en primer lugar y nunca aprueba una sugerencia por sí sola', async()=>{
+    const scope={enabled:true,projectId:'obra',defaultProjectId:'otra'};
+    const roster=[
+        {id:'unrelated',number:'001',name:'Otra Persona',positions:['operador'],projectId:'obra'},
+        {id:'number',number:'120',name:'Distinto',positions:['operador'],projectId:'obra'},
+        {id:'name',number:'121',name:'Persona Démo',positions:['operador'],projectId:'obra'}
+    ];
+    const {host,modal,applyPlan,cleanup}=setupExcelModal({},{
+        entityScope:scope,guardRevisionesExcel:async()=>({employees:roster,positions:[{id:'operador',name:'Operador',projectId:'obra'}]})
+    },repeatedEmployeeWorkbook());
+    try{
+        await modal.openRevisionesExcel(excelFile);
+        host.querySelector('[data-mini-action="excel-dates-continue"]').click();
+        host.querySelector('[data-mini-action="accept-automatic"]')?.click();
+        host.querySelector('[data-mini-review-unit] [data-mini-employee-trigger]').click();
+        const suggested=[...host.querySelectorAll('[data-mini-recommended-section] [data-mini-employee-option]')];
+        expect(suggested.map(el=>el.dataset.miniEmployeeOption)).toEqual(['number','name']);
+        expect(suggested[0].textContent).toMatch(/Número exacto.*Nombre diferente/);
+        expect(suggested[1].textContent).toMatch(/Nombre exacto/);
+        expect(host.querySelector('[data-mini-employee]').value).toBe('');
+        suggested[1].click();
+        expect(modal.draft.rows[0].match.employeeId).toBe('name');
+        expect(modal.draft.rows[0].approved).toBe(false);
+        expect(modal.connectedReview.identityOverrides.size).toBe(0);
+        expect(applyPlan).not.toHaveBeenCalled();
+    }finally{cleanup();}
+});

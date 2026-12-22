@@ -50,6 +50,7 @@ import {
 } from '../../features/attendance/MiniAttendanceEmployeeProposal.js';
 
 let nextControlId = 1;
+let nextEmployeePickerId = 1;
 
 function defaultReactivateEmployee(employeeId) {
     const currentState = stateManager?.getState() || state;
@@ -2697,6 +2698,176 @@ export class MiniAttendanceImportModal {
         if (this.host?.isConnected) this.render();
     }
 
+    // Shared picker: connected Mini, pasted WhatsApp and Revisiones use the same
+    // ranked suggestions, search and explicit selection. The select is kept as
+    // the internal state consumed by the existing reconciliation controls.
+    buildEmployeePicker({ empSelect, candidates, suggestions, key,
+        placeholder = '-- Seleccionar empleado --', guided = true, onSelection = () => {} }) {
+        const suggestionIds = new Set(suggestions.map(candidate => candidate.employee.id));
+        const listId = `mini-picker-list-${nextEmployeePickerId++}`;
+        const picker = element('div', null, {
+            className: 'mini-employee-combobox',
+            dataset: { miniEmployeeCombobox: key }
+        });
+        const trigger = element('button', placeholder, {
+            type: 'button',
+            className: 'mini-employee-combobox-trigger is-guided',
+            dataset: { miniEmployeeTrigger: key },
+            'aria-haspopup': 'listbox',
+            'aria-expanded': 'false',
+            'aria-label': 'Empleado SA',
+            'aria-controls': listId
+        });
+        const panel = element('div', null, {
+            className: 'mini-employee-combobox-panel',
+            dataset: { miniEmployeePanel: key },
+            hidden: true
+        });
+        const search = element('input', null, {
+            type: 'search',
+            className: 'mini-employee-search',
+            placeholder: 'Buscar por número o nombre…',
+            autocomplete: 'off',
+            'aria-label': 'Buscar empleado'
+        });
+        panel.append(search);
+        const list = element('div', null, { role: 'listbox',
+            id: listId, 'aria-label': 'Empleados disponibles' });
+        const empty = element('p', 'No hay empleados que coincidan.', {
+            className: 'mini-import-help', role: 'status', hidden: true
+        });
+
+        const optionNodes = [];
+        const appendEmployeeOption = (container, employee, {
+            recommended = false,
+            reasons = [],
+            confidence = null
+        } = {}) => {
+            const label = `${employee.number ? '#' + employee.number + ' · ' : ''}${employee.name}`;
+            const option = element('button', null, {
+                type: 'button',
+                className: `mini-employee-option${recommended ? ' is-recommended' : ''}`,
+                dataset: {
+                    miniEmployeeOption: employee.id,
+                    miniRecommended: recommended ? 'true' : 'false',
+                    miniConfidence: confidence || '',
+                    searchText: normalizeMiniAttendanceName(`${employee.number || ''} ${normalizeMiniAttendanceNumber(employee.number) || ''} ${employee.name || ''}`)
+                },
+                role: 'option',
+                'aria-selected': 'false'
+            });
+            const copy = element('span', null, { className: 'mini-employee-option-copy' });
+            copy.append(element('strong', label));
+            if (recommended && reasons.length > 0) {
+                copy.append(element('small', reasons.join(' · ')));
+            }
+            option.append(copy);
+            option.addEventListener('click', () => {
+                empSelect.value = employee.id;
+                closePanel();
+                empSelect.dispatchEvent(new Event('change', { bubbles: true }));
+                if (trigger.isConnected) trigger.focus({ preventScroll: true });
+            });
+            container.append(option);
+            optionNodes.push(option);
+        };
+
+        if (suggestions.length > 0) {
+            const recommendedSection = element('div', null, {
+                className: 'mini-employee-option-section is-recommended',
+                dataset: { miniRecommendedSection: '' }, role: 'group', 'aria-label': 'Recomendados'
+            });
+            recommendedSection.append(element('span', 'Recomendados', {
+                className: 'mini-employee-option-heading', 'aria-hidden': 'true'
+            }));
+            suggestions.forEach(candidate => {
+                appendEmployeeOption(recommendedSection, candidate.employee, {
+                    recommended: true,
+                    reasons: candidate.reasons, confidence: candidate.confidence
+                });
+            });
+            list.append(recommendedSection);
+        }
+
+        const allSection = element('div', null, {
+            className: 'mini-employee-option-section',
+            dataset: { miniAllEmployeesSection: '' }, role: 'group', 'aria-label': 'Todos los empleados'
+        });
+        allSection.append(element('span', 'Todos los empleados', {
+            className: 'mini-employee-option-heading', 'aria-hidden': 'true'
+        }));
+        candidates
+            .filter(employee => !suggestionIds.has(employee.id))
+            .forEach(employee => appendEmployeeOption(allSection, employee));
+        list.append(allSection);
+        panel.append(list, empty);
+
+        const updateSelection = () => {
+            const employee = candidates.find(candidate => candidate.id === empSelect.value) || null;
+            trigger.textContent = employee
+                ? `${employee.number ? '#' + employee.number + ' · ' : ''}${employee.name}`
+                : placeholder;
+            trigger.classList.toggle('is-guided', !employee && guided);
+            trigger.setAttribute('aria-label', `Empleado SA: ${trigger.textContent}`);
+            optionNodes.forEach(option => {
+                option.setAttribute('aria-selected',
+                    option.dataset.miniEmployeeOption === empSelect.value ? 'true' : 'false');
+            });
+            onSelection(employee);
+        };
+        const filterOptions = () => {
+            const query = normalizeMiniAttendanceNumber(search.value) || normalizeMiniAttendanceName(search.value);
+            optionNodes.forEach(option => {
+                option.hidden = Boolean(query) && !option.dataset.searchText.includes(query);
+            });
+            for (const section of list.children) {
+                section.hidden = ![...section.querySelectorAll('[data-mini-employee-option]')].some(option => !option.hidden);
+            }
+            empty.hidden = optionNodes.some(option => !option.hidden);
+            list.hidden = !empty.hidden;
+        };
+        const closePanel = () => {
+            panel.hidden = true;
+            trigger.setAttribute('aria-expanded', 'false');
+        };
+        const openPanel = () => {
+            panel.hidden = false;
+            trigger.setAttribute('aria-expanded', 'true');
+            search.value = '';
+            filterOptions();
+            panel.scrollTop = 0;
+            search.focus({ preventScroll: true });
+        };
+        empSelect.addEventListener('change', updateSelection);
+        trigger.addEventListener('click', () => panel.hidden ? openPanel() : closePanel());
+        search.addEventListener('input', filterOptions);
+        picker.addEventListener('keydown', event => {
+            if (event.key === 'Escape' && !panel.hidden) {
+                event.preventDefault();
+                event.stopPropagation();
+                closePanel();
+                trigger.focus({ preventScroll: true });
+            } else if (['ArrowDown', 'ArrowUp'].includes(event.key)) {
+                if (panel.hidden) { event.preventDefault(); openPanel(); return; }
+                const visible = optionNodes.filter(option => !option.hidden);
+                if (!visible.length) return;
+                event.preventDefault();
+                const index = visible.indexOf(document.activeElement);
+                const next = index < 0 ? (event.key === 'ArrowDown' ? 0 : visible.length - 1)
+                    : Math.max(0, Math.min(visible.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)));
+                visible[next].focus();
+            }
+        });
+        picker.addEventListener('focusout', () => {
+            window.setTimeout(() => {
+                if (!picker.contains(document.activeElement)) closePanel();
+            }, 0);
+        });
+        picker.append(trigger, panel, empSelect);
+        updateSelection();
+        return picker;
+    }
+
     buildConnectedIdentityControls(item) {
         const resolveIdentityEl = element('div', null, {
             className: 'mini-identity-resolve-row',
@@ -2708,7 +2879,6 @@ export class MiniAttendanceImportModal {
 
         const candidates = this.multiDayResolver.getIdentityCandidates();
         const suggestions = this.getConnectedIdentitySuggestions(item);
-        const suggestionIds = new Set(suggestions.map(candidate => candidate.employee.id));
         const empSelect = element('select', null, {
             className: 'mini-employee-select-state',
             dataset: { miniSelectEmployee: item.id },
@@ -2726,134 +2896,15 @@ export class MiniAttendanceImportModal {
             ));
         });
 
-        const picker = element('div', null, {
-            className: 'mini-employee-combobox',
-            dataset: { miniEmployeeCombobox: item.id }
-        });
-        const trigger = element('button', '-- Seleccionar empleado --', {
-            type: 'button',
-            className: 'mini-employee-combobox-trigger is-guided',
-            dataset: { miniEmployeeTrigger: item.id },
-            'aria-haspopup': 'listbox',
-            'aria-expanded': 'false'
-        });
-        const panel = element('div', null, {
-            className: 'mini-employee-combobox-panel',
-            dataset: { miniEmployeePanel: item.id },
-            hidden: true
-        });
-        const search = element('input', null, {
-            type: 'search',
-            className: 'mini-employee-search',
-            placeholder: 'Buscar por número o nombre…',
-            autocomplete: 'off',
-            'aria-label': 'Buscar empleado'
-        });
-        panel.append(search);
-
-        const optionNodes = [];
-        const appendEmployeeOption = (container, employee, {
-            recommended = false,
-            reasons = []
-        } = {}) => {
-            const label = `${employee.number ? '#' + employee.number + ' · ' : ''}${employee.name}`;
-            const option = element('button', null, {
-                type: 'button',
-                className: `mini-employee-option${recommended ? ' is-recommended' : ''}`,
-                dataset: {
-                    miniEmployeeOption: employee.id,
-                    miniRecommended: recommended ? 'true' : 'false',
-                    searchText: `${employee.number || ''} ${employee.name || ''}`.toLocaleLowerCase('es')
-                },
-                role: 'option',
-                'aria-selected': 'false'
-            });
-            const copy = element('span', null, { className: 'mini-employee-option-copy' });
-            copy.append(element('strong', label));
-            if (recommended && reasons.length > 0) {
-                copy.append(element('small', reasons.join(' · ')));
-            }
-            option.append(copy);
-            option.addEventListener('click', () => {
-                empSelect.value = employee.id;
-                empSelect.dispatchEvent(new Event('change'));
-                panel.hidden = true;
-                trigger.setAttribute('aria-expanded', 'false');
-                trigger.focus();
-            });
-            container.append(option);
-            optionNodes.push(option);
-        };
-
-        if (suggestions.length > 0) {
-            const recommendedSection = element('div', null, {
-                className: 'mini-employee-option-section is-recommended',
-                dataset: { miniRecommendedSection: '' }
-            });
-            recommendedSection.append(element('span', 'Recomendados', {
-                className: 'mini-employee-option-heading'
-            }));
-            suggestions.forEach(candidate => {
-                appendEmployeeOption(recommendedSection, candidate.employee, {
-                    recommended: true,
-                    reasons: candidate.reasons
-                });
-            });
-            panel.append(recommendedSection);
-        }
-
-        const allSection = element('div', null, {
-            className: 'mini-employee-option-section',
-            dataset: { miniAllEmployeesSection: '' }
-        });
-        allSection.append(element('span', 'Todos los empleados', {
-            className: 'mini-employee-option-heading'
-        }));
-        candidates
-            .filter(employee => !suggestionIds.has(employee.id))
-            .forEach(employee => appendEmployeeOption(allSection, employee));
-        panel.append(allSection);
-
         const linkBtn = actionButton('Vincular', 'resolve-identity', true);
         linkBtn.dataset.miniItemId = item.id;
         linkBtn.classList.add('mini-link-identity-action');
-
-        const updateSelection = () => {
-            const employee = candidates.find(candidate => candidate.id === empSelect.value) || null;
-            linkBtn.disabled = !employee;
-            trigger.textContent = employee
-                ? `${employee.number ? '#' + employee.number + ' · ' : ''}${employee.name}`
-                : '-- Seleccionar empleado --';
-            trigger.classList.toggle('is-guided', !employee);
-            linkBtn.classList.toggle('is-guided-action', Boolean(employee));
-            optionNodes.forEach(option => {
-                option.setAttribute('aria-selected',
-                    option.dataset.miniEmployeeOption === empSelect.value ? 'true' : 'false');
-            });
-        };
-        empSelect.addEventListener('change', updateSelection);
-        trigger.addEventListener('click', () => {
-            panel.hidden = !panel.hidden;
-            trigger.setAttribute('aria-expanded', panel.hidden ? 'false' : 'true');
-            if (!panel.hidden) {
-                search.value = '';
-                optionNodes.forEach(option => { option.hidden = false; });
-                search.focus();
+        const picker = this.buildEmployeePicker({
+            empSelect, candidates, suggestions, key: item.id,
+            onSelection: employee => {
+                linkBtn.disabled = !employee;
+                linkBtn.classList.toggle('is-guided-action', Boolean(employee));
             }
-        });
-        search.addEventListener('input', () => {
-            const query = search.value.trim().toLocaleLowerCase('es');
-            optionNodes.forEach(option => {
-                option.hidden = Boolean(query) && !option.dataset.searchText.includes(query);
-            });
-        });
-        picker.addEventListener('focusout', () => {
-            window.setTimeout(() => {
-                if (!picker.contains(document.activeElement)) {
-                    panel.hidden = true;
-                    trigger.setAttribute('aria-expanded', 'false');
-                }
-            }, 0);
         });
         linkBtn.addEventListener('click', async () => {
             if (!empSelect.value) return;
@@ -2866,7 +2917,6 @@ export class MiniAttendanceImportModal {
         ignoreBtn.setAttribute('aria-label', 'Ignorar esta asistencia');
         ignoreBtn.addEventListener('click', () => this.requestIgnoreConsolidatedItem(item));
 
-        picker.append(trigger, panel, empSelect);
         resolveIdentityEl.append(ignoreBtn, picker, linkBtn);
         const intakeActions = element('div', null, { className: 'mini-identity-intake-actions' });
         const profileGroup = this.getAttendanceProfileGroup(item);
@@ -6338,23 +6388,39 @@ export class MiniAttendanceImportModal {
             'p', `${row.number} · ${row.name} · ${row.totalHours} h`
         )));
         const employeeSelect = element('select', null, {
+            className: 'mini-employee-select-state',
             dataset: { miniEmployee: '' },
+            hidden: true, tabIndex: -1, 'aria-hidden': 'true',
             'aria-label': 'Empleado SA'
         });
         const assignedEmployeeIds = this.assignedEmployeeIds(model);
+        const candidates = model.employeeOptions.filter(employee =>
+            !this.hideAssignedEmployees || !assignedEmployeeIds.has(employee.id) ||
+            employee.id === model.employee?.id
+        );
         employeeSelect.append(element('option', 'Selecciona un empleado', { value: '' }));
-        model.employeeOptions
-            .filter(employee =>
-                !this.hideAssignedEmployees ||
-                !assignedEmployeeIds.has(employee.id) ||
-                employee.id === model.employee?.id
-            )
-            .forEach(employee => {
+        candidates.forEach(employee => {
             employeeSelect.append(element('option', `${employee.number} · ${employee.name}`, {
-                value: employee.id,
-                selected: model.employee?.id === employee.id
+                value: employee.id, selected: model.employee?.id === employee.id
             }));
         });
+        // Multiple occurrences can be grouped as one decision; use the strongest
+        // recommendation for each candidate, without merging distinct employees.
+        const ranked = new Map();
+        for (const row of model.occurrences) {
+            for (const candidate of rankMiniAttendanceEmployeeSuggestions({
+                rawNumber: row.number, rawName: row.name, employees: candidates, limit: 3
+            })) {
+                const prior = ranked.get(candidate.employee.id);
+                if (!prior || candidate.score > prior.score) ranked.set(candidate.employee.id, candidate);
+            }
+        }
+        const suggestions = [...ranked.values()].sort((a, b) => b.score - a.score || b.nameScore - a.nameScore).slice(0, 3);
+        const employeePicker = this.buildEmployeePicker({
+            empSelect: employeeSelect, candidates, suggestions,
+            key: `review-${model.id}`, placeholder: 'Selecciona un empleado', guided: false
+        });
+        const employeeTrigger = employeePicker.querySelector('[data-mini-employee-trigger]');
         const assignedFilter = element('label', null, {
             className: 'mini-import-assigned-filter'
         });
@@ -6382,7 +6448,7 @@ export class MiniAttendanceImportModal {
         });
         localIdentity.append(
             element('strong', 'SA'),
-            employeeSelect,
+            employeePicker,
             assignedFilter,
             localHours,
             localPosition
@@ -6553,7 +6619,7 @@ export class MiniAttendanceImportModal {
                 this.resetApplyState();
                 this.rebuildConflictPlan();
                 this.render();
-                this.host?.querySelector('[data-mini-employee]')?.focus({preventScroll:true});
+                this.host?.querySelector('[data-mini-review-unit] [data-mini-employee-trigger]')?.focus({preventScroll:true});
                 return;
             }
             renderPositionSegments(chosen, []);
@@ -6888,6 +6954,7 @@ export class MiniAttendanceImportModal {
                 validation.employeeNeedsConfirmation;
             localIdentity.classList.toggle('mini-import-invalid', employeeInvalid);
             employeeSelect.setAttribute('aria-invalid', String(employeeInvalid));
+            employeeTrigger.setAttribute('aria-invalid', String(employeeInvalid));
             positionChoices.classList.toggle(
                 'mini-import-invalid',
                 !validation.allocationValid

@@ -126,6 +126,14 @@ window.draw();window.ready=true;
    await page.locator('[data-mini-action="review-text-detail"]').click();
    await page.waitForSelector('.mini-import-individual-review');
    assert.equal(await page.$('.mini-import-connected-view-sa-comparison'),null);
+   const pickerTrigger='[data-mini-review-unit] [data-mini-employee-trigger]';
+   await page.locator(pickerTrigger).click();
+   const recommended='[data-mini-review-unit] [data-mini-recommended-section] [data-mini-employee-option="emp-0"]';
+   await page.waitForSelector(recommended,{visible:true});
+   assert.match(await page.$eval(recommended,el=>el.innerText),/Nombre exacto/);
+   await page.locator('[data-mini-review-unit] .mini-employee-search').fill('Empleado de prueba 1');
+   await page.locator(recommended).click();
+   assert.equal(await page.$eval('[data-mini-employee]',el=>el.value),'emp-0');
    await page.$eval('[data-mini-position-normal]',el=>{el.value='9';el.dispatchEvent(new Event('input',{bubbles:true}));});
    assert.equal(await page.$eval('[data-mini-action="confirm-unit"]',el=>el.disabled),false);
    // The narrow viewport may have the confirmation below the fold.
@@ -165,6 +173,9 @@ window.draw();window.ready=true;
    phase=`pie Excel ${width}px`;
    await page.setViewport({width,height:900});
    await page.evaluate(()=>window.draw('paste'));
+   // A closing modal from the previous viewport can still have a footer at
+   // scale(.9). Wait for it to exit before testing the current modal.
+   await page.waitForFunction(()=>document.querySelectorAll('.mini-attendance-review-overlay').length===1);
    await page.waitForSelector('.mini-import-connected-view-sa-comparison');
    await page.locator('[data-mini-action="review-text-detail"]').click();
    await page.waitForSelector('.mini-import-individual-review');
@@ -189,7 +200,8 @@ window.draw();window.ready=true;
     return !shell.getAnimations().some(animation=>animation.playState==='running') &&
      (transform==='none'||Math.abs(new DOMMatrixReadOnly(transform).a-1)<.001);
    });
-   const layout=await page.$eval('.mini-import-excel-footer-actions',el=>{
+   const layout=await page.evaluate(()=>{
+    const el=window.modal.host.querySelector('.mini-import-excel-footer-actions');
     const r=el.getBoundingClientRect(),b=el.lastElementChild.getBoundingClientRect();
     return {right:r.right,buttonRight:b.right,height:b.height,width:r.width};
    });

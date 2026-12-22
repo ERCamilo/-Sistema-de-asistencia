@@ -1179,3 +1179,34 @@ test('WhatsApp: otra pega inmediatamente después de guardar recuerda el emplead
     expect(next.controller.draft.rows[0].approved).toBe(false);
     expect(controller.draft.rows[0].allocation.normalHours).toBe(8);
 });
+
+test('WhatsApp muestra recomendaciones del mismo selector antes de la lista, con búsqueda y sin confirmar asistencia', () => {
+    const roster=[
+        { id:'other', number:'001', name:'Otra Persona', positions:['p1'] },
+        { id:'name', number:'115', name:'Martín Céspedes', positions:['p1'] },
+        { id:'number', number:'0120', name:'Nombre distinto', positions:['p1'] },
+        { id:'inactive', number:'120', name:'Martín Céspedes', positions:['p1'], active:false }
+    ];
+    const {host,controller}=enterReview('120. Martin Cespedes *8h*',{},roster);
+    const unit=host.querySelector('[data-mini-review-unit]');
+    unit.querySelector('[data-mini-employee-trigger]').click();
+    const list=unit.querySelector('[role="listbox"]');
+    const suggested=[...list.querySelectorAll('[data-mini-recommended-section] [data-mini-employee-option]')];
+    expect(suggested.map(el=>el.dataset.miniEmployeeOption)).toEqual(['name','number']);
+    expect(suggested[0].textContent).toContain('Nombre exacto');
+    expect(suggested[1].textContent).toContain('Número equivalente');
+    expect(suggested[1].textContent).toContain('Nombre diferente');
+    expect(suggested[1].dataset.miniConfidence).toBe('low');
+    expect(list.querySelector('[data-mini-employee-option="inactive"]')).toBeNull();
+    expect(list.querySelector('[data-mini-all-employees-section] [data-mini-employee-option]').dataset.miniEmployeeOption).toBe('other');
+    const search=unit.querySelector('.mini-employee-search');
+    search.value='martin cespedes';search.dispatchEvent(new Event('input'));
+    expect(suggested[0].hidden).toBe(false);
+    expect(suggested[1].hidden).toBe(true);
+    search.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}));
+    expect(document.activeElement).toBe(suggested[0]);
+    suggested[0].click();
+    expect(unit.querySelector('[data-mini-employee]').value).toBe('name');
+    expect(controller.draft.rows[0].approved).toBe(false);
+    expect(unit.querySelector('[data-mini-employee-panel]').hidden).toBe(true);
+});

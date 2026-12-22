@@ -1,6 +1,14 @@
 {
-  "version": "1.7.217",
+  "version": "1.7.218",
   "changelog": [
+    {
+      "version": "1.7.218",
+      "date": "2026-12-22",
+      "title": "Sugerencias al asociar empleados",
+      "items": [
+        "En las revisiones de Excel, WhatsApp y Mini conectado, el selector compartido muestra primero hasta tres fichas recomendadas por número y nombre, explica las similitudes y discrepancias, y permite buscar entre los demás empleados. Las recomendaciones no confirman ningún vínculo ni asistencia."
+      ]
+    },
     {
       "version": "1.7.217",
       "date": "2026-12-22",

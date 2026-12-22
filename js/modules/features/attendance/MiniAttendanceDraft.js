@@ -133,7 +133,7 @@ export function rankMiniAttendanceEmployeeSuggestions({
             };
         })
         .filter(candidate =>
-            candidate.score >= 50 ||
+            candidate.numericNumberMatch || candidate.score >= 50 ||
             (candidate.nameScore >= 0.72 && candidate.score >= 18)
         )
         .sort((left, right) =>
