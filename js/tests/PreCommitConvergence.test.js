@@ -55,8 +55,8 @@ describe('pre-commit build preparation', () => {
         const versionPath = path.join(repo, 'js/modules/config/AppVersion.js');
         fs.writeFileSync(versionPath, fs.readFileSync(versionPath, 'utf8')
             .replace(/const APP_VERSION = '[^']+'/, `const APP_VERSION = '${next}'`)
-            .replace('const CHANGELOG = [', 'const CHANGELOG = [' + JSON.stringify(entry) + ','));
-        fs.writeFileSync(path.join(repo, 'app-release.json'), JSON.stringify({ version: next, changelog: [entry, ...previous.changelog] }, null, 2) + '\n');
+            .replace('const FULL_CHANGELOG = [', 'const FULL_CHANGELOG = [' + JSON.stringify(entry) + ','));
+        fs.writeFileSync(path.join(repo, 'app-release.json'), JSON.stringify({ version: next, changelog: [entry, ...previous.changelog].slice(0,100) }, null, 2) + '\n');
         git(repo, 'add', 'js/modules/config/AppVersion.js', 'app-release.json');
         fs.appendFileSync(path.join(repo, 'index.html'), '<main>candidate</main>\n');
         git(repo, 'add', 'index.html');

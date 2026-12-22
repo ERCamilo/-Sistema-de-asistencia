@@ -132,3 +132,60 @@ describe('MiniAttendanceAliasStore', () => {
         expect(buildDefaultMiniAttendanceAliasScope(null).ownerUid).toBe('local-device');
     });
 });
+
+test('serializa reemplazos y deja que las lecturas posteriores vean el último vínculo, sin perder auditoría', async()=>{
+    const store=new MiniAttendanceAliasStore({db:new MemoryDB()});
+    const first=store.record({scope,rawNumber:'017',rawName:'Persona campo',targetEmployeeId:'e1'});
+    const next=store.record({scope,rawNumber:'017',rawName:'Persona campo',targetEmployeeId:'e2'},{allowReplace:true});
+    const reading=store.list(scope);
+    const [initial,replaced,aliases]=await Promise.all([first,next,reading]);
+    expect(initial.revision).toBe(1);
+    expect(replaced.revision).toBe(2);
+    expect(aliases[0].targetEmployeeId).toBe('e2');
+    expect((await store.history(initial.aliasId)).map(row=>row.eventType)).toEqual(['created','replaced']);
+});
+
+test('un guardado fallido no bloquea nuevas asociaciones ni inventa una coincidencia',async()=>{
+    const db=new MemoryDB();
+    const original=db.atomicUpdate.bind(db);
+    db.atomicUpdate=jest.fn().mockRejectedValueOnce(new Error('disco lleno')).mockImplementation(original);
+    const store=new MiniAttendanceAliasStore({db});
+    const failed=store.record({scope,rawNumber:'017',rawName:'Persona campo',targetEmployeeId:'e1'});
+    const read=store.list(scope);
+    await expect(failed).rejects.toThrow('disco lleno');
+    await expect(read).resolves.toEqual([]);
+    await store.record({scope,rawNumber:'017',rawName:'Persona campo',targetEmployeeId:'e2'});
+    expect((await store.list(scope))[0].targetEmployeeId).toBe('e2');
+});
+
+test('Excel conserva por ID estable, admite nombre/número corregidos y no altera la memoria WhatsApp',async()=>{
+    const db=new MemoryDB();const store=new MiniAttendanceAliasStore({db});
+    const excel={ownerUid:'owner-a',siteId:'site-a',sourceId:JSON.stringify(['revisiones-excel','origen','source-120'])};
+    const text=buildDefaultMiniAttendanceAliasScope('owner-a');
+    const other={id:'e2',active:true};
+    const first=await store.record({scope:excel,rawNumber:'120',rawName:'Persona original',targetEmployeeId:employee.id});
+    await store.record({scope:text,rawNumber:'120',rawName:'Persona original',targetEmployeeId:other.id});
+    const replacement=await store.record({scope:excel,rawNumber:'121',rawName:'Persona corregida',targetEmployeeId:other.id},{allowReplace:true});
+    expect(replacement.aliasId).toBe(first.aliasId);
+    expect(replacement.revision).toBe(2);
+    const reloaded=new MiniAttendanceAliasStore({db});
+    await expect(reloaded.lookup({scope:excel,rawNumber:'',rawName:'',employees:[employee,other]})).resolves.toMatchObject({status:'remembered',employee:other});
+    await expect(reloaded.lookup({scope:text,rawNumber:'120',rawName:'Persona original',employees:[employee,other]})).resolves.toMatchObject({status:'remembered',employee:other,alias:{revision:1}});
+    await expect(reloaded.lookup({scope:{...excel,siteId:'destino-distinto'},rawNumber:'121',rawName:'Persona corregida',employees:[other]})).resolves.toMatchObject({status:'missing'});
+    await reloaded.forget({scope:excel,rawNumber:'121',rawName:'Persona corregida'});
+    await expect(reloaded.lookup({scope:excel,rawNumber:'120',rawName:'Persona original',employees:[employee,other]})).resolves.toMatchObject({status:'stale',reason:'tombstoned'});
+    expect((await reloaded.history(first.aliasId)).map(a=>a.eventType)).toEqual(['created','replaced','forgotten']);
+});
+
+test('cola la validación de obra antes de la escritura estable y las lecturas inmediatas esperan',async()=>{
+    const db=new MemoryDB();const store=new MiniAttendanceAliasStore({db});
+    const excel={ownerUid:'owner-a',siteId:'site-a',sourceId:JSON.stringify(['revisiones-excel','origen','source-120'])};
+    let release;const wait=new Promise(resolve=>{release=resolve;});
+    const write=store.record({scope:excel,rawNumber:'120',rawName:'Persona',targetEmployeeId:employee.id},{beforeWrite:()=>wait});
+    let finished=false;
+    const read=store.lookup({scope:excel,rawNumber:'120',rawName:'Persona',employees:[employee]}).then(value=>{finished=true;return value;});
+    await Promise.resolve();await Promise.resolve();
+    expect(finished).toBe(false);
+    release();await write;
+    expect((await read).status).toBe('remembered');
+});

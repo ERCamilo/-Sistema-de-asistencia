@@ -1237,7 +1237,28 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 14px;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+
+.mini-import-review-navigation > div:last-child {
+    display: flex;
+    flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
+    justify-content: flex-end;
+    margin-inline-start: auto;
+}
+
+.mini-import-footer.mini-import-review-navigation button {
+    width: auto;
+    min-width: 0;
+    max-width: 100%;
+    white-space: normal !important;
+    overflow-wrap: anywhere;
+    height: auto !important;
+    min-height: 44px;
+    padding-block: 8px !important;
 }
 
 .mini-import-footer button {
@@ -1250,7 +1271,10 @@
     color: var(--mini-text-dim) !important;
     font-size: 12px !important;
     padding: 0 10px !important;
-    white-space: nowrap !important;
+    flex: 1 1 120px;
+    min-width: 0;
+    white-space: normal !important;
+    overflow-wrap: anywhere;
     text-align: center !important;
     margin: 0 !important;
 }
@@ -1553,7 +1577,7 @@
 
     .mini-import-footer.mini-import-review-navigation {
         display: grid !important;
-        grid-template-columns: 1fr 1fr !important;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) !important;
         gap: 8px !important;
         padding: 10px 14px !important;
     }
@@ -1579,6 +1603,7 @@
 
     .mini-import-footer.mini-import-review-navigation > div:last-child {
         display: flex !important;
+        flex-wrap: nowrap;
         gap: 6px !important;
         width: 100% !important;
     }
@@ -4150,3 +4175,571 @@
 @media (max-width: 640px) {
     .mini-import-mode-tabs .mini-import-mode-btn { padding-inline: 4px; }
 }
+
+/* Keep the result and next action together, outside the day’s scrolling table. */
+.mini-import-footer.mini-import-excel-footer {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    justify-content: stretch;
+    gap: 8px;
+}
+
+.mini-import-excel-footer-actions {
+    display: flex;
+    width: 100%;
+    min-width: 0;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.mini-import-excel-footer-actions > button:last-child {
+    margin-inline-start: auto;
+}
+
+.mini-import-excel-footer [role="alert"] {
+    color: var(--mini-warn);
+    overflow-wrap: anywhere;
+}
+
+.mini-import-excel-footer > p {
+    margin: 0;
+}
+
+.mini-import-excel-footer-actions > button {
+    min-height: 44px;
+    min-width: 0;
+    max-width: 100%;
+    height: auto !important;
+    padding-block: 8px !important;
+    white-space: normal !important;
+}
+
+@media (max-width: 640px) {
+    .mini-import-excel-footer-actions > button:first-child {
+        flex: 0 1 34%;
+    }
+    .mini-import-excel-footer-actions > button:last-child {
+        flex: 1 1 auto;
+    }
+}
+
+
+.mini-import-scope-warning {
+    display: grid;
+    gap: 8px;
+}
+.mini-import-scope-warning p {
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+.mini-import-scope-warning button {
+    justify-self: start;
+    max-width: 100%;
+    min-height: 44px;
+    height: auto !important;
+    white-space: normal !important;
+    padding-block: 8px !important;
+}
+
+/* Excel: select dates before entering the shared reconciler. */
+.mini-import-excel-date-toolbar, .mini-import-excel-row-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+.mini-import-excel-date-toolbar { margin-block: 12px; }
+.mini-import-excel-date-list { display: grid; gap: 8px; margin-block: 12px; }
+.mini-import-excel-date-row {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 12px;
+    min-height: 56px;
+    padding: 10px 12px;
+    border: 1px solid var(--mini-border);
+    border-radius: 10px;
+    cursor: pointer;
+}
+.mini-import-excel-date-row input { width: 20px; height: 20px; accent-color: var(--mini-accent); }
+.mini-import-excel-date-row input:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.mini-import-excel-date-copy { display: grid; gap: 4px; min-width: 0; }
+.mini-import-excel-date-copy small { color: var(--mini-text-dim); overflow-wrap: anywhere; }
+.mini-import-excel-date-row .mini-import-status-badge { white-space: normal; }
+.mini-import-excel-day-tools { display: flex; justify-content: flex-end; padding: 6px 14px; }
+.mini-import-excel-day-tools button, .mini-import-excel-date-toolbar button, .mini-import-excel-row-actions button {
+    min-height: 44px; height: auto; max-width: 100%; white-space: normal;
+}
+@media (max-width: 420px) {
+    .mini-import-excel-date-row { gap: 8px; grid-template-columns: auto minmax(0, 1fr); }
+    .mini-import-excel-date-row .mini-import-status-badge { grid-column: 2; justify-self: start; }
+}
+
+/* Keep the selection footer outside its scrolling checklist. A sticky footer
+   inside the outer modal can otherwise sit on top of the last date on mobile. */
+.mini-import-excel-dates {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    max-height: min(80vh, 760px);
+    max-height: min(80dvh, 760px);
+}
+.mini-import-excel-dates > .mini-import-content-gutter {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+}
+.mini-import-excel-dates > .mini-import-topbar,
+.mini-import-excel-dates > .mini-import-excel-footer {
+    flex: 0 0 auto;
+}
+.mini-import-excel-dates > .mini-import-excel-footer {
+    position: static;
+    margin-top: 0;
+}
+
+/* Cross-worksite diagnostics stay inside each date, without nesting controls in the checkbox label. */
+.mini-import-excel-date-entry { min-width: 0; display: grid; gap: 5px; }
+.mini-import-excel-diagnostics {
+    border: 1px solid var(--mini-border);
+    border-radius: 8px;
+    padding: 0 10px 8px;
+    overflow-wrap: anywhere;
+}
+.mini-import-excel-diagnostics > summary {
+    cursor: pointer;
+    min-height: 44px;
+    padding-block: 10px;
+    color: var(--mini-warn);
+    font-weight: 600;
+}
+.mini-import-foreign-records { display: grid; gap: 7px; min-width: 0; }
+.mini-import-foreign-record {
+    display: grid;
+    gap: 4px;
+    padding: 10px;
+    border-radius: 8px;
+    background: var(--mini-panel);
+    border: 1px solid var(--mini-border);
+    overflow-wrap: anywhere;
+}
+.mini-import-foreign-record small { color: var(--mini-text-dim); }
+.mini-import-foreign-record > button { justify-self: start; min-height: 44px; max-width: 100%; white-space: normal; }
+
+/* The shared individual-review picker opens inside the scrollable card.
+   Expanding in flow keeps every option reachable above the sticky footer,
+   including in compact/mobile layouts. */
+.mini-import-identity-local .mini-employee-combobox {
+    flex: none;
+    width: 100%;
+}
+.mini-import-identity-local .mini-employee-combobox-trigger {
+    min-height: 44px;
+    border: 1px solid var(--mini-border);
+    border-radius: 8px;
+    padding: 6px 30px 6px 10px;
+    font-size: 12.5px;
+    overflow-wrap: anywhere;
+}
+.mini-import-identity-local .mini-employee-combobox-trigger:focus-visible {
+    outline: 2px solid var(--mini-accent);
+}
+.mini-import-identity-local .mini-employee-combobox-trigger[aria-invalid="true"] {
+    border-color: var(--mini-bad);
+}
+.mini-import-identity-local .mini-employee-combobox-panel {
+    position: static;
+    max-height: min(340px, 48vh);
+    margin-top: 6px;
+    border: 1px solid var(--mini-border);
+}
+.mini-import-identity-local .mini-employee-search {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    box-sizing: border-box;
+    min-width: 0;
+}
+.mini-import-identity-local .mini-employee-option-copy strong {
+    font-size: 12px;
+    text-transform: none;
+    letter-spacing: normal;
+    color: var(--mini-text);
+}
+.mini-import-identity-map:has(.mini-employee-combobox-panel:not([hidden])) {
+    align-items: start;
+}
+.mini-employee-option-section[hidden],
+.mini-employee-option[hidden] {
+    display: none !important;
+}
+
+
+/* Recommendations never mean confirmed. A weak match is visually distinct
+   from a strong recommendation, with the explanation always in text. */
+.mini-employee-option.is-recommended[data-mini-confidence="low"] {
+    background: color-mix(in oklch, var(--mini-warn) 14%, var(--mini-panel-2));
+}
+.mini-employee-option.is-recommended[data-mini-confidence="low"]:is(:hover, :focus-visible, [aria-selected="true"]) {
+    background: color-mix(in oklch, var(--mini-warn) 24%, var(--mini-panel-2));
+}
+
+/* The detailed reconciliation uses the actual modal width, not the viewport's
+   table minimum. Never push the sticky actions beyond the rounded shell. */
+.modal-container.mini-attendance-review-shell.is-detailed-table {
+    width: min(980px, 95vw) !important;
+    max-width: 95vw !important;
+}
+.mini-import-automatic-review {
+    container-type: inline-size;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    grid-template-columns: minmax(0, 1fr);
+    box-sizing: border-box;
+}
+.mini-import-automatic-review .mini-import-content-gutter,
+.mini-import-automatic-review .mini-import-detailed-section,
+.mini-import-automatic-review .mini-import-attention-table-wrap {
+    min-width: 0;
+    width: 100%;
+    max-width: 100%;
+    grid-template-columns: minmax(0, 1fr);
+    box-sizing: border-box;
+}
+.mini-import-automatic-review :is(.mini-import-attention-table,.mini-import-auto-table) {
+    table-layout: fixed;
+    max-width: 100%;
+}
+.mini-import-automatic-review :is(th,td) {
+    min-width: 0 !important;
+    overflow-wrap: anywhere;
+    padding-inline: 7px;
+}
+.mini-import-automatic-review .mini-import-inline-source {
+    min-width: 0;
+    max-width: 100%;
+    grid-template-columns: repeat(2,minmax(0,1fr));
+}
+.mini-import-automatic-review .mini-import-inline-source span {
+    text-align: center;
+    white-space: normal;
+    min-height: 44px;
+    padding-inline: 4px;
+    box-sizing: border-box;
+}
+.mini-import-automatic-review .mini-import-ready-reason {
+    white-space: normal;
+    max-width: 100%;
+    box-sizing: border-box;
+}
+.mini-import-automatic-review .mini-import-action {
+    min-width: 0 !important;
+    max-width: 100%;
+    min-height: 44px;
+    height: auto;
+    padding: 8px 12px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: center;
+    box-sizing: border-box;
+}
+.mini-import-automatic-review .mini-import-reconciliation-heading,
+.mini-import-automatic-review .mini-import-attention-bulk,
+.mini-import-automatic-review .mini-import-footer {
+    min-width: 0;
+    max-width: 100%;
+    flex-wrap: wrap;
+    box-sizing: border-box;
+}
+.mini-import-automatic-review .mini-import-reconciliation-copy,
+.mini-import-automatic-review .mini-import-attention-bulk > span {
+    min-width: 0;
+    flex: 1 1 180px;
+}
+.mini-import-automatic-review .mini-import-footer > button:last-child {
+    margin-inline-start: auto;
+}
+.mini-import-manual-inline {
+    grid-column: 1 / -1;
+    color: var(--mini-warn);
+    font-weight: 650;
+}
+.mini-import-manual-hours-notice {
+    margin: 8px 0 0;
+    padding: 10px 12px;
+    border-inline-start: 3px solid var(--mini-warn);
+    border-radius: 6px;
+    background: color-mix(in oklch,var(--mini-warn) 10%,var(--mini-panel));
+    color: var(--mini-warn);
+    font-size: 12px;
+    line-height: 1.45;
+}
+@container (min-width: 641px) {
+    .mini-import-attention-table th:nth-child(1),
+    .mini-import-attention-table th:nth-child(2) {width: 17%;}
+    .mini-import-attention-table th:nth-child(3) {width: 29%;}
+    .mini-import-attention-table th:nth-child(4) {width: 15%;}
+    .mini-import-attention-table th:nth-child(5) {width: 22%;}
+}
+@container (max-width: 640px) {
+    .mini-import-automatic-review .mini-import-attention-bulk > span {
+        flex-basis: 100%;
+    }
+    .mini-import-automatic-review .mini-import-attention-bulk > button {
+        flex: 1 1 120px;
+    }
+    .mini-import-automatic-review :is(.mini-import-attention-table,.mini-import-auto-table),
+    .mini-import-automatic-review :is(.mini-import-attention-table,.mini-import-auto-table) tbody {
+        display: block;
+        width: 100%;
+        border: 0;
+        background: transparent;
+    }
+    .mini-import-automatic-review :is(.mini-import-attention-table,.mini-import-auto-table) thead {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+    }
+    .mini-import-automatic-review :is(.mini-import-attention-table,.mini-import-auto-table) tr {
+        display: grid;
+        grid-template-columns: repeat(2,minmax(0,1fr));
+        width: 100%;
+        margin-bottom: 8px;
+        padding: 8px;
+        border: 1px solid var(--mini-border);
+        border-radius: 10px;
+        box-sizing: border-box;
+        gap: 6px;
+    }
+    .mini-import-automatic-review :is(.mini-import-attention-table,.mini-import-auto-table) td {
+        display: grid;
+        grid-template-columns: minmax(0,1fr);
+        width: 100%;
+        padding: 4px;
+        gap: 3px;
+        border: none;
+        box-sizing: border-box;
+    }
+    .mini-import-automatic-review :is(.mini-import-attention-table,.mini-import-auto-table) td::before {
+        content: attr(data-label);
+        color: var(--mini-text-dim);
+        font-size: 11px;
+        font-weight: 650;
+    }
+    .mini-import-attention-table td:nth-child(3) {grid-column: 1/-1;}
+}
+@media (max-width:640px) {
+    .modal-container.mini-attendance-review-shell.is-detailed-table {
+        width: 100vw !important;
+        max-width: 100vw !important;
+    }
+}
+
+/* Quick, in-place editing in the final summary: retain the employee's row and
+   use the same reviewed-hour controls, without the identity/intake machinery. */
+.mini-import-final-summary,
+.mini-import-final-summary > .mini-import-content-gutter {
+    min-width: 0;
+    max-width: 100%;
+    grid-template-columns: minmax(0,1fr);
+    box-sizing: border-box;
+}
+.mini-import-final-table {
+    table-layout: fixed;
+    max-width: 100%;
+}
+.mini-import-final-table :is(td,th) {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+.mini-import-summary-edit-button {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 6px;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    min-height: 44px;
+    padding: 4px 6px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--mini-text);
+    text-align: left;
+    font: inherit;
+    cursor: pointer;
+}
+.mini-import-summary-edit-button strong {
+    font-weight: 650;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+.mini-import-summary-edit-button svg {
+    flex: 0 0 16px;
+    color: var(--mini-accent);
+}
+.mini-import-summary-edit-button:is(:hover,:focus-visible,[aria-expanded="true"]) {
+    background: var(--mini-panel-2);
+    border-color: var(--mini-accent);
+}
+.mini-import-summary-edit-button:focus-visible {
+    outline: 2px solid var(--mini-accent);
+    outline-offset: 2px;
+}
+.mini-import-summary-edit-button:disabled {
+    cursor: default;
+}
+.mini-import-summary-edit-button:disabled:not([aria-expanded="true"]) svg {
+    color: var(--mini-text-faint);
+}
+.mini-import-summary-row-editing {
+    background: color-mix(in oklch,var(--mini-accent) 7%,var(--mini-panel));
+}
+.mini-import-final-table .mini-import-summary-editor-row > td {
+    padding: 8px;
+    color: var(--mini-text);
+    text-align: left;
+}
+.mini-import-final-table .mini-import-summary-editor-row > td::before {
+    content: none;
+}
+.mini-import-review-unit.is-summary-quick-edit {
+    min-width: 0;
+    padding: 12px !important;
+    border-color: var(--mini-accent);
+    background: var(--mini-panel);
+}
+.is-summary-quick-edit :is(.mini-import-identity-map,.mini-import-record-comparison,.mini-import-remember,.mini-import-remembered) {
+    display: none !important;
+}
+.mini-import-quick-edit-heading {
+    margin: 0;
+    font-size: 15px;
+    line-height: 1.35;
+    color: var(--mini-text);
+    overflow-wrap: anywhere;
+}
+.is-summary-quick-edit .mini-import-unit-actions {
+    display: flex;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+.is-summary-quick-edit .mini-import-unit-actions > button {
+    min-width: 0 !important;
+    min-height: 44px;
+    width: auto;
+    max-width: 100%;
+    height: auto;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+@media (max-width: 760px) {
+    .mini-import-final-table .mini-import-summary-editor-row,
+    .mini-import-final-table .mini-import-summary-editor-row > td {
+        display: block;
+        width: 100%;
+        padding: 0;
+        border: 0;
+        background: transparent;
+    }
+}
+
+/* Brief, non-blocking confirmation: the summary is already mounted underneath.
+   No extra click, no automatic apply, and no second global modal/focus trap. */
+.modal-container.mini-attendance-review-shell {position: relative;}
+.mini-import-day-completion-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 65;
+    display: grid;
+    place-items: center;
+    padding: 18px;
+    background: rgba(4, 8, 16, 0.42);
+    box-sizing: border-box;
+    pointer-events: none;
+}
+.mini-import-day-completion-card {
+    width: min(340px, 100%);
+    box-sizing: border-box;
+    display: grid;
+    justify-items: center;
+    gap: 8px;
+    padding: 22px 18px;
+    background: var(--mini-panel);
+    color: var(--mini-text);
+    border: 1px solid var(--mini-border);
+    border-radius: 16px;
+    box-shadow: var(--mini-shadow);
+    text-align: center;
+    animation: miniPopIn 0.18s ease-out both;
+}
+.mini-import-day-completion-icon {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    background: color-mix(in oklch,var(--mini-good) 16%,var(--mini-panel));
+    color: var(--mini-good);
+}
+.mini-import-day-completion-icon svg {width: 26px; height: 26px; stroke: currentColor; fill: none; stroke-width: 2.5;}
+.mini-import-day-completion-card > strong {font-size: 18px;}
+.mini-import-day-completion-card > span:not(.mini-import-day-completion-icon), .mini-import-day-completion-card > p {font-size: 13px; color:var(--mini-text-dim); margin:0;}
+.mini-import-day-completion-card > small {font-size: 12px; color:var(--mini-warn);}
+@media (prefers-reduced-motion: reduce) {
+    .mini-import-day-completion-card {animation:none;}
+}
+
+/* Fecha y avance del período en la resolución individual, visibles también en móvil. */
+.mini-import-individual-review .mini-import-topbar.has-excel-day .mini-import-topbar-center {
+    min-width: max-content;
+    flex-shrink: 0;
+}
+@media (max-width: 560px) {
+    .mini-import-individual-review .mini-import-topbar.has-excel-day {
+        display: grid;
+        grid-template-columns: minmax(0,1fr) auto;
+        gap: 6px 10px;
+    }
+    .mini-import-individual-review .mini-import-topbar.has-excel-day .mini-import-topbar-center {
+        grid-row: 2;
+        grid-column: 1 / -1;
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        gap: 10px;
+        padding: 4px 0;
+    }
+    .mini-import-individual-review .mini-import-topbar.has-excel-day .mini-import-topbar-right {
+        grid-row: 1;
+        grid-column: 2;
+    }
+}
+
+/* Normal + extra in the final preview; the plus sign also conveys the split
+   without relying on color. Keep values compact at narrow table widths. */
+.mini-import-summary-hours {font-variant-numeric:tabular-nums; overflow-wrap:anywhere;}
+.mini-import-summary-extra {color:var(--mini-accent);font-weight:650;}
+
+/* SA before → after: unchanged rows remain a single value. Wrap the
+   transition between tokens rather than overflowing narrow summary cells. */
+.mini-import-summary-transition {
+    display:inline-flex;
+    flex-wrap:wrap;
+    align-items:center;
+    gap:3px 5px;
+    max-width:100%;
+    font-variant-numeric:tabular-nums;
+}
+.mini-import-summary-before {color:var(--mini-text-dim);display:inline-flex;flex-direction:column;gap:2px;min-width:0;}
+.mini-import-summary-before .mini-import-summary-extra {color:inherit;font-weight:inherit;}
+.mini-import-summary-next {display:inline-flex;align-items:center;gap:4px;min-width:0;}
+.mini-import-summary-arrow {color:var(--mini-text-dim);}
+.mini-import-summary-after {font-weight:700;color:var(--mini-text);min-width:0;}
+.mini-import-summary-foreign-origin {font-size:10px;color:var(--mini-warn);line-height:1.15;}

@@ -4,7 +4,7 @@ import { eventBus } from '../../core/Events.js';
 import { getLocalOwnerUid } from '../../services/LocalDataOwner.js';
 import { saveApplicationData, isLocalDataWipeInProgress } from '../../services/PersistenceService.js';
 import { getActivePayrollSettings } from '../payroll/ActivePayrollSettings.js';
-import { peekEntityScope } from '../projects/ProjectContext.js';
+import { peekEntityScope, entityInScope } from '../projects/ProjectContext.js';
 import { resolveRepeatedEmployees } from './MiniEmployeeIntakeRepeated.js';
 import { recordIntakeActivity } from './MiniEmployeeIntakeActivity.js';
 import { p2pActivityStore } from './P2PActivityStore.js';
@@ -62,13 +62,36 @@ export class MiniEmployeeIntakeStore {
         if(created)recordIntakeActivity(staged,{activityStore:this.activityStore});
         return staged;
     }
+    assertReviewContext(owner,scope) {
+        this.assertContext(owner,scope.projectId);
+        if(this.readScope().defaultProjectId!==scope.defaultProjectId)throw new Error('La obra predeterminada cambió. Vuelve a abrir la revisión.');
+    }
+    // Display the same durable + in-memory roster that will be validated on acceptance.
+    // Distinguish a pre-existing difference from a change made after the user reviewed it.
+    async readReviewSnapshot(scope,hoursPerDay) {
+        const owner=this.readOwner();await this.dbService.init();this.assertReviewContext(owner,scope);
+        const snapshot=await this.transaction(['employees','positions'],(tx,resolve,abort)=>{
+            const requests=[tx.objectStore('employees').getAll(),tx.objectStore('positions').getAll()];let remaining=requests.length;
+            requests.forEach(request=>{request.onsuccess=()=>{if(--remaining)return;try{
+                this.assertReviewContext(owner,scope);
+                if(this.readHours()!==hoursPerDay)throw new Error('Las horas de la jornada cambiaron. Actualiza la revisión.');
+                const current=this.readState();
+                const canonical={employees:merge(requests[0].result,current.employees),positions:merge(requests[1].result,current.positions)};
+                resolve({model:JSON.parse(JSON.stringify(canonical)),version:{
+                    current:intakeReviewVersion(current,scope,hoursPerDay),
+                    canonical:intakeReviewVersion(canonical,scope,hoursPerDay)
+                }});
+            }catch(error){abort(error);}};});
+        },'readonly');
+        this.assertReviewContext(owner,scope);return snapshot;
+    }
     async accept(id,decisions,{scope,hoursPerDay,version}) {
-        const owner=this.readOwner();await this.dbService.init();this.assertContext(owner,scope.projectId);
-        let applied=null, settled=null, repeated=[];
+        const owner=this.readOwner();await this.dbService.init();this.assertReviewContext(owner,scope);
+        let applied=null, publication=null, settled=null, repeated=[];
         const output=await this.transaction(['settings','employees','positions'],(tx,resolve,abort)=>{
             const requests=[tx.objectStore('settings').get(keyFor(owner)),tx.objectStore('employees').getAll(),tx.objectStore('positions').getAll()];let remaining=requests.length;
             requests.forEach(request=>{request.onsuccess=()=>{if(--remaining)return;try{
-                this.assertContext(owner,scope.projectId);
+                this.assertReviewContext(owner,scope);
                 const ledger=requests[0].result, entry=ledger?.items.find(e=>e.id===id);
                 if(!entry || entry.payload.saProjectId!==scope.projectId) throw new Error('Propuesta de otra cuenta u obra, o ya no disponible.');
                 if(entry.status==='discarded')throw new Error('Esta propuesta fue descartada. Prepara un nuevo envío desde Mini.');
@@ -76,7 +99,9 @@ export class MiniEmployeeIntakeStore {
                 if(this.readHours()!==hoursPerDay)throw new Error('Las horas de la jornada cambiaron. Actualiza la revisión.');
                 const current=this.readState();
                 const canonical={employees:merge(requests[1].result,current.employees),positions:merge(requests[2].result,current.positions)};
-                if(intakeReviewVersion(current,scope,hoursPerDay)!==version || intakeReviewVersion(canonical,scope,hoursPerDay)!==version) throw new Error('Los datos de SA cambiaron. Pulsa Volver y abre la propuesta otra vez antes de aceptar.');
+                const expectedCurrent=typeof version==='string'?version:version?.current;
+                const expectedCanonical=typeof version==='string'?version:version?.canonical;
+                if(intakeReviewVersion(current,scope,hoursPerDay)!==expectedCurrent || intakeReviewVersion(canonical,scope,hoursPerDay)!==expectedCanonical) throw new Error('Los datos de SA cambiaron. Pulsa Volver y abre la propuesta otra vez antes de aceptar.');
                 const previous=new Map(entry.mappings.map(m=>[m.miniLocalId,m]));
                 const effective=decisions.map(d=>{
                     // A remembered link only counts while its SA employee still exists; otherwise the person can be created again.
@@ -87,6 +112,20 @@ export class MiniEmployeeIntakeStore {
                     return d;
                 });
                 applied=buildEmployeeIntakePlan(entry.payload,effective,{...canonical,scope,hoursPerDay,createId:this.createId});
+                // A chosen employee/position that exists only in IndexedDB also has to
+                // be available to the in-memory attendance resolver. Publish only those
+                // selected dependencies; do not write unrelated durable rows again.
+                const selected=new Set(applied.mappings.map(m=>m.saEmployeeId));
+                const neededPositions=new Set(merge(canonical.employees,applied.employees)
+                    .filter(e=>selected.has(e.id)).flatMap(e=>e.positions||[]));
+                const currentEmployees=new Map(current.employees.map(e=>[e.id,e]));
+                const currentPositions=new Map(current.positions.map(p=>[p.id,p]));
+                const writtenEmployees=new Set(applied.employees.map(e=>e.id));
+                const writtenPositions=new Set(applied.positions.map(p=>p.id));
+                publication={...applied,
+                    employees:[...applied.employees,...canonical.employees.filter(e=>selected.has(e.id)&&!e.deletedAt&&entityInScope(e,scope)&&!writtenEmployees.has(e.id)&&e!==currentEmployees.get(e.id))],
+                    positions:[...applied.positions,...canonical.positions.filter(p=>neededPositions.has(p.id)&&!p.deletedAt&&entityInScope(p,scope)&&!writtenPositions.has(p.id)&&p!==currentPositions.get(p.id))]
+                };
                 applied.mappings.forEach(m=>previous.set(m.miniLocalId,m));
                 const result=proposalContract.validateResult({schema:'mini-roster-result/v1',proposalId:entry.payload.proposalId,saProjectId:scope.projectId,mappings:[...previous.values()]},entry.payload);
                 entry.mappings=result.mappings;entry.result=result;
@@ -99,9 +138,9 @@ export class MiniEmployeeIntakeStore {
                 tx.objectStore('settings').put(ledger);resolve({result,replayed:false,autoResolved:repeated});
             }catch(error){abort(error);}};});
         });
-        this.assertContext(owner,scope.projectId);
+        this.assertReviewContext(owner,scope);
         if(applied) {
-            this.publish(applied);
+            this.publish(publication||applied);
             eventBus.emit('mini-employee-intake:accepted',{peerId:JSON.parse(id)[0],saProjectId:scope.projectId,mappings:output.result.mappings});
             if(settled)recordIntakeActivity(settled,{activityStore:this.activityStore});
             for(const {entry:other,added} of output.autoResolved||[]){
@@ -109,7 +148,7 @@ export class MiniEmployeeIntakeStore {
                 eventBus.emit('mini-employee-intake:accepted',{peerId:other.peerId,saProjectId:scope.projectId,mappings:added});
             }
             try { await this.onCommitted(); } catch(error) {output.syncWarning=String(error?.message||error);}
-            this.assertContext(owner,scope.projectId);
+            this.assertReviewContext(owner,scope);
         }
         return output;
     }
@@ -131,9 +170,9 @@ export class MiniEmployeeIntakeStore {
         recordIntakeActivity(discarded,{activityStore:this.activityStore});
         return discarded;
     }
-    transaction(stores,work) {
+    transaction(stores,work,mode='readwrite') {
         return new Promise((resolve,reject)=>{
-            const tx=this.dbService.db.transaction(stores,'readwrite');let value, failure;
+            const tx=this.dbService.db.transaction(stores,mode);let value, failure;
             tx.oncomplete=()=>resolve(value);
             tx.onabort=tx.onerror=()=>reject(failure || tx.error || new Error('No se pudo guardar el personal.'));
             const abort=error=>{failure=error;try{tx.abort();}catch(_){reject(error);}};

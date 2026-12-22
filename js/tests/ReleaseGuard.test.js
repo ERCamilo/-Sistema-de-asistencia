@@ -17,8 +17,8 @@ function fixture(run) {
   const write = (name, value) => { const file = path.join(dir, name); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, value); };
   function release(entry, history = [], options = {}) {
     const list = [entry, ...history];
-    const source = template.replace(/const APP_VERSION = '[^']+'/, `const APP_VERSION = '${entry.version}'`).replace(/const CHANGELOG(?:\s*:\s*AppRelease\[\])? = \[[\s\S]*?\n\s*\];/, `const CHANGELOG${MINI ? ': AppRelease[]' : ''} = ${JSON.stringify(list, null, 2)};`);
-    write(canonical, source); write('app-release.json', JSON.stringify({ version: entry.version, changelog: list }, null, 2) + '\n');
+    const source = template.replace(/const APP_VERSION = '[^']+'/, `const APP_VERSION = '${entry.version}'`).replace(/const (?:FULL_)?CHANGELOG(?:\s*:\s*AppRelease\[\])? = \[[\s\S]*?\n\s*\];/, `const ${MINI ? 'CHANGELOG: AppRelease[]' : 'FULL_CHANGELOG'} = ${JSON.stringify(list, null, 2)};`);
+    write(canonical, source); write('app-release.json', JSON.stringify({ version: entry.version, changelog: MINI ? list : list.slice(0,100) }, null, 2) + '\n');
     write('sw.js', `const CACHE_VERSION = '${MINI ? 'asistencia-v' + entry.version + '-' : ''}${options.stamp || entry.version}';\nself.addEventListener('fetch', () => {});\n`);
     if (MINI) {
       const ts = require(path.join(root, 'node_modules/typescript'));
@@ -127,3 +127,12 @@ test('la validación de CI transmite base/head y conserva el fallo del checker',
     assert.equal(failed.status, 7, failed.stderr);
   }
 });
+
+test('catálogo público mantiene 100 entregas sin autorizar borrar el historial completo',()=>fixture(({git,release,commit,check})=>{
+    const history=Array.from({length:100},(_,i)=>({version:'1.7.'+(200-i),date:'2026-10-20',title:'Versión '+(200-i),items:['Cambio '+(200-i)]}));
+    release(history[0],history.slice(1));commit();git('tag','-f','base');
+    const next={version:'1.7.201',date:'2026-12-22',title:'Nueva',items:['Prueba de retención']};
+    release(next,history);
+    const result=check();assert.equal(result.status,0,result.stderr);
+    release(next,history.slice(0,-1));rejected(check(),/historial publicado/);
+}));

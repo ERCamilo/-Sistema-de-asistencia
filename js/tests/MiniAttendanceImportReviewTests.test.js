@@ -112,7 +112,7 @@ function decide(host, { action, target = '' }) {
 
 function expectEveryActionButtonToHaveText(host) {
     const emptyActions = [...host.querySelectorAll('button[data-mini-action]')]
-        .filter(button => !button.textContent.trim());
+        .filter(button => !button.textContent.trim() && !button.getAttribute('aria-label'));
     expect(emptyActions).toEqual([]);
 }
 
@@ -1149,4 +1149,130 @@ describe('Mini attendance import review slice', () => {
         expect(controller.draft.rows[0].excluded).toBe(true);
         expect(controller.conflictPlan.hasBlockingIssues).toBe(false);
     });
+});
+
+test('WhatsApp: otra pega inmediatamente después de guardar recuerda el empleado, no sus horas', async () => {
+    const {MiniAttendanceAliasStore}=await import('../modules/services/MiniAttendanceAliasStore.js');
+    const records=new Map();
+    let releaseWrite;
+    const gate=new Promise(resolve=>{releaseWrite=resolve;});
+    const store=new MiniAttendanceAliasStore({db:{
+        get:async(_name,id)=>records.get(id),
+        atomicUpdate:async entries=>{await gate;entries.forEach(({data})=>records.set(data.auditId||data.aliasId,data));},
+        query:async(name,index,value)=>[...records.values()].filter(record=>name==='miniAttendanceAliases'&&!record.auditId&&record[index]===value)
+    }});
+    const scope={ownerUid:'owner-a',siteId:'sa-current-site',sourceId:'mini-whatsapp'};
+    const {controller,host}=enterReview('777. Persona campo *8h*',{},employees,{aliasStore:store,aliasScope:scope});
+    const unit=host.querySelector('[data-mini-review-unit]');
+    const select=unit.querySelector('[data-mini-employee]');
+    select.value='e1';select.dispatchEvent(new Event('change',{bubbles:true}));
+    unit.querySelector('[data-mini-action="confirm-unit"]').click();
+    const nextAliases=store.list(scope);
+    // Simulate opening the importer before the previous local write has completed.
+    releaseWrite();
+    const aliases=await nextAliases;
+    expect(aliases).toHaveLength(1);
+    const next=enterReview('777. Persona campo *6h*',{},employees,
+        {aliasStore:store,aliasScope:scope,aliases,stayOnAutomatic:true});
+    expect(next.controller.draft.rows[0].match).toMatchObject({status:'remembered_match',employeeId:'e1'});
+    expect(next.controller.draft.rows[0].allocation).toMatchObject({normalHours:6,overtimeHours:0});
+    expect(next.controller.draft.rows[0].approved).toBe(false);
+    expect(controller.draft.rows[0].allocation.normalHours).toBe(8);
+});
+
+test('WhatsApp muestra recomendaciones del mismo selector antes de la lista, con búsqueda y sin confirmar asistencia', () => {
+    const roster=[
+        { id:'other', number:'001', name:'Otra Persona', positions:['p1'] },
+        { id:'name', number:'115', name:'Martín Céspedes', positions:['p1'] },
+        { id:'number', number:'0120', name:'Nombre distinto', positions:['p1'] },
+        { id:'inactive', number:'120', name:'Martín Céspedes', positions:['p1'], active:false }
+    ];
+    const {host,controller}=enterReview('120. Martin Cespedes *8h*',{},roster);
+    const unit=host.querySelector('[data-mini-review-unit]');
+    unit.querySelector('[data-mini-employee-trigger]').click();
+    const list=unit.querySelector('[role="listbox"]');
+    const suggested=[...list.querySelectorAll('[data-mini-recommended-section] [data-mini-employee-option]')];
+    expect(suggested.map(el=>el.dataset.miniEmployeeOption)).toEqual(['name','number']);
+    expect(suggested[0].textContent).toContain('Nombre exacto');
+    expect(suggested[1].textContent).toContain('Número equivalente');
+    expect(suggested[1].textContent).toContain('Nombre diferente');
+    expect(suggested[1].dataset.miniConfidence).toBe('low');
+    expect(list.querySelector('[data-mini-employee-option="inactive"]')).toBeNull();
+    expect(list.querySelector('[data-mini-all-employees-section] [data-mini-employee-option]').dataset.miniEmployeeOption).toBe('other');
+    const search=unit.querySelector('.mini-employee-search');
+    search.value='martin cespedes';search.dispatchEvent(new Event('input'));
+    expect(suggested[0].hidden).toBe(false);
+    expect(suggested[1].hidden).toBe(true);
+    search.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}));
+    expect(document.activeElement).toBe(suggested[0]);
+    suggested[0].click();
+    expect(unit.querySelector('[data-mini-employee]').value).toBe('name');
+    expect(controller.draft.rows[0].approved).toBe(false);
+    expect(unit.querySelector('[data-mini-employee-panel]').hidden).toBe(true);
+});
+
+test('WhatsApp permite usar SA como base y editar horas por cargo, manteniendo la advertencia y el resultado manual', async()=>{
+    const attendance={['e1-'+DATE]:existingSingle()};
+    const applyPlan=jest.fn(async plan=>({appliedCount:plan.writes.length,keptCount:plan.keptKeys.length}));
+    const {controller,host}=enterReview('001. Ana Perez *8h*',attendance,employees,{applyPlan});
+    const unit=host.querySelector('[data-mini-review-unit]');
+    expect(unit.querySelector('[data-mini-attendance-source][value="keep_existing"]').checked).toBe(true);
+    expect(unit.querySelector('[data-mini-position-normal]').value).toBe('6');
+    selectRadio(unit,'[data-mini-attendance-source]','use_imported');
+    expect(unit.querySelector('[data-mini-position-normal]').value).toBe('8');
+    selectRadio(unit,'[data-mini-attendance-source]','keep_existing');
+    expect(unit.querySelector('[data-mini-position-normal]').value).toBe('6');
+    const normal=unit.querySelector('[data-mini-position-normal]');
+    normal.value='9';normal.dispatchEvent(new Event('input',{bubbles:true}));
+    expect(unit.querySelector('[data-mini-manual-hours-notice]').textContent).toMatch(/9 h.*supera las horas seleccionadas en 3 h/);
+    unit.querySelector('[data-mini-action="confirm-unit"]').click();
+    expect(controller.conflictPlan.rows[0].decision).toMatchObject({action:'use_imported',manualBase:'keep_existing'});
+    expect(applyPlan).not.toHaveBeenCalled();
+    host.querySelector('[data-mini-action="show-summary"]').click();
+    await controller.applyCurrentPlan();
+    expect(applyPlan.mock.calls[0][0].writes[0].record).toMatchObject({hoursWorked:9,overtimeHours:0,miniImportAudit:{manualAdjustment:true,manualBase:'sa'}});
+});
+
+test('resumen WhatsApp permite editar una ficha en línea sin repetir las otras decisiones', async()=>{
+    const attendance={['e1-'+DATE]:existingSingle()};
+    const {controller,host}=enterReview('001. Ana Perez *8h*',attendance);
+    host.querySelector('[data-mini-attendance-source][value="keep_existing"]').click();
+    host.querySelector('[data-mini-action="confirm-unit"]').click();
+    host.querySelector('[data-mini-action="show-summary"]').click();
+    expect(controller.reviewStep).toBe('summary');
+    host.querySelector('[data-mini-action="edit-summary-hours"]').click();
+    const editor=host.querySelector('[data-mini-summary-quick-edit="true"]');
+    expect(editor.querySelector('[data-mini-position-normal]').value).toBe('6');
+    const normal=editor.querySelector('[data-mini-position-normal]');
+    normal.value='7';normal.dispatchEvent(new Event('input',{bubbles:true}));
+    editor.querySelector('[data-mini-action="confirm-unit"]').click();
+    expect(controller.reviewStep).toBe('summary');
+    expect(host.querySelector('[data-mini-final-totals]').textContent).toContain('SA aplicará 7 h');
+    expect(controller.conflictPlan.rows[0].decision.manualBase).toBe('keep_existing');
+});
+
+test('el lápiz de conciliación permite ajustar directamente una coincidencia y los steppers funcionan después de cambiar la fuente', async () => {
+    const roster=[...employees,{id:'e3',number:'003',name:'Mara Díaz',positions:['p1']}];
+    const attendance={['e1-'+DATE]:{...existingSingle(),hoursWorked:8,positionHours:[{positionId:'p1',hours:8,overtimeHours:0}]}};
+    const {controller,host}=enterReview('001. Ana Perez *8h* 003. Mara Diaz *6h*',attendance,roster,{stayOnAutomatic:true});
+    const pencil=host.querySelector('[data-mini-action="edit-ready-hours"]');
+    expect(pencil.getAttribute('aria-label')).toMatch(/Editar horas de/);
+    expect(pencil.querySelector('svg')).not.toBeNull();
+    pencil.click();
+    expect(controller.reviewStep).toBe('individual');
+    const unit=host.querySelector('[data-mini-review-unit]');
+    selectRadio(unit,'[data-mini-attendance-source]','use_imported');
+    selectRadio(unit,'[data-mini-attendance-source]','keep_existing');
+    unit.querySelector('[data-mini-hour-stepper="overtime"] [data-mini-hour-adjust="0.25"]').click();
+    expect(unit.querySelector('[data-mini-position-overtime]').value).toBe('0.25');
+    expect(unit.querySelector('[data-mini-manual-hours-notice]').textContent).toMatch(/supera las horas seleccionadas en 0.25 h/);
+    unit.querySelector('[data-mini-action="confirm-unit"]').click();
+    expect(controller.reviewStep).toBe('automatic');
+    host.querySelector('[data-mini-action="accept-automatic"]').click();
+    expect(controller.reviewStep).toBe('summary');
+    expect(controller.conflictPlan.rows[0].decision).toMatchObject({manualBase:'keep_existing',acknowledged:true});
+    const edit=host.querySelector('[data-mini-action="edit-summary-hours"]');
+    expect(edit.querySelector('svg')).not.toBeNull();
+    expect(edit.textContent).not.toMatch(/Editar horas/);
+    expect(edit.getAttribute('aria-label')).toMatch(/Editar horas de/);
 });

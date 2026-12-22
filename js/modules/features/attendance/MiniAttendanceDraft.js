@@ -1,3 +1,4 @@
+import { revisionesForceMatches, revisionesForceNote } from './RevisionesExcelImport.js';
 import { resolveMiniPositionId } from './MiniPositionMatch.js';
 
 const ALLOCATION_MODES = new Set(['all_normal', 'split_at_regular_limit']);
@@ -133,7 +134,7 @@ export function rankMiniAttendanceEmployeeSuggestions({
             };
         })
         .filter(candidate =>
-            candidate.score >= 50 ||
+            candidate.numericNumberMatch || candidate.score >= 50 ||
             (candidate.nameScore >= 0.72 && candidate.score >= 18)
         )
         .sort((left, right) =>
@@ -475,7 +476,8 @@ export function createMiniAttendanceDraftFromConsolidatedDay({
     employees = [],
     attendance = {},
     regularLimit = 8,
-    preserveHourSplit = false
+    preserveHourSplit = false,
+    sumRevisionesOvertime = false
 }) {
     const eligibleEmployees = employees.filter(isMiniAttendanceEmployeeEligible);
     const byId = new Map(employees.map(employee => [employee.id, employee]));
@@ -492,21 +494,25 @@ export function createMiniAttendanceDraftFromConsolidatedDay({
         const totalHours = normalHours + overtimeHours;
         const existing = employee ? attendance[`${employee.id}-${date}`] : null;
         const existingHours = existing && existing.deletedAt == null
-            ? (Number(existing.hoursWorked) || 0) + (Number(existing.overtimeHours) || 0)
+            ? getMiniAttendanceExistingHours(existingProjection(existing)).totalHours
             : 0;
         // Mini manda 0 y SA no tiene horas ese día (sin registro o con 0): no
         // hay nada que cambiar ni que revisar.
-        if (totalHours === 0 && existingHours === 0) continue;
+        // Excel must also retain an unmatched zero so an explicit identity
+        // association can reveal an existing attendance on the destination.
+        if (totalHours === 0 && existingHours === 0 && (!preserveHourSplit || employee)) continue;
         const eligible = Boolean(employee) && isMiniAttendanceEmployeeEligible(employee);
         const candidate = employee ? employeeCandidate(employee) : null;
         const sourceRow = {
             rawNumber: String(item.displayNumber || employee?.number || ''),
             rawName: String(item.displayName || employee?.name || ''),
-            rawHours: String(totalHours),
+            rawHours: item.sourceBlank ? '' : String(totalHours),
+            ...(item.sourceBlank ? {sourceBlank:true, sourceEmployeeId:item.sourceEmployeeId || item.saEmployeeId} : {}),
             totalHours,
             sourceSpan: null,
             rawFragment: '',
             errors: [],
+            ...(sumRevisionesOvertime ? { reportedHours: { normalHours, overtimeHours, totalHours } } : {}),
             ...(item.positionName ? { rawPosition: item.positionName } : {}),
             ...(item.saPositionId ? { saPositionId: item.saPositionId } : {})
         };
@@ -527,7 +533,9 @@ export function createMiniAttendanceDraftFromConsolidatedDay({
                 positionIds: [],
                 requiresConfirmation: false
             },
-            allocation: { normalHours, overtimeHours },
+            allocation: sumRevisionesOvertime
+                ? { normalHours: Math.round(totalHours * 100) / 100, overtimeHours: 0 }
+                : { normalHours, overtimeHours },
             duplicateStatus: null,
             inactiveIdentity: Boolean(employee) && !eligible,
             inactiveEmployee: employee && !eligible ? candidate : null,
@@ -552,6 +560,7 @@ export function createMiniAttendanceDraftFromConsolidatedDay({
         revision: 1,
         origin: 'connected',
         preserveHourSplit,
+        sumRevisionesOvertime,
         parsed,
         proposedDate: date,
         ...inspectDate(parsed, date, true),
@@ -720,7 +729,7 @@ function summarizePositionAllocations(allocations) {
 function positionAllocationBlockers(row) {
     const importedTotal = Number(row?.imported?.normalHours || 0) + Number(row?.imported?.overtimeHours || 0);
     // 0h means "sin asistencia": there are no hours to assign to a position.
-    if (importedTotal === 0) return [];
+    if (importedTotal === 0 && !row.decision.manualBase) return [];
     const allocations = row.positionAllocations;
     if (!allocations.length) return ['target_position_required'];
 
@@ -731,7 +740,8 @@ function positionAllocationBlockers(row) {
     }
     if (allocations.some(allocation =>
         typeof allocation.positionId !== 'string' ||
-        !row.employeePositionIds.includes(allocation.positionId))) {
+        (!row.employeePositionIds.includes(allocation.positionId) &&
+            !(row.autoNormalizedEqualTotal && row.existing?.breakdown.some(part => part.positionId === allocation.positionId))))) {
         blockers.push('target_position_invalid');
     }
     if (allocations.some(allocation =>
@@ -755,7 +765,7 @@ function conflictBlockers(row) {
     const blockers = row.decision.action === 'keep_existing'
         ? row.draftBlockers.filter(blocker => blocker !== 'conflicting_duplicate')
         : [...row.draftBlockers];
-    if (row.existing && !row.decision.acknowledged) blockers.push('decision_unacknowledged');
+    if ((row.existing || row.forcedWorksite) && !row.decision.acknowledged) blockers.push('decision_unacknowledged');
     if (row.decision.action === 'use_imported') {
         if (!row.allReviewed) blockers.push('row_review_required');
         if (!row.allApproved) blockers.push('row_not_approved');
@@ -790,7 +800,7 @@ function groupDraftRows(draft) {
     return [...groups.values()];
 }
 
-export function createMiniAttendanceConflictPlan(draft, attendance = {}, { positions = [] } = {}) {
+export function createMiniAttendanceConflictPlan(draft, attendance = {}, { positions = [], canKeepIdenticalRevisiones = null, normalizeEqualRevisiones = false, revisionesForceApprovals = null, revisionesScope = null } = {}) {
     const rows = groupDraftRows(draft).map(group => {
         const representative = group[0].row;
         const employeeId = representative.match.employeeId || representative.inactiveEmployeeId || null;
@@ -799,9 +809,21 @@ export function createMiniAttendanceConflictPlan(draft, attendance = {}, { posit
         const key = employeeId && draft.confirmedDate
             ? `${employeeId}-${draft.confirmedDate}`
             : null;
-        const existing = existingProjection(key ? attendance[key] : null);
+        const candidate = key ? attendance[key] : null;
+        // Excel joins attendance by employee/date, but the global map can hold a
+        // record owned by another worksite. Never present it as the local SA
+        // attendance; keep only a separately labelled collision for diagnosis.
+        const foreignProjection = candidate && canKeepIdenticalRevisiones && !canKeepIdenticalRevisiones(candidate)
+            ? existingProjection(candidate) : null;
+        const proposedForce = revisionesForceApprovals?.get(key);
+        const forcedWorksite = foreignProjection && group.length === 1 && proposedForce?.sourceIndex === group[0].sourceIndex &&
+            revisionesForceMatches(proposedForce, candidate, revisionesScope, key) ? proposedForce : null;
+        const foreignExisting = forcedWorksite ? null : foreignProjection;
+        // A forced row must use a valid active-obra position, never inherit the foreign one.
+        const existing = foreignProjection ? null : existingProjection(candidate);
         const positionIds = employee?.positionIds || [];
         const draftBlockers = group.flatMap(item => item.row.blockers);
+        if (foreignExisting) draftBlockers.push('attendance_other_worksite');
         const allocations = new Set(group.map(item => JSON.stringify(item.row.allocation)));
         const explicitlyConsolidated = allocations.size === 1 && group.every(item =>
             item.row.reviewed === true &&
@@ -814,6 +836,69 @@ export function createMiniAttendanceConflictPlan(draft, attendance = {}, { posit
             draftBlockers.push('conflicting_duplicate');
         }
         const imported = { ...representative.allocation };
+        // Revisiones does not report positions. A trusted employee match with the
+        // same distribution is already up to date; preserve the entire SA record,
+        // including historic positions that are no longer in the active catalog.
+        const record = existing?.record;
+        const sameHours = (normal, overtime) => Number.isFinite(normal) && Number.isFinite(overtime) &&
+            Math.abs(normal - imported.normalHours) < 0.001 && Math.abs(overtime - imported.overtimeHours) < 0.001;
+        const breakdown = existing?.breakdown ?? [];
+        const keptIdentical = Boolean(canKeepIdenticalRevisiones && record && group.length === 1 &&
+            draftBlockers.length === 0 && representative.match.status === 'remembered_match' &&
+            record.present === true && record.deletedAt == null &&
+            (!record.employeeId || record.employeeId === employeeId) &&
+            (!record.date || record.date === draft.confirmedDate) &&
+            sameHours(record.hoursWorked, record.overtimeHours ?? 0) &&
+            (!breakdown.length || (breakdown.every(part => Number.isFinite(part.hours) && Number.isFinite(part.overtimeHours ?? 0)) &&
+                sameHours(breakdown.reduce((sum, part) => sum + part.hours, 0),
+                    breakdown.reduce((sum, part) => sum + (part.overtimeHours ?? 0), 0)))) &&
+            canKeepIdenticalRevisiones(record));
+        // The comparison card and payroll both treat the existing per-position
+        // breakdown as authoritative whenever it is present. The cached record
+        // totals can be stale after old edits/restores. Compare what SA actually
+        // shows and pays, rather than requiring the cache to equal the detail.
+        const validAmount = value => Number.isFinite(value) && value >= 0;
+        const breakdownAmountsValid = breakdown.length > 0 && breakdown.every(part =>
+            validAmount(part.hours) && validAmount(part.overtimeHours ?? 0));
+        const effectiveNormal = breakdownAmountsValid ? breakdown.reduce((sum, part) => sum + part.hours, 0) : NaN;
+        const effectiveExtra = breakdownAmountsValid ? breakdown.reduce((sum, part) => sum + (part.overtimeHours ?? 0), 0) : NaN;
+        const equalDisplayedTotal = Number.isFinite(effectiveNormal + effectiveExtra) &&
+            Math.abs(effectiveNormal + effectiveExtra - imported.normalHours - imported.overtimeHours) < 0.001;
+        const matchingWorksite = record && canKeepIdenticalRevisiones?.(record);
+        const matchingIdentity = record && (!record.employeeId || record.employeeId === employeeId) &&
+            (!record.date || record.date === draft.confirmedDate);
+        const trustedMatch = group.length === 1 && draftBlockers.length === 0 &&
+            representative.match.status === 'remembered_match';
+        // A historical position may no longer be assigned to the employee. It
+        // can still be normalized in place if it remains in the scoped catalog.
+        // Do not infer an unknown position or create/reassign an employee.
+        const knownBreakdown = breakdownAmountsValid &&
+            new Set(breakdown.map(part => part.positionId)).size === breakdown.length &&
+            breakdown.every(part => typeof part.positionId === 'string' && part.positionId &&
+                positions.some(position => position.id === part.positionId && !position.deletedAt));
+        const wantsNormalization = normalizeEqualRevisiones && imported.normalHours + imported.overtimeHours > 0 && record && !keptIdentical &&
+            !representative.reviewed && equalDisplayedTotal;
+        const normalizationReviewReason = foreignExisting ? 'La jornada pertenece a otra obra o no tiene una obra válida.'
+            : !wantsNormalization ? null
+            : !matchingWorksite ? 'La jornada pertenece a otra obra o no tiene una obra válida.'
+            : !matchingIdentity || !trustedMatch ? 'La identidad o la fecha de la jornada necesita revisión.'
+            : record.present !== true || record.deletedAt != null ? 'La jornada está ausente o eliminada.'
+            : !knownBreakdown ? 'Hay un cargo histórico desconocido, duplicado o una distribución de horas inválida.'
+            : null;
+        const autoNormalizedEqualTotal = Boolean(wantsNormalization && !normalizationReviewReason);
+        // When the user just chose a different destination identity, preselect
+        // the configured equal-total split but keep the identity confirmation
+        // pending. Never silently approve a newly associated employee.
+        const suggestedEqualTotal = Boolean(normalizeEqualRevisiones && record && equalDisplayedTotal &&
+            !keptIdentical && representative.match.status === 'confirmed' && !representative.approved &&
+            group.length === 1 && draftBlockers.length === 0 && matchingWorksite && matchingIdentity &&
+            record.present === true && record.deletedAt == null && knownBreakdown &&
+            breakdown.every(part => positionIds.includes(part.positionId)));
+        // Preserve the primary selected position when it is present in the
+        // authoritative breakdown, but tolerate a missing/stale cache pointer.
+        const orderedBreakdown = (autoNormalizedEqualTotal || suggestedEqualTotal)
+            ? [...breakdown].sort((a, b) => Number(b.positionId === record.selectedPosition) - Number(a.positionId === record.selectedPosition))
+            : breakdown;
         // Mini >= 2.15: day position from WhatsApp " _Position_" or P2P rows.
         const reportedPositionId = resolveMiniPositionId({
             positionIds,
@@ -822,7 +907,19 @@ export function createMiniAttendanceConflictPlan(draft, attendance = {}, { posit
             name: representative.sourceRow?.rawPosition || null
         });
         const defaultPositionId = reportedPositionId || (positionIds.length === 1 ? positionIds[0] : null);
-        const positionAllocations = defaultPositionId ? [{
+        // Maintain each historical cargo's own total. In split mode, keep its
+        // existing split wherever possible and convert only the difference in
+        // normal/extra hours required by the reviewed Excel, primary cargo first.
+        let normalDelta = imported.normalHours - effectiveNormal;
+        const positionAllocations = (autoNormalizedEqualTotal || suggestedEqualTotal) ? orderedBreakdown.map(part => {
+            const normal = part.hours;
+            const extra = part.overtimeHours ?? 0;
+            if (imported.overtimeHours === 0) return { positionId:part.positionId, normalHours:normal + extra, overtimeHours:0 };
+            const shift = normalDelta > 0 ? Math.min(normalDelta, extra) : Math.max(normalDelta, -normal);
+            normalDelta -= shift;
+            const clean = value => Math.abs(value) < 1e-9 ? 0 : Math.round(value * 1e9) / 1e9;
+            return {positionId:part.positionId, normalHours:clean(normal + shift), overtimeHours:clean(extra - shift)};
+        }) : defaultPositionId ? [{
             positionId: defaultPositionId,
             normalHours: imported.normalHours,
             overtimeHours: imported.overtimeHours
@@ -835,14 +932,21 @@ export function createMiniAttendanceConflictPlan(draft, attendance = {}, { posit
             sourceIndexes: group.map(item => item.sourceIndex),
             sourceRows: group.map(item => item.row.sourceRow),
             draftBlockers: [...new Set(draftBlockers)],
-            allReviewed: group.every(item => item.row.reviewed),
-            allApproved: group.every(item => item.row.approved),
+            allReviewed: autoNormalizedEqualTotal || group.every(item => item.row.reviewed),
+            allApproved: autoNormalizedEqualTotal || group.every(item => item.row.approved),
             imported,
             existing,
-            decision: existing
-                ? { action: 'keep_existing', acknowledged: false }
-                : { action: 'use_imported', acknowledged: true },
-            targetPositionId: defaultPositionId,
+            ...(foreignExisting ? { foreignExisting } : {}),
+            ...(forcedWorksite ? { forcedWorksite: cloneValue(forcedWorksite), forcedPrevious: foreignProjection } : {}),
+            ...(keptIdentical ? { keptIdentical } : {}),
+            ...(autoNormalizedEqualTotal ? { autoNormalizedEqualTotal, normalizationMode: draft.sumRevisionesOvertime ? 'combined' : 'split' } : {}),
+            ...(normalizationReviewReason ? { normalizationReviewReason } : {}),
+            decision: autoNormalizedEqualTotal
+                ? { action: 'use_imported', acknowledged: true, collapseAcknowledged: true }
+                : suggestedEqualTotal ? { action: 'use_imported', acknowledged: false }
+                : existing ? { action: 'keep_existing', acknowledged: keptIdentical }
+                    : { action: 'use_imported', acknowledged: !forcedWorksite },
+            targetPositionId: positionAllocations[0]?.positionId ?? defaultPositionId,
             employeePositionIds: positionIds,
             positionAllocations,
             sources: representative.sources || group.flatMap(item => item.row.sources || [])
@@ -867,7 +971,8 @@ export function reviewMiniAttendanceConflict(plan, rowIndex, review) {
         action: review.action,
         acknowledged: review.acknowledged === true,
         ...(review.action === 'use_imported'
-            ? { collapseAcknowledged: review.collapseAcknowledged === true }
+            ? { collapseAcknowledged: review.collapseAcknowledged === true,
+                ...(['keep_existing', 'use_imported'].includes(review.manualBase) ? { manualBase: review.manualBase } : {}) }
             : {})
     };
     let positionAllocations = current.positionAllocations;
@@ -886,6 +991,7 @@ export function reviewMiniAttendanceConflict(plan, rowIndex, review) {
         revision: plan.revision + 1,
         rows: plan.rows.map((row, index) => index === rowIndex ? {
             ...row,
+            ...(row.autoNormalizedEqualTotal ? { autoNormalizedEqualTotal: false } : {}),
             targetPositionId,
             positionAllocations,
             decision
@@ -893,21 +999,48 @@ export function reviewMiniAttendanceConflict(plan, rowIndex, review) {
     });
 }
 
+function appliedPositionAllocations(row, mergeOvertimeIntoNormal) {
+    const total = Number(row.imported?.normalHours || 0) + Number(row.imported?.overtimeHours || 0);
+    if (total === 0 && !row.decision.manualBase) return [];
+    const mergeExtras = mergeOvertimeIntoNormal && !row.decision.manualBase;
+    return row.positionAllocations.map(allocation => ({
+        ...allocation,
+        normalHours: mergeExtras ? allocation.normalHours + allocation.overtimeHours : allocation.normalHours,
+        overtimeHours: mergeExtras ? 0 : allocation.overtimeHours
+    }));
+}
+
+// Existing daily allocation: use the authoritative position breakdown, as
+// in the comparison and payroll, even if the cached totals are outdated.
+export function getMiniAttendanceExistingHours(existing) {
+    const breakdown = existing?.breakdown || [];
+    const record = existing?.record || {};
+    return summarizePositionAllocations(breakdown.length
+        ? breakdown.map(part => ({normalHours:Number(part.hours)||0,overtimeHours:Number(part.overtimeHours)||0}))
+        : [{normalHours:Number(record.hoursWorked)||0,overtimeHours:Number(record.overtimeHours)||0}]);
+}
+
+// Display exactly what will be kept or written, using the same distribution
+// transformation as the write path. A manual split takes precedence over merge.
+export function getMiniAttendanceDecisionHours(row, {mergeOvertimeIntoNormal = false} = {}) {
+    if (row.decision.action !== 'keep_existing') {
+        return summarizePositionAllocations(appliedPositionAllocations(row, mergeOvertimeIntoNormal));
+    }
+    return getMiniAttendanceExistingHours(row.existing);
+}
+
 function importedRecord(row, date, { mergeOvertimeIntoNormal = false, source = 'mini' } = {}) {
     const existing = row.existing?.record || {};
+    const force = source === 'revisiones-excel' ? row.forcedWorksite : null;
+    const previous = row.forcedPrevious?.record;
+    if (row.forcedWorksite && !force) throw new Error('Excepción de obra fuera de Revisiones');
     const importedTotal = Number(row.imported?.normalHours || 0) + Number(row.imported?.overtimeHours || 0);
-    const explicitZeroHours = importedTotal === 0;
-    const appliedAllocations = explicitZeroHours ? [] : row.positionAllocations.map(allocation => ({
-        ...allocation,
-        normalHours: mergeOvertimeIntoNormal
-            ? allocation.normalHours + allocation.overtimeHours
-            : allocation.normalHours,
-        overtimeHours: mergeOvertimeIntoNormal ? 0 : allocation.overtimeHours
-    }));
-    const applied = explicitZeroHours
-        ? { normalHours: 0, overtimeHours: 0, totalHours: 0 }
-        : summarizePositionAllocations(appliedAllocations);
+    const explicitZeroHours = importedTotal === 0 && !row.decision.manualBase;
+    const original = row.sourceRows?.[0]?.reportedHours ?? { ...row.imported, totalHours: importedTotal };
+    const appliedAllocations = appliedPositionAllocations(row, mergeOvertimeIntoNormal);
+    const applied = summarizePositionAllocations(appliedAllocations);
     const positionHours = appliedAllocations.map(allocation => ({
+        ...(row.autoNormalizedEqualTotal ? cloneValue(row.existing.breakdown.find(part => part.positionId === allocation.positionId) || {}) : {}),
         positionId: allocation.positionId,
         hours: allocation.normalHours,
         overtimeHours: allocation.overtimeHours
@@ -916,6 +1049,13 @@ function importedRecord(row, date, { mergeOvertimeIntoNormal = false, source = '
         notes: '',
         isHoliday: false,
         ...cloneValue(existing),
+        ...(force ? {
+            projectId: force.toProjectId,
+            notes: [previous.notes, revisionesForceNote(force, previous)].filter(Boolean).join('\n'),
+            noteUpdatedAt: Math.max(force.confirmedAt, Number.isFinite(previous.noteUpdatedAt) ? previous.noteUpdatedAt + 1 : 0),
+            ...(previous.voiceNoteRequests ? { voiceNoteRequests: cloneValue(previous.voiceNoteRequests) } : {}),
+            ...(previous.noteCard ? { noteCard: cloneValue(previous.noteCard) } : {})
+        } : {}),
         employeeId: row.employeeId,
         date,
         present: !explicitZeroHours,
@@ -927,15 +1067,33 @@ function importedRecord(row, date, { mergeOvertimeIntoNormal = false, source = '
         positionHours,
         miniImportAudit: {
             source,
-            original: {
-                normalHours: row.imported.normalHours,
-                overtimeHours: row.imported.overtimeHours,
-                totalHours: row.imported.normalHours + row.imported.overtimeHours
-            },
+            ...(row.sourceRows?.some(sourceRow => sourceRow.sourceBlank) ? {originalBlank:true} : {}),
+            original: { ...original },
             applied,
-            differenceHours: applied.totalHours -
-                row.imported.normalHours -
-                row.imported.overtimeHours,
+            differenceHours: applied.totalHours - original.totalHours,
+            ...(force ? { worksiteOverride: {
+                fromProjectId: force.fromProjectId, toProjectId: force.toProjectId,
+                actorUid: force.actorUid, confirmedAt: force.confirmedAt,
+                previous: { projectId: previous.projectId ?? null, present: previous.present ?? null, isHoliday: previous.isHoliday ?? false,
+                    deletedAt: previous.deletedAt ?? null, updatedAt: previous.updatedAt ?? null,
+                    hoursWorked: previous.hoursWorked ?? null, overtimeHours: previous.overtimeHours ?? 0,
+                    selectedPosition: previous.selectedPosition ?? null,
+                    positionHours: cloneValue(previous.positionHours || []),
+                    ...(previous.positionAssignments ? { positionAssignments: cloneValue(previous.positionAssignments) } : {}) }
+            } } : existing.miniImportAudit?.worksiteOverride ? { worksiteOverride: cloneValue(existing.miniImportAudit.worksiteOverride) } : {}),
+            ...(row.decision.manualBase ? {
+                manualAdjustment: true,
+                manualBase: row.decision.manualBase === 'keep_existing' ? 'sa' : source,
+                ...(row.existing ? { previousSA: { normalHours: existing.hoursWorked ?? null, overtimeHours: existing.overtimeHours ?? 0 } } : {})
+            } : {}),
+            ...(row.autoNormalizedEqualTotal ? {
+                normalization: row.normalizationMode === 'split' ? 'equal-total-to-split' : 'equal-total-to-normal',
+                previousSA: { normalHours: existing.hoursWorked ?? null, overtimeHours: existing.overtimeHours ?? 0 },
+                previousSAByPosition: {
+                    normalHours: row.existing.breakdown.reduce((sum, part) => sum + part.hours, 0),
+                    overtimeHours: row.existing.breakdown.reduce((sum, part) => sum + (part.overtimeHours ?? 0), 0)
+                }
+            } : {}),
             ...(Array.isArray(row.sources) && row.sources.length > 0 ? { sources: cloneValue(row.sources) } : {})
         }
     };
@@ -949,12 +1107,14 @@ export function buildMiniAttendanceApplyPlan(plan, { expectedDraftRevision, merg
     const writtenKeys = new Set();
     for (const row of plan.rows) {
         if (row.decision.action === 'keep_existing') {
+            if (row.forcedWorksite) throw new Error('Una reasignación requiere aplicar las horas revisadas.');
             keptKeys.push(row.key);
             continue;
         }
         if (writtenKeys.has(row.key)) throw new Error(`Duplicate write key: ${row.key}`);
         writtenKeys.add(row.key);
-        writes.push({ key: row.key, record: importedRecord(row, plan.date, { mergeOvertimeIntoNormal, source }) });
+        writes.push({ key: row.key, record: importedRecord(row, plan.date, { mergeOvertimeIntoNormal, source }),
+            ...(row.forcedWorksite ? { revisionesForce: cloneValue(row.forcedWorksite) } : {}) });
     }
     return deepFreeze({
         draftRevision: plan.draftRevision,

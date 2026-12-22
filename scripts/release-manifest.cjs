@@ -80,6 +80,14 @@ function checkMiniMetadata(release, ref) {
     const files = runtimeChanges(base, ref, anchor);
     const previous = await snapshot(base, true);
     const problems = policy.getReleaseErrors(previous, manifest, files.length > 0);
+    if (!MINI && previous && files.length) {
+      const previousPolicy = await loadPolicy(read(canonical, base));
+      const previousHistory = previousPolicy.FULL_CHANGELOG || previousPolicy.CHANGELOG;
+      const currentHistory = candidatePolicy.FULL_CHANGELOG || candidatePolicy.CHANGELOG;
+      if (previousHistory.some(entry => !currentHistory.some(saved => JSON.stringify(saved) === JSON.stringify(entry)))) {
+        problems.push('Conserva todo el historial publicado en la fuente de versiones.');
+      }
+    }
     if (problems.length) throw new Error(problems.join('\n') + '\nActualiza APP_VERSION/CHANGELOG y ejecuta npm run build.');
     if (files.length && previous && !staged) {
       const stamp = text => /^const CACHE_VERSION = '([^']+)'/m.exec(text)?.[1];

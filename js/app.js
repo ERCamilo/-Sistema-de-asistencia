@@ -127,6 +127,7 @@ import { debounce, renderInChunks, perfMonitor } from './modules/utils/Performan
 import { Notification, NotificationSystem } from './modules/components/Notification.js';
 import { Modal } from './modules/components/Modal.js';
 import { MiniAttendanceImportModal } from './modules/ui/modals/MiniAttendanceImportModal.js';
+import { assertRevisionesWriteScope, assertRevisionesForcePayrollOpen, revisionesForceMatches } from './modules/features/attendance/RevisionesExcelImport.js';
 import {
     buildDefaultMiniAttendanceAliasScope,
     miniAttendanceAliasStore
@@ -3725,7 +3726,7 @@ window.openMiniAttendanceImport = async () => {
         connectedReviewMode: state.settings?.miniConnectedReviewMode,
         getRevisionesAttendance: () => state.attendance,
         allowsRevisionesCrossProject,
-        guardRevisionesExcel: entityScope?.enabled && saProjectId ? async ({ dates, load, plan }) => {
+        guardRevisionesExcel: entityScope?.enabled && saProjectId ? async ({ dates, load, plan, forceCandidate }) => {
             const check = async () => {
                 const scope = await getEntityScope();
                 if (!scope?.enabled || scope.projectId !== saProjectId || scope.defaultProjectId !== entityScope.defaultProjectId ||
@@ -3740,22 +3741,38 @@ window.openMiniAttendanceImport = async () => {
             const closures = await indexedDBService.getAll('payrollClosures');
             const scope = await check();
             if (!Array.isArray(closures)) throw new Error('No se pudieron comprobar los cierres de nómina.');
+            const closedDates = new Set();
             for (const closure of closures.filter(c => c.status === 'closed' && !c.deletedAt && entityInScope(c, scope))) {
                 const from = closure.periodStart || closure.period_start, to = closure.periodEnd || closure.period_end;
                 if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from > to) {
                     throw new Error('Hay un cierre de nómina que no se pudo comprobar.');
                 }
-                if (dates.some(date => date >= from && date <= to)) {
+                const affected = dates.filter(date => date >= from && date <= to);
+                if (affected.length && !load) {
                     throw new Error('El Excel incluye jornadas de un período de nómina cerrado. No se aplicaron horas de ese período.');
                 }
+                affected.forEach(date => closedDates.add(date));
             }
             const employees = state.employees.filter(employee => !employee.deletedAt && entityInScope(employee, scope));
             const positions = state.positions.filter(position => !position.deletedAt && entityInScope(position, scope));
-            if (plan?.writes.some(({key, record}) => !employees.some(employee => employee.id === record.employeeId) ||
-                (state.attendance[key] && !entityInScope(state.attendance[key], scope)))) {
-                throw new Error('Una jornada o empleado ya no pertenece a la obra activa.');
+            if (forceCandidate) {
+                if (!revisionesForceMatches(forceCandidate, state.attendance[forceCandidate.key], scope, forceCandidate.key) ||
+                    !employees.some(employee => employee.id === forceCandidate.employeeId && employee.active !== false)) {
+                    throw new Error('La jornada o la ficha cambió. Vuelve a abrir el Excel.');
+                }
+                assertRevisionesForcePayrollOpen(forceCandidate, closures, scope);
             }
-            return { employees, positions };
+            for (const write of plan?.writes || []) {
+                if (write.revisionesForce) {
+                    assertRevisionesForcePayrollOpen(write.revisionesForce, closures, scope);
+                    if (write.record.positionHours.some(part => !positions.some(position => position.id === part.positionId) ||
+                        !employees.find(employee => employee.id === write.record.employeeId)?.positions?.includes(part.positionId))) {
+                        throw new Error('El cargo seleccionado ya no pertenece al empleado y la obra abierta.');
+                    }
+                }
+            }
+            assertRevisionesWriteScope(plan, { employees: state.employees, attendance: state.attendance, scope });
+            return { employees, positions, closedDates: [...closedDates] };
         } : null,
         onRequestSubmissions: async ({ miniId, targetMiniIds, date, rangeStart, rangeEnd, groupingMode, onProgress, signal }) => {
             const currentProjectId = await projectContext.getActiveProjectId();
