@@ -3741,19 +3741,22 @@ window.openMiniAttendanceImport = async () => {
             const closures = await indexedDBService.getAll('payrollClosures');
             const scope = await check();
             if (!Array.isArray(closures)) throw new Error('No se pudieron comprobar los cierres de nómina.');
+            const closedDates = new Set();
             for (const closure of closures.filter(c => c.status === 'closed' && !c.deletedAt && entityInScope(c, scope))) {
                 const from = closure.periodStart || closure.period_start, to = closure.periodEnd || closure.period_end;
                 if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from > to) {
                     throw new Error('Hay un cierre de nómina que no se pudo comprobar.');
                 }
-                if (dates.some(date => date >= from && date <= to)) {
+                const affected = dates.filter(date => date >= from && date <= to);
+                if (affected.length && !load) {
                     throw new Error('El Excel incluye jornadas de un período de nómina cerrado. No se aplicaron horas de ese período.');
                 }
+                affected.forEach(date => closedDates.add(date));
             }
             const employees = state.employees.filter(employee => !employee.deletedAt && entityInScope(employee, scope));
             const positions = state.positions.filter(position => !position.deletedAt && entityInScope(position, scope));
             assertRevisionesWriteScope(plan, { employees: state.employees, attendance: state.attendance, scope });
-            return { employees, positions };
+            return { employees, positions, closedDates: [...closedDates] };
         } : null,
         onRequestSubmissions: async ({ miniId, targetMiniIds, date, rangeStart, rangeEnd, groupingMode, onProgress, signal }) => {
             const currentProjectId = await projectContext.getActiveProjectId();

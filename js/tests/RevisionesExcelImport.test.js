@@ -99,6 +99,8 @@ test('carga un registro histórico aunque SA reemplace el mapa y bloquea cambios
         overtime.checked = false;
         overtime.dispatchEvent(new Event('change'));
         await modal.openRevisionesExcel({ name: 'revisiones.xlsx', size: 128, arrayBuffer: async () => new ArrayBuffer(128) });
+        host.querySelector('[data-mini-action="excel-select-all"]').click();
+        host.querySelector('[data-mini-action="excel-dates-continue"]').click();
         expect(modal.attendance).toBe(attendance);
         expect(modal.connectedReview.attendanceBefore.get(dateKey)).toContain('"hoursWorked":10');
         host.querySelector('[data-mini-action="accept-automatic"]').click();
@@ -156,6 +158,8 @@ test('el importador normal avisa de otra obra y exige el permiso también al apl
         allowed = true;
 
         await modal.openRevisionesExcel(file);
+        host.querySelector('[data-mini-action="excel-select-all"]').click();
+        host.querySelector('[data-mini-action="excel-dates-continue"]').click();
         expect(host.textContent).toMatch(/otra obra \(obra\).*obra abierta \(copia\)/);
         expect(modal.draft.rows[0].allocation).toEqual({ normalHours: 8, overtimeHours: 8.5 });
         expect(applyPlan).not.toHaveBeenCalled();
@@ -208,6 +212,8 @@ test('Documento configura la suma antes de abrir y aplica el total como normal g
     try {
         expect(host.querySelector('[data-mini-revisiones-merge-overtime]').checked).toBe(true);
         await modal.openRevisionesExcel(excelFile);
+        host.querySelector('[data-mini-action="excel-select-all"]').click();
+        host.querySelector('[data-mini-action="excel-dates-continue"]').click();
         expect(host.querySelector('[data-mini-revisiones-merge-overtime]')).toBeNull();
         expect(modal.draft.rows[0].allocation).toEqual({ normalHours: 16.5, overtimeHours: 0 });
         host.querySelector('[data-mini-action="accept-automatic"]').click();
@@ -236,6 +242,8 @@ test('una coincidencia con puesto histórico no pide elegir y no reescribe el re
     });
     try {
         await modal.openRevisionesExcel(excelFile);
+        host.querySelector('[data-mini-action="excel-select-all"]').click();
+        host.querySelector('[data-mini-action="excel-dates-continue"]').click();
         expect(host.querySelector('[data-mini-action="apply"]').textContent).toBe('Continuar sin cambios');
         expect(host.querySelector('[data-mini-attendance-source]')).toBeNull();
         expect(host.textContent).toMatch(/Coincide · Sin cambios/);
@@ -256,11 +264,13 @@ test.each([
         employeeId:'a', date:first, projectId:'obra', hoursWorked:16.5, overtimeHours:0, present:true,
         selectedPosition:'operador', ...overrides
     } };
-    const { modal, cleanup } = setupExcelModal(attendance, {
+    const { host, modal, cleanup } = setupExcelModal(attendance, {
         entityScope:{ enabled:true, projectId:'obra', defaultProjectId:'otra' }
     });
     try {
         await modal.openRevisionesExcel(excelFile);
+        host.querySelector('[data-mini-action="excel-select-all"]').click();
+        host.querySelector('[data-mini-action="excel-dates-continue"]').click();
         expect(modal.conflictPlan.rows[0].keptIdentical).toBeUndefined();
     } finally { cleanup(); }
 });
@@ -278,6 +288,8 @@ test('un botón fijo aplica y avanza solo después del guardado; un fallo se que
     };
     try {
         await modal.openRevisionesExcel(excelFile);
+        host.querySelector('[data-mini-action="excel-select-all"]').click();
+        host.querySelector('[data-mini-action="excel-dates-continue"]').click();
         host.querySelector('[data-mini-action="accept-automatic"]').click();
         expect(host.querySelector('[data-mini-action="apply"]').textContent).toBe('Aplicar y continuar');
 
@@ -347,6 +359,8 @@ test('sumar extras convierte automáticamente una jornada de igual total sin ele
     });
     try {
         await modal.openRevisionesExcel(excelFile);
+        host.querySelector('[data-mini-action="excel-select-all"]').click();
+        host.querySelector('[data-mini-action="excel-dates-continue"]').click();
         expect(host.textContent).toMatch(/Mismo total · Extras a normales/);
         expect(host.querySelector('[data-mini-action="apply"]').textContent).toBe('Aplicar y continuar');
         expect(host.querySelector('[data-mini-attendance-source]')).toBeNull();
@@ -380,6 +394,8 @@ test('igual total en varios puestos se normaliza preservando horas de cada puest
     });
     try {
         await modal.openRevisionesExcel(excelFile);
+        host.querySelector('[data-mini-action="excel-select-all"]').click();
+        host.querySelector('[data-mini-action="excel-dates-continue"]').click();
         expect(host.textContent).toMatch(/Mismo total · Extras a normales/);
         await modal.applyCurrentPlan();
         const record=applyPlan.mock.calls[0][0].writes[0].record;
@@ -414,6 +430,8 @@ test.each([
             control.dispatchEvent(new Event('change'));
         }
         await modal.openRevisionesExcel(excelFile);
+        host.querySelector('[data-mini-action="excel-select-all"]').click();
+        host.querySelector('[data-mini-action="excel-dates-continue"]').click();
         expect(modal.conflictPlan.rows[0].autoNormalizedEqualTotal).toBeFalsy();
         expect(modal.conflictPlan.hasBlockingIssues).toBe(true);
         expect(applyPlan).not.toHaveBeenCalled();
@@ -439,6 +457,8 @@ test.each([
     }, fixture({firstHours:[8,3]}));
     try {
         await modal.openRevisionesExcel(excelFile);
+        host.querySelector('[data-mini-action="excel-select-all"]').click();
+        host.querySelector('[data-mini-action="excel-dates-continue"]').click();
         expect(host.querySelector('[data-mini-attendance-source]')).toBeNull();
         expect(host.querySelector('[data-mini-action="apply"]').textContent).toBe('Aplicar y continuar');
         expect(host.textContent).toMatch(/Mismo total · Extras a normales/);
@@ -463,6 +483,8 @@ test('un cargo histórico conocido se conserva aunque ya no sea el asignado al e
     }, fixture({firstHours:[8,3]}));
     try {
         await modal.openRevisionesExcel(excelFile);
+        host.querySelector('[data-mini-action="excel-select-all"]').click();
+        host.querySelector('[data-mini-action="excel-dates-continue"]').click();
         expect(host.textContent).toMatch(/Mismo total · Extras a normales/);
         await modal.applyCurrentPlan();
         expect(applyPlan.mock.calls[0][0].writes[0].record.positionHours)
@@ -485,6 +507,8 @@ test.each([
     }, fixture({firstHours:[8,3]}));
     try {
         await modal.openRevisionesExcel(excelFile);
+        host.querySelector('[data-mini-action="excel-select-all"]').click();
+        host.querySelector('[data-mini-action="excel-dates-continue"]').click();
         expect(modal.conflictPlan.rows[0].normalizationReviewReason).toMatch(reason);
         expect(modal.conflictPlan.hasBlockingIssues).toBe(true);
         host.querySelector('[data-mini-action="accept-automatic"]').click();
@@ -506,6 +530,8 @@ test('avisa de otra obra antes de la revisión y permite omitir únicamente esa 
     },fixture({firstHours:[8,3],secondOnFirst:true}));
     try {
         await modal.openRevisionesExcel(excelFile);
+        host.querySelector('[data-mini-action="excel-select-all"]').click();
+        host.querySelector('[data-mini-action="excel-dates-continue"]').click();
         expect(host.textContent).toMatch(/Jornadas de otra obra en este día: N.º 002/);
         host.querySelector('[data-mini-action="omit-revisiones-scope"]').click();
         expect(modal.draft.rows[0].excluded).toBe(true);
@@ -534,6 +560,8 @@ test('tras un bloqueo final omite solo las claves rechazadas y conserva las otra
     const warn=jest.spyOn(console,'warn').mockImplementation(()=>{});
     try {
         await modal.openRevisionesExcel(excelFile);
+        host.querySelector('[data-mini-action="excel-select-all"]').click();
+        host.querySelector('[data-mini-action="excel-dates-continue"]').click();
         expect(host.querySelector('[data-mini-action="omit-revisiones-scope"]')).toBeNull();
         host.querySelector('[data-mini-action="accept-automatic"]').click();
         expect(host.querySelector('[data-mini-action="apply"]').disabled).toBe(false);
@@ -551,4 +579,117 @@ test('tras un bloqueo final omite solo las claves rechazadas y conserva las otra
         expect(applyPlan.mock.calls[0][0].writes.map(w=>w.key)).toEqual([`b-${first}`]);
         expect(attendance[key].projectId).toBe('otra');
     } finally { warn.mockRestore(); cleanup(); }
+});
+
+test('el selector deja días iguales sin seleccionar y respeta cambios manuales sin escribir', async () => {
+    const roster = [...employees, { id:'b', number:'040', name:'Benito', positions:['operador'] }];
+    const attendance = { ['a-' + first]: { employeeId:'a', date:first, projectId:'obra',
+        present:true, hoursWorked:16.5, overtimeHours:0, selectedPosition:'operador' } };
+    const { host, modal, applyPlan, cleanup } = setupExcelModal(attendance, {
+        entityScope:{ enabled:true, projectId:'obra', defaultProjectId:'otra' },
+        guardRevisionesExcel:async()=>({employees:roster,positions})
+    });
+    try {
+        await modal.openRevisionesExcel(excelFile);
+        expect(modal.stage).toBe('excel-dates');
+        expect(host.querySelector('[data-mini-excel-date-row="' + first + '"]').textContent).toMatch(/Coincide/);
+        expect(host.querySelector('[data-mini-excel-date="' + first + '"]').checked).toBe(false);
+        expect(host.querySelector('[data-mini-excel-date="' + second + '"]').checked).toBe(true);
+        expect(applyPlan).not.toHaveBeenCalled();
+        host.querySelector('[data-mini-action="excel-select-all"]').click();
+        expect(host.querySelector('[data-mini-excel-date="' + first + '"]').checked).toBe(true);
+        host.querySelector('[data-mini-action="excel-select-changes"]').click();
+        host.querySelector('[data-mini-action="excel-dates-continue"]').click();
+        expect(modal.connectedReviewDate()).toBe(second);
+        host.querySelector('[data-mini-action="accept-automatic"]').click();
+        await modal.applyAndAdvanceRevisiones();
+        expect(applyPlan).toHaveBeenCalledTimes(1);
+        expect(applyPlan.mock.calls[0][0].writes.map(w=>w.key)).toEqual(['b-' + second]);
+        expect(host.textContent).toMatch(/Días iguales sin cambios: 1/);
+    } finally { cleanup(); }
+});
+
+test('una nómina cerrada queda deshabilitada y no puede activarse con seleccionar todos', async () => {
+    const { host, modal, applyPlan, cleanup } = setupExcelModal({}, {
+        guardRevisionesExcel:async()=>({employees,positions,closedDates:[first]})
+    });
+    try {
+        await modal.openRevisionesExcel(excelFile);
+        expect(host.querySelector('[data-mini-excel-date-row="' + first + '"]').textContent).toMatch(/Nómina cerrada/);
+        host.querySelector('[data-mini-action="excel-select-all"]').click();
+        expect(host.querySelector('[data-mini-excel-date="' + first + '"]').disabled).toBe(true);
+        expect(host.querySelector('[data-mini-excel-date="' + first + '"]').checked).toBe(false);
+        host.querySelector('[data-mini-action="excel-select-none"]').click();
+        host.querySelector('[data-mini-action="excel-dates-continue"]').click();
+        expect(host.textContent).toMatch(/Días pendientes\/no seleccionados: 19\/12\/2026, 20\/12\/2026/);
+        expect(applyPlan).not.toHaveBeenCalled();
+    } finally { cleanup(); }
+});
+
+test('dejar una fila en conflicto pendiente conserva el registro y aplica el resto del día', async () => {
+    const roster = [...employees, { id:'b', number:'040', name:'Benito', positions:['operador'] }].map(e=>({...e,projectId:'obra'}));
+    const scope = {enabled:true,projectId:'obra',defaultProjectId:'otra'};
+    const key = 'a-' + first;
+    const attendance = {[key]:{employeeId:'a',date:first,present:true,projectId:'otra',hoursWorked:9,overtimeHours:0,selectedPosition:'operador'}};
+    const {host, modal, applyPlan, cleanup} = setupExcelModal(attendance, {
+        entityScope:scope, guardRevisionesExcel:async({plan})=>{
+            assertRevisionesWriteScope(plan,{employees:roster,attendance,scope}); return {employees:roster,positions};
+        }
+    }, fixture({firstHours:[8,3],secondOnFirst:true}));
+    try {
+        await modal.openRevisionesExcel(excelFile);
+        expect(host.textContent).toMatch(/1 de otra obra/);
+        host.querySelector('[data-mini-action="excel-dates-continue"]').click();
+        const defer = host.querySelector('[data-mini-action="excel-defer-row"]');
+        expect(defer).not.toBeNull();
+        defer.click();
+        expect(modal.draft.rows[0].excluded).toBe(true);
+        expect(applyPlan).not.toHaveBeenCalled();
+        host.querySelector('[data-mini-action="accept-automatic"]').click();
+        await modal.applyAndAdvanceRevisiones();
+        expect(applyPlan.mock.calls[0][0].writes.map(w=>w.key)).toEqual(['b-' + first]);
+        expect(attendance[key].projectId).toBe('otra');
+        expect(host.textContent).toMatch(/Jornadas dejadas pendientes: 1.*N.º 002/);
+    } finally { cleanup(); }
+});
+
+test('dejar un día pendiente avanza al siguiente sin escribir ni cuenta como aplicado', async () => {
+    const roster = [...employees, {id:'b',number:'040',name:'Benito',positions:['operador']}];
+    const {host, modal, applyPlan, cleanup} = setupExcelModal({}, {
+        guardRevisionesExcel:async()=>({employees:roster,positions})
+    });
+    try {
+        await modal.openRevisionesExcel(excelFile);
+        host.querySelector('[data-mini-action="excel-dates-continue"]').click();
+        host.querySelector('[data-mini-action="excel-defer-day"]').click();
+        expect(modal.connectedReviewDate()).toBe(second);
+        expect(applyPlan).not.toHaveBeenCalled();
+        host.querySelector('[data-mini-action="accept-automatic"]').click();
+        await modal.applyAndAdvanceRevisiones();
+        expect(applyPlan.mock.calls[0][0].date).toBe(second);
+        expect(host.textContent).toMatch(/Días pendientes\/no seleccionados: 19\/12\/2026/);
+    } finally { cleanup(); }
+});
+
+test('ignorar se registra aparte de pendiente y no modifica el empleado ignorado', async () => {
+    const roster = [...employees, {id:'b',number:'040',name:'Benito',positions:['operador']}];
+    const key='a-'+first;
+    const attendance = {[key]:{employeeId:'a',date:first,projectId:'obra',present:true,hoursWorked:9,overtimeHours:0,selectedPosition:'operador'}};
+    const {host,modal,applyPlan,cleanup}=setupExcelModal(attendance,{
+        entityScope:{enabled:true,projectId:'obra',defaultProjectId:'otra'},
+        guardRevisionesExcel:async()=>({employees:roster,positions}),confirmIgnore:()=>true
+    },fixture({firstHours:[8,3],secondOnFirst:true}));
+    try {
+        await modal.openRevisionesExcel(excelFile);
+        host.querySelector('[data-mini-action="excel-dates-continue"]').click();
+        const item=modal.attentionReviewItems()[0];
+        modal.requestIgnoreReviewUnit(item);
+        await Promise.resolve();
+        expect(modal.draft.rows[0].excluded).toBe(true);
+        host.querySelector('[data-mini-action="accept-automatic"]').click();
+        await modal.applyAndAdvanceRevisiones();
+        expect(applyPlan.mock.calls[0][0].writes.map(w=>w.key)).toEqual(['b-'+first]);
+        expect(host.textContent).toMatch(/Jornadas ignoradas: 1.*N.º 002/);
+        expect(host.textContent).not.toMatch(/Jornadas dejadas pendientes/);
+    } finally {cleanup();}
 });

@@ -4240,3 +4240,61 @@
     white-space: normal !important;
     padding-block: 8px !important;
 }
+
+/* Excel: select dates before entering the shared reconciler. */
+.mini-import-excel-date-toolbar, .mini-import-excel-row-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+.mini-import-excel-date-toolbar { margin-block: 12px; }
+.mini-import-excel-date-list { display: grid; gap: 8px; margin-block: 12px; }
+.mini-import-excel-date-row {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 12px;
+    min-height: 56px;
+    padding: 10px 12px;
+    border: 1px solid var(--mini-border);
+    border-radius: 10px;
+    cursor: pointer;
+}
+.mini-import-excel-date-row input { width: 20px; height: 20px; accent-color: var(--mini-accent); }
+.mini-import-excel-date-row input:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.mini-import-excel-date-copy { display: grid; gap: 4px; min-width: 0; }
+.mini-import-excel-date-copy small { color: var(--mini-text-dim); overflow-wrap: anywhere; }
+.mini-import-excel-date-row .mini-import-status-badge { white-space: normal; }
+.mini-import-excel-day-tools { display: flex; justify-content: flex-end; padding: 6px 14px; }
+.mini-import-excel-day-tools button, .mini-import-excel-date-toolbar button, .mini-import-excel-row-actions button {
+    min-height: 44px; height: auto; max-width: 100%; white-space: normal;
+}
+@media (max-width: 420px) {
+    .mini-import-excel-date-row { gap: 8px; grid-template-columns: auto minmax(0, 1fr); }
+    .mini-import-excel-date-row .mini-import-status-badge { grid-column: 2; justify-self: start; }
+}
+
+/* Keep the selection footer outside its scrolling checklist. A sticky footer
+   inside the outer modal can otherwise sit on top of the last date on mobile. */
+.mini-import-excel-dates {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    max-height: min(80vh, 760px);
+    max-height: min(80dvh, 760px);
+}
+.mini-import-excel-dates > .mini-import-content-gutter {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+}
+.mini-import-excel-dates > .mini-import-topbar,
+.mini-import-excel-dates > .mini-import-excel-footer {
+    flex: 0 0 auto;
+}
+.mini-import-excel-dates > .mini-import-excel-footer {
+    position: static;
+    margin-top: 0;
+}

@@ -31,6 +31,24 @@ window.draw=(view='consolidation',profile=true)=>{
  }
  modal.open();
 };
+window.drawExcel=()=>{
+ window.modal?.close();
+ const dates=[date,'2026-10-22','2026-10-23'];
+ const scope={enabled:true,projectId:project,defaultProjectId:'another'};
+ const attendance={
+  ['emp-0-'+dates[0]]:{employeeId:'emp-0',date:dates[0],projectId:project,hoursWorked:8,overtimeHours:0,present:true,selectedPosition:'pos'},
+  ['emp-1-'+dates[1]]:{employeeId:'emp-1',date:dates[1],projectId:'another',hoursWorked:9,overtimeHours:0,present:true,selectedPosition:'pos'}
+ };
+ const items=[[0,0],[1,1],[2,1],[3,2]].map(([i,d])=>({
+  id:'excel-'+i,saEmployeeId:'emp-'+i,displayNumber:String(i+1),displayName:employees[i].name,
+  workDate:dates[d],normalHours:8,overtimeHours:0,sources:[]
+ }));
+ window.excelWrites=[];
+ const modal=new MiniAttendanceImportModal({employees,positions,attendance,saProjectId:project,entityScope:scope,
+  importMode:'document',proposedDate:date,guardRevisionesExcel:async()=>({employees,positions}),
+  confirmImportDates:()=>true,applyPlan:async plan=>{window.excelWrites.push(...plan.writes.map(w=>w.key));return {appliedCount:plan.writes.length,keptCount:plan.keptKeys.length};}});
+ window.modal=modal;modal.open();modal.prepareRevisionesDateSelection({fromRevisionesExcel:true,sourceProjectId:project,saProjectId:project,items,sumRevisionesOvertime:true});
+};
 window.draw();window.ready=true;
 </script></body></html>`;
 (async()=>{
@@ -162,12 +180,56 @@ window.draw();window.ready=true;
     modal.showFinalSummary();
    });
    await page.waitForSelector('.mini-import-excel-footer-actions');
+   // The modal enters at scale(.9). Measure the final CSS geometry after
+   // its opening transform, not a transient scaled-down frame.
+   await page.waitForFunction(()=>{
+    const shell=window.modal.modal?.element?.querySelector('[data-modal-container]');
+    if(!shell || !shell.classList.contains('modal-visible')) return false;
+    const transform=getComputedStyle(shell).transform;
+    return !shell.getAnimations().some(animation=>animation.playState==='running') &&
+     (transform==='none'||Math.abs(new DOMMatrixReadOnly(transform).a-1)<.001);
+   });
    const layout=await page.$eval('.mini-import-excel-footer-actions',el=>{
     const r=el.getBoundingClientRect(),b=el.lastElementChild.getBoundingClientRect();
     return {right:r.right,buttonRight:b.right,height:b.height,width:r.width};
    });
    assert.ok(Math.abs(layout.right-layout.buttonRight)<=1 && layout.height>=44,`Botón sin alinear a ${width}: ${JSON.stringify(layout)}`);
    console.log('PASS '+width+'px: Aplicar y continuar al extremo derecho');
+  }
+  for(const width of [1280,390,320]) {
+   phase='selector Excel '+width+'px';
+   await page.setViewport({width,height:900});await page.evaluate(()=>window.drawExcel());
+   await page.waitForSelector('[data-mini-excel-date-row]');
+   await page.waitForFunction(()=>{
+    const shell=window.modal.modal?.element?.querySelector('[data-modal-container]');
+    return shell?.classList.contains('modal-visible') && !shell.getAnimations().some(a=>a.playState==='running');
+   });
+   const selection=await page.$$eval('[data-mini-excel-date-row]',els=>els.map(el=>{
+    const r=el.getBoundingClientRect();return {text:el.textContent,checked:el.querySelector('input').checked,overflow:el.scrollWidth>el.clientWidth+1,height:r.height};
+   }));
+   assert.equal(selection.length,3);
+   assert.match(selection[0].text,/Coincide/);assert.equal(selection[0].checked,false);
+   assert.match(selection[1].text,/1 de otra obra/);assert.equal(selection[1].checked,true);
+   assert.ok(selection.every(row=>!row.overflow&&row.height>=44),JSON.stringify(selection));
+   const lastDate='[data-mini-excel-date="2026-10-23"]';
+   await page.$eval(lastDate,el=>el.scrollIntoView({block:'center'}));
+   assert.equal(await page.$eval(lastDate,el=>{
+    const r=el.getBoundingClientRect(),hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
+    return hit===el||el.closest('label')?.contains(hit);
+   }),true,'El pie no debe tapar la última fecha');
+   await page.locator(lastDate).click();
+   assert.equal(await page.$eval(lastDate,el=>el.checked),false);
+   await page.locator('[data-mini-action="excel-dates-continue"]').click();
+   await page.locator('[data-mini-action="open-detailed-table"]').click();
+   await page.waitForSelector('[data-mini-action="excel-defer-row"]',{visible:true});
+   await page.locator('[data-mini-action="excel-defer-row"]').click();
+   await page.locator('[data-mini-action="accept-automatic"]').click();
+   assert.ok((await page.$eval('[data-mini-action="apply"]',el=>el.textContent)).includes('finalizar'));
+   await page.locator('[data-mini-action="apply"]').click();
+   await page.waitForFunction(()=>window.excelWrites.length===1 && window.modal.stage==='paste');
+   assert.deepEqual(await page.evaluate(()=>window.excelWrites),['emp-2-2026-10-22']);
+   assert.match(await page.$eval('.mini-attendance-import',el=>el.textContent),/Jornadas dejadas pendientes: 1/);
+   console.log('PASS '+width+'px: selección de fechas, omisión de una fila y confirmación del resto');
   }
   assert.deepEqual(errors,[],'Errores de ejecución');
  } finally {await browser?.close();await new Promise(resolve=>server.close(resolve));}

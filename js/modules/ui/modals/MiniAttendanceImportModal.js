@@ -1066,6 +1066,7 @@ export class MiniAttendanceImportModal {
             : this.stage === 'paste'
             ? (this.importMode === 'connected' ? this.renderConnected()
                 : this.importMode === 'document' ? this.renderDocument() : this.renderPaste())
+            : this.stage === 'excel-dates' ? this.renderRevisionesDateSelection()
             : this.stage === 'setup' ? this.renderSetup() : this.renderReview();
         if (this.isCrossProjectRevisiones()) {
             const { sourceProjectId, saProjectId } = this.connectedReview.consolidation;
@@ -1298,7 +1299,7 @@ export class MiniAttendanceImportModal {
             this.employees = scoped.employees;
             this.positions = scoped.positions;
             this.excelStatus = '';
-            this.beginConnectedDayReview({ ...consolidation, sumRevisionesOvertime });
+            this.prepareRevisionesDateSelection({ ...consolidation, sumRevisionesOvertime }, scoped.closedDates || []);
         } catch (error) {
             if (this.host === host) this.excelStatus = error?.message || 'No se pudo leer el Excel de Revisiones.';
         } finally {
@@ -1308,6 +1309,134 @@ export class MiniAttendanceImportModal {
                 if (this.stage === 'paste') this.host.querySelector('[data-mini-action="choose-excel"]')?.focus();
             }
         }
+    }
+
+    prepareRevisionesDateSelection(consolidation, closedDates = []) {
+        if (this.getRevisionesAttendance) this.attendance = this.getRevisionesAttendance();
+        const employees = toRaw(this.employees), positions = toRaw(this.positions);
+        const attendance = toRaw(this.attendance);
+        const byDate = new Map();
+        for (const item of consolidation.items) {
+            if (!byDate.has(item.workDate)) byDate.set(item.workDate, []);
+            byDate.get(item.workDate).push(item);
+        }
+        const dates = [...byDate.keys()].sort();
+        const closed = new Set(closedDates);
+        const overview = dates.map(date => {
+            const draft = createMiniAttendanceDraftFromConsolidatedDay({
+                date, items: byDate.get(date), employees, attendance, regularLimit: this.regularLimit,
+                preserveHourSplit: true, sumRevisionesOvertime: consolidation.sumRevisionesOvertime === true
+            });
+            const plan = createMiniAttendanceConflictPlan(draft, attendance, {
+                positions, canKeepIdenticalRevisiones: record => entityInScope(record, this.entityScope),
+                normalizeEqualRevisiones: consolidation.sumRevisionesOvertime === true
+            });
+            const view = buildMiniAttendanceReviewViewModel({ draft, conflictPlan: plan, employees, positions });
+            const safe = new Set(view.safeBulkSourceIndexes);
+            const equal = plan.rows.filter(row => row.keptIdentical).length;
+            const blocked = plan.rows.filter(row => row.existing?.record &&
+                !entityInScope(row.existing.record, this.entityScope)).length;
+            const conflicts = plan.rows.filter(row => !row.keptIdentical && !row.autoNormalizedEqualTotal &&
+                (row.existing?.record && !entityInScope(row.existing.record, this.entityScope) ||
+                    !row.sourceIndexes.every(index => safe.has(index)))).length;
+            return { date, count: plan.rows.length, equal, blocked, conflicts, closed: closed.has(date),
+                identical: !plan.hasBlockingIssues && plan.rows.every(row => row.keptIdentical) };
+        });
+        this.connectedReview = { consolidation, dates, overview, appliedDates: new Set(), skippedDates: new Set(),
+            selectedDates: new Set(overview.filter(day => !day.identical && !day.closed).map(day => day.date)), index: 0 };
+        this.stage = 'excel-dates';
+        this.render();
+    }
+
+    renderRevisionesDateSelection() {
+        const section = element('section', null, { className: 'mini-import-excel-dates' });
+        const review = this.connectedReview;
+        section.append(renderTopbar(2, 4, 'Importar asistencia desde Mini', 'Excel de Revisiones · Selección de fechas', 'FECHAS', () => this.close()));
+        const content = element('div', null, { className: 'mini-import-content-gutter' });
+        const overview = review.overview;
+        const selected = review.selectedDates;
+        const equal = overview.filter(day => day.identical).length;
+        const attention = overview.filter(day => day.conflicts || day.closed).length;
+        content.append(element('h3', '¿Qué días quieres importar?'),
+            element('p', 'Comparamos las jornadas del archivo con SA. Los días iguales quedan desmarcados; los que tienen cambios se seleccionan. Las celdas vacías no modifican asistencia.', { className: 'mini-import-help' }));
+        const stats = element('div', null, { className: 'mini-import-summary-cards' });
+        for (const [label, value] of [['En el Excel', overview.length], ['Coinciden', equal], ['Con cambios', overview.length-equal], ['Requieren atención', attention]]) {
+            const card = element('div'); card.append(element('span', label), element('strong', String(value))); stats.append(card);
+        }
+        content.append(stats);
+        const toolbar = element('div', null, { className: 'mini-import-excel-date-toolbar' });
+        const choices = [
+            ['Solo con cambios', 'excel-select-changes', day => !day.identical && !day.closed],
+            ['Seleccionar todos', 'excel-select-all', day => !day.closed],
+            ['Deseleccionar todos', 'excel-select-none', () => false]
+        ];
+        for (const [label, action, filter] of choices) {
+            const button = actionButton(label, action); button.classList.add('mini-import-action-secondary');
+            button.addEventListener('click', () => { review.selectedDates = new Set(overview.filter(filter).map(day => day.date)); this.render(); });
+            toolbar.append(button);
+        }
+        content.append(toolbar);
+        const list = element('div', null, { className: 'mini-import-excel-date-list' });
+        for (const day of overview) {
+            const row = element('label', null, { className: 'mini-import-excel-date-row', dataset: { miniExcelDateRow: day.date } });
+            const checkbox = element('input', null, { type: 'checkbox', id: 'mini-excel-date-' + day.date,
+                checked: selected.has(day.date), disabled: day.closed, dataset: { miniExcelDate: day.date } });
+            checkbox.addEventListener('change', () => {
+                if (checkbox.checked) selected.add(day.date); else selected.delete(day.date);
+                const scrollTop = content.scrollTop;
+                this.render();
+                const nextContent = this.host?.querySelector('.mini-import-excel-dates > .mini-import-content-gutter');
+                if (nextContent) nextContent.scrollTop = scrollTop;
+                this.host?.querySelector('#mini-excel-date-' + day.date)?.focus({ preventScroll: true });
+            });
+            const copy = element('span', null, { className: 'mini-import-excel-date-copy' });
+            copy.append(element('strong', displayDate(day.date)), element('small',
+                day.count + ' jornadas · ' + day.equal + ' iguales' + (day.conflicts ? ' · ' + day.conflicts + ' por revisar' : '') +
+                (day.blocked ? ' · ' + day.blocked + ' de otra obra' : '')));
+            const status = day.closed ? 'Nómina cerrada' : day.identical ? 'Coincide' : day.conflicts ? 'Revisar' : 'Con cambios';
+            const badge = element('span', status, { className: 'mini-import-status-badge ' + (day.closed || day.conflicts ? 'is-warning' : day.identical ? 'is-resolved' : 'is-caution') });
+            row.append(checkbox, copy, badge); list.append(row);
+        }
+        content.append(list);
+        const footer = element('div', null, { className: 'mini-import-footer mini-import-excel-footer' });
+        footer.append(element('p', selected.size + ' de ' + overview.length + ' días seleccionados. Los demás no se modificarán.', { className: 'mini-import-help', role: 'status' }));
+        const actions = element('div', null, { className: 'mini-import-excel-footer-actions' });
+        const back = actionButton('Volver', 'excel-dates-back'); back.classList.add('mini-import-action-secondary');
+        back.addEventListener('click', () => this.closeRevisionesExcel());
+        const go = actionButton(selected.size ? 'Revisar ' + selected.size + (selected.size === 1 ? ' día' : ' días') : 'Finalizar sin importar', 'excel-dates-continue');
+        go.classList.add('mini-import-action-primary');
+        go.addEventListener('click', () => this.startSelectedRevisionesDates());
+        actions.append(back, go); footer.append(actions); section.append(content, footer);
+        return section;
+    }
+
+    startSelectedRevisionesDates() {
+        const review = this.connectedReview;
+        if (this.stage !== 'excel-dates' || !review?.overview) return;
+        const dates = review.overview.filter(day => review.selectedDates.has(day.date) && !day.closed).map(day => day.date);
+        try { this.assertCrossProjectRevisionesEnabled(review.consolidation); }
+        catch (error) { this.closeRevisionesExcel(error.message); return; }
+        review.unselectedDates = review.overview.filter(day => !dates.includes(day.date) && (!day.identical || day.closed)).map(day => day.date);
+        review.identicalDates = review.overview.filter(day => !dates.includes(day.date) && day.identical && !day.closed).map(day => day.date);
+        review.dates = dates;
+        review.index = 0;
+        this.connectedView = 'day-review';
+        if (!dates.length) { this.completeConnectedDayReview(); return; }
+        this.loadConnectedReviewDay();
+        this.resetReviewViewport();
+    }
+
+    deferRevisionesDay() {
+        const review = this.connectedReview;
+        const date = this.connectedReviewDate();
+        if (!review?.consolidation.fromRevisionesExcel || !date ||
+            ['pending', 'success'].includes(this.applyStatus) || this.confirmingImportDates) return;
+        review.deferredDates ??= new Set();
+        review.deferredDates.add(date);
+        this.excelDayNotice = displayDate(date) + ': día dejado pendiente, sin modificar SA.';
+        if (this.connectedReviewRemainingDates().length) this.nextConnectedReviewDay();
+        else this.completeConnectedDayReview();
+        this.resetReviewViewport();
     }
 
     closeRevisionesExcel(message = '') {
@@ -1445,7 +1574,15 @@ export class MiniAttendanceImportModal {
                 ? ` Jornadas omitidas por obra: ${omitted.length}. ${omittedLabels}${omitted.length > 5 ? ' y más (ver consola)' : ''}. No se modificaron.`
                 : '';
             if (omitted.length > 5) console.info('[Excel Revisiones] Jornadas omitidas por obra', omitted);
-            this.closeRevisionesExcel((count ? `Importación de Revisiones completada. Días revisados en SA: ${count}.` : 'El Excel no tiene cambios pendientes para SA.') + omissionText);
+            const deferred = [...new Set([...(review.unselectedDates || []), ...(review.deferredDates || [])])].sort();
+            const pendingRows = [...(review.deferredRows?.values() || [])];
+            const ignoredRows = [...(review.ignoredRows?.values() || [])];
+            if (pendingRows.length > 5 || ignoredRows.length > 5) console.info('[Excel Revisiones] Jornadas pendientes e ignoradas', { pendingRows, ignoredRows });
+            const pendingText = deferred.length ? ' Días pendientes/no seleccionados: ' + deferred.map(displayDate).join(', ') + '.' : '';
+            const rowText = pendingRows.length ? ' Jornadas dejadas pendientes: ' + pendingRows.length + ' (' + pendingRows.slice(0, 5).map(row => row.label + ' · ' + displayDate(row.date)).join(', ') + (pendingRows.length > 5 ? ' y más' : '') + '). Vuelve a importar el documento para revisarlas.' : '';
+            const ignoredText = ignoredRows.length ? ' Jornadas ignoradas: ' + ignoredRows.length + ' (' + ignoredRows.slice(0, 5).map(row => row.label + ' · ' + displayDate(row.date)).join(', ') + (ignoredRows.length > 5 ? ' y más (ver consola)' : '') + ').' : '';
+            const identicalText = review.identicalDates?.length ? ' Días iguales sin cambios: ' + review.identicalDates.length + '.' : '';
+            this.closeRevisionesExcel((count ? `Importación de Revisiones completada. Días revisados en SA: ${count}.` : 'No se guardaron jornadas de este documento.') + identicalText + pendingText + rowText + ignoredText + omissionText);
             return;
         }
         const drafts = this.savedDrafts.filter(draft => this.selectedDraftIds.has(draft.submissionId));
@@ -4442,7 +4579,16 @@ export class MiniAttendanceImportModal {
         }
     }
 
-    ignoreReviewUnit(item) {
+    ignoreReviewUnit(item, { pending = false } = {}) {
+        const review = this.connectedReview;
+        if (review?.consolidation.fromRevisionesExcel && !pending) {
+            review.ignoredRows ??= new Map();
+            for (const sourceIndex of item.sourceIndexes) {
+                const source = this.draft.rows[sourceIndex]?.sourceRow;
+                const date = this.connectedReviewDate();
+                if (source) review.ignoredRows.set(date + ':' + sourceIndex, { date, label: 'N.º ' + source.rawNumber });
+            }
+        }
         item.sourceIndexes.forEach(sourceIndex => {
             this.draft = excludeMiniAttendanceDraftRow(this.draft, sourceIndex);
         });
@@ -4450,7 +4596,7 @@ export class MiniAttendanceImportModal {
         this.rebuildConflictPlan();
         const occurrence = item.occurrences[0];
         window.showNotification?.(
-            `${occurrence?.number} · ${occurrence?.name} fue excluido de esta importación.`,
+            `${occurrence?.number} · ${occurrence?.name} ${pending ? 'quedó pendiente en este documento; SA no se modificó.' : 'fue excluido de esta importación.'}`,
             'info'
         );
         if (this.individualReviewMode === 'single') {
@@ -4462,11 +4608,31 @@ export class MiniAttendanceImportModal {
         this.resetReviewViewport();
     }
 
+    deferRevisionesUnit(item) {
+        const review = this.connectedReview;
+        if (!review?.consolidation.fromRevisionesExcel || ['pending', 'success'].includes(this.applyStatus) || this.confirmingImportDates) return;
+        const date = this.connectedReviewDate();
+        const current = this.buildReviewView().items.find(candidate => this.reviewItemKey(candidate) === this.reviewItemKey(item));
+        if (!current || current.confirmed) return;
+        review.deferredRows ??= new Map();
+        for (const sourceIndex of current.sourceIndexes) {
+            const source = this.draft.rows[sourceIndex]?.sourceRow;
+            if (source) review.deferredRows.set(date + ':' + sourceIndex, { date, label: 'N.º ' + source.rawNumber });
+        }
+        this.ignoreReviewUnit(current, { pending: true });
+    }
+
     requestIgnoreReviewUnit(item) {
         const occurrence = item.occurrences[0] || {};
         const message = `${occurrence.number} · ${occurrence.name} se excluirá únicamente ` +
             'de esta importación y no modificará la asistencia de SA. ¿Deseas continuar?';
-        const proceed = () => this.ignoreReviewUnit(item);
+        const review = this.connectedReview, date = this.connectedReviewDate();
+        const proceed = () => {
+            if (review?.consolidation.fromRevisionesExcel &&
+                (this.connectedReview !== review || this.connectedReviewDate() !== date ||
+                    ['pending', 'success'].includes(this.applyStatus))) return;
+            this.ignoreReviewUnit(item);
+        };
         if (typeof this.confirmIgnore === 'function') {
             Promise.resolve(this.confirmIgnore({ item, message })).then(confirmed => {
                 if (confirmed) proceed();
@@ -4475,7 +4641,7 @@ export class MiniAttendanceImportModal {
         }
         if (window.showConfirm) {
             window.showConfirm({
-                title: 'Empleado no registrado',
+                title: review?.consolidation.fromRevisionesExcel ? 'Ignorar jornada' : 'Empleado no registrado',
                 message,
                 confirmText: 'Ignorar y continuar',
                 cancelText: 'Volver',
@@ -5032,6 +5198,14 @@ export class MiniAttendanceImportModal {
             style: 'display: none;'
         });
         section.append(modeEl);
+        if (this.connectedReview?.consolidation.fromRevisionesExcel) {
+            const tools = element('div', null, { className: 'mini-import-excel-day-tools' });
+            const defer = actionButton('Dejar día pendiente', 'excel-defer-day', ['pending', 'success'].includes(this.applyStatus) || this.confirmingImportDates);
+            defer.classList.add('mini-import-action-secondary');
+            defer.title = 'No guardar ninguna jornada de este día; continuar con los demás.';
+            defer.addEventListener('click', () => this.deferRevisionesDay());
+            tools.append(defer); section.append(tools);
+        }
 
         const view = this.buildReviewView();
         if (this.reviewStep === 'summary') {
@@ -5454,6 +5628,14 @@ export class MiniAttendanceImportModal {
                 status.append(element('small', item.nextAction));
             }
             const hours = this.renderAttentionHoursChoice(item);
+            const actionGroup = element('div', null, { className: 'mini-import-excel-row-actions' });
+            actionGroup.append(action);
+            if (this.connectedReview?.consolidation.fromRevisionesExcel && !item.confirmed) {
+                const defer = actionButton('Dejar pendiente', 'excel-defer-row');
+                defer.classList.add('mini-import-action-secondary');
+                defer.addEventListener('click', () => this.deferRevisionesUnit(item));
+                actionGroup.append(defer);
+            }
             const values = [
                 `${occurrence.number} · ${occurrence.name}`,
                 item.employee
@@ -5461,7 +5643,7 @@ export class MiniAttendanceImportModal {
                     : 'Sin coincidencia',
                 hours,
                 status,
-                action
+                this.connectedReview?.consolidation.fromRevisionesExcel ? actionGroup : action
             ];
             values.forEach((value, index) => {
                 const cell = element('td', null, { dataset: { label: labels[index] } });
@@ -6402,6 +6584,12 @@ export class MiniAttendanceImportModal {
             className: 'mini-import-unit-actions'
         });
         actions.append(confirm, ignore);
+        if (this.connectedReview?.consolidation.fromRevisionesExcel && !model.confirmed) {
+            const defer = actionButton('Dejar pendiente', 'excel-defer-row');
+            defer.classList.add('mini-import-action-secondary');
+            defer.addEventListener('click', () => this.deferRevisionesUnit(model));
+            actions.append(defer);
+        }
         const textGroup = model.confirmed ? null : this.getTextProfileGroup(model);
         if (textGroup) {
             const count = textGroup.proposal.employees.length;

@@ -1,6 +1,7 @@
 // Release logic: pure data and injected IO, without browser globals.
-const APP_VERSION = '1.7.214';
+const APP_VERSION = '1.7.215';
 const CHANGELOG = [
+    { version: '1.7.215', date: '2026-12-22', title: 'Elegir días antes de importar Revisiones', items: ['El Excel muestra las fechas con cambios, iguales o con conflictos antes de revisar. Selecciona los días que quieras importar y deja jornadas o días pendientes sin modificar SA. El resumen identifica las omisiones.'] },
     { version: '1.7.214', date: '2026-12-22', title: 'Continuar cuando una jornada pertenece a otra obra', items: ['El importador de Revisiones avisa antes de revisar las jornadas de otra obra y permite excluir únicamente las afectadas, sin alterar su historial ni saltar la confirmación final.'] },
     { version: '1.7.213', date: '2026-12-22', title: 'Coincidencias según las horas que muestra SA', items: ['La suma automática usa las horas por cargo mostradas en SA, incluso si el total interno antiguo quedó desactualizado. Conserva cargos históricos válidos y explica por qué una coincidencia excepcional requiere revisión.'] },
     { version: '1.7.212', date: '2026-12-22', title: 'Coincidencias de horas automáticas', items: ['Al sumar extras a normales en Documento, SA prepara automáticamente las jornadas fiables de igual total sin pedir elegir la fuente en cada empleado. Las diferencias en el total siguen en revisión.'] },
