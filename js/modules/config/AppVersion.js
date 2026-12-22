@@ -1,6 +1,7 @@
 // Release logic: pure data and injected IO, without browser globals.
-const APP_VERSION = '1.7.228';
+const APP_VERSION = '1.7.229';
 const FULL_CHANGELOG = [
+    { version: '1.7.229', date: '2026-12-22', title: 'Conciliación de días sin marca de Revisiones', items: ['Si una ficha tiene 0, null o vacío en el Excel y SA tiene horas, se exige elegir entre conservar SA o registrar ausencia. Los vacíos se identifican por separado porque pueden ser jornadas pendientes; no se borran horas en lote. Los días sin horas en ambos sistemas permanecen visibles en el resumen sin guardar.'] },
     { version: '1.7.228', date: '2026-12-22', title: 'Ausencias y celdas vacías del Excel', items: ['Un cero confirmado frente a horas de SA requiere elegir qué asistencia conservar. Si se acepta la ausencia, SA guarda 0 h sin asignar cargo. El resumen muestra también ausencias que ya coinciden y celdas vacías sin modificar SA; vuelve a exportar desde Revisiones actualizado.'] },
     { version: '1.7.227', date: '2026-12-22', title: 'Antes y después de las horas en el resumen', items: ['La columna SA muestra 8 h → 11 h, o 8+3 h → 11 h, solo cuando la jornada cambia. Las filas que no cambian mantienen una única cifra, y las jornadas nuevas indican que no había una marca anterior.'] },
     { version: '1.7.226', date: '2026-12-22', title: 'Desglose de normales y extras en el resumen', items: ['El resumen presenta 8+3 h cuando quedan horas extra separadas y 11 h si todas se guardan como normales. Los totales muestran el desglose cuando corresponde, la diferencia sigue calculándose con las horas totales y las ediciones manuales se reflejan inmediatamente.'] },

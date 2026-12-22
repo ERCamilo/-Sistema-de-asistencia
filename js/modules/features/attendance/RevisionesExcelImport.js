@@ -66,7 +66,9 @@ export function readRevisionesAttendanceWorkbook(workbook, expectedProject, { al
             const itemKey = key(id, date);
             const hours = cell(grid, ri, i + 3);
             const part = details.get(itemKey);
-            if (hours == null && !part) continue;
+            const blank = hours == null || (typeof hours === 'string' &&
+                (hours.trim() === '' || hours.trim().toLowerCase() === 'null'));
+            if (blank && !part) continue;
             if (!part || !amount(hours) || number !== part.displayNumber ||
                 Math.round(hours * 100) !== Math.round((part.normalHours + part.overtimeHours) * 100)) invalid();
             details.delete(itemKey);
@@ -78,8 +80,8 @@ export function readRevisionesAttendanceWorkbook(workbook, expectedProject, { al
         }
     }
     if (details.size) invalid();
-    if (!items.length) throw new Error('El Excel no contiene jornadas revisadas para importar.');
-    return { saProjectId: expectedProject, sourceProjectId: project, items, roster, fromRevisionesExcel: true };
+    if (!roster.length) throw new Error('El Excel no contiene fichas para importar.');
+    return { saProjectId: expectedProject, sourceProjectId: project, items, roster, dates, fromRevisionesExcel: true };
 }
 
 

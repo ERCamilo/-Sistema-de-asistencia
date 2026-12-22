@@ -1,6 +1,14 @@
 {
-  "version": "1.7.228",
+  "version": "1.7.229",
   "changelog": [
+    {
+      "version": "1.7.229",
+      "date": "2026-12-22",
+      "title": "Conciliación de días sin marca de Revisiones",
+      "items": [
+        "Si una ficha tiene 0, null o vacío en el Excel y SA tiene horas, se exige elegir entre conservar SA o registrar ausencia. Los vacíos se identifican por separado porque pueden ser jornadas pendientes; no se borran horas en lote. Los días sin horas en ambos sistemas permanecen visibles en el resumen sin guardar."
+      ]
+    },
     {
       "version": "1.7.228",
       "date": "2026-12-22",
@@ -934,16 +942,6 @@
         "Elige en General la revisión guiada o la comparación con SA, tanto para texto pegado como para Mini conectados.",
         "Resuelve identidades, duplicados y distribuciones por cargo en la revisión individual sin perder el reporte original.",
         "Los selectores y las acciones de vincular o registrar personal se acomodan al espacio disponible en escritorio y móvil."
-      ]
-    },
-    {
-      "version": "1.7.94",
-      "date": "2026-10-21",
-      "title": "Tus obras, de un vistazo",
-      "items": [
-        "Abre el menú de obras desde su nombre en el encabezado.",
-        "Consulta empleados, posiciones, préstamos y otros registros por obra.",
-        "Borra obras vacías con confirmación y comprobación de datos antes de guardar."
       ]
     }
   ]

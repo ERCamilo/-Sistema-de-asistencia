@@ -506,7 +506,8 @@ export function createMiniAttendanceDraftFromConsolidatedDay({
         const sourceRow = {
             rawNumber: String(item.displayNumber || employee?.number || ''),
             rawName: String(item.displayName || employee?.name || ''),
-            rawHours: String(totalHours),
+            rawHours: item.sourceBlank ? '' : String(totalHours),
+            ...(item.sourceBlank ? {sourceBlank:true, sourceEmployeeId:item.sourceEmployeeId || item.saEmployeeId} : {}),
             totalHours,
             sourceSpan: null,
             rawFragment: '',
@@ -1066,6 +1067,7 @@ function importedRecord(row, date, { mergeOvertimeIntoNormal = false, source = '
         positionHours,
         miniImportAudit: {
             source,
+            ...(row.sourceRows?.some(sourceRow => sourceRow.sourceBlank) ? {originalBlank:true} : {}),
             original: { ...original },
             applied,
             differenceHours: applied.totalHours - original.totalHours,

@@ -82,7 +82,7 @@ window.drawExcelZero=()=>{
  window.modal?.close();
  const scope={enabled:true,projectId:project,defaultProjectId:project};
  const attendance=Object.fromEntries([0,2].map(i=>['emp-'+i+'-'+date,{employeeId:'emp-'+i,date,projectId:project,hoursWorked:8,overtimeHours:0,present:true,selectedPosition:'pos'}]));
- const roster=employees.slice(0,3).map(e=>({saEmployeeId:e.id,displayNumber:e.number,displayName:e.name}));
+ const roster=employees.slice(0,4).map(e=>({saEmployeeId:e.id,displayNumber:e.number,displayName:e.name}));
  const items=roster.slice(0,2).map((e,i)=>({...e,id:'zero-'+i,workDate:date,normalHours:0,overtimeHours:0,sources:[]}));
  window.zeroWrites=[];
  const modal=new MiniAttendanceImportModal({employees,positions,attendance,saProjectId:project,entityScope:scope,
@@ -482,23 +482,31 @@ window.draw();window.ready=true;
    await page.locator('[data-mini-action="excel-dates-continue"]').click();
    await page.locator('[data-mini-action="accept-automatic"]').click();
    const confirm='[data-mini-action="confirm-unit"]';
-   await page.waitForSelector(confirm);
-   assert.equal(await page.$eval(confirm,el=>el.disabled),true);
-   assert.equal(await page.$('[data-mini-attendance-source]:checked'),null);
-   await page.locator('[data-mini-attendance-source][value="use_imported"]').click();
-   await page.$eval(confirm,el=>el.scrollIntoView({block:'center',inline:'nearest'}));
-   await page.waitForFunction(sel=>{const el=window.modal.host.querySelector(sel);if(!el||el.disabled)return false;const r=el.getBoundingClientRect();return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));},{timeout:10000},confirm);
-   await page.click(confirm);
+   async function selectAndConfirm(source){
+    await page.waitForSelector(confirm);
+    assert.equal(await page.$eval(confirm,el=>el.disabled),true);
+    assert.equal(await page.$('[data-mini-attendance-source]:checked'),null);
+    await page.locator('[data-mini-attendance-source][value="'+source+'"]').click();
+    await page.$eval(confirm,el=>el.scrollIntoView({block:'center',inline:'nearest'}));
+    await page.waitForFunction(sel=>{const el=window.modal.host.querySelector(sel);if(!el||el.disabled)return false;const r=el.getBoundingClientRect();return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));},{timeout:10000},confirm);
+    await page.click(confirm);
+   }
+   await selectAndConfirm('use_imported');
+   await page.waitForFunction(()=>window.modal.reviewStep==='individual'&&window.modal.host.textContent.includes('Puede ser un día sin marca'));
+   await selectAndConfirm(width===1024?'keep_existing':'use_imported');
    await page.waitForSelector('[data-mini-final-summary]');
    assert.equal(await page.$eval('[data-mini-summary-transition]',el=>el.textContent),'8 h→0 h');
    assert.match(await page.$eval('[data-mini-summary-non-write="zero"]',el=>el.textContent),/Ausencia · Sin cambios/);
-   assert.match(await page.$eval('[data-mini-summary-non-write="blank"]',el=>el.textContent),/Sin dato en Excel.*8 h/);
+   assert.match(await page.$eval('[data-mini-summary-non-write="blank"]',el=>el.textContent),/Sin dato en Excel/);
+   assert.match(await page.$eval('[data-mini-final-summary]',el=>el.textContent),width===1024?/Sin marca · Conservar SA/:/Ausencia confirmada desde vacío/);
    assert.equal(await page.evaluate(()=>window.zeroWrites.length),0);
    await page.waitForFunction(()=>!document.querySelector('[data-mini-day-review-completion]'),{timeout:5000});
    await page.locator('[data-mini-action="apply"]').click();
-   await page.waitForFunction(()=>window.zeroWrites.length===1);
-   const write=await page.evaluate(()=>window.zeroWrites[0]);assert.equal(write.record.present,false);assert.equal(write.record.hoursWorked,0);assert.deepEqual(write.record.positionHours,[]);
-   console.log('PASS '+width+'px: ausencia explícita, elección obligatoria, cero y blanco visibles, solo una escritura');
+   const count=width===1024?1:2;
+   await page.waitForFunction(n=>window.zeroWrites.length===n,{},count);
+   const writes=await page.evaluate(()=>window.zeroWrites);assert.equal(writes[0].record.present,false);assert.equal(writes[0].record.hoursWorked,0);assert.deepEqual(writes[0].record.positionHours,[]);
+   if(width===390)assert.equal(writes.find(w=>w.record.employeeId==='emp-2').record.miniImportAudit.originalBlank,true);
+   console.log('PASS '+width+'px: cero explícito y vacío requieren elección, resumen distingue ambos y vacío sin jornada no escribe');
   }
   assert.deepEqual(errors,[],'Errores de ejecución');
  } finally {await browser?.close();await new Promise(resolve=>server.close(resolve));}

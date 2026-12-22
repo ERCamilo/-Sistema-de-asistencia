@@ -387,6 +387,7 @@ export function buildMiniAttendanceReviewViewModel({
                 overtimeHours: entry.overtimeHours ?? 0
             })),
             decision: row.decision ? { ...row.decision } : null,
+            ...(draftRows.some(draftRow => draftRow.sourceRow.sourceBlank) ? {sourceBlank:true} : {}),
             ...(row.foreignExisting ? { foreignWorksite: true } : {}),
             ...(row.autoNormalizedEqualTotal ? {autoNormalizedEqualTotal:true,normalizationMode:row.normalizationMode} : {}),
             ...(row.keptIdentical ? {keptIdentical:true} : {}),
