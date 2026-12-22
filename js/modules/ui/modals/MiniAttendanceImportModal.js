@@ -10,6 +10,7 @@ import {
     buildMiniAttendanceApplyPlan,
     getMiniAttendanceDecisionHours,
     getMiniAttendanceExistingHours,
+    existingProjection,
     confirmMiniAttendanceDraftDate,
     createMiniAttendanceConflictPlan,
     createMiniAttendanceDraft,
@@ -911,7 +912,7 @@ export class MiniAttendanceImportModal {
         this.reviewStep = 'automatic';
         this.individualReviewKeys = [];
         if (this.connectedReview?.consolidation.fromRevisionesExcel &&
-            this.conflictPlan.rows.length && this.conflictPlan.rows.every(row => row.keptIdentical || row.autoNormalizedEqualTotal) &&
+            this.conflictPlan.rows.every(row => row.keptIdentical || row.autoNormalizedEqualTotal) &&
             !this.conflictPlan.hasBlockingIssues) {
             this.showFinalSummary();
             return;
@@ -961,7 +962,7 @@ export class MiniAttendanceImportModal {
     canContinue() {
         return Boolean(this.draft?.confirmedDate) &&
             this.draft.sourceBlockers.length === 0 &&
-            this.draft.rows.length > 0 &&
+            (this.draft.rows.length > 0 || !!this.connectedReview?.consolidation.fromRevisionesExcel) &&
             this.draft.rows.every(row => row.sourceRow.errors.length === 0);
     }
 
@@ -1432,7 +1433,7 @@ export class MiniAttendanceImportModal {
         const equal = overview.filter(day => day.identical).length;
         const attention = overview.filter(day => day.conflicts || day.closed).length;
         content.append(element('h3', '¿Qué días quieres importar?'),
-            element('p', 'Comparamos las jornadas del archivo con SA. Los días iguales quedan desmarcados; los que tienen cambios se seleccionan. Las celdas vacías no modifican asistencia.', { className: 'mini-import-help' }));
+            element('p', 'Comparamos las jornadas del archivo con SA. Los días iguales quedan desmarcados; los que tienen cambios se seleccionan. Las celdas vacías no modifican asistencia. Un 0 explícito se revisa si SA tiene horas. Los Excel anteriores a esta corrección pueden omitir ausencias; vuelve a exportarlos.', { className: 'mini-import-help' }));
         const stats = element('div', null, { className: 'mini-import-summary-cards' });
         for (const [label, value] of [['En el Excel', overview.length], ['Coinciden', equal], ['Con cambios', overview.length-equal], ['Requieren atención', attention]]) {
             const card = element('div'); card.append(element('span', label), element('strong', String(value))); stats.append(card);
@@ -1582,7 +1583,7 @@ export class MiniAttendanceImportModal {
     async loadRevisionesIdentityOverrides(consolidation) {
         const overrides = new Map();
         if (!this.aliasStore || !this.revisionesAliasScope(consolidation, '')) return overrides;
-        const unique = new Map(consolidation.items.map(item => [item.saEmployeeId, item]));
+        const unique = new Map([...(consolidation.roster || []), ...consolidation.items].map(item => [item.saEmployeeId, item]));
         const missing = [...unique.values()];
         // Bound concurrent IndexedDB lookups even on a large roster.
         for (let i = 0; i < missing.length; i += 32) {
@@ -1714,7 +1715,7 @@ export class MiniAttendanceImportModal {
             });
             // Un día sin nada que cambiar (solo «sin asistencia» sin registro en
             // SA) no requiere revisión.
-            if (this.draft.rows.length > 0) break;
+            if (this.draft.rows.length > 0 || review.consolidation.fromRevisionesExcel) break;
             review.skippedDates.add(date);
             review.index++;
         }
@@ -5509,7 +5510,10 @@ export class MiniAttendanceImportModal {
             totalHours <= 24;
         const decisionValid = model.existingBreakdown.length === 0 ||
             Boolean(selectedDecision);
-        const allocationRequirementMet = !requiresAllocation || allocationValid;
+        const explicitAbsence = selectedDecision === 'use_imported' &&
+            model.allocation.normalHours + model.allocation.overtimeHours === 0 &&
+            totalHours === 0 && container.dataset.miniManualAdjustment !== 'true';
+        const allocationRequirementMet = !requiresAllocation || allocationValid || explicitAbsence;
         const hasConflictingSourceHours = new Set(model.occurrences.map(occurrence =>
             occurrence.totalHours
         )).size > 1;
@@ -6495,6 +6499,34 @@ export class MiniAttendanceImportModal {
         if (saved) window.showNotification?.('Horas actualizadas en el resumen. Todavía no se guardaron en SA.', 'success');
     }
 
+    revisionesSummaryWithoutWrites() {
+        const review = this.connectedReview;
+        if (!review?.consolidation.fromRevisionesExcel || !review.consolidation.roster) return [];
+        const date = this.conflictPlan.date;
+        const byId = new Map(review.consolidation.items.filter(item => item.workDate === date)
+            .map(item => [item.saEmployeeId, item]));
+        const inDraft = new Set(this.draft.rows.map(row => row.consolidatedItemId));
+        return review.consolidation.roster.flatMap(source => {
+            const item = byId.get(source.saEmployeeId);
+            // Reviewed, deferred and omitted rows already have their own workflow.
+            if (item && inDraft.has(item.id)) return [];
+            const zero = !!item && item.normalHours + item.overtimeHours === 0;
+            if (item && !zero) return [];
+            const target = review.identityOverrides?.get(source.saEmployeeId) || source.saEmployeeId;
+            const employee = this.employees.find(candidate => candidate.id === target && entityInScope(candidate,this.entityScope));
+            const raw = employee && this.attendance[`${employee.id}-${date}`];
+            const record = raw && entityInScope(raw,this.entityScope) && raw.deletedAt == null ? raw : null;
+            const hours = record ? getMiniAttendanceExistingHours(existingProjection(record)) : null;
+            return [{
+                mini: `${source.displayNumber} · ${source.displayName}`,
+                employee: employee ? `${employee.number ?? ''} · ${employee.name ?? ''}` : 'Sin asociación',
+                decision: zero ? 'Ausencia · Sin cambios' : 'Sin dato en Excel · No se modifica',
+                miniHours: zero ? {normalHours:0,overtimeHours:0,totalHours:0} : null,
+                saHours: hours, zero
+            }];
+        });
+    }
+
     renderFinalSummary(view) {
         const section = element('section', null, {
             className: 'mini-import-final-summary',
@@ -6541,7 +6573,7 @@ export class MiniAttendanceImportModal {
                     : row.employeeId,
                 decision: row.forcedWorksite ? 'Forzada · Cambio de obra y nota' : row.autoNormalizedEqualTotal ? (row.normalizationMode === 'split' ? 'Mismo total · Reparto de Revisiones' : 'Mismo total · Extras a normales')
                     : row.decision.manualBase ? `Ajuste manual · Base ${row.decision.manualBase === 'keep_existing' ? 'SA' : this.reviewSourceLabel()}`
-                    : usingMini ? `Usar asistencia de ${this.reviewSourceLabel()}`
+                    : usingMini ? (excel && saTotal === 0 ? `Ausencia · Usar ${this.reviewSourceLabel()}` : `Usar asistencia de ${this.reviewSourceLabel()}`)
                     : row.keptIdentical ? 'Coincide · Sin cambios' : 'Conservar registro de SA',
                 miniHours, saHours, previousHours, hoursChanged,
                 foreignPrevious: Boolean(row.forcedWorksite),
@@ -6550,6 +6582,7 @@ export class MiniAttendanceImportModal {
                 difference: Math.round((saTotal - miniTotal) * 100) / 100
             };
         });
+        const nonWriteRows = this.revisionesSummaryWithoutWrites();
         const unchanged = excel &&
             !this.conflictPlan.hasBlockingIssues && this.conflictPlan.rows.every(row => row.decision.action === 'keep_existing');
         const miniTotal = rowSummaries.reduce((total, row) => total + row.miniTotal, 0);
@@ -6568,7 +6601,7 @@ export class MiniAttendanceImportModal {
         const cards = element('div', null, { className: 'mini-import-summary-cards' });
         [
             ['Fecha', displayDate(this.conflictPlan.date)],
-            ['Personas', String(view.summary.total + ignoredCount)],
+            ['Personas', String(view.summary.total + ignoredCount + nonWriteRows.length)],
             ['Automáticas', String(automaticCount)],
             ['Revisadas', String(manualCount)],
             ['Ignoradas', String(ignoredCount)],
@@ -6597,6 +6630,9 @@ export class MiniAttendanceImportModal {
             )
         );
         content.append(cards, totals);
+        if (nonWriteRows.length) content.append(element('p',
+            'También se muestran las ausencias sin cambios y las celdas vacías del Excel; no generan escrituras. Los totales y la diferencia corresponden solo a las jornadas comparadas.',
+            {className:'mini-import-help'}));
         if (rowSummaries.some(row => row.model?.employee && row.model.targetPositionOptions.length)) {
             content.append(element('p', 'Pulsa el empleado en SA para editar sus horas. Las jornadas que cambian muestran antes → después; las extras se indican con +.', {className:'mini-import-help'}));
         }
@@ -6651,6 +6687,17 @@ export class MiniAttendanceImportModal {
                 body.append(editRow);
             }
         });
+        for (const summary of nonWriteRows) {
+            const row = element('tr', null, {dataset:{miniSummaryNonWrite:summary.zero ? 'zero' : 'blank'}});
+            [summary.mini, summary.employee, summary.decision,
+                summary.miniHours ? renderSummaryHours(summary.miniHours) : '—',
+                summary.saHours ? renderSummaryHours(summary.saHours) : '—', '—'].forEach((value,index) => {
+                const cell = element('td', null, {dataset:{label:labels[index]}});
+                if (value instanceof Node) cell.append(value); else cell.textContent = value;
+                row.append(cell);
+            });
+            body.append(row);
+        }
         table.append(head, body);
         content.append(table);
 
@@ -7088,7 +7135,11 @@ export class MiniAttendanceImportModal {
                     type: 'radio',
                     name: `mini-source-${this.controlId}-${model.id}`,
                     value,
-                    checked: (model.decision?.manualBase || model.decision?.action || 'keep_existing') === value,
+                    checked: !(this.connectedReview?.consolidation.fromRevisionesExcel &&
+                        model.allocation.normalHours + model.allocation.overtimeHours === 0 &&
+                        model.existingBreakdown.length > 0 && !model.decision?.acknowledged &&
+                        !model.decision?.manualBase) &&
+                        (model.decision?.manualBase || model.decision?.action || 'keep_existing') === value,
                     dataset: { miniAttendanceSource: '' }
                 }),
                 element('span', labelText)
@@ -7135,7 +7186,7 @@ export class MiniAttendanceImportModal {
             element('div', `${existingTotalHours.toFixed(2)} h`, { className: 'mini-import-card-metric' })
         );
         model.existingBreakdown.forEach(part => existing.append(element('p',
-            `${part.position?.name || part.positionId}: ${part.hours} normales · ` +
+            `${part.position?.name || part.positionId || 'Sin cargo registrado'}: ${part.hours} normales · ` +
             `${part.overtimeHours} extra`
         )));
 
@@ -7180,7 +7231,7 @@ export class MiniAttendanceImportModal {
         let renderedBase = model.decision?.manualBase || model.decision?.action || 'keep_existing';
         const changeSourceBase = () => {
             const nextBase = decisionSegments.querySelector('[data-mini-attendance-source]:checked')?.value;
-            if (!nextBase || nextBase === renderedBase) return;
+            if (!nextBase || nextBase === renderedBase) { syncDecisionCards(); syncCompletion(); return; }
             renderedBase = nextBase;
             const modalBody = container.closest('.modal-body');
             const overlay = container.closest('[data-modal-overlay]');

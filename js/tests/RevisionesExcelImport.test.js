@@ -1507,3 +1507,114 @@ test.each(['use_imported','keep_existing'])('resumen muestra antes→después so
             .toEqual(action==='use_imported'?['a-'+first,'c-'+first]:['c-'+first]);
     }finally{cleanup();}
 });
+
+test('un cero explícito respaldado por Datos SA no es una celda vacía', () => {
+    const {items} = readRevisionesAttendanceWorkbook(fixture({firstHours:[0,0]}), 'obra');
+    expect(items).toEqual(expect.arrayContaining([expect.objectContaining({
+        saEmployeeId:'a',workDate:first,normalHours:0,overtimeHours:0
+    })]));
+    expect(items.some(item => item.saEmployeeId === 'a' && item.workDate === second)).toBe(false);
+    expect(() => readRevisionesAttendanceWorkbook(fixture({badGrid:0}), 'obra')).toThrow(/formato/);
+});
+
+test.each([true,false])('Excel 0 frente a SA con horas requiere decisión y acepta ausencia sin cargo (combinar=%s)', async merge => {
+    const key = `a-${first}`;
+    const attendance = {[key]:{employeeId:'a',date:first,present:true,hoursWorked:0,overtimeHours:0,
+        selectedPosition:'operador',positionHours:[{positionId:'operador',hours:8,overtimeHours:3}],notes:'Nota previa'}};
+    const {host,modal,applyPlan,cleanup} = setupExcelModal(attendance,{},fixture({firstHours:[0,0]}));
+    try {
+        const toggle = host.querySelector('[data-mini-revisiones-merge-overtime]');
+        toggle.checked = merge; toggle.dispatchEvent(new Event('change'));
+        await modal.openRevisionesExcel(excelFile);
+        expect(modal.connectedReview.overview.find(d=>d.date===first)).toMatchObject({count:1,conflicts:1,identical:false});
+        host.querySelector('[data-mini-action="excel-dates-continue"]').click();
+        expect(modal.conflictPlan.rows[0].blockers).toContain('decision_unacknowledged');
+        expect(modal.conflictPlan.rows[0].keptIdentical).toBeFalsy();
+        expect(modal.conflictPlan.rows[0].autoNormalizedEqualTotal).toBeFalsy();
+        expect(applyPlan).not.toHaveBeenCalled();
+        const view = modal.buildReviewView().items.find(row=>row.employee.id==='a');
+        expect(view.needsAttention).toBe(true);
+        modal.chooseAttentionSource(view,'use_imported');
+        modal.showFinalSummary();
+        expect(host.querySelector('[data-mini-summary-transition]').textContent.replace(/\s/g,'')).toBe('8+3h→0h');
+        await modal.applyCurrentPlan();
+        expect(applyPlan.mock.calls[0][0].writes[0].record).toMatchObject({
+            present:false,hoursWorked:0,overtimeHours:0,selectedPosition:null,positionHours:[],notes:'Nota previa'
+        });
+    } finally {cleanup();}
+});
+
+test('cero y cero no escribe; cero frente a horas agregadas permite conservar SA', async () => {
+    const key = `a-${first}`;
+    const source = readRevisionesAttendanceWorkbook(fixture({firstHours:[0,0]}),'obra');
+    const create = attendance => createMiniAttendanceDraftFromConsolidatedDay({date:first,items:source.items,employees,
+        attendance,preserveHourSplit:true});
+    expect(create({}).rows).toHaveLength(0);
+    const attendance = {[key]:{employeeId:'a',date:first,present:true,hoursWorked:9,overtimeHours:0}};
+    const draft = create(attendance);
+    const plan = createMiniAttendanceConflictPlan(draft,attendance,{positions,canKeepIdenticalRevisiones:()=>true,normalizeEqualRevisiones:true});
+    expect(plan.hasBlockingIssues).toBe(true);
+    const view = buildMiniAttendanceReviewViewModel({draft,conflictPlan:plan,employees,positions});
+    expect(view.items[0].existingBreakdown[0]).toMatchObject({hours:9});
+    const retained = reviewMiniAttendanceConflict(plan,0,{action:'keep_existing',acknowledged:true});
+    expect(buildMiniAttendanceApplyPlan(retained,{expectedDraftRevision:draft.revision}).writes).toEqual([]);
+});
+
+test('resumen de un día incluye el cero igual y el espacio vacío sin escribir ni sumar horas de otras filas', async () => {
+    const {host,modal,applyPlan,cleanup} = setupExcelModal({}, {}, fixture({firstHours:[0,0]}));
+    try {
+        await modal.openRevisionesExcel(excelFile);
+        host.querySelector('[data-mini-action="excel-select-all"]').click();
+        host.querySelector('[data-mini-action="excel-dates-continue"]').click();
+        expect(host.querySelector('[data-mini-final-summary]')).not.toBeNull();
+        expect(host.querySelector('[data-mini-summary-non-write="zero"]').textContent).toContain('Ausencia · Sin cambios');
+        expect(host.querySelector('[data-mini-summary-non-write="blank"]').textContent).toContain('Sin dato en Excel');
+        expect(modal.conflictPlan.rows).toHaveLength(0);
+        expect(host.querySelector('[data-mini-action="apply"]').textContent).toBe('Continuar sin cambios');
+        await modal.applyCurrentPlan();
+        expect(applyPlan.mock.calls[0][0].writes).toEqual([]);
+    } finally {cleanup();}
+});
+
+test('en paso a paso ninguna fuente se preselecciona para 0 frente a 8; elegir 0 habilita guardar sin asignar cargo', async () => {
+    const key = `a-${first}`;
+    const attendance = {[key]:{employeeId:'a',date:first,present:true,hoursWorked:8,overtimeHours:0,selectedPosition:'operador'}};
+    const {host,modal,applyPlan,cleanup}=setupExcelModal(attendance,{},fixture({firstHours:[0,0]}));
+    try {
+        await modal.openRevisionesExcel(excelFile);
+        host.querySelector('[data-mini-action="excel-dates-continue"]').click();
+        const model = modal.buildReviewView().items[0];
+        modal.openIndividualReview([modal.reviewItemKey(model)]);
+        const unit=host.querySelector('[data-mini-review-unit]');
+        expect(unit.querySelector('[data-mini-attendance-source]:checked')).toBeNull();
+        expect(unit.querySelector('[data-mini-action="confirm-unit"]').disabled).toBe(true);
+        const zero=unit.querySelector('[data-mini-attendance-source][value="use_imported"]');
+        zero.click();
+        expect(unit.querySelector('[data-mini-action="confirm-unit"]').disabled).toBe(false);
+        unit.querySelector('[data-mini-action="confirm-unit"]').click();
+        expect(host.querySelector('[data-mini-summary-transition]').textContent.replace(/\s/g,'')).toBe('8h→0h');
+        expect(applyPlan).not.toHaveBeenCalled();
+        await modal.applyCurrentPlan();
+        expect(applyPlan.mock.calls[0][0].writes[0].record).toMatchObject({present:false,hoursWorked:0,overtimeHours:0,positionHours:[]});
+    } finally {cleanup();}
+});
+
+test('un vacío con horas en SA se muestra conservado, sin seleccionarlo ni cambiarlo', async () => {
+    const other={id:'b',number:'040',name:'Benito',positions:['operador']};
+    const attendance={[`b-${first}`]:{employeeId:'b',date:first,present:true,hoursWorked:7,overtimeHours:2,selectedPosition:'operador'}};
+    const roster=[...employees,other];
+    const {host,modal,applyPlan,cleanup}=setupExcelModal(attendance,{
+        guardRevisionesExcel:async()=>({employees:roster,positions})
+    });
+    try {
+        await modal.openRevisionesExcel(excelFile);
+        host.querySelector('[data-mini-action="excel-dates-continue"]').click();
+        host.querySelector('[data-mini-action="accept-automatic"]').click();
+        const blank=host.querySelector('[data-mini-summary-non-write="blank"]');
+        expect(blank.textContent).toContain('Sin dato en Excel');
+        expect(blank.textContent).toContain('7+2 h');
+        expect(blank.querySelector('button')).toBeNull();
+        await modal.applyCurrentPlan();
+        expect(applyPlan.mock.calls[0][0].writes.map(write=>write.key)).toEqual([`a-${first}`]);
+    } finally {cleanup();}
+});

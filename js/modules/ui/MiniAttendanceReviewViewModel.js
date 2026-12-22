@@ -249,7 +249,7 @@ function buildProblems({
     }
     if (employee && (!row.existing ||
         !hoursAreEqual(importedTotal(row), existingTotal(row))) &&
-        !hasValidImportedPosition(row)) {
+        importedTotal(row) > 0 && !hasValidImportedPosition(row)) {
         addProblem(problems, 'position', 'warning', 'Falta asignar una posición válida.');
     }
     if (employee && row.existing && existingTotal(row) > 0 &&
@@ -375,7 +375,12 @@ export function buildMiniAttendanceReviewViewModel({
             targetPositionOptions: (row.employeePositionIds || [])
                 .map(positionId => positionView(positionById.get(positionId)))
                 .filter(Boolean),
-            existingBreakdown: (row.existing?.breakdown || []).map(entry => ({
+            existingBreakdown: ((draft.preserveHourSplit && importedTotal(row) === 0 && row.existing &&
+                !row.existing.breakdown.length && existingTotal(row) > 0)
+                // Legacy aggregate without a cargo: comparison only, never an allocation.
+                ? [{positionId:null, hours:row.existing.record.hoursWorked ?? 0,
+                    overtimeHours:row.existing.record.overtimeHours ?? 0}]
+                : (row.existing?.breakdown || [])).map(entry => ({
                 positionId: entry.positionId,
                 position: positionView(positionById.get(entry.positionId)),
                 hours: entry.hours ?? 0,

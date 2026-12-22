@@ -1,6 +1,14 @@
 {
-  "version": "1.7.227",
+  "version": "1.7.228",
   "changelog": [
+    {
+      "version": "1.7.228",
+      "date": "2026-12-22",
+      "title": "Ausencias y celdas vacías del Excel",
+      "items": [
+        "Un cero confirmado frente a horas de SA requiere elegir qué asistencia conservar. Si se acepta la ausencia, SA guarda 0 h sin asignar cargo. El resumen muestra también ausencias que ya coinciden y celdas vacías sin modificar SA; vuelve a exportar desde Revisiones actualizado."
+      ]
+    },
     {
       "version": "1.7.227",
       "date": "2026-12-22",
@@ -936,21 +944,6 @@
         "Abre el menú de obras desde su nombre en el encabezado.",
         "Consulta empleados, posiciones, préstamos y otros registros por obra.",
         "Borra obras vacías con confirmación y comprobación de datos antes de guardar."
-      ]
-    },
-    {
-      "version": "1.7.93",
-      "date": "2026-10-21",
-      "title": "Personal de Mini paso a paso",
-      "items": [
-        "Resuelve cada empleado de Mini en pasos: primero qué hacer y luego sólo lo que hace falta.",
-        "Al asociar, ves primero los empleados parecidos y debajo la lista completa por ficha, con pausados.",
-        "Al crear, eliges el puesto con el mismo selector de Personal y puedes usar el sueldo del puesto.",
-        "Recuerda las asociaciones a otra ficha para próximas importaciones de asistencia.",
-        "Cada integración de personal queda como una sola actividad con el número de empleados.",
-        "Todo el personal por revisar aparece en un solo aviso, dividido por Mini y por texto pegado.",
-        "Si resuelves a un empleado repetido en otro Mini o en el texto, también queda resuelto allí.",
-        "Un empleado recordado que ya no existe en SA se puede volver a crear."
       ]
     }
   ]

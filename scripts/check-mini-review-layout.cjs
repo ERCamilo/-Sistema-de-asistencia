@@ -78,6 +78,18 @@ window.drawExcelNormalize=(merge)=>{
    applyPlan:async plan=>{window.normalizedWrites.push(...plan.writes);return {appliedCount:plan.writes.length,keptCount:plan.keptKeys.length};}});
  window.modal=modal;modal.open();modal.prepareRevisionesDateSelection({fromRevisionesExcel:true,sourceProjectId:project,saProjectId:project,items,sumRevisionesOvertime:merge});
 };
+window.drawExcelZero=()=>{
+ window.modal?.close();
+ const scope={enabled:true,projectId:project,defaultProjectId:project};
+ const attendance=Object.fromEntries([0,2].map(i=>['emp-'+i+'-'+date,{employeeId:'emp-'+i,date,projectId:project,hoursWorked:8,overtimeHours:0,present:true,selectedPosition:'pos'}]));
+ const roster=employees.slice(0,3).map(e=>({saEmployeeId:e.id,displayNumber:e.number,displayName:e.name}));
+ const items=roster.slice(0,2).map((e,i)=>({...e,id:'zero-'+i,workDate:date,normalHours:0,overtimeHours:0,sources:[]}));
+ window.zeroWrites=[];
+ const modal=new MiniAttendanceImportModal({employees,positions,attendance,saProjectId:project,entityScope:scope,
+  importMode:'document',proposedDate:date,guardRevisionesExcel:async()=>({employees,positions}),confirmImportDates:()=>true,
+  applyPlan:async plan=>{window.zeroWrites.push(...plan.writes);return {appliedCount:plan.writes.length,keptCount:plan.keptKeys.length};}});
+ window.modal=modal;modal.open();modal.prepareRevisionesDateSelection({fromRevisionesExcel:true,sourceProjectId:project,saProjectId:project,items,roster,sumRevisionesOvertime:true});
+};
 window.draw();window.ready=true;
 </script></body></html>`;
 (async()=>{
@@ -462,6 +474,31 @@ window.draw();window.ready=true;
    assert.equal(write.record.hoursWorked,merge?9:8);assert.equal(write.record.overtimeHours,merge?0:1);
    assert.equal(write.record.miniImportAudit.normalization,merge?'equal-total-to-normal':'equal-total-to-split');
    console.log('PASS '+width+'px: fecha y día, igual total automático '+(merge?'combinado':'separado'));
+  }
+  for(const width of [1024,390]) {
+   phase='cero explícito y vacío '+width+'px';
+   await page.setViewport({width,height:830});await page.evaluate(()=>window.drawExcelZero());
+   await page.waitForFunction(()=>document.querySelectorAll('.mini-attendance-review-overlay').length===1);
+   await page.locator('[data-mini-action="excel-dates-continue"]').click();
+   await page.locator('[data-mini-action="accept-automatic"]').click();
+   const confirm='[data-mini-action="confirm-unit"]';
+   await page.waitForSelector(confirm);
+   assert.equal(await page.$eval(confirm,el=>el.disabled),true);
+   assert.equal(await page.$('[data-mini-attendance-source]:checked'),null);
+   await page.locator('[data-mini-attendance-source][value="use_imported"]').click();
+   await page.$eval(confirm,el=>el.scrollIntoView({block:'center',inline:'nearest'}));
+   await page.waitForFunction(sel=>{const el=window.modal.host.querySelector(sel);if(!el||el.disabled)return false;const r=el.getBoundingClientRect();return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));},{timeout:10000},confirm);
+   await page.click(confirm);
+   await page.waitForSelector('[data-mini-final-summary]');
+   assert.equal(await page.$eval('[data-mini-summary-transition]',el=>el.textContent),'8 h→0 h');
+   assert.match(await page.$eval('[data-mini-summary-non-write="zero"]',el=>el.textContent),/Ausencia · Sin cambios/);
+   assert.match(await page.$eval('[data-mini-summary-non-write="blank"]',el=>el.textContent),/Sin dato en Excel.*8 h/);
+   assert.equal(await page.evaluate(()=>window.zeroWrites.length),0);
+   await page.waitForFunction(()=>!document.querySelector('[data-mini-day-review-completion]'),{timeout:5000});
+   await page.locator('[data-mini-action="apply"]').click();
+   await page.waitForFunction(()=>window.zeroWrites.length===1);
+   const write=await page.evaluate(()=>window.zeroWrites[0]);assert.equal(write.record.present,false);assert.equal(write.record.hoursWorked,0);assert.deepEqual(write.record.positionHours,[]);
+   console.log('PASS '+width+'px: ausencia explícita, elección obligatoria, cero y blanco visibles, solo una escritura');
   }
   assert.deepEqual(errors,[],'Errores de ejecución');
  } finally {await browser?.close();await new Promise(resolve=>server.close(resolve));}

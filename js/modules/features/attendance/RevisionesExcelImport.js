@@ -45,12 +45,13 @@ export function readRevisionesAttendanceWorkbook(workbook, expectedProject, { al
         const [id, number, date, normalHours, overtimeHours] = Array.from({ length: 5 }, (_, i) => cell(detail, ri, i + 1));
         if (!idValid(id) || (number !== null && (typeof number !== 'string' || number.length > 80))
             || !days.has(date) || !amount(normalHours) || !amount(overtimeHours)
-            || normalHours + overtimeHours <= 0 || normalHours + overtimeHours > 24) invalid();
+            || normalHours + overtimeHours > 24) invalid();
         const itemKey = key(id, date);
         if (details.has(itemKey)) invalid();
         details.set(itemKey, { normalHours, overtimeHours, displayNumber: number ?? '' });
     }
     const items = [];
+    const roster = [];
     const seen = new Set();
     for (let ri = 3; ri <= grid.rowCount; ri++) {
         const number = cell(grid, ri, 1) ?? '';
@@ -59,13 +60,14 @@ export function readRevisionesAttendanceWorkbook(workbook, expectedProject, { al
         if (!idValid(id) || seen.has(id) || typeof number !== 'string' || number.length > 80 ||
             typeof name !== 'string' || name.length > 256) invalid();
         seen.add(id);
+        roster.push({saEmployeeId:id, displayNumber:number, displayName:name});
         for (let i = 0; i < dates.length; i++) {
             const date = dates[i];
             const itemKey = key(id, date);
             const hours = cell(grid, ri, i + 3);
             const part = details.get(itemKey);
             if (hours == null && !part) continue;
-            if (!part || !amount(hours) || hours <= 0 || number !== part.displayNumber ||
+            if (!part || !amount(hours) || number !== part.displayNumber ||
                 Math.round(hours * 100) !== Math.round((part.normalHours + part.overtimeHours) * 100)) invalid();
             details.delete(itemKey);
             items.push({
@@ -76,8 +78,8 @@ export function readRevisionesAttendanceWorkbook(workbook, expectedProject, { al
         }
     }
     if (details.size) invalid();
-    if (!items.length) throw new Error('El Excel no contiene jornadas revisadas con horas para importar.');
-    return { saProjectId: expectedProject, sourceProjectId: project, items, fromRevisionesExcel: true };
+    if (!items.length) throw new Error('El Excel no contiene jornadas revisadas para importar.');
+    return { saProjectId: expectedProject, sourceProjectId: project, items, roster, fromRevisionesExcel: true };
 }
 
 

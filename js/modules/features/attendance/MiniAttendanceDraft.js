@@ -494,11 +494,13 @@ export function createMiniAttendanceDraftFromConsolidatedDay({
         const totalHours = normalHours + overtimeHours;
         const existing = employee ? attendance[`${employee.id}-${date}`] : null;
         const existingHours = existing && existing.deletedAt == null
-            ? (Number(existing.hoursWorked) || 0) + (Number(existing.overtimeHours) || 0)
+            ? getMiniAttendanceExistingHours(existingProjection(existing)).totalHours
             : 0;
         // Mini manda 0 y SA no tiene horas ese día (sin registro o con 0): no
         // hay nada que cambiar ni que revisar.
-        if (totalHours === 0 && existingHours === 0) continue;
+        // Excel must also retain an unmatched zero so an explicit identity
+        // association can reveal an existing attendance on the destination.
+        if (totalHours === 0 && existingHours === 0 && (!preserveHourSplit || employee)) continue;
         const eligible = Boolean(employee) && isMiniAttendanceEmployeeEligible(employee);
         const candidate = employee ? employeeCandidate(employee) : null;
         const sourceRow = {
@@ -873,7 +875,7 @@ export function createMiniAttendanceConflictPlan(draft, attendance = {}, { posit
             new Set(breakdown.map(part => part.positionId)).size === breakdown.length &&
             breakdown.every(part => typeof part.positionId === 'string' && part.positionId &&
                 positions.some(position => position.id === part.positionId && !position.deletedAt));
-        const wantsNormalization = normalizeEqualRevisiones && record && !keptIdentical &&
+        const wantsNormalization = normalizeEqualRevisiones && imported.normalHours + imported.overtimeHours > 0 && record && !keptIdentical &&
             !representative.reviewed && equalDisplayedTotal;
         const normalizationReviewReason = foreignExisting ? 'La jornada pertenece a otra obra o no tiene una obra válida.'
             : !wantsNormalization ? null
