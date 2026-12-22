@@ -1,6 +1,14 @@
 {
-  "version": "1.7.219",
+  "version": "1.7.220",
   "changelog": [
+    {
+      "version": "1.7.220",
+      "date": "2026-12-22",
+      "title": "Editar horas desde el resumen final",
+      "items": [
+        "Pulsa el empleado en el resumen final para editar sus horas por cargo sin regresar a conciliación. Guarda el ajuste o cancélalo sin cambiar el resto de las jornadas; los totales y el botón de aplicar se actualizan al finalizar la edición."
+      ]
+    },
     {
       "version": "1.7.219",
       "date": "2026-12-22",

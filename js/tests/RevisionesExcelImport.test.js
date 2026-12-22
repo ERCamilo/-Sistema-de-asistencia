@@ -989,3 +989,52 @@ test('reabre una asistencia conservada de SA y guarda el ajuste manual superior 
         expect(attendance['a-'+first].hoursWorked).toBe(8);
     } finally {cleanup();}
 });
+
+test('resumen del Excel abre edición rápida de una coincidencia, cancela sin cambios y aplica solo la ficha editada',async()=>{
+    const scope={enabled:true,projectId:'obra',defaultProjectId:'obra'};
+    const roster=[...employees,{id:'b',number:'040',name:'Benito Demo',positions:['operador']}].map(e=>({...e,projectId:'obra'}));
+    const attendance={
+        ['a-'+first]:{employeeId:'a',date:first,projectId:'obra',present:true,hoursWorked:8,overtimeHours:0,selectedPosition:'operador'},
+        ['b-'+first]:{employeeId:'b',date:first,projectId:'obra',present:true,hoursWorked:14,overtimeHours:0,selectedPosition:'operador'}
+    };
+    const {host,modal,applyPlan,cleanup}=setupExcelModal(attendance,{
+        entityScope:scope,guardRevisionesExcel:async()=>({employees:roster,positions})
+    },fixture({firstHours:[8,0],secondOnFirst:true}));
+    try {
+        await modal.openRevisionesExcel(excelFile);
+        host.querySelector('[data-mini-action="excel-select-all"]').click();
+        host.querySelector('[data-mini-action="excel-dates-continue"]').click();
+        expect(modal.reviewStep).toBe('summary');
+        expect(host.querySelector('[data-mini-action="apply"]').textContent).toMatch(/sin cambios/);
+        const originalPlan=modal.conflictPlan;
+        const firstEdit=()=>host.querySelector('[data-mini-summary-key="0"]');
+        firstEdit().click();
+        expect(modal.reviewStep).toBe('summary');
+        expect(host.querySelectorAll('[data-mini-summary-quick-edit="true"]')).toHaveLength(1);
+        expect(host.querySelector('[data-mini-position-normal]').value).toBe('8');
+        expect(host.querySelector('[data-mini-action="apply"]').disabled).toBe(true);
+        expect(await modal.applyCurrentPlan()).toBeNull();
+        const editHours=extra=>{
+            const input=host.querySelector('[data-mini-position-overtime]');
+            input.value=String(extra);input.dispatchEvent(new Event('input',{bubbles:true}));
+        };
+        editHours(2);
+        host.querySelector('[data-mini-action="cancel-summary-hours"]').click();
+        expect(modal.conflictPlan).toBe(originalPlan);
+        expect(host.querySelector('[data-mini-summary-quick-edit]')).toBeNull();
+        firstEdit().click();
+        editHours(2);
+        expect(host.querySelector('[data-mini-manual-hours-notice]').textContent).toMatch(/supera las horas seleccionadas en 2 h/);
+        host.querySelector('[data-mini-action="confirm-unit"]').click();
+        expect(modal.reviewStep).toBe('summary');
+        expect(host.querySelector('[data-mini-summary-quick-edit]')).toBeNull();
+        expect(host.querySelector('[data-mini-final-totals]').textContent).toContain('SA aplicará 24 h');
+        expect(host.querySelector('[data-mini-action="apply"]').textContent).toBe('Aplicar y finalizar');
+        expect(applyPlan).not.toHaveBeenCalled();
+        expect(modal.conflictPlan.rows.find(r=>r.employeeId==='b').decision.action).toBe('keep_existing');
+        await modal.applyCurrentPlan();
+        expect(applyPlan.mock.calls[0][0].writes).toEqual([expect.objectContaining({key:'a-'+first,
+            record:expect.objectContaining({hoursWorked:8,overtimeHours:2})})]);
+        expect(applyPlan.mock.calls[0][0].keptKeys).toEqual(['b-'+first]);
+    } finally {cleanup();}
+});

@@ -828,6 +828,7 @@ export class MiniAttendanceImportModal {
 
     startReview() {
         if (!this.canContinue()) return;
+        this.summaryEditingKey = null;
         this.resetApplyState();
         this.stage = 'review';
         this.reviewPageIndex = 0;
@@ -1462,6 +1463,7 @@ export class MiniAttendanceImportModal {
     }
 
     closeRevisionesExcel(message = '') {
+        this.summaryEditingKey = null;
         this.connectedReview = null;
         this.stage = 'paste';
         this.draft = null;
@@ -1604,6 +1606,7 @@ export class MiniAttendanceImportModal {
     }
 
     loadConnectedReviewDay() {
+        this.summaryEditingKey = null;
         const review = this.connectedReview;
         if (!review) return;
         // Loading older days can replace the attendance map while the modal is open.
@@ -4733,13 +4736,19 @@ export class MiniAttendanceImportModal {
             });
         }
 
-        if (employeeId && this.connectedReview?.consolidation.fromRevisionesExcel) {
-            this.rememberRevisionesIdentity(item, employeeId, remember);
-        } else if (remember && employeeId) {
-            this.rememberSelectedMatch(item, employeeId);
+        if (container.dataset.miniSummaryQuickEdit !== 'true') {
+            if (employeeId && this.connectedReview?.consolidation.fromRevisionesExcel) {
+                this.rememberRevisionesIdentity(item, employeeId, remember);
+            } else if (remember && employeeId) {
+                this.rememberSelectedMatch(item, employeeId);
+            }
         }
         if (this.automaticReviewKeys.includes(this.reviewItemKey(item))) {
             this.automaticReviewChoices.set(this.reviewItemKey(item), 'accept');
+        }
+        if (container.dataset.miniSummaryQuickEdit === 'true') {
+            this.finishSummaryQuickEdit(this.reviewItemKey(item), true);
+            return;
         }
         if (this.individualReviewMode === 'single') {
             this.showAutomaticReview();
@@ -5099,7 +5108,7 @@ export class MiniAttendanceImportModal {
     }
 
     async applyCurrentPlan() {
-        if (this.applyStatus === 'pending' || this.applyStatus === 'success') return null;
+        if (this.summaryEditingKey || this.applyStatus === 'pending' || this.applyStatus === 'success') return null;
         try {
             const review = this.connectedReview;
             const excel = review?.consolidation.fromRevisionesExcel;
@@ -6198,6 +6207,37 @@ export class MiniAttendanceImportModal {
         return section;
     }
 
+    summaryEditButton(key) {
+        return [...(this.host?.querySelectorAll('[data-mini-action="edit-summary-hours"]') || [])]
+            .find(button => button.dataset.miniSummaryKey === key);
+    }
+
+    openSummaryQuickEdit(key) {
+        if (this.reviewStep !== 'summary' || this.summaryEditingKey ||
+            ['pending','success'].includes(this.applyStatus) || this.confirmingImportDates) return;
+        const item = this.buildReviewView().items.find(model => this.reviewItemKey(model) === key);
+        if (!item?.confirmed || item.foreignWorksite || !item.employee || !item.targetPositionOptions.length) return;
+        const scroll = this.host?.closest('.modal-body') || this.host;
+        this.summaryEditingScroll = scroll?.scrollTop || 0;
+        this.summaryEditingKey = key;
+        this.render();
+        const editor = this.host?.querySelector('[data-mini-summary-quick-edit="true"]');
+        editor?.scrollIntoView?.({ block: 'nearest' });
+        editor?.querySelector('[data-mini-position-normal]')?.focus({ preventScroll: true });
+    }
+
+    finishSummaryQuickEdit(key, saved = false) {
+        if (this.summaryEditingKey !== key) return;
+        this.summaryEditingKey = null;
+        this.reviewStep = 'summary';
+        this.render();
+        const scroll = this.host?.closest('.modal-body') || this.host;
+        if (scroll) scroll.scrollTop = this.summaryEditingScroll || 0;
+        const button = this.summaryEditButton(key);
+        button?.focus({ preventScroll: true });
+        if (saved) window.showNotification?.('Horas actualizadas en el resumen. Todavía no se guardaron en SA.', 'success');
+    }
+
     renderFinalSummary(view) {
         const section = element('section', null, {
             className: 'mini-import-final-summary',
@@ -6211,8 +6251,9 @@ export class MiniAttendanceImportModal {
         );
         const resolvedItems = view.items.filter(item => item.confirmed);
         const normalizedKeys = new Set(this.conflictPlan.rows.filter(row => row.autoNormalizedEqualTotal).map(row => row.key));
+        const manuallyAdjustedKeys = new Set(this.conflictPlan.rows.filter(row => row.decision.manualBase).map(row => row.key));
         const automaticCount = resolvedItems.filter(item =>
-            automaticKeys.has(this.reviewItemKey(item)) || normalizedKeys.has(item.id)
+            !manuallyAdjustedKeys.has(item.id) && (automaticKeys.has(this.reviewItemKey(item)) || normalizedKeys.has(item.id))
         ).length;
         const manualCount = resolvedItems.length - automaticCount;
         const rowSummaries = this.conflictPlan.rows.map(row => {
@@ -6227,7 +6268,9 @@ export class MiniAttendanceImportModal {
                     : (row.existing?.record?.hoursWorked || 0) + (row.existing?.record?.overtimeHours || 0);
             const employee = this.employees.find(candidate => candidate.id === row.employeeId);
             const source = row.sourceRows[0] || {};
+            const model = resolvedItems.find(item => item.sourceIndexes.some(index => row.sourceIndexes.includes(index)));
             return {
+                model, reviewKey: model ? this.reviewItemKey(model) : '',
                 mini: `${source.rawNumber ?? ''} · ${source.rawName ?? ''}`,
                 employee: employee
                     ? `${employee.number ?? ''} · ${employee.name ?? ''}`
@@ -6284,6 +6327,9 @@ export class MiniAttendanceImportModal {
             )
         );
         content.append(cards, totals);
+        if (rowSummaries.some(row => row.model?.employee && row.model.targetPositionOptions.length)) {
+            content.append(element('p', 'Pulsa el empleado en SA para editar sus horas sin volver a conciliar.', {className:'mini-import-help'}));
+        }
         if (this.connectedReview && !this.connectedReview.consolidation.fromRevisionesExcel) content.append(this.renderOvertimeMergeOption());
 
         const labels = [this.reviewSourceLabel(), 'Empleado en SA', 'Decisión', this.reviewSourceLabel(), 'SA', 'Diferencia'];
@@ -6295,8 +6341,12 @@ export class MiniAttendanceImportModal {
         labels.forEach(label => headingRow.append(element('th', label, { scope: 'col' })));
         head.append(headingRow);
         const body = element('tbody');
+        const locked = this.applyStatus === 'pending' || this.applyStatus === 'success' || this.confirmingImportDates;
         rowSummaries.forEach(summary => {
-            const row = element('tr');
+            const active = !!summary.reviewKey && this.summaryEditingKey === summary.reviewKey;
+            const row = element('tr', null, {className: active ? 'mini-import-summary-row-editing' : '',
+                dataset: {miniSummaryRow: summary.reviewKey}});
+
             [
                 summary.mini,
                 summary.employee,
@@ -6305,17 +6355,36 @@ export class MiniAttendanceImportModal {
                 `${summary.saTotal} h`,
                 `${summary.difference > 0 ? '+' : ''}${summary.difference} h`
             ].forEach((value, index) => {
-                row.append(element('td', value, { dataset: { label: labels[index] } }));
+                const cell = element('td', null, {dataset: {label: labels[index]}});
+                if (index === 1 && summary.model?.employee && summary.model.targetPositionOptions.length && !summary.model.foreignWorksite) {
+                    const edit = element('button', null, {
+                        type: 'button', className: 'mini-import-summary-edit-button',
+                        dataset: {miniAction:'edit-summary-hours',miniSummaryKey:summary.reviewKey},
+                        disabled: locked || !!this.summaryEditingKey,
+                        'aria-label': `Editar horas de ${summary.employee}`,
+                        'aria-expanded': String(active)
+                    });
+                    edit.append(element('strong', value), element('small', '✎ Editar horas'));
+                    edit.addEventListener('click', () => this.openSummaryQuickEdit(summary.reviewKey));
+                    cell.append(edit);
+                } else cell.textContent = value;
+                row.append(cell);
             });
             body.append(row);
+            if (active && summary.model) {
+                const editRow = element('tr', null, {className:'mini-import-summary-editor-row'});
+                const editCell = element('td', null, {colSpan:labels.length});
+                editCell.append(this.renderReviewUnit(summary.model, {quickSummary:true}));
+                editRow.append(editCell);
+                body.append(editRow);
+            }
         });
         table.append(head, body);
         content.append(table);
 
-        const locked = this.applyStatus === 'pending' || this.applyStatus === 'success';
         const back = actionButton('Volver', 'back-review');
         back.classList.add('mini-import-action-secondary');
-        back.disabled = locked;
+        back.disabled = locked || !!this.summaryEditingKey;
         back.addEventListener('click', () => this.showAutomaticReview());
 
         const hasNextDay = excel && this.connectedReviewRemainingDates().length > 0;
@@ -6326,13 +6395,16 @@ export class MiniAttendanceImportModal {
         const apply = actionButton(
             this.applyStatus === 'error' && !excel ? 'Reintentar aplicación' : applyLabel,
             'apply',
-            this.conflictPlan.hasBlockingIssues || locked
+            this.conflictPlan.hasBlockingIssues || locked || !!this.summaryEditingKey
         );
         apply.classList.add('mini-import-action-primary');
         apply.addEventListener('click', () => excel ? this.applyAndAdvanceRevisiones() : this.applyCurrentPlan());
 
         const footer = element('div', null, { className: 'mini-import-footer' });
         const status = this.renderApplyStatus({ advanceAutomatically: excel });
+        if (this.summaryEditingKey) footer.append(element('p', 'Guarda o cancela la edición para continuar.', {
+            className: 'mini-import-help', role: 'status'
+        }));
         if (excel) {
             footer.classList.add('mini-import-excel-footer');
             if (status) footer.append(status);
@@ -6390,10 +6462,10 @@ export class MiniAttendanceImportModal {
         return status;
     }
 
-    renderReviewUnit(model) {
+    renderReviewUnit(model, {quickSummary = false} = {}) {
         const container = element('section', null, {
-            className: `mini-import-review-unit${model.confirmed ? ' is-confirmed' : ''}`,
-            dataset: { miniReviewUnit: model.id }
+            className: `mini-import-review-unit${model.confirmed ? ' is-confirmed' : ''}${quickSummary ? ' is-summary-quick-edit' : ''}`,
+            dataset: { miniReviewUnit: model.id, ...(quickSummary ? {miniSummaryQuickEdit:'true'} : {}) }
         });
         const identity = element('div', null, {
             className: 'mini-import-identity-card mini-import-identity-source'
@@ -6725,8 +6797,8 @@ export class MiniAttendanceImportModal {
             'aria-label': 'Origen de la asistencia'
         });
         [
-            ['use_imported', this.reviewSourceLabel()],
-            ['keep_existing', 'SA']
+            ['use_imported', quickSummary ? `${this.reviewSourceLabel()} ${model.allocation.normalHours + model.allocation.overtimeHours} h` : this.reviewSourceLabel()],
+            ['keep_existing', quickSummary ? `SA ${saBase.reduce((sum, part) => sum + part.normalHours + part.overtimeHours, 0)} h` : 'SA']
         ].forEach(([value, labelText]) => {
             const id = `mini-source-${this.controlId}-${model.id}-${value}`;
             const label = element('label', null, { htmlFor: id });
@@ -6923,8 +6995,13 @@ export class MiniAttendanceImportModal {
         const actions = element('div', null, {
             className: 'mini-import-unit-actions'
         });
-        actions.append(confirm, ignore);
-        if (this.connectedReview?.consolidation.fromRevisionesExcel && !model.confirmed) {
+        if (quickSummary) {
+            const cancel = actionButton('Cancelar', 'cancel-summary-hours');
+            cancel.classList.add('mini-import-action-secondary');
+            cancel.addEventListener('click', () => this.finishSummaryQuickEdit(this.reviewItemKey(model)));
+            actions.append(cancel, confirm);
+        } else actions.append(confirm, ignore);
+        if (!quickSummary && this.connectedReview?.consolidation.fromRevisionesExcel && !model.confirmed) {
             const defer = actionButton('Dejar pendiente', 'excel-defer-row');
             defer.classList.add('mini-import-action-secondary');
             defer.addEventListener('click', () => this.deferRevisionesUnit(model));
@@ -6977,6 +7054,7 @@ export class MiniAttendanceImportModal {
             container.prepend(inactiveBanner);
         }
 
+        if (quickSummary) container.append(element('h4', `Editar horas · ${model.employee.number} · ${model.employee.name}`, {className:'mini-import-quick-edit-heading'}));
         container.append(
             identityMap,
             reviewControls,
@@ -7004,7 +7082,7 @@ export class MiniAttendanceImportModal {
             container.dataset.miniManualAdjustment = String(manual);
             const validation = this.reviewUnitValidation(model, container);
             confirm.disabled = (model.confirmed && !editedSinceRender) || !validation.complete;
-            confirm.textContent = model.confirmed && !editedSinceRender ? 'Confirmado' : manual ? 'Guardar ajuste manual' : requiresIdentityConfirmation ? 'Confirmar coincidencia' : 'Guardar selección';
+            confirm.textContent = quickSummary ? 'Guardar horas' : model.confirmed && !editedSinceRender ? 'Confirmado' : manual ? 'Guardar ajuste manual' : requiresIdentityConfirmation ? 'Confirmar coincidencia' : 'Guardar selección';
             if (model.confirmed) {
                 const section = container.closest('[data-mini-individual-review]');
                 for (const button of section?.querySelectorAll('[data-mini-action="next-unit"],[data-mini-action="show-summary"]') || []) {
@@ -7058,8 +7136,9 @@ export class MiniAttendanceImportModal {
                 !validation.duplicateHoursValid
             );
             if (model.confirmed && !editedSinceRender) {
-                completionHint.textContent =
-                    'Asistencia confirmada. Puedes continuar con el siguiente paso.';
+                completionHint.textContent = quickSummary
+                    ? 'Modifica las horas y guarda para actualizar el resumen. SA no cambia hasta aplicar.'
+                    : 'Asistencia confirmada. Puedes continuar con el siguiente paso.';
                 completionHint.classList.remove('attention');
                 return;
             }

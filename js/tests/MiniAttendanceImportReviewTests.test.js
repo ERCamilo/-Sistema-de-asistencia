@@ -1232,3 +1232,21 @@ test('WhatsApp permite usar SA como base y editar horas por cargo, manteniendo l
     await controller.applyCurrentPlan();
     expect(applyPlan.mock.calls[0][0].writes[0].record).toMatchObject({hoursWorked:9,overtimeHours:0,miniImportAudit:{manualAdjustment:true,manualBase:'sa'}});
 });
+
+test('resumen WhatsApp permite editar una ficha en línea sin repetir las otras decisiones', async()=>{
+    const attendance={['e1-'+DATE]:existingSingle()};
+    const {controller,host}=enterReview('001. Ana Perez *8h*',attendance);
+    host.querySelector('[data-mini-attendance-source][value="keep_existing"]').click();
+    host.querySelector('[data-mini-action="confirm-unit"]').click();
+    host.querySelector('[data-mini-action="show-summary"]').click();
+    expect(controller.reviewStep).toBe('summary');
+    host.querySelector('[data-mini-action="edit-summary-hours"]').click();
+    const editor=host.querySelector('[data-mini-summary-quick-edit="true"]');
+    expect(editor.querySelector('[data-mini-position-normal]').value).toBe('6');
+    const normal=editor.querySelector('[data-mini-position-normal]');
+    normal.value='7';normal.dispatchEvent(new Event('input',{bubbles:true}));
+    editor.querySelector('[data-mini-action="confirm-unit"]').click();
+    expect(controller.reviewStep).toBe('summary');
+    expect(host.querySelector('[data-mini-final-totals]').textContent).toContain('SA aplicará 7 h');
+    expect(controller.conflictPlan.rows[0].decision.manualBase).toBe('keep_existing');
+});
