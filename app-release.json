@@ -1,6 +1,15 @@
 {
-  "version": "1.7.215",
+  "version": "1.7.216",
   "changelog": [
+    {
+      "version": "1.7.216",
+      "date": "2026-12-22",
+      "title": "Personal nuevo y jornadas de otra obra",
+      "items": [
+        "La revisión de personal usa la misma lista local que se valida al aceptar, sin confundir diferencias previas con cambios concurrentes.",
+        "Desde el Excel puedes identificar la ficha, fecha y obra de una clave bloqueada, revisar el vínculo o dejarla pendiente. La asistencia de otra obra ya no entra en el comparador de la obra abierta."
+      ]
+    },
     {
       "version": "1.7.215",
       "date": "2026-12-22",

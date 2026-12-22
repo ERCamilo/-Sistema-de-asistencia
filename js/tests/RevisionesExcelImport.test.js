@@ -5,6 +5,8 @@ import {
     reviewMiniAttendanceConflict, reviewMiniAttendanceDraftRow
 } from '../modules/features/attendance/MiniAttendanceDraft.js';
 import { buildMiniAttendanceReviewViewModel } from '../modules/ui/MiniAttendanceReviewViewModel.js';
+import { state, stateManager } from '../modules/core/AppState.js';
+import { textRowLocalId } from '../modules/features/attendance/MiniAttendanceEmployeeProposal.js';
 
 const first = '2026-12-19', second = '2026-12-20';
 const columns = ['SA-REVISADO/v1', 'obra', first, second];
@@ -692,4 +694,101 @@ test('ignorar se registra aparte de pendiente y no modifica el empleado ignorado
         expect(host.textContent).toMatch(/Jornadas ignoradas: 1.*N.º 002/);
         expect(host.textContent).not.toMatch(/Jornadas dejadas pendientes/);
     } finally {cleanup();}
+});
+
+test('el diagnóstico previo muestra ficha, obra, fecha y horas; no mueve la jornada', async () => {
+    const scope = {enabled:true,projectId:'obra',defaultProjectId:'otra'};
+    const roster = [...employees, {id:'b',number:'040',name:'Benito',positions:['operador']}].map(e=>({...e,projectId:'obra'}));
+    const key='a-'+first, record={employeeId:'a',date:first,projectId:'otra',present:true,hoursWorked:8,overtimeHours:3,selectedPosition:'operador'};
+    const attendance={[key]:record};
+    const {host,modal,applyPlan,cleanup}=setupExcelModal(attendance,{
+        entityScope:scope,guardRevisionesExcel:async({plan})=>{
+            assertRevisionesWriteScope(plan,{employees:roster,attendance,scope});return {employees:roster,positions};
+        }
+    },fixture({firstHours:[8,3],secondOnFirst:true}));
+    try {
+        await modal.openRevisionesExcel(excelFile);
+        const diagnostic=host.querySelector('.mini-import-excel-diagnostics');
+        expect(diagnostic.querySelector('summary').textContent).toContain('N.º 002');
+        diagnostic.open=true;
+        const detail=diagnostic.querySelector('[data-mini-foreign-record]');
+        expect(detail.textContent).toMatch(/N.º 002 · Alicia.*19\/12\/2026.*8 h normales \+ 3 h extra.*Excel: 11 h.*Obra registrada: otra.*Obra abierta: obra/);
+        expect(detail.textContent).toContain(key);
+        expect(applyPlan).not.toHaveBeenCalled();
+        host.querySelector('[data-mini-action="excel-dates-continue"]').click();
+        expect(host.querySelector('[data-mini-action="review-foreign-record"]')).not.toBeNull();
+        expect(modal.conflictPlan.rows[0].existing).toBeNull();
+        expect(modal.conflictPlan.rows[0].foreignExisting.record.projectId).toBe('otra');
+        expect(modal.conflictPlan.rows[0].blockers).toContain('attendance_other_worksite');
+        host.querySelector('[data-mini-action="review-foreign-record"]').click();
+        expect(modal.reviewStep).toBe('individual');
+        expect(host.querySelector('[data-mini-attendance-source]')).toBeNull();
+        expect(host.querySelector('[data-mini-action="confirm-unit"]').disabled).toBe(true);
+        expect(attendance[key]).toBe(record);
+        expect(applyPlan).not.toHaveBeenCalled();
+    } finally {cleanup();}
+});
+
+test('crear o vincular una ficha del Excel solo incorpora personal de la obra y recuerda el ID en los demás días', async () => {
+    const scope={enabled:true,projectId:'obra',defaultProjectId:'otra'};
+    const raw=[columns,['N.º empleado','Empleado',first,second,'ID empleado'],['120','Demo Nuevo',8,9,'source-120']];
+    const details=[columns,['ID empleado','N.º empleado','Fecha','Horas normales','Extras autorizadas'],['source-120','120',first,8,0],['source-120','120',second,8,1]];
+    const workbook={getWorksheet(name){const rows=name==='Datos SA'?details:raw;return {rowCount:rows.length,columnCount:5,getCell:(row,col)=>({value:rows[row-1]?.[col-1]??null})};}};
+    const oldEmployees=state.employees, oldPositions=state.positions;
+    const scopedPosition={id:'operador',name:'Operador',projectId:'obra'};
+    const newEmployee={id:'new-120',number:'120',name:'Demo Nuevo',positions:['operador'],projectId:'obra',active:true};
+    const {host,modal,applyPlan,cleanup}=setupExcelModal({},{
+        entityScope:scope,guardRevisionesExcel:async()=>({employees:[],positions:[scopedPosition]})
+    },workbook);
+    try {
+        await modal.openRevisionesExcel(excelFile);
+        host.querySelector('[data-mini-action="excel-dates-continue"]').click();
+        expect(modal.draft.rows[0].match.status).toBe('unmatched');
+        stateManager.setState({employees:[newEmployee,{id:'foreign',number:'120',name:'Otro',positions:['foreign-pos'],projectId:'otra'}],
+            positions:[scopedPosition,{id:'foreign-pos',name:'Otro',projectId:'otra'}]});
+        modal.linkDraftRowsToAcceptedEmployees([{miniLocalId:textRowLocalId('120','Demo Nuevo'),saEmployeeId:'foreign'}]);
+        expect(modal.draft.rows[0].match.status).toBe('unmatched');
+        modal.linkDraftRowsToAcceptedEmployees([{miniLocalId:textRowLocalId('120','Demo Nuevo'),saEmployeeId:'new-120'}]);
+        expect(modal.draft.rows[0].match.employeeId).toBe('new-120');
+        expect(modal.draft.rows[0].approved).toBe(false);
+        expect(modal.employees.map(e=>e.id)).toEqual(['new-120']);
+        expect(modal.positions.map(p=>p.id)).toEqual(['operador']);
+        modal.deferRevisionesDay();
+        expect(modal.connectedReviewDate()).toBe(second);
+        expect(modal.draft.rows[0].match.employeeId).toBe('new-120');
+        expect(modal.connectedReview.consolidation.items.every(item=>item.saEmployeeId==='source-120')).toBe(true);
+        expect(applyPlan).not.toHaveBeenCalled();
+    } finally {stateManager.setState({employees:oldEmployees,positions:oldPositions});cleanup();}
+});
+
+test('un cambio manual de vínculo compara la jornada de la nueva ficha, nunca la de otra obra',async()=>{
+    const scope={enabled:true,projectId:'obra',defaultProjectId:'otra'};
+    const roster=[...employees,{id:'b',number:'040',name:'Benito',positions:['operador']},
+        {id:'c',number:'005',name:'Ficha de la copia',positions:['operador']}].map(e=>({...e,projectId:'obra'}));
+    const oldKey='a-'+first,targetKey='c-'+first;
+    const attendance={
+        [oldKey]:{employeeId:'a',date:first,projectId:'otra',present:true,hoursWorked:8,overtimeHours:3,selectedPosition:'operador'},
+        [targetKey]:{employeeId:'c',date:first,projectId:'obra',present:true,hoursWorked:7,overtimeHours:0,selectedPosition:'operador'}
+    };
+    const {host,modal,applyPlan,cleanup}=setupExcelModal(attendance,{
+        entityScope:scope,guardRevisionesExcel:async({plan})=>{
+            assertRevisionesWriteScope(plan,{employees:roster,attendance,scope});return {employees:roster,positions};
+        }
+    },fixture({firstHours:[8,3],secondOnFirst:true}));
+    try{
+        await modal.openRevisionesExcel(excelFile);
+        host.querySelector('[data-mini-action="excel-dates-continue"]').click();
+        host.querySelector('[data-mini-action="review-foreign-record"]').click();
+        expect(host.textContent).toMatch(/Registro de otra obra \(no comparable\)/);
+        const select=host.querySelector('[data-mini-employee]');
+        select.value='c';select.dispatchEvent(new Event('change'));
+        const row=modal.conflictPlan.rows.find(item=>item.employeeId==='c');
+        expect(row.existing.record.hoursWorked).toBe(7);
+        expect(row.foreignExisting).toBeUndefined();
+        expect(row.decision.acknowledged).toBe(false);
+        expect(modal.draft.rows[0].approved).toBe(false);
+        expect(host.querySelector('[data-mini-existing-breakdown]').textContent).toMatch(/Registro actual en SA7.00 h/);
+        expect(applyPlan).not.toHaveBeenCalled();
+        expect(attendance[oldKey].projectId).toBe('otra');
+    }finally{cleanup();}
 });

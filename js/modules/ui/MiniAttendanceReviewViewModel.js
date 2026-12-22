@@ -91,6 +91,7 @@ const ACTIONS = {
     stale: ['Actualiza la revisión después de los cambios del borrador.', 'refresh_review',
         'Actualizar revisión', false],
     inactive: ['Empleado inactivo. Elige si reactivarlo para aplicar su asistencia o ignorarlo.', 'reactivate_employee', 'Reactivar empleado', false],
+    worksite: ['La clave pertenece a otra obra. Revisa la ficha de destino o deja pendiente esta jornada.', 'select_employee', 'Revisar ficha de otra obra', false],
     identity: ['Selecciona o confirma el empleado.', 'select_employee', 'Revisar empleado', false],
     duplicate: ['Confirma que las apariciones duplicadas corresponden a la misma persona.',
         'review_duplicate', 'Revisar duplicado', false],
@@ -126,6 +127,7 @@ function resolveIssue({ blockers, globalBlockers, probableDuplicate, reviewed, a
         return 'date';
     }
     if (stale) return 'stale';
+    if (blockers.includes('attendance_other_worksite')) return 'worksite';
     if (blockers.includes('inactive_employee') || hasAny(blockers, ISSUE_GROUPS.inactive)) {
         return 'inactive';
     }
@@ -232,6 +234,9 @@ function buildProblems({
     }
     if (stale) {
         addProblem(problems, 'stale', 'critical', 'La revisión quedó desactualizada.');
+    }
+    if (blockers.includes('attendance_other_worksite')) {
+        addProblem(problems, 'worksite', 'critical', 'La jornada existente corresponde a otra obra. No es asistencia de la obra abierta.');
     }
     if (blockers.includes('inactive_employee') || hasAny(blockers, ISSUE_GROUPS.inactive)) {
         addProblem(problems, 'inactive', 'critical', 'El empleado se encuentra inactivo en SA.');
@@ -377,6 +382,7 @@ export function buildMiniAttendanceReviewViewModel({
                 overtimeHours: entry.overtimeHours ?? 0
             })),
             decision: row.decision ? { ...row.decision } : null,
+            ...(row.foreignExisting ? { foreignWorksite: true } : {}),
             ...(row.normalizationReviewReason ? { normalizationReviewReason: row.normalizationReviewReason } : {}),
             targetPositionId: row.targetPositionId || null,
             rememberedMatch: matchStatuses.includes('remembered_match'),

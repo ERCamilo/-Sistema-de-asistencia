@@ -192,3 +192,37 @@ describe('vínculo recordado cuyo empleado ya no existe', () => {
   await expect(accept(again, [{ miniLocalId: 'mini-1', action: 'create' }])).rejects.toThrow(/ya está vinculado/);
  });
 });
+
+test('la revisión usa el personal durable y permite altas con una divergencia previa estable',async()=>{
+ const position={id:'p-durable',name:'Ayudante',hourlyRate:175,active:true,projectId:'P-1',updatedAt:2};
+ await db.update('positions',position);
+ await db.update('employees',{id:'existing-durable',number:'99',name:'Persona distinta',positions:['p-durable'],active:true,projectId:'P-1',updatedAt:2});
+ const entry=await store.stage(payload,{peerId:'peer-1',scope,local:true});
+ const snapshot=await store.readReviewSnapshot(scope,8);
+ expect(snapshot.model.employees.map(e=>e.id)).toContain('existing-durable');
+ expect(snapshot.model.positions.map(p=>p.id)).toContain('p-durable');
+ expect(snapshot.version.current).not.toBe(snapshot.version.canonical);
+ const decision={miniLocalId:'mini-1',action:'create',positionId:'p-durable'};
+ const result=await store.accept(entry.id,[decision],{scope,hoursPerDay:8,version:snapshot.version});
+ expect(result.result.mappings).toHaveLength(1);
+ expect((await db.getAll('employees'))).toHaveLength(2);
+ expect((await db.getAll('positions'))).toHaveLength(1);
+ expect(model.positions.some(p=>p.id==='p-durable')).toBe(true);
+ expect(model.employees.find(e=>e.id===result.result.mappings[0].saEmployeeId).positions).toEqual(['p-durable']);
+});
+test.each(['memory','durable'])('un cambio real en %s después de abrir invalida la revisión',async location=>{
+ const entry=await store.stage(payload,{peerId:'peer-1',scope,local:true});
+ const snapshot=await store.readReviewSnapshot(scope,8);
+ const row={id:'concurrent',number:'1',name:'Beto',projectId:'P-1',updatedAt:Date.now()};
+ if(location==='memory')model.employees.push(row);else await db.update('employees',row);
+ await expect(store.accept(entry.id,[{miniLocalId:'mini-1',action:'create'}],{scope,hoursPerDay:8,version:snapshot.version})).rejects.toThrow(/cambi/);
+ expect(await db.getAll('positions')).toEqual([]);
+ expect((await store.list())[0].status).toBe('pending');
+});
+test('la ficha durable ocupada se detecta incluso antes de persistir un alta',async()=>{
+ await db.update('employees',{id:'durable',number:'1',name:'Beto',projectId:'P-1',active:true,updatedAt:1});
+ const entry=await store.stage(payload,{peerId:'peer-1',scope});
+ const snapshot=await store.readReviewSnapshot(scope,8);
+ await expect(store.accept(entry.id,[{miniLocalId:'mini-1',action:'create'}],{scope,hoursPerDay:8,version:snapshot.version})).rejects.toThrow(/ficha/);
+ expect((await db.getAll('employees'))).toHaveLength(1);expect(await db.getAll('positions')).toEqual([]);
+});

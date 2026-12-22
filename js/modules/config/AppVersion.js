@@ -1,6 +1,7 @@
 // Release logic: pure data and injected IO, without browser globals.
-const APP_VERSION = '1.7.215';
+const APP_VERSION = '1.7.216';
 const CHANGELOG = [
+    { version: '1.7.216', date: '2026-12-22', title: 'Personal nuevo y jornadas de otra obra', items: ['La revisión de personal usa la misma lista local que se valida al aceptar, sin confundir diferencias previas con cambios concurrentes.', 'Desde el Excel puedes identificar la ficha, fecha y obra de una clave bloqueada, revisar el vínculo o dejarla pendiente. La asistencia de otra obra ya no entra en el comparador de la obra abierta.'] },
     { version: '1.7.215', date: '2026-12-22', title: 'Elegir días antes de importar Revisiones', items: ['El Excel muestra las fechas con cambios, iguales o con conflictos antes de revisar. Selecciona los días que quieras importar y deja jornadas o días pendientes sin modificar SA. El resumen identifica las omisiones.'] },
     { version: '1.7.214', date: '2026-12-22', title: 'Continuar cuando una jornada pertenece a otra obra', items: ['El importador de Revisiones avisa antes de revisar las jornadas de otra obra y permite excluir únicamente las afectadas, sin alterar su historial ni saltar la confirmación final.'] },
     { version: '1.7.213', date: '2026-12-22', title: 'Coincidencias según las horas que muestra SA', items: ['La suma automática usa las horas por cargo mostradas en SA, incluso si el total interno antiguo quedó desactualizado. Conserva cargos históricos válidos y explica por qué una coincidencia excepcional requiere revisión.'] },

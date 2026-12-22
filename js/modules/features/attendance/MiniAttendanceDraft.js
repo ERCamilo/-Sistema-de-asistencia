@@ -804,9 +804,16 @@ export function createMiniAttendanceConflictPlan(draft, attendance = {}, { posit
         const key = employeeId && draft.confirmedDate
             ? `${employeeId}-${draft.confirmedDate}`
             : null;
-        const existing = existingProjection(key ? attendance[key] : null);
+        const candidate = key ? attendance[key] : null;
+        // Excel joins attendance by employee/date, but the global map can hold a
+        // record owned by another worksite. Never present it as the local SA
+        // attendance; keep only a separately labelled collision for diagnosis.
+        const foreignExisting = candidate && canKeepIdenticalRevisiones && !canKeepIdenticalRevisiones(candidate)
+            ? existingProjection(candidate) : null;
+        const existing = foreignExisting ? null : existingProjection(candidate);
         const positionIds = employee?.positionIds || [];
         const draftBlockers = group.flatMap(item => item.row.blockers);
+        if (foreignExisting) draftBlockers.push('attendance_other_worksite');
         const allocations = new Set(group.map(item => JSON.stringify(item.row.allocation)));
         const explicitlyConsolidated = allocations.size === 1 && group.every(item =>
             item.row.reviewed === true &&
@@ -860,7 +867,8 @@ export function createMiniAttendanceConflictPlan(draft, attendance = {}, { posit
                 positions.some(position => position.id === part.positionId && !position.deletedAt));
         const wantsNormalization = normalizeEqualRevisiones && record && !keptIdentical &&
             !representative.reviewed && equalDisplayedTotal;
-        const normalizationReviewReason = !wantsNormalization ? null
+        const normalizationReviewReason = foreignExisting ? 'La jornada pertenece a otra obra o no tiene una obra válida.'
+            : !wantsNormalization ? null
             : !matchingWorksite ? 'La jornada pertenece a otra obra o no tiene una obra válida.'
             : !matchingIdentity || !trustedMatch ? 'La identidad o la fecha de la jornada necesita revisión.'
             : record.present !== true || record.deletedAt != null ? 'La jornada está ausente o eliminada.'
@@ -901,6 +909,7 @@ export function createMiniAttendanceConflictPlan(draft, attendance = {}, { posit
             allApproved: autoNormalizedEqualTotal || group.every(item => item.row.approved),
             imported,
             existing,
+            ...(foreignExisting ? { foreignExisting } : {}),
             ...(keptIdentical ? { keptIdentical } : {}),
             ...(autoNormalizedEqualTotal ? { autoNormalizedEqualTotal } : {}),
             ...(normalizationReviewReason ? { normalizationReviewReason } : {}),

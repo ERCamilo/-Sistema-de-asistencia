@@ -4298,3 +4298,31 @@
     position: static;
     margin-top: 0;
 }
+
+/* Cross-worksite diagnostics stay inside each date, without nesting controls in the checkbox label. */
+.mini-import-excel-date-entry { min-width: 0; display: grid; gap: 5px; }
+.mini-import-excel-diagnostics {
+    border: 1px solid var(--mini-border);
+    border-radius: 8px;
+    padding: 0 10px 8px;
+    overflow-wrap: anywhere;
+}
+.mini-import-excel-diagnostics > summary {
+    cursor: pointer;
+    min-height: 44px;
+    padding-block: 10px;
+    color: var(--mini-warn);
+    font-weight: 600;
+}
+.mini-import-foreign-records { display: grid; gap: 7px; min-width: 0; }
+.mini-import-foreign-record {
+    display: grid;
+    gap: 4px;
+    padding: 10px;
+    border-radius: 8px;
+    background: var(--mini-panel);
+    border: 1px solid var(--mini-border);
+    overflow-wrap: anywhere;
+}
+.mini-import-foreign-record small { color: var(--mini-text-dim); }
+.mini-import-foreign-record > button { justify-self: start; min-height: 44px; max-width: 100%; white-space: normal; }
