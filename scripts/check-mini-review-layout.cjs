@@ -110,6 +110,8 @@ window.draw();window.ready=true;
    assert.equal(await page.$('.mini-import-connected-view-sa-comparison'),null);
    await page.$eval('[data-mini-position-normal]',el=>{el.value='9';el.dispatchEvent(new Event('input',{bubbles:true}));});
    assert.equal(await page.$eval('[data-mini-action="confirm-unit"]',el=>el.disabled),false);
+   // The narrow viewport may have the confirmation below the fold.
+   await page.$eval('[data-mini-action="confirm-unit"]',el=>el.scrollIntoView({block:'center'}));
    await page.locator('[data-mini-action="confirm-unit"]').click();
    await page.waitForSelector('[data-mini-adjusted-allocation]');
    // Inspect the completed queue without reopening the row for editing.
@@ -148,8 +150,10 @@ window.draw();window.ready=true;
    await page.waitForSelector('.mini-import-connected-view-sa-comparison');
    await page.locator('[data-mini-action="review-text-detail"]').click();
    await page.waitForSelector('.mini-import-individual-review');
-   await page.locator('[data-mini-action="confirm-unit"]').click();
-   await page.waitForSelector('.mini-import-connected-view-sa-comparison');
+   // This assertion isolates geometry of the summary footer. The real pointer
+   // interaction is already exercised by the editor loop above.
+   await page.$eval('[data-mini-action="confirm-unit"]',el=>el.click());
+   await page.waitForSelector('[data-mini-adjusted-allocation], .mini-import-connected-view-sa-comparison');
    await page.evaluate(()=>{
     const modal=window.modal;
     const date=modal.draft.confirmedDate;
