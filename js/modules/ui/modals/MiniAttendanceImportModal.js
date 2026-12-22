@@ -1299,8 +1299,12 @@ export class MiniAttendanceImportModal {
             this.excelOriginalRoster = { employees: this.employees, positions: this.positions };
             this.employees = scoped.employees;
             this.positions = scoped.positions;
+            if (this.revisionesAliasSave) await this.revisionesAliasSave;
+            const identityOverrides = await this.loadRevisionesIdentityOverrides(consolidation);
+            if (this.host !== host || this.stage !== 'paste' || this.importMode !== 'document') return;
+            this.assertCrossProjectRevisionesEnabled(consolidation);
             this.excelStatus = '';
-            this.prepareRevisionesDateSelection({ ...consolidation, sumRevisionesOvertime }, scoped.closedDates || []);
+            this.prepareRevisionesDateSelection({ ...consolidation, sumRevisionesOvertime }, scoped.closedDates || [], identityOverrides);
         } catch (error) {
             if (this.host === host) this.excelStatus = error?.message || 'No se pudo leer el Excel de Revisiones.';
         } finally {
@@ -1312,7 +1316,7 @@ export class MiniAttendanceImportModal {
         }
     }
 
-    prepareRevisionesDateSelection(consolidation, closedDates = []) {
+    prepareRevisionesDateSelection(consolidation, closedDates = [], identityOverrides = new Map()) {
         if (this.getRevisionesAttendance) this.attendance = this.getRevisionesAttendance();
         const employees = toRaw(this.employees), positions = toRaw(this.positions);
         const attendance = toRaw(this.attendance);
@@ -1325,7 +1329,7 @@ export class MiniAttendanceImportModal {
         const closed = new Set(closedDates);
         const overview = dates.map(date => {
             const draft = createMiniAttendanceDraftFromConsolidatedDay({
-                date, items: byDate.get(date), employees, attendance, regularLimit: this.regularLimit,
+                date, items: this.getRevisionesDayItems({consolidation: {...consolidation, items: byDate.get(date)}, identityOverrides}), employees, attendance, regularLimit: this.regularLimit,
                 preserveHourSplit: true, sumRevisionesOvertime: consolidation.sumRevisionesOvertime === true
             });
             const plan = createMiniAttendanceConflictPlan(draft, attendance, {
@@ -1344,7 +1348,7 @@ export class MiniAttendanceImportModal {
         });
         this.connectedReview = { consolidation, dates, overview, appliedDates: new Set(), skippedDates: new Set(),
             selectedDates: new Set(overview.filter(day => !day.identical && !day.closed).map(day => day.date)),
-            identityOverrides: new Map(), expandedDiagnostics: new Set(), index: 0 };
+            identityOverrides, expandedDiagnostics: new Set(), index: 0 };
         this.stage = 'excel-dates';
         this.render();
     }
@@ -1490,15 +1494,111 @@ export class MiniAttendanceImportModal {
         return review ? review.dates[review.index] || null : null;
     }
 
+    revisionesAliasScope(consolidation, sourceId) {
+        if (!this.aliasScope?.ownerUid || !this.entityScope?.enabled ||
+            this.entityScope.projectId !== this.saProjectId || this.isCrossProjectRevisiones(consolidation)) return null;
+        // A different namespace for each exact document employee ID. Never read or
+        // write WhatsApp/Mini aliases, nor reuse a test-copy association in production.
+        return { ownerUid: this.aliasScope.ownerUid, siteId: this.saProjectId,
+            sourceId: JSON.stringify(['revisiones-excel', consolidation.sourceProjectId, sourceId]) };
+    }
+
+    revisionesTargetEligible(employeeId) {
+        return this.employees.some(employee => employee.id === employeeId &&
+            isMiniAttendanceEmployeeEligible(employee) && entityInScope(employee, this.entityScope));
+    }
+
+    async loadRevisionesIdentityOverrides(consolidation) {
+        const overrides = new Map();
+        if (!this.aliasStore || !this.revisionesAliasScope(consolidation, '')) return overrides;
+        const unique = new Map(consolidation.items.map(item => [item.saEmployeeId, item]));
+        const missing = [...unique.values()].filter(item => item.displayNumber && item.displayName);
+        // Bound concurrent IndexedDB lookups even on a large roster.
+        for (let i = 0; i < missing.length; i += 32) {
+            await Promise.all(missing.slice(i, i + 32).map(async item => {
+                try {
+                    const result = await this.aliasStore.lookup({
+                        scope: this.revisionesAliasScope(consolidation, item.saEmployeeId),
+                        rawNumber: item.displayNumber, rawName: item.displayName, employees: this.employees
+                    });
+                    if (result.status === 'remembered' && this.revisionesTargetEligible(result.employee?.id)) {
+                        overrides.set(item.saEmployeeId, result.employee.id);
+                    }
+                } catch (error) { console.warn('No se pudo leer una asociación de Revisiones:', error); }
+            }));
+        }
+        // Independent source employees must not silently become the same SA employee.
+        // Reject all conflicting remembered overrides, leaving those rows to review.
+        const targets = new Map();
+        for (const id of unique.keys()) {
+            const target = overrides.get(id) || id;
+            if (!targets.has(target)) targets.set(target, []);
+            targets.get(target).push(id);
+        }
+        for (const ids of targets.values()) if (ids.length > 1) ids.forEach(id => overrides.delete(id));
+        // Even if two overrides form a chain, the original IDs remain reserved.
+        for (const [id, target] of overrides) if (target !== id && unique.has(target)) overrides.delete(id);
+        return overrides;
+    }
+
     getRevisionesDayItems(review) {
         const items = review.consolidation.items || [];
         if (!review.consolidation.fromRevisionesExcel || !review.identityOverrides?.size) return items;
         return items.map(item => {
             const target = review.identityOverrides.get(item.saEmployeeId);
-            if (!target || !this.employees.some(employee => employee.id === target &&
-                !employee.deletedAt && entityInScope(employee, this.entityScope))) return item;
+            if (!target || !this.revisionesTargetEligible(target)) return item;
             return { ...item, saEmployeeId: target };
         });
+    }
+
+    revisionesSourceItems(model, review = this.connectedReview) {
+        if (!review?.consolidation.fromRevisionesExcel) return [];
+        const ids = new Set(model.sourceIndexes.map(index => this.draft.rows[index]?.consolidatedItemId));
+        return review.consolidation.items.filter(item => ids.has(item.id));
+    }
+
+    rememberRevisionesIdentity(model, employeeId, persist) {
+        const review = this.connectedReview;
+        const sources = this.revisionesSourceItems(model, review);
+        const sourceIds = new Set(sources.map(item => item.saEmployeeId));
+        if (!sourceIds.size || !this.revisionesTargetEligible(employeeId)) return;
+        // Do not generalize a one-day duplicate decision to the entire period.
+        const source = sources[0];
+        const sameTarget = review.consolidation.items.some(item => !sourceIds.has(item.saEmployeeId) &&
+            (item.saEmployeeId === employeeId || review.identityOverrides.get(item.saEmployeeId) === employeeId));
+        if (sourceIds.size !== 1 || sameTarget) {
+            window.showNotification?.('Se guardó la selección del día, pero no se recordará para otros días: hay otra ficha del Excel con ese destino.', 'warning');
+            return;
+        }
+        const previous = review.identityOverrides.get(source.saEmployeeId);
+        if (previous === employeeId || (!previous && source.saEmployeeId === employeeId)) return;
+        review.identityOverrides.set(source.saEmployeeId, employeeId);
+        window.showNotification?.('Asociación guardada para todos los días de este Excel.', 'success');
+        const scope = this.revisionesAliasScope(review.consolidation, source.saEmployeeId);
+        if (scope && this.aliasStore && source.displayNumber && source.displayName &&
+            (persist || previous)) {
+            this.revisionesAliasSave = Promise.resolve(this.revisionesAliasSave)
+                .then(() => this.recordRevisionesAlias(scope, source, employeeId, persist));
+        }
+    }
+
+    async recordRevisionesAlias(scope, source, employeeId, persist) {
+        try {
+            // Same authorization/scope check used for the document, without writing hours.
+            const current = await this.guardRevisionesExcel({ dates: [] });
+            const employee = current.employees.find(employee => employee.id === employeeId &&
+                isMiniAttendanceEmployeeEligible(employee) && entityInScope(employee, this.entityScope));
+            if (!employee) throw new Error('El empleado ya no está en la obra abierta.');
+            const identity = { scope, rawNumber: source.displayNumber, rawName: source.displayName };
+            if (persist) {
+                await this.aliasStore.record({ ...identity, targetEmployeeId: employeeId,
+                    targetNumberSnapshot: employee.number ?? null, targetNameSnapshot: employee.name ?? null },
+                { allowReplace: true, actorUid: this.actorUid });
+            } else await this.aliasStore.forget(identity, { actorUid: this.actorUid });
+        } catch (error) {
+            window.showNotification?.('Se mantuvo el vínculo en este Excel, pero no se pudo recordar para futuras importaciones: ' +
+                (error?.message || 'error desconocido'), 'error');
+        }
     }
 
     loadConnectedReviewDay() {
@@ -4533,7 +4633,9 @@ export class MiniAttendanceImportModal {
     acceptReviewUnit(item, container) {
         const employeeId = container.querySelector('[data-mini-employee]')?.value || '';
         const positionAllocations = this.readPositionAllocations(container);
-        const remember = container.querySelector('[data-mini-remember-match]')?.checked === true;
+        const rememberInput = container.querySelector('[data-mini-remember-match]');
+        const remember = rememberInput?.checked === true && (!this.connectedReview?.consolidation.fromRevisionesExcel ||
+            !rememberInput.closest('label')?.hidden);
         const selectedDecision = container
             .querySelector('[data-mini-attendance-source]:checked')?.value;
         const conflictingSourceHours = new Set(item.occurrences.map(occurrence =>
@@ -4577,7 +4679,9 @@ export class MiniAttendanceImportModal {
             });
         }
 
-        if (remember && employeeId) {
+        if (employeeId && this.connectedReview?.consolidation.fromRevisionesExcel) {
+            this.rememberRevisionesIdentity(item, employeeId, remember);
+        } else if (remember && employeeId) {
             this.rememberSelectedMatch(item, employeeId);
         }
         if (this.automaticReviewKeys.includes(this.reviewItemKey(item))) {
@@ -4597,16 +4701,14 @@ export class MiniAttendanceImportModal {
         const employee = this.employees.find(candidate => candidate.id === employeeId);
         if (!isMiniAttendanceEmployeeEligible(employee)) return;
         try {
-            for (const occurrence of item.occurrences) {
-                await this.aliasStore.record({
-                    scope: this.aliasScope,
-                    rawNumber: occurrence.number,
-                    rawName: occurrence.name,
-                    targetEmployeeId: employeeId,
-                    targetNumberSnapshot: employee.number ?? null,
-                    targetNameSnapshot: employee.name ?? null
-                }, { allowReplace: true, actorUid: this.actorUid });
-            }
+            await Promise.all(item.occurrences.map(occurrence => this.aliasStore.record({
+                scope: this.aliasScope,
+                rawNumber: occurrence.number,
+                rawName: occurrence.name,
+                targetEmployeeId: employeeId,
+                targetNumberSnapshot: employee.number ?? null,
+                targetNameSnapshot: employee.name ?? null
+            }, { allowReplace: true, actorUid: this.actorUid })));
             this.aliases = await this.aliasStore.list(this.aliasScope);
             window.showNotification?.(
                 `Coincidencia recordada para ${item.occurrences[0]?.number} · ` +
@@ -4965,6 +5067,9 @@ export class MiniAttendanceImportModal {
             this.applyError = null;
             this.render();
             if (excel) {
+                // Do not finish the import before the optional remembered link settles.
+                if (this.revisionesAliasSave) await this.revisionesAliasSave;
+                if (this.connectedReview !== review || !this.host) return null;
                 this.assertCrossProjectRevisionesEnabled(review.consolidation);
                 await this.guardRevisionesExcel({ dates: [plan.date], plan });
                 if (this.connectedReview !== review || !this.host) return null;
@@ -6624,12 +6729,16 @@ export class MiniAttendanceImportModal {
             syncDecisionCards();
             syncCompletion();
         });
+        const excelReview = this.connectedReview?.consolidation.fromRevisionesExcel;
+        const excelSources = excelReview ? this.revisionesSourceItems(model) : [];
+        const excelSource = excelSources[0];
+        const excelCanRemember = excelSource && this.revisionesAliasScope(this.connectedReview.consolidation, excelSource.saEmployeeId) &&
+            model.employee?.id && (model.employee.id !== excelSource.saEmployeeId ||
+                this.connectedReview.identityOverrides.has(excelSource.saEmployeeId));
         const remember = element('label', null, {
             className: 'mini-import-remember mini-import-switch',
-            hidden: this.isCrossProjectRevisiones() || model.rememberedMatch ||
-                !model.canRememberMatch ||
-                !this.aliasStore ||
-                !this.aliasScope
+            hidden: excelReview ? !excelCanRemember || model.rememberedMatch || !this.aliasStore : model.rememberedMatch ||
+                !model.canRememberMatch || !this.aliasStore || !this.aliasScope
         });
         remember.append(
             element('input', null, {
@@ -6638,10 +6747,17 @@ export class MiniAttendanceImportModal {
                 dataset: { miniRememberMatch: '' }
             }),
             element('span', '', { className: 'mini-import-switch-track', 'aria-hidden': 'true' }),
-            element('strong', 'Recordar esta asociación')
+            element('strong', excelReview ? 'Recordar en futuros Excel de esta obra' : 'Recordar esta asociación')
         );
+        if (excelReview && excelSource && !model.confirmed && (model.employee?.id !== excelSource.saEmployeeId ||
+            this.connectedReview.identityOverrides.has(excelSource.saEmployeeId))) {
+            localIdentity.append(element('small',
+                'Al guardar, se reutilizará el vínculo en los demás días de este Excel. Las horas se revisan por separado.',
+                {className:'mini-import-help'}));
+        }
         const remembered = element('p', this.draft?.origin === 'connected'
-            ? (this.reviewSourceLabel() === 'Revisiones' ? 'Vinculado por el ID del empleado en Revisiones.' : 'Vinculado al consolidar los Minis.')
+            ? (this.reviewSourceLabel() === 'Revisiones' ? (excelSource && this.connectedReview.identityOverrides.has(excelSource.saEmployeeId)
+                ? 'Asociación guardada para esta ficha del Excel.' : 'Vinculado por el ID del empleado en Revisiones.') : 'Vinculado al consolidar los Minis.')
             : 'Coincidencia recordada en este dispositivo.', {
             className: 'mini-import-remembered',
             hidden: !model.rememberedMatch,

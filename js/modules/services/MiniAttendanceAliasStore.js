@@ -79,6 +79,7 @@ export class MiniAttendanceAliasStore {
         this.db = db;
         this.now = now;
         this.auditSequence = 0;
+        this.pendingMutations = new Map();
     }
 
     async _write(alias, eventType, previousTargetEmployeeId = null, actorUid = null) {
@@ -107,8 +108,34 @@ export class MiniAttendanceAliasStore {
         return alias;
     }
 
+    // The next import can open before the previous IndexedDB write completes.
+    // Serialize same-scope mutations and let readers observe the durable result.
+    _mutate(scopeKey, work) {
+        const pending = this.pendingMutations.get(scopeKey);
+        const operation = (pending || Promise.resolve()).catch(() => {}).then(work);
+        this.pendingMutations.set(scopeKey, operation);
+        const clear = () => {
+            if (this.pendingMutations.get(scopeKey) === operation) this.pendingMutations.delete(scopeKey);
+        };
+        operation.then(clear, clear);
+        return operation;
+    }
+
+    async _waitForMutations(scopeKey) {
+        // Mutations added while waiting also belong to the current scope.
+        let pending;
+        while ((pending = this.pendingMutations.get(scopeKey))) {
+            await pending.catch(() => {});
+            if (this.pendingMutations.get(scopeKey) === pending) break;
+        }
+    }
+
     async record(input, options = {}) {
         const key = identity(input.scope, input.rawNumber, input.rawName);
+        return this._mutate(key.scopeKey, () => this._record(key, input, options));
+    }
+
+    async _record(key, input, options) {
         const targetEmployeeId = required(input.targetEmployeeId, 'targetEmployeeId');
         const existing = await this.db.get(ALIASES, key.aliasId);
         if (existing && existing.targetEmployeeId !== targetEmployeeId &&
@@ -136,6 +163,10 @@ export class MiniAttendanceAliasStore {
 
     async forget(input, options = {}) {
         const key = identity(input.scope, input.rawNumber, input.rawName);
+        return this._mutate(key.scopeKey, () => this._forget(key, options));
+    }
+
+    async _forget(key, options) {
         const existing = await this.db.get(ALIASES, key.aliasId);
         if (!existing) return null;
         const at = this.now();
@@ -150,6 +181,7 @@ export class MiniAttendanceAliasStore {
 
     async lookup({ scope, rawNumber, rawName, employees = [] }) {
         const key = identity(scope, rawNumber, rawName);
+        await this._waitForMutations(key.scopeKey);
         const alias = await this.db.get(ALIASES, key.aliasId);
         if (!alias) return { status: 'missing', alias: null, employee: null };
         if (alias.scopeKey !== key.scopeKey || alias.ownerUid !== key.ownerUid ||
@@ -173,6 +205,7 @@ export class MiniAttendanceAliasStore {
 
     async list(scope, { includeInactive = false } = {}) {
         const normalizedScope = normalizeMiniAttendanceAliasScope(scope);
+        await this._waitForMutations(normalizedScope.scopeKey);
         const aliases = await this.db.query(ALIASES, 'scopeKey', normalizedScope.scopeKey);
         return aliases
             .filter(alias => includeInactive || (alias.active === true && alias.tombstonedAt == null))

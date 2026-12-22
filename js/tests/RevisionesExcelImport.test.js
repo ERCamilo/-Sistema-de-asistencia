@@ -1,3 +1,4 @@
+import { MiniAttendanceAliasStore } from '../modules/services/MiniAttendanceAliasStore.js';
 import { MiniAttendanceImportModal } from '../modules/ui/modals/MiniAttendanceImportModal.js';
 import { readRevisionesAttendanceWorkbook, assertRevisionesWriteScope } from '../modules/features/attendance/RevisionesExcelImport.js';
 import {
@@ -790,5 +791,135 @@ test('un cambio manual de vínculo compara la jornada de la nueva ficha, nunca l
         expect(host.querySelector('[data-mini-existing-breakdown]').textContent).toMatch(/Registro actual en SA7.00 h/);
         expect(applyPlan).not.toHaveBeenCalled();
         expect(attendance[oldKey].projectId).toBe('otra');
+    }finally{cleanup();}
+});
+
+function repeatedEmployeeWorkbook(sourceProject = 'obra') {
+    const meta = ['SA-REVISADO/v1', sourceProject, first, second];
+    const grid = [meta, ['N.º empleado','Empleado',first,second,'ID empleado'],
+        ['120','Persona Demo',8,9,'source-120']];
+    const details = [meta, ['ID empleado','N.º empleado','Fecha','Horas normales','Extras autorizadas'],
+        ['source-120','120',first,8,0], ['source-120','120',second,8,1]];
+    return {getWorksheet(name) {
+        const data = name === 'Datos SA' ? details : grid;
+        return {rowCount:data.length,columnCount:5,getCell:(r,c)=>({value:data[r-1]?.[c-1]??null})};
+    }};
+}
+
+test('guardar selección de ficha manual conserva el vínculo estable durante todo el Excel de prueba', async () => {
+    const scope={enabled:true,projectId:'obra',defaultProjectId:'otra'};
+    const roster=[{id:'local-120',number:'120',name:'Persona SA',positions:['operador'],projectId:'obra'}];
+    const catalog=[{id:'operador',name:'Operador',projectId:'obra'}];
+    const {host,modal,applyPlan,cleanup}=setupExcelModal({},{
+        entityScope:scope,allowsRevisionesCrossProject:()=>true,
+        guardRevisionesExcel:async()=>({employees:roster,positions:catalog})
+    },repeatedEmployeeWorkbook('origen'));
+    try{
+        await modal.openRevisionesExcel(excelFile);
+        host.querySelector('[data-mini-action="excel-dates-continue"]').click();
+        host.querySelector('[data-mini-action="accept-automatic"]')?.click();
+        expect(modal.draft.rows[0].match.status).toBe('unmatched');
+        const select=host.querySelector('[data-mini-employee]');
+        select.value='local-120';select.dispatchEvent(new Event('change'));
+        expect(modal.draft.rows[0].approved).toBe(false);
+        expect(modal.connectedReview.identityOverrides.size).toBe(0);
+        const confirm=host.querySelector('[data-mini-action="confirm-unit"]');
+        expect(confirm.disabled).toBe(false);
+        confirm.click();
+        expect(modal.connectedReview.identityOverrides.get('source-120')).toBe('local-120');
+        modal.deferRevisionesDay();
+        expect(modal.connectedReviewDate()).toBe(second);
+        expect(modal.draft.rows[0].match.employeeId).toBe('local-120');
+        expect(modal.draft.rows[0].allocation.normalHours).toBe(9);
+        expect(modal.connectedReview.consolidation.items.every(row=>row.saEmployeeId==='source-120')).toBe(true);
+        expect(applyPlan).not.toHaveBeenCalled();
+    }finally{cleanup();}
+});
+
+test('el vínculo recordado de una obra se reutiliza al reabrir Excel, pero no con otra cuenta, otra obra o ficha inactiva', async () => {
+    const rows=new Map();
+    const db={get:async(store,id)=>rows.get(id),atomicUpdate:async entries=>entries.forEach(({data})=>rows.set(data.auditId||data.aliasId,data))};
+    const aliasStore=new MiniAttendanceAliasStore({db});
+    const scope={enabled:true,projectId:'obra',defaultProjectId:'obra'};
+    const roster=[{id:'local-120',number:'120',name:'Persona SA',positions:['operador'],projectId:'obra'}];
+    const catalog=[{id:'operador',name:'Operador',projectId:'obra'}];
+    const config={entityScope:scope,aliasStore,aliasScope:{ownerUid:'owner-a',siteId:'sa-current-site',sourceId:'mini-whatsapp'},
+        guardRevisionesExcel:async()=>({employees:roster,positions:catalog})};
+    const {host,modal,applyPlan,cleanup}=setupExcelModal({},config,repeatedEmployeeWorkbook());
+    try{
+        await modal.openRevisionesExcel(excelFile);
+        host.querySelector('[data-mini-action="excel-dates-continue"]').click();
+        host.querySelector('[data-mini-action="accept-automatic"]')?.click();
+        const select=host.querySelector('[data-mini-employee]');
+        select.value='local-120';select.dispatchEvent(new Event('change'));
+        expect(host.querySelector('[data-mini-remember-match]').closest('label').hidden).toBe(false);
+        host.querySelector('[data-mini-action="confirm-unit"]').click();
+        await modal.revisionesAliasSave;
+        expect([...rows.values()].filter(row=>row.targetEmployeeId==='local-120' && !row.auditId)).toHaveLength(1);
+        expect(applyPlan).not.toHaveBeenCalled();
+        // Reopen from the normal entry point, with a different alias store instance.
+        modal.closeRevisionesExcel();
+        modal.aliasStore=new MiniAttendanceAliasStore({db});
+        await modal.openRevisionesExcel(excelFile);
+        expect(modal.connectedReview.identityOverrides.get('source-120')).toBe('local-120');
+        host.querySelector('[data-mini-action="excel-dates-continue"]').click();
+        expect(modal.draft.rows[0].match.employeeId).toBe('local-120');
+        expect(modal.draft.rows[0].match.status).toBe('remembered_match');
+
+        modal.closeRevisionesExcel();
+        modal.aliasScope={...config.aliasScope,ownerUid:'owner-b'};
+        await modal.openRevisionesExcel(excelFile);
+        expect(modal.connectedReview.identityOverrides.size).toBe(0);
+        modal.closeRevisionesExcel();
+        modal.aliasScope=config.aliasScope;
+        const different=readRevisionesAttendanceWorkbook(repeatedEmployeeWorkbook('origen'),'obra',{allowCrossProject:true});
+        expect((await modal.loadRevisionesIdentityOverrides(different)).size).toBe(0);
+
+        roster[0].active=false;
+        await modal.openRevisionesExcel(excelFile);
+        expect(modal.connectedReview.identityOverrides.size).toBe(0);
+    }finally{cleanup();}
+});
+
+test('dos fichas distintas del Excel no reutilizan automáticamente la misma ficha SA', async()=>{
+    const scope={enabled:true,projectId:'obra',defaultProjectId:'obra'};
+    const consolidation=readRevisionesAttendanceWorkbook(repeatedEmployeeWorkbook(),'obra');
+    consolidation.items.push({...consolidation.items[0],id:'otro-id',saEmployeeId:'local-120',displayNumber:'121'});
+    const modal=new MiniAttendanceImportModal({
+        saProjectId:'obra',entityScope:scope,
+        employees:[{id:'local-120',number:'120',name:'Persona SA',projectId:'obra',positions:['operador']}],
+        aliasScope:{ownerUid:'owner-a'},
+        aliasStore:{lookup:async()=>({status:'remembered',employee:{id:'local-120'}})}
+    });
+    expect((await modal.loadRevisionesIdentityOverrides(consolidation)).size).toBe(0);
+});
+
+test('aplica dos días consecutivos con la ficha vinculada una vez y mantiene independientes las horas',async()=>{
+    const scope={enabled:true,projectId:'obra',defaultProjectId:'obra'};
+    const roster=[{id:'local-120',number:'120',name:'Persona SA',positions:['operador'],projectId:'obra'}];
+    const catalog=[{id:'operador',name:'Operador',projectId:'obra'}];
+    const {host,modal,applyPlan,cleanup}=setupExcelModal({},{
+        entityScope:scope,guardRevisionesExcel:async()=>({employees:roster,positions:catalog})
+    },repeatedEmployeeWorkbook());
+    try{
+        await modal.openRevisionesExcel(excelFile);
+        host.querySelector('[data-mini-action="excel-dates-continue"]').click();
+        host.querySelector('[data-mini-action="accept-automatic"]')?.click();
+        const select=host.querySelector('[data-mini-employee]');
+        select.value='local-120';select.dispatchEvent(new Event('change'));
+        host.querySelector('[data-mini-action="confirm-unit"]').click();
+        if(modal.reviewStep==='individual') host.querySelector('[data-mini-action="show-summary"]')?.click();
+        if(modal.reviewStep==='automatic') host.querySelector('[data-mini-action="accept-automatic"]')?.click();
+        expect(modal.conflictPlan.hasBlockingIssues).toBe(false);
+        await modal.applyAndAdvanceRevisiones();
+        expect(modal.connectedReviewDate()).toBe(second);
+        expect(modal.draft.rows[0].match.employeeId).toBe('local-120');
+        expect(modal.draft.rows[0].allocation.normalHours).toBe(9);
+        host.querySelector('[data-mini-action="accept-automatic"]')?.click();
+        if(modal.reviewStep==='individual') host.querySelector('[data-mini-action="show-summary"]')?.click();
+        expect(modal.conflictPlan.hasBlockingIssues).toBe(false);
+        await modal.applyAndAdvanceRevisiones();
+        expect(applyPlan.mock.calls.map(([plan])=>plan.writes.map(w=>[w.key,w.record.hoursWorked])))
+            .toEqual([[['local-120-'+first,8]],[['local-120-'+second,9]]]);
     }finally{cleanup();}
 });

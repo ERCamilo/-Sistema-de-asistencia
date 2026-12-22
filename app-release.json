@@ -1,6 +1,15 @@
 {
-  "version": "1.7.216",
+  "version": "1.7.217",
   "changelog": [
+    {
+      "version": "1.7.217",
+      "date": "2026-12-22",
+      "title": "Asociaciones de empleados del Excel",
+      "items": [
+        "Al guardar la selección de un empleado, el importador reutiliza el vínculo en todos los días del documento, sin confirmar sus horas por adelantado. En la misma obra puedes recordar la ficha para futuros Excel. Las pruebas de otra obra conservan el vínculo solo durante la importación.",
+        "Los siguientes pegados de WhatsApp esperan a que las asociaciones guardadas terminen de persistirse antes de volver a buscar coincidencias."
+      ]
+    },
     {
       "version": "1.7.216",
       "date": "2026-12-22",

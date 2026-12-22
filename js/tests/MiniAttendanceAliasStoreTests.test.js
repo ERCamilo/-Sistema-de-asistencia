@@ -132,3 +132,28 @@ describe('MiniAttendanceAliasStore', () => {
         expect(buildDefaultMiniAttendanceAliasScope(null).ownerUid).toBe('local-device');
     });
 });
+
+test('serializa reemplazos y deja que las lecturas posteriores vean el último vínculo, sin perder auditoría', async()=>{
+    const store=new MiniAttendanceAliasStore({db:new MemoryDB()});
+    const first=store.record({scope,rawNumber:'017',rawName:'Persona campo',targetEmployeeId:'e1'});
+    const next=store.record({scope,rawNumber:'017',rawName:'Persona campo',targetEmployeeId:'e2'},{allowReplace:true});
+    const reading=store.list(scope);
+    const [initial,replaced,aliases]=await Promise.all([first,next,reading]);
+    expect(initial.revision).toBe(1);
+    expect(replaced.revision).toBe(2);
+    expect(aliases[0].targetEmployeeId).toBe('e2');
+    expect((await store.history(initial.aliasId)).map(row=>row.eventType)).toEqual(['created','replaced']);
+});
+
+test('un guardado fallido no bloquea nuevas asociaciones ni inventa una coincidencia',async()=>{
+    const db=new MemoryDB();
+    const original=db.atomicUpdate.bind(db);
+    db.atomicUpdate=jest.fn().mockRejectedValueOnce(new Error('disco lleno')).mockImplementation(original);
+    const store=new MiniAttendanceAliasStore({db});
+    const failed=store.record({scope,rawNumber:'017',rawName:'Persona campo',targetEmployeeId:'e1'});
+    const read=store.list(scope);
+    await expect(failed).rejects.toThrow('disco lleno');
+    await expect(read).resolves.toEqual([]);
+    await store.record({scope,rawNumber:'017',rawName:'Persona campo',targetEmployeeId:'e2'});
+    expect((await store.list(scope))[0].targetEmployeeId).toBe('e2');
+});

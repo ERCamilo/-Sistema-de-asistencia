@@ -1150,3 +1150,32 @@ describe('Mini attendance import review slice', () => {
         expect(controller.conflictPlan.hasBlockingIssues).toBe(false);
     });
 });
+
+test('WhatsApp: otra pega inmediatamente después de guardar recuerda el empleado, no sus horas', async () => {
+    const {MiniAttendanceAliasStore}=await import('../modules/services/MiniAttendanceAliasStore.js');
+    const records=new Map();
+    let releaseWrite;
+    const gate=new Promise(resolve=>{releaseWrite=resolve;});
+    const store=new MiniAttendanceAliasStore({db:{
+        get:async(_name,id)=>records.get(id),
+        atomicUpdate:async entries=>{await gate;entries.forEach(({data})=>records.set(data.auditId||data.aliasId,data));},
+        query:async(name,index,value)=>[...records.values()].filter(record=>name==='miniAttendanceAliases'&&!record.auditId&&record[index]===value)
+    }});
+    const scope={ownerUid:'owner-a',siteId:'sa-current-site',sourceId:'mini-whatsapp'};
+    const {controller,host}=enterReview('777. Persona campo *8h*',{},employees,{aliasStore:store,aliasScope:scope});
+    const unit=host.querySelector('[data-mini-review-unit]');
+    const select=unit.querySelector('[data-mini-employee]');
+    select.value='e1';select.dispatchEvent(new Event('change',{bubbles:true}));
+    unit.querySelector('[data-mini-action="confirm-unit"]').click();
+    const nextAliases=store.list(scope);
+    // Simulate opening the importer before the previous local write has completed.
+    releaseWrite();
+    const aliases=await nextAliases;
+    expect(aliases).toHaveLength(1);
+    const next=enterReview('777. Persona campo *6h*',{},employees,
+        {aliasStore:store,aliasScope:scope,aliases,stayOnAutomatic:true});
+    expect(next.controller.draft.rows[0].match).toMatchObject({status:'remembered_match',employeeId:'e1'});
+    expect(next.controller.draft.rows[0].allocation).toMatchObject({normalHours:6,overtimeHours:0});
+    expect(next.controller.draft.rows[0].approved).toBe(false);
+    expect(controller.draft.rows[0].allocation.normalHours).toBe(8);
+});
