@@ -1,6 +1,14 @@
 {
-  "version": "1.7.220",
+  "version": "1.7.221",
   "changelog": [
+    {
+      "version": "1.7.221",
+      "date": "2026-12-22",
+      "title": "Edición directa de horas en conciliación",
+      "items": [
+        "Accede con el lápiz a las horas de cualquier coincidencia en conciliación o resumen. Los controles de sumar y restar minutos funcionan también tras elegir SA o Revisiones/Mini como base."
+      ]
+    },
     {
       "version": "1.7.220",
       "date": "2026-12-22",

@@ -157,6 +157,19 @@ function closeSvg() {
     return svg;
 }
 
+function pencilSvg() {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    for (const [name, value] of Object.entries({
+        viewBox: '0 0 24 24', width: '16', height: '16', fill: 'none',
+        stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round',
+        'stroke-linejoin': 'round', 'aria-hidden': 'true', focusable: 'false'
+    })) svg.setAttribute(name, value);
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', 'M12 20h9M16 4a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4L16 4zM14 6l3 3');
+    svg.append(path);
+    return svg;
+}
+
 function resolvedCheckSvg(label = 'Resuelto') {
     const wrap = element('span', null, {
         className: 'mini-row-resolved-icon',
@@ -5688,9 +5701,18 @@ export class MiniAttendanceImportModal {
                 );
                 decision.append(label);
             });
+            const edit = element('button', null, {
+                type: 'button', className: 'mini-import-summary-edit-button',
+                dataset: {miniAction:'edit-ready-hours',miniReadyKey:key},
+                'aria-label': `Editar horas de ${localIdentity}`,
+                title: 'Editar horas'
+            });
+            edit.append(element('strong', localIdentity), pencilSvg());
+            edit.disabled = ['pending','success'].includes(this.applyStatus);
+            edit.addEventListener('click', () => this.openIndividualReview([key]));
             const values = [
                 miniIdentity,
-                localIdentity,
+                item.employee && item.targetPositionOptions.length && !item.foreignWorksite ? edit : localIdentity,
                 item.decision?.manualBase
                     ? `${item.appliedAllocation.normalHours + item.appliedAllocation.overtimeHours} h · Ajuste manual`
                     : `${totalHours} h`,
@@ -5763,7 +5785,13 @@ export class MiniAttendanceImportModal {
 
         const accept = actionButton('', 'accept-automatic');
         accept.classList.add('mini-import-action-primary');
-        panel.addEventListener('change', () => this.syncAutomaticReviewStatus(panel));
+        panel.addEventListener('change', event => {
+            const input = event.target;
+            if (input.matches?.('[data-mini-auto-choice]:checked')) {
+                this.automaticReviewChoices.set(input.dataset.miniAutoChoice, input.value);
+            }
+            this.syncAutomaticReviewStatus(panel);
+        });
         accept.addEventListener('click', () => this.acceptAutomaticMatches(panel));
 
         const footer = element('div', null, { className: 'mini-import-footer' });
@@ -5865,6 +5893,9 @@ export class MiniAttendanceImportModal {
                 ? 'mini-import-action-secondary'
                 : 'mini-import-action-primary');
             if (item.confirmed) {
+                action.prepend(pencilSvg());
+                action.title = 'Modificar horas';
+                action.setAttribute('aria-label', `Modificar horas de ${item.employee?.name || occurrence.name}`);
                 action.addEventListener('click', () => this.openIndividualReview([key]));
             } else if (isInactiveUnconfirmed) {
                 action.addEventListener('click', () => this.openIndividualReview([key]));
@@ -6364,7 +6395,8 @@ export class MiniAttendanceImportModal {
                         'aria-label': `Editar horas de ${summary.employee}`,
                         'aria-expanded': String(active)
                     });
-                    edit.append(element('strong', value), element('small', '✎ Editar horas'));
+                    edit.title = 'Editar horas';
+                    edit.append(element('strong', value), pencilSvg());
                     edit.addEventListener('click', () => this.openSummaryQuickEdit(summary.reviewKey));
                     cell.append(edit);
                 } else cell.textContent = value;
@@ -6577,6 +6609,14 @@ export class MiniAttendanceImportModal {
                 dataset: { miniHourAdjust: '0.25' },
                 'aria-label': `Agregar 15 minutos a ${labelText.toLowerCase()} de ${positionName}`
             });
+            for (const button of [decrease, increase]) {
+                button.addEventListener('click', () => {
+                    const next = Math.min(24, Math.max(0,
+                        Number(input.value || 0) + Number(button.dataset.miniHourAdjust)));
+                    input.value = String(Math.round(next * 100) / 100);
+                    input.dispatchEvent(new Event('input', { bubbles: true }));
+                });
+            }
             controls.append(decrease, input, increase);
             const field = element('div', null, { className: 'mini-import-hour-field' });
             field.append(element('span', labelText), controls);
@@ -7165,18 +7205,6 @@ export class MiniAttendanceImportModal {
                 missing.length > 0 || model.needsAttention
             );
         };
-        container.querySelectorAll('[data-mini-hour-adjust]').forEach(button => {
-            button.addEventListener('click', () => {
-                const input = button.closest('[data-mini-hour-stepper]')?.querySelector('input');
-                if (!input) return;
-                const next = Math.min(
-                    24,
-                    Math.max(0, Number(input.value || 0) + Number(button.dataset.miniHourAdjust))
-                );
-                input.value = String(Math.round(next * 100) / 100);
-                input.dispatchEvent(new Event('input', { bubbles: true }));
-            });
-        });
         syncCompletion();
         return container;
     }

@@ -112,7 +112,7 @@ function decide(host, { action, target = '' }) {
 
 function expectEveryActionButtonToHaveText(host) {
     const emptyActions = [...host.querySelectorAll('button[data-mini-action]')]
-        .filter(button => !button.textContent.trim());
+        .filter(button => !button.textContent.trim() && !button.getAttribute('aria-label'));
     expect(emptyActions).toEqual([]);
 }
 
@@ -1249,4 +1249,30 @@ test('resumen WhatsApp permite editar una ficha en línea sin repetir las otras 
     expect(controller.reviewStep).toBe('summary');
     expect(host.querySelector('[data-mini-final-totals]').textContent).toContain('SA aplicará 7 h');
     expect(controller.conflictPlan.rows[0].decision.manualBase).toBe('keep_existing');
+});
+
+test('el lápiz de conciliación permite ajustar directamente una coincidencia y los steppers funcionan después de cambiar la fuente', async () => {
+    const roster=[...employees,{id:'e3',number:'003',name:'Mara Díaz',positions:['p1']}];
+    const attendance={['e1-'+DATE]:{...existingSingle(),hoursWorked:8,positionHours:[{positionId:'p1',hours:8,overtimeHours:0}]}};
+    const {controller,host}=enterReview('001. Ana Perez *8h* 003. Mara Diaz *6h*',attendance,roster,{stayOnAutomatic:true});
+    const pencil=host.querySelector('[data-mini-action="edit-ready-hours"]');
+    expect(pencil.getAttribute('aria-label')).toMatch(/Editar horas de/);
+    expect(pencil.querySelector('svg')).not.toBeNull();
+    pencil.click();
+    expect(controller.reviewStep).toBe('individual');
+    const unit=host.querySelector('[data-mini-review-unit]');
+    selectRadio(unit,'[data-mini-attendance-source]','use_imported');
+    selectRadio(unit,'[data-mini-attendance-source]','keep_existing');
+    unit.querySelector('[data-mini-hour-stepper="overtime"] [data-mini-hour-adjust="0.25"]').click();
+    expect(unit.querySelector('[data-mini-position-overtime]').value).toBe('0.25');
+    expect(unit.querySelector('[data-mini-manual-hours-notice]').textContent).toMatch(/supera las horas seleccionadas en 0.25 h/);
+    unit.querySelector('[data-mini-action="confirm-unit"]').click();
+    expect(controller.reviewStep).toBe('automatic');
+    host.querySelector('[data-mini-action="accept-automatic"]').click();
+    expect(controller.reviewStep).toBe('summary');
+    expect(controller.conflictPlan.rows[0].decision).toMatchObject({manualBase:'keep_existing',acknowledged:true});
+    const edit=host.querySelector('[data-mini-action="edit-summary-hours"]');
+    expect(edit.querySelector('svg')).not.toBeNull();
+    expect(edit.textContent).not.toMatch(/Editar horas/);
+    expect(edit.getAttribute('aria-label')).toMatch(/Editar horas de/);
 });

@@ -4557,8 +4557,10 @@
     overflow-wrap: anywhere;
 }
 .mini-import-summary-edit-button {
-    display: grid;
-    gap: 3px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 6px;
     width: 100%;
     max-width: 100%;
     min-width: 0;
@@ -4574,11 +4576,11 @@
 }
 .mini-import-summary-edit-button strong {
     font-weight: 650;
+    min-width: 0;
     overflow-wrap: anywhere;
 }
-.mini-import-summary-edit-button small {
-    font-size: 11px;
-    font-weight: 650;
+.mini-import-summary-edit-button svg {
+    flex: 0 0 16px;
     color: var(--mini-accent);
 }
 .mini-import-summary-edit-button:is(:hover,:focus-visible,[aria-expanded="true"]) {
@@ -4592,7 +4594,7 @@
 .mini-import-summary-edit-button:disabled {
     cursor: default;
 }
-.mini-import-summary-edit-button:disabled:not([aria-expanded="true"]) small {
+.mini-import-summary-edit-button:disabled:not([aria-expanded="true"]) svg {
     color: var(--mini-text-faint);
 }
 .mini-import-summary-row-editing {

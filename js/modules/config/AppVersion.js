@@ -1,6 +1,7 @@
 // Release logic: pure data and injected IO, without browser globals.
-const APP_VERSION = '1.7.220';
+const APP_VERSION = '1.7.221';
 const CHANGELOG = [
+    { version: '1.7.221', date: '2026-12-22', title: 'Edición directa de horas en conciliación', items: ['Accede con el lápiz a las horas de cualquier coincidencia en conciliación o resumen. Los controles de sumar y restar minutos funcionan también tras elegir SA o Revisiones/Mini como base.'] },
     { version: '1.7.220', date: '2026-12-22', title: 'Editar horas desde el resumen final', items: ['Pulsa el empleado en el resumen final para editar sus horas por cargo sin regresar a conciliación. Guarda el ajuste o cancélalo sin cambiar el resto de las jornadas; los totales y el botón de aplicar se actualizan al finalizar la edición.'] },
     { version: '1.7.219', date: '2026-12-22', title: 'Conciliación adaptable y horas manuales', items: ['Las tablas y acciones de conciliación se adaptan al ancho del modal. Al modificar una jornada, elige SA o Revisiones/Mini como base y edita normales y extras; el ajuste explícito se aplica como se introdujo, con una advertencia si cambia el total y sin perder la información original.'] },
     { version: '1.7.218', date: '2026-12-22', title: 'Sugerencias al asociar empleados', items: ['En las revisiones de Excel, WhatsApp y Mini conectado, el selector compartido muestra primero hasta tres fichas recomendadas por número y nombre, explica las similitudes y discrepancias, y permite buscar entre los demás empleados. Las recomendaciones no confirman ningún vínculo ni asistencia.'] },
