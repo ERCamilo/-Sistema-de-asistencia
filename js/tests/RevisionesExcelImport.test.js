@@ -163,7 +163,7 @@ test('el importador normal avisa de otra obra y exige el permiso también al apl
         host.querySelector('[data-mini-attendance-source][value="use_imported"]').click();
         host.querySelector('[data-mini-action="confirm-unit"]').click();
         (host.querySelector('[data-mini-action="show-summary"]') || host.querySelector('[data-mini-action="next-unit"]')).click();
-        expect(host.querySelector('[data-mini-action="apply"]').textContent).toBe('Aplicar asistencia en SA');
+        expect(host.querySelector('[data-mini-action="apply"]').textContent).toBe('Aplicar y continuar');
 
         allowed = false;
         await modal.applyCurrentPlan();
@@ -262,5 +262,48 @@ test.each([
     try {
         await modal.openRevisionesExcel(excelFile);
         expect(modal.conflictPlan.rows[0].keptIdentical).toBeUndefined();
+    } finally { cleanup(); }
+});
+
+test('un botón fijo aplica y avanza solo después del guardado; un fallo se queda visible y el último día finaliza', async () => {
+    const roster = [...employees, { id:'b', number:'040', name:'Benito', positions:['operador'] }];
+    const { host, applyPlan, modal, cleanup } = setupExcelModal({}, {
+        employees: roster,
+        guardRevisionesExcel: async () => ({ employees: roster, positions })
+    });
+    const advance = jest.spyOn(modal, 'applyAndAdvanceRevisiones');
+    const applyFromFooter = () => {
+        host.querySelector('.mini-import-excel-footer [data-mini-action="apply"]').click();
+        return advance.mock.results.at(-1).value;
+    };
+    try {
+        await modal.openRevisionesExcel(excelFile);
+        host.querySelector('[data-mini-action="accept-automatic"]').click();
+        expect(host.querySelector('[data-mini-action="apply"]').textContent).toBe('Aplicar y continuar');
+
+        applyPlan.mockRejectedValueOnce(new Error('No se pudo confirmar el guardado'));
+        await applyFromFooter();
+        expect(modal.connectedReviewDate()).toBe(first);
+        expect(host.querySelector('.mini-import-excel-footer [role="alert"]').textContent).toContain('No se pudo confirmar el guardado');
+        expect(host.querySelector('[data-mini-action="next-connected-day"]')).toBeNull();
+
+        let finish;
+        applyPlan.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+        const pending = applyFromFooter();
+        await Promise.resolve();
+        expect(modal.connectedReviewDate()).toBe(first);
+        expect(host.querySelector('.mini-import-excel-footer [data-mini-action="apply"]').disabled).toBe(true);
+        finish({ appliedCount:1, keptCount:0 });
+        await pending;
+        expect(applyPlan).toHaveBeenLastCalledWith(expect.objectContaining({ date:first }), expect.objectContaining({ confirmLocalSave:true }));
+        expect(modal.connectedReviewDate()).toBe(second);
+        expect(host.textContent).toMatch(/19\/12\/2026: 1 jornada/);
+        expect(host.querySelector('[data-mini-action="next-connected-day"]')).toBeNull();
+
+        host.querySelector('[data-mini-action="accept-automatic"]').click();
+        expect(host.querySelector('[data-mini-action="apply"]').textContent).toBe('Aplicar y finalizar');
+        await applyFromFooter();
+        expect(host.textContent).toMatch(/Días revisados en SA: 2/);
+        expect(host.querySelector('[data-mini-action="complete-connected-import"]')).toBeNull();
     } finally { cleanup(); }
 });

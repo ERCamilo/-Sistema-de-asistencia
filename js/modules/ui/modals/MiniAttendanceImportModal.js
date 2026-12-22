@@ -586,6 +586,7 @@ export class MiniAttendanceImportModal {
         this.guardRevisionesExcel = guardRevisionesExcel;
         this.getRevisionesAttendance = getRevisionesAttendance;
         this.excelStatus = '';
+        this.excelDayNotice = '';
         this.excelLoading = false;
         this.sumRevisionesOvertime = true;
         this.allowsRevisionesCrossProject = allowsRevisionesCrossProject;
@@ -1269,6 +1270,7 @@ export class MiniAttendanceImportModal {
         const host = this.host;
         const sumRevisionesOvertime = this.sumRevisionesOvertime;
         this.excelLoading = true;
+        this.excelDayNotice = '';
         this.excelStatus = 'Leyendo el Excel de Revisiones…';
         this.render();
         try {
@@ -1314,6 +1316,7 @@ export class MiniAttendanceImportModal {
         this.conflictPlan = null;
         this.resetApplyState();
         this.excelStatus = message;
+        this.excelDayNotice = '';
         if (this.getRevisionesAttendance) this.attendance = this.getRevisionesAttendance();
         if (this.excelOriginalRoster) {
             Object.assign(this, this.excelOriginalRoster);
@@ -1386,13 +1389,14 @@ export class MiniAttendanceImportModal {
     connectedReviewRemainingDates() {
         const review = this.connectedReview;
         if (!review) return [];
+        const remaining = review.dates.slice(review.index + 1).filter(date => !review.appliedDates.has(date));
+        // Excel dates are already derived from positive, validated report rows.
+        if (review.consolidation.fromRevisionesExcel) return remaining;
         const employees = toRaw(this.employees);
         const attendance = toRaw(this.attendance);
-        return review.dates.slice(review.index + 1).filter(date =>
-            !review.appliedDates.has(date) &&
+        return remaining.filter(date =>
             createMiniAttendanceDraftFromConsolidatedDay({
-                date, items: review.consolidation.items || [], employees, attendance, regularLimit: this.regularLimit, preserveHourSplit: !!review.consolidation.fromRevisionesExcel,
-                sumRevisionesOvertime: review.consolidation.sumRevisionesOvertime === true
+                date, items: review.consolidation.items || [], employees, attendance, regularLimit: this.regularLimit
             }).rows.length > 0
         );
     }
@@ -4756,7 +4760,8 @@ export class MiniAttendanceImportModal {
                 }
             }
             const result = await this.applyPlan(plan, {
-                announce: excel ? 'Asistencia de Revisiones importada' : 'Asistencia de Mini importada'
+                announce: excel ? 'Asistencia de Revisiones importada' : 'Asistencia de Mini importada',
+                ...(excel ? { confirmLocalSave: true } : {})
             });
             this.applyResult = result;
             this.applyStatus = 'success';
@@ -4769,6 +4774,35 @@ export class MiniAttendanceImportModal {
             this.render();
             return null;
         }
+    }
+
+    async applyAndAdvanceRevisiones() {
+        const review = this.connectedReview;
+        const host = this.host;
+        const date = this.connectedReviewDate();
+        const result = await this.applyCurrentPlan();
+        if (!host || this.host !== host || this.connectedReview !== review) return;
+        if (!result) {
+            if (this.applyStatus === 'error') {
+                host.querySelector('.mini-import-excel-footer [data-mini-action="apply"]')?.focus({ preventScroll: true });
+            }
+            return;
+        }
+        const remaining = this.connectedReviewRemainingDates();
+        if (remaining.length) {
+            this.excelDayNotice = result.appliedCount
+                ? `${displayDate(date)}: ${result.appliedCount} ${result.appliedCount === 1 ? 'jornada guardada' : 'jornadas guardadas'}.`
+                : `${displayDate(date)}: continuaste sin cambios.`;
+            this.nextConnectedReviewDay();
+        } else {
+            await this.completeConnectedDayReview();
+        }
+        this.resetReviewViewport();
+        if (this.host !== host) return;
+        const focus = host.querySelector(this.stage === 'paste'
+            ? '[data-mini-action="choose-excel"]' : '.mini-import-topbar-subtitle');
+        if (focus && this.stage !== 'paste') focus.tabIndex = -1;
+        focus?.focus({ preventScroll: true });
     }
 
     renderOvertimeMergeOption({ excel = false, disabled = false } = {}) {
@@ -5016,6 +5050,9 @@ export class MiniAttendanceImportModal {
         const automaticItems = this.automaticReviewItems(view);
         const attentionItems = this.attentionReviewItems(view);
         const pendingAttentionItems = attentionItems.filter(item => !item.confirmed);
+        if (this.connectedReview?.consolidation.fromRevisionesExcel && this.excelDayNotice) {
+            content.append(element('p', this.excelDayNotice, { className: 'mini-import-help', role: 'status' }));
+        }
         const resolvedAttentionCount = attentionItems.length - pendingAttentionItems.length;
         const identicalCount = this.conflictPlan.rows.filter(row => row.keptIdentical && row.decision.action === 'keep_existing').length;
         if (identicalCount) content.append(element('p', `Coinciden con SA y no se modificarán: ${identicalCount}.`, { className: 'mini-import-help' }));
@@ -5698,7 +5735,8 @@ export class MiniAttendanceImportModal {
                 difference: Math.round((saTotal - miniTotal) * 100) / 100
             };
         });
-        const unchanged = this.connectedReview?.consolidation.fromRevisionesExcel && resolvedItems.length > 0 &&
+        const excel = this.connectedReview?.consolidation.fromRevisionesExcel;
+        const unchanged = excel && resolvedItems.length > 0 &&
             !this.conflictPlan.hasBlockingIssues && this.conflictPlan.rows.every(row => row.decision.action === 'keep_existing');
         const miniTotal = rowSummaries.reduce((total, row) => total + row.miniTotal, 0);
         const saTotal = rowSummaries.reduce((total, row) => total + row.saTotal, 0);
@@ -5774,26 +5812,40 @@ export class MiniAttendanceImportModal {
         back.disabled = locked;
         back.addEventListener('click', () => this.showAutomaticReview());
 
+        const hasNextDay = excel && this.connectedReviewRemainingDates().length > 0;
+        const applyLabel = excel
+            ? unchanged ? (hasNextDay ? 'Continuar sin cambios' : 'Finalizar sin cambios')
+                : hasNextDay ? 'Aplicar y continuar' : 'Aplicar y finalizar'
+            : 'Aplicar asistencia en SA';
         const apply = actionButton(
-            this.applyStatus === 'error'
-                ? 'Reintentar aplicación'
-                : unchanged ? 'Continuar sin cambios' : 'Aplicar asistencia en SA',
+            this.applyStatus === 'error' && !excel ? 'Reintentar aplicación' : applyLabel,
             'apply',
             this.conflictPlan.hasBlockingIssues || locked
         );
         apply.classList.add('mini-import-action-primary');
-        apply.addEventListener('click', () => this.applyCurrentPlan());
+        apply.addEventListener('click', () => excel ? this.applyAndAdvanceRevisiones() : this.applyCurrentPlan());
 
         const footer = element('div', null, { className: 'mini-import-footer' });
-        footer.append(back, apply);
+        const status = this.renderApplyStatus({ advanceAutomatically: excel });
+        if (excel) {
+            footer.classList.add('mini-import-excel-footer');
+            if (status) footer.append(status);
+            else if (this.excelDayNotice) {
+                footer.append(element('p', this.excelDayNotice, { className: 'mini-import-help', role: 'status' }));
+            }
+            const actions = element('div', null, { className: 'mini-import-excel-footer-actions' });
+            actions.append(back, apply);
+            footer.append(actions);
+        } else {
+            footer.append(back, apply);
+            if (status) content.append(status);
+        }
         section.append(content, footer);
-        const status = this.renderApplyStatus();
-        if (status) content.append(status);
         return section;
     }
 
-    renderApplyStatus() {
-        if (this.applyStatus === 'idle') return null;
+    renderApplyStatus({ advanceAutomatically = false } = {}) {
+        if (this.applyStatus === 'idle' || (advanceAutomatically && this.applyStatus === 'success')) return null;
         const status = element('div', null, {
             dataset: { miniApplyStatus: '' },
             role: this.applyStatus === 'error' ? 'alert' : 'status'

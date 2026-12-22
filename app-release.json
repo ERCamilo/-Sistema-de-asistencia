@@ -7,7 +7,8 @@
       "title": "Conciliación del Excel de Revisiones",
       "items": [
         "En Documento, elige antes de abrir el Excel si las extras cuentan como horas normales. Puedes conservar el desglose apagando la opción.",
-        "Las jornadas que ya coinciden en SA se conservan sin pedir que elijas una fuente ni volver a guardarlas."
+        "Las jornadas que ya coinciden en SA se conservan sin pedir que elijas una fuente ni volver a guardarlas.",
+        "Aplica y pasa al siguiente día con el mismo botón, sin buscar otra acción dentro del resumen."
       ]
     },
     {

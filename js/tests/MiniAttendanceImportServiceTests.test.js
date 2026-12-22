@@ -255,3 +255,30 @@ describe('MiniAttendanceImportService', () => {
         expect(deps.saveApplicationData).toHaveBeenCalledTimes(1);
     });
 });
+
+test('el Excel espera confirmación del guardado local, y ante fallo restaura sus propios cambios', async () => {
+    const key = `e1-${DATE}`, fresh = `e2-${DATE}`;
+    const previous = record('e1', 'p1', { notes: 'Antes' });
+    const state = { attendance: { [key]: previous } };
+    const save = jest.fn().mockResolvedValueOnce({ localOk: false }).mockResolvedValueOnce({ localOk: true });
+    const deps = dependencies(state, { saveApplicationData: save });
+    const plan = applyPlan([{ key, record: record('e1') }, { key:fresh, record:record('e2') }]);
+    await expect(applyMiniAttendancePlan(plan, { confirmLocalSave: true, deps })).rejects.toThrow(/confirmar el guardado/);
+    expect(state.attendance).toEqual({ [key]: previous });
+    expect(save).toHaveBeenCalledWith({ dateKey: DATE, announce: 'Asistencia importada', immediate: true, requireLocalSuccess: true });
+    await expect(applyMiniAttendancePlan(plan, { confirmLocalSave: true, deps })).resolves.toMatchObject({ appliedCount:2 });
+});
+
+test('un guardado local fallido no deshace una edición más reciente', async () => {
+    const key = `e1-${DATE}`;
+    const state = { attendance: { [key]: record('e1') } };
+    let resolve;
+    const save = jest.fn(() => new Promise(done => { resolve = done; }));
+    const saving = applyMiniAttendancePlan(applyPlan([{ key, record: record('e1') }]), {
+        confirmLocalSave:true, deps:dependencies(state, { saveApplicationData: save })
+    });
+    state.attendance[key].notes = 'Nueva edición';
+    resolve({ localOk:false });
+    await expect(saving).rejects.toThrow(/confirmar el guardado/);
+    expect(state.attendance[key].notes).toBe('Nueva edición');
+});
