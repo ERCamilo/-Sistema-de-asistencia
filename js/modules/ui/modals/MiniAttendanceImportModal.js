@@ -722,6 +722,7 @@ export class MiniAttendanceImportModal {
     }
 
     handleModalClosed() {
+        this.clearDayReviewCompletion();
         this._employeeIntakeSubscription?.();this._employeeIntakeSubscription=null;
         if (this.activeAbortController && !this.activeAbortController.signal?.aborted) {
             try { this.activeAbortController.abort(); } catch (_) {}
@@ -1073,6 +1074,7 @@ export class MiniAttendanceImportModal {
     }
 
     render() {
+        this.clearDayReviewCompletion();
         if (!this.host) return;
         const focusReference = this.captureStructuralFocus();
         const morphSnapshot = this.prepareModalMorph(this.modalLayoutSignature());
@@ -4790,6 +4792,7 @@ export class MiniAttendanceImportModal {
             this.finishSummaryQuickEdit(this.reviewItemKey(item), true);
             return;
         }
+        if (this.finishRevisionesDayReview()) return;
         if (this.individualReviewMode === 'single') {
             this.showAutomaticReview();
             return;
@@ -4847,6 +4850,7 @@ export class MiniAttendanceImportModal {
             `${occurrence?.number} · ${occurrence?.name} ${pending ? 'quedó pendiente en este documento; SA no se modificó.' : 'fue excluido de esta importación.'}`,
             'info'
         );
+        if (this.finishRevisionesDayReview()) return;
         if (this.individualReviewMode === 'single') {
             this.showAutomaticReview();
             return;
@@ -4988,6 +4992,7 @@ export class MiniAttendanceImportModal {
                     'success'
                 );
 
+                if (this.finishRevisionesDayReview()) return;
                 if (this.individualReviewMode === 'single') {
                     this.showAutomaticReview();
                     return;
@@ -5110,11 +5115,13 @@ export class MiniAttendanceImportModal {
             .map(item => this.reviewItemKey(item));
         this.individualReviewMode = 'queue';
         this.reviewPageIndex = 0;
+        this.individualReviewSingleWasConfirmed = false;
+        if (!this.individualReviewKeys.length && !this.conflictPlan.hasBlockingIssues) {
+            this.showFinalSummary({announceCompletion: !!this.connectedReview?.consolidation.fromRevisionesExcel});
+            return;
+        }
         this.render();
         this.resetReviewViewport();
-        if (!this.individualReviewKeys.length && !this.conflictPlan.hasBlockingIssues) {
-            this.showFinalSummary();
-        }
     }
 
     acceptAllReadyMatches(container) {
@@ -5126,12 +5133,59 @@ export class MiniAttendanceImportModal {
         this.acceptAutomaticMatches(container);
     }
 
-    showFinalSummary() {
+    finishRevisionesDayReview() {
+        // Editing an already-confirmed employee from the list should return to
+        // that list. Only finishing a pending review automatically advances.
+        if (!this.connectedReview?.consolidation.fromRevisionesExcel || this.reviewStep !== 'individual' ||
+            (this.individualReviewMode === 'single' && this.individualReviewSingleWasConfirmed) ||
+            !this.conflictPlan || this.conflictPlan.hasBlockingIssues ||
+            this.buildReviewView().items.some(item => !item.confirmed)) return false;
+        this.showFinalSummary({announceCompletion:true});
+        return true;
+    }
+
+    clearDayReviewCompletion() {
+        if (this.dayReviewCompletionTimer != null) clearTimeout(this.dayReviewCompletionTimer);
+        this.dayReviewCompletionTimer = null;
+        this.dayReviewCompletionElement?.remove();
+        this.dayReviewCompletionElement = null;
+    }
+
+    showDayReviewCompletion() {
+        if (!this.host || this.reviewStep !== 'summary') return;
+        const view = this.buildReviewView();
+        const excluded = this.draft.rows.filter(row => row.excluded).length;
+        const overlay = element('div', null, {
+            className: 'mini-import-day-completion-overlay',
+            dataset: {miniDayReviewCompletion: ''}, role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true'
+        });
+        const card = element('div', null, {className:'mini-import-day-completion-card'});
+        const icon = element('span', null, {className:'mini-import-day-completion-icon','aria-hidden':'true'});
+        icon.append(resolvedCheckSvg());
+        card.append(icon, element('strong', excluded ? 'Revisión del día lista' : '¡Revisión completa!'),
+            element('span', `${displayDate(this.conflictPlan.date)} · ${view.summary.confirmed} ${view.summary.confirmed === 1 ? 'jornada confirmada' : 'jornadas confirmadas'}`),
+            ...(excluded ? [element('small', `${excluded} ${excluded === 1 ? 'jornada quedó fuera' : 'jornadas quedaron fuera'} de esta importación.`)] : []),
+            element('p', 'Pasando al resumen. Todavía no se han aplicado cambios.'));
+        overlay.append(card);
+        const shell = this.host.closest('.mini-attendance-review-shell') || this.host.querySelector('.mini-attendance-import');
+        if (!shell) return;
+        shell.append(overlay);
+        this.dayReviewCompletionElement = overlay;
+        this.dayReviewCompletionTimer = setTimeout(() => this.clearDayReviewCompletion(), 1400);
+    }
+
+    showFinalSummary({announceCompletion = false} = {}) {
         if (this.conflictPlan?.hasBlockingIssues) return;
         this.reviewStep = 'summary';
         this.reviewPageIndex = 0;
         this.render();
         this.resetReviewViewport();
+        if (announceCompletion) {
+            const heading = this.host?.querySelector('[data-mini-final-summary] h3');
+            heading?.setAttribute('tabindex','-1');
+            heading?.focus({preventScroll:true});
+            this.showDayReviewCompletion();
+        }
     }
 
     /**
@@ -5322,6 +5376,7 @@ export class MiniAttendanceImportModal {
         this.reviewStep = 'individual';
         this.individualReviewKeys = [...new Set(keys)];
         this.individualReviewMode = this.individualReviewKeys.length === 1 ? 'single' : 'queue';
+        this.individualReviewSingleWasConfirmed = this.individualReviewMode === 'single' && confirmed.length > 0;
         this.reviewPageIndex = 0;
         this.render();
         this.resetReviewViewport();

@@ -1,6 +1,15 @@
 {
-  "version": "1.7.223",
+  "version": "1.7.224",
   "changelog": [
+    {
+      "version": "1.7.224",
+      "date": "2026-12-22",
+      "title": "Avance automático al resumen diario",
+      "items": [
+        "Al resolver el último pendiente de un Excel, SA muestra una confirmación breve y abre el resumen sin otro clic. Las jornadas excluidas se distinguen y no se guarda nada hasta aplicar.",
+        "El historial de versiones se conserva íntegro sin superar el límite del catálogo de actualizaciones de los navegadores anteriores."
+      ]
+    },
     {
       "version": "1.7.223",
       "date": "2026-12-22",
@@ -947,15 +956,6 @@
         "Consulta las mejoras de cada versión desde Ajustes.",
         "Elige cuándo actualizar sin interrumpir tu trabajo.",
         "Busca actualizaciones y revisa sus novedades antes de instalarlas."
-      ]
-    },
-    {
-      "version": "1.7.89",
-      "date": "2026-10-20",
-      "title": "Exportaciones a SplitX más completas",
-      "items": [
-        "Exporta empresa, período, días y tarifas por puesto.",
-        "Consulta abonos de préstamos y saldos proyectados por separado."
       ]
     }
   ]

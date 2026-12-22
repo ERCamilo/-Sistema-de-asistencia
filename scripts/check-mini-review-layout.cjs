@@ -52,15 +52,15 @@ window.drawExcel=()=>{
   confirmImportDates:()=>true,applyPlan:async plan=>{window.excelWrittenRecords.push(...plan.writes);window.excelWrites.push(...plan.writes.map(w=>w.key));return {appliedCount:plan.writes.length,keptCount:plan.keptKeys.length};}});
  window.modal=modal;modal.open();modal.prepareRevisionesDateSelection({fromRevisionesExcel:true,sourceProjectId:project,saProjectId:project,items,sumRevisionesOvertime:true});
 };
-window.drawExcelDetail=()=>{
+window.drawExcelDetail=(count=20)=>{
  window.modal?.close();
  const scope={enabled:true,projectId:project,defaultProjectId:project};
  const attendance=Object.fromEntries(employees.map(e=>[e.id+'-'+date,{employeeId:e.id,date,projectId:project,hoursWorked:8,overtimeHours:0,present:true,selectedPosition:'pos'}]));
- const items=employees.map((e,i)=>({id:'detail-'+i,saEmployeeId:e.id,displayNumber:e.number,displayName:e.name,workDate:date,normalHours:9,overtimeHours:0,sources:[]}));
+ const items=employees.slice(0,count).map((e,i)=>({id:'detail-'+i,saEmployeeId:e.id,displayNumber:e.number,displayName:e.name,workDate:date,normalHours:9,overtimeHours:0,sources:[]}));
  const modal=new MiniAttendanceImportModal({employees,positions,attendance,saProjectId:project,entityScope:scope,
   importMode:'document',proposedDate:date,guardRevisionesExcel:async()=>({employees,positions}),
   confirmImportDates:()=>true,applyPlan:async plan=>({appliedCount:plan.writes.length,keptCount:plan.keptKeys.length})});
- window.modal=modal;modal.open();modal.prepareRevisionesDateSelection({fromRevisionesExcel:true,sourceProjectId:project,saProjectId:project,items,sumRevisionesOvertime:true});
+ window.modal=modal;window.completedDayWrites=0;modal.applyPlan=async plan=>{window.completedDayWrites+=plan.writes.length;return {appliedCount:plan.writes.length,keptCount:plan.keptKeys.length};};modal.open();modal.prepareRevisionesDateSelection({fromRevisionesExcel:true,sourceProjectId:project,saProjectId:project,items,sumRevisionesOvertime:true});
 };
 window.draw();window.ready=true;
 </script></body></html>`;
@@ -379,6 +379,40 @@ window.draw();window.ready=true;
    assert.equal(await page.evaluate(()=>window.modal.conflictPlan.rows.find(r=>r.employeeId==='emp-1').decision.manualBase),'keep_existing');
    assert.equal(await page.$eval('[data-mini-action="apply"]',el=>el.disabled),false);
    console.log('PASS '+width+'px: tabla, acciones dentro del modal, ajuste manual y edición rápida del resumen');
+  }
+  for(const width of [1024,390]) {
+   phase='último pendiente y resumen '+width+'px';
+   await page.setViewport({width,height:830});await page.evaluate(()=>window.drawExcelDetail(2));
+   await page.waitForFunction(()=>document.querySelectorAll('.mini-attendance-review-overlay').length===1);
+   await page.locator('[data-mini-action="excel-dates-continue"]').click();
+   await page.locator('[data-mini-action="accept-automatic"]').click();
+   const confirm='[data-mini-action="confirm-unit"]';
+   async function clickConfirm(){
+    await page.$eval(confirm,el=>el.scrollIntoView({block:'center',inline:'nearest'}));
+    await page.waitForFunction(sel=>{
+     const el=window.modal.host.querySelector(sel);
+     if(!el||el.disabled)return false;
+     const r=el.getBoundingClientRect();return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+    },{timeout:10000},confirm);
+    await page.click(confirm);
+   }
+   await clickConfirm();
+   assert.equal(await page.evaluate(()=>window.modal.reviewStep),'individual');
+   assert.equal(await page.$('[data-mini-day-review-completion]'),null);
+   await clickConfirm();
+   await page.waitForSelector('[data-mini-day-review-completion]',{visible:true});
+   assert.match(await page.$eval('[data-mini-day-review-completion]',el=>el.innerText),/Revisión completa.*2 jornadas confirmadas/s);
+   assert.equal(await page.evaluate(()=>window.modal.reviewStep),'summary');
+   assert.equal(await page.evaluate(()=>window.completedDayWrites),0);
+   const box=await page.$eval('.mini-import-day-completion-card',el=>{
+    const r=el.getBoundingClientRect(),s=el.closest('.mini-attendance-review-shell').getBoundingClientRect();
+    return {fits:r.left>=s.left&&r.right<=s.right&&r.top>=s.top&&r.bottom<=s.bottom};
+   });
+   assert.equal(box.fits,true);
+   await page.waitForFunction(()=>!document.querySelector('[data-mini-day-review-completion]'),{timeout:5000});
+   assert.ok(await page.$('[data-mini-final-summary]'));
+   assert.equal(await page.evaluate(()=>window.completedDayWrites),0);
+   console.log('PASS '+width+'px: último pendiente, confirmación breve, resumen automático y sin escrituras');
   }
   assert.deepEqual(errors,[],'Errores de ejecución');
  } finally {await browser?.close();await new Promise(resolve=>server.close(resolve));}

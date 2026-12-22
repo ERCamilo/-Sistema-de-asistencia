@@ -111,7 +111,7 @@ test('carga un registro histórico aunque SA reemplace el mapa y bloquea cambios
         host.querySelector('[data-mini-action="accept-automatic"]').click();
         host.querySelector('[data-mini-attendance-source][value="use_imported"]').click();
         host.querySelector('[data-mini-action="confirm-unit"]').click();
-        (host.querySelector('[data-mini-action="show-summary"]') || host.querySelector('[data-mini-action="next-unit"]')).click();
+        expect(host.querySelector('[data-mini-final-summary]')).not.toBeNull();
         expect(host.querySelector('[data-mini-action="apply"]').disabled).toBe(false);
 
         attendance = { [dateKey]: current(9) };
@@ -171,7 +171,7 @@ test('el importador normal avisa de otra obra y exige el permiso también al apl
         host.querySelector('[data-mini-action="accept-automatic"]').click();
         host.querySelector('[data-mini-attendance-source][value="use_imported"]').click();
         host.querySelector('[data-mini-action="confirm-unit"]').click();
-        (host.querySelector('[data-mini-action="show-summary"]') || host.querySelector('[data-mini-action="next-unit"]')).click();
+        expect(host.querySelector('[data-mini-final-summary]')).not.toBeNull();
         expect(host.querySelector('[data-mini-action="apply"]').textContent).toBe('Aplicar y continuar');
 
         allowed = false;
@@ -1272,4 +1272,55 @@ test('Excel de otra obra recuerda la ficha entre archivos, cambia el vínculo si
         expect(applyPlan).not.toHaveBeenCalled();
         expect(next.applyPlan).not.toHaveBeenCalled();
     } finally {if(next)next.cleanup();cleanup();}
+});
+
+test('último pendiente del día abre automáticamente el resumen con confirmación breve, sin aplicar',async()=>{
+    const roster=[...employees,{id:'b',number:'040',name:'Benito Demo',positions:['operador']}].map(e=>({...e,projectId:'obra'}));
+    const scope={enabled:true,projectId:'obra',defaultProjectId:'obra'};
+    const attendance=Object.fromEntries(roster.map(e=>[e.id+'-'+first,{employeeId:e.id,date:first,projectId:'obra',present:true,hoursWorked:6,overtimeHours:0,selectedPosition:'operador'}]));
+    const {host,modal,applyPlan,cleanup}=setupExcelModal(attendance,{entityScope:scope,
+        guardRevisionesExcel:async()=>({employees:roster,positions})},fixture({firstHours:[8,0],secondOnFirst:true}));
+    try {
+        await modal.openRevisionesExcel(excelFile);
+        host.querySelector('[data-mini-action="excel-dates-continue"]').click();
+        host.querySelector('[data-mini-action="accept-automatic"]').click();
+        expect(modal.reviewStep).toBe('individual');
+        host.querySelector('[data-mini-action="confirm-unit"]').click();
+        expect(modal.reviewStep).toBe('individual');
+        expect(host.querySelector('[data-mini-day-review-completion]')).toBeNull();
+        jest.useFakeTimers();
+        host.querySelector('[data-mini-action="confirm-unit"]').click();
+        expect(modal.reviewStep).toBe('summary');
+        expect(host.querySelector('[data-mini-review-unit]')).toBeNull();
+        expect(host.querySelector('[data-mini-final-summary]')).not.toBeNull();
+        const popup=host.querySelector('[data-mini-day-review-completion]');
+        expect(popup.textContent).toMatch(/¡Revisión completa!.*2 jornadas confirmadas.*Todavía no se han aplicado cambios/);
+        expect(popup.getAttribute('role')).toBe('status');
+        expect(applyPlan).not.toHaveBeenCalled();
+        jest.advanceTimersByTime(1400);
+        expect(host.querySelector('[data-mini-day-review-completion]')).toBeNull();
+        expect(host.querySelector('[data-mini-action="apply"]').disabled).toBe(false);
+        expect(modal.reviewStep).toBe('summary');
+        expect(applyPlan).not.toHaveBeenCalled();
+    }finally{modal.clearDayReviewCompletion();jest.useRealTimers();cleanup();}
+});
+
+test('si queda una jornada excluida al resolver pendientes, el resumen no anuncia todas confirmadas',async()=>{
+    const roster=employees.map(e=>({...e,projectId:'obra'}));
+    const scope={enabled:true,projectId:'obra',defaultProjectId:'obra'};
+    const attendance={['a-'+first]:{employeeId:'a',date:first,projectId:'obra',present:true,hoursWorked:6,overtimeHours:0,selectedPosition:'operador'}};
+    const {host,modal,applyPlan,cleanup}=setupExcelModal(attendance,{entityScope:scope,
+        guardRevisionesExcel:async()=>({employees:roster,positions})},fixture({firstHours:[8,0]}));
+    try {
+        await modal.openRevisionesExcel(excelFile);
+        host.querySelector('[data-mini-excel-date="'+second+'"]').click();
+        host.querySelector('[data-mini-action="excel-dates-continue"]').click();
+        host.querySelector('[data-mini-action="accept-automatic"]').click();
+        host.querySelector('[data-mini-action="excel-defer-row"]').click();
+        expect(modal.reviewStep).toBe('summary');
+        expect(host.querySelector('[data-mini-day-review-completion]').textContent).toMatch(/Revisión del día lista.*0 jornadas confirmadas.*1 jornada quedó fuera/);
+        expect(applyPlan).not.toHaveBeenCalled();
+        host.querySelector('[data-mini-action="back-review"]').click();
+        expect(host.querySelector('[data-mini-day-review-completion]')).toBeNull();
+    }finally{modal.clearDayReviewCompletion();cleanup();}
 });

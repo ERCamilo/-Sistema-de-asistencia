@@ -1,6 +1,7 @@
 // Release logic: pure data and injected IO, without browser globals.
-const APP_VERSION = '1.7.223';
-const CHANGELOG = [
+const APP_VERSION = '1.7.224';
+const FULL_CHANGELOG = [
+    { version: '1.7.224', date: '2026-12-22', title: 'Avance automático al resumen diario', items: ['Al resolver el último pendiente de un Excel, SA muestra una confirmación breve y abre el resumen sin otro clic. Las jornadas excluidas se distinguen y no se guarda nada hasta aplicar.', 'El historial de versiones se conserva íntegro sin superar el límite del catálogo de actualizaciones de los navegadores anteriores.'] },
     { version: '1.7.223', date: '2026-12-22', title: 'Memoria de asociaciones por origen', items: ['Las asociaciones de Excel se recuerdan por ID estable y por par exacto de obras, también al importar desde una copia autorizada. Los vínculos de WhatsApp permanecen independientes. Cambiar una asociación recordada sustituye la anterior, y un nuevo archivo espera los guardados pendientes.'] },
     { version: '1.7.222', date: '2026-12-22', title: 'Excepción individual de obra en importación', items: ['En una jornada bloqueada por otra obra puedes forzar su reasignación mediante confirmación explícita. Se conserva la nota previa, se añade una nota de auditoría y se protege toda nómina cerrada en origen o destino. El resumen sigue siendo la única pantalla que guarda.'] },
     { version: '1.7.221', date: '2026-12-22', title: 'Edición directa de horas en conciliación', items: ['Accede con el lápiz a las horas de cualquier coincidencia en conciliación o resumen. Los controles de sumar y restar minutos funcionan también tras elegir SA o Revisiones/Mini como base.'] },
@@ -102,6 +103,9 @@ const CHANGELOG = [
     { version: '1.7.90', date: '2026-10-20', title: 'Novedades y actualizaciones a tu ritmo', items: ['Consulta las mejoras de cada versión desde Ajustes.', 'Elige cuándo actualizar sin interrumpir tu trabajo.', 'Busca actualizaciones y revisa sus novedades antes de instalarlas.'] },
     { version: '1.7.89', date: '2026-10-20', title: 'Exportaciones a SplitX más completas', items: ['Exporta empresa, período, días y tarifas por puesto.', 'Consulta abonos de préstamos y saldos proyectados por separado.'] }
 ];
+// Older installed SA clients accept at most 100 entries in app-release.json.
+const RELEASE_WINDOW = 100;
+const CHANGELOG = FULL_CHANGELOG.slice(0, RELEASE_WINDOW);
 const CHECK_INTERVAL_MS = 30 * 60 * 1000;
 function validVersion(value) {
     return typeof value === 'string' && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(value)
@@ -136,7 +140,7 @@ function isReleaseManifest(value) {
     if (!value || typeof value !== 'object')
         return false;
     const data = value;
-    return validVersion(data.version) && Array.isArray(data.changelog) && data.changelog.length > 0 && data.changelog.length <= 100
+    return validVersion(data.version) && Array.isArray(data.changelog) && data.changelog.length > 0 && data.changelog.length <= RELEASE_WINDOW
         && ((_a = data.changelog[0]) === null || _a === void 0 ? void 0 : _a.version) === data.version && data.changelog.every((entry, index) => validVersion(entry === null || entry === void 0 ? void 0 : entry.version) && (index === 0 || compareVersions(data.changelog[index - 1].version, entry.version) > 0)
         && /^\d{4}-\d{2}-\d{2}$/.test(entry.date) && typeof entry.title === 'string' && entry.title.length > 0 && entry.title.length <= 200
         && Array.isArray(entry.items) && entry.items.length > 0 && entry.items.length <= 30
@@ -153,9 +157,13 @@ function getReleaseErrors(previous, current, runtimeChanged) {
         errors.push(`Los cambios de la aplicación requieren una versión mayor que ${previous.version}.`);
     if (JSON.stringify(current.changelog[0].items.map(item => item.trim())) === JSON.stringify(previous.changelog[0].items.map(item => item.trim())))
         errors.push('Añade novedades propias de esta entrega; no reutilices las de la versión anterior.');
-    if (previous.changelog.some(entry => !current.changelog.some(saved => saved.version === entry.version && JSON.stringify(saved) === JSON.stringify(entry))))
+    // Only the oldest entries falling beyond the fixed wire window may leave
+    // the public manifest. The build guard separately preserves the full source history.
+    const newCount = current.changelog.filter(entry => compareVersions(entry.version, previous.version) > 0).length;
+    const requiredPrevious = previous.changelog.slice(0, Math.max(0, RELEASE_WINDOW - newCount));
+    if (requiredPrevious.some(entry => !current.changelog.some(saved => saved.version === entry.version && JSON.stringify(saved) === JSON.stringify(entry))))
         errors.push('Conserva el historial publicado y añade las novedades arriba.');
     return errors;
 }
 
-export { getReleaseErrors, APP_VERSION, CHANGELOG, CHECK_INTERVAL_MS, compareVersions, getUnseenReleases, shouldPromptForUpdate, shouldCheckForUpdate, isReleaseManifest };
+export { getReleaseErrors, APP_VERSION, CHANGELOG, FULL_CHANGELOG, RELEASE_WINDOW, CHECK_INTERVAL_MS, compareVersions, getUnseenReleases, shouldPromptForUpdate, shouldCheckForUpdate, isReleaseManifest };

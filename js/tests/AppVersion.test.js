@@ -58,3 +58,14 @@ test('cada entrega de la app aumenta versión, añade novedades propias y conser
   assert.deepEqual(policy.getReleaseErrors(old, old, false), []);
   assert.deepEqual(policy.getReleaseErrors(null, current, true), []);
 });
+
+test('el historial supera 100 entregas sin invalidar el catálogo en clientes anteriores',()=>{
+  assert.ok(policy.FULL_CHANGELOG.length > policy.RELEASE_WINDOW);
+  assert.equal(policy.CHANGELOG.length,100);
+  assert.deepEqual(policy.CHANGELOG,policy.FULL_CHANGELOG.slice(0,100));
+  const previous = {version:policy.FULL_CHANGELOG[1].version,changelog:policy.FULL_CHANGELOG.slice(1,101)};
+  const current = {version:policy.APP_VERSION,changelog:policy.CHANGELOG};
+  assert.deepEqual(policy.getReleaseErrors(previous,current,true),[]);
+  assert.match(policy.getReleaseErrors(previous,{...current,changelog:current.changelog.slice(0,99)},true).join(' '),/historial/i);
+  assert.equal(policy.isReleaseManifest({...current,changelog:policy.FULL_CHANGELOG}),false);
+});
