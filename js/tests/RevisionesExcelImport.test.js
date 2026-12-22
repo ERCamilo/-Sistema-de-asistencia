@@ -1216,3 +1216,60 @@ test('la escritura confirmada conserva proyecto y nota en el registro, y reimpor
     expect(nextPlan.rows[0].keptIdentical).toBe(true);
     expect(buildMiniAttendanceApplyPlan(nextPlan,{expectedDraftRevision:next.revision,source:'revisiones-excel'}).writes).toEqual([]);
 });
+
+test('Excel de otra obra recuerda la ficha entre archivos, cambia el vínculo sin tocar WhatsApp y mantiene aislamiento por par de obras', async ()=>{
+    const rows=new Map();
+    const db={get:async(store,id)=>rows.get(id),atomicUpdate:async entries=>entries.forEach(({data})=>rows.set(data.auditId||data.aliasId,data)),
+        query:async(store,index,value)=>[...rows.values()].filter(r=>!r.auditId&&r[index]===value)};
+    const aliasStore=new MiniAttendanceAliasStore({db});
+    const scope={enabled:true,projectId:'obra',defaultProjectId:'otra'};
+    const roster=[{id:'local-120',number:'120',name:'Persona SA',positions:['operador'],projectId:'obra'},
+        {id:'local-121',number:'121',name:'Otra Persona SA',positions:['operador'],projectId:'obra'}];
+    const catalog=[{id:'operador',name:'Operador',projectId:'obra'}];
+    const textScope={ownerUid:'owner-a',siteId:'sa-current-site',sourceId:'mini-whatsapp'};
+    await aliasStore.record({scope:textScope,rawNumber:'120',rawName:'Persona Demo',targetEmployeeId:'local-121'});
+    let release;const blocked=new Promise(resolve=>{release=resolve;});
+    let delay=true;
+    const config={entityScope:scope,allowsRevisionesCrossProject:()=>true,aliasStore,aliasScope:textScope,
+        guardRevisionesExcel:async ({dates})=>{if(delay&&dates?.length===0)await blocked;return {employees:roster,positions:catalog};}};
+    const workbook=repeatedEmployeeWorkbook('origen');
+    const {host,modal,applyPlan,cleanup}=setupExcelModal({},config,workbook);
+    let next;
+    try {
+        await modal.openRevisionesExcel(excelFile);
+        expect(modal.connectedReview.identityOverrides.size).toBe(0); // Excel does not use WhatsApp
+        host.querySelector('[data-mini-action="excel-dates-continue"]').click();
+        host.querySelector('[data-mini-action="accept-automatic"]')?.click();
+        const pick=(host,id)=>{
+            const select=host.querySelector('[data-mini-employee]');select.value=id;select.dispatchEvent(new Event('change'));
+            expect(host.querySelector('[data-mini-remember-match]').closest('label').hidden).toBe(false);
+            host.querySelector('[data-mini-action="confirm-unit"]').click();
+        };
+        pick(host,'local-120');
+        expect(modal.connectedReview.identityOverrides.get('source-120')).toBe('local-120');
+        // Reopen a distinct modal immediately while the first guarded write is pending.
+        next=setupExcelModal({},config,workbook);
+        const opening=next.modal.openRevisionesExcel(excelFile);
+        delay=false;release();await opening;
+        expect(next.modal.connectedReview.identityOverrides.get('source-120')).toBe('local-120');
+        next.host.querySelector('[data-mini-action="excel-dates-continue"]').click();
+        expect(next.modal.draft.rows[0].match.employeeId).toBe('local-120');
+        expect(next.modal.draft.rows[0].match.status).toBe('remembered_match');
+        next.host.querySelector('[data-mini-action="open-detailed-table"]')?.click();
+        next.host.querySelector('[data-mini-action="edit-ready-hours"]').click();
+        pick(next.host,'local-121');
+        await next.modal.revisionesAliasSave;
+        expect((await aliasStore.lookup({scope:textScope,rawNumber:'120',rawName:'Persona Demo',employees:roster})).alias.revision).toBe(1);
+        const normalized=readRevisionesAttendanceWorkbook(workbook,'obra',{allowCrossProject:true});
+        normalized.items.forEach(item=>{item.displayName='Nombre corregido';item.displayNumber='122';});
+        expect((await next.modal.loadRevisionesIdentityOverrides(normalized)).get('source-120')).toBe('local-121');
+        expect((await next.modal.loadRevisionesIdentityOverrides({...normalized,sourceProjectId:'otro-origen'})).size).toBe(0);
+        next.modal.aliasScope={...textScope,ownerUid:'otra-cuenta'};
+        expect((await next.modal.loadRevisionesIdentityOverrides(normalized)).size).toBe(0);
+        next.modal.aliasScope=textScope;
+        next.modal.saProjectId='otro-destino';next.modal.entityScope={...scope,projectId:'otro-destino'};
+        expect((await next.modal.loadRevisionesIdentityOverrides({...normalized,saProjectId:'otro-destino'})).size).toBe(0);
+        expect(applyPlan).not.toHaveBeenCalled();
+        expect(next.applyPlan).not.toHaveBeenCalled();
+    } finally {if(next)next.cleanup();cleanup();}
+});

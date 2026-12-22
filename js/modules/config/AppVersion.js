@@ -1,6 +1,7 @@
 // Release logic: pure data and injected IO, without browser globals.
-const APP_VERSION = '1.7.222';
+const APP_VERSION = '1.7.223';
 const CHANGELOG = [
+    { version: '1.7.223', date: '2026-12-22', title: 'Memoria de asociaciones por origen', items: ['Las asociaciones de Excel se recuerdan por ID estable y por par exacto de obras, también al importar desde una copia autorizada. Los vínculos de WhatsApp permanecen independientes. Cambiar una asociación recordada sustituye la anterior, y un nuevo archivo espera los guardados pendientes.'] },
     { version: '1.7.222', date: '2026-12-22', title: 'Excepción individual de obra en importación', items: ['En una jornada bloqueada por otra obra puedes forzar su reasignación mediante confirmación explícita. Se conserva la nota previa, se añade una nota de auditoría y se protege toda nómina cerrada en origen o destino. El resumen sigue siendo la única pantalla que guarda.'] },
     { version: '1.7.221', date: '2026-12-22', title: 'Edición directa de horas en conciliación', items: ['Accede con el lápiz a las horas de cualquier coincidencia en conciliación o resumen. Los controles de sumar y restar minutos funcionan también tras elegir SA o Revisiones/Mini como base.'] },
     { version: '1.7.220', date: '2026-12-22', title: 'Editar horas desde el resumen final', items: ['Pulsa el empleado en el resumen final para editar sus horas por cargo sin regresar a conciliación. Guarda el ajuste o cancélalo sin cambiar el resto de las jornadas; los totales y el botón de aplicar se actualizan al finalizar la edición.'] },

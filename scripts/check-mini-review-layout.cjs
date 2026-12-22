@@ -283,12 +283,27 @@ window.draw();window.ready=true;
    assert.equal(await page.evaluate(()=>window.modal.conflictPlan.rows.some(r=>r.foreignExisting)),true);
    await page.locator(force).click();
    await page.locator(dialog+' [data-button-index="1"]').click();
-   await page.waitForFunction(()=>window.modal.reviewStep==='individual'&&!!window.modal.host.querySelector('[data-mini-review-unit]'));
-   await page.locator('[data-mini-action="confirm-unit"]').click();
-   await page.locator('[data-mini-action="accept-automatic"]').click();
+   await page.waitForFunction(()=>document.querySelectorAll('[data-modal-overlay]').length===1 &&
+    window.modal.reviewStep==='individual'&&!!window.modal.host.querySelector('[data-mini-review-unit]'));
+   // The popup exits asynchronously; a pointer click must hit the actual current
+   // review control rather than the closing overlay or an offscreen button.
+   const clickForceStep=async selector=>{
+    await page.waitForSelector(selector,{visible:true});
+    await page.$eval(selector,el=>el.scrollIntoView({block:'center',inline:'nearest'}));
+    await page.waitForFunction(sel=>{
+     const el=window.modal.host.querySelector(sel);
+     if(!el||el.disabled)return false;
+     const r=el.getBoundingClientRect(),hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
+     return el.contains(hit) && r.width>0 && r.height>0;
+    },{timeout:10000},selector);
+    await page.click(selector);
+   };
+   await clickForceStep('[data-mini-action="confirm-unit"]');
+   await page.waitForFunction(()=>window.modal.reviewStep==='automatic'&&!!window.modal.host.querySelector('[data-mini-action="accept-automatic"]'));
+   await clickForceStep('[data-mini-action="accept-automatic"]');
    assert.match(await page.$eval('[data-mini-final-summary]',el=>el.innerText),/Forzada · Cambio de obra y nota/);
    assert.equal(await page.evaluate(()=>window.excelWrites.length),0);
-   await page.locator('[data-mini-action="apply"]').click();
+   await clickForceStep('[data-mini-action="apply"]');
    await page.waitForFunction(()=>window.excelWrites.length===2&&window.modal.stage==='paste');
    const forced=await page.evaluate(()=>window.excelWrittenRecords.find(w=>w.revisionesForce));
    assert.equal(forced.record.projectId,'layout-project');
