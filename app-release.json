@@ -1,6 +1,15 @@
 {
-  "version": "1.7.210",
+  "version": "1.7.211",
   "changelog": [
+    {
+      "version": "1.7.211",
+      "date": "2026-12-22",
+      "title": "Ajustes del importador de Revisiones",
+      "items": [
+        "Los botones de revisión se ajustan al ancho disponible y Aplicar y continuar queda a la derecha.",
+        "Si una jornada o empleado bloquea la importación por su obra, se muestra el número y el motivo sin modificar los datos."
+      ]
+    },
     {
       "version": "1.7.210",
       "date": "2026-12-21",

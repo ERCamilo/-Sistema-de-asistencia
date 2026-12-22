@@ -100,7 +100,7 @@ window.draw();window.ready=true;
     console.log('PASS '+width+'px, perfil '+profile+': selector, botones, panel y selección sin solapamiento');
    }
   }
-  for(const width of [1440,390,320]) {
+  for(const width of [1440,852,828,640,390,320]) {
    phase = `editor individual ${width}px`;
    await page.setViewport({width,height:900});await page.evaluate(()=>window.draw('paste'));
    await page.waitForFunction(()=>document.querySelectorAll('.mini-attendance-review-overlay').length===1);
@@ -111,6 +111,21 @@ window.draw();window.ready=true;
    await page.$eval('[data-mini-position-normal]',el=>{el.value='9';el.dispatchEvent(new Event('input',{bubbles:true}));});
    assert.equal(await page.$eval('[data-mini-action="confirm-unit"]',el=>el.disabled),false);
    await page.locator('[data-mini-action="confirm-unit"]').click();
+   await page.waitForSelector('[data-mini-adjusted-allocation]');
+   // Inspect the completed queue without reopening the row for editing.
+   await page.evaluate(()=>{window.modal.reviewStep='individual';window.modal.individualReviewMode='queue';window.modal.render();});
+   await page.waitForSelector('.mini-import-review-navigation');
+   const footerLayout=await page.$eval('.mini-import-review-navigation',el=>{
+    const r=el.getBoundingClientRect();
+    return {right:r.right,left:r.left,buttons:[...el.querySelectorAll('button')].map(b=>{
+     const br=b.getBoundingClientRect();return {label:b.textContent,right:br.right,left:br.left,height:br.height};
+    })};
+   });
+   for(const b of footerLayout.buttons) {
+    assert.ok(b.left>=footerLayout.left-1&&b.right<=footerLayout.right+1&&b.height>=44,
+     `Navegación cortada a ${width}: ${JSON.stringify(footerLayout)}`);
+   }
+   await page.locator('[data-mini-action="back-review"]').click();
    await page.waitForSelector('[data-mini-adjusted-allocation]');
    assert.ok((await page.$eval('[data-mini-adjusted-allocation]',el=>el.textContent)).includes('9h'));
    await page.locator('[data-mini-action="review-text-detail"]').click();
@@ -125,6 +140,30 @@ window.draw();window.ready=true;
    });
    assert.deepEqual(accessibility,[],'Etiquetas y atributos accesibles');
    console.log('PASS '+width+'px: texto → comparación compartida → revisión individual → comparación');
+  }
+  for(const width of [852,828,640,390,320]) {
+   phase=`pie Excel ${width}px`;
+   await page.setViewport({width,height:900});
+   await page.evaluate(()=>window.draw('paste'));
+   await page.waitForSelector('.mini-import-connected-view-sa-comparison');
+   await page.locator('[data-mini-action="review-text-detail"]').click();
+   await page.waitForSelector('.mini-import-individual-review');
+   await page.locator('[data-mini-action="confirm-unit"]').click();
+   await page.waitForSelector('.mini-import-connected-view-sa-comparison');
+   await page.evaluate(()=>{
+    const modal=window.modal;
+    const date=modal.draft.confirmedDate;
+    modal.connectedReview={consolidation:{fromRevisionesExcel:true},dates:[date,'2026-10-22'],index:0,appliedDates:new Set(),skippedDates:new Set()};
+    modal.excelDayNotice='21/10/2026: 11 jornadas guardadas.';
+    modal.showFinalSummary();
+   });
+   await page.waitForSelector('.mini-import-excel-footer-actions');
+   const layout=await page.$eval('.mini-import-excel-footer-actions',el=>{
+    const r=el.getBoundingClientRect(),b=el.lastElementChild.getBoundingClientRect();
+    return {right:r.right,buttonRight:b.right,height:b.height,width:r.width};
+   });
+   assert.ok(Math.abs(layout.right-layout.buttonRight)<=1 && layout.height>=44,`Botón sin alinear a ${width}: ${JSON.stringify(layout)}`);
+   console.log('PASS '+width+'px: Aplicar y continuar al extremo derecho');
   }
   assert.deepEqual(errors,[],'Errores de ejecución');
  } finally {await browser?.close();await new Promise(resolve=>server.close(resolve));}

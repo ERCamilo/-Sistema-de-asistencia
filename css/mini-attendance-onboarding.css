@@ -1237,7 +1237,28 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 14px;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+
+.mini-import-review-navigation > div:last-child {
+    display: flex;
+    flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
+    justify-content: flex-end;
+    margin-inline-start: auto;
+}
+
+.mini-import-footer.mini-import-review-navigation button {
+    width: auto;
+    min-width: 0;
+    max-width: 100%;
+    white-space: normal !important;
+    overflow-wrap: anywhere;
+    height: auto !important;
+    min-height: 44px;
+    padding-block: 8px !important;
 }
 
 .mini-import-footer button {
@@ -1250,7 +1271,10 @@
     color: var(--mini-text-dim) !important;
     font-size: 12px !important;
     padding: 0 10px !important;
-    white-space: nowrap !important;
+    flex: 1 1 120px;
+    min-width: 0;
+    white-space: normal !important;
+    overflow-wrap: anywhere;
     text-align: center !important;
     margin: 0 !important;
 }
@@ -1553,7 +1577,7 @@
 
     .mini-import-footer.mini-import-review-navigation {
         display: grid !important;
-        grid-template-columns: 1fr 1fr !important;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) !important;
         gap: 8px !important;
         padding: 10px 14px !important;
     }
@@ -1579,6 +1603,7 @@
 
     .mini-import-footer.mini-import-review-navigation > div:last-child {
         display: flex !important;
+        flex-wrap: nowrap;
         gap: 6px !important;
         width: 100% !important;
     }
@@ -4154,13 +4179,21 @@
 /* Keep the result and next action together, outside the day’s scrolling table. */
 .mini-import-footer.mini-import-excel-footer {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    justify-content: stretch;
     gap: 8px;
 }
 
 .mini-import-excel-footer-actions {
     display: flex;
+    width: 100%;
+    min-width: 0;
     justify-content: space-between;
     gap: 8px;
+}
+
+.mini-import-excel-footer-actions > button:last-child {
+    margin-inline-start: auto;
 }
 
 .mini-import-excel-footer [role="alert"] {
@@ -4175,6 +4208,10 @@
 .mini-import-excel-footer-actions > button {
     min-height: 44px;
     min-width: 0;
+    max-width: 100%;
+    height: auto !important;
+    padding-block: 8px !important;
+    white-space: normal !important;
 }
 
 @media (max-width: 640px) {

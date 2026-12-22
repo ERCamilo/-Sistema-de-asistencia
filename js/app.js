@@ -127,6 +127,7 @@ import { debounce, renderInChunks, perfMonitor } from './modules/utils/Performan
 import { Notification, NotificationSystem } from './modules/components/Notification.js';
 import { Modal } from './modules/components/Modal.js';
 import { MiniAttendanceImportModal } from './modules/ui/modals/MiniAttendanceImportModal.js';
+import { assertRevisionesWriteScope } from './modules/features/attendance/RevisionesExcelImport.js';
 import {
     buildDefaultMiniAttendanceAliasScope,
     miniAttendanceAliasStore
@@ -3751,10 +3752,7 @@ window.openMiniAttendanceImport = async () => {
             }
             const employees = state.employees.filter(employee => !employee.deletedAt && entityInScope(employee, scope));
             const positions = state.positions.filter(position => !position.deletedAt && entityInScope(position, scope));
-            if (plan?.writes.some(({key, record}) => !employees.some(employee => employee.id === record.employeeId) ||
-                (state.attendance[key] && !entityInScope(state.attendance[key], scope)))) {
-                throw new Error('Una jornada o empleado ya no pertenece a la obra activa.');
-            }
+            assertRevisionesWriteScope(plan, { employees: state.employees, attendance: state.attendance, scope });
             return { employees, positions };
         } : null,
         onRequestSubmissions: async ({ miniId, targetMiniIds, date, rangeStart, rangeEnd, groupingMode, onProgress, signal }) => {

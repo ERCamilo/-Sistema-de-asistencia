@@ -1,5 +1,5 @@
 import { MiniAttendanceImportModal } from '../modules/ui/modals/MiniAttendanceImportModal.js';
-import { readRevisionesAttendanceWorkbook } from '../modules/features/attendance/RevisionesExcelImport.js';
+import { readRevisionesAttendanceWorkbook, assertRevisionesWriteScope } from '../modules/features/attendance/RevisionesExcelImport.js';
 import {
     buildMiniAttendanceApplyPlan, createMiniAttendanceConflictPlan, createMiniAttendanceDraftFromConsolidatedDay,
     reviewMiniAttendanceConflict, reviewMiniAttendanceDraftRow
@@ -306,4 +306,30 @@ test('un botón fijo aplica y avanza solo después del guardado; un fallo se que
         expect(host.textContent).toMatch(/Días revisados en SA: 2/);
         expect(host.querySelector('[data-mini-action="complete-connected-import"]')).toBeNull();
     } finally { cleanup(); }
+});
+
+
+test('diagnostica las jornadas de otra obra sin modificar la copia ni relajar su protección', () => {
+    const scope = { enabled: true, projectId: 'copia', defaultProjectId: 'original' };
+    const roster = [{ id: 'a', number: '002', projectId: 'copia' }, { id: 'b', number: '040', projectId: 'copia' }];
+    const plan = { date: first, writes: roster.map(e => ({ key: e.id + '-' + first, record: { employeeId: e.id } })) };
+    const attendance = {
+        ['a-' + first]: { projectId: 'original', hoursWorked: 8 },
+        ['b-' + first]: { hoursWorked: 10 }
+    };
+    const before = JSON.stringify(attendance);
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+        expect(() => assertRevisionesWriteScope(plan, { employees: roster, attendance, scope }))
+            .toThrow(/002: jornada registrada en otra obra.*040: jornada sin obra explícita/);
+        expect(warn).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ date: first, activeProject: 'copia' }));
+        expect(JSON.stringify(attendance)).toBe(before);
+        expect(() => assertRevisionesWriteScope(plan, {
+            employees: roster, attendance: { ['a-' + first]: { projectId: 'copia' } }, scope
+        })).not.toThrow();
+        expect(() => assertRevisionesWriteScope(plan, {
+            employees: [{ ...roster[0], deletedAt: 123 }, roster[1]], attendance: {}, scope
+        })).toThrow(/002: empleado no disponible/);
+        expect(() => assertRevisionesWriteScope({ ...plan, writes: [] }, { employees: roster, attendance, scope })).not.toThrow();
+    } finally { warn.mockRestore(); }
 });

@@ -1,3 +1,5 @@
+import { entityInScope, effectiveProjectId } from '../projects/EntityProjectScope.js';
+
 const SCHEMA = 'SA-REVISADO/v1';
 const DAY = 86_400_000;
 const INVALID = 'El Excel de Revisiones no tiene un formato válido. Descárgalo de nuevo sin modificarlo.';
@@ -76,4 +78,35 @@ export function readRevisionesAttendanceWorkbook(workbook, expectedProject, { al
     if (details.size) invalid();
     if (!items.length) throw new Error('El Excel no contiene jornadas revisadas con horas para importar.');
     return { saProjectId: expectedProject, sourceProjectId: project, items, fromRevisionesExcel: true };
+}
+
+
+/** No reassign or overwrite a historical record from a different worksite.
+ * Report the exact blocked rows before any write so they can be reconciled. */
+export function assertRevisionesWriteScope(plan, { employees, attendance, scope }) {
+    if (!plan?.writes?.length) return;
+    const roster = new Map(employees.map(employee => [employee.id, employee]));
+    const blocked = [];
+    for (const { key, record } of plan.writes) {
+        const employee = roster.get(record.employeeId);
+        const current = attendance[key];
+        const label = employee?.number ? `N.º ${employee.number}` : `ID ${record.employeeId}`;
+        if (!employee || employee.deletedAt || !entityInScope(employee, scope)) {
+            blocked.push({ label, reason: 'empleado no disponible en la obra activa' });
+        } else if (current && !entityInScope(current, scope)) {
+            const owner = effectiveProjectId(current, scope);
+            blocked.push({ label, reason: current.projectId
+                ? `jornada registrada en otra obra (${owner})`
+                : owner ? `jornada sin obra explícita (obra predeterminada: ${owner})`
+                    : 'jornada sin obra válida' });
+        }
+    }
+    if (!blocked.length) return;
+    // Limit the displayed summary; the console contains all blocked numbers.
+    console.warn('[Excel Revisiones] Escrituras bloqueadas por obra', {
+        date: plan.date, activeProject: scope.projectId, blocked
+    });
+    const details = blocked.slice(0, 3).map(({ label, reason }) => `${label}: ${reason}`).join('; ');
+    const extra = blocked.length > 3 ? ` y ${blocked.length - 3} más (ver consola)` : '';
+    throw new Error(`${plan.date}: ${details}${extra}. No se guardó este día. Vuelve a la revisión para omitir las filas afectadas o corrige su relación de obra en Multiobra.`);
 }
