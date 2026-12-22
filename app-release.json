@@ -1,6 +1,14 @@
 {
-  "version": "1.7.212",
+  "version": "1.7.213",
   "changelog": [
+    {
+      "version": "1.7.213",
+      "date": "2026-12-22",
+      "title": "Coincidencias según las horas que muestra SA",
+      "items": [
+        "La suma automática usa las horas por cargo mostradas en SA, incluso si el total interno antiguo quedó desactualizado. Conserva cargos históricos válidos y explica por qué una coincidencia excepcional requiere revisión."
+      ]
+    },
     {
       "version": "1.7.212",
       "date": "2026-12-22",

@@ -8,14 +8,14 @@ import { buildMiniAttendanceReviewViewModel } from '../modules/ui/MiniAttendance
 
 const first = '2026-12-19', second = '2026-12-20';
 const columns = ['SA-REVISADO/v1', 'obra', first, second];
-function fixture({ badGrid, badDetails } = {}) {
+function fixture({ badGrid, badDetails, firstHours = [8,8.5] } = {}) {
     const grid = [
         columns, ['N.º empleado', 'Empleado', first, second, 'ID empleado'],
-        ['002', 'Alicia Demo', 16.5, null, 'a'], ['040', 'Benito Demo', null, 14, 'b']
+        ['002', 'Alicia Demo', firstHours[0] + firstHours[1], null, 'a'], ['040', 'Benito Demo', null, 14, 'b']
     ];
     const details = [
         columns, ['ID empleado', 'N.º empleado', 'Fecha', 'Horas normales', 'Extras autorizadas'],
-        ['a', '002', first, 8, 8.5], ['b', '040', second, 8, 6]
+        ['a', '002', first, ...firstHours], ['b', '040', second, 8, 6]
     ];
     if (badGrid !== undefined) grid[2][2] = badGrid;
     if (badDetails) details.push(badDetails);
@@ -184,10 +184,10 @@ test('el importador normal avisa de otra obra y exige el permiso también al apl
 
 const excelFile = { name: 'revisiones.xlsx', size: 128, arrayBuffer: async () => new ArrayBuffer(128) };
 
-function setupExcelModal(attendance, overrides = {}) {
+function setupExcelModal(attendance, overrides = {}, workbookFixture = fixture()) {
     const original = globalThis.ExcelJS;
     globalThis.ExcelJS = { Workbook: class {
-        constructor() { Object.assign(this, fixture(), { xlsx: { load: async () => {} } }); }
+        constructor() { Object.assign(this, workbookFixture, { xlsx: { load: async () => {} } }); }
     } };
     const host = document.createElement('div');
     const applyPlan = jest.fn(async plan => ({ appliedCount: plan.writes.length, keptCount: plan.keptKeys.length }));
@@ -416,6 +416,79 @@ test.each([
         await modal.openRevisionesExcel(excelFile);
         expect(modal.conflictPlan.rows[0].autoNormalizedEqualTotal).toBeFalsy();
         expect(modal.conflictPlan.hasBlockingIssues).toBe(true);
+        expect(applyPlan).not.toHaveBeenCalled();
+    } finally { cleanup(); }
+});
+
+
+test.each([
+    ['totales internos desactualizados', { hoursWorked: 11, overtimeHours: 3 }],
+    ['sin identificadores duplicados en el registro', { employeeId: undefined, date: undefined }],
+    ['sin selección de cargo duplicada', { selectedPosition: undefined }],
+    ['selección histórica desactualizada', { selectedPosition: 'cargo-antiguo' }],
+    ['cache de horas incompleto', { hoursWorked: undefined, overtimeHours: undefined }],
+    ['cache y reparto difieren', { hoursWorked: 8, overtimeHours: 2 }]
+])('11 h mostradas en SA (8+3) se normalizan sin seleccionar: %s', async (_label, changes) => {
+    const key = `a-${first}`;
+    const attendance = { [key]: {
+        employeeId:'a', date:first, projectId:'obra', hoursWorked:8, overtimeHours:3, present:true,
+        selectedPosition:'operador', positionHours:[{positionId:'operador',hours:8,overtimeHours:3}], ...changes
+    }};
+    const { host, modal, applyPlan, cleanup } = setupExcelModal(attendance, {
+        entityScope:{enabled:true,projectId:'obra',defaultProjectId:'otra'}
+    }, fixture({firstHours:[8,3]}));
+    try {
+        await modal.openRevisionesExcel(excelFile);
+        expect(host.querySelector('[data-mini-attendance-source]')).toBeNull();
+        expect(host.querySelector('[data-mini-action="apply"]').textContent).toBe('Aplicar y continuar');
+        expect(host.textContent).toMatch(/Mismo total · Extras a normales/);
+        expect(applyPlan).not.toHaveBeenCalled();
+        await modal.applyCurrentPlan();
+        const result = applyPlan.mock.calls[0][0].writes[0].record;
+        expect(result).toMatchObject({employeeId:'a',date:first,hoursWorked:11,overtimeHours:0,
+            selectedPosition:'operador',positionHours:[{positionId:'operador',hours:11,overtimeHours:0}],
+            miniImportAudit:{previousSAByPosition:{normalHours:8,overtimeHours:3}}});
+    } finally { cleanup(); }
+});
+
+test('un cargo histórico conocido se conserva aunque ya no sea el asignado al empleado', async () => {
+    const key = `a-${first}`;
+    const attendance = { [key]: {
+        employeeId:'a', date:first, projectId:'obra', hoursWorked:8, overtimeHours:3, present:true,
+        selectedPosition:'antiguo', positionHours:[{positionId:'antiguo',hours:8,overtimeHours:3}]
+    }};
+    const { host, modal, applyPlan, cleanup } = setupExcelModal(attendance, {
+        entityScope:{enabled:true,projectId:'obra',defaultProjectId:'otra'},
+        guardRevisionesExcel:async()=>({employees,positions:[...positions,{id:'antiguo',name:'Ayudante histórico'}]})
+    }, fixture({firstHours:[8,3]}));
+    try {
+        await modal.openRevisionesExcel(excelFile);
+        expect(host.textContent).toMatch(/Mismo total · Extras a normales/);
+        await modal.applyCurrentPlan();
+        expect(applyPlan.mock.calls[0][0].writes[0].record.positionHours)
+            .toEqual([{positionId:'antiguo',hours:11,overtimeHours:0}]);
+    } finally { cleanup(); }
+});
+
+test.each([
+    ['otra obra', {projectId:'otra'}, /otra obra/],
+    ['identidad contradictoria', {employeeId:'otro'}, /identidad/],
+    ['fecha contradictoria', {date:second}, /fecha/],
+    ['cargo no encontrado', {positionHours:[{positionId:'sin-catalogo',hours:8,overtimeHours:3}]}, /cargo histórico/]
+])('igual total pero %s no se aplica y explica el motivo', async (_label, changes, reason) => {
+    const attendance = { [`a-${first}`]: {
+        employeeId:'a',date:first,projectId:'obra',hoursWorked:8,overtimeHours:3,present:true,
+        selectedPosition:'operador',positionHours:[{positionId:'operador',hours:8,overtimeHours:3}],...changes
+    }};
+    const { host, modal, applyPlan, cleanup } = setupExcelModal(attendance, {
+        entityScope:{enabled:true,projectId:'obra',defaultProjectId:'otra'}
+    }, fixture({firstHours:[8,3]}));
+    try {
+        await modal.openRevisionesExcel(excelFile);
+        expect(modal.conflictPlan.rows[0].normalizationReviewReason).toMatch(reason);
+        expect(modal.conflictPlan.hasBlockingIssues).toBe(true);
+        host.querySelector('[data-mini-action="accept-automatic"]').click();
+        expect(host.textContent).toMatch(reason);
         expect(applyPlan).not.toHaveBeenCalled();
     } finally { cleanup(); }
 });

@@ -1,6 +1,7 @@
 // Release logic: pure data and injected IO, without browser globals.
-const APP_VERSION = '1.7.212';
+const APP_VERSION = '1.7.213';
 const CHANGELOG = [
+    { version: '1.7.213', date: '2026-12-22', title: 'Coincidencias según las horas que muestra SA', items: ['La suma automática usa las horas por cargo mostradas en SA, incluso si el total interno antiguo quedó desactualizado. Conserva cargos históricos válidos y explica por qué una coincidencia excepcional requiere revisión.'] },
     { version: '1.7.212', date: '2026-12-22', title: 'Coincidencias de horas automáticas', items: ['Al sumar extras a normales en Documento, SA prepara automáticamente las jornadas fiables de igual total sin pedir elegir la fuente en cada empleado. Las diferencias en el total siguen en revisión.'] },
     { version: '1.7.211', date: '2026-12-22', title: 'Ajustes del importador de Revisiones', items: ['Los botones de revisión se ajustan al ancho disponible y Aplicar y continuar queda a la derecha.', 'Si una jornada o empleado bloquea la importación por su obra, se muestra el número y el motivo sin modificar los datos.'] },
     { version: '1.7.210', date: '2026-12-21', title: 'Conciliación del Excel de Revisiones', items: ['En Documento, elige antes de abrir el Excel si las extras cuentan como horas normales. Puedes conservar el desglose apagando la opción.', 'Las jornadas que ya coinciden en SA se conservan sin pedir que elijas una fuente ni volver a guardarlas.', 'Aplica y pasa al siguiente día con el mismo botón, sin buscar otra acción dentro del resumen.'] },

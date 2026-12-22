@@ -735,7 +735,8 @@ function positionAllocationBlockers(row) {
     }
     if (allocations.some(allocation =>
         typeof allocation.positionId !== 'string' ||
-        !row.employeePositionIds.includes(allocation.positionId))) {
+        (!row.employeePositionIds.includes(allocation.positionId) &&
+            !(row.autoNormalizedEqualTotal && row.existing?.breakdown.some(part => part.positionId === allocation.positionId))))) {
         blockers.push('target_position_invalid');
     }
     if (allocations.some(allocation =>
@@ -835,30 +836,42 @@ export function createMiniAttendanceConflictPlan(draft, attendance = {}, { posit
                 sameHours(breakdown.reduce((sum, part) => sum + part.hours, 0),
                     breakdown.reduce((sum, part) => sum + (part.overtimeHours ?? 0), 0)))) &&
             canKeepIdenticalRevisiones(record));
-        // Explicit workbook-wide choice: only normalize a trusted, coherent,
-        // in-scope SA record if its total is exactly the reported total.
-        // Preserve each existing position's total instead of redistributing it.
+        // The comparison card and payroll both treat the existing per-position
+        // breakdown as authoritative whenever it is present. The cached record
+        // totals can be stale after old edits/restores. Compare what SA actually
+        // shows and pays, rather than requiring the cache to equal the detail.
         const validAmount = value => Number.isFinite(value) && value >= 0;
-        const currentNormal = record?.hoursWorked;
-        const currentExtra = record?.overtimeHours ?? 0;
-        const totalMatches = validAmount(currentNormal) && validAmount(currentExtra) &&
-            currentExtra > 0 && imported.overtimeHours === 0 &&
-            sameHours(currentNormal + currentExtra, 0);
-        const breakdownMatches = breakdown.length > 0 &&
+        const breakdownAmountsValid = breakdown.length > 0 && breakdown.every(part =>
+            validAmount(part.hours) && validAmount(part.overtimeHours ?? 0));
+        const effectiveNormal = breakdownAmountsValid ? breakdown.reduce((sum, part) => sum + part.hours, 0) : NaN;
+        const effectiveExtra = breakdownAmountsValid ? breakdown.reduce((sum, part) => sum + (part.overtimeHours ?? 0), 0) : NaN;
+        const equalDisplayedTotal = imported.overtimeHours === 0 && sameHours(effectiveNormal + effectiveExtra, 0);
+        const matchingWorksite = record && canKeepIdenticalRevisiones?.(record);
+        const matchingIdentity = record && (!record.employeeId || record.employeeId === employeeId) &&
+            (!record.date || record.date === draft.confirmedDate);
+        const trustedMatch = group.length === 1 && draftBlockers.length === 0 &&
+            representative.match.status === 'remembered_match';
+        // A historical position may no longer be assigned to the employee. It
+        // can still be normalized in place if it remains in the scoped catalog.
+        // Do not infer an unknown position or create/reassign an employee.
+        const knownBreakdown = breakdownAmountsValid &&
             new Set(breakdown.map(part => part.positionId)).size === breakdown.length &&
-            breakdown.every(part => typeof part.positionId === 'string' &&
-                positionIds.includes(part.positionId) &&
-                positions.some(position => position.id === part.positionId && !position.deletedAt) &&
-                validAmount(part.hours) && validAmount(part.overtimeHours ?? 0)) &&
-            Math.abs(breakdown.reduce((sum, part) => sum + part.hours, 0) - currentNormal) < 0.001 &&
-            Math.abs(breakdown.reduce((sum, part) => sum + (part.overtimeHours ?? 0), 0) - currentExtra) < 0.001;
-        const autoNormalizedEqualTotal = Boolean(normalizeEqualRevisiones && canKeepIdenticalRevisiones &&
-            record && !keptIdentical && group.length === 1 && draftBlockers.length === 0 &&
-            !representative.reviewed && representative.match.status === 'remembered_match' &&
-            record.present === true && record.deletedAt == null &&
-            record.employeeId === employeeId && record.date === draft.confirmedDate &&
-            totalMatches && breakdownMatches && record.selectedPosition === breakdown[0].positionId &&
-            canKeepIdenticalRevisiones(record));
+            breakdown.every(part => typeof part.positionId === 'string' && part.positionId &&
+                positions.some(position => position.id === part.positionId && !position.deletedAt));
+        const wantsNormalization = normalizeEqualRevisiones && record && !keptIdentical &&
+            !representative.reviewed && equalDisplayedTotal;
+        const normalizationReviewReason = !wantsNormalization ? null
+            : !matchingWorksite ? 'La jornada pertenece a otra obra o no tiene una obra válida.'
+            : !matchingIdentity || !trustedMatch ? 'La identidad o la fecha de la jornada necesita revisión.'
+            : record.present !== true || record.deletedAt != null ? 'La jornada está ausente o eliminada.'
+            : !knownBreakdown ? 'Hay un cargo histórico desconocido, duplicado o una distribución de horas inválida.'
+            : null;
+        const autoNormalizedEqualTotal = Boolean(wantsNormalization && !normalizationReviewReason);
+        // Preserve the primary selected position when it is present in the
+        // authoritative breakdown, but tolerate a missing/stale cache pointer.
+        const orderedBreakdown = autoNormalizedEqualTotal
+            ? [...breakdown].sort((a, b) => Number(b.positionId === record.selectedPosition) - Number(a.positionId === record.selectedPosition))
+            : breakdown;
         // Mini >= 2.15: day position from WhatsApp " _Position_" or P2P rows.
         const reportedPositionId = resolveMiniPositionId({
             positionIds,
@@ -867,7 +880,7 @@ export function createMiniAttendanceConflictPlan(draft, attendance = {}, { posit
             name: representative.sourceRow?.rawPosition || null
         });
         const defaultPositionId = reportedPositionId || (positionIds.length === 1 ? positionIds[0] : null);
-        const positionAllocations = autoNormalizedEqualTotal ? breakdown.map(part => ({
+        const positionAllocations = autoNormalizedEqualTotal ? orderedBreakdown.map(part => ({
             positionId: part.positionId,
             normalHours: part.hours + (part.overtimeHours ?? 0),
             overtimeHours: 0
@@ -890,6 +903,7 @@ export function createMiniAttendanceConflictPlan(draft, attendance = {}, { posit
             existing,
             ...(keptIdentical ? { keptIdentical } : {}),
             ...(autoNormalizedEqualTotal ? { autoNormalizedEqualTotal } : {}),
+            ...(normalizationReviewReason ? { normalizationReviewReason } : {}),
             decision: autoNormalizedEqualTotal
                 ? { action: 'use_imported', acknowledged: true, collapseAcknowledged: true }
                 : existing ? { action: 'keep_existing', acknowledged: keptIdentical }
@@ -987,7 +1001,11 @@ function importedRecord(row, date, { mergeOvertimeIntoNormal = false, source = '
             differenceHours: applied.totalHours - original.totalHours,
             ...(row.autoNormalizedEqualTotal ? {
                 normalization: 'equal-total-to-normal',
-                previousSA: { normalHours: existing.hoursWorked, overtimeHours: existing.overtimeHours ?? 0 }
+                previousSA: { normalHours: existing.hoursWorked ?? null, overtimeHours: existing.overtimeHours ?? 0 },
+                previousSAByPosition: {
+                    normalHours: row.existing.breakdown.reduce((sum, part) => sum + part.hours, 0),
+                    overtimeHours: row.existing.breakdown.reduce((sum, part) => sum + (part.overtimeHours ?? 0), 0)
+                }
             } : {}),
             ...(Array.isArray(row.sources) && row.sources.length > 0 ? { sources: cloneValue(row.sources) } : {})
         }

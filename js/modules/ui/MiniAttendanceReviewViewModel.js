@@ -377,6 +377,7 @@ export function buildMiniAttendanceReviewViewModel({
                 overtimeHours: entry.overtimeHours ?? 0
             })),
             decision: row.decision ? { ...row.decision } : null,
+            ...(row.normalizationReviewReason ? { normalizationReviewReason: row.normalizationReviewReason } : {}),
             targetPositionId: row.targetPositionId || null,
             rememberedMatch: matchStatuses.includes('remembered_match'),
             canRememberMatch: matchStatuses.some(status =>

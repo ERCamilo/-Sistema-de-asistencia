@@ -6453,9 +6453,12 @@ export class MiniAttendanceImportModal {
             if (!validation.duplicateHoursValid) {
                 missing.push('elegir una de las horas enviadas por Mini');
             }
-            completionHint.textContent = missing.length
+            const nextActionText = missing.length
                 ? `Falta: ${missing.join('; ')}.`
                 : model.nextAction;
+            completionHint.textContent = model.normalizationReviewReason
+                ? `Mismo total, pero no se pudo normalizar automáticamente: ${model.normalizationReviewReason} ${nextActionText}`
+                : nextActionText;
             completionHint.classList.toggle(
                 'attention',
                 missing.length > 0 || model.needsAttention
