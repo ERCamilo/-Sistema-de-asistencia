@@ -81,18 +81,69 @@ export function readRevisionesAttendanceWorkbook(workbook, expectedProject, { al
 }
 
 
-/** No reassign or overwrite a historical record from a different worksite.
+/** Explicit, one-record exception. Never accept an approval from the workbook. */
+export function createRevisionesForceApproval({ key, record, employee, scope, date, actorUid, sourceIndex, now = Date.now() }) {
+    const from = effectiveProjectId(record, scope);
+    if (!scope?.enabled || !scope.projectId || !from || from === scope.projectId ||
+        !employee || employee.active === false || employee.deletedAt != null || !entityInScope(employee, scope) ||
+        record?.employeeId !== employee.id || record.date !== date || key !== `${employee.id}-${date}` ||
+        !Number.isFinite(now) || !actorUid || !Number.isInteger(sourceIndex) || sourceIndex < 0) {
+        throw new Error('No se puede forzar esta jornada: identidad, fecha u obra no verificable.');
+    }
+    return { key, employeeId: employee.id, date, fromProjectId: from, toProjectId: scope.projectId,
+        actorUid, sourceIndex, confirmedAt: now, snapshot: JSON.stringify({...record}) };
+}
+export function revisionesForceMatches(approval, record, scope, key) {
+    return !!approval && !!record && scope?.enabled && approval.key === key &&
+        key === `${record.employeeId}-${record.date}` &&
+        approval.employeeId === record.employeeId && approval.date === record.date &&
+        approval.fromProjectId === effectiveProjectId(record, scope) &&
+        approval.fromProjectId !== scope.projectId && approval.toProjectId === scope.projectId &&
+        !!approval.fromProjectId && !!approval.actorUid && Number.isInteger(approval.sourceIndex) && approval.sourceIndex >= 0 && Number.isFinite(approval.confirmedAt) &&
+        approval.snapshot === JSON.stringify({...record});
+}
+export function revisionesForceNote(approval, previous) {
+    const parts = previous.positionHours;
+    const normal = Array.isArray(parts) && parts.length ? parts.reduce((sum, part) => sum + (Number(part.hours) || 0), 0) : Number(previous.hoursWorked) || 0;
+    const extra = Array.isArray(parts) && parts.length ? parts.reduce((sum, part) => sum + (Number(part.overtimeHours) || 0), 0) : Number(previous.overtimeHours) || 0;
+    return `[Importación forzada Revisiones] Jornada ${approval.date}: obra anterior ${approval.fromProjectId} → ${approval.toProjectId}; antes ${normal} h normales + ${extra} h extra. Reasignación confirmada por el usuario.`;
+}
+/** Protect BOTH projects, including a closure added after the warning. */
+export function assertRevisionesForcePayrollOpen(approval, closures, scope) {
+    if (!approval || !Array.isArray(closures)) throw new Error('No se pudieron comprobar los cierres de ambas obras.');
+    for (const closure of closures) {
+        if (closure.status !== 'closed' || closure.deletedAt ||
+            ![approval.fromProjectId, approval.toProjectId].includes(effectiveProjectId(closure, scope))) continue;
+        const from = closure.periodStart || closure.period_start, to = closure.periodEnd || closure.period_end;
+        if (!Number.isFinite(fromISO(from)) || !Number.isFinite(fromISO(to)) || from > to) {
+            throw new Error('Hay un cierre de nómina que no se pudo comprobar.');
+        }
+        if (approval.date >= from && approval.date <= to) {
+            throw new Error(`No se puede forzar ${approval.date}: nómina cerrada en la obra ${effectiveProjectId(closure, scope)}.`);
+        }
+    }
+}
+
+/** Block foreign records unless an explicit, still-current one-row approval is present.
  * Report the exact blocked rows before any write so they can be reconciled. */
 export function assertRevisionesWriteScope(plan, { employees, attendance, scope }) {
     if (!plan?.writes?.length) return;
     const roster = new Map(employees.map(employee => [employee.id, employee]));
     const blocked = [];
-    for (const { key, record } of plan.writes) {
+    for (const { key, record, revisionesForce } of plan.writes) {
         const employee = roster.get(record.employeeId);
         const current = attendance[key];
         const label = employee?.number ? `N.º ${employee.number}` : `ID ${record.employeeId}`;
-        if (!employee || employee.deletedAt || !entityInScope(employee, scope)) {
+        if (!employee || employee.deletedAt || employee.active === false || !entityInScope(employee, scope)) {
             blocked.push({ key, label, reason: 'empleado no disponible en la obra activa' });
+        } else if (revisionesForce) {
+            const approved = revisionesForceMatches(revisionesForce, current, scope, key) &&
+                record.projectId === scope.projectId && record.date === revisionesForce.date && plan.date === revisionesForce.date &&
+                record.employeeId === revisionesForce.employeeId &&
+                record.miniImportAudit?.source === 'revisiones-excel' &&
+                record.miniImportAudit?.worksiteOverride?.fromProjectId === revisionesForce.fromProjectId &&
+                typeof record.notes === 'string' && record.notes.includes(revisionesForceNote(revisionesForce, current));
+            if (!approved) blocked.push({ key, label, reason: 'la autorización de obra ya no coincide con la jornada o falta la nota' });
         } else if (current && !entityInScope(current, scope)) {
             const owner = effectiveProjectId(current, scope);
             blocked.push({ key, label, reason: current.projectId
@@ -108,7 +159,7 @@ export function assertRevisionesWriteScope(plan, { employees, attendance, scope 
     });
     const details = blocked.slice(0, 3).map(({ label, reason }) => `${label}: ${reason}`).join('; ');
     const extra = blocked.length > 3 ? ` y ${blocked.length - 3} más (ver consola)` : '';
-    const error = new Error(`${plan.date}: ${details}${extra}. No se guardó este día. Puedes omitir las filas afectadas o corregir su relación de obra en Multiobra.`);
+    const error = new Error(`${plan.date}: ${details}${extra}. No se guardó este día. Puedes omitir las filas afectadas, revisar su vínculo o volver a abrir el Excel para confirmar una excepción.`);
     error.code = 'REVIS_NONSCOPED_WRITES';
     error.date = plan.date;
     error.blockedRows = blocked.map(({ key, label, reason }) => ({ key, label, reason }));

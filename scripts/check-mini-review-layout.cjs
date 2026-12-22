@@ -11,6 +11,8 @@ const names = fs.readFileSync(path.join(ROOT, 'js/modules/data/firebase.js'), 'u
 const stub = names.map(n => n === 'auth' ? 'export const auth={currentUser:null};' : `export const ${n}=()=>{};`).join('\n');
 const fixture = `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${styles}<title>Revisión de Mini</title></head><body><main><h1>Prueba de revisión</h1></main><script type="module">
 import {MiniAttendanceImportModal} from '/js/modules/ui/modals/MiniAttendanceImportModal.js';
+import {Modal} from '/js/modules/components/Modal.js';
+import {assertRevisionesWriteScope,assertRevisionesForcePayrollOpen} from '/js/modules/features/attendance/RevisionesExcelImport.js';
 import {createMultiDayAttendanceResolver} from '/js/modules/features/attendance/MultiDayAttendanceResolver.js';
 const date='2026-10-21', project='layout-project';
 const employees=Array.from({length:20},(_,i)=>({id:'emp-'+i,number:String(i+1),name:'Empleado de prueba '+(i+1),positions:['pos'],active:true,projectId:project}));
@@ -43,10 +45,11 @@ window.drawExcel=()=>{
   id:'excel-'+i,saEmployeeId:'emp-'+i,displayNumber:String(i+1),displayName:employees[i].name,
   workDate:dates[d],normalHours:8,overtimeHours:0,sources:[]
  }));
- window.excelWrites=[];
+ window.excelWrites=[];window.excelWrittenRecords=[];
+ window.showConfirm=options=>Modal.confirm(options);
  const modal=new MiniAttendanceImportModal({employees,positions,attendance,saProjectId:project,entityScope:scope,
-  importMode:'document',proposedDate:date,guardRevisionesExcel:async()=>({employees,positions}),
-  confirmImportDates:()=>true,applyPlan:async plan=>{window.excelWrites.push(...plan.writes.map(w=>w.key));return {appliedCount:plan.writes.length,keptCount:plan.keptKeys.length};}});
+  importMode:'document',proposedDate:date,actorUid:'layout-user',guardRevisionesExcel:async({plan,forceCandidate}={})=>{if(forceCandidate)assertRevisionesForcePayrollOpen(forceCandidate,[],scope);assertRevisionesWriteScope(plan,{employees,attendance,scope});return {employees,positions};},
+  confirmImportDates:()=>true,applyPlan:async plan=>{window.excelWrittenRecords.push(...plan.writes);window.excelWrites.push(...plan.writes.map(w=>w.key));return {appliedCount:plan.writes.length,keptCount:plan.keptKeys.length};}});
  window.modal=modal;modal.open();modal.prepareRevisionesDateSelection({fromRevisionesExcel:true,sourceProjectId:project,saProjectId:project,items,sumRevisionesOvertime:true});
 };
 window.drawExcelDetail=()=>{
@@ -262,6 +265,36 @@ window.draw();window.ready=true;
    assert.deepEqual(await page.evaluate(()=>window.excelWrites),['emp-2-2026-10-22']);
    assert.match(await page.$eval('.mini-attendance-import',el=>el.textContent),/Jornadas dejadas pendientes: 1/);
    console.log('PASS '+width+'px: selección de fechas, omisión de una fila y confirmación del resto');
+  }
+  for(const width of [1024,390]) {
+   phase='excepción de obra '+width+'px';
+   await page.setViewport({width,height:900});await page.evaluate(()=>window.drawExcel());
+   await page.waitForFunction(()=>document.querySelectorAll('.mini-attendance-review-overlay').length===1);
+   await page.locator('[data-mini-excel-date="2026-10-23"]').click();
+   await page.locator('[data-mini-action="excel-dates-continue"]').click();
+   const force='[data-mini-action="force-revisiones-row"]';
+   await page.$eval(force,el=>el.scrollIntoView({block:'center'}));
+   await page.locator(force).click();
+   const dialog='[data-modal-overlay]:not(.mini-attendance-review-overlay):not([data-modal-closing])';
+   await page.waitForSelector(dialog+' [data-button-index="1"]',{visible:true});
+   assert.match(await page.$eval(dialog,el=>el.innerText),/dejará de pertenecer a la otra obra/);
+   await page.locator(dialog+' [data-button-index="0"]').click();
+   await page.waitForFunction(()=>document.querySelectorAll('[data-modal-overlay]').length===1);
+   assert.equal(await page.evaluate(()=>window.modal.conflictPlan.rows.some(r=>r.foreignExisting)),true);
+   await page.locator(force).click();
+   await page.locator(dialog+' [data-button-index="1"]').click();
+   await page.waitForFunction(()=>window.modal.reviewStep==='individual'&&!!window.modal.host.querySelector('[data-mini-review-unit]'));
+   await page.locator('[data-mini-action="confirm-unit"]').click();
+   await page.locator('[data-mini-action="accept-automatic"]').click();
+   assert.match(await page.$eval('[data-mini-final-summary]',el=>el.innerText),/Forzada · Cambio de obra y nota/);
+   assert.equal(await page.evaluate(()=>window.excelWrites.length),0);
+   await page.locator('[data-mini-action="apply"]').click();
+   await page.waitForFunction(()=>window.excelWrites.length===2&&window.modal.stage==='paste');
+   const forced=await page.evaluate(()=>window.excelWrittenRecords.find(w=>w.revisionesForce));
+   assert.equal(forced.record.projectId,'layout-project');
+   assert.match(forced.record.notes,/Importación forzada Revisiones.*another → layout-project/);
+   assert.equal(forced.record.miniImportAudit.worksiteOverride.actorUid,'layout-user');
+   console.log('PASS '+width+'px: cancelar y confirmar excepción, nota y aplicación del resto');
   }
   for(const width of [1024,703,390,320]) {
    phase='tabla detallada Excel '+width+'px';

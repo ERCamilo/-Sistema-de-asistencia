@@ -1,7 +1,8 @@
+import { escapeHTML } from '../../utils/Sanitize.js';
 import { entityInScope } from '../../features/projects/ProjectContext.js';
 import { effectiveProjectId } from '../../features/projects/EntityProjectScope.js';
 import { ensureExcelJSLoaded } from '../../utils/LazyExcelJS.js';
-import { readRevisionesAttendanceWorkbook } from '../../features/attendance/RevisionesExcelImport.js';
+import { readRevisionesAttendanceWorkbook, createRevisionesForceApproval, revisionesForceMatches } from '../../features/attendance/RevisionesExcelImport.js';
 import { Modal } from '../../components/Modal.js';
 import { eventBus } from '../../core/Events.js';
 import { parseMiniAttendanceReport } from '../../features/attendance/MiniAttendanceParser.js';
@@ -815,7 +816,9 @@ export class MiniAttendanceImportModal {
         let next = createMiniAttendanceConflictPlan(this.draft, toRaw(this.attendance), {
             positions: toRaw(this.positions),
             canKeepIdenticalRevisiones: excel ? record => entityInScope(record, this.entityScope) : null,
-            normalizeEqualRevisiones: !!excel && this.connectedReview.consolidation.sumRevisionesOvertime === true
+            normalizeEqualRevisiones: !!excel && this.connectedReview.consolidation.sumRevisionesOvertime === true,
+            revisionesForceApprovals: excel ? this.connectedReview.forceApprovals : null,
+            revisionesScope: excel ? this.entityScope : null
         });
         if (previous?.rows?.length) {
             next.rows.forEach((row, rowIndex) => {
@@ -825,7 +828,8 @@ export class MiniAttendanceImportModal {
                     candidate.sourceIndexes.length === row.sourceIndexes.length &&
                     candidate.sourceIndexes.every(index => row.sourceIndexes.includes(index))
                 );
-                if (!reviewed?.decision?.acknowledged || reviewed.autoNormalizedEqualTotal) return;
+                if (!reviewed?.decision?.acknowledged || reviewed.autoNormalizedEqualTotal ||
+                    Boolean(reviewed.forcedWorksite) !== Boolean(row.forcedWorksite)) return;
                 next = reviewMiniAttendanceConflict(next, rowIndex, {
                     action: reviewed.decision.action,
                     acknowledged: true,
@@ -1631,6 +1635,7 @@ export class MiniAttendanceImportModal {
             if (review.appliedDates.has(date)) { review.index++; continue; }
             if (review.consolidation.fromRevisionesExcel) {
                 const prefix = '-' + date;
+                review.forceApprovals = new Map();
                 review.attendanceBefore = new Map(Object.entries(toRaw(this.attendance))
                     .filter(([id]) => id.endsWith(prefix)).map(([id, item]) => [id, JSON.stringify(item)]));
             }
@@ -1727,7 +1732,8 @@ export class MiniAttendanceImportModal {
             const rowText = pendingRows.length ? ' Jornadas dejadas pendientes: ' + pendingRows.length + ' (' + pendingRows.slice(0, 5).map(row => row.label + ' · ' + displayDate(row.date)).join(', ') + (pendingRows.length > 5 ? ' y más' : '') + '). Vuelve a importar el documento para revisarlas.' : '';
             const ignoredText = ignoredRows.length ? ' Jornadas ignoradas: ' + ignoredRows.length + ' (' + ignoredRows.slice(0, 5).map(row => row.label + ' · ' + displayDate(row.date)).join(', ') + (ignoredRows.length > 5 ? ' y más (ver consola)' : '') + ').' : '';
             const identicalText = review.identicalDates?.length ? ' Días iguales sin cambios: ' + review.identicalDates.length + '.' : '';
-            this.closeRevisionesExcel((count ? `Importación de Revisiones completada. Días revisados en SA: ${count}.` : 'No se guardaron jornadas de este documento.') + identicalText + pendingText + rowText + ignoredText + omissionText);
+            this.closeRevisionesExcel((count ? `Importación de Revisiones completada. Días revisados en SA: ${count}.` : 'No se guardaron jornadas de este documento.') + identicalText + pendingText + rowText + ignoredText + omissionText +
+                (review.forcedApplied?.size ? ` Jornadas reasignadas con nota: ${review.forcedApplied.size}.` : ''));
             return;
         }
         const drafts = this.savedDrafts.filter(draft => this.selectedDraftIds.has(draft.submissionId));
@@ -5055,7 +5061,7 @@ export class MiniAttendanceImportModal {
                     const row = this.conflictPlan.rows[rowIndex];
                     // An explicit individual adjustment already saved by the reviewer
                     // must survive the later bulk acceptance of the remaining rows.
-                    if (row.decision.manualBase && row.decision.acknowledged) return;
+                    if ((row.decision.manualBase || row.forcedWorksite) && row.decision.acknowledged) return;
                     const existingBreakdown = row.existing?.breakdown || [];
                     const positionAllocations = row.positionAllocations.length
                         ? row.positionAllocations
@@ -5165,6 +5171,10 @@ export class MiniAttendanceImportModal {
             });
             this.applyResult = result;
             this.applyStatus = 'success';
+            if (excel && plan.writes.some(write => write.revisionesForce)) {
+                review.forcedApplied ??= new Set();
+                plan.writes.filter(write => write.revisionesForce).forEach(write => review.forcedApplied.add(write.key));
+            }
             if (this.connectedReview) await this.recordConnectedDayApplied(plan.date);
             this.render();
             return result;
@@ -5472,6 +5482,67 @@ export class MiniAttendanceImportModal {
         return this.describeRevisionesForeignRows(this.conflictPlan);
     }
 
+    requestForceRevisionesRow(row, date) {
+        const review = this.connectedReview;
+        const matchesCurrent = () => this.host && this.connectedReview === review &&
+            this.connectedReviewDate() === date && !['pending','success'].includes(this.applyStatus);
+        if (!review?.consolidation.fromRevisionesExcel || !matchesCurrent()) return;
+        const planRow = this.conflictPlan?.rows.find(candidate => candidate.key === row.key);
+        const employee = this.employees.find(candidate => candidate.id === row.employeeId);
+        if (!planRow?.foreignExisting || planRow.sourceIndexes.length !== 1 ||
+            !isMiniAttendanceEmployeeEligible(employee)) return;
+        let approval;
+        try {
+            approval = createRevisionesForceApproval({ key: row.key, record: planRow.foreignExisting.record,
+                employee, scope: this.entityScope, date, actorUid: this.actorUid || 'local-device', sourceIndex: planRow.sourceIndexes[0] });
+        } catch (error) {
+            window.showNotification?.(error.message, 'error');
+            return;
+        }
+        const message = `${row.label} · ${row.employeeName} · ${displayDate(date)}. La jornada está registrada en ${approval.fromProjectId} (${row.normal} h normales + ${row.extra} h extra). Si confirmas, se reemplazará ese único registro por las horas revisadas en ${approval.toProjectId}; dejará de pertenecer a la otra obra. Se conservarán las notas existentes y se añadirá una nota de auditoría. No modifica al empleado, otras fechas ni nóminas cerradas. El cambio solo se guarda al aplicar el resumen.`;
+        const proceed = async () => {
+            if (!matchesCurrent() || this.forceChecking) return;
+            this.forceChecking = true;
+            try {
+                approval = {...approval, confirmedAt:Date.now()};
+                await this.guardRevisionesExcel({ dates: [date], forceCandidate: approval });
+                if (!matchesCurrent() || !this.conflictPlan?.rows.some(candidate => candidate.key === row.key &&
+                    candidate.foreignExisting && candidate.sourceIndexes.length === 1 && candidate.sourceIndexes[0] === approval.sourceIndex)) return;
+                const current = toRaw(this.getRevisionesAttendance ? this.getRevisionesAttendance() : this.attendance);
+                if (!revisionesForceMatches(approval, current[row.key], this.entityScope, row.key) ||
+                    review.attendanceBefore?.get(row.key) !== approval.snapshot) {
+                    throw new Error('La jornada cambió mientras revisabas este día. Vuelve a abrir el Excel.');
+                }
+                if (this.getRevisionesAttendance) this.attendance = this.getRevisionesAttendance();
+                review.forceApprovals ??= new Map();
+                review.forceApprovals.set(row.key, approval);
+                this.resetApplyState();
+                this.rebuildConflictPlan();
+                this.openIndividualReview([planRow.sourceIndexes.join('-')]);
+            } catch (error) {
+                window.showNotification?.(error.message, 'error');
+                this.excelDayNotice = error.message;
+                if (matchesCurrent()) this.render();
+            } finally { this.forceChecking = false; }
+        };
+        if (window.showConfirm) {
+            window.showConfirm({ title: 'Forzar jornada en esta obra', message: escapeHTML(message), confirmText: 'Confirmar excepción',
+                cancelText: 'Cancelar', type: 'danger', onConfirm: proceed });
+        } else if (window.confirm?.(message)) void proceed();
+    }
+
+    revokeRevisionesForce(row) {
+        const review = this.connectedReview;
+        if (!review?.forceApprovals?.has(row.key) || ['pending','success'].includes(this.applyStatus)) return;
+        review.forceApprovals.delete(row.key);
+        for (const index of row.sourceIndexes) {
+            this.draft = reviewMiniAttendanceDraftRow(this.draft, index, { approved:false });
+        }
+        this.resetApplyState();
+        this.rebuildConflictPlan();
+        this.showAutomaticReview();
+    }
+
     renderRevisionesForeignDetails(rows, date, { allowReview = false } = {}) {
         const list = element('div', null, { className: 'mini-import-foreign-records' });
         for (const row of rows) {
@@ -5494,6 +5565,13 @@ export class MiniAttendanceImportModal {
                         this.openIndividualReview([this.reviewItemKey(item)]);
                     });
                     card.append(change);
+                    if (planRow.sourceIndexes.length === 1 && row.sourceProjectId &&
+                        isMiniAttendanceEmployeeEligible(this.employees.find(employee => employee.id === row.employeeId))) {
+                        const force = actionButton('Forzar en esta obra', 'force-revisiones-row');
+                        force.classList.add('mini-import-action-secondary');
+                        force.addEventListener('click', () => this.requestForceRevisionesRow(row, date));
+                        card.append(force);
+                    }
                 }
             }
             list.append(card);
@@ -5528,10 +5606,10 @@ export class MiniAttendanceImportModal {
         const box = element('div', null, { className: 'mini-import-test-banner mini-import-scope-warning' });
         if (early) {
             const labels = rows.slice(0, 3).map(row => row.label).join(', ');
-            box.append(element('p', `Jornadas de otra obra en este día: ${labels}${rows.length > 3 ? ` y ${rows.length - 3} más` : ''}. No se pueden modificar desde esta obra.`));
+            box.append(element('p', `Jornadas de otra obra en este día: ${labels}${rows.length > 3 ? ` y ${rows.length - 3} más` : ''}. Solo se pueden reasignar con una excepción explícita.`));
         }
         box.append(this.renderRevisionesForeignDetails(rows, date, { allowReview: true }));
-        box.append(element('p', 'Puedes omitir solo los registros afectados de esta importación y confirmar el resto. No se borrarán ni se reasignarán.'));
+        box.append(element('p', 'Puedes omitir los registros afectados (sin modificarlos), revisar el vínculo o confirmar una excepción individual.'));
         const omit = actionButton(`Omitir ${rows.length} ${rows.length === 1 ? 'jornada bloqueada' : 'jornadas bloqueadas'}`, 'omit-revisiones-scope');
         omit.classList.add('mini-import-action-secondary');
         omit.addEventListener('click', () => this.omitRevisionesScopeRows(rows, date));
@@ -5550,6 +5628,16 @@ export class MiniAttendanceImportModal {
         const foreign = this.getRevisionesForeignRows();
         const scopeWarning = this.renderRevisionesOmitScopeAction(foreign, this.connectedReviewDate(), { early: true });
         if (scopeWarning) content.append(scopeWarning);
+        for (const row of this.conflictPlan.rows.filter(candidate => candidate.forcedWorksite)) {
+            const warning = element('div', null, {className:'mini-import-test-banner mini-import-scope-warning'});
+            const employee = this.employees.find(candidate => candidate.id === row.employeeId);
+            warning.append(element('p', `Excepción confirmada · ${employee?.number || row.employeeId} · ${row.forcedWorksite.fromProjectId} → ${row.forcedWorksite.toProjectId}. Se añadirá una nota al aplicar.`));
+            const undo = actionButton('Cancelar excepción', 'revoke-revisiones-force');
+            undo.classList.add('mini-import-action-secondary');
+            undo.addEventListener('click', () => this.revokeRevisionesForce(row));
+            warning.append(undo);
+            content.append(warning);
+        }
 
         const automaticItems = this.automaticReviewItems(view);
         const attentionItems = this.attentionReviewItems(view);
@@ -6282,7 +6370,7 @@ export class MiniAttendanceImportModal {
         );
         const resolvedItems = view.items.filter(item => item.confirmed);
         const normalizedKeys = new Set(this.conflictPlan.rows.filter(row => row.autoNormalizedEqualTotal).map(row => row.key));
-        const manuallyAdjustedKeys = new Set(this.conflictPlan.rows.filter(row => row.decision.manualBase).map(row => row.key));
+        const manuallyAdjustedKeys = new Set(this.conflictPlan.rows.filter(row => row.decision.manualBase || row.forcedWorksite).map(row => row.key));
         const automaticCount = resolvedItems.filter(item =>
             !manuallyAdjustedKeys.has(item.id) && (automaticKeys.has(this.reviewItemKey(item)) || normalizedKeys.has(item.id))
         ).length;
@@ -6306,7 +6394,7 @@ export class MiniAttendanceImportModal {
                 employee: employee
                     ? `${employee.number ?? ''} · ${employee.name ?? ''}`
                     : row.employeeId,
-                decision: row.autoNormalizedEqualTotal ? 'Mismo total · Extras a normales'
+                decision: row.forcedWorksite ? 'Forzada · Cambio de obra y nota' : row.autoNormalizedEqualTotal ? 'Mismo total · Extras a normales'
                     : row.decision.manualBase ? `Ajuste manual · Base ${row.decision.manualBase === 'keep_existing' ? 'SA' : this.reviewSourceLabel()}`
                     : usingMini ? `Usar asistencia de ${this.reviewSourceLabel()}`
                     : row.keptIdentical ? 'Coincide · Sin cambios' : 'Conservar registro de SA',
@@ -7019,7 +7107,14 @@ export class MiniAttendanceImportModal {
             className: 'mini-import-review-choices'
         });
         if (model.foreignWorksite) {
-            choiceControls.append(element('p', 'Elige una ficha independiente de esta obra para revisar sus horas, o deja esta jornada pendiente. No se puede aplicar sobre la clave bloqueada.', {className:'mini-import-help'}));
+            choiceControls.append(element('p', 'Elige una ficha independiente, deja esta jornada pendiente o confirma una excepción individual de obra.', {className:'mini-import-help'}));
+            const foreign = this.getRevisionesForeignRows().find(row => row.key === model.id);
+            if (foreign?.sourceProjectId && model.sourceIndexes.length === 1 && isMiniAttendanceEmployeeEligible(model.employee)) {
+                const force = actionButton('Forzar en esta obra', 'force-revisiones-individual');
+                force.classList.add('mini-import-action-secondary');
+                force.addEventListener('click', () => this.requestForceRevisionesRow(foreign, this.connectedReviewDate()));
+                choiceControls.append(force);
+            }
         } else {
             choiceControls.append(decisionField, duplicateHoursChoice, recordComparison, positionChoices);
         }
@@ -7094,6 +7189,8 @@ export class MiniAttendanceImportModal {
             container.prepend(inactiveBanner);
         }
 
+        const forced = this.conflictPlan?.rows.find(row => row.key === model.id)?.forcedWorksite;
+        if (forced) container.append(element('p', `Excepción de obra confirmada: ${forced.fromProjectId} → ${forced.toProjectId}. Solo se guardará al aplicar el resumen, con una nota de auditoría.`, {className:'mini-import-warning',role:'status'}));
         if (quickSummary) container.append(element('h4', `Editar horas · ${model.employee.number} · ${model.employee.name}`, {className:'mini-import-quick-edit-heading'}));
         container.append(
             identityMap,

@@ -1,6 +1,14 @@
 {
-  "version": "1.7.221",
+  "version": "1.7.222",
   "changelog": [
+    {
+      "version": "1.7.222",
+      "date": "2026-12-22",
+      "title": "Excepción individual de obra en importación",
+      "items": [
+        "En una jornada bloqueada por otra obra puedes forzar su reasignación mediante confirmación explícita. Se conserva la nota previa, se añade una nota de auditoría y se protege toda nómina cerrada en origen o destino. El resumen sigue siendo la única pantalla que guarda."
+      ]
+    },
     {
       "version": "1.7.221",
       "date": "2026-12-22",

@@ -127,7 +127,7 @@ import { debounce, renderInChunks, perfMonitor } from './modules/utils/Performan
 import { Notification, NotificationSystem } from './modules/components/Notification.js';
 import { Modal } from './modules/components/Modal.js';
 import { MiniAttendanceImportModal } from './modules/ui/modals/MiniAttendanceImportModal.js';
-import { assertRevisionesWriteScope } from './modules/features/attendance/RevisionesExcelImport.js';
+import { assertRevisionesWriteScope, assertRevisionesForcePayrollOpen, revisionesForceMatches } from './modules/features/attendance/RevisionesExcelImport.js';
 import {
     buildDefaultMiniAttendanceAliasScope,
     miniAttendanceAliasStore
@@ -3726,7 +3726,7 @@ window.openMiniAttendanceImport = async () => {
         connectedReviewMode: state.settings?.miniConnectedReviewMode,
         getRevisionesAttendance: () => state.attendance,
         allowsRevisionesCrossProject,
-        guardRevisionesExcel: entityScope?.enabled && saProjectId ? async ({ dates, load, plan }) => {
+        guardRevisionesExcel: entityScope?.enabled && saProjectId ? async ({ dates, load, plan, forceCandidate }) => {
             const check = async () => {
                 const scope = await getEntityScope();
                 if (!scope?.enabled || scope.projectId !== saProjectId || scope.defaultProjectId !== entityScope.defaultProjectId ||
@@ -3755,6 +3755,22 @@ window.openMiniAttendanceImport = async () => {
             }
             const employees = state.employees.filter(employee => !employee.deletedAt && entityInScope(employee, scope));
             const positions = state.positions.filter(position => !position.deletedAt && entityInScope(position, scope));
+            if (forceCandidate) {
+                if (!revisionesForceMatches(forceCandidate, state.attendance[forceCandidate.key], scope, forceCandidate.key) ||
+                    !employees.some(employee => employee.id === forceCandidate.employeeId && employee.active !== false)) {
+                    throw new Error('La jornada o la ficha cambió. Vuelve a abrir el Excel.');
+                }
+                assertRevisionesForcePayrollOpen(forceCandidate, closures, scope);
+            }
+            for (const write of plan?.writes || []) {
+                if (write.revisionesForce) {
+                    assertRevisionesForcePayrollOpen(write.revisionesForce, closures, scope);
+                    if (write.record.positionHours.some(part => !positions.some(position => position.id === part.positionId) ||
+                        !employees.find(employee => employee.id === write.record.employeeId)?.positions?.includes(part.positionId))) {
+                        throw new Error('El cargo seleccionado ya no pertenece al empleado y la obra abierta.');
+                    }
+                }
+            }
             assertRevisionesWriteScope(plan, { employees: state.employees, attendance: state.attendance, scope });
             return { employees, positions, closedDates: [...closedDates] };
         } : null,

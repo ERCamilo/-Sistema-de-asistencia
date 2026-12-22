@@ -1,3 +1,4 @@
+import { revisionesForceMatches, revisionesForceNote } from './RevisionesExcelImport.js';
 import { resolveMiniPositionId } from './MiniPositionMatch.js';
 
 const ALLOCATION_MODES = new Set(['all_normal', 'split_at_regular_limit']);
@@ -760,7 +761,7 @@ function conflictBlockers(row) {
     const blockers = row.decision.action === 'keep_existing'
         ? row.draftBlockers.filter(blocker => blocker !== 'conflicting_duplicate')
         : [...row.draftBlockers];
-    if (row.existing && !row.decision.acknowledged) blockers.push('decision_unacknowledged');
+    if ((row.existing || row.forcedWorksite) && !row.decision.acknowledged) blockers.push('decision_unacknowledged');
     if (row.decision.action === 'use_imported') {
         if (!row.allReviewed) blockers.push('row_review_required');
         if (!row.allApproved) blockers.push('row_not_approved');
@@ -795,7 +796,7 @@ function groupDraftRows(draft) {
     return [...groups.values()];
 }
 
-export function createMiniAttendanceConflictPlan(draft, attendance = {}, { positions = [], canKeepIdenticalRevisiones = null, normalizeEqualRevisiones = false } = {}) {
+export function createMiniAttendanceConflictPlan(draft, attendance = {}, { positions = [], canKeepIdenticalRevisiones = null, normalizeEqualRevisiones = false, revisionesForceApprovals = null, revisionesScope = null } = {}) {
     const rows = groupDraftRows(draft).map(group => {
         const representative = group[0].row;
         const employeeId = representative.match.employeeId || representative.inactiveEmployeeId || null;
@@ -808,9 +809,14 @@ export function createMiniAttendanceConflictPlan(draft, attendance = {}, { posit
         // Excel joins attendance by employee/date, but the global map can hold a
         // record owned by another worksite. Never present it as the local SA
         // attendance; keep only a separately labelled collision for diagnosis.
-        const foreignExisting = candidate && canKeepIdenticalRevisiones && !canKeepIdenticalRevisiones(candidate)
+        const foreignProjection = candidate && canKeepIdenticalRevisiones && !canKeepIdenticalRevisiones(candidate)
             ? existingProjection(candidate) : null;
-        const existing = foreignExisting ? null : existingProjection(candidate);
+        const proposedForce = revisionesForceApprovals?.get(key);
+        const forcedWorksite = foreignProjection && group.length === 1 && proposedForce?.sourceIndex === group[0].sourceIndex &&
+            revisionesForceMatches(proposedForce, candidate, revisionesScope, key) ? proposedForce : null;
+        const foreignExisting = forcedWorksite ? null : foreignProjection;
+        // A forced row must use a valid active-obra position, never inherit the foreign one.
+        const existing = foreignProjection ? null : existingProjection(candidate);
         const positionIds = employee?.positionIds || [];
         const draftBlockers = group.flatMap(item => item.row.blockers);
         if (foreignExisting) draftBlockers.push('attendance_other_worksite');
@@ -910,13 +916,14 @@ export function createMiniAttendanceConflictPlan(draft, attendance = {}, { posit
             imported,
             existing,
             ...(foreignExisting ? { foreignExisting } : {}),
+            ...(forcedWorksite ? { forcedWorksite: cloneValue(forcedWorksite), forcedPrevious: foreignProjection } : {}),
             ...(keptIdentical ? { keptIdentical } : {}),
             ...(autoNormalizedEqualTotal ? { autoNormalizedEqualTotal } : {}),
             ...(normalizationReviewReason ? { normalizationReviewReason } : {}),
             decision: autoNormalizedEqualTotal
                 ? { action: 'use_imported', acknowledged: true, collapseAcknowledged: true }
                 : existing ? { action: 'keep_existing', acknowledged: keptIdentical }
-                    : { action: 'use_imported', acknowledged: true },
+                    : { action: 'use_imported', acknowledged: !forcedWorksite },
             targetPositionId: positionAllocations[0]?.positionId ?? defaultPositionId,
             employeePositionIds: positionIds,
             positionAllocations,
@@ -972,6 +979,9 @@ export function reviewMiniAttendanceConflict(plan, rowIndex, review) {
 
 function importedRecord(row, date, { mergeOvertimeIntoNormal = false, source = 'mini' } = {}) {
     const existing = row.existing?.record || {};
+    const force = source === 'revisiones-excel' ? row.forcedWorksite : null;
+    const previous = row.forcedPrevious?.record;
+    if (row.forcedWorksite && !force) throw new Error('Excepción de obra fuera de Revisiones');
     const importedTotal = Number(row.imported?.normalHours || 0) + Number(row.imported?.overtimeHours || 0);
     const explicitZeroHours = importedTotal === 0 && !row.decision.manualBase;
     const original = row.sourceRows?.[0]?.reportedHours ?? { ...row.imported, totalHours: importedTotal };
@@ -998,6 +1008,13 @@ function importedRecord(row, date, { mergeOvertimeIntoNormal = false, source = '
         notes: '',
         isHoliday: false,
         ...cloneValue(existing),
+        ...(force ? {
+            projectId: force.toProjectId,
+            notes: [previous.notes, revisionesForceNote(force, previous)].filter(Boolean).join('\n'),
+            noteUpdatedAt: Math.max(force.confirmedAt, Number.isFinite(previous.noteUpdatedAt) ? previous.noteUpdatedAt + 1 : 0),
+            ...(previous.voiceNoteRequests ? { voiceNoteRequests: cloneValue(previous.voiceNoteRequests) } : {}),
+            ...(previous.noteCard ? { noteCard: cloneValue(previous.noteCard) } : {})
+        } : {}),
         employeeId: row.employeeId,
         date,
         present: !explicitZeroHours,
@@ -1012,6 +1029,16 @@ function importedRecord(row, date, { mergeOvertimeIntoNormal = false, source = '
             original: { ...original },
             applied,
             differenceHours: applied.totalHours - original.totalHours,
+            ...(force ? { worksiteOverride: {
+                fromProjectId: force.fromProjectId, toProjectId: force.toProjectId,
+                actorUid: force.actorUid, confirmedAt: force.confirmedAt,
+                previous: { projectId: previous.projectId ?? null, present: previous.present ?? null, isHoliday: previous.isHoliday ?? false,
+                    deletedAt: previous.deletedAt ?? null, updatedAt: previous.updatedAt ?? null,
+                    hoursWorked: previous.hoursWorked ?? null, overtimeHours: previous.overtimeHours ?? 0,
+                    selectedPosition: previous.selectedPosition ?? null,
+                    positionHours: cloneValue(previous.positionHours || []),
+                    ...(previous.positionAssignments ? { positionAssignments: cloneValue(previous.positionAssignments) } : {}) }
+            } } : existing.miniImportAudit?.worksiteOverride ? { worksiteOverride: cloneValue(existing.miniImportAudit.worksiteOverride) } : {}),
             ...(row.decision.manualBase ? {
                 manualAdjustment: true,
                 manualBase: row.decision.manualBase === 'keep_existing' ? 'sa' : source,
@@ -1038,12 +1065,14 @@ export function buildMiniAttendanceApplyPlan(plan, { expectedDraftRevision, merg
     const writtenKeys = new Set();
     for (const row of plan.rows) {
         if (row.decision.action === 'keep_existing') {
+            if (row.forcedWorksite) throw new Error('Una reasignación requiere aplicar las horas revisadas.');
             keptKeys.push(row.key);
             continue;
         }
         if (writtenKeys.has(row.key)) throw new Error(`Duplicate write key: ${row.key}`);
         writtenKeys.add(row.key);
-        writes.push({ key: row.key, record: importedRecord(row, plan.date, { mergeOvertimeIntoNormal, source }) });
+        writes.push({ key: row.key, record: importedRecord(row, plan.date, { mergeOvertimeIntoNormal, source }),
+            ...(row.forcedWorksite ? { revisionesForce: cloneValue(row.forcedWorksite) } : {}) });
     }
     return deepFreeze({
         draftRevision: plan.draftRevision,

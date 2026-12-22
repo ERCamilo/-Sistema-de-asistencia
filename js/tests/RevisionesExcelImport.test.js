@@ -1,6 +1,8 @@
+import { applyMiniAttendancePlan } from '../modules/features/attendance/MiniAttendanceImportService.js';
+import { Attendance } from '../modules/features/attendance/Attendance.js';
 import { MiniAttendanceAliasStore } from '../modules/services/MiniAttendanceAliasStore.js';
 import { MiniAttendanceImportModal } from '../modules/ui/modals/MiniAttendanceImportModal.js';
-import { readRevisionesAttendanceWorkbook, assertRevisionesWriteScope } from '../modules/features/attendance/RevisionesExcelImport.js';
+import { readRevisionesAttendanceWorkbook, assertRevisionesWriteScope, createRevisionesForceApproval, assertRevisionesForcePayrollOpen } from '../modules/features/attendance/RevisionesExcelImport.js';
 import {
     buildMiniAttendanceApplyPlan, createMiniAttendanceConflictPlan, createMiniAttendanceDraftFromConsolidatedDay,
     reviewMiniAttendanceConflict, reviewMiniAttendanceDraftRow
@@ -1075,4 +1077,142 @@ test('vuelve del resumen a conciliación y edita una coincidencia por el lápiz 
         expect(applyPlan.mock.calls[0][0].writes).toEqual([expect.objectContaining({key:'a-'+first,
             record:expect.objectContaining({hoursWorked:8,overtimeHours:0.25})})]);
     } finally {cleanup();}
+});
+
+test('excepción de obra explícita: cancelar no modifica; confirmar deja nota, conserva la previa y aplica solo al aceptar resumen', async () => {
+    const scope = {enabled:true,projectId:'obra',defaultProjectId:'otra'};
+    const roster = [...employees, {id:'b',number:'040',name:'Benito',positions:['operador']}].map(e=>({...e,projectId:'obra'}));
+    const key = `a-${first}`;
+    const foreign = {employeeId:'a',date:first,present:true,projectId:'otra',hoursWorked:9,overtimeHours:0,selectedPosition:'cargo-viejo',notes:'Nota anterior',updatedAt:1};
+    const attendance = { [key]:foreign };
+    const guard = jest.fn(async ({plan,forceCandidate}) => {
+        if(forceCandidate) assertRevisionesForcePayrollOpen(forceCandidate,[],scope);
+        assertRevisionesWriteScope(plan,{employees:roster,attendance,scope});
+        return {employees:roster,positions};
+    });
+    const beforeConfirm=window.showConfirm;
+    let popup;
+    window.showConfirm=jest.fn(options=>{popup=options;});
+    const {host, modal, applyPlan, cleanup} = setupExcelModal(attendance,{
+        entityScope:scope,guardRevisionesExcel:guard,actorUid:'test-user'
+    },fixture({firstHours:[8,3],secondOnFirst:true}));
+    try {
+        await modal.openRevisionesExcel(excelFile);
+        host.querySelector('[data-mini-action="excel-select-all"]').click();
+        host.querySelector('[data-mini-action="excel-dates-continue"]').click();
+        const force=()=>host.querySelector('[data-mini-action="force-revisiones-row"]');
+        force().click();
+        expect(popup.message).toMatch(/dejará de pertenecer a la otra obra/);
+        expect(modal.conflictPlan.rows[0].foreignExisting).toBeTruthy();
+        expect(applyPlan).not.toHaveBeenCalled();
+        force().click();
+        await popup.onConfirm();
+        expect(modal.reviewStep).toBe('individual');
+        expect(modal.conflictPlan.rows[0].forcedWorksite.fromProjectId).toBe('otra');
+        expect(host.querySelector('[data-mini-position-normal]').value).toBe('11');
+        expect(host.querySelector('[data-mini-action="confirm-unit"]').disabled).toBe(false);
+        host.querySelector('[data-mini-action="confirm-unit"]').click();
+        expect(host.textContent).toContain('Excepción confirmada');
+        expect(applyPlan).not.toHaveBeenCalled();
+        host.querySelector('[data-mini-action="accept-automatic"]').click();
+        expect(host.textContent).toContain('Forzada · Cambio de obra y nota');
+        expect(attendance[key]).toBe(foreign);
+        await modal.applyCurrentPlan();
+        const write=applyPlan.mock.calls[0][0].writes.find(w=>w.key===key);
+        expect(write.record).toMatchObject({employeeId:'a',projectId:'obra',hoursWorked:11,overtimeHours:0,selectedPosition:'operador',
+            miniImportAudit:{worksiteOverride:{fromProjectId:'otra',toProjectId:'obra',actorUid:'test-user',previous:{hoursWorked:9}}}});
+        expect(write.record.notes).toMatch(/Nota anterior\n\[Importación forzada Revisiones\].*obra anterior otra → obra/);
+        expect(applyPlan.mock.calls[0][0].writes.find(w=>w.key===`b-${first}`).revisionesForce).toBeUndefined();
+        expect(attendance[key]).toBe(foreign);
+    } finally {window.showConfirm=beforeConfirm;cleanup();}
+});
+
+test('excepción de obra no autoriza cambios posteriores, fichas de otra obra ni nómina cerrada de origen o destino', () => {
+    const scope={enabled:true,projectId:'obra',defaultProjectId:'otra'};
+    const roster=employees.map(e=>({...e,projectId:'obra'}));
+    const key=`a-${first}`,record={employeeId:'a',date:first,projectId:'otra',hoursWorked:9,present:true};
+    const approval=createRevisionesForceApproval({key,record,employee:roster[0],scope,date:first,actorUid:'user',sourceIndex:0});
+    const closure={status:'closed',periodStart:first,periodEnd:second};
+    for(const projectId of ['obra','otra']) expect(()=>assertRevisionesForcePayrollOpen(approval,[{...closure,projectId}],scope)).toThrow(/nómina cerrada/);
+    expect(()=>assertRevisionesForcePayrollOpen(approval,[{...closure,projectId:'tercera'}],scope)).not.toThrow();
+    expect(()=>createRevisionesForceApproval({key,record,employee:{...roster[0],projectId:'otra'},scope,date:first,actorUid:'user',sourceIndex:0})).toThrow(/no verificable/);
+    expect(()=>createRevisionesForceApproval({key,record:{...record,employeeId:'otro'},employee:roster[0],scope,date:first,actorUid:'user',sourceIndex:0})).toThrow(/no verificable/);
+    let draft=createMiniAttendanceDraftFromConsolidatedDay({date:first,items:readRevisionesAttendanceWorkbook(fixture(),'obra').items,employees:roster,attendance:{[key]:record},preserveHourSplit:true});
+    draft=reviewMiniAttendanceDraftRow(draft,0,{approved:true,employeeId:'a'});
+    const options={positions,canKeepIdenticalRevisiones:r=>r.projectId==='obra',revisionesScope:scope,revisionesForceApprovals:new Map([[key,approval]])};
+    let plan=createMiniAttendanceConflictPlan(draft,{[key]:record},options);
+    expect(plan.hasBlockingIssues).toBe(true);
+    plan=reviewMiniAttendanceConflict(plan,0,{action:'use_imported',acknowledged:true,targetPositionId:'operador'});
+    const apply=buildMiniAttendanceApplyPlan(plan,{expectedDraftRevision:draft.revision,source:'revisiones-excel'});
+    expect(()=>assertRevisionesWriteScope(apply,{employees:roster,attendance:{[key]:record},scope})).not.toThrow();
+    expect(()=>assertRevisionesWriteScope(apply,{employees:roster,attendance:{[key]:{...record,hoursWorked:10}},scope})).toThrow(/autorización de obra/);
+    expect(()=>assertRevisionesWriteScope({...apply,writes:[{...apply.writes[0],revisionesForce:undefined}]},{employees:roster,attendance:{[key]:record},scope})).toThrow(/otra obra/);
+    expect(createMiniAttendanceConflictPlan(draft,{[key]:{...record,hoursWorked:10}},options).rows[0].foreignExisting).toBeTruthy();
+});
+
+test('el popup no levanta cierre de origen, la excepción puede revocarse y un cierre tardío impide guardar',async()=>{
+    const scope={enabled:true,projectId:'obra',defaultProjectId:'otra'};
+    const roster=[...employees,{id:'b',number:'040',name:'Benito',positions:['operador']}].map(e=>({...e,projectId:'obra'}));
+    const key='a-'+first,record={employeeId:'a',date:first,projectId:'otra',present:true,hoursWorked:9,selectedPosition:'operador'};
+    const attendance={[key]:record};
+    let closures=[{status:'closed',projectId:'otra',periodStart:first,periodEnd:second}];
+    const guard=async ({plan,forceCandidate})=>{
+        if(forceCandidate) assertRevisionesForcePayrollOpen(forceCandidate,closures,scope);
+        for(const write of plan?.writes || []) if(write.revisionesForce) assertRevisionesForcePayrollOpen(write.revisionesForce,closures,scope);
+        assertRevisionesWriteScope(plan,{employees:roster,attendance,scope});
+        return {employees:roster,positions};
+    };
+    const before=window.showConfirm;let popup;window.showConfirm=options=>{popup=options;};
+    const {host,modal,applyPlan,cleanup}=setupExcelModal(attendance,{entityScope:scope,guardRevisionesExcel:guard},fixture({firstHours:[8,0],secondOnFirst:true}));
+    try {
+        await modal.openRevisionesExcel(excelFile);
+        host.querySelector('[data-mini-action="excel-select-all"]').click();
+        host.querySelector('[data-mini-action="excel-dates-continue"]').click();
+        const force=async()=>{host.querySelector('[data-mini-action="force-revisiones-row"]').click();await popup.onConfirm();};
+        await force();
+        expect(modal.conflictPlan.rows[0].foreignExisting).toBeTruthy();
+        expect(host.textContent).toMatch(/nómina cerrada/);
+        closures=[];
+        await force();
+        host.querySelector('[data-mini-action="confirm-unit"]').click();
+        host.querySelector('[data-mini-action="revoke-revisiones-force"]').click();
+        expect(modal.conflictPlan.rows[0].foreignExisting).toBeTruthy();
+        await force();
+        host.querySelector('[data-mini-action="confirm-unit"]').click();
+        host.querySelector('[data-mini-action="accept-automatic"]').click();
+        closures=[{status:'closed',projectId:'otra',periodStart:first,periodEnd:second}];
+        expect(await modal.applyCurrentPlan()).toBeNull();
+        expect(host.textContent).toMatch(/nómina cerrada/);
+        expect(applyPlan).not.toHaveBeenCalled();
+        expect(attendance[key]).toBe(record);
+    }finally{window.showConfirm=before;cleanup();}
+});
+
+test('la escritura confirmada conserva proyecto y nota en el registro, y reimportar no vuelve a reasignar',async()=>{
+    const scope={enabled:true,projectId:'obra',defaultProjectId:'otra'};
+    const roster=employees.map(e=>({...e,projectId:'obra'}));
+    const key='a-'+first,old={employeeId:'a',date:first,projectId:'otra',hoursWorked:9,present:true,notes:'Nota anterior',updatedAt:1};
+    const attendance={[key]:old};
+    const items=readRevisionesAttendanceWorkbook(fixture({firstHours:[8,0]}),'obra').items;
+    const approval=createRevisionesForceApproval({key,record:old,employee:roster[0],scope,date:first,actorUid:'user',sourceIndex:0});
+    let draft=createMiniAttendanceDraftFromConsolidatedDay({date:first,items,employees:roster,attendance,preserveHourSplit:true});
+    draft=reviewMiniAttendanceDraftRow(draft,0,{approved:true,employeeId:'a'});
+    const options={positions,canKeepIdenticalRevisiones:r=>r.projectId==='obra',revisionesScope:scope,revisionesForceApprovals:new Map([[key,approval]])};
+    let plan=createMiniAttendanceConflictPlan(draft,attendance,options);
+    plan=reviewMiniAttendanceConflict(plan,0,{action:'use_imported',acknowledged:true,targetPositionId:'operador'});
+    const apply=buildMiniAttendanceApplyPlan(plan,{expectedDraftRevision:draft.revision,source:'revisiones-excel'});
+    assertRevisionesWriteScope(apply,{employees:roster,attendance,scope});
+    const fakeState={attendance,employees:roster,positions};
+    const save=jest.fn(async()=>({localOk:true}));
+    await applyMiniAttendancePlan(apply,{confirmLocalSave:true,now:2,deps:{state:fakeState,
+        batchSetState:fn=>fn(fakeState),invalidateEmployeeStats:()=>{},buildAttendanceIndex:()=>{},saveApplicationData:save}});
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({requireLocalSuccess:true}));
+    const stored=Attendance.fromJSON(JSON.parse(JSON.stringify(attendance[key]))).toJSON();
+    expect(stored.projectId).toBe('obra');
+    expect(stored.notes).toMatch(/Nota anterior\n\[Importación forzada Revisiones\]/);
+    expect(stored.miniImportAudit.worksiteOverride.fromProjectId).toBe('otra');
+    const next=createMiniAttendanceDraftFromConsolidatedDay({date:first,items,employees:roster,attendance:{[key]:stored},preserveHourSplit:true});
+    const nextPlan=createMiniAttendanceConflictPlan(next,{[key]:stored},{positions,canKeepIdenticalRevisiones:r=>r.projectId==='obra'});
+    expect(nextPlan.rows[0].keptIdentical).toBe(true);
+    expect(buildMiniAttendanceApplyPlan(nextPlan,{expectedDraftRevision:next.revision,source:'revisiones-excel'}).writes).toEqual([]);
 });
