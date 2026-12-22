@@ -1439,7 +1439,13 @@ export class MiniAttendanceImportModal {
         const review = this.connectedReview;
         if (review?.consolidation.fromRevisionesExcel) {
             const count = review.appliedDates.size;
-            this.closeRevisionesExcel(count ? `Importación de Revisiones completada. Días revisados en SA: ${count}.` : 'El Excel no tiene cambios pendientes para SA.');
+            const omitted = [...(review.scopeOmissions?.values() || [])];
+            const omittedLabels = omitted.slice(0, 5).map(row => `${row.label} (${displayDate(row.date)})`).join(', ');
+            const omissionText = omitted.length
+                ? ` Jornadas omitidas por obra: ${omitted.length}. ${omittedLabels}${omitted.length > 5 ? ' y más (ver consola)' : ''}. No se modificaron.`
+                : '';
+            if (omitted.length > 5) console.info('[Excel Revisiones] Jornadas omitidas por obra', omitted);
+            this.closeRevisionesExcel((count ? `Importación de Revisiones completada. Días revisados en SA: ${count}.` : 'El Excel no tiene cambios pendientes para SA.') + omissionText);
             return;
         }
         const drafts = this.savedDrafts.filter(draft => this.selectedDraftIds.has(draft.submissionId));
@@ -5040,6 +5046,52 @@ export class MiniAttendanceImportModal {
         return section;
     }
 
+    getRevisionesForeignRows() {
+        if (!this.connectedReview?.consolidation.fromRevisionesExcel || !this.entityScope?.enabled ||
+            !this.entityScope?.projectId) return [];
+        return (this.conflictPlan?.rows || []).filter(row => row.key && row.existing?.record &&
+            !entityInScope(row.existing.record, this.entityScope)).map(row => {
+            const employee = this.employees.find(candidate => candidate.id === row.employeeId);
+            return { key: row.key, label: employee?.number ? `N.º ${employee.number}` : `ID ${row.employeeId}` };
+        });
+    }
+
+    omitRevisionesScopeRows(rows, date) {
+        if (!this.connectedReview?.consolidation.fromRevisionesExcel || this.connectedReviewDate() !== date ||
+            this.conflictPlan?.date !== date || ['pending', 'success'].includes(this.applyStatus)) return;
+        const keys = new Set(rows.map(row => row.key));
+        const affected = this.conflictPlan.rows.filter(row => keys.has(row.key));
+        if (!keys.size || affected.length !== keys.size) return;
+        const sourceIndexes = new Set(affected.flatMap(row => row.sourceIndexes));
+        if (!sourceIndexes.size) return;
+        // Only exclude rows from the in-memory draft. Never touch attendance or
+        // bypass the apply guard. All remaining decisions are revalidated.
+        for (const index of sourceIndexes) this.draft = excludeMiniAttendanceDraftRow(this.draft, index);
+        const review = this.connectedReview;
+        review.scopeOmissions ??= new Map();
+        for (const row of rows) review.scopeOmissions.set(row.key, { date, label: row.label });
+        this.resetApplyState();
+        this.rebuildConflictPlan();
+        this.excelDayNotice = `${affected.length} ${affected.length === 1 ? 'jornada excluida' : 'jornadas excluidas'} del Excel por obra. No se modificó su registro en SA.`;
+        if (this.conflictPlan.hasBlockingIssues) this.showAutomaticReview();
+        else this.showFinalSummary();
+    }
+
+    renderRevisionesOmitScopeAction(rows, date, { early = false } = {}) {
+        if (!rows.length) return null;
+        const box = element('div', null, { className: 'mini-import-test-banner mini-import-scope-warning' });
+        if (early) {
+            const labels = rows.slice(0, 3).map(row => row.label).join(', ');
+            box.append(element('p', `Jornadas de otra obra en este día: ${labels}${rows.length > 3 ? ` y ${rows.length - 3} más` : ''}. No se pueden modificar desde esta obra.`));
+        }
+        box.append(element('p', 'Puedes omitir solo los registros afectados de esta importación y confirmar el resto. No se borrarán ni se reasignarán.'));
+        const omit = actionButton(`Omitir ${rows.length} ${rows.length === 1 ? 'jornada bloqueada' : 'jornadas bloqueadas'}`, 'omit-revisiones-scope');
+        omit.classList.add('mini-import-action-secondary');
+        omit.addEventListener('click', () => this.omitRevisionesScopeRows(rows, date));
+        box.append(omit);
+        return box;
+    }
+
     renderAutomaticReview(view) {
         const panel = element('section', null, {
             className: 'mini-import-automatic-review',
@@ -5047,6 +5099,10 @@ export class MiniAttendanceImportModal {
         });
         panel.append(renderTopbar(3, 4, 'Importar asistencia desde Mini', this.reviewStepSubtitle('Paso 3 · Conciliación'), 'CONCILIACIÓN', () => this.close()));
         const content = element('div', null, { className: 'mini-import-content-gutter' });
+
+        const foreign = this.getRevisionesForeignRows();
+        const scopeWarning = this.renderRevisionesOmitScopeAction(foreign, this.connectedReviewDate(), { early: true });
+        if (scopeWarning) content.append(scopeWarning);
 
         const automaticItems = this.automaticReviewItems(view);
         const attentionItems = this.attentionReviewItems(view);
@@ -5741,7 +5797,7 @@ export class MiniAttendanceImportModal {
             };
         });
         const excel = this.connectedReview?.consolidation.fromRevisionesExcel;
-        const unchanged = excel && resolvedItems.length > 0 &&
+        const unchanged = excel &&
             !this.conflictPlan.hasBlockingIssues && this.conflictPlan.rows.every(row => row.decision.action === 'keep_existing');
         const miniTotal = rowSummaries.reduce((total, row) => total + row.miniTotal, 0);
         const saTotal = rowSummaries.reduce((total, row) => total + row.saTotal, 0);
@@ -5835,7 +5891,12 @@ export class MiniAttendanceImportModal {
         if (excel) {
             footer.classList.add('mini-import-excel-footer');
             if (status) footer.append(status);
-            else if (this.excelDayNotice) {
+            if (this.applyStatus === 'error' && this.applyError?.code === 'REVIS_NONSCOPED_WRITES' &&
+                this.applyError.date === this.connectedReviewDate()) {
+                const omit = this.renderRevisionesOmitScopeAction(this.applyError.blockedRows || [], this.applyError.date);
+                if (omit) footer.append(omit);
+            }
+            if (!status && this.excelDayNotice) {
                 footer.append(element('p', this.excelDayNotice, { className: 'mini-import-help', role: 'status' }));
             }
             const actions = element('div', null, { className: 'mini-import-excel-footer-actions' });

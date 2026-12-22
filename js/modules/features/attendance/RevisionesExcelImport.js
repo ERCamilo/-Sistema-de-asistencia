@@ -92,10 +92,10 @@ export function assertRevisionesWriteScope(plan, { employees, attendance, scope 
         const current = attendance[key];
         const label = employee?.number ? `N.º ${employee.number}` : `ID ${record.employeeId}`;
         if (!employee || employee.deletedAt || !entityInScope(employee, scope)) {
-            blocked.push({ label, reason: 'empleado no disponible en la obra activa' });
+            blocked.push({ key, label, reason: 'empleado no disponible en la obra activa' });
         } else if (current && !entityInScope(current, scope)) {
             const owner = effectiveProjectId(current, scope);
-            blocked.push({ label, reason: current.projectId
+            blocked.push({ key, label, reason: current.projectId
                 ? `jornada registrada en otra obra (${owner})`
                 : owner ? `jornada sin obra explícita (obra predeterminada: ${owner})`
                     : 'jornada sin obra válida' });
@@ -108,5 +108,9 @@ export function assertRevisionesWriteScope(plan, { employees, attendance, scope 
     });
     const details = blocked.slice(0, 3).map(({ label, reason }) => `${label}: ${reason}`).join('; ');
     const extra = blocked.length > 3 ? ` y ${blocked.length - 3} más (ver consola)` : '';
-    throw new Error(`${plan.date}: ${details}${extra}. No se guardó este día. Vuelve a la revisión para omitir las filas afectadas o corrige su relación de obra en Multiobra.`);
+    const error = new Error(`${plan.date}: ${details}${extra}. No se guardó este día. Puedes omitir las filas afectadas o corregir su relación de obra en Multiobra.`);
+    error.code = 'REVIS_NONSCOPED_WRITES';
+    error.date = plan.date;
+    error.blockedRows = blocked.map(({ key, label, reason }) => ({ key, label, reason }));
+    throw error;
 }

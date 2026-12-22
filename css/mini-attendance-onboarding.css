@@ -4222,3 +4222,21 @@
         flex: 1 1 auto;
     }
 }
+
+
+.mini-import-scope-warning {
+    display: grid;
+    gap: 8px;
+}
+.mini-import-scope-warning p {
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+.mini-import-scope-warning button {
+    justify-self: start;
+    max-width: 100%;
+    min-height: 44px;
+    height: auto !important;
+    white-space: normal !important;
+    padding-block: 8px !important;
+}

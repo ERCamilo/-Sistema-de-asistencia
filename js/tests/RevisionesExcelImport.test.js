@@ -8,14 +8,14 @@ import { buildMiniAttendanceReviewViewModel } from '../modules/ui/MiniAttendance
 
 const first = '2026-12-19', second = '2026-12-20';
 const columns = ['SA-REVISADO/v1', 'obra', first, second];
-function fixture({ badGrid, badDetails, firstHours = [8,8.5] } = {}) {
+function fixture({ badGrid, badDetails, firstHours = [8,8.5], secondOnFirst = false } = {}) {
     const grid = [
         columns, ['N.º empleado', 'Empleado', first, second, 'ID empleado'],
-        ['002', 'Alicia Demo', firstHours[0] + firstHours[1], null, 'a'], ['040', 'Benito Demo', null, 14, 'b']
+        ['002', 'Alicia Demo', firstHours[0] + firstHours[1], null, 'a'], ['040', 'Benito Demo', secondOnFirst ? 14 : null, secondOnFirst ? null : 14, 'b']
     ];
     const details = [
         columns, ['ID empleado', 'N.º empleado', 'Fecha', 'Horas normales', 'Extras autorizadas'],
-        ['a', '002', first, ...firstHours], ['b', '040', second, 8, 6]
+        ['a', '002', first, ...firstHours], ['b', '040', secondOnFirst ? first : second, 8, 6]
     ];
     if (badGrid !== undefined) grid[2][2] = badGrid;
     if (badDetails) details.push(badDetails);
@@ -491,4 +491,64 @@ test.each([
         expect(host.textContent).toMatch(reason);
         expect(applyPlan).not.toHaveBeenCalled();
     } finally { cleanup(); }
+});
+
+
+test('avisa de otra obra antes de la revisión y permite omitir únicamente esa jornada', async () => {
+    const scope = {enabled:true,projectId:'obra',defaultProjectId:'otra'};
+    const roster = [...employees, {id:'b',number:'040',name:'Benito',positions:['operador']}].map(e=>({...e,projectId:'obra'}));
+    const key = `a-${first}`;
+    const foreign = {employeeId:'a',date:first,present:true,projectId:'otra',hoursWorked:8,overtimeHours:3,selectedPosition:'operador'};
+    const attendance = { [key]:foreign };
+    const guard = async ({plan}) => { assertRevisionesWriteScope(plan,{employees:roster,attendance,scope}); return {employees:roster,positions}; };
+    const {host, modal, applyPlan, cleanup} = setupExcelModal(attendance, {
+        entityScope:scope, guardRevisionesExcel:guard
+    },fixture({firstHours:[8,3],secondOnFirst:true}));
+    try {
+        await modal.openRevisionesExcel(excelFile);
+        expect(host.textContent).toMatch(/Jornadas de otra obra en este día: N.º 002/);
+        host.querySelector('[data-mini-action="omit-revisiones-scope"]').click();
+        expect(modal.draft.rows[0].excluded).toBe(true);
+        expect(modal.draft.rows[1].excluded).toBe(false);
+        expect(applyPlan).not.toHaveBeenCalled();
+        expect(attendance[key]).toBe(foreign);
+        host.querySelector('[data-mini-action="accept-automatic"]').click();
+        expect(host.querySelector('[data-mini-action="apply"]').disabled).toBe(false);
+        await modal.applyCurrentPlan();
+        expect(applyPlan.mock.calls[0][0].writes.map(w=>w.key)).toEqual([`b-${first}`]);
+        expect(attendance[key]).toBe(foreign);
+        await modal.completeConnectedDayReview();
+        expect(host.textContent).toMatch(/Jornadas omitidas por obra: 1.*N.º 002/);
+    } finally { cleanup(); }
+});
+
+test('tras un bloqueo final omite solo las claves rechazadas y conserva las otras confirmaciones', async () => {
+    const scope = {enabled:true,projectId:'obra',defaultProjectId:'otra'};
+    const roster = [...employees, {id:'b',number:'040',name:'Benito',positions:['operador']}].map(e=>({...e,projectId:'obra'}));
+    const key = `a-${first}`;
+    const attendance = { [key]:{employeeId:'a',date:first,present:true,projectId:'obra',hoursWorked:8,overtimeHours:3,selectedPosition:'operador'} };
+    const guard = async ({plan}) => { assertRevisionesWriteScope(plan,{employees:roster,attendance,scope}); return {employees:roster,positions}; };
+    const {host, modal, applyPlan, cleanup} = setupExcelModal(attendance, {
+        entityScope:scope, guardRevisionesExcel:guard
+    },fixture({firstHours:[8,3],secondOnFirst:true}));
+    const warn=jest.spyOn(console,'warn').mockImplementation(()=>{});
+    try {
+        await modal.openRevisionesExcel(excelFile);
+        expect(host.querySelector('[data-mini-action="omit-revisiones-scope"]')).toBeNull();
+        host.querySelector('[data-mini-action="accept-automatic"]').click();
+        expect(host.querySelector('[data-mini-action="apply"]').disabled).toBe(false);
+        attendance[key] = {...attendance[key],projectId:'otra'};
+        await modal.applyCurrentPlan();
+        expect(applyPlan).not.toHaveBeenCalled();
+        expect(modal.applyError.code).toBe('REVIS_NONSCOPED_WRITES');
+        expect(host.querySelector('[data-mini-action="omit-revisiones-scope"]').textContent).toBe('Omitir 1 jornada bloqueada');
+        host.querySelector('[data-mini-action="omit-revisiones-scope"]').click();
+        expect(host.querySelector('[data-mini-action="apply"]').disabled).toBe(false);
+        expect(host.querySelector('[data-mini-action="accept-automatic"]')).toBeNull();
+        expect(modal.draft.rows[0].excluded).toBe(true);
+        expect(applyPlan).not.toHaveBeenCalled();
+        await modal.applyCurrentPlan();
+        expect(applyPlan.mock.calls[0][0].writes.map(w=>w.key)).toEqual([`b-${first}`]);
+        expect(attendance[key].projectId).toBe('otra');
+    } finally { warn.mockRestore(); cleanup(); }
 });

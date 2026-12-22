@@ -1,6 +1,14 @@
 {
-  "version": "1.7.213",
+  "version": "1.7.214",
   "changelog": [
+    {
+      "version": "1.7.214",
+      "date": "2026-12-22",
+      "title": "Continuar cuando una jornada pertenece a otra obra",
+      "items": [
+        "El importador de Revisiones avisa antes de revisar las jornadas de otra obra y permite excluir únicamente las afectadas, sin alterar su historial ni saltar la confirmación final."
+      ]
+    },
     {
       "version": "1.7.213",
       "date": "2026-12-22",
