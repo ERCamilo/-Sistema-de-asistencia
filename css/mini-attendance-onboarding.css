@@ -4721,3 +4721,8 @@
         grid-column: 2;
     }
 }
+
+/* Normal + extra in the final preview; the plus sign also conveys the split
+   without relying on color. Keep values compact at narrow table widths. */
+.mini-import-summary-hours {font-variant-numeric:tabular-nums; overflow-wrap:anywhere;}
+.mini-import-summary-extra {color:var(--mini-accent);font-weight:650;}

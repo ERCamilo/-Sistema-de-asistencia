@@ -449,6 +449,8 @@ window.draw();window.ready=true;
    await page.waitForFunction(sel=>{const el=window.modal.host.querySelector(sel);if(!el||el.disabled)return false;const r=el.getBoundingClientRect();return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));},{timeout:10000},confirm);
    await page.click(confirm);
    await page.waitForSelector('[data-mini-final-summary]');
+   const splitCells=await page.$eval('[data-mini-summary-row="0"]',el=>[el.children[3].innerText,el.children[4].innerText,el.children[5].innerText]);
+   assert.deepEqual(splitCells,merge?['9 h','9 h','0 h']:['8+1 h','8+1 h','0 h']);
    assert.equal(await page.evaluate(()=>window.normalizedWrites.length),0);
    await page.locator('[data-mini-action="apply"]').click();
    await page.waitForFunction(()=>window.normalizedWrites.length===1);

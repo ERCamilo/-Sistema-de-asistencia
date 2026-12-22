@@ -8,6 +8,7 @@ import { eventBus } from '../../core/Events.js';
 import { parseMiniAttendanceReport } from '../../features/attendance/MiniAttendanceParser.js';
 import {
     buildMiniAttendanceApplyPlan,
+    getMiniAttendanceDecisionHours,
     confirmMiniAttendanceDraftDate,
     createMiniAttendanceConflictPlan,
     createMiniAttendanceDraft,
@@ -109,6 +110,29 @@ async function loadEmployeeIntakeDependencies() {
             }
         }
     };
+}
+
+function summaryHourNumber(value) {
+    return String(Math.round((Number(value) || 0) * 100) / 100);
+}
+
+function summaryHourSplit({normalHours, overtimeHours}) {
+    const normal = summaryHourNumber(normalHours);
+    const extra = summaryHourNumber(overtimeHours);
+    return Number(extra) > 0 ? `${normal}+${extra} h` : `${normal} h`;
+}
+
+function renderSummaryHours(hours) {
+    const normal = summaryHourNumber(hours.normalHours);
+    const extra = summaryHourNumber(hours.overtimeHours);
+    const split = Number(extra) > 0;
+    const label = split ? `${normal} h normales + ${extra} h extra (${summaryHourNumber(hours.totalHours)} h totales)` : `${normal} h normales`;
+    const display = element('span', null, { className:'mini-import-summary-hours', title:label,
+        'aria-label':label, dataset:{ miniSummaryHours: '' } });
+    display.append(document.createTextNode(normal));
+    if (split) display.append(element('span', `+${extra}`, {className:'mini-import-summary-extra'}));
+    display.append(document.createTextNode(' h'));
+    return display;
 }
 
 function actionButton(text, action, disabled = false) {
@@ -6466,16 +6490,15 @@ export class MiniAttendanceImportModal {
             !manuallyAdjustedKeys.has(item.id) && (automaticKeys.has(this.reviewItemKey(item)) || normalizedKeys.has(item.id))
         ).length;
         const manualCount = resolvedItems.length - automaticCount;
+        const excel = this.connectedReview?.consolidation.fromRevisionesExcel;
+        const mergeOvertimeIntoNormal = excel ? this.connectedReview.consolidation.sumRevisionesOvertime === true
+            : Boolean(this.connectedReview) && this.mergeOvertimeIntoNormal;
         const rowSummaries = this.conflictPlan.rows.map(row => {
-            const miniTotal = row.imported.normalHours + row.imported.overtimeHours;
+            const miniHours = {...row.imported,totalHours:row.imported.normalHours + row.imported.overtimeHours};
+            const saHours = getMiniAttendanceDecisionHours(row,{mergeOvertimeIntoNormal});
+            const miniTotal = miniHours.totalHours;
+            const saTotal = saHours.totalHours;
             const usingMini = row.decision.action === 'use_imported';
-            const breakdown = row.existing?.breakdown || [];
-            const saTotal = usingMini
-                ? row.positionAllocations.reduce((total, allocation) =>
-                    total + allocation.normalHours + allocation.overtimeHours, 0)
-                : breakdown.length
-                    ? breakdown.reduce((total, allocation) => total + (allocation.hours || 0) + (allocation.overtimeHours || 0), 0)
-                    : (row.existing?.record?.hoursWorked || 0) + (row.existing?.record?.overtimeHours || 0);
             const employee = this.employees.find(candidate => candidate.id === row.employeeId);
             const source = row.sourceRows[0] || {};
             const model = resolvedItems.find(item => item.sourceIndexes.some(index => row.sourceIndexes.includes(index)));
@@ -6489,12 +6512,12 @@ export class MiniAttendanceImportModal {
                     : row.decision.manualBase ? `Ajuste manual · Base ${row.decision.manualBase === 'keep_existing' ? 'SA' : this.reviewSourceLabel()}`
                     : usingMini ? `Usar asistencia de ${this.reviewSourceLabel()}`
                     : row.keptIdentical ? 'Coincide · Sin cambios' : 'Conservar registro de SA',
+                miniHours, saHours,
                 miniTotal,
                 saTotal,
                 difference: Math.round((saTotal - miniTotal) * 100) / 100
             };
         });
-        const excel = this.connectedReview?.consolidation.fromRevisionesExcel;
         const unchanged = excel &&
             !this.conflictPlan.hasBlockingIssues && this.conflictPlan.rows.every(row => row.decision.action === 'keep_existing');
         const miniTotal = rowSummaries.reduce((total, row) => total + row.miniTotal, 0);
@@ -6528,9 +6551,14 @@ export class MiniAttendanceImportModal {
             dataset: { miniFinalTotals: '' }
         });
         const difference = Math.round((saTotal - miniTotal) * 100) / 100;
+        const aggregate = key => rowSummaries.reduce((sum, row)=>({
+            normalHours:sum.normalHours + row[key].normalHours,
+            overtimeHours:sum.overtimeHours + row[key].overtimeHours
+        }),{normalHours:0,overtimeHours:0});
+        const totalLabel = (label,total,hours) => `${label} ${summaryHourNumber(total)} h${Number(summaryHourNumber(hours.overtimeHours)) > 0 ? ' ('+summaryHourSplit(hours)+')' : ''}`;
         totals.append(
-            element('span', `${this.reviewSourceLabel()} reportó ${miniTotal} h`),
-            element('span', `SA aplicará ${saTotal} h`),
+            element('span', totalLabel(`${this.reviewSourceLabel()} reportó`,miniTotal,aggregate('miniHours'))),
+            element('span', totalLabel('SA aplicará',saTotal,aggregate('saHours'))),
             element(
                 'strong',
                 `Diferencia ${difference > 0 ? '+' : ''}${difference} h`
@@ -6538,7 +6566,7 @@ export class MiniAttendanceImportModal {
         );
         content.append(cards, totals);
         if (rowSummaries.some(row => row.model?.employee && row.model.targetPositionOptions.length)) {
-            content.append(element('p', 'Pulsa el empleado en SA para editar sus horas sin volver a conciliar.', {className:'mini-import-help'}));
+            content.append(element('p', 'Pulsa el empleado en SA para editar sus horas. Cuando hay extras, se muestran normales + extra.', {className:'mini-import-help'}));
         }
         if (this.connectedReview && !this.connectedReview.consolidation.fromRevisionesExcel) content.append(this.renderOvertimeMergeOption());
 
@@ -6561,8 +6589,8 @@ export class MiniAttendanceImportModal {
                 summary.mini,
                 summary.employee,
                 summary.decision,
-                `${summary.miniTotal} h`,
-                `${summary.saTotal} h`,
+                renderSummaryHours(summary.miniHours),
+                renderSummaryHours(summary.saHours),
                 `${summary.difference > 0 ? '+' : ''}${summary.difference} h`
             ].forEach((value, index) => {
                 const cell = element('td', null, {dataset: {label: labels[index]}});
@@ -6578,7 +6606,8 @@ export class MiniAttendanceImportModal {
                     edit.append(element('strong', value), pencilSvg());
                     edit.addEventListener('click', () => this.openSummaryQuickEdit(summary.reviewKey));
                     cell.append(edit);
-                } else cell.textContent = value;
+                } else if (value instanceof Node) cell.append(value);
+                else cell.textContent = value;
                 row.append(cell);
             });
             body.append(row);

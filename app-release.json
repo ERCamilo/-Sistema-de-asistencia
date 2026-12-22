@@ -1,6 +1,14 @@
 {
-  "version": "1.7.225",
+  "version": "1.7.226",
   "changelog": [
+    {
+      "version": "1.7.226",
+      "date": "2026-12-22",
+      "title": "Desglose de normales y extras en el resumen",
+      "items": [
+        "El resumen presenta 8+3 h cuando quedan horas extra separadas y 11 h si todas se guardan como normales. Los totales muestran el desglose cuando corresponde, la diferencia sigue calculándose con las horas totales y las ediciones manuales se reflejan inmediatamente."
+      ]
+    },
     {
       "version": "1.7.225",
       "date": "2026-12-22",
@@ -945,16 +953,6 @@
         "Evita nombres repetidos al crear o renombrar obras.",
         "Resuelve coincidencias recibidas de la nube sin cambiar los datos de los empleados.",
         "Retoma los nombres pendientes desde Ajustes → Proyectos."
-      ]
-    },
-    {
-      "version": "1.7.91",
-      "date": "2026-10-21",
-      "title": "Actualizaciones y novedades confiables",
-      "items": [
-        "Vuelve a recibir avisos de actualización y consultar las novedades de cada entrega.",
-        "Importa empleados y salarios diarios desde los reportes de Mini y WhatsApp.",
-        "Mejoras en el historial de préstamos y al restaurar respaldos en otro dispositivo."
       ]
     }
   ]

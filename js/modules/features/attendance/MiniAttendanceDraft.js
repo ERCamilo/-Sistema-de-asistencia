@@ -996,6 +996,30 @@ export function reviewMiniAttendanceConflict(plan, rowIndex, review) {
     });
 }
 
+function appliedPositionAllocations(row, mergeOvertimeIntoNormal) {
+    const total = Number(row.imported?.normalHours || 0) + Number(row.imported?.overtimeHours || 0);
+    if (total === 0 && !row.decision.manualBase) return [];
+    const mergeExtras = mergeOvertimeIntoNormal && !row.decision.manualBase;
+    return row.positionAllocations.map(allocation => ({
+        ...allocation,
+        normalHours: mergeExtras ? allocation.normalHours + allocation.overtimeHours : allocation.normalHours,
+        overtimeHours: mergeExtras ? 0 : allocation.overtimeHours
+    }));
+}
+
+// Display exactly what will be kept or written, using the same distribution
+// transformation as the write path. A manual split takes precedence over merge.
+export function getMiniAttendanceDecisionHours(row, {mergeOvertimeIntoNormal = false} = {}) {
+    if (row.decision.action !== 'keep_existing') {
+        return summarizePositionAllocations(appliedPositionAllocations(row, mergeOvertimeIntoNormal));
+    }
+    const breakdown = row.existing?.breakdown || [];
+    const record = row.existing?.record || {};
+    return summarizePositionAllocations(breakdown.length
+        ? breakdown.map(part => ({normalHours:Number(part.hours)||0,overtimeHours:Number(part.overtimeHours)||0}))
+        : [{normalHours:Number(record.hoursWorked)||0,overtimeHours:Number(record.overtimeHours)||0}]);
+}
+
 function importedRecord(row, date, { mergeOvertimeIntoNormal = false, source = 'mini' } = {}) {
     const existing = row.existing?.record || {};
     const force = source === 'revisiones-excel' ? row.forcedWorksite : null;
@@ -1004,19 +1028,8 @@ function importedRecord(row, date, { mergeOvertimeIntoNormal = false, source = '
     const importedTotal = Number(row.imported?.normalHours || 0) + Number(row.imported?.overtimeHours || 0);
     const explicitZeroHours = importedTotal === 0 && !row.decision.manualBase;
     const original = row.sourceRows?.[0]?.reportedHours ?? { ...row.imported, totalHours: importedTotal };
-    // A deliberate per-cargo manual edit is the final breakdown, not a new
-    // raw import to normalize again. The source totals remain in the audit.
-    const mergeExtras = mergeOvertimeIntoNormal && !row.decision.manualBase;
-    const appliedAllocations = explicitZeroHours ? [] : row.positionAllocations.map(allocation => ({
-        ...allocation,
-        normalHours: mergeExtras
-            ? allocation.normalHours + allocation.overtimeHours
-            : allocation.normalHours,
-        overtimeHours: mergeExtras ? 0 : allocation.overtimeHours
-    }));
-    const applied = explicitZeroHours
-        ? { normalHours: 0, overtimeHours: 0, totalHours: 0 }
-        : summarizePositionAllocations(appliedAllocations);
+    const appliedAllocations = appliedPositionAllocations(row, mergeOvertimeIntoNormal);
+    const applied = summarizePositionAllocations(appliedAllocations);
     const positionHours = appliedAllocations.map(allocation => ({
         ...(row.autoNormalizedEqualTotal ? cloneValue(row.existing.breakdown.find(part => part.positionId === allocation.positionId) || {}) : {}),
         positionId: allocation.positionId,
