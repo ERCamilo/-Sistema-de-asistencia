@@ -333,3 +333,89 @@ test('diagnostica las jornadas de otra obra sin modificar la copia ni relajar su
         expect(() => assertRevisionesWriteScope({ ...plan, writes: [] }, { employees: roster, attendance, scope })).not.toThrow();
     } finally { warn.mockRestore(); }
 });
+
+
+test('sumar extras convierte automáticamente una jornada de igual total sin elegir fuente', async () => {
+    const key = `a-${first}`;
+    const attendance = { [key]: {
+        employeeId:'a', date:first, projectId:'obra', hoursWorked:8, overtimeHours:8.5, present:true,
+        selectedPosition:'operador', positionHours:[{positionId:'operador',hours:8,overtimeHours:8.5}],
+        notes:'Nota original'
+    }};
+    const { host, applyPlan, modal, cleanup } = setupExcelModal(attendance, {
+        entityScope:{ enabled:true, projectId:'obra', defaultProjectId:'otra' }
+    });
+    try {
+        await modal.openRevisionesExcel(excelFile);
+        expect(host.textContent).toMatch(/Mismo total · Extras a normales/);
+        expect(host.querySelector('[data-mini-action="apply"]').textContent).toBe('Aplicar y continuar');
+        expect(host.querySelector('[data-mini-attendance-source]')).toBeNull();
+        expect(attendance[key].overtimeHours).toBe(8.5);
+        expect(applyPlan).not.toHaveBeenCalled();
+        await modal.applyCurrentPlan();
+        expect(applyPlan).toHaveBeenCalledWith(expect.objectContaining({
+            writes:[expect.objectContaining({ key, record:expect.objectContaining({
+                hoursWorked:16.5, overtimeHours:0, notes:'Nota original',
+                miniImportAudit:expect.objectContaining({ normalization:'equal-total-to-normal',
+                    previousSA:{normalHours:8,overtimeHours:8.5} })
+            }) })], keptKeys:[]
+        }), expect.any(Object));
+    } finally { cleanup(); }
+});
+
+test('igual total en varios puestos se normaliza preservando horas de cada puesto', async () => {
+    const roster = [{ ...employees[0], positions:['operador','ayudante'] }];
+    const catalog = [...positions, { id:'ayudante', name:'Ayudante' }];
+    const key = `a-${first}`;
+    const attendance = { [key]: {
+        employeeId:'a', date:first, projectId:'obra', hoursWorked:8, overtimeHours:8.5, present:true,
+        selectedPosition:'operador', multiPosition:true, positionHours:[
+            {positionId:'operador',hours:5,overtimeHours:3, history:'conservar'},
+            {positionId:'ayudante',hours:3,overtimeHours:5.5}
+        ]
+    }};
+    const { host, applyPlan, modal, cleanup } = setupExcelModal(attendance, {
+        entityScope:{ enabled:true, projectId:'obra', defaultProjectId:'otra' },
+        guardRevisionesExcel:async()=>({employees:roster,positions:catalog})
+    });
+    try {
+        await modal.openRevisionesExcel(excelFile);
+        expect(host.textContent).toMatch(/Mismo total · Extras a normales/);
+        await modal.applyCurrentPlan();
+        const record=applyPlan.mock.calls[0][0].writes[0].record;
+        expect(record.positionHours).toEqual([
+            {positionId:'operador',hours:8,overtimeHours:0,history:'conservar'},
+            {positionId:'ayudante',hours:8.5,overtimeHours:0}
+        ]);
+        expect(record.multiPosition).toBe(true);
+    } finally { cleanup(); }
+});
+
+test.each([
+    ['modo separado', {}, false],
+    ['total diferente', {hoursWorked:9}, true],
+    ['otra obra', {projectId:'otra'}, true],
+    ['puesto inválido', {selectedPosition:'historico'}, true],
+    ['registro eliminado', {deletedAt:1}, true],
+    ['desglose inconsistente', {positionHours:[{positionId:'operador',hours:9,overtimeHours:8.5}]}, true]
+])('no normaliza automáticamente: %s', async (_label, changes, merge) => {
+    const key = `a-${first}`;
+    const attendance = { [key]: {
+        employeeId:'a', date:first, projectId:'obra', hoursWorked:5, overtimeHours:11.5, present:true,
+        selectedPosition:'operador', ...changes
+    }};
+    const { host, modal, applyPlan, cleanup } = setupExcelModal(attendance, {
+        entityScope:{enabled:true,projectId:'obra',defaultProjectId:'otra'}
+    });
+    try {
+        if (!merge) {
+            const control = host.querySelector('[data-mini-revisiones-merge-overtime]');
+            control.checked = false;
+            control.dispatchEvent(new Event('change'));
+        }
+        await modal.openRevisionesExcel(excelFile);
+        expect(modal.conflictPlan.rows[0].autoNormalizedEqualTotal).toBeFalsy();
+        expect(modal.conflictPlan.hasBlockingIssues).toBe(true);
+        expect(applyPlan).not.toHaveBeenCalled();
+    } finally { cleanup(); }
+});

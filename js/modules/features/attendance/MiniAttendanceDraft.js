@@ -794,7 +794,7 @@ function groupDraftRows(draft) {
     return [...groups.values()];
 }
 
-export function createMiniAttendanceConflictPlan(draft, attendance = {}, { positions = [], canKeepIdenticalRevisiones = null } = {}) {
+export function createMiniAttendanceConflictPlan(draft, attendance = {}, { positions = [], canKeepIdenticalRevisiones = null, normalizeEqualRevisiones = false } = {}) {
     const rows = groupDraftRows(draft).map(group => {
         const representative = group[0].row;
         const employeeId = representative.match.employeeId || representative.inactiveEmployeeId || null;
@@ -835,6 +835,30 @@ export function createMiniAttendanceConflictPlan(draft, attendance = {}, { posit
                 sameHours(breakdown.reduce((sum, part) => sum + part.hours, 0),
                     breakdown.reduce((sum, part) => sum + (part.overtimeHours ?? 0), 0)))) &&
             canKeepIdenticalRevisiones(record));
+        // Explicit workbook-wide choice: only normalize a trusted, coherent,
+        // in-scope SA record if its total is exactly the reported total.
+        // Preserve each existing position's total instead of redistributing it.
+        const validAmount = value => Number.isFinite(value) && value >= 0;
+        const currentNormal = record?.hoursWorked;
+        const currentExtra = record?.overtimeHours ?? 0;
+        const totalMatches = validAmount(currentNormal) && validAmount(currentExtra) &&
+            currentExtra > 0 && imported.overtimeHours === 0 &&
+            sameHours(currentNormal + currentExtra, 0);
+        const breakdownMatches = breakdown.length > 0 &&
+            new Set(breakdown.map(part => part.positionId)).size === breakdown.length &&
+            breakdown.every(part => typeof part.positionId === 'string' &&
+                positionIds.includes(part.positionId) &&
+                positions.some(position => position.id === part.positionId && !position.deletedAt) &&
+                validAmount(part.hours) && validAmount(part.overtimeHours ?? 0)) &&
+            Math.abs(breakdown.reduce((sum, part) => sum + part.hours, 0) - currentNormal) < 0.001 &&
+            Math.abs(breakdown.reduce((sum, part) => sum + (part.overtimeHours ?? 0), 0) - currentExtra) < 0.001;
+        const autoNormalizedEqualTotal = Boolean(normalizeEqualRevisiones && canKeepIdenticalRevisiones &&
+            record && !keptIdentical && group.length === 1 && draftBlockers.length === 0 &&
+            !representative.reviewed && representative.match.status === 'remembered_match' &&
+            record.present === true && record.deletedAt == null &&
+            record.employeeId === employeeId && record.date === draft.confirmedDate &&
+            totalMatches && breakdownMatches && record.selectedPosition === breakdown[0].positionId &&
+            canKeepIdenticalRevisiones(record));
         // Mini >= 2.15: day position from WhatsApp " _Position_" or P2P rows.
         const reportedPositionId = resolveMiniPositionId({
             positionIds,
@@ -843,7 +867,11 @@ export function createMiniAttendanceConflictPlan(draft, attendance = {}, { posit
             name: representative.sourceRow?.rawPosition || null
         });
         const defaultPositionId = reportedPositionId || (positionIds.length === 1 ? positionIds[0] : null);
-        const positionAllocations = defaultPositionId ? [{
+        const positionAllocations = autoNormalizedEqualTotal ? breakdown.map(part => ({
+            positionId: part.positionId,
+            normalHours: part.hours + (part.overtimeHours ?? 0),
+            overtimeHours: 0
+        })) : defaultPositionId ? [{
             positionId: defaultPositionId,
             normalHours: imported.normalHours,
             overtimeHours: imported.overtimeHours
@@ -856,15 +884,17 @@ export function createMiniAttendanceConflictPlan(draft, attendance = {}, { posit
             sourceIndexes: group.map(item => item.sourceIndex),
             sourceRows: group.map(item => item.row.sourceRow),
             draftBlockers: [...new Set(draftBlockers)],
-            allReviewed: group.every(item => item.row.reviewed),
-            allApproved: group.every(item => item.row.approved),
+            allReviewed: autoNormalizedEqualTotal || group.every(item => item.row.reviewed),
+            allApproved: autoNormalizedEqualTotal || group.every(item => item.row.approved),
             imported,
             existing,
             ...(keptIdentical ? { keptIdentical } : {}),
-            decision: existing
-                ? { action: 'keep_existing', acknowledged: keptIdentical }
-                : { action: 'use_imported', acknowledged: true },
-            targetPositionId: defaultPositionId,
+            ...(autoNormalizedEqualTotal ? { autoNormalizedEqualTotal } : {}),
+            decision: autoNormalizedEqualTotal
+                ? { action: 'use_imported', acknowledged: true, collapseAcknowledged: true }
+                : existing ? { action: 'keep_existing', acknowledged: keptIdentical }
+                    : { action: 'use_imported', acknowledged: true },
+            targetPositionId: positionAllocations[0]?.positionId ?? defaultPositionId,
             employeePositionIds: positionIds,
             positionAllocations,
             sources: representative.sources || group.flatMap(item => item.row.sources || [])
@@ -908,6 +938,7 @@ export function reviewMiniAttendanceConflict(plan, rowIndex, review) {
         revision: plan.revision + 1,
         rows: plan.rows.map((row, index) => index === rowIndex ? {
             ...row,
+            ...(row.autoNormalizedEqualTotal ? { autoNormalizedEqualTotal: false } : {}),
             targetPositionId,
             positionAllocations,
             decision
@@ -931,6 +962,7 @@ function importedRecord(row, date, { mergeOvertimeIntoNormal = false, source = '
         ? { normalHours: 0, overtimeHours: 0, totalHours: 0 }
         : summarizePositionAllocations(appliedAllocations);
     const positionHours = appliedAllocations.map(allocation => ({
+        ...(row.autoNormalizedEqualTotal ? cloneValue(row.existing.breakdown.find(part => part.positionId === allocation.positionId) || {}) : {}),
         positionId: allocation.positionId,
         hours: allocation.normalHours,
         overtimeHours: allocation.overtimeHours
@@ -953,6 +985,10 @@ function importedRecord(row, date, { mergeOvertimeIntoNormal = false, source = '
             original: { ...original },
             applied,
             differenceHours: applied.totalHours - original.totalHours,
+            ...(row.autoNormalizedEqualTotal ? {
+                normalization: 'equal-total-to-normal',
+                previousSA: { normalHours: existing.hoursWorked, overtimeHours: existing.overtimeHours ?? 0 }
+            } : {}),
             ...(Array.isArray(row.sources) && row.sources.length > 0 ? { sources: cloneValue(row.sources) } : {})
         }
     };

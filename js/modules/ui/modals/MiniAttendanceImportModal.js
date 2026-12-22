@@ -799,7 +799,8 @@ export class MiniAttendanceImportModal {
         const excel = this.connectedReview?.consolidation.fromRevisionesExcel;
         let next = createMiniAttendanceConflictPlan(this.draft, toRaw(this.attendance), {
             positions: toRaw(this.positions),
-            canKeepIdenticalRevisiones: excel ? record => entityInScope(record, this.entityScope) : null
+            canKeepIdenticalRevisiones: excel ? record => entityInScope(record, this.entityScope) : null,
+            normalizeEqualRevisiones: !!excel && this.connectedReview.consolidation.sumRevisionesOvertime === true
         });
         if (previous?.rows?.length) {
             next.rows.forEach((row, rowIndex) => {
@@ -809,7 +810,7 @@ export class MiniAttendanceImportModal {
                     candidate.sourceIndexes.length === row.sourceIndexes.length &&
                     candidate.sourceIndexes.every(index => row.sourceIndexes.includes(index))
                 );
-                if (!reviewed?.decision?.acknowledged) return;
+                if (!reviewed?.decision?.acknowledged || reviewed.autoNormalizedEqualTotal) return;
                 next = reviewMiniAttendanceConflict(next, rowIndex, {
                     action: reviewed.decision.action,
                     acknowledged: true,
@@ -841,7 +842,7 @@ export class MiniAttendanceImportModal {
         this.reviewStep = 'automatic';
         this.individualReviewKeys = [];
         if (this.connectedReview?.consolidation.fromRevisionesExcel &&
-            this.conflictPlan.rows.length && this.conflictPlan.rows.every(row => row.keptIdentical) &&
+            this.conflictPlan.rows.length && this.conflictPlan.rows.every(row => row.keptIdentical || row.autoNormalizedEqualTotal) &&
             !this.conflictPlan.hasBlockingIssues) {
             this.showFinalSummary();
             return;
@@ -4819,7 +4820,7 @@ export class MiniAttendanceImportModal {
         const copy = element('span', null, { className: 'mini-import-overtime-option-copy' });
         copy.append(
             element('strong', 'Sumar horas extra a las horas normales al aplicar'),
-            element('span', excel ? '8 h normales + 3 h extra → 11 h normales en SA. Apágalo para conservar el desglose.'
+            element('span', excel ? 'Activado: 5 h normales + 3 extras en SA y 8 h en Revisiones → 8 h normales, sin elegir manualmente. Desactivado: conservar normales y extras por separado. Las diferencias en el total se revisan.'
                 : 'Ejemplo: 8 normales + 3 extra se guardan en SA como 11 horas normales.')
         );
         checkbox.addEventListener('change', () => {
@@ -5056,6 +5057,8 @@ export class MiniAttendanceImportModal {
         const resolvedAttentionCount = attentionItems.length - pendingAttentionItems.length;
         const identicalCount = this.conflictPlan.rows.filter(row => row.keptIdentical && row.decision.action === 'keep_existing').length;
         if (identicalCount) content.append(element('p', `Coinciden con SA y no se modificarán: ${identicalCount}.`, { className: 'mini-import-help' }));
+        const normalizedCount = this.conflictPlan.rows.filter(row => row.autoNormalizedEqualTotal).length;
+        if (normalizedCount) content.append(element('p', `Mismo total: se convertirán automáticamente las extras a normales en ${normalizedCount} jornadas.`, { className: 'mini-import-help' }));
 
         const execCard = element('div', null, {
             className: 'mini-import-executive-card',
@@ -5707,8 +5710,9 @@ export class MiniAttendanceImportModal {
                 .map(([key]) => key)
         );
         const resolvedItems = view.items.filter(item => item.confirmed);
+        const normalizedKeys = new Set(this.conflictPlan.rows.filter(row => row.autoNormalizedEqualTotal).map(row => row.key));
         const automaticCount = resolvedItems.filter(item =>
-            automaticKeys.has(this.reviewItemKey(item))
+            automaticKeys.has(this.reviewItemKey(item)) || normalizedKeys.has(item.id)
         ).length;
         const manualCount = resolvedItems.length - automaticCount;
         const rowSummaries = this.conflictPlan.rows.map(row => {
@@ -5728,7 +5732,8 @@ export class MiniAttendanceImportModal {
                 employee: employee
                     ? `${employee.number ?? ''} · ${employee.name ?? ''}`
                     : row.employeeId,
-                decision: usingMini ? `Usar asistencia de ${this.reviewSourceLabel()}`
+                decision: row.autoNormalizedEqualTotal ? 'Mismo total · Extras a normales'
+                    : usingMini ? `Usar asistencia de ${this.reviewSourceLabel()}`
                     : row.keptIdentical ? 'Coincide · Sin cambios' : 'Conservar registro de SA',
                 miniTotal,
                 saTotal,

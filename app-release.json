@@ -1,6 +1,14 @@
 {
-  "version": "1.7.211",
+  "version": "1.7.212",
   "changelog": [
+    {
+      "version": "1.7.212",
+      "date": "2026-12-22",
+      "title": "Coincidencias de horas automáticas",
+      "items": [
+        "Al sumar extras a normales en Documento, SA prepara automáticamente las jornadas fiables de igual total sin pedir elegir la fuente en cada empleado. Las diferencias en el total siguen en revisión."
+      ]
+    },
     {
       "version": "1.7.211",
       "date": "2026-12-22",
