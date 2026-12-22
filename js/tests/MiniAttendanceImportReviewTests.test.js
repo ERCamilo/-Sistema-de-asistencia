@@ -1210,3 +1210,25 @@ test('WhatsApp muestra recomendaciones del mismo selector antes de la lista, con
     expect(controller.draft.rows[0].approved).toBe(false);
     expect(unit.querySelector('[data-mini-employee-panel]').hidden).toBe(true);
 });
+
+test('WhatsApp permite usar SA como base y editar horas por cargo, manteniendo la advertencia y el resultado manual', async()=>{
+    const attendance={['e1-'+DATE]:existingSingle()};
+    const applyPlan=jest.fn(async plan=>({appliedCount:plan.writes.length,keptCount:plan.keptKeys.length}));
+    const {controller,host}=enterReview('001. Ana Perez *8h*',attendance,employees,{applyPlan});
+    const unit=host.querySelector('[data-mini-review-unit]');
+    expect(unit.querySelector('[data-mini-attendance-source][value="keep_existing"]').checked).toBe(true);
+    expect(unit.querySelector('[data-mini-position-normal]').value).toBe('6');
+    selectRadio(unit,'[data-mini-attendance-source]','use_imported');
+    expect(unit.querySelector('[data-mini-position-normal]').value).toBe('8');
+    selectRadio(unit,'[data-mini-attendance-source]','keep_existing');
+    expect(unit.querySelector('[data-mini-position-normal]').value).toBe('6');
+    const normal=unit.querySelector('[data-mini-position-normal]');
+    normal.value='9';normal.dispatchEvent(new Event('input',{bubbles:true}));
+    expect(unit.querySelector('[data-mini-manual-hours-notice]').textContent).toMatch(/9 h.*supera las horas seleccionadas en 3 h/);
+    unit.querySelector('[data-mini-action="confirm-unit"]').click();
+    expect(controller.conflictPlan.rows[0].decision).toMatchObject({action:'use_imported',manualBase:'keep_existing'});
+    expect(applyPlan).not.toHaveBeenCalled();
+    host.querySelector('[data-mini-action="show-summary"]').click();
+    await controller.applyCurrentPlan();
+    expect(applyPlan.mock.calls[0][0].writes[0].record).toMatchObject({hoursWorked:9,overtimeHours:0,miniImportAudit:{manualAdjustment:true,manualBase:'sa'}});
+});

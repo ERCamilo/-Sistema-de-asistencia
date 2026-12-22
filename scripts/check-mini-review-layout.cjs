@@ -49,6 +49,16 @@ window.drawExcel=()=>{
   confirmImportDates:()=>true,applyPlan:async plan=>{window.excelWrites.push(...plan.writes.map(w=>w.key));return {appliedCount:plan.writes.length,keptCount:plan.keptKeys.length};}});
  window.modal=modal;modal.open();modal.prepareRevisionesDateSelection({fromRevisionesExcel:true,sourceProjectId:project,saProjectId:project,items,sumRevisionesOvertime:true});
 };
+window.drawExcelDetail=()=>{
+ window.modal?.close();
+ const scope={enabled:true,projectId:project,defaultProjectId:project};
+ const attendance=Object.fromEntries(employees.map(e=>[e.id+'-'+date,{employeeId:e.id,date,projectId:project,hoursWorked:8,overtimeHours:0,present:true,selectedPosition:'pos'}]));
+ const items=employees.map((e,i)=>({id:'detail-'+i,saEmployeeId:e.id,displayNumber:e.number,displayName:e.name,workDate:date,normalHours:9,overtimeHours:0,sources:[]}));
+ const modal=new MiniAttendanceImportModal({employees,positions,attendance,saProjectId:project,entityScope:scope,
+  importMode:'document',proposedDate:date,guardRevisionesExcel:async()=>({employees,positions}),
+  confirmImportDates:()=>true,applyPlan:async plan=>({appliedCount:plan.writes.length,keptCount:plan.keptKeys.length})});
+ window.modal=modal;modal.open();modal.prepareRevisionesDateSelection({fromRevisionesExcel:true,sourceProjectId:project,saProjectId:project,items,sumRevisionesOvertime:true});
+};
 window.draw();window.ready=true;
 </script></body></html>`;
 (async()=>{
@@ -252,6 +262,40 @@ window.draw();window.ready=true;
    assert.deepEqual(await page.evaluate(()=>window.excelWrites),['emp-2-2026-10-22']);
    assert.match(await page.$eval('.mini-attendance-import',el=>el.textContent),/Jornadas dejadas pendientes: 1/);
    console.log('PASS '+width+'px: selección de fechas, omisión de una fila y confirmación del resto');
+  }
+  for(const width of [1024,703,390,320]) {
+   phase='tabla detallada Excel '+width+'px';
+   await page.setViewport({width,height:830});
+   await page.evaluate(()=>window.drawExcelDetail());
+   await page.waitForFunction(()=>document.querySelectorAll('.mini-attendance-review-overlay').length===1);
+   await page.locator('[data-mini-action="excel-dates-continue"]').click();
+   await page.locator('[data-mini-action="open-detailed-table"]').click();
+   await page.waitForFunction(()=>{
+    const shell=window.modal.modal?.element?.querySelector('[data-modal-container]');
+    return shell?.classList.contains('is-detailed-table') && !shell.getAnimations().some(a=>a.playState==='running');
+   });
+   const geom=await page.evaluate(()=>{
+    const modal=window.modal.host.closest('[data-modal-container]');
+    const shell=modal.getBoundingClientRect();
+    const body=window.modal.host.querySelector('[data-mini-automatic-review]');
+    const nodes=[...body.querySelectorAll('.mini-import-attention-bulk button, .mini-import-attention-table tr:first-child button, .mini-import-attention-table tr:last-child button, .mini-import-footer button')];
+    return {shell:{left:shell.left,right:shell.right,top:shell.top,bottom:shell.bottom},controls:nodes.filter(e=>e.getBoundingClientRect().width).map(e=>{
+     const r=e.getBoundingClientRect();return {label:e.textContent,left:r.left,right:r.right,height:r.height};
+    }),width:body.clientWidth,scroll:body.scrollWidth};
+   });
+   assert.ok(geom.controls.length>=5,JSON.stringify(geom));
+   assert.ok(geom.scroll<=geom.width+1,JSON.stringify(geom));
+   assert.ok(geom.controls.every(b=>b.left>=geom.shell.left-1&&b.right<=geom.shell.right+1&&b.height>=43.5),JSON.stringify(geom));
+   await page.locator('[data-mini-action="use-sa-all"]').click();
+   await page.locator('[data-mini-attention-row]:first-child [data-mini-action="edit-resolved-attention"]').click();
+   await page.waitForSelector('[data-mini-position-normal]');
+   assert.equal(await page.$eval('[data-mini-position-normal]',el=>el.value),'8');
+   await page.$eval('[data-mini-position-overtime]',el=>{el.value='2';el.dispatchEvent(new Event('input',{bubbles:true}));});
+   assert.match(await page.$eval('[data-mini-manual-hours-notice]',el=>el.innerText),/10 h.*supera las horas seleccionadas en 2 h/);
+   await page.locator('[data-mini-action="confirm-unit"]').click();
+   await page.waitForSelector('[data-mini-automatic-review]');
+   assert.equal(await page.evaluate(()=>window.modal.conflictPlan.rows.find(r=>r.employeeId==='emp-0').decision.manualBase),'keep_existing');
+   console.log('PASS '+width+'px: tabla, acciones dentro del modal y ajuste manual desde SA');
   }
   assert.deepEqual(errors,[],'Errores de ejecución');
  } finally {await browser?.close();await new Promise(resolve=>server.close(resolve));}

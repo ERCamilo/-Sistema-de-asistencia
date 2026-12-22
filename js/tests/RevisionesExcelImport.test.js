@@ -951,3 +951,41 @@ test('Excel ofrece los más parecidos de la obra en primer lugar y nunca aprueba
         expect(applyPlan).not.toHaveBeenCalled();
     }finally{cleanup();}
 });
+
+test('reabre una asistencia conservada de SA y guarda el ajuste manual superior sin volver a usar las horas de la fuente', async()=>{
+    const scope={enabled:true,projectId:'obra',defaultProjectId:'obra'};
+    const roster=employees.map(e=>({...e,projectId:'obra'}));
+    const attendance={['a-'+first]:{employeeId:'a',date:first,projectId:'obra',present:true,hoursWorked:8,overtimeHours:0,selectedPosition:'operador'}};
+    const {host,modal,applyPlan,cleanup}=setupExcelModal(attendance,{
+        entityScope:scope,guardRevisionesExcel:async()=>({employees:roster,positions})
+    },fixture({firstHours:[8,1]}));
+    try {
+        await modal.openRevisionesExcel(excelFile);
+        host.querySelector('[data-mini-excel-date="'+second+'"]').click();
+        host.querySelector('[data-mini-action="excel-dates-continue"]').click();
+        host.querySelector('[data-mini-action="open-detailed-table"]').click();
+        const keep=host.querySelector('[data-mini-attention-source="keep_existing"]');
+        keep.checked=true;keep.dispatchEvent(new Event('change',{bubbles:true}));
+        expect(modal.conflictPlan.rows[0].decision.action).toBe('keep_existing');
+        host.querySelector('[data-mini-action="edit-resolved-attention"]').click();
+        expect(host.querySelector('[data-mini-action="confirm-unit"]').disabled).toBe(false);
+        expect(host.querySelector('[data-mini-position-normal]').value).toBe('8');
+        const extra=host.querySelector('[data-mini-position-overtime]');
+        extra.value='2';extra.dispatchEvent(new Event('input',{bubbles:true}));
+        expect(host.querySelector('[data-mini-manual-hours-notice]').textContent).toMatch(/10 h.*supera las horas seleccionadas en 2 h/);
+        expect(host.querySelector('[data-mini-action="confirm-unit"]').textContent).toBe('Guardar ajuste manual');
+        extra.value='17';extra.dispatchEvent(new Event('input',{bubbles:true}));
+        expect(host.querySelector('[data-mini-action="confirm-unit"]').disabled).toBe(true);
+        extra.value='2';extra.dispatchEvent(new Event('input',{bubbles:true}));
+        host.querySelector('[data-mini-action="confirm-unit"]').click();
+        expect(modal.conflictPlan.rows[0].decision).toMatchObject({action:'use_imported',manualBase:'keep_existing',acknowledged:true});
+        expect(applyPlan).not.toHaveBeenCalled();
+        host.querySelector('[data-mini-action="accept-automatic"]').click();
+        expect(host.querySelector('[data-mini-final-summary]').textContent).toMatch(/Ajuste manual · Base SA/);
+        await modal.applyCurrentPlan();
+        expect(applyPlan.mock.calls[0][0].writes[0]).toMatchObject({
+            key:'a-'+first, record:{hoursWorked:8,overtimeHours:2,miniImportAudit:{manualAdjustment:true,manualBase:'sa',applied:{totalHours:10}}}
+        });
+        expect(attendance['a-'+first].hoursWorked).toBe(8);
+    } finally {cleanup();}
+});

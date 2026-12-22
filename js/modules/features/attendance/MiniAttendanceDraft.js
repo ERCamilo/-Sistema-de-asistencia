@@ -724,7 +724,7 @@ function summarizePositionAllocations(allocations) {
 function positionAllocationBlockers(row) {
     const importedTotal = Number(row?.imported?.normalHours || 0) + Number(row?.imported?.overtimeHours || 0);
     // 0h means "sin asistencia": there are no hours to assign to a position.
-    if (importedTotal === 0) return [];
+    if (importedTotal === 0 && !row.decision.manualBase) return [];
     const allocations = row.positionAllocations;
     if (!allocations.length) return ['target_position_required'];
 
@@ -942,7 +942,8 @@ export function reviewMiniAttendanceConflict(plan, rowIndex, review) {
         action: review.action,
         acknowledged: review.acknowledged === true,
         ...(review.action === 'use_imported'
-            ? { collapseAcknowledged: review.collapseAcknowledged === true }
+            ? { collapseAcknowledged: review.collapseAcknowledged === true,
+                ...(['keep_existing', 'use_imported'].includes(review.manualBase) ? { manualBase: review.manualBase } : {}) }
             : {})
     };
     let positionAllocations = current.positionAllocations;
@@ -972,14 +973,17 @@ export function reviewMiniAttendanceConflict(plan, rowIndex, review) {
 function importedRecord(row, date, { mergeOvertimeIntoNormal = false, source = 'mini' } = {}) {
     const existing = row.existing?.record || {};
     const importedTotal = Number(row.imported?.normalHours || 0) + Number(row.imported?.overtimeHours || 0);
-    const explicitZeroHours = importedTotal === 0;
+    const explicitZeroHours = importedTotal === 0 && !row.decision.manualBase;
     const original = row.sourceRows?.[0]?.reportedHours ?? { ...row.imported, totalHours: importedTotal };
+    // A deliberate per-cargo manual edit is the final breakdown, not a new
+    // raw import to normalize again. The source totals remain in the audit.
+    const mergeExtras = mergeOvertimeIntoNormal && !row.decision.manualBase;
     const appliedAllocations = explicitZeroHours ? [] : row.positionAllocations.map(allocation => ({
         ...allocation,
-        normalHours: mergeOvertimeIntoNormal
+        normalHours: mergeExtras
             ? allocation.normalHours + allocation.overtimeHours
             : allocation.normalHours,
-        overtimeHours: mergeOvertimeIntoNormal ? 0 : allocation.overtimeHours
+        overtimeHours: mergeExtras ? 0 : allocation.overtimeHours
     }));
     const applied = explicitZeroHours
         ? { normalHours: 0, overtimeHours: 0, totalHours: 0 }
@@ -1008,6 +1012,11 @@ function importedRecord(row, date, { mergeOvertimeIntoNormal = false, source = '
             original: { ...original },
             applied,
             differenceHours: applied.totalHours - original.totalHours,
+            ...(row.decision.manualBase ? {
+                manualAdjustment: true,
+                manualBase: row.decision.manualBase === 'keep_existing' ? 'sa' : source,
+                ...(row.existing ? { previousSA: { normalHours: existing.hoursWorked ?? null, overtimeHours: existing.overtimeHours ?? 0 } } : {})
+            } : {}),
             ...(row.autoNormalizedEqualTotal ? {
                 normalization: 'equal-total-to-normal',
                 previousSA: { normalHours: existing.hoursWorked ?? null, overtimeHours: existing.overtimeHours ?? 0 },

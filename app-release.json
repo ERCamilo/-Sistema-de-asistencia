@@ -1,6 +1,14 @@
 {
-  "version": "1.7.218",
+  "version": "1.7.219",
   "changelog": [
+    {
+      "version": "1.7.219",
+      "date": "2026-12-22",
+      "title": "Conciliación adaptable y horas manuales",
+      "items": [
+        "Las tablas y acciones de conciliación se adaptan al ancho del modal. Al modificar una jornada, elige SA o Revisiones/Mini como base y edita normales y extras; el ajuste explícito se aplica como se introdujo, con una advertencia si cambia el total y sin perder la información original."
+      ]
+    },
     {
       "version": "1.7.218",
       "date": "2026-12-22",

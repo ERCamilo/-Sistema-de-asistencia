@@ -4384,3 +4384,157 @@
 .mini-employee-option.is-recommended[data-mini-confidence="low"]:is(:hover, :focus-visible, [aria-selected="true"]) {
     background: color-mix(in oklch, var(--mini-warn) 24%, var(--mini-panel-2));
 }
+
+/* The detailed reconciliation uses the actual modal width, not the viewport's
+   table minimum. Never push the sticky actions beyond the rounded shell. */
+.modal-container.mini-attendance-review-shell.is-detailed-table {
+    width: min(980px, 95vw) !important;
+    max-width: 95vw !important;
+}
+.mini-import-automatic-review {
+    container-type: inline-size;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    grid-template-columns: minmax(0, 1fr);
+    box-sizing: border-box;
+}
+.mini-import-automatic-review .mini-import-content-gutter,
+.mini-import-automatic-review .mini-import-detailed-section,
+.mini-import-automatic-review .mini-import-attention-table-wrap {
+    min-width: 0;
+    width: 100%;
+    max-width: 100%;
+    grid-template-columns: minmax(0, 1fr);
+    box-sizing: border-box;
+}
+.mini-import-automatic-review :is(.mini-import-attention-table,.mini-import-auto-table) {
+    table-layout: fixed;
+    max-width: 100%;
+}
+.mini-import-automatic-review :is(th,td) {
+    min-width: 0 !important;
+    overflow-wrap: anywhere;
+    padding-inline: 7px;
+}
+.mini-import-automatic-review .mini-import-inline-source {
+    min-width: 0;
+    max-width: 100%;
+    grid-template-columns: repeat(2,minmax(0,1fr));
+}
+.mini-import-automatic-review .mini-import-inline-source span {
+    text-align: center;
+    white-space: normal;
+    min-height: 44px;
+    padding-inline: 4px;
+    box-sizing: border-box;
+}
+.mini-import-automatic-review .mini-import-ready-reason {
+    white-space: normal;
+    max-width: 100%;
+    box-sizing: border-box;
+}
+.mini-import-automatic-review .mini-import-action {
+    min-width: 0 !important;
+    max-width: 100%;
+    min-height: 44px;
+    height: auto;
+    padding: 8px 12px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: center;
+    box-sizing: border-box;
+}
+.mini-import-automatic-review .mini-import-reconciliation-heading,
+.mini-import-automatic-review .mini-import-attention-bulk,
+.mini-import-automatic-review .mini-import-footer {
+    min-width: 0;
+    max-width: 100%;
+    flex-wrap: wrap;
+    box-sizing: border-box;
+}
+.mini-import-automatic-review .mini-import-reconciliation-copy,
+.mini-import-automatic-review .mini-import-attention-bulk > span {
+    min-width: 0;
+    flex: 1 1 180px;
+}
+.mini-import-automatic-review .mini-import-footer > button:last-child {
+    margin-inline-start: auto;
+}
+.mini-import-manual-inline {
+    grid-column: 1 / -1;
+    color: var(--mini-warn);
+    font-weight: 650;
+}
+.mini-import-manual-hours-notice {
+    margin: 8px 0 0;
+    padding: 10px 12px;
+    border-inline-start: 3px solid var(--mini-warn);
+    border-radius: 6px;
+    background: color-mix(in oklch,var(--mini-warn) 10%,var(--mini-panel));
+    color: var(--mini-warn);
+    font-size: 12px;
+    line-height: 1.45;
+}
+@container (min-width: 641px) {
+    .mini-import-attention-table th:nth-child(1),
+    .mini-import-attention-table th:nth-child(2) {width: 17%;}
+    .mini-import-attention-table th:nth-child(3) {width: 29%;}
+    .mini-import-attention-table th:nth-child(4) {width: 15%;}
+    .mini-import-attention-table th:nth-child(5) {width: 22%;}
+}
+@container (max-width: 640px) {
+    .mini-import-automatic-review .mini-import-attention-bulk > span {
+        flex-basis: 100%;
+    }
+    .mini-import-automatic-review .mini-import-attention-bulk > button {
+        flex: 1 1 120px;
+    }
+    .mini-import-automatic-review :is(.mini-import-attention-table,.mini-import-auto-table),
+    .mini-import-automatic-review :is(.mini-import-attention-table,.mini-import-auto-table) tbody {
+        display: block;
+        width: 100%;
+        border: 0;
+        background: transparent;
+    }
+    .mini-import-automatic-review :is(.mini-import-attention-table,.mini-import-auto-table) thead {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+    }
+    .mini-import-automatic-review :is(.mini-import-attention-table,.mini-import-auto-table) tr {
+        display: grid;
+        grid-template-columns: repeat(2,minmax(0,1fr));
+        width: 100%;
+        margin-bottom: 8px;
+        padding: 8px;
+        border: 1px solid var(--mini-border);
+        border-radius: 10px;
+        box-sizing: border-box;
+        gap: 6px;
+    }
+    .mini-import-automatic-review :is(.mini-import-attention-table,.mini-import-auto-table) td {
+        display: grid;
+        grid-template-columns: minmax(0,1fr);
+        width: 100%;
+        padding: 4px;
+        gap: 3px;
+        border: none;
+        box-sizing: border-box;
+    }
+    .mini-import-automatic-review :is(.mini-import-attention-table,.mini-import-auto-table) td::before {
+        content: attr(data-label);
+        color: var(--mini-text-dim);
+        font-size: 11px;
+        font-weight: 650;
+    }
+    .mini-import-attention-table td:nth-child(3) {grid-column: 1/-1;}
+}
+@media (max-width:640px) {
+    .modal-container.mini-attendance-review-shell.is-detailed-table {
+        width: 100vw !important;
+        max-width: 100vw !important;
+    }
+}

@@ -817,6 +817,7 @@ export class MiniAttendanceImportModal {
                     action: reviewed.decision.action,
                     acknowledged: true,
                     positionAllocations: reviewed.positionAllocations,
+                    manualBase: reviewed.decision.manualBase,
                     collapseAcknowledged:
                         reviewed.decision.collapseAcknowledged === true
                 });
@@ -4688,6 +4689,8 @@ export class MiniAttendanceImportModal {
             !rememberInput.closest('label')?.hidden);
         const selectedDecision = container
             .querySelector('[data-mini-attendance-source]:checked')?.value;
+        const manualBase = container.dataset.miniManualAdjustment === 'true'
+            ? (selectedDecision || 'use_imported') : null;
         const conflictingSourceHours = new Set(item.occurrences.map(occurrence =>
             occurrence.totalHours
         )).size > 1;
@@ -4697,7 +4700,7 @@ export class MiniAttendanceImportModal {
         }), { normalHours: 0, overtimeHours: 0 });
 
         item.sourceIndexes.forEach(sourceIndex => {
-            if (conflictingSourceHours && selectedDecision !== 'keep_existing' &&
+            if (conflictingSourceHours && (manualBase || selectedDecision !== 'keep_existing') &&
                 positionAllocations.length > 0) {
                 this.draft = editMiniAttendanceDraftRow(
                     this.draft,
@@ -4718,12 +4721,13 @@ export class MiniAttendanceImportModal {
         );
         if (rowIndex >= 0) {
             const row = this.conflictPlan.rows[rowIndex];
-            const action = selectedDecision ||
+            const action = manualBase ? 'use_imported' : selectedDecision ||
                 (row.existing ? 'keep_existing' : 'use_imported');
             this.conflictPlan = reviewMiniAttendanceConflict(this.conflictPlan, rowIndex, {
                 action,
                 acknowledged: true,
                 positionAllocations,
+                manualBase,
                 collapseAcknowledged: action === 'use_imported' &&
                     (row.existing?.breakdown.length || 0) > 1
             });
@@ -5027,6 +5031,9 @@ export class MiniAttendanceImportModal {
                     );
                     if (rowIndex < 0) return;
                     const row = this.conflictPlan.rows[rowIndex];
+                    // An explicit individual adjustment already saved by the reviewer
+                    // must survive the later bulk acceptance of the remaining rows.
+                    if (row.decision.manualBase && row.decision.acknowledged) return;
                     const existingBreakdown = row.existing?.breakdown || [];
                     const positionAllocations = row.positionAllocations.length
                         ? row.positionAllocations
@@ -5252,6 +5259,12 @@ export class MiniAttendanceImportModal {
         if (confirmed.length) {
             this.resetApplyState();
             this.rebuildConflictPlan();
+            this.conflictPlan.rows.forEach((row, rowIndex) => {
+                if (!row.sourceIndexes.some(index => indexes.has(index)) || !row.existing) return;
+                this.conflictPlan = reviewMiniAttendanceConflict(this.conflictPlan, rowIndex, {
+                    ...row.decision, acknowledged: false, positionAllocations: row.positionAllocations
+                });
+            });
         }
         this.reviewStep = 'individual';
         this.individualReviewKeys = [...new Set(keys)];
@@ -5325,7 +5338,7 @@ export class MiniAttendanceImportModal {
         const selectedDecision = container
             .querySelector('[data-mini-attendance-source]:checked')?.value;
         const requiresAllocation = model.existingBreakdown.length === 0 ||
-            selectedDecision === 'use_imported';
+            selectedDecision === 'use_imported' || container.dataset.miniManualAdjustment === 'true';
         const allocations = this.readPositionAllocations(container);
         const totalHours = allocations.reduce((total, allocation) =>
             total + allocation.normalHours + allocation.overtimeHours, 0);
@@ -5349,9 +5362,8 @@ export class MiniAttendanceImportModal {
             selectedDecision === 'keep_existing' ||
             Boolean(container.querySelector('[data-mini-duplicate-hour-choice]:checked'));
         return {
-            complete: !model.foreignWorksite && (model.confirmed ||
-                (employeeValid && allocationRequirementMet && decisionValid &&
-                    duplicateHoursValid)),
+            complete: !model.foreignWorksite && employeeValid && allocationRequirementMet &&
+                decisionValid && duplicateHoursValid,
             employeeValid,
             employeeNeedsConfirmation: !model.confirmed &&
                 ['identity', 'duplicate'].includes(model.issue),
@@ -5600,10 +5612,10 @@ export class MiniAttendanceImportModal {
         });
         readyHeadingCopy.append(
             element('h4', `Listos para aceptar (${automaticItems.length})`),
-            element('span', 'Se aplicarán las horas importadas desde Mini')
+            element('span', `Se aplicarán las horas importadas desde ${this.reviewSourceLabel()}`)
         );
         const acceptAllReady = actionButton(
-            'Aceptar todos con Mini',
+            `Aceptar todos con ${this.reviewSourceLabel()}`,
             'accept-all-ready',
             automaticItems.length === 0
         );
@@ -5670,7 +5682,9 @@ export class MiniAttendanceImportModal {
             const values = [
                 miniIdentity,
                 localIdentity,
-                `${totalHours} h`,
+                item.decision?.manualBase
+                    ? `${item.appliedAllocation.normalHours + item.appliedAllocation.overtimeHours} h · Ajuste manual`
+                    : `${totalHours} h`,
                 position?.name || 'Sin cargo',
                 readyReason,
                 decision
@@ -5809,7 +5823,7 @@ export class MiniAttendanceImportModal {
             ));
             return wrapper;
         }
-        const labels = ['Mini', 'Empleado en SA', 'Horas', 'Estado', 'Acción'];
+        const labels = [this.reviewSourceLabel(), 'Empleado en SA', 'Horas', 'Estado', 'Acción'];
         const table = element('table', null, {
             className: 'mini-import-rows mini-import-attention-table'
         });
@@ -5904,7 +5918,7 @@ export class MiniAttendanceImportModal {
                 `Cambiar las horas de ${bulkItems.length} ` +
                     `${bulkItems.length === 1 ? 'fila' : 'filas'} con datos en SA`
             ));
-            const useMini = actionButton('Usar Mini en todos', 'use-mini-all');
+            const useMini = actionButton(`Usar ${this.reviewSourceLabel()} en todos`, 'use-mini-all');
             const useSa = actionButton('Usar SA en todos', 'use-sa-all');
             useMini.classList.add('mini-import-action-primary');
             useSa.classList.add('mini-import-action-secondary');
@@ -5936,7 +5950,7 @@ export class MiniAttendanceImportModal {
         const miniTotal = item.allocation.normalHours + item.allocation.overtimeHours;
         if (item.foreignWorksite) return element('span', `${miniTotal} h de Revisiones · Bloqueada por obra`);
         if (!item.existingBreakdown.length) {
-            return element('span', `${miniTotal} h de Mini`);
+            return element('span', `${miniTotal} h de ${this.reviewSourceLabel()}`);
         }
         const saTotal = item.existingBreakdown.reduce((total, allocation) =>
             total + allocation.hours + allocation.overtimeHours, 0);
@@ -5946,8 +5960,12 @@ export class MiniAttendanceImportModal {
             dataset: { miniInlineSource: key }
         });
         field.append(element('legend', 'Horas a usar'));
+        if (item.decision?.manualBase) {
+            const applied = item.positionAllocations.reduce((sum, part) => sum + part.normalHours + part.overtimeHours, 0);
+            field.append(element('small', `Ajuste manual: ${applied} h`, {className:'mini-import-manual-inline'}));
+        }
         [
-            ['use_imported', `Mini ${miniTotal} h`],
+            ['use_imported', `${this.reviewSourceLabel()} ${miniTotal} h`],
             ['keep_existing', `SA ${saTotal} h`]
         ].forEach(([value, labelText]) => {
             const id = `mini-inline-source-${this.controlId}-${key}-${value}`;
@@ -5957,7 +5975,7 @@ export class MiniAttendanceImportModal {
                 type: 'radio',
                 name: `mini-inline-source-${this.controlId}-${key}`,
                 value,
-                checked: item.decision?.acknowledged === true &&
+                checked: item.decision?.acknowledged === true && !item.decision.manualBase &&
                     item.decision.action === value,
                 dataset: { miniAttentionSource: value }
             });
@@ -5991,10 +6009,14 @@ export class MiniAttendanceImportModal {
             );
             if (rowIndex < 0) return;
             const row = this.conflictPlan.rows[rowIndex];
+            const fresh = row.decision.manualBase && action === 'use_imported'
+                ? createMiniAttendanceConflictPlan(this.draft, toRaw(this.attendance), {positions: toRaw(this.positions)})
+                    .rows.find(candidate => candidate.key === row.key)
+                : null;
             this.conflictPlan = reviewMiniAttendanceConflict(this.conflictPlan, rowIndex, {
                 action,
                 acknowledged: true,
-                positionAllocations: row.positionAllocations,
+                positionAllocations: fresh?.positionAllocations || row.positionAllocations,
                 collapseAcknowledged: action === 'use_imported' &&
                     (row.existing?.breakdown.length || 0) > 1
             });
@@ -6211,6 +6233,7 @@ export class MiniAttendanceImportModal {
                     ? `${employee.number ?? ''} · ${employee.name ?? ''}`
                     : row.employeeId,
                 decision: row.autoNormalizedEqualTotal ? 'Mismo total · Extras a normales'
+                    : row.decision.manualBase ? `Ajuste manual · Base ${row.decision.manualBase === 'keep_existing' ? 'SA' : this.reviewSourceLabel()}`
                     : usingMini ? `Usar asistencia de ${this.reviewSourceLabel()}`
                     : row.keptIdentical ? 'Coincide · Sin cambios' : 'Conservar registro de SA',
                 miniTotal,
@@ -6503,6 +6526,18 @@ export class MiniAttendanceImportModal {
             dataset: { miniPositionAllocationList: '' }
         });
         let syncCompletion = () => {};
+        let editedAllocation = Boolean(model.decision?.manualBase);
+        let editedSinceRender = false;
+        const selectedBase = () => container.querySelector('[data-mini-attendance-source]:checked')?.value ||
+            (model.existingBreakdown.length ? (model.decision?.manualBase || model.decision?.action || 'keep_existing') : 'use_imported');
+        const saBase = model.existingBreakdown.map(part => ({
+            positionId: part.positionId, normalHours: part.hours, overtimeHours: part.overtimeHours
+        }));
+        const sumAllocation = parts => parts.reduce((sum, part) => ({
+            normalHours: sum.normalHours + Number(part.normalHours || 0),
+            overtimeHours: sum.overtimeHours + Number(part.overtimeHours || 0)
+        }), {normalHours: 0, overtimeHours: 0});
+        const sameAmount = (a,b) => Math.abs(a-b) < 0.005;
         const duplicateChoiceKey = this.reviewItemKey(model);
         const duplicateHourTotals = [...new Set(model.occurrences
             .map(occurrence => Number(occurrence.totalHours))
@@ -6589,14 +6624,20 @@ export class MiniAttendanceImportModal {
                             .reduce((total, allocation) =>
                                 total + allocation.normalHours + allocation.overtimeHours, 0);
                         if (totalAssigned === 0) {
-                            normal.value = String(model.allocation.normalHours);
-                            overtime.value = String(model.allocation.overtimeHours);
+                            const base = selectedBase() === 'keep_existing' ? sumAllocation(saBase) :
+                                selectedMiniBaseAllocation || model.allocation;
+                            normal.value = String(base.normalHours);
+                            overtime.value = String(base.overtimeHours);
                         }
                     }
+                    editedAllocation = true;
+                    editedSinceRender = true;
                     syncCompletion();
                 });
                 [normal, overtime].forEach(input => input.addEventListener('input', () => {
                     if (Number(input.value) > 0) toggle.checked = true;
+                    editedAllocation = true;
+                    editedSinceRender = true;
                     syncCompletion();
                 }));
                 positionSegments.append(allocationRow);
@@ -6607,7 +6648,9 @@ export class MiniAttendanceImportModal {
                 : 'Sin cargo disponible';
             syncCompletion();
         };
-        renderPositionSegments(model.employee?.id, model.positionAllocations);
+        renderPositionSegments(model.employee?.id,
+            model.decision?.manualBase ? model.positionAllocations :
+                selectedBase() === 'keep_existing' ? saBase : model.positionAllocations);
         employeeSelect.addEventListener('change', () => {
             const chosen = employeeSelect.value;
             // Changing the destination identity must refresh the comparison before
@@ -6662,6 +6705,8 @@ export class MiniAttendanceImportModal {
                 if (!input.checked) return;
                 this.duplicateHourChoices.set(duplicateChoiceKey, totalHours);
                 selectedMiniBaseAllocation = allocationForMiniTotal(totalHours);
+                editedAllocation = false;
+                editedSinceRender = true;
                 renderPositionSegments(employeeSelect.value, []);
             });
             duplicateHourSegments.append(label);
@@ -6691,7 +6736,7 @@ export class MiniAttendanceImportModal {
                     type: 'radio',
                     name: `mini-source-${this.controlId}-${model.id}`,
                     value,
-                    checked: (model.decision?.action || 'keep_existing') === value,
+                    checked: (model.decision?.manualBase || model.decision?.action || 'keep_existing') === value,
                     dataset: { miniAttendanceSource: '' }
                 }),
                 element('span', labelText)
@@ -6780,7 +6825,11 @@ export class MiniAttendanceImportModal {
             dataset: { miniCollapseWarning: '' },
             hidden: model.existingBreakdown.length < 2 || model.decision?.action !== 'use_imported'
         });
-        decisionSegments.addEventListener('change', () => {
+        let renderedBase = model.decision?.manualBase || model.decision?.action || 'keep_existing';
+        const changeSourceBase = () => {
+            const nextBase = decisionSegments.querySelector('[data-mini-attendance-source]:checked')?.value;
+            if (!nextBase || nextBase === renderedBase) return;
+            renderedBase = nextBase;
             const modalBody = container.closest('.modal-body');
             const overlay = container.closest('[data-modal-overlay]');
             const previousScrollTop = modalBody?.scrollTop;
@@ -6792,8 +6841,15 @@ export class MiniAttendanceImportModal {
             if (modalBody && Number.isFinite(previousScrollTop)) {
                 modalBody.scrollTop = previousScrollTop;
             }
+            editedAllocation = false;
+            editedSinceRender = true;
+            renderPositionSegments(employeeSelect.value, useMini ? [] : saBase);
             syncDecisionCards();
             syncCompletion();
+        };
+        decisionSegments.addEventListener('change', changeSourceBase);
+        decisionSegments.addEventListener('click', event => {
+            if (event.target.matches?.('[data-mini-attendance-source]')) changeSourceBase();
         });
         const excelReview = this.connectedReview?.consolidation.fromRevisionesExcel;
         const excelSources = excelReview ? this.revisionesSourceItems(model) : [];
@@ -6855,6 +6911,11 @@ export class MiniAttendanceImportModal {
         } else {
             choiceControls.append(decisionField, duplicateHoursChoice, recordComparison, positionChoices);
         }
+        const manualNotice = element('p', '', {
+            className: 'mini-import-manual-hours-notice', role: 'status',
+            dataset: {miniManualHoursNotice: ''}, hidden: true
+        });
+        positionChoices.append(manualNotice);
         const reviewControls = element('div', null, {
             className: 'mini-import-review-controls'
         });
@@ -6926,11 +6987,40 @@ export class MiniAttendanceImportModal {
             actions
         );
         syncCompletion = () => {
-            const validation = this.reviewUnitValidation(model, container);
-            confirm.disabled = model.confirmed || !validation.complete;
             const allocations = this.readPositionAllocations(container);
-            const saTotal = allocations.reduce((total, allocation) =>
-                total + allocation.normalHours + allocation.overtimeHours, 0);
+            const entered = sumAllocation(allocations);
+            const base = selectedBase();
+            const baseAllocation = base === 'keep_existing' ? sumAllocation(saBase) :
+                selectedMiniBaseAllocation || model.allocation;
+            const baseTotal = baseAllocation.normalHours + baseAllocation.overtimeHours;
+            const enteredTotal = entered.normalHours + entered.overtimeHours;
+            const sameParts = allocations.length === saBase.length && allocations.every(part =>
+                saBase.some(original => original.positionId === part.positionId &&
+                    sameAmount(original.normalHours,part.normalHours) &&
+                    sameAmount(original.overtimeHours,part.overtimeHours)));
+            const manual = editedAllocation && (base === 'keep_existing' ? !sameParts :
+                !sameAmount(entered.normalHours,baseAllocation.normalHours) ||
+                !sameAmount(entered.overtimeHours,baseAllocation.overtimeHours));
+            container.dataset.miniManualAdjustment = String(manual);
+            const validation = this.reviewUnitValidation(model, container);
+            confirm.disabled = (model.confirmed && !editedSinceRender) || !validation.complete;
+            confirm.textContent = model.confirmed && !editedSinceRender ? 'Confirmado' : manual ? 'Guardar ajuste manual' : requiresIdentityConfirmation ? 'Confirmar coincidencia' : 'Guardar selección';
+            if (model.confirmed) {
+                const section = container.closest('[data-mini-individual-review]');
+                for (const button of section?.querySelectorAll('[data-mini-action="next-unit"],[data-mini-action="show-summary"]') || []) {
+                    button.disabled = editedSinceRender;
+                }
+            }
+            const saTotal = base === 'keep_existing' && !manual ? baseTotal : enteredTotal;
+            const delta = Math.round((enteredTotal - baseTotal)*100)/100;
+            manualNotice.hidden = !manual;
+            manualNotice.textContent = manual
+                ? `Ajuste manual: se aplicarán ${enteredTotal} h (${entered.normalHours} normales + ${entered.overtimeHours} extra). ` +
+                    (delta > 0 ? `Advertencia: supera las horas seleccionadas en ${delta} h.` :
+                        delta < 0 ? `Advertencia: reduce las horas seleccionadas en ${-delta} h.` : 'Se modificará el reparto de horas por cargo.') +
+                    (this.connectedReview?.consolidation.sumRevisionesOvertime === true && entered.overtimeHours > 0
+                        ? ' El desglose manual prevalece sobre la suma automática de extras.' : '')
+                : '';
             const miniTotal = selectedMiniBaseAllocation
                 ? selectedMiniBaseAllocation.normalHours +
                     selectedMiniBaseAllocation.overtimeHours
@@ -6967,7 +7057,7 @@ export class MiniAttendanceImportModal {
                 'mini-import-invalid',
                 !validation.duplicateHoursValid
             );
-            if (model.confirmed) {
+            if (model.confirmed && !editedSinceRender) {
                 completionHint.textContent =
                     'Asistencia confirmada. Puedes continuar con el siguiente paso.';
                 completionHint.classList.remove('attention');
@@ -6985,7 +7075,7 @@ export class MiniAttendanceImportModal {
             }
             const nextActionText = missing.length
                 ? `Falta: ${missing.join('; ')}.`
-                : model.nextAction;
+                : manual ? 'Guarda el ajuste manual para incluirlo en el resumen.' : model.nextAction;
             completionHint.textContent = model.foreignWorksite
                 ? 'Esta ficha y fecha pertenecen a otra obra. Selecciona la ficha correcta de esta obra o deja la jornada pendiente.'
                 : model.normalizationReviewReason
