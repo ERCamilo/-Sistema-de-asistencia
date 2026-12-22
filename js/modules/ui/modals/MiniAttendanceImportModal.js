@@ -1,3 +1,4 @@
+import { entityInScope } from '../../features/projects/ProjectContext.js';
 import { ensureExcelJSLoaded } from '../../utils/LazyExcelJS.js';
 import { readRevisionesAttendanceWorkbook } from '../../features/attendance/RevisionesExcelImport.js';
 import { Modal } from '../../components/Modal.js';
@@ -586,6 +587,7 @@ export class MiniAttendanceImportModal {
         this.getRevisionesAttendance = getRevisionesAttendance;
         this.excelStatus = '';
         this.excelLoading = false;
+        this.sumRevisionesOvertime = true;
         this.allowsRevisionesCrossProject = allowsRevisionesCrossProject;
         // Keep the persisted key: General chooses the review for both entrances.
         // 'daily' reaches the individual reviewer; 'compare' uses the shared list.
@@ -793,7 +795,11 @@ export class MiniAttendanceImportModal {
         const previous = this.conflictPlan;
         // Copia plana: un registro congelado detrás del proxy de AppState
         // rompe los invariantes del Proxy al clonarlo (ver consolidateSelectedDrafts).
-        let next = createMiniAttendanceConflictPlan(this.draft, toRaw(this.attendance), { positions: toRaw(this.positions) });
+        const excel = this.connectedReview?.consolidation.fromRevisionesExcel;
+        let next = createMiniAttendanceConflictPlan(this.draft, toRaw(this.attendance), {
+            positions: toRaw(this.positions),
+            canKeepIdenticalRevisiones: excel ? record => entityInScope(record, this.entityScope) : null
+        });
         if (previous?.rows?.length) {
             next.rows.forEach((row, rowIndex) => {
                 const reviewed = previous.rows.find(candidate =>
@@ -833,6 +839,12 @@ export class MiniAttendanceImportModal {
         );
         this.reviewStep = 'automatic';
         this.individualReviewKeys = [];
+        if (this.connectedReview?.consolidation.fromRevisionesExcel &&
+            this.conflictPlan.rows.length && this.conflictPlan.rows.every(row => row.keptIdentical) &&
+            !this.conflictPlan.hasBlockingIssues) {
+            this.showFinalSummary();
+            return;
+        }
         if (typeof this.onContinue === 'function') this.onContinue(this.draft);
         if (!this.connectedReview && this.importMode === 'paste' && this.connectedReviewMode === 'compare') {
             this.beginTextComparison();
@@ -1255,6 +1267,7 @@ export class MiniAttendanceImportModal {
         if (!this.host || this.excelLoading || !this.guardRevisionesExcel || !file ||
             this.stage !== 'paste' || this.importMode !== 'document') return;
         const host = this.host;
+        const sumRevisionesOvertime = this.sumRevisionesOvertime;
         this.excelLoading = true;
         this.excelStatus = 'Leyendo el Excel de Revisiones…';
         this.render();
@@ -1282,7 +1295,7 @@ export class MiniAttendanceImportModal {
             this.employees = scoped.employees;
             this.positions = scoped.positions;
             this.excelStatus = '';
-            this.beginConnectedDayReview(consolidation);
+            this.beginConnectedDayReview({ ...consolidation, sumRevisionesOvertime });
         } catch (error) {
             if (this.host === host) this.excelStatus = error?.message || 'No se pudo leer el Excel de Revisiones.';
         } finally {
@@ -1348,7 +1361,8 @@ export class MiniAttendanceImportModal {
                 items: review.consolidation.items || [],
                 employees: toRaw(this.employees),
                 attendance: toRaw(this.attendance),
-                regularLimit: this.regularLimit, preserveHourSplit: !!review.consolidation.fromRevisionesExcel
+                regularLimit: this.regularLimit, preserveHourSplit: !!review.consolidation.fromRevisionesExcel,
+                sumRevisionesOvertime: review.consolidation.sumRevisionesOvertime === true
             });
             // Un día sin nada que cambiar (solo «sin asistencia» sin registro en
             // SA) no requiere revisión.
@@ -1377,7 +1391,8 @@ export class MiniAttendanceImportModal {
         return review.dates.slice(review.index + 1).filter(date =>
             !review.appliedDates.has(date) &&
             createMiniAttendanceDraftFromConsolidatedDay({
-                date, items: review.consolidation.items || [], employees, attendance, regularLimit: this.regularLimit, preserveHourSplit: !!review.consolidation.fromRevisionesExcel
+                date, items: review.consolidation.items || [], employees, attendance, regularLimit: this.regularLimit, preserveHourSplit: !!review.consolidation.fromRevisionesExcel,
+                sumRevisionesOvertime: review.consolidation.sumRevisionesOvertime === true
             }).rows.length > 0
         );
     }
@@ -2221,6 +2236,7 @@ export class MiniAttendanceImportModal {
             }
         });
         drop.append(title, description, choose, element('small', '.xlsx · Hasta 5 MB'), file);
+        if (canImport) content.append(this.renderOvertimeMergeOption({ excel: true, disabled: !available }));
         content.append(drop);
         if (this.excelStatus) content.append(element('p', this.excelStatus, {
             className: 'mini-import-help mini-import-input-feedback', role: 'status'
@@ -4711,10 +4727,11 @@ export class MiniAttendanceImportModal {
             const plan = buildMiniAttendanceApplyPlan(this.conflictPlan, {
                 source: excel ? 'revisiones-excel' : 'mini',
                 expectedDraftRevision: this.draft.revision,
-                mergeOvertimeIntoNormal: !excel && Boolean(this.connectedReview) && this.mergeOvertimeIntoNormal
+                mergeOvertimeIntoNormal: excel ? review.consolidation.sumRevisionesOvertime === true
+                    : Boolean(this.connectedReview) && this.mergeOvertimeIntoNormal
             });
             if (this.confirmingImportDates) return null;
-            const gate = this.guardMiniImportDates([plan.date], [plan]);
+            const gate = excel && !plan.writes.length ? true : this.guardMiniImportDates([plan.date], [plan]);
             if (gate !== true) {
                 this.confirmingImportDates = true;
                 try {
@@ -4754,24 +4771,26 @@ export class MiniAttendanceImportModal {
         }
     }
 
-    renderOvertimeMergeOption() {
+    renderOvertimeMergeOption({ excel = false, disabled = false } = {}) {
         const option = element('label', null, {
             className: 'mini-import-overtime-option',
             dataset: { miniMergeOvertimeOption: '' }
         });
         const checkbox = element('input', null, {
             type: 'checkbox',
-            checked: this.mergeOvertimeIntoNormal,
-            dataset: { miniMergeOvertime: '' }
+            checked: excel ? this.sumRevisionesOvertime : this.mergeOvertimeIntoNormal,
+            dataset: excel ? { miniRevisionesMergeOvertime: '' } : { miniMergeOvertime: '' }
         });
-        checkbox.disabled = this.applyStatus === 'pending' || this.applyStatus === 'success';
+        checkbox.disabled = disabled || this.applyStatus === 'pending' || this.applyStatus === 'success';
         const copy = element('span', null, { className: 'mini-import-overtime-option-copy' });
         copy.append(
             element('strong', 'Sumar horas extra a las horas normales al aplicar'),
-            element('span', 'Ejemplo: 8 normales + 3 extra se guardan en SA como 11 horas normales.')
+            element('span', excel ? '8 h normales + 3 h extra → 11 h normales en SA. Apágalo para conservar el desglose.'
+                : 'Ejemplo: 8 normales + 3 extra se guardan en SA como 11 horas normales.')
         );
         checkbox.addEventListener('change', () => {
-            this.mergeOvertimeIntoNormal = checkbox.checked;
+            if (excel) this.sumRevisionesOvertime = checkbox.checked;
+            else this.mergeOvertimeIntoNormal = checkbox.checked;
         });
         option.append(checkbox, copy);
         return option;
@@ -4998,6 +5017,8 @@ export class MiniAttendanceImportModal {
         const attentionItems = this.attentionReviewItems(view);
         const pendingAttentionItems = attentionItems.filter(item => !item.confirmed);
         const resolvedAttentionCount = attentionItems.length - pendingAttentionItems.length;
+        const identicalCount = this.conflictPlan.rows.filter(row => row.keptIdentical && row.decision.action === 'keep_existing').length;
+        if (identicalCount) content.append(element('p', `Coinciden con SA y no se modificarán: ${identicalCount}.`, { className: 'mini-import-help' }));
 
         const execCard = element('div', null, {
             className: 'mini-import-executive-card',
@@ -5656,11 +5677,13 @@ export class MiniAttendanceImportModal {
         const rowSummaries = this.conflictPlan.rows.map(row => {
             const miniTotal = row.imported.normalHours + row.imported.overtimeHours;
             const usingMini = row.decision.action === 'use_imported';
+            const breakdown = row.existing?.breakdown || [];
             const saTotal = usingMini
                 ? row.positionAllocations.reduce((total, allocation) =>
                     total + allocation.normalHours + allocation.overtimeHours, 0)
-                : (row.existing?.breakdown || []).reduce((total, allocation) =>
-                    total + (allocation.hours || 0) + (allocation.overtimeHours || 0), 0);
+                : breakdown.length
+                    ? breakdown.reduce((total, allocation) => total + (allocation.hours || 0) + (allocation.overtimeHours || 0), 0)
+                    : (row.existing?.record?.hoursWorked || 0) + (row.existing?.record?.overtimeHours || 0);
             const employee = this.employees.find(candidate => candidate.id === row.employeeId);
             const source = row.sourceRows[0] || {};
             return {
@@ -5668,12 +5691,15 @@ export class MiniAttendanceImportModal {
                 employee: employee
                     ? `${employee.number ?? ''} · ${employee.name ?? ''}`
                     : row.employeeId,
-                decision: usingMini ? `Usar asistencia de ${this.reviewSourceLabel()}` : 'Conservar registro de SA',
+                decision: usingMini ? `Usar asistencia de ${this.reviewSourceLabel()}`
+                    : row.keptIdentical ? 'Coincide · Sin cambios' : 'Conservar registro de SA',
                 miniTotal,
                 saTotal,
                 difference: Math.round((saTotal - miniTotal) * 100) / 100
             };
         });
+        const unchanged = this.connectedReview?.consolidation.fromRevisionesExcel && resolvedItems.length > 0 &&
+            !this.conflictPlan.hasBlockingIssues && this.conflictPlan.rows.every(row => row.decision.action === 'keep_existing');
         const miniTotal = rowSummaries.reduce((total, row) => total + row.miniTotal, 0);
         const saTotal = rowSummaries.reduce((total, row) => total + row.saTotal, 0);
         section.append(renderTopbar(4, 4, 'Importar asistencia desde Mini', this.reviewStepSubtitle('Paso 4 · Resumen final'), 'RESUMEN', () => this.close()));
@@ -5682,7 +5708,8 @@ export class MiniAttendanceImportModal {
             element('h3', 'Resumen final'),
             element(
                 'p',
-                'Esta es la única pantalla que escribe la asistencia en SA. Revisa los totales antes de aplicar.',
+                unchanged ? 'Las jornadas conservadas no se volverán a guardar.'
+                    : 'Esta es la única pantalla que escribe la asistencia en SA. Revisa los totales antes de aplicar.',
                 { className: 'mini-import-help' }
             )
         );
@@ -5750,7 +5777,7 @@ export class MiniAttendanceImportModal {
         const apply = actionButton(
             this.applyStatus === 'error'
                 ? 'Reintentar aplicación'
-                : 'Aplicar asistencia en SA',
+                : unchanged ? 'Continuar sin cambios' : 'Aplicar asistencia en SA',
             'apply',
             this.conflictPlan.hasBlockingIssues || locked
         );

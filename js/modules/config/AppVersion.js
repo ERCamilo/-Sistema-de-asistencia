@@ -1,6 +1,7 @@
 // Release logic: pure data and injected IO, without browser globals.
-const APP_VERSION = '1.7.209';
+const APP_VERSION = '1.7.210';
 const CHANGELOG = [
+    { version: '1.7.210', date: '2026-12-21', title: 'Conciliación del Excel de Revisiones', items: ['En Documento, elige antes de abrir el Excel si las extras cuentan como horas normales. Puedes conservar el desglose apagando la opción.', 'Las jornadas que ya coinciden en SA se conservan sin pedir que elijas una fuente ni volver a guardarlas.'] },
     { version: '1.7.209', date: '2026-12-21', title: 'Un lugar para importar documentos de asistencia', items: ['El importador separa Texto, Documento y Conectados. En Texto puedes pegar o borrar con un toque; en Documento puedes arrastrar el Excel de Revisiones o buscarlo.', 'En Configuración → Pruebas puedes permitir un Excel de otra obra en este dispositivo. El importador avisa de la diferencia y solo aplica a la obra abierta después de revisar y confirmar.'] },
     { version: '1.7.208', date: '2026-12-21', title: 'Corrección de archivos Excel', items: ['Corrige el bloqueo al abrir el Excel de Revisiones en Importar asistencia desde Mini, sin cambiar la política de seguridad de SA.'] },
     { version: '1.7.207', date: '2026-12-21', title: 'Importar el Excel de Revisiones', items: ['En Importar asistencia desde Mini → Pegar texto puedes elegir el Excel de Revisiones de la obra activa.', 'Confirma las diferencias con SA por empleado y día. Las horas normales y las extras autorizadas se mantienen separadas.'] },

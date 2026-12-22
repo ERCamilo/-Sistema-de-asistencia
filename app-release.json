@@ -1,6 +1,15 @@
 {
-  "version": "1.7.209",
+  "version": "1.7.210",
   "changelog": [
+    {
+      "version": "1.7.210",
+      "date": "2026-12-21",
+      "title": "Conciliación del Excel de Revisiones",
+      "items": [
+        "En Documento, elige antes de abrir el Excel si las extras cuentan como horas normales. Puedes conservar el desglose apagando la opción.",
+        "Las jornadas que ya coinciden en SA se conservan sin pedir que elijas una fuente ni volver a guardarlas."
+      ]
+    },
     {
       "version": "1.7.209",
       "date": "2026-12-21",

@@ -475,7 +475,8 @@ export function createMiniAttendanceDraftFromConsolidatedDay({
     employees = [],
     attendance = {},
     regularLimit = 8,
-    preserveHourSplit = false
+    preserveHourSplit = false,
+    sumRevisionesOvertime = false
 }) {
     const eligibleEmployees = employees.filter(isMiniAttendanceEmployeeEligible);
     const byId = new Map(employees.map(employee => [employee.id, employee]));
@@ -507,6 +508,7 @@ export function createMiniAttendanceDraftFromConsolidatedDay({
             sourceSpan: null,
             rawFragment: '',
             errors: [],
+            ...(sumRevisionesOvertime ? { reportedHours: { normalHours, overtimeHours, totalHours } } : {}),
             ...(item.positionName ? { rawPosition: item.positionName } : {}),
             ...(item.saPositionId ? { saPositionId: item.saPositionId } : {})
         };
@@ -527,7 +529,9 @@ export function createMiniAttendanceDraftFromConsolidatedDay({
                 positionIds: [],
                 requiresConfirmation: false
             },
-            allocation: { normalHours, overtimeHours },
+            allocation: sumRevisionesOvertime
+                ? { normalHours: Math.round(totalHours * 100) / 100, overtimeHours: 0 }
+                : { normalHours, overtimeHours },
             duplicateStatus: null,
             inactiveIdentity: Boolean(employee) && !eligible,
             inactiveEmployee: employee && !eligible ? candidate : null,
@@ -790,7 +794,7 @@ function groupDraftRows(draft) {
     return [...groups.values()];
 }
 
-export function createMiniAttendanceConflictPlan(draft, attendance = {}, { positions = [] } = {}) {
+export function createMiniAttendanceConflictPlan(draft, attendance = {}, { positions = [], canKeepIdenticalRevisiones = null } = {}) {
     const rows = groupDraftRows(draft).map(group => {
         const representative = group[0].row;
         const employeeId = representative.match.employeeId || representative.inactiveEmployeeId || null;
@@ -814,6 +818,23 @@ export function createMiniAttendanceConflictPlan(draft, attendance = {}, { posit
             draftBlockers.push('conflicting_duplicate');
         }
         const imported = { ...representative.allocation };
+        // Revisiones does not report positions. A trusted employee match with the
+        // same distribution is already up to date; preserve the entire SA record,
+        // including historic positions that are no longer in the active catalog.
+        const record = existing?.record;
+        const sameHours = (normal, overtime) => Number.isFinite(normal) && Number.isFinite(overtime) &&
+            Math.abs(normal - imported.normalHours) < 0.001 && Math.abs(overtime - imported.overtimeHours) < 0.001;
+        const breakdown = existing?.breakdown ?? [];
+        const keptIdentical = Boolean(canKeepIdenticalRevisiones && record && group.length === 1 &&
+            draftBlockers.length === 0 && representative.match.status === 'remembered_match' &&
+            record.present === true && record.deletedAt == null &&
+            (!record.employeeId || record.employeeId === employeeId) &&
+            (!record.date || record.date === draft.confirmedDate) &&
+            sameHours(record.hoursWorked, record.overtimeHours ?? 0) &&
+            (!breakdown.length || (breakdown.every(part => Number.isFinite(part.hours) && Number.isFinite(part.overtimeHours ?? 0)) &&
+                sameHours(breakdown.reduce((sum, part) => sum + part.hours, 0),
+                    breakdown.reduce((sum, part) => sum + (part.overtimeHours ?? 0), 0)))) &&
+            canKeepIdenticalRevisiones(record));
         // Mini >= 2.15: day position from WhatsApp " _Position_" or P2P rows.
         const reportedPositionId = resolveMiniPositionId({
             positionIds,
@@ -839,8 +860,9 @@ export function createMiniAttendanceConflictPlan(draft, attendance = {}, { posit
             allApproved: group.every(item => item.row.approved),
             imported,
             existing,
+            ...(keptIdentical ? { keptIdentical } : {}),
             decision: existing
-                ? { action: 'keep_existing', acknowledged: false }
+                ? { action: 'keep_existing', acknowledged: keptIdentical }
                 : { action: 'use_imported', acknowledged: true },
             targetPositionId: defaultPositionId,
             employeePositionIds: positionIds,
@@ -897,6 +919,7 @@ function importedRecord(row, date, { mergeOvertimeIntoNormal = false, source = '
     const existing = row.existing?.record || {};
     const importedTotal = Number(row.imported?.normalHours || 0) + Number(row.imported?.overtimeHours || 0);
     const explicitZeroHours = importedTotal === 0;
+    const original = row.sourceRows?.[0]?.reportedHours ?? { ...row.imported, totalHours: importedTotal };
     const appliedAllocations = explicitZeroHours ? [] : row.positionAllocations.map(allocation => ({
         ...allocation,
         normalHours: mergeOvertimeIntoNormal
@@ -927,15 +950,9 @@ function importedRecord(row, date, { mergeOvertimeIntoNormal = false, source = '
         positionHours,
         miniImportAudit: {
             source,
-            original: {
-                normalHours: row.imported.normalHours,
-                overtimeHours: row.imported.overtimeHours,
-                totalHours: row.imported.normalHours + row.imported.overtimeHours
-            },
+            original: { ...original },
             applied,
-            differenceHours: applied.totalHours -
-                row.imported.normalHours -
-                row.imported.overtimeHours,
+            differenceHours: applied.totalHours - original.totalHours,
             ...(Array.isArray(row.sources) && row.sources.length > 0 ? { sources: cloneValue(row.sources) } : {})
         }
     };
