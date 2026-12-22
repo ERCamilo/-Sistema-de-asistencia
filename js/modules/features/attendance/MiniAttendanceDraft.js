@@ -1007,17 +1007,23 @@ function appliedPositionAllocations(row, mergeOvertimeIntoNormal) {
     }));
 }
 
+// Existing daily allocation: use the authoritative position breakdown, as
+// in the comparison and payroll, even if the cached totals are outdated.
+export function getMiniAttendanceExistingHours(existing) {
+    const breakdown = existing?.breakdown || [];
+    const record = existing?.record || {};
+    return summarizePositionAllocations(breakdown.length
+        ? breakdown.map(part => ({normalHours:Number(part.hours)||0,overtimeHours:Number(part.overtimeHours)||0}))
+        : [{normalHours:Number(record.hoursWorked)||0,overtimeHours:Number(record.overtimeHours)||0}]);
+}
+
 // Display exactly what will be kept or written, using the same distribution
 // transformation as the write path. A manual split takes precedence over merge.
 export function getMiniAttendanceDecisionHours(row, {mergeOvertimeIntoNormal = false} = {}) {
     if (row.decision.action !== 'keep_existing') {
         return summarizePositionAllocations(appliedPositionAllocations(row, mergeOvertimeIntoNormal));
     }
-    const breakdown = row.existing?.breakdown || [];
-    const record = row.existing?.record || {};
-    return summarizePositionAllocations(breakdown.length
-        ? breakdown.map(part => ({normalHours:Number(part.hours)||0,overtimeHours:Number(part.overtimeHours)||0}))
-        : [{normalHours:Number(record.hoursWorked)||0,overtimeHours:Number(record.overtimeHours)||0}]);
+    return getMiniAttendanceExistingHours(row.existing);
 }
 
 function importedRecord(row, date, { mergeOvertimeIntoNormal = false, source = 'mini' } = {}) {

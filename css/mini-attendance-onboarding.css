@@ -4726,3 +4726,20 @@
    without relying on color. Keep values compact at narrow table widths. */
 .mini-import-summary-hours {font-variant-numeric:tabular-nums; overflow-wrap:anywhere;}
 .mini-import-summary-extra {color:var(--mini-accent);font-weight:650;}
+
+/* SA before → after: unchanged rows remain a single value. Wrap the
+   transition between tokens rather than overflowing narrow summary cells. */
+.mini-import-summary-transition {
+    display:inline-flex;
+    flex-wrap:wrap;
+    align-items:center;
+    gap:3px 5px;
+    max-width:100%;
+    font-variant-numeric:tabular-nums;
+}
+.mini-import-summary-before {color:var(--mini-text-dim);display:inline-flex;flex-direction:column;gap:2px;min-width:0;}
+.mini-import-summary-before .mini-import-summary-extra {color:inherit;font-weight:inherit;}
+.mini-import-summary-next {display:inline-flex;align-items:center;gap:4px;min-width:0;}
+.mini-import-summary-arrow {color:var(--mini-text-dim);}
+.mini-import-summary-after {font-weight:700;color:var(--mini-text);min-width:0;}
+.mini-import-summary-foreign-origin {font-size:10px;color:var(--mini-warn);line-height:1.15;}

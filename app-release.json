@@ -1,6 +1,14 @@
 {
-  "version": "1.7.226",
+  "version": "1.7.227",
   "changelog": [
+    {
+      "version": "1.7.227",
+      "date": "2026-12-22",
+      "title": "Antes y después de las horas en el resumen",
+      "items": [
+        "La columna SA muestra 8 h → 11 h, o 8+3 h → 11 h, solo cuando la jornada cambia. Las filas que no cambian mantienen una única cifra, y las jornadas nuevas indican que no había una marca anterior."
+      ]
+    },
     {
       "version": "1.7.226",
       "date": "2026-12-22",
@@ -943,16 +951,6 @@
         "Todo el personal por revisar aparece en un solo aviso, dividido por Mini y por texto pegado.",
         "Si resuelves a un empleado repetido en otro Mini o en el texto, también queda resuelto allí.",
         "Un empleado recordado que ya no existe en SA se puede volver a crear."
-      ]
-    },
-    {
-      "version": "1.7.92",
-      "date": "2026-10-21",
-      "title": "Obras con nombres claros",
-      "items": [
-        "Evita nombres repetidos al crear o renombrar obras.",
-        "Resuelve coincidencias recibidas de la nube sin cambiar los datos de los empleados.",
-        "Retoma los nombres pendientes desde Ajustes → Proyectos."
       ]
     }
   ]

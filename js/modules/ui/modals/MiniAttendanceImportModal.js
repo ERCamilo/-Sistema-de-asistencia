@@ -9,6 +9,7 @@ import { parseMiniAttendanceReport } from '../../features/attendance/MiniAttenda
 import {
     buildMiniAttendanceApplyPlan,
     getMiniAttendanceDecisionHours,
+    getMiniAttendanceExistingHours,
     confirmMiniAttendanceDraftDate,
     createMiniAttendanceConflictPlan,
     createMiniAttendanceDraft,
@@ -133,6 +134,28 @@ function renderSummaryHours(hours) {
     if (split) display.append(element('span', `+${extra}`, {className:'mini-import-summary-extra'}));
     display.append(document.createTextNode(' h'));
     return display;
+}
+
+function renderSummarySAHours(summary) {
+    if (!summary.hoursChanged) return renderSummaryHours(summary.saHours);
+    const previousLabel = summary.previousHours ? summaryHourSplit(summary.previousHours) : 'Sin marca previa';
+    const origin = summary.foreignPrevious ? 'Otra obra' : 'SA antes';
+    const label = `${origin}: ${previousLabel}. SA después: ${summaryHourSplit(summary.saHours)}.`;
+    const transition = element('span', null, {
+        className:'mini-import-summary-transition', dataset:{miniSummaryTransition:''},
+        role:'group', 'aria-label':label, title:label
+    });
+    const before = element('span', null, { className:'mini-import-summary-before', dataset:{miniSummaryBefore:''} });
+    if (summary.foreignPrevious) before.append(element('small', 'Otra obra', {className:'mini-import-summary-foreign-origin'}));
+    before.append(summary.previousHours ? renderSummaryHours(summary.previousHours) :
+        element('span','—',{'aria-label':'Sin marca previa',title:'Sin marca previa'}));
+    const arrow = element('span', '→', {className:'mini-import-summary-arrow','aria-hidden':'true'});
+    const after = element('span', null, {className:'mini-import-summary-after',dataset:{miniSummaryAfter:''}});
+    after.append(renderSummaryHours(summary.saHours));
+    const next = element('span', null, {className:'mini-import-summary-next'});
+    next.append(arrow,after);
+    transition.append(before,next);
+    return transition;
 }
 
 function actionButton(text, action, disabled = false) {
@@ -6499,6 +6522,14 @@ export class MiniAttendanceImportModal {
             const miniTotal = miniHours.totalHours;
             const saTotal = saHours.totalHours;
             const usingMini = row.decision.action === 'use_imported';
+            const previous = row.forcedPrevious || row.existing;
+            // A tombstone or missing record is not a live previous mark.
+            const previousHours = !previous?.record || previous.record.deletedAt != null ? null
+                : previous.record.present === false ? {normalHours:0,overtimeHours:0,totalHours:0}
+                : getMiniAttendanceExistingHours(previous);
+            const hoursChanged = usingMini && (Boolean(row.forcedWorksite) || !previousHours ||
+                summaryHourNumber(previousHours.normalHours) !== summaryHourNumber(saHours.normalHours) ||
+                summaryHourNumber(previousHours.overtimeHours) !== summaryHourNumber(saHours.overtimeHours));
             const employee = this.employees.find(candidate => candidate.id === row.employeeId);
             const source = row.sourceRows[0] || {};
             const model = resolvedItems.find(item => item.sourceIndexes.some(index => row.sourceIndexes.includes(index)));
@@ -6512,7 +6543,8 @@ export class MiniAttendanceImportModal {
                     : row.decision.manualBase ? `Ajuste manual · Base ${row.decision.manualBase === 'keep_existing' ? 'SA' : this.reviewSourceLabel()}`
                     : usingMini ? `Usar asistencia de ${this.reviewSourceLabel()}`
                     : row.keptIdentical ? 'Coincide · Sin cambios' : 'Conservar registro de SA',
-                miniHours, saHours,
+                miniHours, saHours, previousHours, hoursChanged,
+                foreignPrevious: Boolean(row.forcedWorksite),
                 miniTotal,
                 saTotal,
                 difference: Math.round((saTotal - miniTotal) * 100) / 100
@@ -6566,7 +6598,7 @@ export class MiniAttendanceImportModal {
         );
         content.append(cards, totals);
         if (rowSummaries.some(row => row.model?.employee && row.model.targetPositionOptions.length)) {
-            content.append(element('p', 'Pulsa el empleado en SA para editar sus horas. Cuando hay extras, se muestran normales + extra.', {className:'mini-import-help'}));
+            content.append(element('p', 'Pulsa el empleado en SA para editar sus horas. Las jornadas que cambian muestran antes → después; las extras se indican con +.', {className:'mini-import-help'}));
         }
         if (this.connectedReview && !this.connectedReview.consolidation.fromRevisionesExcel) content.append(this.renderOvertimeMergeOption());
 
@@ -6590,7 +6622,7 @@ export class MiniAttendanceImportModal {
                 summary.employee,
                 summary.decision,
                 renderSummaryHours(summary.miniHours),
-                renderSummaryHours(summary.saHours),
+                renderSummarySAHours(summary),
                 `${summary.difference > 0 ? '+' : ''}${summary.difference} h`
             ].forEach((value, index) => {
                 const cell = element('td', null, {dataset: {label: labels[index]}});

@@ -1,6 +1,7 @@
 // Release logic: pure data and injected IO, without browser globals.
-const APP_VERSION = '1.7.226';
+const APP_VERSION = '1.7.227';
 const FULL_CHANGELOG = [
+    { version: '1.7.227', date: '2026-12-22', title: 'Antes y después de las horas en el resumen', items: ['La columna SA muestra 8 h → 11 h, o 8+3 h → 11 h, solo cuando la jornada cambia. Las filas que no cambian mantienen una única cifra, y las jornadas nuevas indican que no había una marca anterior.'] },
     { version: '1.7.226', date: '2026-12-22', title: 'Desglose de normales y extras en el resumen', items: ['El resumen presenta 8+3 h cuando quedan horas extra separadas y 11 h si todas se guardan como normales. Los totales muestran el desglose cuando corresponde, la diferencia sigue calculándose con las horas totales y las ediciones manuales se reflejan inmediatamente.'] },
     { version: '1.7.225', date: '2026-12-22', title: 'Repartos iguales y progreso por fecha', items: ['En la revisión individual ves la fecha, el día del período y cuántos faltan.', 'Si SA y Revisiones tienen el mismo total, se aplica automáticamente el reparto elegido: todo normal o normales y extras autorizadas según el Excel. Se mantienen los cargos y no se pide elegir nuevamente; los conflictos reales y las ediciones manuales siguen revisándose.'] },
     { version: '1.7.224', date: '2026-12-22', title: 'Avance automático al resumen diario', items: ['Al resolver el último pendiente de un Excel, SA muestra una confirmación breve y abre el resumen sin otro clic. Las jornadas excluidas se distinguen y no se guarda nada hasta aplicar.', 'El historial de versiones se conserva íntegro sin superar el límite del catálogo de actualizaciones de los navegadores anteriores.'] },

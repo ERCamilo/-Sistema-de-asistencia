@@ -450,7 +450,11 @@ window.draw();window.ready=true;
    await page.click(confirm);
    await page.waitForSelector('[data-mini-final-summary]');
    const splitCells=await page.$eval('[data-mini-summary-row="0"]',el=>[el.children[3].textContent,el.children[4].textContent,el.children[5].textContent]);
-   assert.deepEqual(splitCells,merge?['9 h','9 h','0 h']:['8+1 h','8+1 h','0 h']);
+   assert.deepEqual(splitCells,merge?['9 h','8+1 h→9 h','0 h']:['8+1 h','9 h→8+1 h','0 h']);
+   const transition=await page.$eval('[data-mini-summary-row="0"] [data-mini-summary-transition]',el=>{
+    const r=el.getBoundingClientRect(),cell=el.closest('td').getBoundingClientRect();
+    return {fits:r.left>=cell.left-1&&r.right<=cell.right+1,arrow:!!el.querySelector('.mini-import-summary-arrow')};
+   });assert.deepEqual(transition,{fits:true,arrow:true});
    assert.equal(await page.evaluate(()=>window.normalizedWrites.length),0);
    await page.locator('[data-mini-action="apply"]').click();
    await page.waitForFunction(()=>window.normalizedWrites.length===1);

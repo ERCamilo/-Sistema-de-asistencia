@@ -1111,6 +1111,8 @@ test('excepción de obra explícita: cancelar no modifica; confirmar deja nota, 
         expect(applyPlan).not.toHaveBeenCalled();
         host.querySelector('[data-mini-action="accept-automatic"]').click();
         expect(host.textContent).toContain('Forzada · Cambio de obra y nota');
+        const forcedTransition=host.querySelector('[data-mini-summary-row="0"] [data-mini-summary-transition]');
+        expect(forcedTransition.getAttribute('aria-label')).toMatch(/Otra obra: 9 h.*SA después: 11 h/);
         expect(attendance[key]).toBe(foreign);
         await modal.applyCurrentPlan();
         const write=applyPlan.mock.calls[0][0].writes.find(w=>w.key===key);
@@ -1427,9 +1429,9 @@ test.each([true,false])('el resumen presenta el desglose que realmente se guarda
         host.querySelector('[data-mini-action="excel-dates-continue"]').click();
         const row=host.querySelector('[data-mini-summary-row="0"]');
         expect(row.children[3].textContent).toBe(merge?'11 h':'8+3 h');
-        expect(row.children[4].textContent).toBe(merge?'11 h':'8+3 h');
+        expect(row.children[4].textContent).toBe(merge?'8+3 h→11 h':'11 h→8+3 h');
         expect(row.children[5].textContent).toBe('0 h');
-        if(!merge)expect(row.children[4].querySelector('[data-mini-summary-hours]').getAttribute('aria-label')).toMatch(/8 h normales \+ 3 h extra/);
+        if(!merge)expect(row.children[4].querySelector('[data-mini-summary-after] [data-mini-summary-hours]').getAttribute('aria-label')).toMatch(/8 h normales \+ 3 h extra/);
         expect(host.querySelector('[data-mini-final-totals]').textContent).toContain(merge?'SA aplicará 11 h':'SA aplicará 11 h (8+3 h)');
         expect(applyPlan).not.toHaveBeenCalled();
         await modal.applyCurrentPlan();
@@ -1455,10 +1457,53 @@ test('el resumen se actualiza al cambiar manualmente el reparto sin alterar el t
         editor.querySelector('[data-mini-action="confirm-unit"]').click();
         const row=host.querySelector('[data-mini-summary-row="0"]');
         expect(row.children[3].textContent).toBe('11 h');
-        expect(row.children[4].textContent).toBe('8+3 h');
+        expect(row.children[4].textContent).toBe('11 h→8+3 h');
         expect(row.children[5].textContent).toBe('0 h');
         expect(applyPlan).not.toHaveBeenCalled();
         await modal.applyCurrentPlan();
         expect(applyPlan.mock.calls[0][0].writes[0].record).toMatchObject({hoursWorked:8,overtimeHours:3});
+    }finally{cleanup();}
+});
+
+test.each(['use_imported','keep_existing'])('resumen muestra antes→después solo para jornadas que cambian (%s)',async action=>{
+    const scope={enabled:true,projectId:'obra',defaultProjectId:'obra'};
+    const roster=[...employees,{id:'b',number:'040',name:'Benito Demo',positions:['operador']},
+        {id:'c',number:'041',name:'Carmen Demo',positions:['operador']}].map(e=>({...e,projectId:'obra'}));
+    const attendance={
+        ['a-'+first]:{employeeId:'a',date:first,projectId:'obra',present:true,hoursWorked:8,overtimeHours:0,selectedPosition:'operador'},
+        ['b-'+first]:{employeeId:'b',date:first,projectId:'obra',present:true,hoursWorked:14,overtimeHours:0,selectedPosition:'operador'}
+    };
+    const base=fixture({firstHours:[10,0],secondOnFirst:true});
+    const workbook={getWorksheet(name){
+        const sheet=base.getWorksheet(name);
+        const extra=name==='Importar en SA'?['041','Carmen Demo',6,null,'c']:['c','041',first,6,0];
+        return {...sheet,rowCount:sheet.rowCount+1,getCell:(r,c)=>r===sheet.rowCount+1?{value:extra[c-1]??null}:sheet.getCell(r,c)};
+    }};
+    const {host,modal,applyPlan,cleanup}=setupExcelModal(attendance,{entityScope:scope,guardRevisionesExcel:async()=>({employees:roster,positions})},workbook);
+    try{
+        await modal.openRevisionesExcel(excelFile);
+        host.querySelector('[data-mini-action="excel-dates-continue"]').click();
+        host.querySelector('[data-mini-action="accept-automatic"]').click();
+        host.querySelector('[data-mini-attendance-source][value="'+action+'"]').click();
+        host.querySelector('[data-mini-action="confirm-unit"]').click();
+        expect(modal.reviewStep).toBe('summary');
+        const a=host.querySelector('[data-mini-summary-row="0"]').children[4];
+        const b=host.querySelector('[data-mini-summary-row="1"]').children[4];
+        const c=host.querySelector('[data-mini-summary-row="2"]').children[4];
+        if(action==='use_imported'){
+            expect(a.textContent).toBe('8 h→10 h');
+            expect(a.querySelector('[data-mini-summary-transition]').getAttribute('aria-label')).toBe('SA antes: 8 h. SA después: 10 h.');
+        }else{
+            expect(a.textContent).toBe('8 h');
+            expect(a.querySelector('[data-mini-summary-transition]')).toBeNull();
+        }
+        expect(b.textContent).toBe('14 h');
+        expect(b.querySelector('[data-mini-summary-transition]')).toBeNull();
+        expect(c.textContent).toBe('—→6 h');
+        expect(c.querySelector('[data-mini-summary-transition]').getAttribute('aria-label')).toMatch(/Sin marca previa.*6 h/);
+        expect(applyPlan).not.toHaveBeenCalled();
+        await modal.applyCurrentPlan();
+        expect(applyPlan.mock.calls[0][0].writes.map(w=>w.key).sort())
+            .toEqual(action==='use_imported'?['a-'+first,'c-'+first]:['c-'+first]);
     }finally{cleanup();}
 });
