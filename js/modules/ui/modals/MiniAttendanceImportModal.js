@@ -817,7 +817,7 @@ export class MiniAttendanceImportModal {
         let next = createMiniAttendanceConflictPlan(this.draft, toRaw(this.attendance), {
             positions: toRaw(this.positions),
             canKeepIdenticalRevisiones: excel ? record => entityInScope(record, this.entityScope) : null,
-            normalizeEqualRevisiones: !!excel && this.connectedReview.consolidation.sumRevisionesOvertime === true,
+            normalizeEqualRevisiones: !!excel,
             revisionesForceApprovals: excel ? this.connectedReview.forceApprovals : null,
             revisionesScope: excel ? this.entityScope : null
         });
@@ -1356,7 +1356,7 @@ export class MiniAttendanceImportModal {
             });
             const plan = createMiniAttendanceConflictPlan(draft, attendance, {
                 positions, canKeepIdenticalRevisiones: record => entityInScope(record, this.entityScope),
-                normalizeEqualRevisiones: consolidation.sumRevisionesOvertime === true
+                normalizeEqualRevisiones: true
             });
             const view = buildMiniAttendanceReviewViewModel({ draft, conflictPlan: plan, employees, positions });
             const safe = new Set(view.safeBulkSourceIndexes);
@@ -5725,7 +5725,9 @@ export class MiniAttendanceImportModal {
         const identicalCount = this.conflictPlan.rows.filter(row => row.keptIdentical && row.decision.action === 'keep_existing').length;
         if (identicalCount) content.append(element('p', `Coinciden con SA y no se modificarán: ${identicalCount}.`, { className: 'mini-import-help' }));
         const normalizedCount = this.conflictPlan.rows.filter(row => row.autoNormalizedEqualTotal).length;
-        if (normalizedCount) content.append(element('p', `Mismo total: se convertirán automáticamente las extras a normales en ${normalizedCount} jornadas.`, { className: 'mini-import-help' }));
+        if (normalizedCount) content.append(element('p',
+            `Mismo total: ${normalizedCount} jornadas se ajustarán automáticamente ${this.connectedReview?.consolidation.sumRevisionesOvertime === true ? 'a horas normales' : 'al desglose de Revisiones'}.`,
+            { className: 'mini-import-help' }));
 
         const execCard = element('div', null, {
             className: 'mini-import-executive-card',
@@ -6111,7 +6113,7 @@ export class MiniAttendanceImportModal {
             body.append(row);
         });
         table.append(head, body);
-        const bulkItems = items.filter(item => item.existingBreakdown.length > 0);
+        const bulkItems = (this.connectedReview?.consolidation.fromRevisionesExcel ? pendingItems : items).filter(item => item.existingBreakdown.length > 0);
         if (bulkItems.length) {
             const bulkActions = element('div', null, {
                 className: 'mini-import-attention-bulk',
@@ -6152,6 +6154,13 @@ export class MiniAttendanceImportModal {
 
     renderAttentionHoursChoice(item) {
         const miniTotal = item.allocation.normalHours + item.allocation.overtimeHours;
+        if (this.connectedReview?.consolidation.fromRevisionesExcel && item.autoNormalizedEqualTotal) {
+            return element('span', `Automático · ${item.appliedAllocation.normalHours} normales + ${item.appliedAllocation.overtimeHours} extra`,
+                {className:'mini-import-manual-inline',dataset:{miniAutoNormalized:''}});
+        }
+        if (this.connectedReview?.consolidation.fromRevisionesExcel && item.keptIdentical) {
+            return element('span', `Coincide · ${miniTotal} h · Sin cambios`);
+        }
         if (item.foreignWorksite) return element('span', `${miniTotal} h de Revisiones · Bloqueada por obra`);
         if (!item.existingBreakdown.length) {
             return element('span', `${miniTotal} h de ${this.reviewSourceLabel()}`);
@@ -6197,7 +6206,7 @@ export class MiniAttendanceImportModal {
     }
 
     chooseAllAttentionSources(items, action) {
-        const candidates = items.filter(item => item.existingBreakdown.length > 0);
+        const candidates = items.filter(item => item.existingBreakdown.length > 0 && !item.autoNormalizedEqualTotal && !item.keptIdentical);
         if (!candidates.length) return;
         if (action === 'use_imported') {
             candidates.forEach(item => item.sourceIndexes.forEach(sourceIndex => {
@@ -6242,14 +6251,20 @@ export class MiniAttendanceImportModal {
         const currentIndex = this.reviewPageIndex;
         const currentItem = visibleItems[currentIndex];
 
-        section.append(renderTopbar(
+        const review = this.connectedReview;
+        const excelDay = review?.consolidation.fromRevisionesExcel && this.connectedReviewDate();
+        const topbar = renderTopbar(
             3,
             4,
             this.individualReviewMode === 'single' ? 'Modificar asistencia' : 'Resolución de pendientes',
             visibleItems.length ? `Empleado ${currentIndex + 1} de ${visibleItems.length}` : '',
             'CONFLICTOS',
-            () => this.close()
-        ));
+            () => this.close(),
+            excelDay ? {centerDate:displayDate(excelDay),
+                dayText:`Día ${review.index+1}/${review.dates.length} · ${this.connectedReviewRemainingDates().length} ${this.connectedReviewRemainingDates().length === 1 ? 'día restante' : 'días restantes'}`} : null
+        );
+        if (excelDay) topbar.classList.add('has-excel-day');
+        section.append(topbar);
 
         const summary = element('p', null, {
             className: 'mini-import-review-summary-line',
@@ -6470,7 +6485,7 @@ export class MiniAttendanceImportModal {
                 employee: employee
                     ? `${employee.number ?? ''} · ${employee.name ?? ''}`
                     : row.employeeId,
-                decision: row.forcedWorksite ? 'Forzada · Cambio de obra y nota' : row.autoNormalizedEqualTotal ? 'Mismo total · Extras a normales'
+                decision: row.forcedWorksite ? 'Forzada · Cambio de obra y nota' : row.autoNormalizedEqualTotal ? (row.normalizationMode === 'split' ? 'Mismo total · Reparto de Revisiones' : 'Mismo total · Extras a normales')
                     : row.decision.manualBase ? `Ajuste manual · Base ${row.decision.manualBase === 'keep_existing' ? 'SA' : this.reviewSourceLabel()}`
                     : usingMini ? `Usar asistencia de ${this.reviewSourceLabel()}`
                     : row.keptIdentical ? 'Coincide · Sin cambios' : 'Conservar registro de SA',
@@ -7322,8 +7337,11 @@ export class MiniAttendanceImportModal {
                 : duplicateHourTotals.length > 1 && !selectedMiniBaseAllocation
                 ? `Mini: ${duplicateHourTotals.join(' / ')} h · SA: ${saTotal} h · ` +
                     'Elige una base'
-                : `${this.reviewSourceLabel()}: ${miniTotal} h · SA: ${saTotal} h · ` +
-                    `Diferencia: ${difference > 0 ? '+' : ''}${difference} h`;
+                : this.connectedReview?.consolidation.fromRevisionesExcel
+                    ? `Revisiones: ${miniTotal} h · SA actual: ${existingTotalHours} h · ` +
+                        `Diferencia: ${Math.round((existingTotalHours-miniTotal)*100)/100} h · SA aplicará: ${saTotal} h`
+                    : `${this.reviewSourceLabel()}: ${miniTotal} h · SA: ${saTotal} h · ` +
+                        `Diferencia: ${difference > 0 ? '+' : ''}${difference} h`;
             localHours.dataset.miniHoursComparison = '';
             const activeNames = allocations.map(allocation =>
                 this.positionName(allocation.positionId)

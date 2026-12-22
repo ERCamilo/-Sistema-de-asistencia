@@ -383,6 +383,8 @@ export function buildMiniAttendanceReviewViewModel({
             })),
             decision: row.decision ? { ...row.decision } : null,
             ...(row.foreignExisting ? { foreignWorksite: true } : {}),
+            ...(row.autoNormalizedEqualTotal ? {autoNormalizedEqualTotal:true,normalizationMode:row.normalizationMode} : {}),
+            ...(row.keptIdentical ? {keptIdentical:true} : {}),
             ...(row.normalizationReviewReason ? { normalizationReviewReason: row.normalizationReviewReason } : {}),
             targetPositionId: row.targetPositionId || null,
             rememberedMatch: matchStatuses.includes('remembered_match'),

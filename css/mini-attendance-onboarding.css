@@ -4695,3 +4695,29 @@
 @media (prefers-reduced-motion: reduce) {
     .mini-import-day-completion-card {animation:none;}
 }
+
+/* Fecha y avance del período en la resolución individual, visibles también en móvil. */
+.mini-import-individual-review .mini-import-topbar.has-excel-day .mini-import-topbar-center {
+    min-width: max-content;
+    flex-shrink: 0;
+}
+@media (max-width: 560px) {
+    .mini-import-individual-review .mini-import-topbar.has-excel-day {
+        display: grid;
+        grid-template-columns: minmax(0,1fr) auto;
+        gap: 6px 10px;
+    }
+    .mini-import-individual-review .mini-import-topbar.has-excel-day .mini-import-topbar-center {
+        grid-row: 2;
+        grid-column: 1 / -1;
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        gap: 10px;
+        padding: 4px 0;
+    }
+    .mini-import-individual-review .mini-import-topbar.has-excel-day .mini-import-topbar-right {
+        grid-row: 1;
+        grid-column: 2;
+    }
+}

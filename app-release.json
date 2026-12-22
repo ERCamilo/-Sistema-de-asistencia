@@ -1,6 +1,15 @@
 {
-  "version": "1.7.224",
+  "version": "1.7.225",
   "changelog": [
+    {
+      "version": "1.7.225",
+      "date": "2026-12-22",
+      "title": "Repartos iguales y progreso por fecha",
+      "items": [
+        "En la revisión individual ves la fecha, el día del período y cuántos faltan.",
+        "Si SA y Revisiones tienen el mismo total, se aplica automáticamente el reparto elegido: todo normal o normales y extras autorizadas según el Excel. Se mantienen los cargos y no se pide elegir nuevamente; los conflictos reales y las ediciones manuales siguen revisándose."
+      ]
+    },
     {
       "version": "1.7.224",
       "date": "2026-12-22",
@@ -946,16 +955,6 @@
         "Vuelve a recibir avisos de actualización y consultar las novedades de cada entrega.",
         "Importa empleados y salarios diarios desde los reportes de Mini y WhatsApp.",
         "Mejoras en el historial de préstamos y al restaurar respaldos en otro dispositivo."
-      ]
-    },
-    {
-      "version": "1.7.90",
-      "date": "2026-10-20",
-      "title": "Novedades y actualizaciones a tu ritmo",
-      "items": [
-        "Consulta las mejoras de cada versión desde Ajustes.",
-        "Elige cuándo actualizar sin interrumpir tu trabajo.",
-        "Busca actualizaciones y revisa sus novedades antes de instalarlas."
       ]
     }
   ]

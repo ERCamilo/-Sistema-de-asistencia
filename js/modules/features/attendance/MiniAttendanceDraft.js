@@ -557,6 +557,7 @@ export function createMiniAttendanceDraftFromConsolidatedDay({
         revision: 1,
         origin: 'connected',
         preserveHourSplit,
+        sumRevisionesOvertime,
         parsed,
         proposedDate: date,
         ...inspectDate(parsed, date, true),
@@ -858,7 +859,8 @@ export function createMiniAttendanceConflictPlan(draft, attendance = {}, { posit
             validAmount(part.hours) && validAmount(part.overtimeHours ?? 0));
         const effectiveNormal = breakdownAmountsValid ? breakdown.reduce((sum, part) => sum + part.hours, 0) : NaN;
         const effectiveExtra = breakdownAmountsValid ? breakdown.reduce((sum, part) => sum + (part.overtimeHours ?? 0), 0) : NaN;
-        const equalDisplayedTotal = imported.overtimeHours === 0 && sameHours(effectiveNormal + effectiveExtra, 0);
+        const equalDisplayedTotal = Number.isFinite(effectiveNormal + effectiveExtra) &&
+            Math.abs(effectiveNormal + effectiveExtra - imported.normalHours - imported.overtimeHours) < 0.001;
         const matchingWorksite = record && canKeepIdenticalRevisiones?.(record);
         const matchingIdentity = record && (!record.employeeId || record.employeeId === employeeId) &&
             (!record.date || record.date === draft.confirmedDate);
@@ -881,9 +883,17 @@ export function createMiniAttendanceConflictPlan(draft, attendance = {}, { posit
             : !knownBreakdown ? 'Hay un cargo histórico desconocido, duplicado o una distribución de horas inválida.'
             : null;
         const autoNormalizedEqualTotal = Boolean(wantsNormalization && !normalizationReviewReason);
+        // When the user just chose a different destination identity, preselect
+        // the configured equal-total split but keep the identity confirmation
+        // pending. Never silently approve a newly associated employee.
+        const suggestedEqualTotal = Boolean(normalizeEqualRevisiones && record && equalDisplayedTotal &&
+            !keptIdentical && representative.match.status === 'confirmed' && !representative.approved &&
+            group.length === 1 && draftBlockers.length === 0 && matchingWorksite && matchingIdentity &&
+            record.present === true && record.deletedAt == null && knownBreakdown &&
+            breakdown.every(part => positionIds.includes(part.positionId)));
         // Preserve the primary selected position when it is present in the
         // authoritative breakdown, but tolerate a missing/stale cache pointer.
-        const orderedBreakdown = autoNormalizedEqualTotal
+        const orderedBreakdown = (autoNormalizedEqualTotal || suggestedEqualTotal)
             ? [...breakdown].sort((a, b) => Number(b.positionId === record.selectedPosition) - Number(a.positionId === record.selectedPosition))
             : breakdown;
         // Mini >= 2.15: day position from WhatsApp " _Position_" or P2P rows.
@@ -894,11 +904,19 @@ export function createMiniAttendanceConflictPlan(draft, attendance = {}, { posit
             name: representative.sourceRow?.rawPosition || null
         });
         const defaultPositionId = reportedPositionId || (positionIds.length === 1 ? positionIds[0] : null);
-        const positionAllocations = autoNormalizedEqualTotal ? orderedBreakdown.map(part => ({
-            positionId: part.positionId,
-            normalHours: part.hours + (part.overtimeHours ?? 0),
-            overtimeHours: 0
-        })) : defaultPositionId ? [{
+        // Maintain each historical cargo's own total. In split mode, keep its
+        // existing split wherever possible and convert only the difference in
+        // normal/extra hours required by the reviewed Excel, primary cargo first.
+        let normalDelta = imported.normalHours - effectiveNormal;
+        const positionAllocations = (autoNormalizedEqualTotal || suggestedEqualTotal) ? orderedBreakdown.map(part => {
+            const normal = part.hours;
+            const extra = part.overtimeHours ?? 0;
+            if (imported.overtimeHours === 0) return { positionId:part.positionId, normalHours:normal + extra, overtimeHours:0 };
+            const shift = normalDelta > 0 ? Math.min(normalDelta, extra) : Math.max(normalDelta, -normal);
+            normalDelta -= shift;
+            const clean = value => Math.abs(value) < 1e-9 ? 0 : Math.round(value * 1e9) / 1e9;
+            return {positionId:part.positionId, normalHours:clean(normal + shift), overtimeHours:clean(extra - shift)};
+        }) : defaultPositionId ? [{
             positionId: defaultPositionId,
             normalHours: imported.normalHours,
             overtimeHours: imported.overtimeHours
@@ -918,10 +936,11 @@ export function createMiniAttendanceConflictPlan(draft, attendance = {}, { posit
             ...(foreignExisting ? { foreignExisting } : {}),
             ...(forcedWorksite ? { forcedWorksite: cloneValue(forcedWorksite), forcedPrevious: foreignProjection } : {}),
             ...(keptIdentical ? { keptIdentical } : {}),
-            ...(autoNormalizedEqualTotal ? { autoNormalizedEqualTotal } : {}),
+            ...(autoNormalizedEqualTotal ? { autoNormalizedEqualTotal, normalizationMode: draft.sumRevisionesOvertime ? 'combined' : 'split' } : {}),
             ...(normalizationReviewReason ? { normalizationReviewReason } : {}),
             decision: autoNormalizedEqualTotal
                 ? { action: 'use_imported', acknowledged: true, collapseAcknowledged: true }
+                : suggestedEqualTotal ? { action: 'use_imported', acknowledged: false }
                 : existing ? { action: 'keep_existing', acknowledged: keptIdentical }
                     : { action: 'use_imported', acknowledged: !forcedWorksite },
             targetPositionId: positionAllocations[0]?.positionId ?? defaultPositionId,
@@ -1045,7 +1064,7 @@ function importedRecord(row, date, { mergeOvertimeIntoNormal = false, source = '
                 ...(row.existing ? { previousSA: { normalHours: existing.hoursWorked ?? null, overtimeHours: existing.overtimeHours ?? 0 } } : {})
             } : {}),
             ...(row.autoNormalizedEqualTotal ? {
-                normalization: 'equal-total-to-normal',
+                normalization: row.normalizationMode === 'split' ? 'equal-total-to-split' : 'equal-total-to-normal',
                 previousSA: { normalHours: existing.hoursWorked ?? null, overtimeHours: existing.overtimeHours ?? 0 },
                 previousSAByPosition: {
                     normalHours: row.existing.breakdown.reduce((sum, part) => sum + part.hours, 0),

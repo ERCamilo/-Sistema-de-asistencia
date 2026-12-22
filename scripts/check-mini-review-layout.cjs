@@ -62,6 +62,22 @@ window.drawExcelDetail=(count=20)=>{
   confirmImportDates:()=>true,applyPlan:async plan=>({appliedCount:plan.writes.length,keptCount:plan.keptKeys.length})});
  window.modal=modal;window.completedDayWrites=0;modal.applyPlan=async plan=>{window.completedDayWrites+=plan.writes.length;return {appliedCount:plan.writes.length,keptCount:plan.keptKeys.length};};modal.open();modal.prepareRevisionesDateSelection({fromRevisionesExcel:true,sourceProjectId:project,saProjectId:project,items,sumRevisionesOvertime:true});
 };
+window.drawExcelNormalize=(merge)=>{
+ window.modal?.close();
+ const scope={enabled:true,projectId:project,defaultProjectId:project}, dates=[date,'2026-10-22'];
+ const attendance={
+   ['emp-0-'+date]:{employeeId:'emp-0',date,projectId:project,hoursWorked:merge?8:9,overtimeHours:merge?1:0,present:true,selectedPosition:'pos'},
+   ['emp-1-'+date]:{employeeId:'emp-1',date,projectId:project,hoursWorked:8,overtimeHours:0,present:true,selectedPosition:'pos'}
+ };
+ const items=[[0,0,8,1],[1,0,9,0],[1,1,9,0]].map(([i,d,n,e])=>({
+   id:'normal-'+i+'-'+d,saEmployeeId:'emp-'+i,displayNumber:String(i+1),displayName:employees[i].name,workDate:dates[d],normalHours:n,overtimeHours:e,sources:[]
+ }));
+ window.normalizedWrites=[];
+ const modal=new MiniAttendanceImportModal({employees,positions,attendance,saProjectId:project,entityScope:scope,
+   importMode:'document',proposedDate:date,guardRevisionesExcel:async()=>({employees,positions}),confirmImportDates:()=>true,
+   applyPlan:async plan=>{window.normalizedWrites.push(...plan.writes);return {appliedCount:plan.writes.length,keptCount:plan.keptKeys.length};}});
+ window.modal=modal;modal.open();modal.prepareRevisionesDateSelection({fromRevisionesExcel:true,sourceProjectId:project,saProjectId:project,items,sumRevisionesOvertime:merge});
+};
 window.draw();window.ready=true;
 </script></body></html>`;
 (async()=>{
@@ -413,6 +429,33 @@ window.draw();window.ready=true;
    assert.ok(await page.$('[data-mini-final-summary]'));
    assert.equal(await page.evaluate(()=>window.completedDayWrites),0);
    console.log('PASS '+width+'px: último pendiente, confirmación breve, resumen automático y sin escrituras');
+  }
+  for(const [width,merge] of [[1024,true],[390,false]]) {
+   phase='reparto automático y fecha '+width+'px';
+   await page.setViewport({width,height:830});await page.evaluate(merge=>window.drawExcelNormalize(merge),merge);
+   await page.waitForFunction(()=>document.querySelectorAll('.mini-attendance-review-overlay').length===1);
+   await page.locator('[data-mini-action="excel-dates-continue"]').click();
+   assert.equal(await page.evaluate(()=>window.modal.conflictPlan.rows[0].autoNormalizedEqualTotal),true);
+   await page.locator('[data-mini-action="accept-automatic"]').click();
+   assert.equal(await page.$eval('[data-mini-topbar-date]',el=>el.innerText),'21/10/2026');
+   assert.match(await page.$eval('[data-mini-topbar-day]',el=>el.innerText),/Día 1\/2 · 1 día restante/);
+   const geometry=await page.$eval('[data-mini-topbar-workdate]',el=>{
+    const r=el.getBoundingClientRect(),s=el.closest('.mini-attendance-review-shell').getBoundingClientRect();
+    return r.width>0&&r.height>0&&r.left>=s.left-1&&r.right<=s.right+1;
+   });assert.equal(geometry,true);
+   assert.match(await page.$eval('[data-mini-hours-comparison]',el=>el.innerText),/Revisiones: 9 h · SA actual: 8 h/);
+   const confirm='[data-mini-action="confirm-unit"]';
+   await page.$eval(confirm,el=>el.scrollIntoView({block:'center',inline:'nearest'}));
+   await page.waitForFunction(sel=>{const el=window.modal.host.querySelector(sel);if(!el||el.disabled)return false;const r=el.getBoundingClientRect();return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));},{timeout:10000},confirm);
+   await page.click(confirm);
+   await page.waitForSelector('[data-mini-final-summary]');
+   assert.equal(await page.evaluate(()=>window.normalizedWrites.length),0);
+   await page.locator('[data-mini-action="apply"]').click();
+   await page.waitForFunction(()=>window.normalizedWrites.length===1);
+   const write=await page.evaluate(()=>window.normalizedWrites[0]);
+   assert.equal(write.record.hoursWorked,merge?9:8);assert.equal(write.record.overtimeHours,merge?0:1);
+   assert.equal(write.record.miniImportAudit.normalization,merge?'equal-total-to-normal':'equal-total-to-split');
+   console.log('PASS '+width+'px: fecha y día, igual total automático '+(merge?'combinado':'separado'));
   }
   assert.deepEqual(errors,[],'Errores de ejecución');
  } finally {await browser?.close();await new Promise(resolve=>server.close(resolve));}
