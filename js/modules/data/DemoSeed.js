@@ -111,3 +111,48 @@ export function getDemoSeed(options = {}) {
         }
     };
 }
+
+export const DEMO_EMPLOYEE_IDS = new Set([
+    'emp-001',
+    'emp-002',
+    'emp-003',
+    'emp-004',
+    'emp-005'
+]);
+
+export function isDemoEmployeeId(id) {
+    const clean = typeof id === 'string' ? id.trim() : '';
+    return Boolean(clean && (DEMO_EMPLOYEE_IDS.has(clean) || clean.startsWith('emp-conflict-')));
+}
+
+/**
+ * Guardia anti-mezcla: impide cargar datos demo cuando hay una sesión activa
+ * o cuando ya existen empleados u obras reales en este dispositivo.
+ */
+export function assertSafeToLoadDemoData({
+    hasSession = false,
+    existingEmployees = [],
+    existingProjects = []
+} = {}) {
+    if (hasSession) {
+        const err = new Error('No se pueden cargar datos de prueba mientras hay una sesión iniciada. Cierra sesión primero para no mezclar datos reales con demo.');
+        err.code = 'DEMO_BLOCKED_ACTIVE_SESSION';
+        throw err;
+    }
+
+    const projects = Array.isArray(existingProjects) ? existingProjects : [];
+    if (projects.length > 0) {
+        const err = new Error('No se pueden cargar datos de prueba porque ya existen obras en este dispositivo. Usa una instalación limpia para probar la demo.');
+        err.code = 'DEMO_BLOCKED_EXISTING_PROJECTS';
+        throw err;
+    }
+
+    const employees = Array.isArray(existingEmployees) ? existingEmployees : [];
+    const hasRealEmployee = employees.some((emp) => emp && !isDemoEmployeeId(emp.id));
+    if (hasRealEmployee) {
+        const err = new Error('No se pueden cargar datos de prueba porque ya existen empleados reales en este dispositivo.');
+        err.code = 'DEMO_BLOCKED_EXISTING_DATA';
+        throw err;
+    }
+    return true;
+}
