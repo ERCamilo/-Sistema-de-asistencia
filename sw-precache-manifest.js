@@ -308,6 +308,7 @@ self.SW_PRECACHE_MANIFEST = [
     "./js/modules/features/projects/ProjectMergeDirection.js",
     "./js/modules/features/projects/ProjectMergePlan.js",
     "./js/modules/features/projects/ProjectMergeService.js",
+    "./js/modules/features/projects/ProjectMissingClosuresImport.js",
     "./js/modules/features/projects/ProjectNameConflictUI.js",
     "./js/modules/features/projects/ProjectNameConflicts.js",
     "./js/modules/features/projects/ProjectNames.js",

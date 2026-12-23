@@ -1,6 +1,7 @@
 // Release logic: pure data and injected IO, without browser globals.
-const APP_VERSION = '1.7.234';
+const APP_VERSION = '1.7.235';
 const FULL_CHANGELOG = [
+    { version: '1.7.235', date: '2026-12-23', title: 'Importar solo cierres faltantes desde Multiobra', items: ['En la resolución de errores de Multiobra (grupo Cierres de nómina), ahora puedes pulsar «Importar cierres faltantes desde respaldo (.json / .json.gz)» para recuperar únicamente los cierres ausentes con vista previa y confirmación.', 'No sobrescribe cierres existentes ni modifica empleados, asistencias ni Caja Chica.'] },
     { version: '1.7.234', date: '2026-12-23', title: 'Registro de origen en obras y respaldos', items: ['Guarda el identificador persistente del dispositivo y los datos básicos de cuenta (si hay sesión iniciada) al crear una obra nueva y al generar cada respaldo.', 'El manifiesto del respaldo también incluye la versión de SA que lo generó para facilitar comparaciones y diagnósticos.'] },
     { version: '1.7.232', date: '2026-12-23', title: 'Respaldos .json.gz también en el inicio', items: ['Al restaurar un respaldo desde la pantalla de inicio (onboarding), el selector de archivos ahora acepta tanto .json como .json.gz.'] },
     { version: '1.7.231', date: '2026-12-23', title: 'Cargar faltantes de Caja Chica al respaldar', items: ['Cuando faltan periodos de Caja Chica por verificar al descargar un respaldo, ahora puedes elegir «Cargar faltantes y respaldar» para sincronizarlos en lote desde la misma ventana sin abrir cada periodo manualmente.', 'Mantiene las opciones «Descargar copia parcial» y «Cancelar», respetando la sesión activa y los bloqueos de restauración pendiente.'] },

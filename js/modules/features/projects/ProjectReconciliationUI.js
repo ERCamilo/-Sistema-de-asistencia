@@ -2,6 +2,8 @@ import { reviewFinancialPlanRepair } from './ProjectFinancialPlanRepair.js';
 import { diagnoseExtendedProjectData } from './ProjectExtendedDiagnostics.js';
 import { recoveredClosureSources } from './ProjectFinancialRecovery.js';
 import { saveHistoricalClosureRecovery } from './ProjectHistoricalClosureRecovery.js';
+import { findMissingClosuresFromBackup, importMissingClosuresOnly } from './ProjectMissingClosuresImport.js';
+import { decodeBackupFileBytes } from '../../services/SnapshotCodec.js';
 import indexedDBService from '../../services/IndexedDBService.js';
 import { state, invalidateAllStats, buildAttendanceIndex } from '../../core/AppState.js';
 import { eventBus } from '../../core/Events.js';
@@ -1583,6 +1585,80 @@ async function verifyConfigOrigin(projectId) {
     }
 }
 
+async function importMissingClosuresFromFile() {
+    if (modalState.busy) return;
+    if (typeof document === 'undefined') return;
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.json,.gz,.json.gz,application/gzip,application/json';
+    input.style.display = 'none';
+    document.body.appendChild(input);
+
+    input.addEventListener('change', async () => {
+        const file = input.files?.[0];
+        input.remove();
+        if (!file) return;
+        const startedFromModal = activeModal;
+        const startedFromState = modalState;
+        startedFromState.busy = true;
+        rerenderModal();
+        try {
+            const buffer = await file.arrayBuffer();
+            const { text } = await decodeBackupFileBytes(buffer);
+            const backupData = JSON.parse(text);
+            const { missingClosures, skippedCount, totalInBackup } = findMissingClosuresFromBackup({
+                backupData,
+                existingClosures: snapshot.payrollClosures || []
+            });
+            if (!totalInBackup) {
+                await Modal.alert({
+                    title: 'Sin cierres en el respaldo',
+                    message: 'El archivo seleccionado no contiene cierres de nómina.'
+                });
+                return;
+            }
+            if (!missingClosures.length) {
+                await Modal.alert({
+                    title: 'Sin cierres faltantes',
+                    message: `Todos los cierres del respaldo (${skippedCount}) ya existen en este dispositivo.`
+                });
+                return;
+            }
+            const summaryLines = missingClosures.slice(0, 8).map((c) =>
+                `• ${c.id} (${c.projectId || 'sin obra'} · ${c.periodStart} → ${c.periodEnd} · ${c.status})`
+            );
+            if (missingClosures.length > 8) {
+                summaryLines.push(`… y ${missingClosures.length - 8} cierre(s) más.`);
+            }
+            const proceed = await Modal.confirm({
+                title: `Importar ${missingClosures.length} cierre(s) faltante(s)`,
+                message: `${summaryLines.join('\n')}\n\nSe omitirán ${skippedCount} cierre(s) que ya existen. No se modificarán empleados, asistencias ni Caja Chica.`,
+                confirmText: 'Importar cierres',
+                cancelText: 'Cancelar'
+            });
+            if (!proceed) return;
+
+            const result = await importMissingClosuresOnly({
+                db: indexedDBService,
+                closuresToImport: missingClosures
+            });
+            await refreshProjectReconciliationSnapshot();
+            if (activeModal === startedFromModal && modalState === startedFromState) {
+                modalState.message = `✅ Se importaron ${result.importedCount} cierre(s) faltante(s). Se omitieron ${result.skippedCount + skippedCount} existente(s).`;
+            }
+        } catch (error) {
+            await Modal.alert({
+                title: 'No se pudieron importar cierres',
+                message: error?.message || 'Error al leer el respaldo seleccionado.'
+            });
+        } finally {
+            startedFromState.busy = false;
+            if (activeModal === startedFromModal && modalState === startedFromState) rerenderModal();
+        }
+    });
+    input.click();
+}
+
 function renderExtendedDiagnostics() {
     const groups = [
         ['payments', 'Pagos de préstamos', 'Conserva los importes y abonos. Comprueba la obra original y el cierre antes de modificar cualquier vínculo.'],
@@ -1601,7 +1677,11 @@ function renderExtendedDiagnostics() {
             const rows = snapshot.diagnosticIssues.filter(issue => issue.kind === kind);
             if (!rows.length) return '';
             return '<details class="r07-wizard-details" data-r07-diagnostic-group="' + escapeHTML(kind) + '"><summary>' + rows.length + ' · ' + title + '</summary>'
-                + '<p>' + hint + '</p><ul>' + rows.map(row => '<li data-r07-diagnostic-key="'
+                + '<p>' + hint + '</p>'
+                + (kind === 'closures'
+                    ? '<div style="margin:0 0 10px;"><button type="button" class="btn-secondary r07-recon-note-action" data-r07-action="import-missing-closures">Importar cierres faltantes desde respaldo (.json / .json.gz)</button></div>'
+                    : '')
+                + '<ul>' + rows.map(row => '<li data-r07-diagnostic-key="'
                     + escapeHTML(row.key) + '"><strong>' + escapeHTML(row.label)
                     + '</strong> · <span data-r07-diagnostic-status="' + escapeHTML(classifyProjectDiagnosticIssue(row).status) + '">'
                     + escapeHTML(classifyProjectDiagnosticIssue(row).label) + '</span> · '
@@ -2303,6 +2383,7 @@ function handleClick(event) {
     if (modalState.busy && action !== 'close' && action !== 'share-diagnostics') return;
     if (action === 'share-diagnostics') return shareReconciliationDiagnostic();
     if (action === 'verify-config-origin') return verifyConfigOrigin(target.dataset.r07ConfigOriginId);
+    if (action === 'import-missing-closures') return importMissingClosuresFromFile();
     if (action === 'result-exit') return closeProjectReconciliation();
     if (action === 'result-confirm-cancel') {
         modalState.outcomeConfirm = null;
