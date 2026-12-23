@@ -13,13 +13,20 @@
  * 1. Tamaños (raw, compacto, gzip nivel 6) y porcentaje de ahorro.
  * 2. Conteos por sección y metadatos de `backupManifest` / `pettyCashCoverage`.
  * 3. Inconsistencias de obra según regla #526 (1 empleado = 1 sola obra):
- *    asistencias, cierres y préstamos/abonos con `projectId` distinto al del empleado.
- * 4. Duplicación de `payrollPreviewFingerprint` (#527 Parte B): copias, valores únicos y bytes.
+ *    asistencias, cierres y préstamos/abonos con `projectId` distinto al del empleado,
+ *    más referencias a obras inexistentes en `projects[]`.
+ * 4. Cierres ausentes referenciados por pagos de préstamos.
+ * 5. Posibles registros del seed de demo (`DemoSeed.js`).
+ * 6. Duplicación de `payrollPreviewFingerprint` (#527 Parte B): copias, valores únicos y bytes.
  */
 
 import fs from 'node:fs';
 import zlib from 'node:zlib';
 import path from 'node:path';
+
+const DEMO_EMPLOYEE_IDS = new Set(['emp-001', 'emp-002', 'emp-003', 'emp-004', 'emp-005']);
+const DEMO_POSITION_IDS = new Set(['pos-albanil', 'pos-carpintero', 'pos-ayudante', 'pos-gerente']);
+const DEMO_LEADER_IDS = new Set(['lead-001']);
 
 const args = process.argv.slice(2);
 const asJson = args.includes('--json');
@@ -95,7 +102,9 @@ function analyzeBackup(parsed, rawBuf, plainText) {
         : {};
     const attendanceEntries = Object.entries(attendanceObj);
     const payrollClosures = Array.isArray(data.payrollClosures) ? data.payrollClosures : [];
+    const closureIdSet = new Set(payrollClosures.map((c) => c?.id).filter(Boolean).map(String));
     const projects = Array.isArray(data.projects) ? data.projects : [];
+    const projectIdSet = new Set(projects.map((p) => p?.id).filter(Boolean).map(String));
     const pettyCash = data.pettyCash && typeof data.pettyCash === 'object' ? data.pettyCash : null;
 
     // Mapa canónico: 1 empleado = 1 sola obra (#526)
@@ -114,10 +123,18 @@ function analyzeBackup(parsed, rawBuf, plainText) {
 
     const attendanceMismatches = [];
     const attendanceOrphanEmployees = [];
+    const unknownProjectCounts = new Map();
+    const recordUnknownProject = (pid) => {
+        if (projectIdSet.size > 0 && pid && !projectIdSet.has(pid)) {
+            unknownProjectCounts.set(pid, (unknownProjectCounts.get(pid) || 0) + 1);
+        }
+    };
+
     for (const [key, rec] of attendanceEntries) {
         if (!rec || typeof rec !== 'object') continue;
         const empId = rec.employeeId != null ? String(rec.employeeId) : null;
         const recPid = normalizePid(rec.projectId);
+        recordUnknownProject(recPid);
         if (!empId) continue;
         if (!employeeProjectById.has(empId)) {
             if (!employeesWithoutProject.includes(empId)) {
@@ -141,6 +158,7 @@ function analyzeBackup(parsed, rawBuf, plainText) {
     for (const closure of payrollClosures) {
         if (!closure || typeof closure !== 'object') continue;
         const closurePid = normalizePid(closure.projectId);
+        recordUnknownProject(closurePid);
         if (!closurePid || !Array.isArray(closure.rows)) continue;
         for (const row of closure.rows) {
             if (!row || row.employeeId == null) continue;
@@ -161,16 +179,19 @@ function analyzeBackup(parsed, rawBuf, plainText) {
     }
 
     const loanPaymentMismatches = [];
+    const missingClosureRefs = new Map();
     for (const emp of employees) {
         if (!emp || emp.id == null) continue;
         const empId = String(emp.id);
         const empPid = employeeProjectById.get(empId);
-        if (!empPid || !Array.isArray(emp.loans)) continue;
+        recordUnknownProject(empPid);
+        if (!Array.isArray(emp.loans)) continue;
         for (const loan of emp.loans) {
             if (!loan || !Array.isArray(loan.payments)) continue;
             for (const pay of loan.payments) {
                 const payPid = normalizePid(pay?.payrollProjectId || pay?.projectId);
-                if (payPid && payPid !== empPid) {
+                recordUnknownProject(payPid);
+                if (empPid && payPid && payPid !== empPid) {
                     loanPaymentMismatches.push({
                         employeeId: empId,
                         loanId: loan.id || null,
@@ -179,9 +200,17 @@ function analyzeBackup(parsed, rawBuf, plainText) {
                         paymentProjectId: payPid
                     });
                 }
+                const cid = normalizePid(pay?.payrollClosureId);
+                if (cid && !closureIdSet.has(cid)) {
+                    missingClosureRefs.set(cid, (missingClosureRefs.get(cid) || 0) + 1);
+                }
             }
         }
     }
+
+    const demoEmployees = employees.filter((e) => e && DEMO_EMPLOYEE_IDS.has(String(e.id))).map((e) => String(e.id));
+    const demoPositions = positions.filter((p) => p && DEMO_POSITION_IDS.has(String(p.id))).map((p) => String(p.id));
+    const demoLeaders = leaders.filter((l) => l && DEMO_LEADER_IDS.has(String(l.id))).map((l) => String(l.id));
 
     const fingerprints = collectFingerprints(parsed);
 
@@ -218,9 +247,22 @@ function analyzeBackup(parsed, rawBuf, plainText) {
             attendanceOrphanEmployeesCount: attendanceOrphanEmployees.length,
             closureMismatchesCount: closureMismatches.length,
             loanPaymentMismatchesCount: loanPaymentMismatches.length,
+            unknownProjects: [...unknownProjectCounts.entries()].map(([projectId, count]) => ({ projectId, count })),
             sampleAttendanceMismatches: attendanceMismatches.slice(0, 10),
             sampleClosureMismatches: closureMismatches.slice(0, 10),
             sampleLoanPaymentMismatches: loanPaymentMismatches.slice(0, 10)
+        },
+        missingClosures: {
+            distinctCount: missingClosureRefs.size,
+            totalPaymentsAffected: [...missingClosureRefs.values()].reduce((a, b) => a + b, 0),
+            items: [...missingClosureRefs.entries()]
+                .sort((a, b) => b[1] - a[1])
+                .map(([closureId, paymentCount]) => ({ closureId, paymentCount }))
+        },
+        demoSeed: {
+            employees: demoEmployees,
+            positions: demoPositions,
+            leaders: demoLeaders
         },
         issue527: {
             payrollPreviewFingerprintCopies: fingerprints.copies,
@@ -270,6 +312,21 @@ console.log(`Asistencias con obra distinta al empleado: ${report.rule526.attenda
 console.log(`Asistencias de empleados no presentes:     ${report.rule526.attendanceOrphanEmployeesCount}`);
 console.log(`Filas de cierres en obra distinta:         ${report.rule526.closureMismatchesCount}`);
 console.log(`Abonos/pagos con obra distinta:            ${report.rule526.loanPaymentMismatchesCount}`);
+if (report.rule526.unknownProjects.length > 0) {
+    console.log('Obras referenciadas que NO existen en projects[]:');
+    for (const u of report.rule526.unknownProjects) {
+        console.log(`  - ${u.projectId}: ${u.count} referencia(s)`);
+    }
+}
+console.log('');
+console.log('--- Cierres ausentes referenciados por pagos ---');
+console.log(`Cierres distintos faltantes: ${report.missingClosures.distinctCount} | Pagos afectados: ${report.missingClosures.totalPaymentsAffected}`);
+for (const item of report.missingClosures.items.slice(0, 10)) {
+    console.log(`  - ${item.closureId}: ${item.paymentCount} pago(s)`);
+}
+console.log('');
+console.log('--- Posibles datos de demo (DemoSeed.js) ---');
+console.log(`Empleados: ${report.demoSeed.employees.length} | Puestos: ${report.demoSeed.positions.length} | Líderes: ${report.demoSeed.leaders.length}`);
 console.log('');
 console.log('--- Huellas de nómina (#527 Parte B) ---');
 console.log(`Copias de payrollPreviewFingerprint: ${report.issue527.payrollPreviewFingerprintCopies} (distintas: ${report.issue527.payrollPreviewFingerprintDistinct})`);
