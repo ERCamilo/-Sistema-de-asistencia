@@ -207,6 +207,7 @@ self.SW_PRECACHE_MANIFEST = [
     "./js/modules/features/payroll/PayrollClosureWorkflow.js",
     "./js/modules/features/payroll/PayrollExportMoney.js",
     "./js/modules/features/payroll/PayrollFactors.js",
+    "./js/modules/features/payroll/PayrollFingerprintDedup.js",
     "./js/modules/features/payroll/PayrollHistoricalIdentity.js",
     "./js/modules/features/payroll/PayrollHistoryPrint.js",
     "./js/modules/features/payroll/PayrollHistoryUI.js",

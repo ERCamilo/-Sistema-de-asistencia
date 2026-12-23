@@ -1,6 +1,15 @@
 {
-  "version": "1.7.235",
+  "version": "1.7.236",
   "changelog": [
+    {
+      "version": "1.7.236",
+      "date": "2026-12-23",
+      "title": "Optimización de huellas en abonos de nómina",
+      "items": [
+        "Los nuevos lotes de abonos de nómina guardan la huella canónica completa únicamente en el abono cabecera y la referencian desde los demás pagos del mismo lote, reduciendo el tamaño en almacenamiento local, sincronización y respaldos sin perder trazabilidad.",
+        "Mantiene compatibilidad total con abonos antiguos e incluye utilidades reversibles e idempotentes para deduplicar y rehidratar huellas históricas."
+      ]
+    },
     {
       "version": "1.7.235",
       "date": "2026-12-23",
@@ -928,15 +937,6 @@
       "items": [
         "Cambia entre líderes o vuelve a Todos sin que desaparezcan empleados de la nómina.",
         "Al activar préstamos se conserva el salario calculado de los equipos que no estaban visibles."
-      ]
-    },
-    {
-      "version": "1.7.100",
-      "date": "2026-10-22",
-      "title": "Preparación para detectar obras repetidas",
-      "items": [
-        "Prepara la comparación del personal y de la asistencia de tus obras para reconocer cuando dos obras son en realidad la misma, y para recordar las que descartes.",
-        "Prepara una pantalla para revisar obras repetidas. Todavía no se muestra: la revisión y la fusión llegarán en una próxima versión."
       ]
     }
   ]
