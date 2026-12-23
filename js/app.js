@@ -89,6 +89,7 @@ import {
     formatUnifiedBackupFilename,
     createBackupBlob,
     evaluatePettyCashExportWarning,
+    resolvePettyCashBackupChoice,
     prefersUncompressedBackup,
     BackupIncompleteError
 } from './modules/services/UnifiedBackupBuilder.js';
@@ -6186,7 +6187,7 @@ window.updateInstallPWAButton = function () {
 
 window.downloadBackupNow = async function (options = {}) {
     try {
-        const { exportData, mode } = await buildUnifiedBackupSnapshot({
+        const buildSnapshot = () => buildUnifiedBackupSnapshot({
             state,
             readPayrollClosures: () => readPayrollClosuresForBackup(indexedDBService),
             readPettyCash: () => PettyCashStore.loadLocal(),
@@ -6196,28 +6197,20 @@ window.downloadBackupNow = async function (options = {}) {
             allowPartial: false,
             source: 'downloadBackupNow'
         });
-
-        const coverageWarning = !options?.skipCoverageConfirm
-            ? evaluatePettyCashExportWarning(
-                exportData.data.pettyCash,
-                exportData.data.pettyCashCoverage,
-                { hasSession: Boolean(auth?.currentUser) }
-            )
-            : null;
-        if (coverageWarning && typeof Modal?.confirm === 'function') {
-            const proceed = await Modal.confirm({
-                title: coverageWarning.title,
-                message: coverageWarning.message,
-                confirmText: 'Descargar copia parcial',
-                cancelText: 'Cancelar'
-            });
-            if (!proceed) return;
-        }
+        const resolved = await resolvePettyCashBeforeBackup(await buildSnapshot(), buildSnapshot, {
+            skipCoverageConfirm: Boolean(options?.skipCoverageConfirm),
+            partialLabel: 'Descargar copia parcial',
+            notify: (msg, type) => {
+                if (type === 'error') Notification.error?.(msg);
+                else Notification.info?.(msg);
+            }
+        });
+        if (!resolved.ok) return;
 
         const shouldCompress = typeof options?.compress === 'boolean'
             ? options.compress
             : !prefersUncompressedBackup();
-        const { blob, compressed } = await createBackupBlob(exportData, {
+        const { blob, compressed } = await createBackupBlob(resolved.exportData, {
             compress: shouldCompress
         });
         const url = URL.createObjectURL(blob);
@@ -6225,8 +6218,8 @@ window.downloadBackupNow = async function (options = {}) {
 
         const filename = formatUnifiedBackupFilename({
             companyName: state.settings.companyName,
-            exportedAt: exportData.exportDate,
-            mode: coverageWarning ? 'partial' : mode,
+            exportedAt: resolved.exportData.exportDate,
+            mode: resolved.mode,
             prefix: 'asistencia-backup',
             compressed
         });
@@ -6551,9 +6544,98 @@ function attachPettyCashBackupCoverage(exportData, pettyCashBackup) {
     }
 }
 
+function showPettyCashBackupChoiceModal(warning, { canSync = false } = {}, partialLabel = 'Exportar copia parcial') {
+    if (!canSync) {
+        if (typeof Modal?.confirm !== 'function') return Promise.resolve('partial');
+        return Modal.confirm({
+            title: warning.title,
+            message: warning.message,
+            confirmText: partialLabel,
+            cancelText: 'Cancelar'
+        }).then((ok) => (ok ? 'partial' : 'cancel'));
+    }
+    if (typeof document === 'undefined') return Promise.resolve('cancel');
+
+    return new Promise((resolve) => {
+        const overlay = document.createElement('div');
+        overlay.className = 'modal-overlay';
+        overlay.setAttribute('role', 'dialog');
+        overlay.setAttribute('aria-modal', 'true');
+        overlay.setAttribute('aria-labelledby', 'pc-backup-choice-title');
+        overlay.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.65);display:flex;align-items:center;justify-content:center;padding:16px;z-index:10050;';
+
+        const card = document.createElement('div');
+        card.style.cssText = 'background:var(--bg-card,#1e293b);color:var(--text,#f8fafc);border:1px solid var(--border,rgba(148,163,184,.25));border-radius:14px;max-width:440px;width:100%;padding:20px;box-shadow:0 20px 50px rgba(0,0,0,.4);';
+        card.innerHTML = `
+            <h3 id="pc-backup-choice-title" style="margin:0 0 8px;font-size:1.05rem;">${escapeHTML(warning.title)}</h3>
+            <p style="margin:0 0 18px;font-size:.9rem;line-height:1.45;color:var(--text-dim,#cbd5e1);">${escapeHTML(warning.message)}</p>
+            <div style="display:flex;flex-direction:column;gap:8px;">
+                <button type="button" data-choice="sync" class="btn-primary" style="width:100%;justify-content:center;padding:10px 14px;border-radius:8px;">Cargar faltantes y respaldar</button>
+                <button type="button" data-choice="partial" class="btn-secondary" style="width:100%;justify-content:center;padding:10px 14px;border-radius:8px;">${escapeHTML(partialLabel)}</button>
+                <button type="button" data-choice="cancel" class="btn-secondary" style="width:100%;justify-content:center;padding:10px 14px;border-radius:8px;opacity:.85;">Cancelar</button>
+            </div>
+        `;
+
+        const cleanup = (choice) => {
+            document.removeEventListener('keydown', onKeyDown);
+            overlay.remove();
+            resolve(choice);
+        };
+        const onKeyDown = (e) => {
+            if (e.key === 'Escape') cleanup('cancel');
+        };
+        overlay.addEventListener('click', (e) => {
+            if (e.target === overlay) cleanup('cancel');
+        });
+        card.querySelectorAll('button[data-choice]').forEach((btn) => {
+            btn.addEventListener('click', () => cleanup(btn.getAttribute('data-choice')));
+        });
+        document.addEventListener('keydown', onKeyDown);
+        overlay.appendChild(card);
+        document.body.appendChild(overlay);
+        card.querySelector('button[data-choice="sync"]')?.focus();
+    });
+}
+
+async function resolvePettyCashBeforeBackup(initialSnapshot, buildSnapshot, {
+    skipCoverageConfirm = false,
+    partialLabel = 'Exportar copia parcial',
+    notify = showNotification
+} = {}) {
+    if (skipCoverageConfirm) {
+        return { ok: true, exportData: initialSnapshot.exportData, mode: initialSnapshot.mode };
+    }
+    const decision = await resolvePettyCashBackupChoice({
+        snapshot: initialSnapshot,
+        hasSession: Boolean(auth?.currentUser),
+        canSync: typeof window.syncAllPettyCashForBackup === 'function' && navigator.onLine !== false,
+        promptChoice: (warning, ctx) => showPettyCashBackupChoiceModal(warning, ctx, partialLabel),
+        syncMissing: () => {
+            notify?.('Cargando periodos faltantes de Caja Chica...', 'info');
+            return window.syncAllPettyCashForBackup({
+                onProgress: ({ current, total }) => {
+                    notify?.(`Cargando Caja Chica (${current}/${total})...`, 'info');
+                }
+            });
+        },
+        rebuildSnapshot: buildSnapshot
+    });
+    if (decision.action === 'cancel') return { ok: false };
+    if (decision.action === 'sync-failed') {
+        const msg = decision.syncResult?.reason === 'offline'
+            ? 'Sin conexión: no se pudieron cargar los periodos faltantes de Caja Chica.'
+            : decision.syncResult?.reason === 'detached-restore-blocked'
+                ? 'Hay una restauración pendiente: decide qué hacer antes de sincronizar Caja Chica.'
+                : 'No se pudieron verificar todos los periodos de Caja Chica. Intenta nuevamente o descarga una copia parcial.';
+        notify?.(`❌ ${msg}`, 'error');
+        return { ok: false };
+    }
+    return { ok: true, exportData: decision.exportData, mode: decision.mode };
+}
+
 window.exportData = async function (options = {}) {
     try {
-        const { exportData, mode } = await buildUnifiedBackupSnapshot({
+        const buildSnapshot = () => buildUnifiedBackupSnapshot({
             // Contrato base: settings: state.settings, pettyCash y delega superficie Multiobra al helper.
             state: {
                 settings: state.settings,
@@ -6574,37 +6656,26 @@ window.exportData = async function (options = {}) {
             allowPartial: false,
             source: 'exportData'
         });
-
-        const coverageWarning = !options?.skipCoverageConfirm
-            ? evaluatePettyCashExportWarning(
-                exportData.data.pettyCash,
-                exportData.data.pettyCashCoverage,
-                { hasSession: Boolean(auth?.currentUser) }
-            )
-            : null;
-        if (coverageWarning && typeof Modal?.confirm === 'function') {
-            const proceed = await Modal.confirm({
-                title: coverageWarning.title,
-                message: coverageWarning.message,
-                confirmText: 'Exportar copia parcial',
-                cancelText: 'Cancelar'
-            });
-            if (!proceed) return;
-        }
+        const resolved = await resolvePettyCashBeforeBackup(await buildSnapshot(), buildSnapshot, {
+            skipCoverageConfirm: Boolean(options?.skipCoverageConfirm),
+            partialLabel: 'Exportar copia parcial',
+            notify: showNotification
+        });
+        if (!resolved.ok) return;
 
         // Crear blob (.json.gz por defecto, o .json si el switch de compatibilidad está activo)
         const shouldCompress = typeof options?.compress === 'boolean'
             ? options.compress
             : !prefersUncompressedBackup();
-        const { blob, compressed } = await createBackupBlob(exportData, {
+        const { blob, compressed } = await createBackupBlob(resolved.exportData, {
             compress: shouldCompress
         });
 
         // Generar nombre de archivo
         const filename = formatUnifiedBackupFilename({
             companyName: state.settings.companyName,
-            exportedAt: exportData.exportDate,
-            mode: coverageWarning ? 'partial' : mode,
+            exportedAt: resolved.exportData.exportDate,
+            mode: resolved.mode,
             prefix: 'backup',
             compressed
         });

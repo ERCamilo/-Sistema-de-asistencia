@@ -203,6 +203,76 @@ export function evaluatePettyCashExportWarning(pettyCashBackup, coverage, { hasS
 }
 
 /**
+ * Orquesta la decisión del usuario cuando Caja Chica no está completamente
+ * verificada desde el servidor antes de descargar un respaldo.
+ *
+ * `promptChoice` debe devolver: `'sync' | 'partial' | 'cancel'`.
+ */
+export async function resolvePettyCashBackupChoice({
+    snapshot,
+    hasSession = false,
+    canSync = false,
+    promptChoice,
+    syncMissing,
+    rebuildSnapshot
+} = {}) {
+    const warning = evaluatePettyCashExportWarning(
+        snapshot?.exportData?.data?.pettyCash,
+        snapshot?.exportData?.data?.pettyCashCoverage,
+        { hasSession }
+    );
+    if (!warning || typeof promptChoice !== 'function') {
+        return {
+            action: 'export',
+            exportData: snapshot.exportData,
+            mode: snapshot.mode,
+            isPartial: false,
+            warning: null
+        };
+    }
+
+    const choice = await promptChoice(warning, { canSync: Boolean(canSync && typeof syncMissing === 'function') });
+    if (choice === 'cancel' || !choice) {
+        return { action: 'cancel', warning };
+    }
+    if (choice === 'partial') {
+        return {
+            action: 'export',
+            exportData: snapshot.exportData,
+            mode: 'partial',
+            isPartial: true,
+            warning
+        };
+    }
+    if (choice === 'sync' && typeof syncMissing === 'function') {
+        const syncResult = await syncMissing();
+        if (!syncResult?.ok) {
+            return {
+                action: 'sync-failed',
+                warning,
+                syncResult
+            };
+        }
+        const rebuilt = typeof rebuildSnapshot === 'function' ? await rebuildSnapshot() : snapshot;
+        const postWarning = evaluatePettyCashExportWarning(
+            rebuilt?.exportData?.data?.pettyCash,
+            rebuilt?.exportData?.data?.pettyCashCoverage,
+            { hasSession }
+        );
+        return {
+            action: 'export',
+            exportData: rebuilt.exportData,
+            mode: postWarning ? 'partial' : rebuilt.mode,
+            isPartial: Boolean(postWarning),
+            warning: postWarning,
+            syncResult
+        };
+    }
+
+    return { action: 'cancel', warning };
+}
+
+/**
  * Función única para construir un respaldo completo y verificable.
  *
  * @param {object} options
@@ -333,5 +403,6 @@ export default {
     formatUnifiedBackupFilename,
     createBackupBlob,
     evaluatePettyCashExportWarning,
+    resolvePettyCashBackupChoice,
     buildUnifiedBackupSnapshot
 };
