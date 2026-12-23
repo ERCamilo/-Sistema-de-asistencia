@@ -1,6 +1,15 @@
 {
-  "version": "1.7.232",
+  "version": "1.7.234",
   "changelog": [
+    {
+      "version": "1.7.234",
+      "date": "2026-12-23",
+      "title": "Registro de origen en obras y respaldos",
+      "items": [
+        "Guarda el identificador persistente del dispositivo y los datos básicos de cuenta (si hay sesión iniciada) al crear una obra nueva y al generar cada respaldo.",
+        "El manifiesto del respaldo también incluye la versión de SA que lo generó para facilitar comparaciones y diagnósticos."
+      ]
+    },
     {
       "version": "1.7.232",
       "date": "2026-12-23",
@@ -929,16 +938,6 @@
         "Al elegir un empleado, decide si quieres recordar la nueva forma de llamarlo.",
         "Elige la precisión de las coincidencias automáticas desde la configuración actual de Voz.",
         "Las coincidencias cercanas siguen pidiendo selección; revisa el préstamo antes de registrarlo."
-      ]
-    },
-    {
-      "version": "1.7.98",
-      "date": "2026-10-22",
-      "title": "Préstamos abre más rápido",
-      "items": [
-        "La pantalla de préstamos calcula los sueldos de riesgo sin copiar repetidamente toda la asistencia.",
-        "Los avisos de riesgo se actualizan al editar asistencias, tarifas o la configuración de nómina.",
-        "El resumen mensual y el historial comparten sus cálculos para evitar trabajo repetido al abrir la pantalla."
       ]
     }
   ]

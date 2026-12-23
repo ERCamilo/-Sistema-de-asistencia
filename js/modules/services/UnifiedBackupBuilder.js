@@ -296,7 +296,10 @@ export async function buildUnifiedBackupSnapshot({
     attachProjectBackup = null,
     allowPartial = false,
     source = 'manual',
-    exportedAt = new Date().toISOString()
+    exportedAt = new Date().toISOString(),
+    deviceId = null,
+    appVersion = null,
+    exportedBy = null
 } = {}) {
     if (typeof readPayrollClosures !== 'function') {
         throw new Error('buildUnifiedBackupSnapshot requiere readPayrollClosures.');
@@ -377,6 +380,9 @@ export async function buildUnifiedBackupSnapshot({
         mode,
         source,
         exportedAt,
+        ...(appVersion ? { appVersion } : {}),
+        ...(deviceId ? { deviceId } : {}),
+        ...(exportedBy ? { exportedBy } : {}),
         counts: buildBackupCounts(exportData.data),
         warnings,
         failures,
