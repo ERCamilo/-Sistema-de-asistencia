@@ -77,7 +77,7 @@ class MemoryDB {
 
 describe('B2.1 local project-aware closure persistence', () => {
     test('IndexedDB evolution: current IndexedDB version and projectId index present, no data migration', () => {
-        expect(IDB_SOURCE).toMatch(/version\s*=\s*(?:20|21|22)/);
+        expect(IDB_SOURCE).toMatch(/version\s*=\s*(?:20|21|22|23)/);
         const block = IDB_SOURCE.match(/payrollClosures[\s\S]{0,1200}/)?.[0] || '';
         expect(block).toMatch(/createIndex\(\s*['"]projectId['"]/);
         // keep original indexes

@@ -40,14 +40,15 @@ const EXPECTED_STORES = {
     projects: 'id',
     projectPayrollConfigs: 'projectId',
     attendanceSubmissionInbox: 'key',
-    miniAttendanceConsolidations: 'key'
+    miniAttendanceConsolidations: 'key',
+    saAuditOutbox: 'eventId'
 };
 
 const AUTO_INCREMENT_STORES = ['sync_queue', 'pettyCashOutbox', 'mainSyncOutbox'];
 
-describe('IndexedDB schema v22 manifest (source contract)', () => {
-    test('opens database version 22', () => {
-        expect(IDB_SRC).toMatch(/version\s*=\s*22/);
+describe('IndexedDB schema v23 manifest (source contract)', () => {
+    test('opens database version 23', () => {
+        expect(IDB_SRC).toMatch(/version\s*=\s*23/);
     });
 
     test('creates exactly every known store with its current keyPath', () => {

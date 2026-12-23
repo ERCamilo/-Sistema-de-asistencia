@@ -41,7 +41,7 @@ describe('IndexedDBService upgrade v21 → v22', () => {
     test('preserves v21 data and creates isolated Mini consolidation store', async () => {
         const dbName = `test-upg-v21-v22-${Date.now()}-${Math.random()}`;
         await openV21(dbName);
-        const svc = new IndexedDBService(dbName);
+        const svc = new IndexedDBService(dbName, 22);
         await svc.init();
         expect(svc.db.version).toBe(22);
         expect(svc.db.objectStoreNames.contains('miniAttendanceConsolidations')).toBe(true);
