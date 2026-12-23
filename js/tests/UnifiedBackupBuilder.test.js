@@ -481,3 +481,54 @@ describe('Quick action: load missing Petty Cash before backup (#514)', () => {
         expect(cancelled.action).toBe('cancel');
     });
 });
+
+describe('Provenance metadata (deviceId, appVersion, exportedBy/createdBy)', () => {
+    const { getPersistentDeviceId, buildOriginInfo } = require('actual/config/Config.js');
+
+    test('getPersistentDeviceId returns a stable dev-* id persisted in localStorage', () => {
+        const id1 = getPersistentDeviceId();
+        const id2 = getPersistentDeviceId();
+        expect(id1).toMatch(/^dev-/);
+        expect(id2).toBe(id1);
+    });
+
+    test('buildOriginInfo formats both signed-in and offline local users', () => {
+        const signedIn = buildOriginInfo({
+            user: { uid: 'uid-123', displayName: 'Erlin Camilo', email: 'erlin@example.com' },
+            deviceId: 'dev-abc'
+        });
+        expect(signedIn).toEqual({
+            uid: 'uid-123',
+            name: 'Erlin Camilo',
+            email: 'erlin@example.com',
+            deviceId: 'dev-abc'
+        });
+
+        const localOnly = buildOriginInfo({ user: null, deviceId: 'dev-local' });
+        expect(localOnly).toEqual({
+            uid: null,
+            name: 'Sin sesión (local)',
+            email: null,
+            deviceId: 'dev-local'
+        });
+    });
+
+    test('buildUnifiedBackupSnapshot embeds appVersion, deviceId, and exportedBy in backupManifest', async () => {
+        const res = await buildUnifiedBackupSnapshot({
+            state: makeState(),
+            exportedAt: '2026-12-23T10:00:00.000Z',
+            readPayrollClosures: async () => [],
+            deviceId: 'dev-xyz',
+            appVersion: '1.7.234',
+            exportedBy: { uid: 'u1', name: 'Erlin', email: 'erlin@example.com', deviceId: 'dev-xyz' }
+        });
+        expect(res.manifest.appVersion).toBe('1.7.234');
+        expect(res.manifest.deviceId).toBe('dev-xyz');
+        expect(res.manifest.exportedBy).toEqual({
+            uid: 'u1',
+            name: 'Erlin',
+            email: 'erlin@example.com',
+            deviceId: 'dev-xyz'
+        });
+    });
+});

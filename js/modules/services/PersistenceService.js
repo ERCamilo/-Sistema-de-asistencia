@@ -49,7 +49,7 @@ import { withoutMergedAway } from '../features/employees/EmployeeMergeRegistry.j
 import { Position } from '../features/employees/Position.js';
 import { Leader } from '../features/employees/Leader.js';
 import { Attendance } from '../features/attendance/Attendance.js';
-import { getDemoSeed } from '../data/DemoSeed.js';
+import { getDemoSeed, assertSafeToLoadDemoData } from '../data/DemoSeed.js';
 import { announceDatasetReplaced } from './CrossTabDatasetGuard.js';
 
 // ⚡ Debounce de guardado: colapsa llamadas rápidas en un solo guardado
@@ -1728,6 +1728,15 @@ export async function loadApplicationData() {
 export async function loadDemoDataIntoDB() {
     try {
         console.log('🌱 PersistenceService: Iniciando carga de datos DEMO...');
+        const hasSession = Boolean(globalThis.currentUser?.uid);
+        const existingEmployees = typeof indexedDBService?.getAll === 'function'
+            ? await indexedDBService.getAll('employees').catch(() => [])
+            : (Array.isArray(state?.employees) ? state.employees : []);
+        const existingProjects = typeof indexedDBService?.getAll === 'function'
+            ? await indexedDBService.getAll('projects').catch(() => [])
+            : [];
+        assertSafeToLoadDemoData({ hasSession, existingEmployees, existingProjects });
+
         const seed = getDemoSeed();
         
         // 1. Guardar en IndexedDB limpiando primero
