@@ -237,3 +237,128 @@ describe('app.js wiring for unified backup (Issue #348)', () => {
         expect(helper).not.toMatch(/\.catch\(\s*\(\)\s*=>\s*\[\s*\]\s*\)/);
     });
 });
+
+describe('Backup GZIP binary codec (#527 Part A)', () => {
+    beforeAll(() => {
+        const web = require('node:stream/web');
+        const util = require('node:util');
+        if (typeof globalThis.CompressionStream === 'undefined') globalThis.CompressionStream = web.CompressionStream;
+        if (typeof globalThis.DecompressionStream === 'undefined') globalThis.DecompressionStream = web.DecompressionStream;
+        if (typeof globalThis.ReadableStream === 'undefined') globalThis.ReadableStream = web.ReadableStream;
+        if (typeof globalThis.TextEncoder === 'undefined') globalThis.TextEncoder = util.TextEncoder;
+        if (typeof globalThis.TextDecoder === 'undefined') globalThis.TextDecoder = util.TextDecoder;
+    });
+
+    test('round-trips repetitive JSON via gzipBytes/decodeBackupFileBytes and reduces size significantly', async () => {
+        const { isGzipBytes, gzipBytes, decodeBackupFileBytes } = require('actual/services/SnapshotCodec.js');
+        const payload = JSON.stringify({
+            version: '1.0.0',
+            data: {
+                rows: Array.from({ length: 120 }, (_, i) => ({
+                    id: `EMP-${i}`,
+                    projectId: 'PRJ-A',
+                    payrollPreviewFingerprint: '{"periodStart":"2026-12-01","periodEnd":"2026-12-15","rows":["ok"]}'
+                }))
+            }
+        });
+
+        const gz = await gzipBytes(payload);
+        expect(isGzipBytes(gz)).toBe(true);
+        expect(gz.length).toBeLessThan(payload.length * 0.25);
+
+        const decodedGz = await decodeBackupFileBytes(gz);
+        expect(decodedGz.compressed).toBe(true);
+        expect(decodedGz.text).toBe(payload);
+
+        const plainBytes = new TextEncoder().encode(payload);
+        expect(isGzipBytes(plainBytes)).toBe(false);
+        const decodedPlain = await decodeBackupFileBytes(plainBytes);
+        expect(decodedPlain.compressed).toBe(false);
+        expect(decodedPlain.text).toBe(payload);
+    });
+
+    test('rejects truncated or corrupted gzip bytes cleanly', async () => {
+        const { gzipBytes, gunzipBytes } = require('actual/services/SnapshotCodec.js');
+        const gz = await gzipBytes(JSON.stringify({ ok: true, items: ['a', 'b', 'c'] }));
+        const truncated = gz.subarray(0, Math.max(4, Math.floor(gz.length / 2)));
+        await expect(gunzipBytes(truncated)).rejects.toThrow(/dañado o truncado/i);
+    });
+
+    test('enforces maxBytes limit against excessive decompression', async () => {
+        const { gzipBytes, gunzipBytes } = require('actual/services/SnapshotCodec.js');
+        const payload = JSON.stringify({ pad: 'A'.repeat(20_000) });
+        const gz = await gzipBytes(payload);
+        await expect(gunzipBytes(gz, { maxBytes: 1024 })).rejects.toThrow(/límite seguro/i);
+    });
+
+    test('createBackupBlob compresses when requested and falls back to json when unsupported', async () => {
+        const { createBackupBlob } = require('actual/services/UnifiedBackupBuilder.js');
+        const data = { version: '1.0.0', data: { rows: Array(50).fill({ x: 'abc' }) } };
+
+        const gzOut = await createBackupBlob(data, { compress: true });
+        expect(gzOut.compressed).toBe(true);
+        expect(gzOut.blob.type).toBe('application/gzip');
+        expect(gzOut.outputBytes).toBeLessThan(gzOut.rawBytes);
+
+        const fallbackOut = await createBackupBlob(data, {
+            compress: true,
+            codecSupportsGzip: () => false
+        });
+        expect(fallbackOut.compressed).toBe(false);
+        expect(fallbackOut.blob.type).toBe('application/json');
+    });
+
+    test('formatUnifiedBackupFilename appends .gz when compressed is true', () => {
+        expect(formatUnifiedBackupFilename({
+            companyName: 'Mi Obra',
+            exportedAt: '2026-12-23T00:00:00.000Z',
+            mode: 'complete',
+            compressed: true
+        })).toBe('backup-Mi-Obra-2026-12-23.json.gz');
+    });
+
+    test('app.js loadBackupFromFile decodes bytes with magic-byte detection', () => {
+        const start = APP_SRC.indexOf('window.loadBackupFromFile = function');
+        const block = APP_SRC.slice(start, APP_SRC.indexOf('window.deleteAllData', start));
+        expect(block).toMatch(/decodeBackupFileBytes\(/);
+        expect(block).toMatch(/reader\.readAsArrayBuffer\(file\)/);
+    });
+});
+
+describe('Petty Cash pre-export coverage warning (#514)', () => {
+    const { evaluatePettyCashExportWarning } = require('actual/services/UnifiedBackupBuilder.js');
+
+    test('returns null when signed out or when coverage is verified-complete with data', () => {
+        expect(evaluatePettyCashExportWarning(
+            { projects: [], periods: [], movements: [] },
+            { mode: 'local-only' },
+            { hasSession: false }
+        )).toBeNull();
+
+        expect(evaluatePettyCashExportWarning(
+            { projects: [{ id: 'p1' }], periods: [{ id: 'per1' }], movements: [{ id: 'm1' }] },
+            { mode: 'verified-complete' },
+            { hasSession: true }
+        )).toBeNull();
+    });
+
+    test('warns clearly on empty local-only petty cash with active session', () => {
+        const warning = evaluatePettyCashExportWarning(
+            { projects: [], periods: [], movements: [] },
+            { mode: 'local-only' },
+            { hasSession: true }
+        );
+        expect(warning?.code).toBe('local-only');
+        expect(warning?.message).toMatch(/vacía localmente/i);
+    });
+
+    test('warns with missing period count on partial-remote coverage', () => {
+        const warning = evaluatePettyCashExportWarning(
+            { projects: [{ id: 'p1' }], periods: [{ id: 'per1' }], movements: [{ id: 'm1' }] },
+            { mode: 'partial-remote', missingPeriodCount: 3 },
+            { hasSession: true }
+        );
+        expect(warning?.code).toBe('partial-remote');
+        expect(warning?.message).toContain('3 periodo(s)');
+    });
+});

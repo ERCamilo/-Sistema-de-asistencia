@@ -18,6 +18,8 @@
  *   proyecto (`projects`, `projectPayrollConfigs`, `projectBackup`).
  */
 
+import { gzipBytes, supportsGzipCodec } from './SnapshotCodec.js';
+
 export const UNIFIED_BACKUP_VERSION = '1.0.0';
 export const UNIFIED_BACKUP_MANIFEST_VERSION = 1;
 
@@ -80,25 +82,96 @@ function buildBackupCounts(data = {}) {
 }
 
 /**
- * Construye el nombre de archivo de respaldo consistente con el modo.
+ * Construye el nombre de archivo de respaldo consistente con el modo y formato.
  *
  * @param {object} options
  * @param {string} [options.companyName]
  * @param {string} [options.exportedAt]
  * @param {'complete'|'partial'} [options.mode]
  * @param {string} [options.prefix]
+ * @param {boolean} [options.compressed]
  * @returns {string}
  */
 export function formatUnifiedBackupFilename({
     companyName = 'asistencia',
     exportedAt = new Date().toISOString(),
     mode = 'complete',
-    prefix = 'backup'
+    prefix = 'backup',
+    compressed = false
 } = {}) {
     const safeName = String(companyName || 'asistencia').trim().replace(/\s+/g, '-') || 'asistencia';
     const dateStr = String(exportedAt).split('T')[0];
     const suffix = mode === 'partial' ? '-PARCIAL' : '';
-    return `${prefix}-${safeName}-${dateStr}${suffix}.json`;
+    const ext = compressed ? '.json.gz' : '.json';
+    return `${prefix}-${safeName}-${dateStr}${suffix}${ext}`;
+}
+
+/**
+ * Serializa un respaldo a Blob `.json` o `.json.gz` binario (sin Base64).
+ * Si `compress: true` pero el navegador no soporta `CompressionStream`,
+ * cae de forma segura a `.json` sin perder datos.
+ */
+export async function createBackupBlob(exportData, {
+    compress = false,
+    pretty = true,
+    codecSupportsGzip = supportsGzipCodec,
+    compressBytes = gzipBytes
+} = {}) {
+    const json = pretty ? JSON.stringify(exportData, null, 2) : JSON.stringify(exportData);
+    const rawBytes = new TextEncoder().encode(json).length;
+    if (compress && codecSupportsGzip()) {
+        const gz = await compressBytes(json);
+        return {
+            blob: new Blob([gz], { type: 'application/gzip' }),
+            compressed: true,
+            rawBytes,
+            outputBytes: gz.length
+        };
+    }
+    return {
+        blob: new Blob([json], { type: 'application/json' }),
+        compressed: false,
+        rawBytes,
+        outputBytes: rawBytes
+    };
+}
+
+/**
+ * Evalúa si la cobertura de Caja Chica requiere advertencia previa al usuario
+ * antes de exportar (issue #514). No usa conteos globales del servidor.
+ */
+export function evaluatePettyCashExportWarning(pettyCashBackup, coverage, { hasSession = false } = {}) {
+    if (!hasSession) return null;
+    const movements = Array.isArray(pettyCashBackup?.movements) ? pettyCashBackup.movements.length : 0;
+    const periods = Array.isArray(pettyCashBackup?.periods) ? pettyCashBackup.periods.length : 0;
+    const projects = Array.isArray(pettyCashBackup?.projects) ? pettyCashBackup.projects.length : 0;
+    const isLocalEmpty = movements === 0 && periods === 0 && projects === 0;
+
+    if (coverage?.mode === 'partial-remote') {
+        const count = Number(coverage.missingPeriodCount) || 0;
+        return {
+            code: 'partial-remote',
+            title: 'Respaldo parcial de Caja Chica',
+            message: `Faltan movimientos de ${count} periodo(s) que no se han abierto en este dispositivo. Puedes abrir Caja Chica para verificarlos o descargar una copia parcial identificada.`
+        };
+    }
+    if (coverage?.mode === 'local-only' || isLocalEmpty) {
+        return {
+            code: 'local-only',
+            title: 'Caja Chica no verificada con la nube',
+            message: isLocalEmpty
+                ? 'Caja Chica está vacía localmente y no se ha verificado con la nube. Este archivo no garantiza recuperar el historial remoto de Caja Chica.'
+                : 'Esta copia solo contiene los datos locales de Caja Chica. Abre Caja Chica antes de exportar si necesitas verificar los periodos en la nube.'
+        };
+    }
+    if (coverage?.mode && coverage.mode !== 'verified-complete') {
+        return {
+            code: coverage.mode,
+            title: 'Cobertura parcial de Caja Chica',
+            message: 'Abre Caja Chica para verificar que todos los periodos estén sincronizados antes de considerar este respaldo completo.'
+        };
+    }
+    return null;
 }
 
 /**
@@ -227,5 +300,7 @@ export default {
     UNIFIED_BACKUP_MANIFEST_VERSION,
     BackupIncompleteError,
     formatUnifiedBackupFilename,
+    createBackupBlob,
+    evaluatePettyCashExportWarning,
     buildUnifiedBackupSnapshot
 };

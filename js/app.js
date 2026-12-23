@@ -87,8 +87,11 @@ import { buildProjectBackupManifest, diagnoseProjectBackup } from './modules/ser
 import {
     buildUnifiedBackupSnapshot,
     formatUnifiedBackupFilename,
+    createBackupBlob,
+    evaluatePettyCashExportWarning,
     BackupIncompleteError
 } from './modules/services/UnifiedBackupBuilder.js';
+import { decodeBackupFileBytes } from './modules/services/SnapshotCodec.js';
 import { EmployeesLiveSync } from './modules/services/EmployeesLiveSync.js';
 import { handleRemoteSettings } from './modules/services/SettingsLiveSync.js';
 import { mergeIncomingEmployees } from './modules/services/EmployeesIncomingMerge.js';
@@ -6180,7 +6183,7 @@ window.updateInstallPWAButton = function () {
 // FUNCIONES DE BACKUP MANUAL (CANVAS DE CLAUDE)
 // ============================================
 
-window.downloadBackupNow = async function () {
+window.downloadBackupNow = async function (options = {}) {
     try {
         const { exportData, mode } = await buildUnifiedBackupSnapshot({
             state,
@@ -6193,16 +6196,35 @@ window.downloadBackupNow = async function () {
             source: 'downloadBackupNow'
         });
 
-        const json = JSON.stringify(exportData, null, 2);
-        const blob = new Blob([json], { type: 'application/json' });
+        const coverageWarning = !options?.skipCoverageConfirm
+            ? evaluatePettyCashExportWarning(
+                exportData.data.pettyCash,
+                exportData.data.pettyCashCoverage,
+                { hasSession: Boolean(auth?.currentUser) }
+            )
+            : null;
+        if (coverageWarning && typeof Modal?.confirm === 'function') {
+            const proceed = await Modal.confirm({
+                title: coverageWarning.title,
+                message: coverageWarning.message,
+                confirmText: 'Descargar copia parcial',
+                cancelText: 'Cancelar'
+            });
+            if (!proceed) return;
+        }
+
+        const { blob, compressed } = await createBackupBlob(exportData, {
+            compress: options?.compress === true
+        });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
 
         const filename = formatUnifiedBackupFilename({
             companyName: state.settings.companyName,
             exportedAt: exportData.exportDate,
-            mode,
-            prefix: 'asistencia-backup'
+            mode: coverageWarning ? 'partial' : mode,
+            prefix: 'asistencia-backup',
+            compressed
         });
         a.href = url;
         a.download = filename;
@@ -6525,7 +6547,7 @@ function attachPettyCashBackupCoverage(exportData, pettyCashBackup) {
     }
 }
 
-window.exportData = async function () {
+window.exportData = async function (options = {}) {
     try {
         const { exportData, mode } = await buildUnifiedBackupSnapshot({
             // Contrato base: settings: state.settings, pettyCash y delega superficie Multiobra al helper.
@@ -6549,16 +6571,36 @@ window.exportData = async function () {
             source: 'exportData'
         });
 
+        const coverageWarning = !options?.skipCoverageConfirm
+            ? evaluatePettyCashExportWarning(
+                exportData.data.pettyCash,
+                exportData.data.pettyCashCoverage,
+                { hasSession: Boolean(auth?.currentUser) }
+            )
+            : null;
+        if (coverageWarning && typeof Modal?.confirm === 'function') {
+            const proceed = await Modal.confirm({
+                title: coverageWarning.title,
+                message: coverageWarning.message,
+                confirmText: 'Exportar copia parcial',
+                cancelText: 'Cancelar'
+            });
+            if (!proceed) return;
+        }
+
+        // Crear blob (.json o .json.gz binario)
+        const { blob, compressed } = await createBackupBlob(exportData, {
+            compress: options?.compress === true
+        });
+
         // Generar nombre de archivo
         const filename = formatUnifiedBackupFilename({
             companyName: state.settings.companyName,
             exportedAt: exportData.exportDate,
-            mode,
-            prefix: 'backup'
+            mode: coverageWarning ? 'partial' : mode,
+            prefix: 'backup',
+            compressed
         });
-
-        // Crear blob
-        const blob = new Blob([JSON.stringify(exportData, null, 2)], { type: 'application/json' });
 
         // Mostrar menú de exportar
         showExportMenu({
@@ -6876,7 +6918,8 @@ window.loadBackupFromFile = function (file, hooks = {}) {
     const reader = new FileReader();
     reader.onload = async (e) => {
         try {
-            let importedData = JSON.parse(e.target.result);
+            const { text: backupText } = await decodeBackupFileBytes(e.target.result);
+            let importedData = JSON.parse(backupText);
 
             // F1.9 S1: preserve project surface across LegacyMigrator (which only
             // knows legacy tables). Re-attach verbatim if the migrator drops it —
@@ -7031,7 +7074,7 @@ window.loadBackupFromFile = function (file, hooks = {}) {
             if (onError) onError(err);
         }
     };
-    reader.readAsText(file);
+    reader.readAsArrayBuffer(file);
 };
 
 window.deleteAllData = function () {

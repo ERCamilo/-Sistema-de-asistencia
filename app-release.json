@@ -4,10 +4,12 @@
     {
       "version": "1.7.230",
       "date": "2026-12-23",
-      "title": "Respaldo unificado verificable",
+      "title": "Respaldo unificado, GZIP y aviso de Caja Chica",
       "items": [
         "Unifica la creación de respaldos descargables en un solo generador compartido entre Exportar datos y Descargar backup ahora.",
-        "El respaldo manual ahora incluye obras, configuración de nómina por obra, caja chica, asignaciones temporales y configuración diaria, y bloquea la descarga si falla la lectura de algún almacén requerido en lugar de omitirlo en silencio."
+        "El respaldo manual ahora incluye obras, configuración de nómina por obra, caja chica, asignaciones temporales y configuración diaria, y bloquea la descarga si falla la lectura de algún almacén requerido.",
+        "Agrega soporte binario GZIP (.json.gz) al importar y exportar respaldos con límite seguro de descompresión y detección por cabecera, manteniendo compatibilidad total con archivos .json.",
+        "Advierte y pide confirmación antes de descargar cuando Caja Chica está vacía localmente o tiene periodos pendientes de verificar en la nube."
       ]
     },
     {

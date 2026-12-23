@@ -158,10 +158,10 @@ export function SettingsDataTab(context) {
 
                                 <!-- Backups Manuales -->
                                 <div class="stg-card" style="display: flex; flex-direction: column; gap: 10px;">
-                                    <div class="stg-card-title" style="margin-bottom: 2px;">Archivo de respaldo (.json)</div>
+                                    <div class="stg-card-title" style="margin-bottom: 2px;">Archivo de respaldo (.json / .json.gz)</div>
                                     <button type="button" data-settings-action="export-data" class="btn-secondary" style="width: 100%; justify-content: center; padding: 10px; border-radius: 8px;">Descargar respaldo</button>
                                     <button type="button" data-settings-action="open-import-input" class="btn-secondary" style="width: 100%; justify-content: center; padding: 10px; border-radius: 8px;">Cargar respaldo</button>
-                                    <input type="file" id="import-file-input" accept=".json" style="display: none;" onchange="importData(event)">
+                                    <input type="file" id="import-file-input" accept=".json,.gz,.json.gz,application/gzip,application/json" style="display: none;" onchange="importData(event)">
                                 </div>
                             </div>
 

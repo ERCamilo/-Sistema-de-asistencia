@@ -64,6 +64,95 @@ function _base64ToBytes(b64) {
     return out;
 }
 
+export const DEFAULT_MAX_DECOMPRESSED_BYTES = 100 * 1024 * 1024; // 100 MiB
+
+/** Comprueba si los bytes comienzan con la cabecera mágica GZIP (0x1F 0x8B). */
+export function isGzipBytes(input) {
+    const bytes = input instanceof Uint8Array
+        ? input
+        : (input instanceof ArrayBuffer ? new Uint8Array(input) : null);
+    return Boolean(bytes && bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b);
+}
+
+/** Comprime texto UTF-8 o bytes a GZIP binario (sin overhead Base64). */
+export async function gzipBytes(textOrBytes) {
+    if (!supportsGzipCodec()) {
+        throw new Error('Este navegador no soporta compresión GZIP nativa.');
+    }
+    const bytes = typeof textOrBytes === 'string'
+        ? new TextEncoder().encode(textOrBytes)
+        : (textOrBytes instanceof Uint8Array ? textOrBytes : new Uint8Array(textOrBytes));
+    return _pipeBytes(bytes, new CompressionStream('gzip'));
+}
+
+/**
+ * Descomprime GZIP binario aplicando un límite estricto de expansión (`maxBytes`)
+ * durante la lectura en streaming para evitar bombas de descompresión.
+ */
+export async function gunzipBytes(input, { maxBytes = DEFAULT_MAX_DECOMPRESSED_BYTES } = {}) {
+    if (!supportsGzipCodec()) {
+        throw new Error('Este navegador no soporta descompresión GZIP nativa.');
+    }
+    const gzipped = input instanceof Uint8Array ? input : new Uint8Array(input);
+    if (!isGzipBytes(gzipped)) {
+        throw new Error('El archivo no tiene una cabecera GZIP válida.');
+    }
+    const limit = Number(maxBytes);
+    const hasLimit = Number.isFinite(limit) && limit > 0;
+
+    const source = new ReadableStream({
+        start(controller) {
+            controller.enqueue(gzipped);
+            controller.close();
+        }
+    });
+    const reader = source.pipeThrough(new DecompressionStream('gzip')).getReader();
+    const chunks = [];
+    let total = 0;
+    try {
+        for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            total += value.length;
+            if (hasLimit && total > limit) {
+                try { await reader.cancel('decompressed-size-limit'); } catch (_) { /* noop */ }
+                throw new Error(`El respaldo comprimido excede el límite seguro descomprimido (${Math.round(limit / (1024 * 1024))} MiB).`);
+            }
+            chunks.push(value);
+        }
+    } catch (error) {
+        if (error?.message && error.message.includes('límite seguro')) throw error;
+        throw new Error('El archivo GZIP está dañado o truncado.');
+    }
+
+    const out = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+        out.set(chunk, offset);
+        offset += chunk.length;
+    }
+    return out;
+}
+
+/**
+ * Decodifica bytes de un archivo de respaldo detectando JSON vs GZIP por
+ * cabecera mágica (no por extensión).
+ */
+export async function decodeBackupFileBytes(bufferOrBytes, { maxBytes = DEFAULT_MAX_DECOMPRESSED_BYTES } = {}) {
+    const raw = bufferOrBytes instanceof Uint8Array
+        ? bufferOrBytes
+        : new Uint8Array(bufferOrBytes);
+    const compressed = isGzipBytes(raw);
+    const plainBytes = compressed ? await gunzipBytes(raw, { maxBytes }) : raw;
+    const text = new TextDecoder().decode(plainBytes);
+    return {
+        text,
+        compressed,
+        inputBytes: raw.length,
+        outputBytes: plainBytes.length
+    };
+}
+
 /** Comprime un string (UTF-8) con gzip y lo devuelve como base64. */
 export async function gzipToBase64(text) {
     const bytes = new TextEncoder().encode(text);
@@ -110,5 +199,6 @@ export function chunkDocId(snapshotId, index) {
 
 export default {
     supportsGzipCodec, gzipToBase64, gunzipFromBase64,
+    DEFAULT_MAX_DECOMPRESSED_BYTES, isGzipBytes, gzipBytes, gunzipBytes, decodeBackupFileBytes,
     splitIntoChunks, joinChunks, chunkDocId
 };
