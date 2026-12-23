@@ -2,6 +2,7 @@ import { captureAttendancePositionAssignments } from '../employees/EmployeePosit
 import { state, stateManager, invalidateEmployeeStats, buildAttendanceIndex } from '../../core/AppState.js';
 import { saveApplicationData } from '../../services/PersistenceService.js';
 import { stampAttendanceWrite } from './AttendanceRecordWriter.js';
+import { stageSaAudit, discardSaAuditCandidate } from '../audit/SaMutationAudit.js';
 
 const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/u;
 
@@ -173,7 +174,10 @@ export async function applyMiniAttendancePlan(plan, {
 
     runtime.batchSetState(batchState => {
         const target = batchState || runtime.state;
-        for (const write of stampedWrites) target.attendance[write.key] = write.record;
+        for (const write of stampedWrites) {
+            target.attendance[write.key] = write.record;
+            stageSaAudit('attendance', write.record, 'attendance.import');
+        }
         touchedEmployees.forEach(employeeId => runtime.invalidateEmployeeStats(employeeId));
         runtime.buildAttendanceIndex(plan.date);
     });
@@ -186,6 +190,7 @@ export async function applyMiniAttendancePlan(plan, {
             });
             if (outcome?.localOk !== true) throw new Error('No se pudo confirmar el guardado en este dispositivo.');
         } catch (error) {
+            for (const { record } of stampedWrites) discardSaAuditCandidate('attendance', record);
             // Only roll back our own speculative writes. A dataset swap or a
             // newer edit during the save must win over this rollback.
             runtime.batchSetState(batchState => {

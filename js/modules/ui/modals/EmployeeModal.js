@@ -1,3 +1,4 @@
+import { stageSaAudit } from '../../features/audit/SaMutationAudit.js';
 import { prepareEmployeePositionAssignments, assignmentConfigurationChanged, changedAssignmentPositions } from '../../features/employees/EmployeePositionAssignments.js';
 import { askLeaderChangeStart, leaderChangeDateRange } from '../../features/employees/LeaderChangeDateDialog.js';
 import { countLeaderChangeDays, planEmployeeLeaderChange, leaderChangeEffectiveAt } from '../../features/employees/LeaderChangeFromDate.js';
@@ -387,6 +388,7 @@ export class EmployeeModal {
                         buildAttendanceIndex();
                     });
                 }
+                stageSaAudit('employees', empToEdit);
                 return empToEdit.id;
             }
             const newId = 'emp-' + Date.now();
@@ -403,6 +405,7 @@ export class EmployeeModal {
                 // proyecto predeterminado (F0.4 §2). Nunca se pisa al editar.
                 ...(scope.enabled ? { projectId: scope.projectId } : {})
             });
+            stageSaAudit('employees', state.employees.find(e => e.id === newId));
             return newId;
         };
 
