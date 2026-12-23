@@ -1,6 +1,15 @@
 {
-  "version": "1.7.230",
+  "version": "1.7.231",
   "changelog": [
+    {
+      "version": "1.7.231",
+      "date": "2026-12-23",
+      "title": "Cargar faltantes de Caja Chica al respaldar",
+      "items": [
+        "Cuando faltan periodos de Caja Chica por verificar al descargar un respaldo, ahora puedes elegir «Cargar faltantes y respaldar» para sincronizarlos en lote desde la misma ventana sin abrir cada periodo manualmente.",
+        "Mantiene las opciones «Descargar copia parcial» y «Cancelar», respetando la sesión activa y los bloqueos de restauración pendiente."
+      ]
+    },
     {
       "version": "1.7.230",
       "date": "2026-12-23",
@@ -933,16 +942,6 @@
         "Actualizar ahora renueva los archivos de la aplicación y reinicia conservando tus datos. En caso de error puedes reintentar.",
         "Consulta en la ficha de préstamos cuánto lleva ganado cada empleado en el período actual, según su asistencia hasta hoy.",
         "Distingue el bruto acumulado de la estimación del período completo y consulta las fechas correspondientes."
-      ]
-    },
-    {
-      "version": "1.7.96",
-      "date": "2026-10-21",
-      "title": "Asociaciones de Mini que se recuerdan",
-      "items": [
-        "El aviso de personal recibido en Transferencias directas muestra completo su resumen, también en pantallas pequeñas.",
-        "Las asociaciones hechas al revisar personal de Mini ahora se recuerdan también cuando solo cambia el nombre, y en los empleados repetidos de otros orígenes, para no pedirlas de nuevo al importar asistencia.",
-        "Si en SA hay un empleado activo con el mismo número y un nombre parecido, la lista ofrece «Asociar con…» sin abrir el asistente."
       ]
     }
   ]

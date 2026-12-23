@@ -963,6 +963,103 @@ export async function activatePettyCashSync() {
     return startPettyCashSync();
 }
 
+/**
+ * Carga bajo demanda el catálogo y todos los periodos de Caja Chica que aún
+ * no estén verificados desde servidor en este dispositivo, para completar un
+ * respaldo sin tener que abrir cada periodo manualmente.
+ * Respeta sesión, `expectedUid`, epoch y `DetachedRestoreGuard`.
+ */
+export async function syncAllPettyCashForBackup({ onProgress = null, timeoutMs = 15000 } = {}) {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return { ok: false, reason: 'offline', coverage: getPettyCashBackupCoverage(), loadedPeriods: 0, failedPeriods: [] };
+    }
+    const expectedUid = auth?.currentUser?.uid || null;
+    if (!expectedUid) {
+        return { ok: false, reason: 'no-session', coverage: getPettyCashBackupCoverage(), loadedPeriods: 0, failedPeriods: [] };
+    }
+    if (isDetachedRestoreSyncBlocked()) {
+        return { ok: false, reason: 'detached-restore-blocked', coverage: getPettyCashBackupCoverage(), loadedPeriods: 0, failedPeriods: [] };
+    }
+
+    await activatePettyCashSync();
+    const epoch = _syncEpoch;
+    const isCurrent = () => isSyncSessionCurrent(expectedUid, epoch);
+
+    const deadline = Date.now() + Math.max(500, Number(timeoutMs) || 15000);
+    while (isCurrent() && !(_remoteCatalogSynced.projects && _remoteCatalogSynced.periods) && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+    if (!isCurrent()) {
+        return { ok: false, reason: 'session-changed', coverage: getPettyCashBackupCoverage(), loadedPeriods: 0, failedPeriods: [] };
+    }
+    if (!(_remoteCatalogSynced.projects && _remoteCatalogSynced.periods)) {
+        return { ok: false, reason: 'catalog-timeout', coverage: getPettyCashBackupCoverage(), loadedPeriods: 0, failedPeriods: [] };
+    }
+
+    const initialCoverage = getPettyCashBackupCoverage();
+    const missingIds = [...initialCoverage.missingPeriodIds];
+    let loadedPeriods = 0;
+    const failedPeriods = [];
+
+    for (let i = 0; i < missingIds.length; i += 1) {
+        if (!isCurrent()) {
+            return { ok: false, reason: 'session-changed', coverage: getPettyCashBackupCoverage(), loadedPeriods, failedPeriods };
+        }
+        const cleanId = String(missingIds[i]).trim();
+        onProgress?.({ current: i + 1, total: missingIds.length, periodId: cleanId });
+        try {
+            const list = await PettyCashRepository.movements.loadForPeriod(cleanId);
+            if (!Array.isArray(list) || !isCurrent()) {
+                failedPeriods.push(cleanId);
+                continue;
+            }
+            const meta = list._snapshotMeta || null;
+            const confirmed = isConfirmedServerMeta(meta);
+            const merged = await PettyCashStore.applyRemote(
+                'movements',
+                dedupById(list),
+                {
+                    periodIds: [cleanId],
+                    fromCache: Boolean(meta?.fromCache),
+                    hasPendingWrites: Boolean(meta?.hasPendingWrites),
+                    retainLocal: !confirmed,
+                    expectedUid,
+                    isCurrent
+                }
+            );
+            if (merged === null || !isCurrent()) {
+                failedPeriods.push(cleanId);
+                continue;
+            }
+            pc().movements = dedupById(merged);
+            if (confirmed) {
+                _remoteLoadedMovementPeriods.add(cleanId);
+                _remoteVerifiedMovementPeriods.add(cleanId);
+                loadedPeriods += 1;
+            } else {
+                failedPeriods.push(cleanId);
+            }
+        } catch (error) {
+            console.warn('petty cash backup sync period failed:', cleanId, error);
+            failedPeriods.push(cleanId);
+        }
+    }
+
+    if (loadedPeriods > 0) {
+        await normalizeMovementIdentity(pc());
+        window.render?.();
+    }
+
+    const finalCoverage = getPettyCashBackupCoverage();
+    return {
+        ok: finalCoverage.mode === 'verified-complete',
+        reason: finalCoverage.mode === 'verified-complete' ? null : (failedPeriods.length > 0 ? 'period-errors' : 'incomplete'),
+        coverage: finalCoverage,
+        loadedPeriods,
+        failedPeriods
+    };
+}
+
 export async function loadPettyCashLocal() {
     if (_pcLocalLoadPromise) return _pcLocalLoadPromise;
     _pcLocalLoadPromise = (async () => {
@@ -2347,6 +2444,7 @@ export function registerPettyCashGlobals() {
     window.cancelPettyCashIdleStop = cancelPettyCashIdleStop;
     window.getPettyCashCatalogState = getPettyCashCatalogState;
     window.getPettyCashBackupCoverage = getPettyCashBackupCoverage;
+    window.syncAllPettyCashForBackup = syncAllPettyCashForBackup;
     window.stopPettyCashSync = async () => {
         _syncEpoch += 1;
         cancelPettyCashIdleStop();

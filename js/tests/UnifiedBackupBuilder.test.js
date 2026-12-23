@@ -402,3 +402,82 @@ describe('Uncompressed legacy backup switch (#527 Part A)', () => {
         expect(exportBlock[0]).toMatch(/!prefersUncompressedBackup\(\)/);
     });
 });
+
+describe('Quick action: load missing Petty Cash before backup (#514)', () => {
+    const { resolvePettyCashBackupChoice } = require('actual/services/UnifiedBackupBuilder.js');
+
+    function makeSnapshot(coverageMode, movements = []) {
+        return {
+            mode: 'complete',
+            exportData: {
+                data: {
+                    pettyCash: { projects: movements.length ? [{ id: 'p1' }] : [], periods: movements.length ? [{ id: 'per1' }] : [], movements },
+                    pettyCashCoverage: { mode: coverageMode, missingPeriodCount: coverageMode === 'partial-remote' ? 2 : 0 }
+                }
+            }
+        };
+    }
+
+    test('exports immediately without prompting when coverage is verified-complete', async () => {
+        const promptChoice = jest.fn();
+        const result = await resolvePettyCashBackupChoice({
+            snapshot: makeSnapshot('verified-complete', [{ id: 'm1' }]),
+            hasSession: true,
+            canSync: true,
+            promptChoice
+        });
+        expect(promptChoice).not.toHaveBeenCalled();
+        expect(result.action).toBe('export');
+        expect(result.isPartial).toBe(false);
+    });
+
+    test('syncs missing periods and rebuilds snapshot as complete when user chooses sync', async () => {
+        const syncMissing = jest.fn(async () => ({ ok: true, loadedPeriods: 2 }));
+        const rebuildSnapshot = jest.fn(async () => makeSnapshot('verified-complete', [{ id: 'm1' }]));
+        const result = await resolvePettyCashBackupChoice({
+            snapshot: makeSnapshot('partial-remote', [{ id: 'm1' }]),
+            hasSession: true,
+            canSync: true,
+            promptChoice: async () => 'sync',
+            syncMissing,
+            rebuildSnapshot
+        });
+        expect(syncMissing).toHaveBeenCalledTimes(1);
+        expect(rebuildSnapshot).toHaveBeenCalledTimes(1);
+        expect(result.action).toBe('export');
+        expect(result.mode).toBe('complete');
+        expect(result.isPartial).toBe(false);
+    });
+
+    test('returns sync-failed instead of silently exporting partial when sync fails', async () => {
+        const result = await resolvePettyCashBackupChoice({
+            snapshot: makeSnapshot('local-only', []),
+            hasSession: true,
+            canSync: true,
+            promptChoice: async () => 'sync',
+            syncMissing: async () => ({ ok: false, reason: 'offline' })
+        });
+        expect(result.action).toBe('sync-failed');
+        expect(result.syncResult.reason).toBe('offline');
+    });
+
+    test('supports explicit partial download and cancel choices', async () => {
+        const partial = await resolvePettyCashBackupChoice({
+            snapshot: makeSnapshot('local-only', []),
+            hasSession: true,
+            canSync: true,
+            promptChoice: async () => 'partial'
+        });
+        expect(partial.action).toBe('export');
+        expect(partial.mode).toBe('partial');
+        expect(partial.isPartial).toBe(true);
+
+        const cancelled = await resolvePettyCashBackupChoice({
+            snapshot: makeSnapshot('local-only', []),
+            hasSession: true,
+            canSync: true,
+            promptChoice: async () => 'cancel'
+        });
+        expect(cancelled.action).toBe('cancel');
+    });
+});
