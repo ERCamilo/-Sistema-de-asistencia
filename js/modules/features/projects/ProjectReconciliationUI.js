@@ -1817,17 +1817,17 @@ function renderExtendedDiagnostics() {
     ];
     const warning = snapshot.diagnosticReadErrors.length
         ? '<p role="status">Revisión incompleta: no se pudieron leer algunas colecciones. Cierra y vuelve a abrir para reintentar.</p>' : '';
-    const cleanupBar = '<div style="display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 6px;">'
+    const cleanupBar = '<div class="r07-cleanup-bar" role="group" aria-label="Acciones de limpieza segura">'
         + '<button type="button" class="btn-secondary r07-recon-note-action" data-r07-action="cleanup-demo-data">Eliminar datos de prueba (demo)</button>'
-        + '<button type="button" class="btn-secondary r07-recon-note-action" data-r07-action="cleanup-unused-catalog">Eliminar puestos/líderes sin uso</button>'
+        + '<button type="button" class="btn-secondary r07-recon-note-action" data-r07-action="cleanup-unused-catalog">Eliminar puestos y líderes sin uso</button>'
         + '</div>';
     if (!snapshot.diagnosticIssues.length && !warning) {
         return '<section class="r07-wizard-diagnostics" aria-label="Herramientas de limpieza">'
-            + '<strong>Limpieza segura</strong><p>Elimina únicamente registros de prueba o elementos de catálogo sin referencias, con vista previa y confirmación.</p>'
+            + '<h4 class="r07-wizard-diagnostics-title">Limpieza segura</h4><p>Elimina únicamente registros de prueba o elementos de catálogo sin referencias, con vista previa y confirmación.</p>'
             + cleanupBar + '</section>';
     }
     return '<section class="r07-wizard-diagnostics" aria-label="Pendientes de revisión especial">'
-        + '<strong>Revisión especial</strong><p>Los datos sin obra válida pueden recuperarse juntos. Las relaciones incompletas o de otra obra requieren revisión.</p>'
+        + '<h4 class="r07-wizard-diagnostics-title">Revisión especial</h4><p>Los datos sin obra válida pueden recuperarse juntos. Las relaciones incompletas o de otra obra requieren revisión.</p>'
         + cleanupBar
         + warning + groups.map(([kind, title, hint]) => {
             const rows = snapshot.diagnosticIssues.filter(issue => issue.kind === kind);
@@ -1835,7 +1835,7 @@ function renderExtendedDiagnostics() {
             return '<details class="r07-wizard-details" data-r07-diagnostic-group="' + escapeHTML(kind) + '"><summary>' + rows.length + ' · ' + title + '</summary>'
                 + '<p>' + hint + '</p>'
                 + (kind === 'closures'
-                    ? '<div style="margin:0 0 10px;"><button type="button" class="btn-secondary r07-recon-note-action" data-r07-action="import-missing-closures">Importar cierres faltantes desde respaldo (.json / .json.gz)</button></div>'
+                    ? '<div class="r07-closure-import-row" role="group" aria-label="Recuperar cierres de nómina"><button type="button" class="btn-secondary r07-recon-note-action" data-r07-action="import-missing-closures">Importar cierres faltantes desde respaldo (.json / .json.gz)</button></div>'
                     : '')
                 + '<ul>' + rows.map(row => '<li data-r07-diagnostic-key="'
                     + escapeHTML(row.key) + '"><strong>' + escapeHTML(row.label)
