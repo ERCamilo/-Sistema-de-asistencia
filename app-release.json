@@ -4,10 +4,10 @@
     {
       "version": "1.7.235",
       "date": "2026-12-23",
-      "title": "Importar solo cierres faltantes desde Multiobra",
+      "title": "Importar cierres faltantes y limpieza segura en Multiobra",
       "items": [
         "En la resolución de errores de Multiobra (grupo Cierres de nómina), ahora puedes pulsar «Importar cierres faltantes desde respaldo (.json / .json.gz)» para recuperar únicamente los cierres ausentes con vista previa y confirmación.",
-        "No sobrescribe cierres existentes ni modifica empleados, asistencias ni Caja Chica."
+        "Agrega las herramientas «Eliminar datos de prueba (demo)» y «Eliminar puestos/líderes sin uso» con vista previa y confirmación, protegiendo siempre cualquier registro referenciado por empleados reales o cierres de nómina."
       ]
     },
     {
