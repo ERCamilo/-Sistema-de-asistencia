@@ -217,7 +217,7 @@ import lazyLoader from './modules/utils/LazyLoader.js';
 import offlineManager from './modules/services/OfflineManager.js';
 import workerPool from './modules/utils/WebWorkerPool.js';
 
-import { firebaseConfig, APP_CONFIG } from './modules/config/Config.js';
+import { firebaseConfig, APP_CONFIG, getPersistentDeviceId, buildOriginInfo } from './modules/config/Config.js';
 import { BUILD } from './modules/config/BuildInfo.js';
 import { formatBuild } from './modules/utils/BuildVersion.js';
 import * as AnalyticsUI from './modules/features/analytics/AnalyticsUI.js';
@@ -6195,7 +6195,10 @@ window.downloadBackupNow = async function (options = {}) {
             attachPettyCashCoverage: attachPettyCashBackupCoverage,
             attachProjectBackup: maybeAttachProjectBackup,
             allowPartial: false,
-            source: 'downloadBackupNow'
+            source: 'downloadBackupNow',
+            deviceId: getPersistentDeviceId(),
+            appVersion: APP_VERSION,
+            exportedBy: buildOriginInfo({ user: auth?.currentUser || null })
         });
         const resolved = await resolvePettyCashBeforeBackup(await buildSnapshot(), buildSnapshot, {
             skipCoverageConfirm: Boolean(options?.skipCoverageConfirm),
@@ -6654,7 +6657,10 @@ window.exportData = async function (options = {}) {
             // F1.9 S1: superficie project-aware aditiva, solo ON (helper retorna sin claves si OFF).
             attachProjectBackup: maybeAttachProjectBackup,
             allowPartial: false,
-            source: 'exportData'
+            source: 'exportData',
+            deviceId: getPersistentDeviceId(),
+            appVersion: APP_VERSION,
+            exportedBy: buildOriginInfo({ user: auth?.currentUser || null })
         });
         const resolved = await resolvePettyCashBeforeBackup(await buildSnapshot(), buildSnapshot, {
             skipCoverageConfirm: Boolean(options?.skipCoverageConfirm),

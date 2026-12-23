@@ -1,12 +1,13 @@
 {
-  "version": "1.7.233",
+  "version": "1.7.234",
   "changelog": [
     {
-      "version": "1.7.233",
+      "version": "1.7.234",
       "date": "2026-12-23",
-      "title": "Protección contra mezcla de datos demo",
+      "title": "Registro de origen en obras y respaldos",
       "items": [
-        "Impide cargar datos de prueba (demo) si tienes una sesión iniciada o si ya existen obras o empleados reales en este dispositivo, evitando mezclar registros de demostración con tu cuenta real."
+        "Guarda el identificador persistente del dispositivo y los datos básicos de cuenta (si hay sesión iniciada) al crear una obra nueva y al generar cada respaldo.",
+        "El manifiesto del respaldo también incluye la versión de SA que lo generó para facilitar comparaciones y diagnósticos."
       ]
     },
     {
