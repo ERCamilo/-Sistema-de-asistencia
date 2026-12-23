@@ -2,6 +2,13 @@ import { reviewFinancialPlanRepair } from './ProjectFinancialPlanRepair.js';
 import { diagnoseExtendedProjectData } from './ProjectExtendedDiagnostics.js';
 import { recoveredClosureSources } from './ProjectFinancialRecovery.js';
 import { saveHistoricalClosureRecovery } from './ProjectHistoricalClosureRecovery.js';
+import { findMissingClosuresFromBackup, importMissingClosuresOnly } from './ProjectMissingClosuresImport.js';
+import {
+    findDemoCleanupCandidates,
+    findUnusedCatalogCandidates,
+    applyCleanupSelection
+} from './ProjectCleanupCandidates.js';
+import { decodeBackupFileBytes } from '../../services/SnapshotCodec.js';
 import indexedDBService from '../../services/IndexedDBService.js';
 import { state, invalidateAllStats, buildAttendanceIndex } from '../../core/AppState.js';
 import { eventBus } from '../../core/Events.js';
@@ -1583,6 +1590,222 @@ async function verifyConfigOrigin(projectId) {
     }
 }
 
+async function importMissingClosuresFromFile() {
+    if (modalState.busy) return;
+    if (typeof document === 'undefined') return;
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.json,.gz,.json.gz,application/gzip,application/json';
+    input.style.display = 'none';
+    document.body.appendChild(input);
+
+    input.addEventListener('change', async () => {
+        const file = input.files?.[0];
+        input.remove();
+        if (!file) return;
+        const startedFromModal = activeModal;
+        const startedFromState = modalState;
+        startedFromState.busy = true;
+        rerenderModal();
+        try {
+            const buffer = await file.arrayBuffer();
+            const { text } = await decodeBackupFileBytes(buffer);
+            const backupData = JSON.parse(text);
+            const { missingClosures, skippedCount, totalInBackup } = findMissingClosuresFromBackup({
+                backupData,
+                existingClosures: snapshot.payrollClosures || []
+            });
+            if (!totalInBackup) {
+                await Modal.alert({
+                    title: 'Sin cierres en el respaldo',
+                    message: 'El archivo seleccionado no contiene cierres de nómina.'
+                });
+                return;
+            }
+            if (!missingClosures.length) {
+                await Modal.alert({
+                    title: 'Sin cierres faltantes',
+                    message: `Todos los cierres del respaldo (${skippedCount}) ya existen en este dispositivo.`
+                });
+                return;
+            }
+            const summaryLines = missingClosures.slice(0, 8).map((c) =>
+                `• ${c.id} (${c.projectId || 'sin obra'} · ${c.periodStart} → ${c.periodEnd} · ${c.status})`
+            );
+            if (missingClosures.length > 8) {
+                summaryLines.push(`… y ${missingClosures.length - 8} cierre(s) más.`);
+            }
+            const proceed = await Modal.confirm({
+                title: `Importar ${missingClosures.length} cierre(s) faltante(s)`,
+                message: `${summaryLines.join('\n')}\n\nSe omitirán ${skippedCount} cierre(s) que ya existen. No se modificarán empleados, asistencias ni Caja Chica.`,
+                confirmText: 'Importar cierres',
+                cancelText: 'Cancelar'
+            });
+            if (!proceed) return;
+
+            const result = await importMissingClosuresOnly({
+                db: indexedDBService,
+                closuresToImport: missingClosures
+            });
+            await refreshProjectReconciliationSnapshot();
+            if (activeModal === startedFromModal && modalState === startedFromState) {
+                modalState.message = `✅ Se importaron ${result.importedCount} cierre(s) faltante(s). Se omitieron ${result.skippedCount + skippedCount} existente(s).`;
+            }
+        } catch (error) {
+            await Modal.alert({
+                title: 'No se pudieron importar cierres',
+                message: error?.message || 'Error al leer el respaldo seleccionado.'
+            });
+        } finally {
+            startedFromState.busy = false;
+            if (activeModal === startedFromModal && modalState === startedFromState) rerenderModal();
+        }
+    });
+    input.click();
+}
+
+async function cleanupDemoData() {
+    if (modalState.busy) return;
+    const startedFromModal = activeModal;
+    const startedFromState = modalState;
+    startedFromState.busy = true;
+    rerenderModal();
+    try {
+        await indexedDBService.init?.();
+        const [employees, positions, leaders, attendanceList, payrollClosures] = await Promise.all([
+            indexedDBService.getAll('employees'),
+            indexedDBService.getAll('positions'),
+            indexedDBService.getAll('leaders'),
+            indexedDBService.getAll('attendance'),
+            indexedDBService.getAll('payrollClosures')
+        ]);
+        const attendance = {};
+        for (const rec of (Array.isArray(attendanceList) ? attendanceList : [])) {
+            const key = rec?.id || (rec?.employeeId && rec?.date ? `${rec.employeeId}-${rec.date}` : null);
+            if (key) attendance[key] = rec;
+        }
+        const candidates = findDemoCleanupCandidates({ employees, positions, leaders, attendance, payrollClosures });
+        if (!candidates.totalCount) {
+            await Modal.alert({
+                title: 'Sin datos de prueba para limpiar',
+                message: candidates.protectedCount > 0
+                    ? `No hay datos de prueba eliminables. ${candidates.protectedCount} registro(s) están protegidos porque tienen referencias en cierres de nómina o empleados reales.`
+                    : 'No se encontraron empleados, puestos ni líderes del seed de demo.'
+            });
+            return;
+        }
+        const summary = [
+            `• Empleados demo: ${candidates.employees.length}`,
+            `• Asistencias de empleados demo: ${candidates.attendanceKeys.length}`,
+            `• Puestos demo sin uso real: ${candidates.positions.length}`,
+            `• Líderes demo sin uso real: ${candidates.leaders.length}`
+        ];
+        if (candidates.protectedCount > 0) {
+            summary.push(`• Protegidos (en cierres o empleados reales): ${candidates.protectedCount}`);
+        }
+        const proceed = await Modal.confirm({
+            title: 'Eliminar datos de prueba (demo)',
+            message: `${summary.join('\n')}\n\nNo se tocarán cierres de nómina, obras ni Caja Chica. Esta acción borra localmente los registros listados.`,
+            confirmText: 'Eliminar datos demo',
+            cancelText: 'Cancelar',
+            type: 'danger'
+        });
+        if (!proceed) return;
+
+        const deleted = await applyCleanupSelection({
+            db: indexedDBService,
+            employeeIds: candidates.employees.map((e) => e.id),
+            positionIds: candidates.positions.map((p) => p.id),
+            leaderIds: candidates.leaders.map((l) => l.id),
+            attendanceKeys: candidates.attendanceKeys
+        });
+        invalidateAllStats?.();
+        await window.loadApplicationData?.();
+        await refreshProjectReconciliationSnapshot();
+        window.render?.();
+        if (activeModal === startedFromModal && modalState === startedFromState) {
+            modalState.message = `✅ Limpieza demo completada: ${deleted.employees} empleado(s), ${deleted.attendance} asistencia(s), ${deleted.positions} puesto(s) y ${deleted.leaders} líder(es).`;
+        }
+    } catch (error) {
+        await Modal.alert({
+            title: 'No se pudo limpiar datos de prueba',
+            message: error?.message || 'Error al eliminar registros demo.'
+        });
+    } finally {
+        startedFromState.busy = false;
+        if (activeModal === startedFromModal && modalState === startedFromState) rerenderModal();
+    }
+}
+
+async function cleanupUnusedCatalog() {
+    if (modalState.busy) return;
+    const startedFromModal = activeModal;
+    const startedFromState = modalState;
+    startedFromState.busy = true;
+    rerenderModal();
+    try {
+        await indexedDBService.init?.();
+        const [employees, positions, leaders, attendanceList, payrollClosures] = await Promise.all([
+            indexedDBService.getAll('employees'),
+            indexedDBService.getAll('positions'),
+            indexedDBService.getAll('leaders'),
+            indexedDBService.getAll('attendance'),
+            indexedDBService.getAll('payrollClosures')
+        ]);
+        const attendance = {};
+        for (const rec of (Array.isArray(attendanceList) ? attendanceList : [])) {
+            const key = rec?.id || (rec?.employeeId && rec?.date ? `${rec.employeeId}-${rec.date}` : null);
+            if (key) attendance[key] = rec;
+        }
+        const candidates = findUnusedCatalogCandidates({ employees, positions, leaders, attendance, payrollClosures });
+        if (!candidates.totalCount) {
+            await Modal.alert({
+                title: 'Catálogo limpio',
+                message: 'No hay puestos ni líderes sin empleados, asistencias ni cierres asociados.'
+            });
+            return;
+        }
+        const posNames = candidates.unusedPositions.slice(0, 8).map((p) => p.name || p.id).join(', ');
+        const leadNames = candidates.unusedLeaders.slice(0, 8).map((l) => l.name || l.id).join(', ');
+        const lines = [];
+        if (candidates.unusedPositions.length) {
+            lines.push(`• Puestos sin uso (${candidates.unusedPositions.length}): ${posNames}${candidates.unusedPositions.length > 8 ? '…' : ''}`);
+        }
+        if (candidates.unusedLeaders.length) {
+            lines.push(`• Líderes sin uso (${candidates.unusedLeaders.length}): ${leadNames}${candidates.unusedLeaders.length > 8 ? '…' : ''}`);
+        }
+        const proceed = await Modal.confirm({
+            title: 'Eliminar puestos y líderes sin uso',
+            message: `${lines.join('\n')}\n\nEstos elementos no tienen empleados, asistencias, cierres ni relaciones asociadas. No se tocarán datos reales.`,
+            confirmText: 'Eliminar sin uso',
+            cancelText: 'Cancelar',
+            type: 'danger'
+        });
+        if (!proceed) return;
+
+        const deleted = await applyCleanupSelection({
+            db: indexedDBService,
+            positionIds: candidates.unusedPositions.map((p) => p.id),
+            leaderIds: candidates.unusedLeaders.map((l) => l.id)
+        });
+        invalidateAllStats?.();
+        await window.loadApplicationData?.();
+        await refreshProjectReconciliationSnapshot();
+        window.render?.();
+        if (activeModal === startedFromModal && modalState === startedFromState) {
+            modalState.message = `✅ Catálogo limpiado: ${deleted.positions} puesto(s) y ${deleted.leaders} líder(es) sin uso eliminados.`;
+        }
+    } catch (error) {
+        await Modal.alert({
+            title: 'No se pudo limpiar el catálogo',
+            message: error?.message || 'Error al eliminar elementos sin uso.'
+        });
+    } finally {
+        startedFromState.busy = false;
+        if (activeModal === startedFromModal && modalState === startedFromState) rerenderModal();
+    }
+}
+
 function renderExtendedDiagnostics() {
     const groups = [
         ['payments', 'Pagos de préstamos', 'Conserva los importes y abonos. Comprueba la obra original y el cierre antes de modificar cualquier vínculo.'],
@@ -1594,14 +1817,27 @@ function renderExtendedDiagnostics() {
     ];
     const warning = snapshot.diagnosticReadErrors.length
         ? '<p role="status">Revisión incompleta: no se pudieron leer algunas colecciones. Cierra y vuelve a abrir para reintentar.</p>' : '';
-    if (!snapshot.diagnosticIssues.length && !warning) return '';
+    const cleanupBar = '<div class="r07-cleanup-bar" role="group" aria-label="Acciones de limpieza segura">'
+        + '<button type="button" class="btn-secondary r07-recon-note-action" data-r07-action="cleanup-demo-data">Eliminar datos de prueba (demo)</button>'
+        + '<button type="button" class="btn-secondary r07-recon-note-action" data-r07-action="cleanup-unused-catalog">Eliminar puestos y líderes sin uso</button>'
+        + '</div>';
+    if (!snapshot.diagnosticIssues.length && !warning) {
+        return '<section class="r07-wizard-diagnostics" aria-label="Herramientas de limpieza">'
+            + '<h4 class="r07-wizard-diagnostics-title">Limpieza segura</h4><p>Elimina únicamente registros de prueba o elementos de catálogo sin referencias, con vista previa y confirmación.</p>'
+            + cleanupBar + '</section>';
+    }
     return '<section class="r07-wizard-diagnostics" aria-label="Pendientes de revisión especial">'
-        + '<strong>Revisión especial</strong><p>Los datos sin obra válida pueden recuperarse juntos. Las relaciones incompletas o de otra obra requieren revisión.</p>'
+        + '<h4 class="r07-wizard-diagnostics-title">Revisión especial</h4><p>Los datos sin obra válida pueden recuperarse juntos. Las relaciones incompletas o de otra obra requieren revisión.</p>'
+        + cleanupBar
         + warning + groups.map(([kind, title, hint]) => {
             const rows = snapshot.diagnosticIssues.filter(issue => issue.kind === kind);
             if (!rows.length) return '';
             return '<details class="r07-wizard-details" data-r07-diagnostic-group="' + escapeHTML(kind) + '"><summary>' + rows.length + ' · ' + title + '</summary>'
-                + '<p>' + hint + '</p><ul>' + rows.map(row => '<li data-r07-diagnostic-key="'
+                + '<p>' + hint + '</p>'
+                + (kind === 'closures'
+                    ? '<div class="r07-closure-import-row" role="group" aria-label="Recuperar cierres de nómina"><button type="button" class="btn-secondary r07-recon-note-action" data-r07-action="import-missing-closures">Importar cierres faltantes desde respaldo (.json / .json.gz)</button></div>'
+                    : '')
+                + '<ul>' + rows.map(row => '<li data-r07-diagnostic-key="'
                     + escapeHTML(row.key) + '"><strong>' + escapeHTML(row.label)
                     + '</strong> · <span data-r07-diagnostic-status="' + escapeHTML(classifyProjectDiagnosticIssue(row).status) + '">'
                     + escapeHTML(classifyProjectDiagnosticIssue(row).label) + '</span> · '
@@ -2303,6 +2539,9 @@ function handleClick(event) {
     if (modalState.busy && action !== 'close' && action !== 'share-diagnostics') return;
     if (action === 'share-diagnostics') return shareReconciliationDiagnostic();
     if (action === 'verify-config-origin') return verifyConfigOrigin(target.dataset.r07ConfigOriginId);
+    if (action === 'import-missing-closures') return importMissingClosuresFromFile();
+    if (action === 'cleanup-demo-data') return cleanupDemoData();
+    if (action === 'cleanup-unused-catalog') return cleanupUnusedCatalog();
     if (action === 'result-exit') return closeProjectReconciliation();
     if (action === 'result-confirm-cancel') {
         modalState.outcomeConfirm = null;

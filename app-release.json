@@ -1,6 +1,15 @@
 {
-  "version": "1.7.234",
+  "version": "1.7.235",
   "changelog": [
+    {
+      "version": "1.7.235",
+      "date": "2026-12-23",
+      "title": "Importar cierres faltantes y limpieza segura en Multiobra",
+      "items": [
+        "En la resolución de errores de Multiobra (grupo Cierres de nómina), ahora puedes pulsar «Importar cierres faltantes desde respaldo (.json / .json.gz)» para recuperar únicamente los cierres ausentes con vista previa y confirmación.",
+        "Agrega las herramientas «Eliminar datos de prueba (demo)» y «Eliminar puestos/líderes sin uso» con vista previa y confirmación, protegiendo siempre cualquier registro referenciado por empleados reales o cierres de nómina."
+      ]
+    },
     {
       "version": "1.7.234",
       "date": "2026-12-23",
@@ -928,16 +937,6 @@
       "items": [
         "Prepara la comparación del personal y de la asistencia de tus obras para reconocer cuando dos obras son en realidad la misma, y para recordar las que descartes.",
         "Prepara una pantalla para revisar obras repetidas. Todavía no se muestra: la revisión y la fusión llegarán en una próxima versión."
-      ]
-    },
-    {
-      "version": "1.7.99",
-      "date": "2026-10-22",
-      "title": "Voz aprende cómo los llamas",
-      "items": [
-        "Al elegir un empleado, decide si quieres recordar la nueva forma de llamarlo.",
-        "Elige la precisión de las coincidencias automáticas desde la configuración actual de Voz.",
-        "Las coincidencias cercanas siguen pidiendo selección; revisa el préstamo antes de registrarlo."
       ]
     }
   ]
