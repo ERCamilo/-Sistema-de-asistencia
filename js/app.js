@@ -84,6 +84,11 @@ import { _payrollClosureRepositoryInternals } from './modules/features/payroll/P
 import { sanitizePettyCashForSnapshot, preparePettyCashBackupForRestore } from './modules/services/SnapshotSanitizer.js';
 import { sanitizeExportConfig } from './modules/services/ExportConfigSanitizer.js';
 import { buildProjectBackupManifest, diagnoseProjectBackup } from './modules/services/ProjectBackupManifest.js';
+import {
+    buildUnifiedBackupSnapshot,
+    formatUnifiedBackupFilename,
+    BackupIncompleteError
+} from './modules/services/UnifiedBackupBuilder.js';
 import { EmployeesLiveSync } from './modules/services/EmployeesLiveSync.js';
 import { handleRemoteSettings } from './modules/services/SettingsLiveSync.js';
 import { mergeIncomingEmployees } from './modules/services/EmployeesIncomingMerge.js';
@@ -2009,26 +2014,12 @@ function validateDataIntegrity() {
 // window.loadFromLocalStorage = loadApplicationData;
 
 
-function exportDataToJSON() {
-    const dataStr = JSON.stringify(state, null, 2);
-    const blob = new Blob([dataStr], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `asistencia-backup-${getDateKey(new Date())}.json`;
-    link.click();
-
-    debug.log('📥 Datos exportados');
-}
-
 function clearAllData() {
     // Usar el nuevo sistema robusto de DataService
     dataService.reset();
 }
 
 // Funciones globales de utilidad
-window.exportData = exportDataToJSON;
 window.clearData = clearAllData;
 
 
@@ -6191,27 +6182,28 @@ window.updateInstallPWAButton = function () {
 
 window.downloadBackupNow = async function () {
     try {
-        const payrollClosures = await readPayrollClosuresForBackup(indexedDBService);
-        const backupData = {
-            version: '1.0.0',
-            timestamp: new Date().toISOString(),
-            appName: state.settings.companyName,
-            data: {
-                payrollClosures,
-                employees: state.employees,
-                positions: state.positions,
-                leaders: state.leaders,
-                attendance: state.attendance,
-                settings: state.settings
-            }
-        };
+        const { exportData, mode } = await buildUnifiedBackupSnapshot({
+            state,
+            readPayrollClosures: () => readPayrollClosuresForBackup(indexedDBService),
+            readPettyCash: () => PettyCashStore.loadLocal(),
+            sanitizePettyCash: sanitizePettyCashForSnapshot,
+            attachPettyCashCoverage: attachPettyCashBackupCoverage,
+            attachProjectBackup: maybeAttachProjectBackup,
+            allowPartial: false,
+            source: 'downloadBackupNow'
+        });
 
-        const json = JSON.stringify(backupData, null, 2);
+        const json = JSON.stringify(exportData, null, 2);
         const blob = new Blob([json], { type: 'application/json' });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
 
-        const filename = `asistencia-backup-${new Date().toISOString().split('T')[0]}.json`;
+        const filename = formatUnifiedBackupFilename({
+            companyName: state.settings.companyName,
+            exportedAt: exportData.exportDate,
+            mode,
+            prefix: 'asistencia-backup'
+        });
         a.href = url;
         a.download = filename;
         document.body.appendChild(a);
@@ -6223,7 +6215,10 @@ window.downloadBackupNow = async function () {
         debug.log('💾 Backup manual creado');
     } catch (error) {
         debug.error('❌ Error creando backup:', error);
-        Notification.error('❌ Error al crear backup');
+        const message = error instanceof BackupIncompleteError
+            ? `❌ ${error.message}`
+            : '❌ Error al crear backup';
+        Notification.error(message);
     }
 };
 
@@ -6488,9 +6483,15 @@ window.saveSettings = function () {
 async function maybeAttachProjectBackup(exportData) {
     if (!isProjectsEnabled()) return;
     const [projectsForBackup, configsForBackup] = await Promise.all([
-        indexedDBService.getAll('projects').catch(() => []),
-        indexedDBService.getAll('projectPayrollConfigs').catch(() => [])
+        indexedDBService.getAll('projects'),
+        indexedDBService.getAll('projectPayrollConfigs')
     ]);
+    if (!Array.isArray(projectsForBackup)) {
+        throw new Error('No se pudo leer el catálogo de obras (projects).');
+    }
+    if (!Array.isArray(configsForBackup)) {
+        throw new Error('No se pudo leer la configuración de nómina por obra (projectPayrollConfigs).');
+    }
     let defaultId = null;
     let activeId = null;
     try { defaultId = localStorage.getItem('asistencia_default_project_id'); } catch (_) { /* stay null */ }
@@ -6500,14 +6501,14 @@ async function maybeAttachProjectBackup(exportData) {
         positions: state.positions,
         leaders: state.leaders,
         attendance: state.attendance,
-        projects: projectsForBackup || [],
-        projectPayrollConfigs: configsForBackup || [],
+        projects: projectsForBackup,
+        projectPayrollConfigs: configsForBackup,
         defaultProjectId: defaultId,
         activeProjectId: activeId,
         exportedAt: exportData.exportDate
     });
-    exportData.data.projects = Array.isArray(projectsForBackup) ? projectsForBackup : [];
-    exportData.data.projectPayrollConfigs = Array.isArray(configsForBackup) ? configsForBackup : [];
+    exportData.data.projects = projectsForBackup;
+    exportData.data.projectPayrollConfigs = configsForBackup;
     exportData.data.projectBackup = manifest;
 }
 
@@ -6526,48 +6527,35 @@ function attachPettyCashBackupCoverage(exportData, pettyCashBackup) {
 
 window.exportData = async function () {
     try {
-        const payrollClosures = await readPayrollClosuresForBackup(indexedDBService);
-        // 💵 M3: incluir la caja chica en el backup. Se lee de PettyCashStore
-        // (IndexedDB, la verdad durable) y NO de state.pettyCash, que puede
-        // no estar cargado si nunca se abrió la pestaña en esta sesión.
-        // sanitize garantiza que solo van datos (sin form/fotos/estado UI).
-        let pettyCashBackup = null;
-        try {
-            pettyCashBackup = sanitizePettyCashForSnapshot(await PettyCashStore.loadLocal());
-        } catch (e) {
-            console.warn('⚠️ exportData: no se pudo leer caja chica (se exporta sin ella):', e);
-        }
-
-        // Crear objeto con todos los datos
-        const exportData = {
-            version: '1.0.0',
-            exportDate: new Date().toISOString(),
-            companyName: state.settings.companyName,
-            data: {
-                payrollClosures,
+        const { exportData, mode } = await buildUnifiedBackupSnapshot({
+            // Contrato base: settings: state.settings, pettyCash y delega superficie Multiobra al helper.
+            state: {
                 settings: state.settings,
                 positions: state.positions,
                 employees: state.employees,
                 leaders: state.leaders,
                 attendance: state.attendance,
                 tempAssignments: state.tempAssignments || [],
-                dayHoursConfig: state.dayHoursConfig || {},
-                ...(pettyCashBackup ? { pettyCash: pettyCashBackup } : {})
-            }
-        };
-        attachPettyCashBackupCoverage(exportData, pettyCashBackup);
-
-        // F1.9 S1: superficie project-aware aditiva, solo ON.
-        // OFF queda byte-idéntica (helper retorna sin claves ni lecturas).
-        try {
-            await maybeAttachProjectBackup(exportData);
-        } catch (e) {
-            console.warn('⚠️ exportData: no se pudo adjuntar manifiesto de proyecto (se exporta sin él):', e);
-        }
+                dayHoursConfig: state.dayHoursConfig || {}
+            },
+            readPayrollClosures: () => readPayrollClosuresForBackup(indexedDBService),
+            // 💵 M3: lee la verdad durable de pettyCash desde PettyCashStore (no de state.pettyCash)
+            readPettyCash: () => PettyCashStore.loadLocal(),
+            sanitizePettyCash: sanitizePettyCashForSnapshot,
+            attachPettyCashCoverage: attachPettyCashBackupCoverage,
+            // F1.9 S1: superficie project-aware aditiva, solo ON (helper retorna sin claves si OFF).
+            attachProjectBackup: maybeAttachProjectBackup,
+            allowPartial: false,
+            source: 'exportData'
+        });
 
         // Generar nombre de archivo
-        const dateStr = new Date().toISOString().split('T')[0];
-        const filename = `backup-${state.settings.companyName.replace(/\s+/g, '-')}-${dateStr}.json`;
+        const filename = formatUnifiedBackupFilename({
+            companyName: state.settings.companyName,
+            exportedAt: exportData.exportDate,
+            mode,
+            prefix: 'backup'
+        });
 
         // Crear blob
         const blob = new Blob([JSON.stringify(exportData, null, 2)], { type: 'application/json' });
@@ -6582,7 +6570,10 @@ window.exportData = async function () {
 
     } catch (error) {
         console.error('Error exportando datos:', error);
-        showNotification('❌ Error al exportar datos', 'error');
+        const message = error instanceof BackupIncompleteError
+            ? `❌ ${error.message}`
+            : '❌ Error al exportar datos';
+        showNotification(message, 'error');
     }
 };
 

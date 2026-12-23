@@ -1,0 +1,231 @@
+/**
+ * 📦 UnifiedBackupBuilder.js (Issue #348)
+ *
+ * Única fuente de verdad para construir el snapshot JSON de respaldo manual
+ * usado por TODOS los botones de exportación/descarga (`window.exportData`,
+ * `window.downloadBackupNow`).
+ *
+ * Garantías:
+ * - Cero lecturas globales implícitas: las dependencias de IO se inyectan.
+ * - No silencia errores de lectura: si falla un store requerido (cierres,
+ *   caja chica, proyectos o config de nómina por obra), lanza
+ *   `BackupIncompleteError` salvo que el caller solicite explícitamente
+ *   `allowPartial: true`.
+ * - En modo parcial explícito, etiqueta el manifiesto como `mode: 'partial'`
+ *   e incluye `failures` y `warnings` verificables; nunca se presenta como
+ *   respaldo completo.
+ * - Multiobra OFF: `attachProjectBackup` no agrega claves de superficie de
+ *   proyecto (`projects`, `projectPayrollConfigs`, `projectBackup`).
+ */
+
+export const UNIFIED_BACKUP_VERSION = '1.0.0';
+export const UNIFIED_BACKUP_MANIFEST_VERSION = 1;
+
+export class BackupIncompleteError extends Error {
+    /**
+     * @param {Array<{store: string, message: string}>} failures
+     * @param {string} [message]
+     */
+    constructor(failures = [], message = null) {
+        const list = Array.isArray(failures) ? failures : [];
+        const labels = list.map((f) => f.store).filter(Boolean).join(', ');
+        super(
+            message ||
+            `No se pudo completar el respaldo porque falló la lectura de: ${labels || 'almacén local'}.`
+        );
+        this.name = 'BackupIncompleteError';
+        this.code = 'BACKUP_INCOMPLETE';
+        this.failures = list;
+    }
+}
+
+function getErrorMessage(error) {
+    if (!error) return 'Error desconocido';
+    if (typeof error === 'string') return error;
+    return error.message || String(error);
+}
+
+function countAttendance(attendance) {
+    if (!attendance || typeof attendance !== 'object' || Array.isArray(attendance)) return 0;
+    return Object.keys(attendance).length;
+}
+
+function buildBackupCounts(data = {}) {
+    const counts = {
+        employees: Array.isArray(data.employees) ? data.employees.length : 0,
+        positions: Array.isArray(data.positions) ? data.positions.length : 0,
+        leaders: Array.isArray(data.leaders) ? data.leaders.length : 0,
+        attendance: countAttendance(data.attendance),
+        payrollClosures: Array.isArray(data.payrollClosures) ? data.payrollClosures.length : 0,
+        tempAssignments: Array.isArray(data.tempAssignments) ? data.tempAssignments.length : 0,
+        dayHoursConfig: data.dayHoursConfig && typeof data.dayHoursConfig === 'object'
+            ? Object.keys(data.dayHoursConfig).length
+            : 0
+    };
+
+    if (data.pettyCash && typeof data.pettyCash === 'object') {
+        counts.pettyCashProjects = Array.isArray(data.pettyCash.projects) ? data.pettyCash.projects.length : 0;
+        counts.pettyCashPeriods = Array.isArray(data.pettyCash.periods) ? data.pettyCash.periods.length : 0;
+        counts.pettyCashMovements = Array.isArray(data.pettyCash.movements) ? data.pettyCash.movements.length : 0;
+    }
+
+    if (Array.isArray(data.projects)) {
+        counts.projects = data.projects.length;
+    }
+    if (Array.isArray(data.projectPayrollConfigs)) {
+        counts.projectPayrollConfigs = data.projectPayrollConfigs.length;
+    }
+
+    return counts;
+}
+
+/**
+ * Construye el nombre de archivo de respaldo consistente con el modo.
+ *
+ * @param {object} options
+ * @param {string} [options.companyName]
+ * @param {string} [options.exportedAt]
+ * @param {'complete'|'partial'} [options.mode]
+ * @param {string} [options.prefix]
+ * @returns {string}
+ */
+export function formatUnifiedBackupFilename({
+    companyName = 'asistencia',
+    exportedAt = new Date().toISOString(),
+    mode = 'complete',
+    prefix = 'backup'
+} = {}) {
+    const safeName = String(companyName || 'asistencia').trim().replace(/\s+/g, '-') || 'asistencia';
+    const dateStr = String(exportedAt).split('T')[0];
+    const suffix = mode === 'partial' ? '-PARCIAL' : '';
+    return `${prefix}-${safeName}-${dateStr}${suffix}.json`;
+}
+
+/**
+ * Función única para construir un respaldo completo y verificable.
+ *
+ * @param {object} options
+ * @param {object} options.state - Estado en memoria (`settings`, `positions`, `employees`, `leaders`, `attendance`, `tempAssignments`, `dayHoursConfig`).
+ * @param {() => Promise<Array>} options.readPayrollClosures - Lector durable de cierres de nómina.
+ * @param {() => Promise<object|null>} [options.readPettyCash] - Lector durable de caja chica.
+ * @param {(snapshot: object) => object|null} [options.sanitizePettyCash] - Saneador opcional de caja chica.
+ * @param {(exportData: object, pettyCashBackup: object|null) => void} [options.attachPettyCashCoverage] - Adjunta metadatos de cobertura de caja chica.
+ * @param {(exportData: object) => Promise<void>} [options.attachProjectBackup] - Adjunta superficie Multiobra solo cuando está habilitada.
+ * @param {boolean} [options.allowPartial=false] - Si es `false` (default), lanza `BackupIncompleteError` ante cualquier fallo de lectura.
+ * @param {string} [options.source='manual'] - Origen del disparo (`exportData` | `downloadBackupNow` | `manual`).
+ * @param {string} [options.exportedAt] - Timestamp ISO opcional (útil en tests).
+ * @returns {Promise<{exportData: object, manifest: object, failures: Array<{store: string, message: string}>, warnings: string[], mode: 'complete'|'partial'}>}
+ */
+export async function buildUnifiedBackupSnapshot({
+    state = {},
+    readPayrollClosures,
+    readPettyCash = null,
+    sanitizePettyCash = (v) => v,
+    attachPettyCashCoverage = null,
+    attachProjectBackup = null,
+    allowPartial = false,
+    source = 'manual',
+    exportedAt = new Date().toISOString()
+} = {}) {
+    if (typeof readPayrollClosures !== 'function') {
+        throw new Error('buildUnifiedBackupSnapshot requiere readPayrollClosures.');
+    }
+
+    const failures = [];
+    const warnings = [];
+
+    // 1. Cierres de nómina: siempre obligatorios; sin este store no se emite respaldo.
+    const payrollClosures = await readPayrollClosures();
+    if (!Array.isArray(payrollClosures)) {
+        throw new BackupIncompleteError(
+            [{ store: 'payrollClosures', message: 'Respuesta inválida al leer los cierres de nómina.' }],
+            'No se pudieron leer los cierres de nómina para el respaldo.'
+        );
+    }
+
+    // 2. Caja chica: se lee de la fuente durable; un fallo NUNCA se silencia.
+    let pettyCashBackup = null;
+    if (typeof readPettyCash === 'function') {
+        try {
+            const rawPetty = await readPettyCash();
+            pettyCashBackup = rawPetty ? sanitizePettyCash(rawPetty) : null;
+        } catch (error) {
+            failures.push({ store: 'pettyCash', message: getErrorMessage(error) });
+            warnings.push('petty-cash-read-failed');
+        }
+    }
+
+    const settings = state?.settings && typeof state.settings === 'object' ? state.settings : {};
+    const exportData = {
+        version: UNIFIED_BACKUP_VERSION,
+        exportDate: exportedAt,
+        companyName: settings.companyName || '',
+        data: {
+            payrollClosures,
+            settings,
+            positions: Array.isArray(state?.positions) ? state.positions : [],
+            employees: Array.isArray(state?.employees) ? state.employees : [],
+            leaders: Array.isArray(state?.leaders) ? state.leaders : [],
+            attendance: state?.attendance && typeof state.attendance === 'object' ? state.attendance : {},
+            tempAssignments: Array.isArray(state?.tempAssignments) ? state.tempAssignments : [],
+            dayHoursConfig: state?.dayHoursConfig && typeof state.dayHoursConfig === 'object' ? state.dayHoursConfig : {},
+            ...(pettyCashBackup ? { pettyCash: pettyCashBackup } : {})
+        }
+    };
+
+    if (typeof attachPettyCashCoverage === 'function') {
+        try {
+            attachPettyCashCoverage(exportData, pettyCashBackup);
+        } catch (error) {
+            warnings.push('petty-cash-coverage-unavailable');
+        }
+    }
+
+    const coverageMode = exportData.data?.pettyCashCoverage?.mode || null;
+    if (coverageMode && coverageMode !== 'verified-complete') {
+        warnings.push(`petty-cash-coverage:${coverageMode}`);
+    }
+
+    // 3. Superficie Multiobra (solo si el caller/feature flag la habilita).
+    if (typeof attachProjectBackup === 'function') {
+        try {
+            await attachProjectBackup(exportData);
+        } catch (error) {
+            failures.push({ store: 'projectBackup', message: getErrorMessage(error) });
+            warnings.push('project-backup-read-failed');
+        }
+    }
+
+    const mode = failures.length > 0 ? 'partial' : 'complete';
+    if (failures.length > 0 && !allowPartial) {
+        throw new BackupIncompleteError(failures);
+    }
+
+    const manifest = {
+        version: UNIFIED_BACKUP_MANIFEST_VERSION,
+        mode,
+        source,
+        exportedAt,
+        counts: buildBackupCounts(exportData.data),
+        warnings,
+        failures,
+        externalAssetsNotice: 'Fotos y comprobantes referenciados por URL externa no se garantizan como archivos incrustados.'
+    };
+    exportData.backupManifest = manifest;
+
+    return {
+        exportData,
+        manifest,
+        failures,
+        warnings,
+        mode
+    };
+}
+
+export default {
+    UNIFIED_BACKUP_VERSION,
+    UNIFIED_BACKUP_MANIFEST_VERSION,
+    BackupIncompleteError,
+    formatUnifiedBackupFilename,
+    buildUnifiedBackupSnapshot
+};
