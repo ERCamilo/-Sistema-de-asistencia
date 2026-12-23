@@ -6197,44 +6197,20 @@ window.downloadBackupNow = async function (options = {}) {
             allowPartial: false,
             source: 'downloadBackupNow'
         });
-        const initialSnapshot = await buildSnapshot();
-
-        let finalExportData = initialSnapshot.exportData;
-        let finalMode = initialSnapshot.mode;
-        if (!options?.skipCoverageConfirm) {
-            const decision = await resolvePettyCashBackupChoice({
-                snapshot: initialSnapshot,
-                hasSession: Boolean(auth?.currentUser),
-                canSync: typeof window.syncAllPettyCashForBackup === 'function' && navigator.onLine !== false,
-                promptChoice: (warning, ctx) => showPettyCashBackupChoiceModal(warning, ctx, 'Descargar copia parcial'),
-                syncMissing: () => {
-                    Notification.info?.('Cargando periodos faltantes de Caja Chica...');
-                    return window.syncAllPettyCashForBackup({
-                        onProgress: ({ current, total }) => {
-                            Notification.info?.(`Cargando Caja Chica (${current}/${total})...`);
-                        }
-                    });
-                },
-                rebuildSnapshot: buildSnapshot
-            });
-            if (decision.action === 'cancel') return;
-            if (decision.action === 'sync-failed') {
-                const msg = decision.syncResult?.reason === 'offline'
-                    ? 'Sin conexión: no se pudieron cargar los periodos faltantes de Caja Chica.'
-                    : decision.syncResult?.reason === 'detached-restore-blocked'
-                        ? 'Hay una restauración pendiente: decide qué hacer antes de sincronizar Caja Chica.'
-                        : 'No se pudieron verificar todos los periodos de Caja Chica. Intenta nuevamente o descarga una copia parcial.';
-                Notification.error(`❌ ${msg}`);
-                return;
+        const resolved = await resolvePettyCashBeforeBackup(await buildSnapshot(), buildSnapshot, {
+            skipCoverageConfirm: Boolean(options?.skipCoverageConfirm),
+            partialLabel: 'Descargar copia parcial',
+            notify: (msg, type) => {
+                if (type === 'error') Notification.error?.(msg);
+                else Notification.info?.(msg);
             }
-            finalExportData = decision.exportData;
-            finalMode = decision.mode;
-        }
+        });
+        if (!resolved.ok) return;
 
         const shouldCompress = typeof options?.compress === 'boolean'
             ? options.compress
             : !prefersUncompressedBackup();
-        const { blob, compressed } = await createBackupBlob(finalExportData, {
+        const { blob, compressed } = await createBackupBlob(resolved.exportData, {
             compress: shouldCompress
         });
         const url = URL.createObjectURL(blob);
@@ -6242,8 +6218,8 @@ window.downloadBackupNow = async function (options = {}) {
 
         const filename = formatUnifiedBackupFilename({
             companyName: state.settings.companyName,
-            exportedAt: finalExportData.exportDate,
-            mode: finalMode,
+            exportedAt: resolved.exportData.exportDate,
+            mode: resolved.mode,
             prefix: 'asistencia-backup',
             compressed
         });
@@ -6621,6 +6597,42 @@ function showPettyCashBackupChoiceModal(warning, { canSync = false } = {}, parti
     });
 }
 
+async function resolvePettyCashBeforeBackup(initialSnapshot, buildSnapshot, {
+    skipCoverageConfirm = false,
+    partialLabel = 'Exportar copia parcial',
+    notify = showNotification
+} = {}) {
+    if (skipCoverageConfirm) {
+        return { ok: true, exportData: initialSnapshot.exportData, mode: initialSnapshot.mode };
+    }
+    const decision = await resolvePettyCashBackupChoice({
+        snapshot: initialSnapshot,
+        hasSession: Boolean(auth?.currentUser),
+        canSync: typeof window.syncAllPettyCashForBackup === 'function' && navigator.onLine !== false,
+        promptChoice: (warning, ctx) => showPettyCashBackupChoiceModal(warning, ctx, partialLabel),
+        syncMissing: () => {
+            notify?.('Cargando periodos faltantes de Caja Chica...', 'info');
+            return window.syncAllPettyCashForBackup({
+                onProgress: ({ current, total }) => {
+                    notify?.(`Cargando Caja Chica (${current}/${total})...`, 'info');
+                }
+            });
+        },
+        rebuildSnapshot: buildSnapshot
+    });
+    if (decision.action === 'cancel') return { ok: false };
+    if (decision.action === 'sync-failed') {
+        const msg = decision.syncResult?.reason === 'offline'
+            ? 'Sin conexión: no se pudieron cargar los periodos faltantes de Caja Chica.'
+            : decision.syncResult?.reason === 'detached-restore-blocked'
+                ? 'Hay una restauración pendiente: decide qué hacer antes de sincronizar Caja Chica.'
+                : 'No se pudieron verificar todos los periodos de Caja Chica. Intenta nuevamente o descarga una copia parcial.';
+        notify?.(`❌ ${msg}`, 'error');
+        return { ok: false };
+    }
+    return { ok: true, exportData: decision.exportData, mode: decision.mode };
+}
+
 window.exportData = async function (options = {}) {
     try {
         const buildSnapshot = () => buildUnifiedBackupSnapshot({
@@ -6644,53 +6656,26 @@ window.exportData = async function (options = {}) {
             allowPartial: false,
             source: 'exportData'
         });
-        const initialSnapshot = await buildSnapshot();
-
-        let finalExportData = initialSnapshot.exportData;
-        let finalMode = initialSnapshot.mode;
-        if (!options?.skipCoverageConfirm) {
-            const decision = await resolvePettyCashBackupChoice({
-                snapshot: initialSnapshot,
-                hasSession: Boolean(auth?.currentUser),
-                canSync: typeof window.syncAllPettyCashForBackup === 'function' && navigator.onLine !== false,
-                promptChoice: (warning, ctx) => showPettyCashBackupChoiceModal(warning, ctx, 'Exportar copia parcial'),
-                syncMissing: () => {
-                    showNotification('Cargando periodos faltantes de Caja Chica...', 'info');
-                    return window.syncAllPettyCashForBackup({
-                        onProgress: ({ current, total }) => {
-                            showNotification(`Cargando Caja Chica (${current}/${total})...`, 'info');
-                        }
-                    });
-                },
-                rebuildSnapshot: buildSnapshot
-            });
-            if (decision.action === 'cancel') return;
-            if (decision.action === 'sync-failed') {
-                const msg = decision.syncResult?.reason === 'offline'
-                    ? 'Sin conexión: no se pudieron cargar los periodos faltantes de Caja Chica.'
-                    : decision.syncResult?.reason === 'detached-restore-blocked'
-                        ? 'Hay una restauración pendiente: decide qué hacer antes de sincronizar Caja Chica.'
-                        : 'No se pudieron verificar todos los periodos de Caja Chica. Intenta nuevamente o exporta una copia parcial.';
-                showNotification(`❌ ${msg}`, 'error');
-                return;
-            }
-            finalExportData = decision.exportData;
-            finalMode = decision.mode;
-        }
+        const resolved = await resolvePettyCashBeforeBackup(await buildSnapshot(), buildSnapshot, {
+            skipCoverageConfirm: Boolean(options?.skipCoverageConfirm),
+            partialLabel: 'Exportar copia parcial',
+            notify: showNotification
+        });
+        if (!resolved.ok) return;
 
         // Crear blob (.json.gz por defecto, o .json si el switch de compatibilidad está activo)
         const shouldCompress = typeof options?.compress === 'boolean'
             ? options.compress
             : !prefersUncompressedBackup();
-        const { blob, compressed } = await createBackupBlob(finalExportData, {
+        const { blob, compressed } = await createBackupBlob(resolved.exportData, {
             compress: shouldCompress
         });
 
         // Generar nombre de archivo
         const filename = formatUnifiedBackupFilename({
             companyName: state.settings.companyName,
-            exportedAt: finalExportData.exportDate,
-            mode: finalMode,
+            exportedAt: resolved.exportData.exportDate,
+            mode: resolved.mode,
             prefix: 'backup',
             compressed
         });
