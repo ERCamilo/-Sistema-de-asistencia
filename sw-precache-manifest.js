@@ -463,6 +463,7 @@ self.SW_PRECACHE_MANIFEST = [
     "./js/modules/services/SyncQueueView.js",
     "./js/modules/services/SyncStatus.js",
     "./js/modules/services/SyncWatermark.js",
+    "./js/modules/services/UnifiedBackupBuilder.js",
     "./js/modules/services/ValidationService.js",
     "./js/modules/services/diagnostics/AccountObservationAnomalies.js",
     "./js/modules/services/diagnostics/AccountObservationStorage.js",
