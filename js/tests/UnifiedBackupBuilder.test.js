@@ -362,3 +362,43 @@ describe('Petty Cash pre-export coverage warning (#514)', () => {
         expect(warning?.message).toContain('3 periodo(s)');
     });
 });
+
+describe('Uncompressed legacy backup switch (#527 Part A)', () => {
+    const {
+        UNCOMPRESSED_BACKUP_PREF_KEY,
+        prefersUncompressedBackup,
+        setUncompressedBackupPreference
+    } = require('actual/services/UnifiedBackupBuilder.js');
+
+    beforeEach(() => {
+        localStorage.removeItem(UNCOMPRESSED_BACKUP_PREF_KEY);
+    });
+
+    test('defaults to compressed (.json.gz) and toggles cleanly via localStorage', () => {
+        expect(prefersUncompressedBackup()).toBe(false);
+        expect(setUncompressedBackupPreference(true)).toBe(true);
+        expect(prefersUncompressedBackup()).toBe(true);
+        expect(localStorage.getItem(UNCOMPRESSED_BACKUP_PREF_KEY)).toBe('true');
+
+        expect(setUncompressedBackupPreference(false)).toBe(false);
+        expect(prefersUncompressedBackup()).toBe(false);
+        expect(localStorage.getItem(UNCOMPRESSED_BACKUP_PREF_KEY)).toBeNull();
+    });
+
+    test('SettingsDataTab renders the compatibility switch and SettingsUI wires its action', () => {
+        const tabSrc = fs.readFileSync(path.resolve(__dirname, '../modules/ui/settings/SettingsDataTab.js'), 'utf8');
+        const uiSrc = fs.readFileSync(path.resolve(__dirname, '../modules/ui/SettingsUI.js'), 'utf8');
+        expect(tabSrc).toMatch(/data-settings-action="toggle-uncompressed-backup"/);
+        expect(tabSrc).toMatch(/Sin comprimir \(\.json\)/);
+        expect(tabSrc).toMatch(/Compatible con versiones antiguas de SA/);
+        expect(uiSrc).toMatch(/'toggle-uncompressed-backup':/);
+        expect(uiSrc).toMatch(/setUncompressedBackupPreference/);
+    });
+
+    test('app.js exportData and downloadBackupNow default to !prefersUncompressedBackup()', () => {
+        const downloadBlock = APP_SRC.match(/window\.downloadBackupNow\s*=\s*async\s*function[\s\S]*?\n\};/);
+        const exportBlock = APP_SRC.match(/window\.exportData\s*=\s*async\s*function[\s\S]*?\n\};/);
+        expect(downloadBlock[0]).toMatch(/!prefersUncompressedBackup\(\)/);
+        expect(exportBlock[0]).toMatch(/!prefersUncompressedBackup\(\)/);
+    });
+});

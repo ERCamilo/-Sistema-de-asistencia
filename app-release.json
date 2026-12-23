@@ -8,7 +8,7 @@
       "items": [
         "Unifica la creación de respaldos descargables en un solo generador compartido entre Exportar datos y Descargar backup ahora.",
         "El respaldo manual ahora incluye obras, configuración de nómina por obra, caja chica, asignaciones temporales y configuración diaria, y bloquea la descarga si falla la lectura de algún almacén requerido.",
-        "Agrega soporte binario GZIP (.json.gz) al importar y exportar respaldos con límite seguro de descompresión y detección por cabecera, manteniendo compatibilidad total con archivos .json.",
+        "Descarga respaldos comprimidos (.json.gz) por defecto con límite seguro de descompresión y detección por cabecera, e incluye un switch «Sin comprimir (.json)» en Ajustes → Datos para compatibilidad con versiones antiguas de SA.",
         "Advierte y pide confirmación antes de descargar cuando Caja Chica está vacía localmente o tiene periodos pendientes de verificar en la nube."
       ]
     },

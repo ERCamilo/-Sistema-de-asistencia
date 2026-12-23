@@ -22,6 +22,34 @@ import { gzipBytes, supportsGzipCodec } from './SnapshotCodec.js';
 
 export const UNIFIED_BACKUP_VERSION = '1.0.0';
 export const UNIFIED_BACKUP_MANIFEST_VERSION = 1;
+export const UNCOMPRESSED_BACKUP_PREF_KEY = 'asistencia_backup_uncompressed_v1';
+
+/**
+ * Preferencia local de este dispositivo:
+ * - `false` (default): descarga respaldos comprimidos `.json.gz`.
+ * - `true`: descarga `.json` sin comprimir (compatible con versiones antiguas de SA).
+ */
+export function prefersUncompressedBackup() {
+    try {
+        return typeof localStorage !== 'undefined' &&
+            localStorage.getItem(UNCOMPRESSED_BACKUP_PREF_KEY) === 'true';
+    } catch (_) {
+        return false;
+    }
+}
+
+export function setUncompressedBackupPreference(enabled) {
+    const value = Boolean(enabled);
+    try {
+        if (typeof localStorage !== 'undefined') {
+            if (value) localStorage.setItem(UNCOMPRESSED_BACKUP_PREF_KEY, 'true');
+            else localStorage.removeItem(UNCOMPRESSED_BACKUP_PREF_KEY);
+        }
+    } catch (_) {
+        /* ignore storage errors */
+    }
+    return value;
+}
 
 export class BackupIncompleteError extends Error {
     /**
@@ -298,6 +326,9 @@ export async function buildUnifiedBackupSnapshot({
 export default {
     UNIFIED_BACKUP_VERSION,
     UNIFIED_BACKUP_MANIFEST_VERSION,
+    UNCOMPRESSED_BACKUP_PREF_KEY,
+    prefersUncompressedBackup,
+    setUncompressedBackupPreference,
     BackupIncompleteError,
     formatUnifiedBackupFilename,
     createBackupBlob,

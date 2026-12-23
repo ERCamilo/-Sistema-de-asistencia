@@ -17,6 +17,7 @@ import {
 } from './settings/SettingsDraftBar.js';
 import { SettingsDataTab } from './settings/SettingsDataTab.js';
 import { prefersAccountInitials, setAccountInitialsPreference } from './AccountProfile.js';
+import { prefersUncompressedBackup, setUncompressedBackupPreference } from '../services/UnifiedBackupBuilder.js';
 import { SettingsTabCalendar } from './settings/SettingsCalendarTab.js';
 import { SettingsTestsTab } from './settings/SettingsTestsTab.js';
 import { openNfcReadTest } from './settings/NfcReadTest.js';
@@ -94,6 +95,10 @@ const _SETTINGS_ACTION_MAP = {
     'start-maintenance-wizard': () => window.startMaintenanceWizard?.(),
     'open-project-reconciliation': () => window.openProjectReconciliation?.(),
     'export-data': () => window.exportData?.(),
+    'toggle-uncompressed-backup': () => {
+        setUncompressedBackupPreference(!prefersUncompressedBackup());
+        context.render?.();
+    },
     'open-project-setup': () => guardSettingsDraftOnLeave({
         onProceed: () => window.openProjectSetupModal?.()
     }),

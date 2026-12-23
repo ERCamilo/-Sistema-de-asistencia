@@ -8,6 +8,7 @@ import { DateUtils } from '../../utils/DateUtils.js';
 import { getReasonInfo } from '../../services/SnapshotReasons.js';
 import { renderProjectReconciliationSettingsAction } from '../../features/projects/ProjectReconciliationUI.js';
 import { StorageCard, StorageRecords } from './SettingsDiagnostics.js';
+import { prefersUncompressedBackup } from '../../services/UnifiedBackupBuilder.js';
 
 export function SettingsDataTab(context) {
     const state = context.state;
@@ -15,6 +16,7 @@ export function SettingsDataTab(context) {
     const currentUser = context.currentUser;
     const profile = currentUser ? getAccountProfile(currentUser) : null;
     const initialsActive = !!profile?.photoURL && prefersAccountInitials();
+    const uncompressedBackup = prefersUncompressedBackup();
 
     return `
                     <!-- Sincronización con Firebase (Google) -->
@@ -158,8 +160,13 @@ export function SettingsDataTab(context) {
 
                                 <!-- Backups Manuales -->
                                 <div class="stg-card" style="display: flex; flex-direction: column; gap: 10px;">
-                                    <div class="stg-card-title" style="margin-bottom: 2px;">Archivo de respaldo (.json / .json.gz)</div>
-                                    <button type="button" data-settings-action="export-data" class="btn-secondary" style="width: 100%; justify-content: center; padding: 10px; border-radius: 8px;">Descargar respaldo</button>
+                                    <div class="stg-card-title" style="margin-bottom: 2px;">Archivo de respaldo (${uncompressedBackup ? '.json' : '.json.gz'})</div>
+                                    <button type="button" class="stg-switch-row ${uncompressedBackup ? 'is-active' : ''}" role="switch" aria-checked="${uncompressedBackup}"
+                                        data-settings-action="toggle-uncompressed-backup">
+                                        <span class="stg-switch-copy"><strong>Sin comprimir (.json)</strong><small>Compatible con versiones antiguas de SA</small></span>
+                                        <span class="stg-switch-track" aria-hidden="true"><span class="stg-switch-handle"></span></span>
+                                    </button>
+                                    <button type="button" data-settings-action="export-data" class="btn-secondary" style="width: 100%; justify-content: center; padding: 10px; border-radius: 8px;">Descargar respaldo ${uncompressedBackup ? '(.json)' : '(.json.gz)'}</button>
                                     <button type="button" data-settings-action="open-import-input" class="btn-secondary" style="width: 100%; justify-content: center; padding: 10px; border-radius: 8px;">Cargar respaldo</button>
                                     <input type="file" id="import-file-input" accept=".json,.gz,.json.gz,application/gzip,application/json" style="display: none;" onchange="importData(event)">
                                 </div>

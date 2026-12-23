@@ -89,6 +89,7 @@ import {
     formatUnifiedBackupFilename,
     createBackupBlob,
     evaluatePettyCashExportWarning,
+    prefersUncompressedBackup,
     BackupIncompleteError
 } from './modules/services/UnifiedBackupBuilder.js';
 import { decodeBackupFileBytes } from './modules/services/SnapshotCodec.js';
@@ -6213,8 +6214,11 @@ window.downloadBackupNow = async function (options = {}) {
             if (!proceed) return;
         }
 
+        const shouldCompress = typeof options?.compress === 'boolean'
+            ? options.compress
+            : !prefersUncompressedBackup();
         const { blob, compressed } = await createBackupBlob(exportData, {
-            compress: options?.compress === true
+            compress: shouldCompress
         });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -6588,9 +6592,12 @@ window.exportData = async function (options = {}) {
             if (!proceed) return;
         }
 
-        // Crear blob (.json o .json.gz binario)
+        // Crear blob (.json.gz por defecto, o .json si el switch de compatibilidad está activo)
+        const shouldCompress = typeof options?.compress === 'boolean'
+            ? options.compress
+            : !prefersUncompressedBackup();
         const { blob, compressed } = await createBackupBlob(exportData, {
-            compress: options?.compress === true
+            compress: shouldCompress
         });
 
         // Generar nombre de archivo
