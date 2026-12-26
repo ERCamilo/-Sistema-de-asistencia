@@ -1,6 +1,15 @@
 {
-  "version": "1.7.207",
+  "version": "1.7.208",
   "changelog": [
+    {
+      "version": "1.7.208",
+      "date": "2026-12-26",
+      "title": "Corrección de exportación Excel con CSP estricta",
+      "items": [
+        "Corrige el error al cargar ExcelJS cuando la política de seguridad (CSP) bloquea eval/Function, permitiendo exportar Caja chica y otros reportes a Excel sin debilitar la seguridad.",
+        "Limpia la promesa en caché si ExcelJS no se inicializa para que el botón pueda reintentarse."
+      ]
+    },
     {
       "version": "1.7.207",
       "date": "2026-12-26",
