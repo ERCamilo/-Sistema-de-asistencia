@@ -401,6 +401,7 @@ self.SW_PRECACHE_MANIFEST = [
     "./js/modules/services/DomainResetService.js",
     "./js/modules/services/EmployeeDeletion.js",
     "./js/modules/services/EmployeeDeletionGuard.js",
+    "./js/modules/services/EmployeeFingerprintCodec.js",
     "./js/modules/services/EmployeeLoader.js",
     "./js/modules/services/EmployeeMerge.js",
     "./js/modules/services/EmployeePhotoCache.js",

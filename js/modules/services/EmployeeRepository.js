@@ -19,6 +19,18 @@ import {
 import { mergeEmployees } from './EmployeeMerge.js';
 import { SyncStatus } from './SyncStatus.js';
 import { normalizeEmployeePhotoField } from '../features/employees/Employee.js';
+import {
+    EMPLOYEE_FINGERPRINT_POOL, isEmployeeFingerprintPackingEnabled,
+    packEmployeeFingerprints, unpackEmployeeFingerprints
+} from './EmployeeFingerprintCodec.js';
+
+function cloudEmployee(employee, uid, previous = null) {
+    // Continue reading/writing already compacted documents even after the test
+    // switch is turned off, but never opt another account into the new format.
+    const enabled = isEmployeeFingerprintPackingEnabled(uid) ||
+        (Array.isArray(previous?.[EMPLOYEE_FINGERPRINT_POOL]) && previous[EMPLOYEE_FINGERPRINT_POOL].length > 0);
+    return packEmployeeFingerprints(employee, { enabled, previous });
+}
 
 const COLLECTION = 'employees';
 
@@ -53,16 +65,22 @@ export const EmployeeRepository = {
         await runTransaction(db, async tx => {
             const snap = await tx.get(ref);
             verify();
-            const remote = snap.exists() ? snap.data() : null;
+            const rawRemote = snap.exists() ? snap.data() : null;
+            const remote = unpackEmployeeFingerprints(rawRemote);
             if (!remote || remote.deletedAt != null ||
                 (remote.id != null && String(remote.id) !== String(ledger.id)) ||
                 (remote.projectId ?? null) !== (ledger.projectId ?? null)) {
                 throw Object.assign(new Error('Revisa el empleado y su obra antes de recuperar préstamos'),
                     {code:'failed-precondition'});
             }
-            const merged = mergeEmployees(remote, ledger);
-            const patch = {loans: merged.loans, updatedAt: Math.max(Number(remote.updatedAt)||0, Number(ledger.updatedAt)||0)};
-            if (Array.isArray(merged.loanAgreements)) patch.loanAgreements = merged.loanAgreements;
+            const merged = mergeEmployees(remote, unpackEmployeeFingerprints(ledger));
+            const packed = cloudEmployee(merged, uid, rawRemote);
+            const patch = {loans: packed.loans, updatedAt: Math.max(Number(remote.updatedAt)||0, Number(ledger.updatedAt)||0)};
+            if (Array.isArray(packed.loanAgreements)) patch.loanAgreements = packed.loanAgreements;
+            if (packed[EMPLOYEE_FINGERPRINT_POOL] || rawRemote?.[EMPLOYEE_FINGERPRINT_POOL]) {
+                patch[EMPLOYEE_FINGERPRINT_POOL] = packed[EMPLOYEE_FINGERPRINT_POOL] || [];
+            }
+            verify();
             tx.set(ref, patch, {merge:true});
         });
     },
@@ -121,7 +139,7 @@ export const EmployeeRepository = {
                 const data = typeof d.data === 'function' ? d.data() : d;
                 if (!data) return;
                 if (!includeDeleted && Number.isFinite(data.deletedAt)) return;
-                result.push(normalizeEmployeePhotoField(data));
+                result.push(normalizeEmployeePhotoField(unpackEmployeeFingerprints(data)));
             });
             return result;
         } catch (e) {
@@ -153,7 +171,11 @@ export const EmployeeRepository = {
 
         // Garantizar updatedAt. Si el caller ya pasó uno (ej. en migración),
         // respetarlo.
-        let payload = { ...employee };
+        let payload = { ...unpackEmployeeFingerprints(employee) };
+        const uid = auth.currentUser?.uid;
+        const verify = () => {
+            if (!uid || auth.currentUser?.uid !== uid) throw new Error('Cambió la cuenta al guardar el empleado');
+        };
         if (typeof payload.updatedAt !== 'number') {
             payload.updatedAt = Date.now();
         }
@@ -162,7 +184,9 @@ export const EmployeeRepository = {
             if (opts.mergeRemote) {
                 await runTransaction(db, async transaction => {
                     const snap = await transaction.get(ref);
-                    const remote = snap.exists() ? snap.data() : null;
+                    verify();
+                    const rawRemote = snap.exists() ? snap.data() : null;
+                    const remote = unpackEmployeeFingerprints(rawRemote);
                     const merged = normalizeEmployeePhotoField(remote ? mergeEmployees(remote, payload) : payload);
                     // Explicitly clear an old deletion marker when the merge
                     // selected a newer recovery.
@@ -176,10 +200,14 @@ export const EmployeeRepository = {
                     // duplicado en positionSalaries) nunca se borraba en la nube,
                     // volvía en el siguiente snapshot, la validación la quitaba otra
                     // vez y los dispositivos entraban en un bucle de re-subidas.
-                    transaction.set(ref, merged);
+                    const packed = cloudEmployee(merged, uid, rawRemote);
+                    verify();
+                    transaction.set(ref, packed);
                 });
             } else {
-                await setDoc(ref, normalizeEmployeePhotoField(payload), { merge: true });
+                verify();
+                const packed = cloudEmployee(normalizeEmployeePhotoField(payload), uid);
+                await setDoc(ref, packed, { merge: true });
             }
             SyncStatus.markSynced();
         } catch (e) {
@@ -282,11 +310,18 @@ export const EmployeeRepository = {
         try {
             return onSnapshot(ref, (snap) => {
                 const list = [];
-                if (snap && typeof snap.forEach === 'function') {
-                    snap.forEach(d => {
-                        const data = typeof d.data === 'function' ? d.data() : d;
-                        if (data) list.push(normalizeEmployeePhotoField(data));
-                    });
+                try {
+                    if (snap && typeof snap.forEach === 'function') {
+                        snap.forEach(d => {
+                            const data = typeof d.data === 'function' ? d.data() : d;
+                            if (data) list.push(normalizeEmployeePhotoField(unpackEmployeeFingerprints(data)));
+                        });
+                    }
+                } catch (error) {
+                    // Never emit a partial employee collection on decode failure.
+                    SyncStatus.markError(error);
+                    console.error('No se pudo recuperar un empleado de la nube:', error);
+                    return;
                 }
                 try { onChange(list); } catch (e) { console.error('subscribe callback error:', e); }
             });
