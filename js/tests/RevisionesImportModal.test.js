@@ -135,14 +135,14 @@ test('solo las notas diferentes se agregan sin reemplazar los datos originales n
     expect(modal.plan.toApply[0].record.notes).toContain('* Nota-2: Otra nota');
 });
 
-test.each([[0,8,0,1],[0,0,0,1],[8,0,0,0],[8,7,0,0],[0,8,1,0]])(
+test.each([[0,8,0,1],[0,0,0,0],[8,0,0,0],[8,7,0,0],[0,8,1,0]])(
     'SA %s, revisiones %s, extras locales %s, aplicación automática %s', async (sa,remote,extra,auto) => {
         const { local, response } = makeModal();
         local.attendance['a-2026-09-02'] = { present: true, hoursWorked: sa, overtimeHours: extra, selectedPosition:'p' };
         response.dias[0].horasNormales = remote;
         await modal._handleFetch();
         expect(modal.plan.toApply).toHaveLength(auto);
-        expect(modal.plan.conflicts).toHaveLength(1-auto);
+        expect(modal.plan.conflicts).toHaveLength(sa || remote || extra ? 1-auto : 0);
     });
 
 test('reparte 3 + 5, valida extras y recuerda el reparto de la misma revisión', async () => {
@@ -153,6 +153,7 @@ test('reparte 3 + 5, valida extras y recuerda el reparto de la misma revisión',
     await modal._handleFetch();
     const find = sel => document.querySelector(sel);
     expect(find('[data-position="q"] svg')).toBeTruthy();
+    await modal._changeMode(false);
     find('[data-mode="remote"]').click();
     const [a,b] = document.querySelectorAll('[data-regular]');
     a.value = '3';
@@ -218,7 +219,7 @@ test('una jornada eliminada con puesto confirmado se recupera al importar sin pe
     expect(modal.plan.conflicts).toHaveLength(0);
     expect(document.querySelector('[data-rev-choice]')).toBeNull();
     expect(modal.plan.toApply[0].record).toMatchObject({ present:true, deletedAt:null,
-        hoursWorked:8, overtimeHours:3, selectedPosition:'p', notes:'* Nota-1: Revisado día a día' });
+        hoursWorked:11, overtimeHours:0, selectedPosition:'p', notes:'* Nota-1: Revisado día a día' });
     document.querySelector('[data-preview-import]').click();
     expect(document.querySelector('[data-rev-results]').textContent).toContain('Jornadas que se restaurarán 1');
     expect(apply).not.toHaveBeenCalled();

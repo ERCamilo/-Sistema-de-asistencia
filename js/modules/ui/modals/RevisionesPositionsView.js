@@ -44,7 +44,7 @@ function partsOf(row) {
     return row.item.record.positionHours;
 }
 
-function positionCell(row, job) {
+function positionCell(row, job, editing) {
     const { item, suggestion, review } = row;
     const part = partsOf(row).find(p => p.positionId === id(job));
     const hint = suggestion?.positionId === id(job);
@@ -53,7 +53,7 @@ function positionCell(row, job) {
     const title = job.name + ' · ' + formatDay(item.date) + (hint ? ' · Sugerencia de ' + source + ' · ' + label : label ? ' · ' + label : '');
     return html`<td><button type="button" class="rv-slot ${hint ? 'rv-hint' : ''}" style="--job:${jobColor(job)}"
         aria-pressed="${String(!!part)}" aria-label="${title}" title="${title}" data-cell="${item.key}" data-job="${id(job)}"
-        ${disabled(review)}>
+        ${disabled(review || editing)}>
         ${jobIcon(job, 20)}
         ${part ? html`<span>${label}</span>` : hint ? html`<span>${source}</span>` : ''}
     </button></td>`;
@@ -67,10 +67,10 @@ function recordRow(s, row, group) {
     const label = choice?.action === 'pending' ? 'Pendiente' : choice?.action === 'local' ? 'Conservar SA' :
         item.manual ? 'Manual' : s.confirmed.has(date) ? 'Confirmado' : review ? row.unresolved ? 'Comparar' : 'Revisiones' : '';
     const edit = s.editor?.item.key === key;
-    return html`<tr ${s.editor ? 'inert' : ''} class="${s.work.marked.has(key) ? 'rv-marked' : ''}">
+    return html`<tr data-job-row="${key}" class="${s.work.marked.has(key) ? 'rv-marked' : ''}">
         <th scope="row">
             <label class="rv-date"><input type="checkbox" data-mark="${key}" aria-label="Marcar ${dateLabel}"
-                ${disabled(review || !group.jobs.length)} ${s.work.marked.has(key) ? 'checked' : ''}>
+                ${disabled(!!s.editor || review || !group.jobs.length)} ${s.work.marked.has(key) ? 'checked' : ''}>
                 <span><small>${days[new Date(date).getUTCDay()]}</small>${dateLabel.slice(0, 5)}</span>
             </label>
         </th>
@@ -81,7 +81,7 @@ function recordRow(s, row, group) {
         ${label ? html`<small>${label}</small>` : ''}
         ${review ? html`<small>SA · ${item.existing?.present ? shortHours(item.existing.hoursWorked, item.existing.overtimeHours) : 'Ausencia'}</small>` : ''}
         </td>
-        ${group.jobs.map(job => positionCell(row, job))}
+        ${group.jobs.map(job => positionCell(row, job, !!s.editor))}
         <td><div class="rv-tools">
             <button type="button" data-edit="${key}" data-mode="manual" title="Modificar asistencia" aria-label="Modificar asistencia del ${dateLabel}">${pencil()}</button>
             <button type="button" data-inspect="${key}" class="${review && row.unresolved ? 'sc-warn' : ''}"
@@ -112,7 +112,7 @@ function totals(group) {
         })}<td></td></tr>`;
 }
 
-function matrix(s, group) {
+export function matrix(s, group, keys = null) {
     const { jobs, rows } = group;
     const w = s.work;
     const batch = batchRows(group, w.marked, w.mode);
@@ -148,7 +148,7 @@ function matrix(s, group) {
                         <span>${job.name}</span><small>↓ ${mode} · ${batch.length}</small>
                     </button></th>`)}<th scope="col">Ajustar</th></tr>
                 </thead>
-                <tbody>${rows.map(row => recordRow(s, row, group))}</tbody>
+                <tbody>${rows.filter(row => !keys || keys.has(row.item.key)).map(row => recordRow(s, row, group))}</tbody>
                 <tfoot>${totals(group)}</tfoot>
             </table>
         </div>

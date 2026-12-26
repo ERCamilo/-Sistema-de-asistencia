@@ -40,11 +40,17 @@ function restore(s, days) {
 export async function loadProgress(s) {
     if (!s.drafts) return;
     try {
-        const [index, days] = await Promise.all([draftIndex(s.rows, s.hash), s.drafts.read(range(s))]);
+        const days = await s.drafts.read(range(s));
+        if (s.signal.aborted) return;
+        if (days.length && days.every(d => !!d.combine === !!days[0].combine) && s.combineExtras !== !!days[0].combine) {
+            s.combineExtras = !!days[0].combine;
+            s._plan();
+        }
+        const index = await draftIndex(s.rows, s.hash, s.combineExtras);
         if (s.signal.aborted) return;
         s.assertCurrent();
         s.index = index;
-        const n = restore(s, days);
+        const n = days.length ? restore(s, days) : 0;
         s.saveMessage = n ? 'Borrador recuperado en este equipo' : 'Guardado automático local';
     } catch {
         s.saveMessage = 'Sin guardado local. Vuelve a consultar para reintentar.';
@@ -63,7 +69,7 @@ export async function persistProgress(s) {
     s.saveMessage = 'Guardando…';
     updateStatus(s);
     try {
-        await s.drafts.save(range(s), currentDays(s));
+        await s.drafts.save(range(s), currentDays(s), s.combineExtras);
         if (ticket !== s.saveTicket || s.signal.aborted) return;
         s.saveMessage = 'Guardado en este equipo';
     } catch (error) {

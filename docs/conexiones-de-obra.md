@@ -30,7 +30,7 @@ En **Recibir asistencia revisada** elige las fechas y pulsa **Consultar días**.
 
 Por ejemplo, Ana tiene 8 horas de albañilería en SA y 8 horas de carpintería aprobadas en Revisiones. Aunque el total coincide, SA muestra la diferencia de puesto. Puedes conservar la jornada de SA, usar la revisada o dejarla pendiente. Si falta un reparto válido, confirma el puesto asignado al que corresponden las horas. Las referencias de Mini ayudan a identificarlo.
 
-Busca por nombre o número de ficha y usa **Mostrar → Por decidir** para ver las diferencias de un día o de todo el período. Puedes deshacer cada elección antes de guardar. El aviso de extras sin autorizar permite localizar esas jornadas. Las horas normales y las extras autorizadas se cuentan por separado.
+Busca por nombre o número de ficha y usa **Mostrar → Por decidir** para ver las diferencias de un día o de todo el período. Puedes deshacer cada elección antes de guardar. El aviso de extras sin autorizar permite localizar esas jornadas. Por defecto, **Todas como normales** suma solo las extras autorizadas. Por ejemplo, 8 horas y 3 extras pasan a 11 normales sin recargo. Con **Separar extras** se conserva el desglose. Si coinciden los totales y los puestos son compatibles, se conserva el reparto válido de SA. Dos ceros no generan cambios. Las fechas que Supabase no devuelve quedan intactas.
 
 ### Repartir horas en la tabla de puestos
 
@@ -38,7 +38,7 @@ Entra en **Puestos** y elige una ficha por nombre o número. Si una persona tien
 
 1. Pulsa una tarjeta para asignar todas las horas del día a ese puesto. Pulsa de nuevo para quitar la elección.
 2. Para asignar varias fechas, pulsa la flecha del encabezado del puesto. **Pendientes** respeta las elecciones anteriores. También puedes marcar fechas específicas o elegir **Todas**. Si vas a reemplazar decisiones, revisa la lista de fechas antes de aceptar. **Desmarcar todas** borra elecciones de la ficha en la vista de trabajo.
-3. Toca el total de horas para repartirlo. Para una jornada de 8 horas y 1 extra, puedes poner 3 horas de ayudante y 5 de plomero, más 1 extra de plomero. El editor admite decimales, reparto en partes iguales, controles deslizantes y copiar un reparto anterior con totales compatibles. Confirma cuando cuadren los dos totales.
+3. Toca el total de horas para repartirlo. Pulsa **Plomero · Todo** para asignar la jornada completa a ese puesto y confirma el reparto. Con **Separar extras**, para una jornada de 8 horas y 1 extra, puedes poner 3 horas de ayudante y 5 de plomero, más 1 extra de plomero. El editor admite decimales, reparto en partes iguales, controles deslizantes y copiar un reparto anterior con totales compatibles. Confirma cuando cuadren los dos totales.
 4. Usa el lápiz para corregir la asistencia manualmente y **⇄** para comparar con SA. Las diferencias de horas o de un reparto ya aprobado requieren una decisión individual. Una línea discontinua señala una sugerencia de Mini o del historial de la misma obra. Solo se aplica si la aceptas.
 
 El pie de la tabla suma las horas asignadas por puesto. Los administradores pueden consultar la **estimación del impacto en nómina** de las jornadas elegidas en la tabla, antes de descuentos, préstamos y bonos. **Historial** permite deshacer o rehacer hasta 100 cambios de la consulta actual, incluidas las acciones en grupo.
@@ -59,7 +59,7 @@ Solo **Importar** escribe las asistencias en SA. Si confirmaste un puesto para u
 - Si solo cambia la nota, SA conserva el registro y agrega cada texto nuevo con numeración. Por ejemplo, `* Nota-1: Revisado desde Planilla`. Estas jornadas aparecen en el resumen sin volver a sumar sus horas.
 - Si la jornada fue eliminada en SA y Revisiones aporta una jornada válida con el puesto resuelto, se selecciona automáticamente. El resumen indica cuántas jornadas se restaurarán al pulsar **Importar**.
 - Si SA tiene cero horas normales y extras, se toma la jornada revisada con puesto válido. Si SA tiene horas y Revisiones trae cero o cantidades distintas, pulsa la tarjeta azul de SA o la verde de Revisiones. Una jornada a cero en Revisiones se presenta como ausencia al compararla con una existente.
-- Si falta el puesto, pulsa su tarjeta para asignarle todas las horas o elige **Repartir horas**. Para 8 horas puedes indicar 3 de ayudante y 5 de plomero. Las extras autorizadas se reparten en su propia columna.
+- Si falta el puesto, pulsa su tarjeta para asignarle todas las horas o elige **Repartir horas**. Para 8 horas puedes indicar 3 de ayudante y 5 de plomero. En **Separar extras** hay una columna para las extras autorizadas.
 - **Dejar pendiente** marca la jornada con un reloj durante la consulta. No escribe en SA. **Modificar asistencia** permite ajustar horas o marcar una ausencia y agrega una nota al importar. La mano identifica la edición en la comparación.
 - **Confirmar** acepta el reparto o la edición en la vista previa. Solo **Importar** guarda en SA.
 

@@ -1,7 +1,7 @@
 import { html } from '../../utils/SafeHtml.js';
 import { canConfirm, selectedPlan } from '../../features/attendance/RevisionesWorkspace.js';
 import { formatDay, disabled } from './RevisionesViewUtils.js';
-import { positionsView } from './RevisionesPositionsView.js';
+import { positionsView, matrix } from './RevisionesPositionsView.js';
 
 function daysView(s) {
     const days = s.work.days;
@@ -89,13 +89,19 @@ export function workspaceView(s, list, draft) {
     const w = s.work;
     if (w.proposal) return proposal(w.proposal);
     if (s.editor) return positionsView(s);
-    const enabled = !w.needsDate;
-    const count = enabled ? selectedPlan(s.plan, s.confirmed).toApply.length : 0;
     return html`<div class="sc-stack">
         ${progress(s)}
         ${w.view === 'positions' ? positionsView(s) : w.view === 'days' ? daysView(s) :
             w.view === 'history' ? history(s) : w.view === 'draft' ? draft(s) : list(s)}
-        <div class="sc-actions rv-footer">
+        ${footer(s)}
+    </div>`;
+}
+
+function footer(s) {
+    const w = s.work;
+    const enabled = !w.needsDate;
+    const count = enabled ? selectedPlan(s.plan, s.confirmed).toApply.length : 0;
+    return html`        <div class="sc-actions rv-footer">
             <small>${s.confirmed.size ? s.confirmed.size === 1 ? '1 día confirmado' : s.confirmed.size + ' días confirmados' :
                 w.needsDate ? 'Confirma un día para continuar' : 'Todas las jornadas listas'}</small>
             ${w.needsDate && w.view !== 'days' ? html`<button type="button" data-rv-view="days">Elegir días</button>` :
@@ -104,5 +110,46 @@ export function workspaceView(s, list, draft) {
                 ${s.confirmed.size ? 'Revisar confirmadas' : 'Revisar importación'} · ${count}
             </button>
         </div>
-    </div>`;
+`;
+}
+
+// Conservar el nodo de la tabla, el desplazamiento y las filas sin cambios.
+export function patchPositions(s, changed) {
+    if (s.work.view !== 'positions' || !changed.length) return false;
+    const root = s.modal.element;
+    const current = root.querySelector('.rv-matrix');
+    const actions = root.querySelector('.rv-footer');
+    if (!current || !actions || current.querySelector('[data-editor]')) return false;
+    const group = s.work.group;
+    const offsets = [current.querySelector('.rv-scroll').scrollLeft, current.querySelector('.rv-scroll').scrollTop];
+    const keys = new Set(changed.map(([key]) => key));
+    for (const el of current.querySelectorAll('[data-mark]:checked')) keys.add(el.dataset.mark);
+    const temp = document.createElement('template');
+    temp.innerHTML = String(matrix(s, group, keys));
+    const next = temp.content.firstElementChild;
+    const rows = new Map([...current.querySelectorAll('[data-job-row]')].map(el => [el.dataset.jobRow, el]));
+    const focused = document.activeElement;
+    const previous = focused?.dataset?.cell;
+    const job = focused?.dataset?.job;
+    for (const row of next.querySelectorAll('[data-job-row]')) rows.get(row.dataset.jobRow)?.replaceWith(row);
+    const scroller = current.querySelector('.rv-scroll');
+    for (const section of ['thead','tfoot']) scroller.querySelector(section).replaceWith(next.querySelector(section));
+    next.querySelector('.rv-scroll').replaceWith(scroller);
+    if (current.querySelector('[data-impact]')?.open) next.querySelector('[data-impact]')?.setAttribute('open','');
+    current.replaceWith(next);
+    [scroller.scrollLeft, scroller.scrollTop] = offsets;
+    root.querySelector('.rv-progress').outerHTML = String(progress(s));
+    actions.outerHTML = String(footer(s));
+    for (const el of root.querySelectorAll('[data-person]')) {
+        const g = s.work.groupMap.get(el.dataset.person);
+        if (!g) continue;
+        const badge = el.querySelector('.sc-badge');
+        const value = String(g.pending || '✓');
+        if (badge.textContent === value) continue;
+        badge.className = 'sc-badge ' + (g.pending ? 'sc-warn' : 'sc-ok');
+        badge.textContent = value;
+    }
+    if (previous) [...next.querySelectorAll('[data-cell]')].find(el =>
+        el.dataset.cell === previous && el.dataset.job === job)?.focus({ preventScroll:true });
+    return true;
 }

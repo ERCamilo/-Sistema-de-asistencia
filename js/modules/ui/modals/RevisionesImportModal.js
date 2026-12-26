@@ -16,7 +16,7 @@ import { editorView, readEditor, handleEditorAction } from './RevisionesAllocati
 import { selectedPlan } from '../../features/attendance/RevisionesWorkspace.js';
 import { RevisionesWorkspaceController } from './RevisionesWorkspaceController.js';
 import { workspaceView } from './RevisionesPanels.js';
-import { RevisionesDraftStore } from '../../services/RevisionesDraftStore.js';
+import { RevisionesDraftStore, draftIndex } from '../../services/RevisionesDraftStore.js';
 import { offerResume, loadProgress, persistProgress, draftView, cloudProgress } from './RevisionesProgress.js';
 
 const dayMs = 86400000;
@@ -204,6 +204,7 @@ function preview(s) {
     const absences = changed.filter(i => !i.record.present).length;
     return html`<div class="sc-stack">
         <h3>Confirmar importación</h3>
+        <strong>${s.combineExtras ? 'Extras autorizadas sumadas a normales' : 'Normales y extras autorizadas por separado'}</strong>
         <p>${formatDay(s.desde)} – ${formatDay(s.hasta)} · ${s.confirmed.size ?
             'Solo se importarán las jornadas listas de estos días confirmados.' :
             'Se aplicarán todas las jornadas listas del intervalo, incluso las ocultas por filtros.'}</p>
@@ -276,6 +277,7 @@ function comparisons(s) {
 export class RevisionesImportModal {
     constructor({ saProjectId, destination, selectedDate, readCurrent, assertCurrent, observe, actorUid, drafts, hash,
         client = saApiClient, ensureRange = ensureAttendanceRange, apply = applyRevisionesImportPlan, onApplied, notify } = {}) {
+        this.combineExtras = true;
         this.origin = saProjectId;
         this.project = destination;
         this.readCurrent = readCurrent;
@@ -309,7 +311,10 @@ export class RevisionesImportModal {
         this.unsubscribe = this.observe?.(() => this.close());
         offerResume(this);
         el.addEventListener('input', e => {
-            if (this.editor && !this.busy) return readEditor(el, this.editor, e.target);
+            if (this.editor && !this.busy) {
+                this.editor.dirty = true;
+                return readEditor(el, this.editor, e.target);
+            }
             if (e.target.matches('[data-search-person]')) {
                 const { value, selectionStart, selectionEnd } = e.target;
                 this.work.search = value;
@@ -355,7 +360,12 @@ export class RevisionesImportModal {
             }
             if (btn.hasAttribute('data-rev-fetch')) return this._handleFetch();
             if (!this.plan) return;
-            if (this.editor && btn.matches('[data-even], [data-copy-parts]')) return handleEditorAction(el, this.editor, btn);
+            if (btn.hasAttribute('data-hours-mode')) return this._changeMode(btn.dataset.hoursMode === 'normal');
+            if (this.editor && btn.matches('[data-edit], [data-inspect]')) {
+                if (this.editor.dirty && !window.confirm('¿Descartar los cambios sin confirmar de este reparto?')) return;
+                this.editor = null;
+            }
+            if (this.editor && btn.matches('[data-even], [data-copy-parts], [data-whole]')) return handleEditorAction(el, this.editor, btn);
             if (this.editor && !btn.matches('[data-save-edit], [data-cancel-edit]')) return;
             if (btn.hasAttribute('data-save-again')) return this.persist();
             if (btn.hasAttribute('data-cloud')) return cloudProgress(this, btn.dataset.cloud);
@@ -426,6 +436,38 @@ export class RevisionesImportModal {
 
     close() { this.modal.close(); }
 
+    async _changeMode(combine) {
+        if (combine === this.combineExtras) return;
+        const affected = this.rows.filter(({ item }) => item.day.horasExtraAutorizadas > 0 || item.existing?.overtimeHours > 0);
+        const reset = affected.some(({ item }) => this.choices.has(item.key) || this.confirmed.has(item.date));
+        if (reset && !window.confirm('Se reabrirán las fechas con extras y se quitarán sus decisiones afectadas. ¿Continuar?')) return;
+        for (const { item } of affected) {
+            this.choices.delete(item.key);
+            this.confirmed.delete(item.date);
+        }
+        this.combineExtras = combine;
+        this.work.history = [];
+        this.work.redo = [];
+        this.work.clearBatch();
+        this.work.inspect = '';
+        this.cloudAction = null;
+        this._plan();
+        if (this.index) {
+            this.busy = 'Actualizando horas…';
+            this._render();
+            try {
+                const index = await draftIndex(this.rows, this.hash, combine);
+                if (this.signal.aborted) return;
+                this.index = index;
+                await this.persist();
+            } catch {
+                this.index = null;
+                this.saveMessage = 'Sin guardado local. Vuelve a consultar.';
+            } finally { this.busy = ''; }
+        }
+        this._render();
+    }
+
     _choose(key, choice) {
         this.work.choose(key, choice);
     }
@@ -448,6 +490,7 @@ export class RevisionesImportModal {
         this.imported.clear();
         this.page = 0;
         this.rows = [];
+        this.rowByItem = null;
         this.response = this.plan = this.local = this.signature = this.daily = null;
         this.message = this.error = '';
     }
@@ -462,6 +505,14 @@ export class RevisionesImportModal {
                 <label>Hasta<input type="date" data-rev-hasta value="${this.hasta}" ${disabled(this.busy)}></label>
                 <button type="button" data-rev-fetch ${disabled(this.busy)}>Consultar días</button>
             </div></details>
+            ${this.plan && !this.busy && !this.preview && !this.editor && !this.included && !this.work.proposal ? html`<div class="sc-stack">
+                <div class="sc-switch" role="group" aria-label="Cómo importar las horas">
+                    <button type="button" data-hours-mode="normal" aria-pressed="${String(this.combineExtras)}">Todas como normales</button>
+                    <button type="button" data-hours-mode="split" aria-pressed="${String(!this.combineExtras)}">Separar extras</button>
+                </div>
+                <small>${this.combineExtras ? 'Las extras autorizadas se suman sin recargo. Ejemplo 8 h + 3 HE → 11 h normales.' :
+                    'Se conserva el desglose de Revisiones y el recargo de las extras autorizadas.'}</small>
+            </div>` : ''}
             ${!this.plan && !this.busy ? html`<div data-resume-area></div>` : ''}
             <div data-rev-feedback>
                 ${this.resumeMessage && !this.busy ? html`<p class="sc-notice sc-warn">${this.resumeMessage}</p>` : ''}
@@ -518,11 +569,12 @@ export class RevisionesImportModal {
 
     _plan() {
         this.plan = planRevisionesImport({
-            ...this.local, cierres: this.response.cierres, decisions: this.choices,
+            ...this.local, combineExtras: this.combineExtras, cierres: this.response.cierres, decisions: this.choices,
             reviewProjectId: this.response.saProjectId,
             days: this._remaining(this.response.dias)
         });
         this.rows = queue(this.plan);
+        this.rowByItem = new Map(this.rows.map(row => [row.item, row]));
         this.work.refresh();
     }
 

@@ -77,7 +77,8 @@ export function groupPositions(plan, choices, local) {
         const unresolved = pending.has(item);
         const review = needsComparison(item);
         const eligible = unresolved && !review && choice?.action !== 'pending';
-        const suggestion = eligible ? suggestPosition(item, local.attendance, local.scope) : null;
+        if (eligible && !Object.hasOwn(item, 'hint')) item.hint = suggestPosition(item, local.attendance, local.scope);
+        const suggestion = eligible ? item.hint : null;
         group.rows.push({ item, choice, unresolved, review, eligible, suggestion });
         if (unresolved) group.pending++;
     }

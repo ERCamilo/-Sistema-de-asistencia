@@ -107,6 +107,7 @@ test('protege conflictos reales, decisiones pendientes y cambios manuales en las
 test('el reparto suma centésimas, conserva extras y permite mover el límite entre dos puestos', async () => {
     const f = fixture();
     await f.open();
+    await modal._changeMode(false);
     expect(evenParts(8,3)).toEqual([2.67,2.67,2.66]);
     click('[data-edit="' + key(2) + '"][data-mode="remote"]');
     click('[data-even]');
@@ -423,4 +424,45 @@ test('tres puestos admiten reparto, muestran faltantes y permiten copiar un día
     click('[data-copy-parts]');
     click('[data-save-edit]');
     expect(modal.choices.get(key(3)).parts).toEqual(parts);
+});
+
+test('8 + 3 frente a 11 sin puesto permite asignar todo sin reconstruir las otras filas', async () => {
+    const f = fixture();
+    f.response.dias[1].horasExtraAutorizadas = 3;
+    f.local.attendance[key(2)] = { present:true, hoursWorked:11, overtimeHours:0 };
+    await f.open();
+    expect(find('[data-cell="' + key(2) + '"]').disabled).toBe(false);
+    click('[data-edit="' + key(2) + '"][data-mode="remote"]');
+    click('[data-whole="q"]');
+    click('[data-save-edit]');
+    expect(modal.plan.toApply[0].record).toMatchObject({ selectedPosition:'q', hoursWorked:11, overtimeHours:0 });
+    const other = find('[data-job-row="' + key(3) + '"]');
+    expect(other).toBeTruthy();
+    cell(1,'p');
+    expect(find('[data-job-row="' + key(3) + '"]')).toBe(other);
+});
+
+test('al convertir extras conserva las horas de cada puesto de SA sin escribir durante la consulta', async () => {
+    const f = fixture();
+    f.response.dias[1].horasExtraAutorizadas = 3;
+    f.local.attendance[key(2)] = { present:true, hoursWorked:8, overtimeHours:3, selectedPosition:'p',
+        multiPosition:true, positionHours:[{ positionId:'p', hours:3, overtimeHours:1 },{ positionId:'q', hours:5, overtimeHours:2 }] };
+    await f.open();
+    expect(modal.plan.toApply[0].record.positionHours).toEqual([
+        { positionId:'p', hours:4, overtimeHours:0 },{ positionId:'q', hours:7, overtimeHours:0 }
+    ]);
+    expect(f.local.attendance[key(2)].overtimeHours).toBe(3);
+    expect(f.apply).not.toHaveBeenCalled();
+});
+
+test('un cero explícito frente a horas pide decidir y dos ceros no escriben', async () => {
+    const f = fixture();
+    for (const n of [1,3]) {
+        f.response.dias[n-1].horasNormales = 0;
+        f.local.attendance[key(n)] = { present:true, hoursWorked:n === 1 ? 8 : 0, overtimeHours:0, selectedPosition:'p' };
+    }
+    await f.open();
+    expect(modal.plan.conflicts.find(i => i.key === key(1)).record.present).toBe(false);
+    expect(modal.plan.unchanged.map(i => i.key)).toEqual([key(3)]);
+    expect(modal.plan.toApply).toHaveLength(0);
 });

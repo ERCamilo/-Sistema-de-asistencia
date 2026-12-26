@@ -34,6 +34,9 @@ export function editorView({ item, manual, previous }) {
         </div>
         ${manual ? html`<label class="sc-inline"><input type="checkbox" data-absent ${!record.present ? 'checked' : ''}> Marcar ausencia</label>` : ''}
         <div class="sc-stack" data-parts>
+            ${source.present && jobs.length ? html`<div class="sc-inline">
+                ${jobs.map(job => html`<button type="button" data-whole="${id(job)}">${jobLabel(job)} · Todo</button>`)}
+            </div>` : ''}
             <div class="sc-inline">
                 ${jobs.length > 1 && source.present ? html`<button type="button" data-even>Repartir por igual</button>` : ''}
                 ${previous ? html`<button type="button" data-copy-parts>Copiar del ${formatDay(previous.date)}</button>` : ''}
@@ -122,10 +125,17 @@ export function readEditor(el, { item, manual }, target) {
 }
 
 export function handleEditorAction(el, editor, btn) {
+    editor.dirty = true;
     const { jobs, source } = editor.item;
     const normal = evenParts(source.hoursWorked, jobs.length);
     const extra = evenParts(source.overtimeHours, jobs.length);
     el.querySelectorAll('[data-part]').forEach((row, i) => {
+        if (btn.hasAttribute('data-whole')) {
+            const picked = btn.dataset.whole === row.dataset.part;
+            row.querySelector('[data-regular]').value = picked ? source.hoursWorked : 0;
+            row.querySelector('[data-overtime]').value = picked ? source.overtimeHours : 0;
+            return;
+        }
         const previous = editor.previous?.positionHours.find(p => p.positionId === row.dataset.part);
         row.querySelector('[data-regular]').value = btn.hasAttribute('data-even') ? normal[i] : previous?.hours ?? 0;
         row.querySelector('[data-overtime]').value = btn.hasAttribute('data-even') ? extra[i] : previous?.overtimeHours ?? 0;

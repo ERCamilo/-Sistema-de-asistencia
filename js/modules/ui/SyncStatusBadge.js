@@ -163,6 +163,8 @@ let _activeInterval = null;
 let _activeClickHandler = null;
 const UPDATE_INTERVAL_MS = 5000;
 
+const lastBadge = new WeakMap();
+
 function _refreshAllBadges({ getAuth, getOnline, getUploadPaused, compact }) {
     if (typeof document === 'undefined') return;
     const badges = document.querySelectorAll('[data-role="sync-badge"]');
@@ -180,7 +182,13 @@ function _refreshAllBadges({ getAuth, getOnline, getUploadPaused, compact }) {
             ? !!compact
             : !el.textContent.trim() || el.textContent.trim().length < 3;
         const html = renderSyncStatusBadge({ ...baseOpts, compact: isCompact });
+        // No desmontar el icono en cada señal de sincronización sin cambios.
+        if (lastBadge.get(el) === html) return;
+        const next = el.nextSibling;
+        const parent = el.parentNode;
         el.outerHTML = html;
+        const replacement = next ? next.previousElementSibling : parent.lastElementChild;
+        if (replacement) lastBadge.set(replacement, html);
     });
 }
 

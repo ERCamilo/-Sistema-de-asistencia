@@ -1,3 +1,5 @@
+import { patchPositions } from './RevisionesPanels.js';
+import { updateReviewDecisions } from '../../features/attendance/RevisionesImportService.js';
 import { batchRows, canConfirm, daysOf, groupPositions } from '../../features/attendance/RevisionesWorkspace.js';
 import { formatDay, employeeName } from './RevisionesViewUtils.js';
 
@@ -25,7 +27,8 @@ export class RevisionesWorkspaceController {
         const s = this.owner;
         this.days = daysOf(s.rows);
         this.groups = groupPositions(s.plan, s.choices, s.local);
-        this.group = this.groups.find(g => g.employeeId === this.person) || this.groups[0];
+        this.groupMap = new Map(this.groups.map(g => [g.employeeId, g]));
+        this.group = this.groupMap.get(this.person) || this.groups[0];
         if (this.person !== this.group?.employeeId) this.marked.clear();
         this.person = this.group?.employeeId;
         if (!this.group && this.view === 'positions') this.view = 'list';
@@ -93,10 +96,15 @@ export class RevisionesWorkspaceController {
             else s.choices.delete(key);
         }
         s.confirmed = new Set(revert ? action.before : action.after);
+        const changed = action.entries.map(({ key }) => [key, s.choices.get(key)]);
+        updateReviewDecisions(s.plan, changed, s.response.saProjectId);
+        for (const group of ['conflicts', 'kept', 'toApply']) {
+            for (const item of s.plan[group]) s.rowByItem.get(item).group = group;
+        }
         this.clearBatch();
-        s._plan();
+        this.refresh();
         s.persist();
-        s._render(focusKey, true);
+        if (!patchPositions(s, changed)) s._render(focusKey, true);
     }
 
     choose(key, choice) {

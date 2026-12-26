@@ -122,10 +122,45 @@ export function reviewAllocation(parts, jobs, source, manual) {
         positionHours: mapped, selectedPosition: mapped[0]?.positionId || null, multiPosition: mapped.length > 1 };
 }
 
+const combinedHours = (normal, extra) => (Math.round(normal * 100) + Math.round((extra ?? 0) * 100)) / 100;
+
+// Validar primero el desglose aprobado. Solo sumar extras autorizadas.
+function normalizeHours(item) {
+    const { existing, record, jobs, day } = item;
+    if (!record?.present) return;
+    const total = combinedHours(record.hoursWorked, record.overtimeHours);
+    const combine = p => ({ ...p, hours: combinedHours(p.hours, p.overtimeHours), overtimeHours: 0 });
+    const original = { normalHours: record.hoursWorked, overtimeHours: record.overtimeHours };
+    if (record.overtimeHours) {
+        item.normalized = true;
+        Object.assign(record, { hoursWorked: total, overtimeHours: 0,
+            positionHours: record.positionHours.map(combine), revisionesOriginalHours: original });
+    }
+    if (!existing?.present || existing.deletedAt != null ||
+        combinedHours(existing.hoursWorked, existing.overtimeHours) !== total) return;
+    // Un reparto explícito de Revisiones que difiere del de SA se compara.
+    const parts = existing.positionHours?.length ? existing.positionHours :
+        [{ positionId: existing.selectedPosition || (jobs.length === 1 ? idOf(jobs[0]) : null),
+            hours: existing.hoursWorked, overtimeHours: existing.overtimeHours || 0 }];
+    if (!assignment({ positionHours: parts }, jobs, existing.hoursWorked, existing.overtimeHours || 0)) return;
+    const normalized = parts.map(combine);
+    if (item.needsPosition && (day.positionHours?.length || day.puestosMini?.some(hint =>
+        !parts.some(part => hint.id ? splitId(part) === idOf(hint.id) :
+            jobs.some(j => idOf(j) === splitId(part) && jobName(j.name) === jobName(hint.name)))))) return;
+    const local = { ...existing, hoursWorked: total, overtimeHours: 0, positionHours: normalized };
+    if (!item.needsPosition && !sameDay(local, record, jobs)) return;
+    if (!record.overtimeHours && (existing.overtimeHours || item.normalized)) {
+        item.sameTotal = true;
+        item.needsPosition = false;
+        item.record = { ...local, notes: record.notes, revisionesOriginalHours: original };
+    }
+}
+
 function classify(plan, item, decision, projectId) {
     const { existing, record, jobs } = item;
     if (!record) return plan.skippedRejected.push(item);
-    if (matchingAttendance(item, projectId)) {
+    if (item.sameTotal && existing.overtimeHours) return plan.toApply.push(item);
+    if (item.sameTotal || matchingAttendance(item, projectId)) {
         if ((existing.notes || '') === record.notes) return plan.unchanged.push(item);
         item.notesOnly = true;
         item.record = { ...existing, notes: record.notes };
@@ -162,8 +197,8 @@ function classify(plan, item, decision, projectId) {
 function candidate(item, scope) {
     const { day, employee, existing, jobs, date } = item;
     const zero = day.horasNormales === 0 && (day.horasExtraAutorizadas ?? 0) === 0;
-    // No crear una ausencia implícita si faltan horas por autorizar o no hay registro que comparar.
-    const absence = day.ausencia === true || (zero && existing && !(day.horasExtraSinAutorizar > 0));
+    // Los ceros sin horas previas se clasifican sin escritura después de validar.
+    const absence = day.ausencia === true || (zero && !(day.horasExtraSinAutorizar > 0));
     const regular = absence ? 0 : hours(day.horasNormales);
     const extra = absence ? 0 : hours(day.horasExtraAutorizadas ?? 0);
     if (!Number.isFinite(regular + extra) || regular + extra > 24 || (!absence && regular + extra === 0)
@@ -185,9 +220,29 @@ function candidate(item, scope) {
     };
 }
 
+// El conjunto revisable es estable durante una consulta. Las demás jornadas
+// y los cierres se vuelven a leer y validar al importar.
+export function updateReviewDecisions(plan, changes, projectId) {
+    if (!changes.length) return;
+    const selected = new Map(changes);
+    const changed = new Set();
+    const groups = ['conflicts','kept','toApply'];
+    for (const item of plan.review) {
+        if (!selected.has(item.key)) continue;
+        changed.add(item);
+        item.record = item.source;
+        delete item.manual;
+    }
+    for (const name of groups) plan[name] = plan[name].filter(item => !changed.has(item));
+    const partial = { ...plan, review: [] };
+    for (const item of changed) classify(partial, item, selected.get(item.key), projectId);
+    for (const name of groups) plan[name].sort((a, b) => a.order - b.order);
+    plan.touchedDates = [...new Set(plan.toApply.map(item => item.date))].sort();
+}
+
 export function planRevisionesImport({
     days = [], cierres = [], localClosures = [], employees = [], positions = [], attendance = {},
-    scope = null, reviewProjectId = null, decisions = new Map()
+    scope = null, reviewProjectId = null, decisions = new Map(), combineExtras = false
 } = {}) {
     const inScope = item => item && item.deletedAt == null && entityInScope(item, scope);
     const employeeById = new Map(employees.filter(inScope).map(emp => [idOf(emp), emp]));
@@ -195,12 +250,12 @@ export function planRevisionesImport({
     const closed = closuresFor([...cierres, ...localClosures]);
     const plan = { toApply: [], conflicts: [], review: [], kept: [], unchanged: [], blockedClosed: [], unmatched: [], skippedRejected: [], scope };
     const seen = new Set();
-    for (const day of days) {
+    for (const [order, day] of days.entries()) {
         const date = day?.fecha;
         const employeeId = String(day?.origenEmployeeId || day?.saEmployeeId || '').trim();
         const key = employeeId + '-' + date;
         const employee = employeeById.get(employeeId);
-        const item = { day, employee, employeeId, key, date };
+        const item = { day, employee, employeeId, key, date, order };
         if (!validDate(date) || !employeeId || !statuses.has(day?.estado) || (day.estado === 'rechazado' && day.ausencia !== true)) {
             plan.skippedRejected.push(item);
             continue;
@@ -222,6 +277,13 @@ export function planRevisionesImport({
         item.jobs = (employee.positions || []).map(id => positionById.get(idOf(id))).filter(Boolean);
         const decision = decisions.get(key);
         item.record = candidate(item, scope);
+        const active = existing && existing.deletedAt == null;
+        const ignoreZero = active ? existing.hoursWorked === 0 && !existing.overtimeHours : !day.ausencia;
+        if (item.record && !item.record.present && ignoreZero) {
+            plan.unchanged.push(item);
+            continue;
+        }
+        if (combineExtras) normalizeHours(item);
         classify(plan, item, decision, reviewProjectId);
     }
     plan.touchedDates = [...new Set(plan.toApply.map(item => item.date))].sort();

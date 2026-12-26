@@ -18,13 +18,15 @@ async function digest(value) {
 
 // No guardar fichas, sueldos, textos ni una copia de las asistencias. La referencia
 // cambia cuando se modifica la revisión, la ficha, un puesto o el registro local.
-export async function draftIndex(rows, hash = digest) {
+export async function draftIndex(rows, hash = digest, combine = false) {
     const entries = await Promise.all(rows.map(async ({ item }) => {
         const { key, date, day, employee, jobs, existing } = item;
         const { lastAccessed, key: unused, ...local } = existing || {};
         const context = employee && [employee.id, employee.positions, employee.positionAssignments,
             employee.positionSalaries, employee.number, employee.name];
-        const token = await hash([key, day, context, jobs, existing ? local : null]);
+        const fields = [key, day, context, jobs, existing ? local : null];
+        if (combine && (day.horasExtraAutorizadas > 0 || existing?.overtimeHours > 0)) fields.push('normal');
+        const token = await hash(fields);
         return { key, date, token };
     }));
     const tokens = new Map(), days = new Map();
@@ -114,7 +116,7 @@ export class RevisionesDraftStore {
         return record?.days?.length ? record.range : null;
     }
 
-    save(range, days) {
+    save(range, days, combine = false) {
         const task = this.pending.then(async () => {
             this.assertCurrent();
             const row = await this.db.atomicMutate('settings', this.key, current => {
@@ -123,7 +125,7 @@ export class RevisionesDraftStore {
                     throw new Error('Cambió el borrador en otra pestaña. Consulta de nuevo antes de continuar.');
                 }
                 const retained = (current?.days || []).filter(d => !inRange(d, range));
-                const merged = [...retained, ...days].sort(byDate);
+                const merged = [...retained, ...days.map(d => ({ ...d, combine }))].sort(byDate);
                 const last = merged.at(-1);
                 const recent = days.length ? range : last && { desde: last.date, hasta: last.date };
                 return { write: true, value: { key: this.key, rev: this.rev + 1, days: merged, range: recent || null } };
