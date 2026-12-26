@@ -1,6 +1,15 @@
 {
-  "version": "1.7.206",
+  "version": "1.7.207",
   "changelog": [
+    {
+      "version": "1.7.207",
+      "date": "2026-12-26",
+      "title": "Hoja por comprobante en Excel de Caja chica",
+      "items": [
+        "El exportador de Caja chica en Excel agrega la hoja «Por comprobante» con dos tablas separadas: gastos con comprobante y gastos sin comprobante.",
+        "Cada tabla agrupa y secciona los días con colores alternados, número de día al inicio de cada bloque, montos con separador de miles y fila de total con fórmula."
+      ]
+    },
     {
       "version": "1.7.206",
       "date": "2026-12-21",

@@ -7,10 +7,41 @@ import { resumenPeriodo } from './PettyCashCalc.js';
 import { receiptDate } from './PettyCashDates.js';
 
 const BENEFICIARIOS_HEADER = ['Fecha', 'Beneficiario/Comercio', 'Categoría', 'Monto'];
+export const COMPROBANTES_HEADER = ['', 'Fecha', 'Beneficiario/Comercio', 'Categoría', 'Monto'];
 const MOV_HEADER = ['Fecha', 'Tipo', 'Tienda/Proveedor', 'Categoría', 'Descripción', 'NCF', 'RNC emisor', 'Cliente', 'RNC cliente', 'Subtotal', 'ITBIS', 'Total', 'Monto', 'Comprobante', 'Por revisar'];
 const ITEMS_HEADER = ['Fecha', 'Tienda', 'Artículo', 'Cantidad', 'Precio'];
 
+/**
+ * Paleta de colores por día para las tablas de "Por comprobante" (inspirada en
+ * la vista de referencia con días seccionados por color).
+ * Cada entrada incluye el color de relleno y un color de texto legible.
+ */
+export const DAY_SECTION_PALETTE = [
+    { fill: 'FFFCD5B4', font: 'FF0F172A' }, // Durazno suave
+    { fill: 'FF808080', font: 'FFFFFFFF' }, // Gris medio
+    { fill: 'FFDDD9C4', font: 'FF0F172A' }, // Arena
+    { fill: 'FFE6B8B7', font: 'FF0F172A' }, // Rosa suave
+    { fill: 'FFC5D9F1', font: 'FF0F172A' }, // Azul cielo
+    { fill: 'FFC4BD97', font: 'FF0F172A' }, // Oliva claro
+    { fill: 'FFDCE6F1', font: 'FF0F172A' }, // Azul hielo
+    { fill: 'FFD9D9D9', font: 'FF0F172A' }, // Gris claro
+    { fill: 'FF948A54', font: 'FFFFFFFF' }, // Oliva oscuro
+    { fill: 'FFE4DFEC', font: 'FF0F172A' }, // Lavanda suave
+    { fill: 'FFD8E4BC', font: 'FF0F172A' }, // Verde salvia
+    { fill: 'FFFDE9D9', font: 'FF0F172A' }  // Albaricoque claro
+];
+
 const numOrBlank = (v) => (v === null || v === undefined || v === '' ? '' : Number(v));
+
+/**
+ * Extrae el número de día (1..31) de una fecha ISO (YYYY-MM-DD).
+ * @param {string} isoDate
+ * @returns {number|string}
+ */
+function extractDayNumber(isoDate) {
+    const match = String(isoDate || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})(?:$|T)/);
+    return match ? Number(match[3]) : '';
+}
 
 /**
  * Formatea una fecha ISO (YYYY-MM-DD) a formato día/mes/año (DD/MM/YYYY)
@@ -26,10 +57,50 @@ export function formatExportDate(value) {
 }
 
 /**
+ * Agrupa gastos ordenados por fecha y asigna a cada día un índice de color y
+ * el número de día únicamente en la primera fila de cada bloque.
+ * @param {Array} expenses  gastos (ya filtrados, p.ej. con o sin comprobante)
+ * @returns {{ rows: Array<{dayNumber: number|string, dateKey: string, formattedDate: string, beneficiary: string, category: string, amount: number, isFirstOfDay: boolean, colorIndex: number}>, total: number }}
+ */
+export function buildReceiptGroupedRows(expenses) {
+    const sorted = (Array.isArray(expenses) ? expenses.filter(Boolean).slice() : [])
+        .sort((a, b) => receiptDate(a).localeCompare(receiptDate(b)));
+
+    const rows = [];
+    let lastDateKey = null;
+    let colorIndex = -1;
+    let total = 0;
+
+    for (const m of sorted) {
+        const dateKey = receiptDate(m);
+        const isFirstOfDay = dateKey !== lastDateKey;
+        if (isFirstOfDay) {
+            colorIndex += 1;
+            lastDateKey = dateKey;
+        }
+        const amount = Number(m.amount) || 0;
+        total += amount;
+
+        rows.push({
+            dayNumber: isFirstOfDay ? extractDayNumber(dateKey) : '',
+            dateKey,
+            formattedDate: formatExportDate(dateKey),
+            beneficiary: m.paidTo || m.description || '',
+            category: m.category || '',
+            amount,
+            isFirstOfDay,
+            colorIndex: colorIndex % DAY_SECTION_PALETTE.length
+        });
+    }
+
+    return { rows, total };
+}
+
+/**
  * @param {object} project
  * @param {object} period
  * @param {Array} periodMovements  movimientos YA filtrados del periodo
- * @returns {{ resumen: any[][], beneficiarios: any[][], movimientos: any[][], items: any[][] }}
+ * @returns {{ resumen: any[][], beneficiarios: any[][], movimientos: any[][], items: any[][], comprobantes: { conComprobante: { rows: Array, total: number }, sinComprobante: { rows: Array, total: number } } }}
  */
 export function buildPeriodSheets(project, period, periodMovements) {
     const movs = (Array.isArray(periodMovements) ? periodMovements.slice() : [])
@@ -57,6 +128,8 @@ export function buildPeriodSheets(project, period, periodMovements) {
     const beneficiarios = [BENEFICIARIOS_HEADER.slice()];
     const movimientos = [MOV_HEADER.slice()];
     const items = [ITEMS_HEADER.slice()];
+    const gastosConComprobante = [];
+    const gastosSinComprobante = [];
 
     for (const m of movs) {
         if (!m) continue;
@@ -64,6 +137,11 @@ export function buildPeriodSheets(project, period, periodMovements) {
         const formattedDate = formatExportDate(receiptDate(m));
         const beneficiary = isGasto ? (m.paidTo || '') : (m.paidTo || m.description || 'Reposición');
         const category = isGasto ? (m.category || '') : 'Reposición';
+
+        if (isGasto) {
+            if (m.hasReceipt) gastosConComprobante.push(m);
+            else gastosSinComprobante.push(m);
+        }
 
         // Hoja 2: Fecha, Beneficiario/Comercio, Categoría, Monto
         beneficiarios.push([
@@ -101,7 +179,12 @@ export function buildPeriodSheets(project, period, periodMovements) {
         }
     }
 
-    return { resumen, beneficiarios, movimientos, items };
+    const comprobantes = {
+        conComprobante: buildReceiptGroupedRows(gastosConComprobante),
+        sinComprobante: buildReceiptGroupedRows(gastosSinComprobante)
+    };
+
+    return { resumen, beneficiarios, movimientos, items, comprobantes };
 }
 
-export default { buildPeriodSheets, formatExportDate };
+export default { buildPeriodSheets, buildReceiptGroupedRows, formatExportDate, COMPROBANTES_HEADER, DAY_SECTION_PALETTE };

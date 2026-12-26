@@ -91,7 +91,7 @@ import {
     receiptBackupState,
     summarizeReceiptBatch
 } from './PettyCashPresentation.js';
-import { buildPeriodSheets } from './PettyCashExport.js';
+import { buildPeriodSheets, COMPROBANTES_HEADER, DAY_SECTION_PALETTE } from './PettyCashExport.js';
 import {
     allocatePettyCashRecordNumber,
     formatPettyCashRecordNumber,
@@ -2989,7 +2989,122 @@ export function registerPettyCashGlobals() {
             benefSheet.getRow(1).height = 24;
             benefSheet.getRow(1).eachCell(c => { c.style = tableHeaderStyle; });
 
-            // Hoja 3: Movimientos completos
+            // Hoja 3: Por comprobante (dos tablas con los días seccionados por color)
+            const compSheet = wb.addWorksheet('Por comprobante');
+            compSheet.columns = [
+                { width: 5 },  // Nº día
+                { width: 14 }, // Fecha
+                { width: 36 }, // Beneficiario/Comercio
+                { width: 20 }, // Categoría
+                { width: 16 }  // Monto
+            ];
+
+            const renderComprobanteTable = (title, group, startRow) => {
+                const rows = Array.isArray(group?.rows) ? group.rows : [];
+                const titleRow = compSheet.getRow(startRow);
+                titleRow.getCell(1).value = `${title} (${rows.length} ${rows.length === 1 ? 'gasto' : 'gastos'})`;
+                compSheet.mergeCells(startRow, 1, startRow, 5);
+                titleRow.height = 24;
+                titleRow.getCell(1).font = { bold: true, size: 12, color: { argb: 'FF0F172A' } };
+                titleRow.getCell(1).alignment = { vertical: 'middle', horizontal: 'left' };
+
+                const headerRowIdx = startRow + 1;
+                const headerRow = compSheet.getRow(headerRowIdx);
+                headerRow.height = 24;
+                COMPROBANTES_HEADER.forEach((label, idx) => {
+                    const col = idx + 1;
+                    const cell = headerRow.getCell(col);
+                    cell.value = label;
+                    if (col >= 2) {
+                        cell.style = tableHeaderStyle;
+                    }
+                });
+
+                const dataStartRow = headerRowIdx + 1;
+                let nextRow = dataStartRow;
+
+                if (rows.length === 0) {
+                    const emptyRow = compSheet.getRow(nextRow);
+                    emptyRow.getCell(2).value = 'Sin gastos en esta sección';
+                    compSheet.mergeCells(nextRow, 2, nextRow, 5);
+                    emptyRow.getCell(2).font = { italic: true, color: { argb: 'FF64748B' } };
+                    emptyRow.getCell(2).alignment = { vertical: 'middle', horizontal: 'left' };
+                    emptyRow.height = 20;
+                    nextRow += 1;
+                } else {
+                    for (const item of rows) {
+                        const palette = DAY_SECTION_PALETTE[item.colorIndex] || DAY_SECTION_PALETTE[0];
+                        const dayFill = { type: 'pattern', pattern: 'solid', fgColor: { argb: palette.fill } };
+                        const dayFont = { color: { argb: palette.font } };
+                        const r = compSheet.getRow(nextRow);
+                        r.height = 20;
+
+                        const dayCell = r.getCell(1);
+                        dayCell.value = item.dayNumber;
+                        if (item.isFirstOfDay) {
+                            dayCell.fill = dayFill;
+                            dayCell.font = dayFont;
+                            dayCell.alignment = { vertical: 'middle', horizontal: 'right' };
+                        }
+
+                        const dateCell = r.getCell(2);
+                        dateCell.value = item.formattedDate;
+                        dateCell.fill = dayFill;
+                        dateCell.font = dayFont;
+                        dateCell.alignment = { vertical: 'middle', horizontal: 'center' };
+
+                        const benefCell = r.getCell(3);
+                        benefCell.value = item.beneficiary;
+                        benefCell.fill = dayFill;
+                        benefCell.font = dayFont;
+                        benefCell.alignment = { vertical: 'middle', horizontal: 'left' };
+
+                        const catCell = r.getCell(4);
+                        catCell.value = item.category;
+                        catCell.fill = dayFill;
+                        catCell.font = dayFont;
+                        catCell.alignment = { vertical: 'middle', horizontal: 'left' };
+
+                        const amtCell = r.getCell(5);
+                        amtCell.value = item.amount;
+                        amtCell.fill = dayFill;
+                        amtCell.font = dayFont;
+                        amtCell.numFmt = '#,##0.00';
+                        amtCell.alignment = { vertical: 'middle', horizontal: 'right' };
+
+                        nextRow += 1;
+                    }
+                }
+
+                const totalRow = compSheet.getRow(nextRow);
+                totalRow.height = 22;
+                const totalBorder = { top: { style: 'thin', color: { argb: 'FF1E293B' } } };
+                for (let c = 2; c <= 5; c++) {
+                    const cell = totalRow.getCell(c);
+                    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+                    cell.border = totalBorder;
+                    cell.font = { bold: true, color: { argb: 'FF0F172A' } };
+                }
+                totalRow.getCell(2).value = `Total ${title.toLowerCase()}`;
+                compSheet.mergeCells(nextRow, 2, nextRow, 4);
+                totalRow.getCell(2).alignment = { vertical: 'middle', horizontal: 'left' };
+
+                const totalAmtCell = totalRow.getCell(5);
+                if (rows.length > 0) {
+                    totalAmtCell.value = { formula: `SUM(E${dataStartRow}:E${nextRow - 1})`, result: Number(group.total) || 0 };
+                } else {
+                    totalAmtCell.value = 0;
+                }
+                totalAmtCell.numFmt = '#,##0.00';
+                totalAmtCell.alignment = { vertical: 'middle', horizontal: 'right' };
+
+                return nextRow + 1;
+            };
+
+            const nextTableRow = renderComprobanteTable('Con comprobante', sheets.comprobantes?.conComprobante, 1);
+            renderComprobanteTable('Sin comprobante', sheets.comprobantes?.sinComprobante, nextTableRow + 2);
+
+            // Hoja 4: Movimientos completos
             const movSheet = wb.addWorksheet('Movimientos');
             movSheet.addRows(sheets.movimientos);
             movSheet.columns = [

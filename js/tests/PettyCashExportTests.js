@@ -5,7 +5,13 @@
  * periodo de caja chica: Resumen, Beneficiarios, Movimientos y Artículos.
  */
 
-import { buildPeriodSheets, formatExportDate } from '../modules/features/pettycash/PettyCashExport.js';
+import {
+    buildPeriodSheets,
+    buildReceiptGroupedRows,
+    formatExportDate,
+    COMPROBANTES_HEADER,
+    DAY_SECTION_PALETTE
+} from '../modules/features/pettycash/PettyCashExport.js';
 
 const proj = { id: 'p1', name: 'Torre A' };
 const period = { id: 'per1', label: 'Quincena 1', status: 'cerrada', openingDate: '2026-06-01', closingDate: '2026-06-15', saldoFinal: 6500, efectivoContado: 6000, diferencia: -500 };
@@ -22,6 +28,7 @@ testRunner.addSuite("PettyCashExport — buildPeriodSheets", {
         testRunner.assert(Array.isArray(s.beneficiarios), 'beneficiarios');
         testRunner.assert(Array.isArray(s.movimientos), 'movimientos');
         testRunner.assert(Array.isArray(s.items), 'items');
+        testRunner.assert(s.comprobantes && s.comprobantes.conComprobante && s.comprobantes.sinComprobante, 'comprobantes');
     },
 
     "hoja de beneficiarios tiene fecha DD/MM/YYYY, beneficiario/comercio, categoría y monto"() {
@@ -78,6 +85,57 @@ testRunner.addSuite("PettyCashExport — buildPeriodSheets", {
         testRunner.assertEquals(s.beneficiarios.length, 1);
         testRunner.assertEquals(s.movimientos.length, 1);
         testRunner.assertEquals(s.items.length, 1);
+        testRunner.assertEquals(s.comprobantes.conComprobante.rows.length, 0);
+        testRunner.assertEquals(s.comprobantes.sinComprobante.rows.length, 0);
+        testRunner.assertEquals(s.comprobantes.conComprobante.total, 0);
+        testRunner.assertEquals(s.comprobantes.sinComprobante.total, 0);
+    },
+
+    "comprobantes separa gastos con y sin comprobante, excluye reposiciones y suma totales"() {
+        const sample = [
+            { id: 'r1', type: 'reposicion', date: '2026-12-01', amount: 15000 },
+            { id: 'g1', type: 'gasto', date: '2026-12-01', amount: 123.99, paidTo: 'BLOQUES SAN MIGUEL SRL', category: 'Materiales', hasReceipt: true },
+            { id: 'g2', type: 'gasto', date: '2026-12-01', amount: 285, paidTo: 'YOHEN GOMEZ', category: 'Materiales', hasReceipt: true },
+            { id: 'g3', type: 'gasto', date: '2026-12-07', amount: 2650, paidTo: 'PICA POLLO JUMBO', category: 'Comida', hasReceipt: true },
+            { id: 'g4', type: 'gasto', date: '2026-12-02', amount: 500, paidTo: 'Colmado', category: 'Comida', hasReceipt: false },
+            { id: 'g5', type: 'gasto', date: '2026-12-02', amount: 300, description: 'Pasaje moto', category: 'Transporte' }
+        ];
+        const { comprobantes } = buildPeriodSheets(proj, period, sample);
+
+        testRunner.assertEquals(COMPROBANTES_HEADER.length, 5, 'columna de día + 4 columnas');
+        testRunner.assertEquals(COMPROBANTES_HEADER[0], '', 'columna A vacía en header');
+        testRunner.assertEquals(COMPROBANTES_HEADER[1], 'Fecha');
+
+        const con = comprobantes.conComprobante;
+        testRunner.assertEquals(con.rows.length, 3, '3 gastos con comprobante');
+        testRunner.assertEquals(con.rows[0].dayNumber, 1, 'primer gasto día 1');
+        testRunner.assertEquals(con.rows[0].isFirstOfDay, true);
+        testRunner.assertEquals(con.rows[1].dayNumber, '', 'segundo gasto mismo día sin repetir número');
+        testRunner.assertEquals(con.rows[1].isFirstOfDay, false);
+        testRunner.assertEquals(con.rows[0].colorIndex, con.rows[1].colorIndex, 'mismo color para el mismo día');
+        testRunner.assertEquals(con.rows[2].dayNumber, 7, 'salta al día 7 real');
+        testRunner.assert(con.rows[2].colorIndex !== con.rows[0].colorIndex, 'día distinto usa otro color');
+        testRunner.assertEquals(Math.round(con.total * 100) / 100, 3058.99, 'total con comprobante');
+
+        const sin = comprobantes.sinComprobante;
+        testRunner.assertEquals(sin.rows.length, 2, '2 gastos sin comprobante');
+        testRunner.assertEquals(sin.rows[0].dayNumber, 2);
+        testRunner.assertEquals(sin.rows[1].dayNumber, '');
+        testRunner.assertEquals(sin.rows[1].beneficiary, 'Pasaje moto', 'usa description si no hay paidTo');
+        testRunner.assertEquals(sin.total, 800, 'total sin comprobante');
+    },
+
+    "buildReceiptGroupedRows cicla la paleta cuando hay más días que colores"() {
+        const manyDays = Array.from({ length: DAY_SECTION_PALETTE.length + 2 }, (_, idx) => ({
+            id: `g${idx}`,
+            type: 'gasto',
+            date: `2026-12-${String(idx + 1).padStart(2, '0')}`,
+            amount: 100
+        }));
+        const res = buildReceiptGroupedRows(manyDays);
+        testRunner.assertEquals(res.rows.length, DAY_SECTION_PALETTE.length + 2);
+        testRunner.assertEquals(res.rows[DAY_SECTION_PALETTE.length].colorIndex, 0, 'vuelve al color 0');
+        testRunner.assertEquals(res.total, (DAY_SECTION_PALETTE.length + 2) * 100);
     },
 
     "tolera period/project nulos"() {
