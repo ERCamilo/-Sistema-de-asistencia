@@ -1,6 +1,14 @@
 {
-  "version": "1.7.236",
+  "version": "1.7.237",
   "changelog": [
+    {
+      "version": "1.7.237",
+      "date": "2026-12-26",
+      "title": "Prueba de guardado de empleados grandes",
+      "items": [
+        "Prepara un formato experimental que almacena una sola copia de cada huella de nómina repetida en el documento de un empleado. Se reconstruyen las huellas exactas antes de leer o editar los préstamos. La escritura permanece desactivada por defecto y requiere una cuenta de prueba con dispositivos actualizados."
+      ]
+    },
     {
       "version": "1.7.236",
       "date": "2026-12-23",
@@ -927,15 +935,6 @@
         "Otro monto acepta coma decimal y conserva el descuento elegido cuando el campo está vacío o tiene un error.",
         "Nómina avisa si cambian asistencias, tarifas o configuración y pide actualizar la vista previa antes de exportar o confirmar.",
         "Actualizar el cálculo conserva la selección de préstamos y evita recuperar resultados anteriores al recibir cambios de otra instancia."
-      ]
-    },
-    {
-      "version": "1.7.101",
-      "date": "2026-10-23",
-      "title": "Equipos completos en Nómina",
-      "items": [
-        "Cambia entre líderes o vuelve a Todos sin que desaparezcan empleados de la nómina.",
-        "Al activar préstamos se conserva el salario calculado de los equipos que no estaban visibles."
       ]
     }
   ]

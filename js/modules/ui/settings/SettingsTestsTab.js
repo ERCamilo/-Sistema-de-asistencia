@@ -9,6 +9,8 @@ import { receiptCameraEnabled } from '../../features/pettycash/PettyCashCameraPr
 import icons from '../IconSystem.js';
 import { createCameraDiagnostics } from '../../features/pettycash/PettyCashCameraDiagnostics.js';
 import { allowsRevisionesCrossProject } from './DeveloperMode.js';
+import { auth } from '../../data/firebase.js';
+import { isEmployeeFingerprintPackingEnabled } from '../../services/EmployeeFingerprintCodec.js';
 import { SettingsNfcReadTestCard } from './NfcReadTest.js';
 import { NfcSettingsFields } from '../../features/nfc/NfcViews.js';
 
@@ -342,6 +344,7 @@ export function SettingsTestsTab(context) {
             </section>
 `;
     const crossProject = allowsRevisionesCrossProject();
+    const employeePacking = isEmployeeFingerprintPackingEnabled(auth.currentUser?.uid);
     return `
         <section class="stg-card" aria-labelledby="developer-mode-title" data-developer-mode>
             <h3 id="developer-mode-title">Modo desarrollador</h3>
@@ -357,6 +360,17 @@ export function SettingsTestsTab(context) {
                     <span class="stg-switch-copy">
                         <strong>Permitir Excel de otra obra</strong>
                         <small>Solo en este dispositivo. El importador normal te avisa si los códigos no coinciden. Si confirmas, las horas se guardan en la obra que tienes abierta.</small>
+                    </span>
+                    <span class="stg-switch-track" aria-hidden="true"><span class="stg-switch-handle"></span></span>
+                </label>
+            </section>
+            <section class="stg-card" aria-labelledby="employee-packing-test-title">
+                <h3 id="employee-packing-test-title">Guardado de empleados grandes</h3>
+                <label class="stg-switch-row ${employeePacking ? 'is-active' : ''}" role="switch" aria-checked="${employeePacking}">
+                    <input type="checkbox" id="employeeFingerprintPackingTest" ${employeePacking ? 'checked' : ''} ${auth.currentUser?.uid ? '' : 'disabled'}>
+                    <span class="stg-switch-copy">
+                        <strong>Compactar huellas de nómina repetidas (experimental)</strong>
+                        <small>Solo para una cuenta de prueba, con todos sus dispositivos actualizados. El formato cambia en la nube; desactivar el interruptor no restaura los documentos ya compactados.</small>
                     </span>
                     <span class="stg-switch-track" aria-hidden="true"><span class="stg-switch-handle"></span></span>
                 </label>

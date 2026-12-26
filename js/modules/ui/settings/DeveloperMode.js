@@ -30,6 +30,7 @@ export function setDeveloperMode(on, storage = safeStorage()) {
         else {
             storage?.removeItem(DEV_MODE_KEY);
             storage?.removeItem(REVISIONS_CROSS_PROJECT_KEY);
+            storage?.removeItem('sa.devMode.employeeFingerprintPacking.v1');
         }
     } catch (_) { /* modo privado: queda como estaba */ }
     return isDeveloperMode(storage);

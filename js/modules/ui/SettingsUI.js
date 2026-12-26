@@ -4,6 +4,8 @@ import icons from './IconSystem.js';
 import { state, stateManager } from '../core/AppState.js';
 import { saveApplicationData } from '../services/PersistenceService.js';
 import { APP_CONFIG } from '../config/Config.js';
+import { auth } from '../data/firebase.js';
+import { setEmployeeFingerprintPackingEnabled } from '../services/EmployeeFingerprintCodec.js';
 import { syncBackToTop } from './BackToTop.js';
 import { SettingsGeneralTab } from './settings/SettingsGeneralTab.js';
 import {
@@ -411,6 +413,15 @@ function _toggleAttendanceWatermarkPanel(visible) {
 function _handleSettingsSwitch(target) {
     const row = target.closest('.stg-switch-row');
     if (!row) return;
+    if (target.id === 'employeeFingerprintPackingTest') {
+        const uid = auth.currentUser?.uid;
+        const requested = target.checked;
+        const approved = !requested || window.confirm('Solo en una cuenta de prueba, después de actualizar todos sus dispositivos. Se escribirá un nuevo formato en Firebase que versiones antiguas no pueden interpretar. ¿Activar?');
+        target.checked = setEmployeeFingerprintPackingEnabled(uid, requested && approved);
+        row.classList.toggle('is-active', target.checked);
+        row.setAttribute('aria-checked', target.checked ? 'true' : 'false');
+        return; // device/account local flag, never copied to synced settings
+    }
     if (target.id === 'revisionesCrossProjectTest') {
         const requested = target.checked;
         target.checked = setRevisionesCrossProject(requested);
