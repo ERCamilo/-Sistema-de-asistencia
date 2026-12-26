@@ -1,0 +1,155 @@
+import { html } from '../../utils/SafeHtml.js';
+import { canConfirm, selectedPlan } from '../../features/attendance/RevisionesWorkspace.js';
+import { formatDay, disabled } from './RevisionesViewUtils.js';
+import { positionsView, matrix } from './RevisionesPositionsView.js';
+
+function daysView(s) {
+    const days = s.work.days;
+    const ready = days.filter(d => canConfirm(d) && !s.confirmed.has(d.date));
+    return html`<div class="sc-stack">
+        <div class="sc-split"><h3>Días para importar</h3>
+            <button type="button" data-confirm-day="" ${disabled(!ready.length)}>Confirmar resueltos · ${ready.length}</button></div>
+        <p>Confirma los días que quieres importar. Solo se incluyen las jornadas recibidas de Revisiones. Si cambias una decisión se reabre ese día.</p>
+        ${days.map(d => {
+            const done = s.confirmed.has(d.date);
+            const state = done ? 'Confirmado' : d.blocked ? 'Con bloqueos' : d.conflicts ? 'Por revisar' : d.ready ? 'Resuelto' : 'Sin cambios';
+            return html`<div class="rv-day">
+                <div><strong>${formatDay(d.date)}</strong>
+                    <small>${d.total} ${d.total === 1 ? 'recibida' : 'recibidas'} · ${d.ready} para importar</small>
+                    ${d.blocked || d.conflicts ? html`<small>${d.conflicts} por decidir · ${d.blocked} ${d.blocked === 1 ? 'bloqueada' : 'bloqueadas'}</small>` : ''}
+                </div>
+                <span class="sc-badge ${done ? 'sc-ok' : d.conflicts || d.blocked ? 'sc-warn' : ''}">${state}</span>
+                <div class="sc-inline"><button type="button" data-day-review="${d.date}">Ver día</button>
+                ${canConfirm(d) ? html`<button type="button" class="${done ? 'sc-text' : 'sc-ok'}" data-confirm-day="${d.date}">
+                    ${done ? 'Reabrir' : 'Confirmar'}</button>` : ''}</div>
+            </div>`;
+        })}
+    </div>`;
+}
+
+function history(s) {
+    const w = s.work;
+    return html`<div class="sc-stack">
+        <div class="sc-split"><h3>Historial de esta consulta</h3>
+            <button type="button" data-redo-review ${disabled(!w.redo.length)}>Rehacer</button></div>
+        <small>Puedes deshacer los cambios hasta importar o volver a consultar. Los cambios ya guardados en la asistencia se conservan.</small>
+        ${w.history.length ? html`<div class="sc-list">${w.history.slice().reverse().map(entry => html`<p>
+            <span>${entry.label}</span>${entry.entries.length > 1 ? html`<strong>${entry.entries.length} jornadas</strong>` : ''}
+        </p>`)}</div>` : html`<p>Aún no hay decisiones en esta consulta.</p>`}
+    </div>`;
+}
+
+function proposal({ label, changes }) {
+    return html`<div class="sc-stack">
+        <h3>${label}</h3>
+        <p>${changes.length === 1 ? 'Se cambiará 1 jornada' : 'Se cambiarán ' + changes.length + ' jornadas'} de este empleado. Las decisiones anteriores se reemplazarán y los días afectados se reabrirán.</p>
+        <div class="sc-inline">${changes.map(([key]) => html`<span class="sc-badge">${formatDay(key.slice(-10))}</span>`)}</div>
+        <div class="sc-actions"><button type="button" data-cancel-batch>Cancelar</button>
+            <button type="button" class="sc-primary" data-accept-batch>Aplicar cambios</button></div>
+    </div>`;
+}
+
+function progress(s) {
+    const w = s.work;
+    const total = s.rows.length;
+    const blocked = w.days.reduce((sum, day) => sum + day.blocked, 0);
+    const pending = s.plan.conflicts.length;
+    const resolved = total - pending - blocked;
+    const pendingPositions = w.groups.reduce((n, group) => n + group.pending, 0);
+    const nav = [['positions','Puestos',pendingPositions], ['list','Jornadas',total], ['days','Días',w.days.length]];
+    return html`<div class="rv-progress">
+        <div class="sc-split">
+            <strong>${resolved} de ${total} ${total === 1 ? 'resuelta' : 'resueltas'}</strong>
+            <span>${pending} por decidir · ${blocked} ${blocked === 1 ? 'bloqueada' : 'bloqueadas'}</span>
+        </div>
+        <progress value="${resolved}" max="${total || 1}" aria-label="Jornadas resueltas"></progress>
+        <div class="sc-switch" role="group" aria-label="Vistas de conciliación">
+            ${nav.map(([view, name, count]) => html`<button type="button" aria-pressed="${String(view === w.view)}" data-rv-view="${view}">
+                ${name} <span>${count}</span>
+            </button>`)}
+        </div>
+        <div class="sc-split rv-toolbar">
+            <div class="sc-inline">
+                <button type="button" data-undo-review class="sc-text" ${disabled(!w.history.length)}>↶ Deshacer</button>
+                <button type="button" data-rv-view="history" class="sc-text">Historial</button>
+            </div>
+            <div class="sc-inline" data-save-status role="status">${saveStatus(s)}</div>
+        </div>
+    </div>`;
+}
+
+export function saveStatus(s) {
+    if (!s.drafts) return '';
+    return html`<small>${s.saveMessage}</small>
+        ${s.saveFailed ? html`<button type="button" data-save-again>Reintentar</button>` : ''}
+        <button type="button" class="sc-text" data-rv-view="draft">Borrador</button>`;
+}
+
+export function workspaceView(s, list, draft) {
+    const w = s.work;
+    if (w.proposal) return proposal(w.proposal);
+    if (s.editor) return positionsView(s);
+    return html`<div class="sc-stack">
+        ${progress(s)}
+        ${w.view === 'positions' ? positionsView(s) : w.view === 'days' ? daysView(s) :
+            w.view === 'history' ? history(s) : w.view === 'draft' ? draft(s) : list(s)}
+        ${footer(s)}
+    </div>`;
+}
+
+function footer(s) {
+    const w = s.work;
+    const enabled = !w.needsDate;
+    const count = enabled ? selectedPlan(s.plan, s.confirmed).toApply.length : 0;
+    return html`        <div class="sc-actions rv-footer">
+            <small>${s.confirmed.size ? s.confirmed.size === 1 ? '1 día confirmado' : s.confirmed.size + ' días confirmados' :
+                w.needsDate ? 'Confirma un día para continuar' : 'Todas las jornadas listas'}</small>
+            ${w.needsDate && w.view !== 'days' ? html`<button type="button" data-rv-view="days">Elegir días</button>` :
+                w.byDay && !s.confirmed.size && s.plan.toApply.length ? html`<button type="button" data-all-ready>Incluir todas las jornadas listas</button>` : ''}
+            <button type="button" class="sc-primary" data-preview-import ${disabled(!count)}>
+                ${s.confirmed.size ? 'Revisar confirmadas' : 'Revisar importación'} · ${count}
+            </button>
+        </div>
+`;
+}
+
+// Conservar el nodo de la tabla, el desplazamiento y las filas sin cambios.
+export function patchPositions(s, changed) {
+    if (s.work.view !== 'positions' || !changed.length) return false;
+    const root = s.modal.element;
+    const current = root.querySelector('.rv-matrix');
+    const actions = root.querySelector('.rv-footer');
+    if (!current || !actions || current.querySelector('[data-editor]')) return false;
+    const group = s.work.group;
+    const offsets = [current.querySelector('.rv-scroll').scrollLeft, current.querySelector('.rv-scroll').scrollTop];
+    const keys = new Set(changed.map(([key]) => key));
+    for (const el of current.querySelectorAll('[data-mark]:checked')) keys.add(el.dataset.mark);
+    const temp = document.createElement('template');
+    temp.innerHTML = String(matrix(s, group, keys));
+    const next = temp.content.firstElementChild;
+    const rows = new Map([...current.querySelectorAll('[data-job-row]')].map(el => [el.dataset.jobRow, el]));
+    const focused = document.activeElement;
+    const previous = focused?.dataset?.cell;
+    const job = focused?.dataset?.job;
+    for (const row of next.querySelectorAll('[data-job-row]')) rows.get(row.dataset.jobRow)?.replaceWith(row);
+    const scroller = current.querySelector('.rv-scroll');
+    for (const section of ['thead','tfoot']) scroller.querySelector(section).replaceWith(next.querySelector(section));
+    next.querySelector('.rv-scroll').replaceWith(scroller);
+    if (current.querySelector('[data-impact]')?.open) next.querySelector('[data-impact]')?.setAttribute('open','');
+    current.replaceWith(next);
+    [scroller.scrollLeft, scroller.scrollTop] = offsets;
+    root.querySelector('.rv-progress').outerHTML = String(progress(s));
+    actions.outerHTML = String(footer(s));
+    for (const el of root.querySelectorAll('[data-person]')) {
+        const g = s.work.groupMap.get(el.dataset.person);
+        if (!g) continue;
+        const badge = el.querySelector('.sc-badge');
+        const value = String(g.pending || '✓');
+        if (badge.textContent === value) continue;
+        badge.className = 'sc-badge ' + (g.pending ? 'sc-warn' : 'sc-ok');
+        badge.textContent = value;
+    }
+    if (previous) [...next.querySelectorAll('[data-cell]')].find(el =>
+        el.dataset.cell === previous && el.dataset.job === job)?.focus({ preventScroll:true });
+    return true;
+}

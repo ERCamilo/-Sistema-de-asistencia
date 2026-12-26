@@ -23,6 +23,7 @@ const ERROR_MESSAGES = Object.freeze({
     ACCION_DESCONOCIDA: 'Falta actualizar el servidor de Conexiones. No se envió ningún cambio.',
     SOLICITUD_PENDIENTE: 'Hay una vinculación pendiente. Resuélvela en Revisiones y vuelve a consultar.',
     SIN_VINCULO: 'Primero vincula la obra activa con Supabase en General → Conexiones.',
+    BORRADOR_MODIFICADO: 'El borrador de Supabase cambió. Vuelve a consultarlo antes de guardar.',
     OBRA_MODIFICADA: 'La obra cambió en Supabase. Actualiza la comparación antes de confirmar.',
     CONFLICTO_IDENTIDAD: 'Dos fichas podrían corresponder a la misma persona. Revisa las equivalencias y números.',
     EMPLEADO_NO_ENCONTRADO: 'Hay datos de una ficha sin vincular. Incluye el personal al actualizar.',
@@ -162,6 +163,14 @@ export class SaApiClient {
         if (origenSaId) params.origen_sa_id = origenSaId;
         if (since) params.since = since;
         return await this.request('pull_confirmed_days', params, { signal });
+    }
+
+    async reviewDraft({ saProjectId, origenSaId, desde, hasta, signal, version, days }) {
+        const writing = days !== undefined;
+        return this.request(writing ? 'save_review_draft' : 'get_review_draft', {
+            sa_project_id: saProjectId, origen_sa_id: origenSaId, desde, hasta,
+            ...(writing ? { version, days } : {})
+        }, { signal });
     }
 
     async listMiniSubmissions({ saProjectId, desde = null, hasta = null, signal } = {}) {

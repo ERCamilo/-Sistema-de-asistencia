@@ -3691,7 +3691,12 @@ async function openWorksiteConnection(screen) {
             const { RevisionesImportModal } = await import('./modules/ui/modals/RevisionesImportModal.js');
             context.assertCurrent();
             return new RevisionesImportModal({
-                ...context, selectedDate: getDateKey(state.selectedDate), notify,
+                ...context, actorUid: auth.currentUser.uid, selectedDate: getDateKey(state.selectedDate), notify,
+                readCurrent: async () => {
+                    const local = await context.readCurrent();
+                    const { restDayFactor } = getActivePayrollSettings(state);
+                    return { ...local, settings: { ...local.settings, restDayFactor } };
+                },
                 onApplied: () => { if (typeof renderApp === 'function') renderApp(); }
             }).open();
         }

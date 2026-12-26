@@ -1,6 +1,16 @@
 {
-  "version": "1.7.207",
+  "version": "1.7.208",
   "changelog": [
+    {
+      "version": "1.7.208",
+      "date": "2026-12-26",
+      "title": "Revisar puestos y confirmar días",
+      "items": [
+        "Revisiones suma las extras autorizadas como horas normales por defecto. Puedes separarlas o asignar todo el día a un puesto con un toque.",
+        "Asigna puestos por empleado, reparte las horas de cada fecha y deshaz cambios en grupo.",
+        "Guarda el avance de la conciliación, confirma días e importa los que estén listos sin esperar al cierre del período."
+      ]
+    },
     {
       "version": "1.7.207",
       "date": "2026-12-21",
