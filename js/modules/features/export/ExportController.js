@@ -1,3 +1,5 @@
+import { parsePortableBackup } from '../../services/PortableBackupCodec.js';
+import { decodeBackupFileBytes } from '../../services/SnapshotCodec.js';
 import { getActivePayrollSettings } from '../payroll/ActivePayrollSettings.js';
 import { payrollClosureRestoreOptions } from '../payroll/PayrollClosureBackup.js';
 /**
@@ -325,17 +327,18 @@ export async function shareExportFull() {
         state.isExporting = true;
         render();
 
-        let jsonText = '';
-        if (data.blob.text) {
-            jsonText = await data.blob.text();
-        } else {
-            jsonText = await new Promise((resolve, reject) => {
+        // FULL clipboard remains plain legacy JSON even if the downloaded
+        // Blob is optimized/GZIP. Older SA can still paste the plain payload.
+        const buffer = typeof data.blob.arrayBuffer === 'function'
+            ? await data.blob.arrayBuffer()
+            : await new Promise((resolve, reject) => {
                 const reader = new FileReader();
-                reader.onload = () => resolve(reader.result || '');
+                reader.onload = () => resolve(reader.result);
                 reader.onerror = reject;
-                reader.readAsText(data.blob);
+                reader.readAsArrayBuffer(data.blob);
             });
-        }
+        const { text } = await decodeBackupFileBytes(buffer);
+        const jsonText = JSON.stringify(parsePortableBackup(text));
 
         const copied = await copyTextToClipboard(jsonText);
         if (!copied) throw new Error('copy failed');
@@ -1003,7 +1006,7 @@ export function confirmImportFull() {
         // payload (the pending bridge is only for a retry of THIS import).
         pendingFullImport = null;
 
-        const importedData = JSON.parse(text);
+        const importedData = parsePortableBackup(text);
         if (!importedData.data) throw new Error('Formato de datos inválido');
 
         const employeesCount = (importedData.data.employees || []).length;

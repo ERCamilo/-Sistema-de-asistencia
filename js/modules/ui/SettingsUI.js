@@ -19,7 +19,7 @@ import {
 } from './settings/SettingsDraftBar.js';
 import { SettingsDataTab } from './settings/SettingsDataTab.js';
 import { prefersAccountInitials, setAccountInitialsPreference } from './AccountProfile.js';
-import { prefersUncompressedBackup, setUncompressedBackupPreference } from '../services/UnifiedBackupBuilder.js';
+import { prefersUncompressedBackup, setUncompressedBackupPreference, prefersDeduplicatedBackup, setDeduplicatedBackupPreference } from '../services/UnifiedBackupBuilder.js';
 import { SettingsTabCalendar } from './settings/SettingsCalendarTab.js';
 import { SettingsTestsTab } from './settings/SettingsTestsTab.js';
 import { openNfcReadTest } from './settings/NfcReadTest.js';
@@ -99,6 +99,10 @@ const _SETTINGS_ACTION_MAP = {
     'export-data': () => window.exportData?.(),
     'toggle-uncompressed-backup': () => {
         setUncompressedBackupPreference(!prefersUncompressedBackup());
+        context.render?.();
+    },
+    'toggle-deduplicated-backup': () => {
+        setDeduplicatedBackupPreference(!prefersDeduplicatedBackup());
         context.render?.();
     },
     'open-project-setup': () => guardSettingsDraftOnLeave({

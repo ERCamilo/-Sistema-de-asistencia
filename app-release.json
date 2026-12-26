@@ -1,6 +1,14 @@
 {
-  "version": "1.7.238",
+  "version": "1.7.239",
   "changelog": [
+    {
+      "version": "1.7.239",
+      "date": "2026-12-26",
+      "title": "Respaldo compacto sin pérdida de datos",
+      "items": [
+        "Nuevo ajuste opcional en Datos: conserva una sola copia de las huellas de nómina repetidas dentro del respaldo descargado. La restauración recupera las huellas originales y comprueba la integridad antes de aplicar cambios. Las versiones antiguas requieren el formato normal. No cambia la base local ni Firebase."
+      ]
+    },
     {
       "version": "1.7.238",
       "date": "2026-12-26",
@@ -923,16 +931,6 @@
       "items": [
         "Identifica al empleado por el icono de su posición principal y su estado activo o desactivado.",
         "El selector de empleados abre sin enfocar el buscador; toca el campo cuando quieras escribir."
-      ]
-    },
-    {
-      "version": "1.7.103",
-      "date": "2026-10-24",
-      "title": "Selección más rápida y descuentos por porcentaje",
-      "items": [
-        "Seleccionar empleados en descuentos y bonificaciones abre más rápido y conserva la lista al marcar personas.",
-        "En préstamos puedes usar el sueldo disponible o elegir un porcentaje con una barra y un campo numérico; la sugerencia inicial es 30 %.",
-        "Antes de aplicar el porcentaje ves cuánto se descuenta y cuánto sueldo queda; la deuda no cobrada sigue pendiente."
       ]
     }
   ]

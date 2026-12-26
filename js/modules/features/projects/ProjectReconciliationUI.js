@@ -9,6 +9,7 @@ import {
     applyCleanupSelection
 } from './ProjectCleanupCandidates.js';
 import { decodeBackupFileBytes } from '../../services/SnapshotCodec.js';
+import { parsePortableBackup } from '../../services/PortableBackupCodec.js';
 import indexedDBService from '../../services/IndexedDBService.js';
 import { state, invalidateAllStats, buildAttendanceIndex } from '../../core/AppState.js';
 import { eventBus } from '../../core/Events.js';
@@ -1610,7 +1611,7 @@ async function importMissingClosuresFromFile() {
         try {
             const buffer = await file.arrayBuffer();
             const { text } = await decodeBackupFileBytes(buffer);
-            const backupData = JSON.parse(text);
+            const backupData = parsePortableBackup(text);
             const { missingClosures, skippedCount, totalInBackup } = findMissingClosuresFromBackup({
                 backupData,
                 existingClosures: snapshot.payrollClosures || []

@@ -8,7 +8,7 @@ import { DateUtils } from '../../utils/DateUtils.js';
 import { getReasonInfo } from '../../services/SnapshotReasons.js';
 import { renderProjectReconciliationSettingsAction } from '../../features/projects/ProjectReconciliationUI.js';
 import { StorageCard, StorageRecords } from './SettingsDiagnostics.js';
-import { prefersUncompressedBackup } from '../../services/UnifiedBackupBuilder.js';
+import { prefersUncompressedBackup, prefersDeduplicatedBackup } from '../../services/UnifiedBackupBuilder.js';
 
 export function SettingsDataTab(context) {
     const state = context.state;
@@ -17,6 +17,7 @@ export function SettingsDataTab(context) {
     const profile = currentUser ? getAccountProfile(currentUser) : null;
     const initialsActive = !!profile?.photoURL && prefersAccountInitials();
     const uncompressedBackup = prefersUncompressedBackup();
+    const deduplicatedBackup = prefersDeduplicatedBackup();
 
     return `
                     <!-- Sincronización con Firebase (Google) -->
@@ -166,6 +167,12 @@ export function SettingsDataTab(context) {
                                         <span class="stg-switch-copy"><strong>Sin comprimir (.json)</strong><small>Compatible con versiones antiguas de SA</small></span>
                                         <span class="stg-switch-track" aria-hidden="true"><span class="stg-switch-handle"></span></span>
                                     </button>
+                                    ${!uncompressedBackup ? `
+                                    <button type="button" class="stg-switch-row ${deduplicatedBackup ? 'is-active' : ''}" role="switch" aria-checked="${deduplicatedBackup}"
+                                        data-settings-action="toggle-deduplicated-backup">
+                                        <span class="stg-switch-copy"><strong>Respaldo compacto</strong><small>Reduce huellas de nómina repetidas sin pérdida de datos. Solo se restaura en SA actualizado.</small></span>
+                                        <span class="stg-switch-track" aria-hidden="true"><span class="stg-switch-handle"></span></span>
+                                    </button>` : ''}
                                     <button type="button" data-settings-action="export-data" class="btn-secondary" style="width: 100%; justify-content: center; padding: 10px; border-radius: 8px;">Descargar respaldo ${uncompressedBackup ? '(.json)' : '(.json.gz)'}</button>
                                     <button type="button" data-settings-action="open-import-input" class="btn-secondary" style="width: 100%; justify-content: center; padding: 10px; border-radius: 8px;">Cargar respaldo</button>
                                     <input type="file" id="import-file-input" accept=".json,.gz,.json.gz,application/gzip,application/json" style="display: none;" onchange="importData(event)">
