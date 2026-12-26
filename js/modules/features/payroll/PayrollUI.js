@@ -128,6 +128,8 @@ import { isProjectsEnabled } from '../../config/FeatureFlags.js';
 import { canonicalProjectId } from './PayrollClosure.js';
 import { createPayrollProjectContext } from './PayrollProjectContext.js';
 import { calculateEmployeePayrollWithContext } from './PayrollService.js';
+import { captureOutboxDataset } from '../../services/OutboxOwner.js';
+import { getLocalOwnerUid } from '../../services/LocalDataOwner.js';
 import { captureEntityProjectScope, entityInScope, peekEntityScope } from '../projects/EntityProjectScope.js';
 
 function ensurePayrollScopeNotStale(capturedPid, capturedRequest = null) {
@@ -189,7 +191,7 @@ let payrollPeriodClosureCache = {
     loading: false,
     error: null
 };
-let payrollHistoryState = {
+const emptyPayrollHistoryState = () => ({
     items: [],
     pages: [],
     pageIndex: 0,
@@ -208,8 +210,47 @@ let payrollHistoryState = {
         includeDeductions: true,
         includeLoans: true
     }
-};
+});
+let payrollHistoryState = emptyPayrollHistoryState();
 let payrollHistoryLoadToken = 0;
+let payrollHistoryScope = null;
+
+function resetPayrollHistoryState() {
+    payrollHistoryLoadToken++;
+    payrollHistoryScope = null;
+    payrollHistoryState = emptyPayrollHistoryState();
+}
+
+function ensurePayrollHistoryContext() {
+    const scoped = isProjectsEnabled();
+    const projectId = scoped ? peekEntityScope()?.projectId ?? null : null;
+    const uid = globalThis.currentUser?.uid ?? null;
+    const sameDataset = captureOutboxDataset();
+    // Un dispositivo nunca vinculado puede tener historial local. No confundimos
+    // ese caso con datos de una cuenta anterior que sigue siendo su propietaria.
+    const dataset = !uid && !getLocalOwnerUid()
+        ? () => !globalThis.currentUser?.uid && !getLocalOwnerUid()
+        : sameDataset;
+    const allowed = dataset();
+    if (!payrollHistoryScope || payrollHistoryScope.uid !== uid ||
+        payrollHistoryScope.scoped !== scoped || payrollHistoryScope.projectId !== projectId ||
+        payrollHistoryScope.allowed !== allowed || (allowed && !payrollHistoryScope.dataset())) {
+        resetPayrollHistoryState();
+        payrollHistoryScope = { uid, scoped, projectId, allowed, dataset };
+    }
+    return payrollHistoryScope;
+}
+
+function isPayrollHistoryContextCurrent(scope) {
+    return scope === payrollHistoryScope && scope.allowed && scope.dataset() &&
+        scope.uid === (globalThis.currentUser?.uid ?? null) && scope.scoped === isProjectsEnabled() &&
+        scope.projectId === (scope.scoped ? peekEntityScope()?.projectId ?? null : null);
+}
+
+function localHistoryScopeNotice() {
+    return 'No se ha confirmado la cuenta local. Vuelve a abrir el historial cuando esté disponible.';
+}
+
 // Montos desplegados en la vista previa ("empleado|categoría"); solo pantalla.
 const payrollReviewExpanded = new Set();
 let payrollReviewFiltersExpanded = false;
@@ -296,6 +337,7 @@ const _ACTION_MAP = {
     'set-payroll-registration-loan-mode': (mode) => window.PayrollUI?.setPayrollRegistrationLoanMode?.(mode),
     'previous-payroll-history-page': () => window.PayrollUI?.loadPayrollHistory?.({ direction: 'previous' }),
     'next-payroll-history-page': () => window.PayrollUI?.loadPayrollHistory?.({ direction: 'next' }),
+    'refresh-payroll-history': () => window.PayrollUI?.loadPayrollHistory?.({ force: true }),
     'toggle-payroll-loan-details': (_employeeId, target, event) => {
         event.preventDefault();
         event.stopPropagation();
@@ -478,6 +520,7 @@ function _handlePayrollAdjustmentInput(e) {
 let _payrollDelegationAttached = false;
 
 export function init(ctx) {
+    resetPayrollHistoryState();
     payrollShareModal?.close(); payrollShareModal = null;
     payrollReviewFiltersExpanded = false;
     resetPayrollLoanListFilters();
@@ -493,6 +536,7 @@ export function init(ctx) {
             context?.render?.();
             return;
         }
+        resetPayrollHistoryState();
         latestPayrollPreviewRows = [];
         payrollLoanAmountDrafts.clear();
         payrollLoanPercentageDrafts.clear();
@@ -4767,6 +4811,10 @@ export function togglePayrollPaidConfirmation(checked) {
 }
 
 function PayrollHistoryTab() {
+    const historyScope = ensurePayrollHistoryContext();
+    if (!historyScope.allowed) {
+        return renderPayrollHistoryView({ error: localHistoryScopeNotice(), readOnly: true });
+    }
     if (!payrollHistoryState.ready && !payrollHistoryState.loading) {
         queueMicrotask(() => loadPayrollHistory());
     }
@@ -4792,7 +4840,7 @@ function payrollReviewContext() {
     };
 }
 
-async function refreshPayrollClosureReview() {
+async function refreshPayrollClosureReview(isCurrent = () => true) {
     try {
         const closures = await listAllLocalPayrollClosures();
         const { employees, payPeriod } = payrollReviewContext();
@@ -4802,10 +4850,12 @@ async function refreshPayrollClosureReview() {
             payPeriod,
             today: getDateKey(new Date())
         });
-        payrollHistoryState = { ...payrollHistoryState, review };
+        if (isCurrent()) payrollHistoryState = { ...payrollHistoryState, review };
     } catch (error) {
-        console.warn('No se pudo revisar los cierres de nómina:', error);
-        payrollHistoryState = { ...payrollHistoryState, review: null };
+        if (isCurrent()) {
+            console.warn('No se pudo revisar los cierres de nómina:', error);
+            payrollHistoryState = { ...payrollHistoryState, review: null };
+        }
     }
     return payrollHistoryState.review;
 }
@@ -4881,7 +4931,37 @@ function payrollHistorySummary(item = {}) {
     return summary;
 }
 
+async function loadLocalHistoryPage(options, excludeIds, isCurrent) {
+    if (!excludeIds.length) return payrollClosureStore.listPage(options);
+    const excluded = new Set(excludeIds.map(String));
+    const items = [];
+    const visited = new Set();
+    let cursor = options.cursor;
+    let nextCursor = null;
+    do {
+        if (!isCurrent()) return { items: [], nextCursor: null };
+        const token = JSON.stringify(cursor);
+        if (visited.has(token)) throw new Error('La paginación local del historial no avanzó.');
+        visited.add(token);
+        const page = await payrollClosureStore.listPage({ ...options, cursor });
+        for (const item of page.items || []) {
+            const id = String(item.id);
+            if (excluded.has(id)) continue;
+            excluded.add(id);
+            items.push(item);
+        }
+        nextCursor = page.nextCursor;
+        cursor = nextCursor;
+    } while (items.length < options.limit && nextCursor);
+    const visible = items.slice(0, options.limit);
+    const last = visible.at(-1);
+    return { items: visible, nextCursor: last && (items.length > options.limit || nextCursor) ?
+        { closedAt: Number(last.closedAt) || 0, id: String(last.id) } : null };
+}
+
 export async function loadPayrollHistory({ direction = 'current', force = false } = {}) {
+    const historyScope = ensurePayrollHistoryContext();
+    if (!historyScope.allowed) return;
     if (payrollHistoryState.loading && !force) return;
     if (direction === 'previous') {
         const previousIndex = payrollHistoryState.pageIndex - 1;
@@ -4916,8 +4996,12 @@ export async function loadPayrollHistory({ direction = 'current', force = false 
         if (!payrollHistoryState.nextCursor) return;
     }
     const token = ++payrollHistoryLoadToken;
+    const isCurrent = () => token === payrollHistoryLoadToken && isPayrollHistoryContextCurrent(historyScope);
     const cursor = direction === 'next' ? payrollHistoryState.nextCursor : null;
     const targetIndex = direction === 'next' ? payrollHistoryState.pageIndex + 1 : 0;
+    const excludeIds = direction === 'next'
+        ? payrollHistoryState.pages.slice(0, targetIndex).flatMap(page => page.items.map(item => item.id))
+        : [];
     payrollHistoryState = {
         ...payrollHistoryState,
         items: [],
@@ -4939,29 +5023,41 @@ export async function loadPayrollHistory({ direction = 'current', force = false 
         };
         let remoteNotice = null;
         let page;
-        if (direction !== 'next') await refreshPayrollClosureReview();
+        let remoteVerified = false;
+        if (direction !== 'next') await refreshPayrollClosureReview(isCurrent);
+        if (!isCurrent()) return;
         if (onlyMissing) {
             page = { items: [], nextCursor: null };
         } else if (canUsePayrollRemote()) {
             try {
-                page = await payrollClosureSync.pullPage(pageOptions);
+                page = await payrollClosureSync.pullHistoryPage({ ...pageOptions, excludeIds });
+                remoteVerified = true;
             } catch (error) {
-                // Sin el índice compuesto o sin las reglas del cerrojo de cierres
-                // (M1) desplegados, la consulta remota falla siempre: mostrar el
-                // historial local con el aviso en lugar de una lista vacía.
-                if (!['PAYROLL_CLOSURE_INDEX_MISSING', 'PAYROLL_CLOSURE_CLAIM_UNAVAILABLE'].includes(error?.code)) throw error;
-                remoteNotice = error.message;
-                page = await payrollClosureStore.listPage(pageOptions);
+                if (!isCurrent()) return;
+                if (error?.code === 'PAYROLL_CLOSURE_STALE_READ') throw error;
+                // Cualquier fallo remoto (no solo índices/reglas) conserva lo
+                // durable local y lo distingue de un cierre remoto confirmado.
+                remoteNotice = ['PAYROLL_CLOSURE_INDEX_MISSING', 'PAYROLL_CLOSURE_CLAIM_UNAVAILABLE'].includes(error?.code)
+                    ? error.message
+                    : 'No se pudo consultar Firebase. Se muestran los cierres guardados en este dispositivo; su sincronización puede estar pendiente.';
+                page = await loadLocalHistoryPage(pageOptions, excludeIds, isCurrent);
             }
         } else {
-            page = await payrollClosureStore.listPage(pageOptions);
+            page = await loadLocalHistoryPage(pageOptions, excludeIds, isCurrent);
         }
-        const syncStates = await payrollClosureStore.getSyncStates(page.items.map(item => item.id));
-        if (token !== payrollHistoryLoadToken) return;
-        const items = page.items.slice(0, 10).map(item => ({
-            ...payrollHistorySummary(item),
-            syncStatus: syncStates[item.id] || 'synced'
-        }));
+        if (!isCurrent()) return;
+        const syncStates = remoteVerified || onlyMissing ? {} :
+            await payrollClosureStore.getSyncStates(page.items.map(item => item.id));
+        if (!isCurrent()) return;
+        const alreadyShown = new Set(excludeIds.map(String));
+        const items = page.items.filter(item => !alreadyShown.has(String(item.id))).slice(0, 10).map(item => {
+            const localStatus = syncStates[item.id];
+            return {
+                ...payrollHistorySummary(item),
+                syncStatus: remoteVerified ? item.syncStatus :
+                    ['pending', 'dead'].includes(localStatus) ? localStatus : 'unknown'
+            };
+        });
         if (direction === 'next' && items.length === 0) {
             const currentIndex = payrollHistoryState.pageIndex;
             const currentPage = payrollHistoryState.pages[currentIndex] || { items: [] };
@@ -4978,7 +5074,7 @@ export async function loadPayrollHistory({ direction = 'current', force = false 
             context?.render?.();
             return;
         }
-        const pageState = { items, nextCursor: page.nextCursor };
+        const pageState = { items, nextCursor: page.nextCursor, error: remoteNotice };
         const pages = payrollHistoryState.pages.slice(0, targetIndex);
         pages[targetIndex] = pageState;
         payrollHistoryState = {
@@ -4994,7 +5090,7 @@ export async function loadPayrollHistory({ direction = 'current', force = false 
             error: remoteNotice
         };
     } catch (error) {
-        if (token !== payrollHistoryLoadToken) return;
+        if (!isCurrent()) return;
         payrollHistoryState = {
             ...payrollHistoryState,
             loading: false,
@@ -5006,6 +5102,7 @@ export async function loadPayrollHistory({ direction = 'current', force = false 
 }
 
 export function setPayrollHistoryFilter(name, value) {
+    ensurePayrollHistoryContext();
     if (!['status', 'periodStart', 'periodEnd'].includes(name)) return;
     payrollHistoryState = {
         ...payrollHistoryState,
@@ -5051,8 +5148,11 @@ function focusPayrollHistoryControl(action, id = null) {
 }
 
 export async function openPayrollHistoryDetail(closureId) {
+    const historyScope = ensurePayrollHistoryContext();
     const id = String(closureId || '');
-    if (!id) return;
+    if (!id || !historyScope.allowed) return;
+    const token = ++payrollHistoryLoadToken;
+    const isCurrent = () => token === payrollHistoryLoadToken && isPayrollHistoryContextCurrent(historyScope);
     stateManager.setState({ payrollViewMode: 'history' });
     const loaded = payrollHistoryState.items.find(item => String(item.id) === id);
     payrollHistoryState = {
@@ -5075,17 +5175,40 @@ export async function openPayrollHistoryDetail(closureId) {
                 // History detail can still be viewed in read-only mode when config is unavailable
             }
         }
-        const closure = canUsePayrollRemote() && loaded?.syncStatus === 'synced'
-            ? await payrollClosureSync.pullDetail(id)
-            : await payrollClosureStore.getById(id);
+        if (!isCurrent()) return;
+        let closure;
+        let remoteDetailUnavailable = false;
+        if (canUsePayrollRemote() && loaded?.syncStatus === 'synced') {
+            try {
+                closure = await payrollClosureSync.pullDetail(id);
+            } catch (error) {
+                if (!isCurrent()) return;
+                if (error?.code === 'PAYROLL_CLOSURE_STALE_READ') throw error;
+                remoteDetailUnavailable = true;
+            }
+            if (!isCurrent()) return;
+            if (!closure) {
+                remoteDetailUnavailable = true;
+                closure = await payrollClosureStore.getById(id);
+            }
+        } else {
+            closure = await payrollClosureStore.getById(id);
+        }
+        if (!isCurrent()) return;
         if (!closure) throw new Error('No se encontró el cierre en el historial local.');
         const syncStates = await payrollClosureStore.getSyncStates([id]);
+        if (!isCurrent()) return;
+        const actualStatus = syncStates[id];
+        const syncStatus = ['pending', 'dead'].includes(actualStatus) ? actualStatus :
+            remoteDetailUnavailable ? 'unknown' :
+            loaded?.syncStatus && loaded.syncStatus !== 'synced' ? loaded.syncStatus : actualStatus || 'synced';
         payrollHistoryState = {
             ...payrollHistoryState,
-            selectedClosure: { ...closure, syncStatus: syncStates[id] || 'synced' },
+            selectedClosure: { ...closure, syncStatus },
             loading: false
         };
     } catch (error) {
+        if (!isCurrent()) return;
         payrollHistoryState = {
             ...payrollHistoryState,
             loading: false,
