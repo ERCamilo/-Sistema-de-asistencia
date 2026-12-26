@@ -4,9 +4,10 @@
     {
       "version": "1.7.236",
       "date": "2026-12-23",
-      "title": "Base de auditoría de ediciones locales",
+      "title": "Optimización de huellas en abonos de nómina",
       "items": [
-        "Prepara un historial local de cambios de asistencia y empleados, con editor, instalación y obra. Los cambios se registran junto al guardado confirmado y no se envían hasta habilitar la conexión verificada con Revisiones."
+        "Los nuevos lotes de abonos de nómina guardan la huella canónica completa únicamente en el abono cabecera y la referencian desde los demás pagos del mismo lote, reduciendo el tamaño en almacenamiento local, sincronización y respaldos sin perder trazabilidad.",
+        "Mantiene compatibilidad total con abonos antiguos e incluye utilidades reversibles e idempotentes para deduplicar y rehidratar huellas históricas."
       ]
     },
     {

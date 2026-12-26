@@ -420,6 +420,9 @@ export function recordPayment(emp, loanId, params, options = {}) {
     if (params.payrollPreviewFingerprint) {
         payment.payrollPreviewFingerprint = String(params.payrollPreviewFingerprint);
     }
+    if (params.payrollPreviewFingerprintRef) {
+        payment.payrollPreviewFingerprintRef = String(params.payrollPreviewFingerprintRef);
+    }
     if (params.payrollIdempotencyKey) {
         payment.payrollIdempotencyKey = String(params.payrollIdempotencyKey);
     }
