@@ -31,6 +31,7 @@ import { generateUUID, slugify } from '../utils/Helpers.js';
 import { regeneratePettyCashIds } from './PettyCashIdRegen.js';
 import { PettyCashStore } from '../features/pettycash/PettyCashStore.js';
 import { debug } from '../utils/Debug.js';
+import { stageSaAudit, clearSaAuditCandidates } from '../features/audit/SaMutationAudit.js';
 import { stampAttendanceWrite, tombstoneAttendanceWrite } from '../features/attendance/AttendanceRecordWriter.js';
 import { createAttendanceRangeLoader } from './AttendanceRangeLoader.js';
 import { mergeAttendanceRecords } from '../features/attendance/AttendanceMerge.js';
@@ -826,6 +827,7 @@ let _dataOperationDepth = 0;
 
 /** Bloquea todo guardado implícito (debounce, pagehide) durante un borrado local. */
 export function beginLocalDataWipe() {
+    clearSaAuditCandidates();
     syncFirebaseMirrorDebounced.discard();
     _localDataWipeInProgress = true;
 }
@@ -857,7 +859,10 @@ export function endFullImportIsolation({ commit = false } = {}) {
     if (_fullImportIsolationDepth === 0) {
         const deferred = [...new Set(_fullImportDeferredPositionDeleteIds)];
         _fullImportDeferredPositionDeleteIds = [];
-        if (commit) deferred.forEach(id => enqueueCloudPositionDelete(id));
+        if (commit) {
+            clearSaAuditCandidates();
+            deferred.forEach(id => enqueueCloudPositionDelete(id));
+        }
     }
     _onMutationIsolationReleased();
 }
@@ -2637,6 +2642,7 @@ export function swapEmployeeNumbers(idA, idB) {
     const ts = Date.now();
     a.updatedAt = ts; b.updatedAt = ts;
     a._isDirty = true; b._isDirty = true;
+    stageSaAudit('employees', a); stageSaAudit('employees', b);
     return true;
 }
 
@@ -2947,6 +2953,7 @@ export function reassignEmployeeNumber(employeeId, newNumber, opts = {}) {
     emp.updatedAt = Date.now();
     emp._isDirty = true;
 
+    stageSaAudit('employees', emp);
     const tail = opts.allowCollision && state.employees.some(e => sameEmployeeNumber(e.number, newNumber) && e.id !== employeeId)
         ? ' [conflicto temporal — el wizard lo resolverá en el siguiente paso]'
         : '';

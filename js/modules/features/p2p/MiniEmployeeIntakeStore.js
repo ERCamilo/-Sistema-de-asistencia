@@ -1,3 +1,4 @@
+import { SA_AUDIT_STORE, createCommittedSaAuditEvent } from '../audit/SaMutationAudit.js';
 import indexedDBService from '../../services/IndexedDBService.js';
 import { state, stateManager } from '../../core/AppState.js';
 import { eventBus } from '../../core/Events.js';
@@ -88,7 +89,8 @@ export class MiniEmployeeIntakeStore {
     async accept(id,decisions,{scope,hoursPerDay,version}) {
         const owner=this.readOwner();await this.dbService.init();this.assertReviewContext(owner,scope);
         let applied=null, publication=null, settled=null, repeated=[];
-        const output=await this.transaction(['settings','employees','positions'],(tx,resolve,abort)=>{
+        const hasAuditStore=this.dbService.db?.objectStoreNames?.contains(SA_AUDIT_STORE);
+        const output=await this.transaction(['settings','employees','positions',...(hasAuditStore?[SA_AUDIT_STORE]:[])],(tx,resolve,abort)=>{
             const requests=[tx.objectStore('settings').get(keyFor(owner)),tx.objectStore('employees').getAll(),tx.objectStore('positions').getAll()];let remaining=requests.length;
             requests.forEach(request=>{request.onsuccess=()=>{if(--remaining)return;try{
                 this.assertReviewContext(owner,scope);
@@ -133,7 +135,11 @@ export class MiniEmployeeIntakeStore {
                 entry.updatedAt=Date.now();settled=entry;
                 result.mappings.forEach(m=>{ledger.links[linkId(entry.peerId,scope.projectId,m.miniLocalId)]=m;});
                 repeated=resolveRepeatedEmployees(ledger,entry,applied.mappings,linkId);
-                applied.employees.forEach(e=>tx.objectStore('employees').put(e));
+                applied.employees.forEach(e=>{
+                    const event=hasAuditStore && createCommittedSaAuditEvent('employees', canonical.employees.find(old=>old.id===e.id), e, {scope});
+                    if(event)tx.objectStore(SA_AUDIT_STORE).add(event);
+                    tx.objectStore('employees').put(e);
+                });
                 applied.positions.forEach(p=>tx.objectStore('positions').put(p));
                 tx.objectStore('settings').put(ledger);resolve({result,replayed:false,autoResolved:repeated});
             }catch(error){abort(error);}};});
