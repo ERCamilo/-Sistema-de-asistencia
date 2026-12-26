@@ -27,6 +27,7 @@
 const fs = require('fs');
 const path = require('path');
 const esbuild = require('esbuild');
+const { transform } = require('lightningcss');
 const { collectPrecacheAssets, renderManifest, MANIFEST_FILE } = require('./sw-precache.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -110,7 +111,8 @@ const FEATURE_CSS = {
 };
 
 function compileCss(root, outfile, sources) {
-    esbuild.buildSync({
+    const { outputFiles } = esbuild.buildSync({
+        write: false,
         stdin: {
             contents: sources.map(name => '@import "./' + name + '.css";').join('\n'),
             resolveDir: path.join(root, 'css'),
@@ -122,6 +124,10 @@ function compileCss(root, outfile, sources) {
         external: ['*.woff2'],
         logLevel: 'warning'
     });
+    // Optimizar las reglas después de resolver los imports, sin combinar capas o paquetes independientes.
+    const { code } = transform({ filename: outfile, code: Buffer.from(outputFiles[0].contents), minify: true });
+    fs.mkdirSync(path.dirname(outfile), { recursive: true });
+    fs.writeFileSync(outfile, code);
 }
 
 function rewriteStyles(out) {

@@ -230,19 +230,39 @@ export function planRevisionesImport({
 
 // Firma de la información que el usuario comparó. No se guarda fuera de memoria.
 export function comparisonState(data, days) {
-    const ids = new Set(days.map(d => String(d.origenEmployeeId || d.saEmployeeId)));
+    const ids = new Set(days.map(d => idOf(d.origenEmployeeId || d.saEmployeeId)));
     const employees = data.employees.filter(e => ids.has(idOf(e))).map(e => ({
         id: e.id, name: e.name, number: e.number, positions: e.positions, positionAssignments: e.positionAssignments,
         positionSalaries: e.positionSalaries, updatedAt: e.updatedAt
     }));
     return JSON.stringify([data.scope, data.localClosures, employees, data.positions,
         days.map(d => {
-            const row = data.attendance[(d.origenEmployeeId || d.saEmployeeId) + '-' + d.fecha];
+            const row = data.attendance[idOf(d.origenEmployeeId || d.saEmployeeId) + '-' + d.fecha];
             if (!row) return null;
             // La recarga del historial actualiza la marca de lectura y añade la clave de IndexedDB.
             const { lastAccessed, key, ...content } = row;
             return content;
         })]);
+}
+
+// Una corrección en otra fecha no invalida los días confirmados. Los cierres
+// se vuelven a evaluar siempre en planRevisionesImport antes de escribir.
+export function dailyComparison(data, days) {
+    const grouped = new Map();
+    for (const day of days) {
+        if (!grouped.has(day.fecha)) grouped.set(day.fecha, []);
+        grouped.get(day.fecha).push(day);
+    }
+    const byDate = new Map();
+    for (const [date, rows] of grouped) {
+        const ids = new Set(rows.map(d => idOf(d.origenEmployeeId || d.saEmployeeId)));
+        const employees = data.employees.filter(e => ids.has(idOf(e)));
+        const jobs = new Set(employees.flatMap(e => (e.positions || []).map(idOf)));
+        const positions = data.positions.filter(p => jobs.has(idOf(p)));
+        const state = comparisonState({ ...data, employees, positions, localClosures: [] }, rows);
+        byDate.set(date, JSON.stringify(rows) + state);
+    }
+    return byDate;
 }
 
 export async function applyRevisionesImportPlan(plan, { now = Date.now(), deps = {} } = {}) {

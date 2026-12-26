@@ -19,6 +19,7 @@ const fixture = `<!doctype html><html lang="es"><head><meta name="viewport" cont
 </head><body class="has-sidebar"><main class="main-content"><div class="container" id="screen"></div></main>
 <script type="module">
 import {state,stateManager} from '/js/modules/core/AppState.js';
+import {getActivePayrollSettings} from '/js/modules/features/payroll/ActivePayrollSettings.js';
 import {SettingsTab,initSettingsUI} from '/js/modules/ui/SettingsUI.js';
 import {getDateKey} from '/js/modules/utils/DateUtils.js';
 import {ensureCss} from '/js/modules/utils/LazyCss.js';
@@ -60,6 +61,12 @@ const historicalKey = 'A-2026-02-10';
 await indexedDBService.batchUpdate('attendance', [{key:historicalKey,...state.attendance[historicalKey]}]);
 stateManager.batchSetState(raw=>{raw.attendance={};});
 window.stateFixture=state;
+window.prepareMatrix=()=>stateManager.batchSetState(raw=>{
+    raw.positions[0].color='#ffa726';
+    raw.positions[1].color='#49a1ff';
+    raw.positions.push({id:'r',name:'Ayudante de instalaciones',projectId:id,color:'#b57fea',hourlyRate:115});
+    raw.employees.find(e=>e.id==='C').positions=['p','q','r'];
+});
 window.releaseAttendance=()=>stateManager.batchSetState(raw=>{raw.attendance={};});
 window.readBack=()=>indexedDBService.getAll('attendance');
 const context={state,icons:{get:()=>'',getAvailableSets:()=>['unicode']},holidayService:new HolidayService(state),currentUser:auth.currentUser};
@@ -97,6 +104,124 @@ function fakeApi(width) {
         }
         throw new Error(b.action);
     };
+}
+
+function reviewFixture(base) {
+    const dias = [6,7,8,9].map((d, i) => ({
+        saEmployeeId:'B', origenEmployeeId:'A', fecha:'2026-02-0'+d, estado:'editado', horasNormales:8,
+        horasExtraAutorizadas:i===1 ? 2 : 0, decididoEn:'2026-02-10T12:00:00Z',
+        puestosMini:i===0 ? [{id:'p',name:'Albañil'}] : []
+    }));
+    for (const day of dias.filter(d=>d.fecha !== '2026-02-08')) {
+        dias.push({...day, saEmployeeId:'D', origenEmployeeId:'C',puestosMini:[]});
+    }
+    let version = 'a'.repeat(64), days = [];
+    return b => {
+        const response = {saProjectId:'target',desde:b.desde,hasta:b.hasta};
+        if (b.action === 'pull_confirmed_days') return {...response,huella:'tabla',cierres:[],dias};
+        if (b.action === 'get_review_draft' || b.action === 'save_review_draft') {
+            if (b.action === 'save_review_draft') {
+                assert.equal(b.version,version);
+                assert.equal(b.sa_project_id,'target');
+                assert.doesNotMatch(JSON.stringify(b.days),/Albañil|hourlyRate|salary|positionSalaries|nota|notes|employeeId/i);
+                days = b.days;
+                version = (days.length ? 'b' : 'c').repeat(64);
+            }
+            return {...response, origenSaId:b.origen_sa_id, days, version};
+        }
+        return base(b);
+    };
+}
+
+async function checkMatrix(page, click, wait, capture) {
+    await page.evaluate(()=>window.prepareMatrix());
+    await page.waitForSelector('.notification-container .notification', {hidden:true});
+    await click('.rv-range summary');
+    await click('[data-rev-fetch]');
+    await wait('[data-hints]');
+    await click('[data-hints]');
+    await click('[data-cell="A-2026-02-07"][data-job="q"]');
+    await click('[data-batch="p"]');
+    assert.equal(await page.$$eval('[data-cell][aria-pressed=true]',buttons=>buttons.length),4);
+    await click('[data-undo-review]');
+    assert.equal(await page.$$eval('[data-cell][aria-pressed=true]',buttons=>buttons.length),2);
+    await page.$eval('.rv-scroll',el=>el.scrollIntoView({block:'center'}));
+    await capture('matrix');
+    await click('[data-next-employee]');
+    await wait('[data-person="C"][aria-pressed="true"]');
+    await click('[data-mark="C-2026-02-06"]');
+    await page.$eval('[data-batch="r"]',el=>el.scrollIntoView({block:'center',inline:'end'}));
+    await click('[data-batch="r"]');
+    await wait('[data-cell="C-2026-02-06"][data-job="r"][aria-pressed="true"]');
+    await page.$eval('.rv-scroll',el=>el.scrollIntoView({block:'center'}));
+    // Al desplazarse hasta el último puesto, las tarjetas no deben tapar
+    // ni el encabezado de Fecha / Horas ni los datos de la columna fija.
+    const clearHeader = await page.$eval('.rv-scroll', el => {
+        if (!matchMedia('(max-width: 540px)').matches) return true;
+        el.scrollLeft=el.scrollWidth;
+        for (const section of ['thead','tfoot']) {
+            const cells=el.querySelectorAll(section+' tr > :nth-child(-n+2)');
+            cells[0].scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
+            el.scrollLeft=el.scrollWidth;
+            for (const cell of cells) {
+                const r=cell.getBoundingClientRect();
+                if (!cell.contains(document.elementFromPoint(r.right-12,r.top+r.height/2))) return false;
+            }
+        }
+        return true;
+    });
+    assert.ok(clearHeader,'Las columnas de los puestos no deben tapar fechas, horas ni totales');
+    await capture('three-jobs');
+    await page.type('[data-search-person]','ana');
+    await page.waitForSelector('[data-cell]',{hidden:true});
+    await click('[data-person="A"]');
+    assert.equal(await page.$$eval('[data-cell][aria-pressed=true]',buttons=>buttons.length),2);
+    await page.$eval('[data-edit="A-2026-02-08"]',el=>el.scrollIntoView({block:'center'}));
+    await click('[data-edit="A-2026-02-08"][data-mode="remote"]');
+    await click('[data-even]');
+    await page.$eval('[data-boundary]',el=>{
+        el.value='3'; el.dispatchEvent(new Event('input',{bubbles:true}));
+    });
+    assert.deepEqual(await page.$$eval('[data-regular]',inputs=>inputs.map(input=>input.valueAsNumber)),[3,5]);
+    await capture('distribution');
+    await click('[data-save-edit]');
+    await wait('[data-cell="A-2026-02-08"][data-job="q"][aria-pressed=true]');
+    await click('[data-rv-view="days"]');
+    await click('[data-confirm-day="2026-02-08"]');
+    await capture('days');
+    await page.waitForFunction(()=>document.querySelector('[data-save-status]')?.textContent.includes('Guardado en este equipo'));
+    await click('.sa-connect-layer [data-modal-close]');
+    await page.waitForSelector('.sa-connect-layer',{hidden:true});
+    await click('#settings-supabase-btn');
+    await click('.sa-connect-layer [data-con="receive"]');
+    await click('[data-resume]');
+    await page.waitForFunction(()=>document.querySelector('[data-save-status]')?.textContent.includes('Borrador recuperado'));
+    await click('[data-rv-view="draft"]');
+    await click('[data-cloud="read"]');
+    await click('[data-cloud="upload"]:enabled');
+    await click('[data-cloud="accept"]');
+    await wait('[data-cloud="download"]:enabled');
+    await capture('draft');
+    await click('[data-rv-view="positions"]');
+    await click('[data-clear-employee]');
+    await click('[data-accept-batch]');
+    assert.equal(await page.$$eval('[data-cell][aria-pressed=true]',els=>els.length),0);
+    await click('[data-rv-view="draft"]');
+    await click('[data-cloud="download"]:enabled');
+    await click('[data-cloud="accept"]');
+    await page.waitForFunction(()=>document.querySelector('.sa-connect')?.innerText.includes('Copia recuperada'));
+    await click('[data-cloud="remove"]');
+    await click('[data-cloud="accept"]');
+    await wait('[data-cloud="download"]:disabled');
+    await click('[data-rv-view="days"]');
+    assert.equal(await page.$eval('[data-confirm-day="2026-02-08"]',el=>el.textContent.trim()),'Reabrir');
+    await click('[data-preview-import]');
+    assert.equal(await page.$eval('[data-rev-apply]',el=>el.textContent),'Importar 1 jornada');
+    await click('[data-rev-apply]');
+    await page.waitForFunction(()=>window.stateFixture.attendance['A-2026-02-08']?.multiPosition &&
+        document.querySelector('[data-rev-feedback] [role=status]')?.textContent.includes('Jornadas guardadas'));
+    const saved = await page.evaluate(async()=> (await window.readBack()).filter(row=>row.date<'2026-02-10'));
+    assert.deepEqual(saved.map(r=>[r.date,r.positionHours.map(p=>p.hours)]),[['2026-02-08',[3,5]]]);
 }
 
 async function run({ apiFactory = fakeApi, widths = [320, 360, 1280], screenshots } = {}) {
@@ -307,6 +432,10 @@ async function run({ apiFactory = fakeApi, widths = [320, 360, 1280], screenshot
                 const counts=await page.$$eval('[data-rev-results] .sc-stats strong',els=>els.map(el=>el.textContent));
                 assert.deepEqual(counts,['0','0','2'],'La misma consulta debe reconocer ambas jornadas ya conciliadas');
                 assert.ok(await page.$('[data-preview-import]:disabled'));
+                if(apiFactory===fakeApi) {
+                    api=reviewFixture(api);
+                    await checkMatrix(page,click,wait,capture);
+                }
                 assert.deepEqual(errors,[]);
                 console.log('OK · vincular, reabrir, actualizar e importar · '+width+'px');
             } catch(error) {

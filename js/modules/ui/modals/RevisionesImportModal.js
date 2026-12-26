@@ -7,16 +7,19 @@ import { ensureAttendanceRange } from '../../services/PersistenceService.js';
 import { saApiClient } from '../../services/SaApiClient.js';
 import { requireConnection } from '../../services/SaLinkReview.js';
 import {
-    applyRevisionesImportPlan, comparisonState, planRevisionesImport, reviewAllocation, validDate
+    applyRevisionesImportPlan, comparisonState, dailyComparison, planRevisionesImport, validDate
 } from '../../features/attendance/RevisionesImportService.js';
 
-const id = row => String(row.id);
+import { id, hours, formatDay, disabled, employeeName, duration, jobLabel } from './RevisionesViewUtils.js';
+import { editorView, readEditor, handleEditorAction } from './RevisionesAllocationEditor.js';
+
+import { selectedPlan } from '../../features/attendance/RevisionesWorkspace.js';
+import { RevisionesWorkspaceController } from './RevisionesWorkspaceController.js';
+import { workspaceView } from './RevisionesPanels.js';
+import { RevisionesDraftStore } from '../../services/RevisionesDraftStore.js';
+import { offerResume, loadProgress, persistProgress, draftView, cloudProgress } from './RevisionesProgress.js';
+
 const dayMs = 86400000;
-const hours = record => duration(record.hoursWorked) + (record.overtimeHours ? ' + ' + duration(record.overtimeHours) + ' extra' : '');
-const formatDay = value => validDate(value) ? value.split('-').reverse().join('/') : 'Fecha no válida';
-const disabled = condition => condition ? 'disabled' : '';
-const employeeName = item => '#' + (item.employee?.number || item.day.number || '—') + ' · ' +
-    (item.employee?.name || item.day.name || 'Ficha sin vincular');
 
 function recordView(record, jobs) {
     if (!record) return html`<small>Sin registro</small>`;
@@ -33,13 +36,6 @@ const groups = {
     conflicts: 'Por decidir', toApply: 'Para importar', kept: 'Conservar SA', unchanged: 'Sin cambios',
     blockedClosed: 'Período cerrado', unmatched: 'Sin ficha', skippedRejected: 'Sin aprobación u horas inválidas'
 };
-const decimal = new Intl.NumberFormat('es-DO', { maximumFractionDigits: 2 });
-function duration(value) {
-    if (!Number.isFinite(value)) return 'Sin dato';
-    const minutes = Math.round(value * 60);
-    const time = [Math.floor(minutes / 60) + ' h', minutes % 60 ? (minutes % 60) + ' min' : ''].filter(Boolean);
-    return value % 1 ? time.join(' ') + ' (' + decimal.format(value) + ' h)' : time[0];
-}
 function excluded(item) {
     const n = item.day.horasExtraSinAutorizar;
     return Number.isFinite(n) && n > 0 ? n : 0;
@@ -68,11 +64,6 @@ function differences(item) {
     }
     if (needsPosition) reasons.push(item.resolved ? 'Puesto revisado' : item.jobs.length ? 'Confirmar puesto' : 'Falta asignar puesto');
     return reasons.length ? reasons : ['Revisar puesto'];
-}
-
-function jobLabel(job) {
-    const svg = renderPositionIconSvg(resolvePositionIcon(job), { size: 22 });
-    return html`<span style="color:${safePositionColor(job.color)}">${unsafeHtml(svg, 'SVG del catálogo fijo de puestos')}</span>${job.name}`;
 }
 
 function badge(manual) {
@@ -143,50 +134,12 @@ function decisionRow(item, choice) {
         </div>`;
 }
 
-function editorView({ item, manual }) {
-    const { jobs, source, record } = item;
-    return html`<div class="sc-stack">
-        <h3>${manual ? 'Modificar asistencia' : 'Repartir horas'}</h3>
-        <strong>${employeeName(item)} · ${formatDay(item.date)}</strong>
-        <p>Revisiones · ${hours(source)}</p>
-        <small>Usa horas decimales (3.5 = 3 h 30 min). ${manual ?
-            'Puedes cambiar las horas normales o marcar ausencia. Las extras no pueden superar las autorizadas.' :
-            'El reparto debe sumar exactamente las horas normales y extras recibidas.'}</small>
-        ${manual ? html`<label><input type="checkbox" data-absent ${!record.present ? 'checked' : ''}> Marcar ausencia</label>` : ''}
-        <div class="sc-stack" data-parts>${jobs.map(job => {
-            const part = record.positionHours.find(p => p.positionId === id(job));
-            return html`<div class="sc-day" data-part="${id(job)}">
-                <strong class="sc-inline">${jobLabel(job)}</strong>
-                <div class="sc-compare">
-                <label>Normales<input type="number" inputmode="decimal" min="0" max="24" step="0.01" value="${part?.hours || 0}" data-regular></label>
-                <label>Extras<input type="number" inputmode="decimal" min="0" max="${source.overtimeHours}" step="0.01" value="${part?.overtimeHours || 0}" data-overtime ${disabled(!source.overtimeHours)}></label>
-                </div></div>`;
-        })}</div>
-        <p role="status" data-balance></p>
-        <div class="sc-actions"><button type="button" data-cancel-edit>Cancelar</button>
-            <button type="button" class="sc-primary" data-save-edit disabled>Confirmar</button></div></div>`;
-}
-
-function readEditor(el, { item, manual }) {
-    const absent = el.querySelector('[data-absent]')?.checked;
-    el.querySelector('[data-parts]').hidden = !!absent;
-    const parts = absent ? [] : [...el.querySelectorAll('[data-part]')].map(row => ({
-        positionId: row.dataset.part, hours: row.querySelector('[data-regular]').valueAsNumber,
-        overtimeHours: row.querySelector('[data-overtime]').valueAsNumber
-    }));
-    const allocation = reviewAllocation(parts, item.jobs, item.source, manual);
-    const valid = allocation && (allocation.present || absent);
-    const total = field => decimal.format(parts.reduce((sum, p) => sum + (p[field] || 0), 0));
-    const status = el.querySelector('[data-balance]');
-    status.textContent = absent ? 'Se guardará una ausencia.' :
-        `${total('hours')} h normales · ${total('overtimeHours')} h extra` + (valid ? ' ✓' :
-            manual ? ' · Revisa las horas o marca ausencia.' : ' · El reparto debe coincidir con Revisiones.');
-    el.querySelector('[data-save-edit]').disabled = !valid;
-    return valid ? { action: manual ? 'manual' : 'remote', parts } : null;
-}
-
 function viewRow({ item, group, review }, s) {
     const { day, record, key, jobs } = item;
+    if (s.included) return html`<article class="sc-day"><div class="sc-split">
+        <strong>${employeeName(item)}</strong><small>${formatDay(day.fecha)}</small></div>
+        ${item.notesOnly ? 'Solo notas' : recordView(record, jobs)}
+        ${record.notes ? html`<small>${record.notes}</small>` : ''}</article>`;
     const reason = {
         blockedClosed: 'Un cierre de nómina en SA o Supabase protege esta jornada.',
         unmatched: 'Revisa la equivalencia de la ficha en Conexiones → Actualizar obra → Personal.',
@@ -205,16 +158,19 @@ function viewRow({ item, group, review }, s) {
 }
 
 // Cada jornada tiene un único estado. Los avisos de extras y puesto pueden coincidir.
+const collator = new Intl.Collator('es', { numeric: true });
 function queue(plan) {
     const reviews = new Set(plan.review);
     const rows = Object.keys(groups).flatMap(group => plan[group].map(item => ({
         item, group, review: reviews.has(item)
     })));
     return rows.sort((a, b) => Number(b.review) - Number(a.review) || a.item.date.localeCompare(b.item.date)
-        || employeeName(a.item).localeCompare(employeeName(b.item), 'es', { numeric: true }) || a.item.key.localeCompare(b.item.key));
+        || collator.compare(employeeName(a.item), employeeName(b.item)) || a.item.key.localeCompare(b.item.key));
 }
 function matches(row, s) {
     const { item, group } = row;
+    if (s.work.inspect && s.work.inspect !== item.key) return false;
+    if (s.included && s.confirmed.size && !s.confirmed.has(item.date)) return false;
     if (s.filter === 'extra' ? !excluded(item) : s.filter === 'job' ? group !== 'conflicts' || !item.needsPosition :
         s.filter && s.filter !== group) return false;
     if (s.dateFilter && s.dateFilter !== item.date) return false;
@@ -230,7 +186,7 @@ function listView(s, rows = s.rows) {
     const start = page * pageSize;
     return html`<div class="sc-stack">
         <div class="sc-split"><small role="status">${filtered.length ? (start + 1) + '–' + Math.min(start + pageSize, filtered.length) + ' de ' + filtered.length : 'Sin coincidencias'}</small>
-            ${s.query || s.filter || s.dateFilter ? html`<button type="button" class="sc-text" data-clear>Quitar filtros</button>` : ''}</div>
+            ${!s.included && !s.work.inspect && (s.query || s.filter || s.dateFilter) ? html`<button type="button" class="sc-text" data-clear>Quitar filtros</button>` : ''}</div>
         ${filtered.slice(start, start + pageSize).map(row => viewRow(row, s))}
         ${pages > 1 ? html`<div class="sc-split">
             <button type="button" data-page="${page - 1}" ${disabled(!page)}>Anterior</button>
@@ -239,7 +195,7 @@ function listView(s, rows = s.rows) {
     </div>`;
 }
 function preview(s) {
-    const p = s.plan, n = p.toApply.length;
+    const p = selectedPlan(s.plan, s.confirmed), n = p.toApply.length;
     const changed = p.toApply.filter(i => !i.notesOnly);
     const omitted = changed.reduce((sum, i) => sum + Math.round(excluded(i) * 100), 0) / 100;
     const updates = p.toApply.filter(i => i.existing).length;
@@ -248,7 +204,10 @@ function preview(s) {
     const absences = changed.filter(i => !i.record.present).length;
     return html`<div class="sc-stack">
         <h3>Confirmar importación</h3>
-        <p>${formatDay(s.desde)} – ${formatDay(s.hasta)} · Se aplicarán todas las jornadas listas del intervalo, incluso las ocultas por filtros.</p>
+        <p>${formatDay(s.desde)} – ${formatDay(s.hasta)} · ${s.confirmed.size ?
+            'Solo se importarán las jornadas listas de estos días confirmados.' :
+            'Se aplicarán todas las jornadas listas del intervalo, incluso las ocultas por filtros.'}</p>
+        ${s.confirmed.size ? html`<div class="sc-inline">${[...s.confirmed].sort().map(date => html`<span class="sc-badge sc-ok">${formatDay(date)}</span>`)}</div>` : ''}
         <div class="sc-list">
             <p>Jornadas nuevas <strong>${n - updates}</strong></p>
             <p>Solo notas <strong>${notes}</strong></p>
@@ -267,10 +226,22 @@ function preview(s) {
     </div>`;
 }
 function resultView(s) {
-    const p = s.plan;
-    if (!p) return '';
-    if (s.editor) return editorView(s.editor);
+    if (!s.plan) return '';
+    if (s.editor && s.work.view !== 'positions') return editorView(s.editor);
     if (s.preview) return preview(s);
+    if (s.included) return html`<div class="sc-stack">
+        <h3>Jornadas incluidas</h3>
+        <div data-queue>${listView(s)}</div>
+        <div class="sc-actions"><button type="button" data-return-preview>Volver al resumen</button></div>
+    </div>`;
+    return workspaceView(s, comparisons, draftView);
+}
+
+function comparisons(s) {
+    const p = s.plan;
+    if (s.work.inspect) return html`<div class="sc-stack">
+        <button type="button" data-rv-view="positions">← Volver a puestos</button>
+        <div data-queue>${listView(s)}</div></div>`;
     const rows = s.rows;
     const extra = rows.filter(r => excluded(r.item));
     const excludedHours = extra.reduce((sum, r) => sum + Math.round(excluded(r.item) * 100), 0) / 100;
@@ -298,18 +269,22 @@ function resultView(s) {
                 ${dates.map(date => html`<option value="${date}" ${date === s.dateFilter ? 'selected' : ''}>${formatDay(date)}</option>`)}
             </select></label>
         </div><div data-queue>${listView(s, rows)}</div>` : ''}
-        <div class="sc-actions"><button type="button" class="sc-primary" data-preview-import ${disabled(!p.toApply.length)}>Revisar importación · ${p.toApply.length}</button></div>
+
     </div>`;
 }
 
 export class RevisionesImportModal {
-    constructor({ saProjectId, destination, selectedDate, readCurrent, assertCurrent, observe,
+    constructor({ saProjectId, destination, selectedDate, readCurrent, assertCurrent, observe, actorUid, drafts, hash,
         client = saApiClient, ensureRange = ensureAttendanceRange, apply = applyRevisionesImportPlan, onApplied, notify } = {}) {
         this.origin = saProjectId;
         this.project = destination;
         this.readCurrent = readCurrent;
         this.assertCurrent = assertCurrent;
         this.observe = observe;
+        this.hash = hash;
+        this.drafts = drafts || (actorUid && new RevisionesDraftStore({
+            uid: actorUid, origin: saProjectId, target: destination.sa_project_id, assertCurrent
+        }));
         this.client = client;
         this.ensureRange = ensureRange;
         this.apply = apply;
@@ -332,8 +307,19 @@ export class RevisionesImportModal {
         const el = this.modal.element;
         el.classList.add('sa-connect-layer');
         this.unsubscribe = this.observe?.(() => this.close());
+        offerResume(this);
         el.addEventListener('input', e => {
-            if (this.editor && !this.busy) return readEditor(el, this.editor);
+            if (this.editor && !this.busy) return readEditor(el, this.editor, e.target);
+            if (e.target.matches('[data-search-person]')) {
+                const { value, selectionStart, selectionEnd } = e.target;
+                this.work.search = value;
+                this.work.clearBatch();
+                this._render(null, true);
+                const search = el.querySelector('[data-search-person]');
+                search.focus({ preventScroll: true });
+                search.setSelectionRange(selectionStart, selectionEnd);
+                return;
+            }
             if (e.target.matches('[data-rev-search]') && this.plan && !this.busy) {
                 this.query = e.target.value;
                 this.page = 0;
@@ -344,6 +330,7 @@ export class RevisionesImportModal {
             const field = e.target.hasAttribute('data-rev-desde') ? 'desde' : 'hasta';
             this[field] = e.target.value;
             this._reset();
+            el.querySelector('.rv-range summary').hidden = true;
             el.querySelector('[data-rev-results]')?.replaceChildren();
             el.querySelector('.sc-actions')?.remove();
             el.querySelector('[data-rev-feedback]')?.replaceChildren();
@@ -351,6 +338,7 @@ export class RevisionesImportModal {
         el.addEventListener('change', e => {
             if (this.busy || !this.plan) return;
             const control = e.target;
+            if (control.matches('[data-mark]')) return this.work.mark(control);
             if (control.matches('[data-filter], [data-date-filter]')) {
                 this[control.matches('[data-filter]') ? 'filter' : 'dateFilter'] = control.value;
                 this.page = 0;
@@ -360,14 +348,30 @@ export class RevisionesImportModal {
         el.addEventListener('click', e => {
             const btn = e.target.closest('button');
             if (!btn || btn.disabled || this.busy) return;
-            if (btn.hasAttribute('data-rev-fetch')) this._handleFetch();
+            if (btn.hasAttribute('data-resume') && this.resume) {
+                this.desde = this.resume.desde;
+                this.hasta = this.resume.hasta;
+                return this._handleFetch();
+            }
+            if (btn.hasAttribute('data-rev-fetch')) return this._handleFetch();
             if (!this.plan) return;
+            if (this.editor && btn.matches('[data-even], [data-copy-parts]')) return handleEditorAction(el, this.editor, btn);
+            if (this.editor && !btn.matches('[data-save-edit], [data-cancel-edit]')) return;
+            if (btn.hasAttribute('data-save-again')) return this.persist();
+            if (btn.hasAttribute('data-cloud')) return cloudProgress(this, btn.dataset.cloud);
+            if (this.work.handle(btn)) return;
             if (btn.hasAttribute('data-edit')) {
                 const item = this.plan.review.find(i => i.key === btn.dataset.edit);
-                this.editor = { item, manual: btn.dataset.mode === 'manual' };
+                const previousRow = this.work.group?.rows.filter(row => row.item.employeeId === item.employeeId &&
+                    row.item.date < item.date && !row.unresolved && row.choice?.action !== 'local').at(-1);
+                const previous = previousRow?.item.record;
+                this.editor = { item, manual: btn.dataset.mode === 'manual',
+                    previous: previous?.hoursWorked === item.source.hoursWorked && previous?.overtimeHours === item.source.overtimeHours ? previous : null };
                 this.listTop = el.querySelector('.modal-body').scrollTop;
-                this._render();
+                this.tableTop = el.querySelector('.rv-scroll')?.scrollTop || 0;
+                this._render(null, this.work.view === 'positions');
                 readEditor(el, this.editor);
+                el.querySelector('[data-editor]')?.scrollIntoView?.({ block: 'nearest' });
                 el.querySelector('[data-regular], [data-absent]')?.focus();
             } else if (btn.matches('[data-save-edit], [data-cancel-edit]') && this.editor) {
                 const key = this.editor.item.key;
@@ -377,6 +381,8 @@ export class RevisionesImportModal {
                 this.editor = null;
                 if (save) this._choose(key, choice);
                 else this._render(key);
+                const table = el.querySelector('.rv-scroll');
+                if (table) table.scrollTop = this.tableTop;
                 el.querySelector('.modal-body').scrollTop = this.listTop;
             } else if (btn.hasAttribute('data-rev-job')) {
                 this._choose(btn.dataset.revJob, { action: 'remote', positionId: btn.dataset.position });
@@ -386,14 +392,27 @@ export class RevisionesImportModal {
                     this._choose(revChoice, value === 'undo' ? null : { action: value });
                 }
             } else if (btn.hasAttribute('data-rev-apply') && this.preview) this._handleApply();
+            else if (btn.matches('[data-included], [data-return-preview]')) {
+                this.included = btn.hasAttribute('data-included');
+                this.preview = !this.included;
+                if (this.included) {
+                    this.savedFilters = [this.query, this.filter, this.dateFilter, this.page, this.work.inspect];
+                    this.query = this.dateFilter = this.work.inspect = '';
+                    this.filter = 'toApply';
+                    this.page = 0;
+                } else {
+                    [this.query, this.filter, this.dateFilter, this.page, this.work.inspect] = this.savedFilters;
+                }
+                this._render();
+            }
             else if (btn.matches('[data-preview-import], [data-back]')) {
                 this.preview = !this.preview;
                 this._render();
                 el.querySelector(this.preview ? '[data-back]' : '[data-preview-import]')?.focus({ preventScroll: true });
-            } else if (btn.matches('[data-clear], [data-extra], [data-included], [data-page]')) {
+            } else if (btn.matches('[data-clear], [data-extra], [data-page]')) {
                 if (!btn.hasAttribute('data-page')) {
                     this.preview = false;
-                    this.filter = btn.hasAttribute('data-extra') ? 'extra' : btn.hasAttribute('data-included') ? 'toApply' : '';
+                    this.filter = btn.hasAttribute('data-extra') ? 'extra' : '';
                     this.dateFilter = this.query = '';
                 }
                 this.page = Number(btn.dataset.page || 0);
@@ -408,33 +427,44 @@ export class RevisionesImportModal {
     close() { this.modal.close(); }
 
     _choose(key, choice) {
-        if (choice) this.choices.set(key, choice);
-        else this.choices.delete(key);
-        this._plan();
-        this._render(key);
+        this.work.choose(key, choice);
+    }
+
+    persist() {
+        return persistProgress(this);
     }
 
     _reset() {
         this.query = this.filter = this.dateFilter = '';
         this.preview = false;
         this.editor = null;
+        this.confirmed = new Set();
+        this.work = new RevisionesWorkspaceController(this);
+        this.index = this.saveTicket = this.remoteDraft = this.cloudAction = this.resume = null;
+        this.saveMessage = this.resumeMessage = this.cloudMessage = '';
+        this.saveFailed = this.cloudError = false;
+        this.included = false;
         this.choices.clear();
         this.imported.clear();
         this.page = 0;
         this.rows = [];
-        this.response = this.plan = this.local = this.signature = null;
+        this.response = this.plan = this.local = this.signature = this.daily = null;
         this.message = this.error = '';
     }
 
     _markup() {
         return html`<div class="sa-connect">
             <div class="sc-split"><h3>${this.project.nombre || this.project.sa_project_id}</h3><span class="sc-badge sc-ok">Obra vinculada</span></div>
+            <details class="rv-range" ${this.plan ? '' : 'open'} ${this.preview || this.editor || this.included || this.work.proposal ? 'hidden' : ''}>
+            <summary ${this.plan ? '' : 'hidden'}>${formatDay(this.desde)} – ${formatDay(this.hasta)} · Cambiar fechas</summary>
             <div class="sc-dates" ${(this.preview || this.editor) ? 'hidden' : ''}>
                 <label>Desde<input type="date" data-rev-desde value="${this.desde}" ${disabled(this.busy)}></label>
                 <label>Hasta<input type="date" data-rev-hasta value="${this.hasta}" ${disabled(this.busy)}></label>
                 <button type="button" data-rev-fetch ${disabled(this.busy)}>Consultar días</button>
-            </div>
+            </div></details>
+            ${!this.plan && !this.busy ? html`<div data-resume-area></div>` : ''}
             <div data-rev-feedback>
+                ${this.resumeMessage && !this.busy ? html`<p class="sc-notice sc-warn">${this.resumeMessage}</p>` : ''}
                 ${this.error ? html`<p role="alert" class="sc-notice sc-error">${this.error}</p>` : ''}
                 ${this.message && !this.editor ? html`<p role="status" class="sc-notice sc-ok">${this.message}</p>` : ''}
                 ${this.busy ? html`<div class="sc-busy" role="status"><i></i>${this.busy}</div>` : ''}
@@ -443,20 +473,42 @@ export class RevisionesImportModal {
         </div>`;
     }
 
-    _render(key) {
+    _render(key, preserve = false) {
         if (this.signal.aborted) return;
-        const body = this.modal.element.querySelector('.modal-body');
+        const root = this.modal.element;
+        const body = root.querySelector('.modal-body');
         const top = body.scrollTop;
+        const people = body.querySelector('[data-people]');
+        const scroller = body.querySelector('.rv-scroll');
+        const left = scroller?.scrollLeft || 0;
+        const scrollTop = scroller?.scrollTop || 0;
+        const active = document.activeElement;
+        const match = preserve && body.contains(active) && active !== body && Object.keys(active.dataset).length
+            ? JSON.stringify(active.dataset) : null;
+        const impact = preserve && body.querySelector('[data-impact]')?.open;
+        root.classList.toggle('rv-wide', this.work.view === 'positions' && !this.preview && !this.included);
         body.tabIndex = 0;
         body.innerHTML = String(this._markup());
         placeConnectionFooter(body);
-        body.scrollTop = key ? top : 0;
-        if (key) {
-            const controls = [...body.querySelectorAll('[data-rev-choice], [data-rev-job]')]
-                .filter(el => (el.dataset.revChoice || el.dataset.revJob) === key);
-            const target = controls.find(el => el.matches('[aria-pressed=true], select')) || controls[0];
-            if (target) target.focus({ preventScroll: true });
-            else body.querySelector('[data-filter]')?.focus();
+        const list = body.querySelector('[data-people]');
+        if (list && people) {
+            list.scrollTop = people.scrollTop;
+            list.scrollLeft = people.scrollLeft;
+        }
+        const table = body.querySelector('.rv-scroll');
+        if (table && (key || preserve)) {
+            table.scrollLeft = left;
+            table.scrollTop = scrollTop;
+        }
+        if (impact) body.querySelector('[data-impact]')?.setAttribute('open','');
+        body.scrollTop = key || preserve ? top : 0;
+        const previous = match && [...body.querySelectorAll('button,input')].find(el => JSON.stringify(el.dataset) === match);
+        if (previous && !previous.disabled) previous.focus({ preventScroll: true });
+        else if (key) {
+            const controls = [...body.querySelectorAll('[data-rev-choice], [data-rev-job], [data-cell]')]
+                .filter(el => (el.dataset.revChoice || el.dataset.revJob || el.dataset.cell) === key);
+            const target = controls.find(el => el.matches('[aria-pressed=true]')) || controls[0];
+            target?.focus({ preventScroll: true });
         }
     }
 
@@ -471,6 +523,7 @@ export class RevisionesImportModal {
             days: this._remaining(this.response.dias)
         });
         this.rows = queue(this.plan);
+        this.work.refresh();
     }
 
     async _fetch() {
@@ -479,6 +532,7 @@ export class RevisionesImportModal {
         const project = await requireConnection(this.client, this.origin, signal);
         if (project.sa_project_id !== this.project.sa_project_id) throw new Error('Cambió la conexión. Vuelve a abrir la obra.');
         this.assertCurrent();
+        this.project = project;
         const result = await this.client.pullConfirmedDays({
             saProjectId: project.sa_project_id, origenSaId: this.origin, desde, hasta, signal
         });
@@ -513,6 +567,7 @@ export class RevisionesImportModal {
         } finally {
             this.busy = '';
             this._render();
+            if (!this.plan && !this.signal.aborted) offerResume(this);
         }
     }
 
@@ -526,38 +581,68 @@ export class RevisionesImportModal {
             this.response = response;
             this.local = local;
             this.signature = comparisonState(local, response.dias);
+            this.daily = dailyComparison(local, response.dias);
             this._plan();
+            await loadProgress(this);
+            if (this.signal.aborted) return;
+            this.assertCurrent();
+            this.work.start();
         });
     }
 
     _handleApply() {
-        if (!this.plan?.toApply.length) return;
+        if (this.busy || this.work.needsDate || !this.plan?.toApply.length) return;
+        // Nunca ampliar la selección si se reabre un día durante la comprobación.
+        const dates = new Set(this.confirmed);
+        const expected = selectedPlan(this.plan, dates).toApply.map(item => item.key);
+        if (!expected.length) return;
         return this._perform('Comprobando jornadas y cierres…', async () => {
             const remote = await this._fetch();
             const local = await this.readCurrent();
             if (this.signal.aborted) return;
-            if (remote.huella !== this.response.huella || comparisonState(local, this._remaining(remote.dias)) !== this.signature ||
+            const remaining = this._remaining(remote.dias);
+            const changed = remote.huella !== this.response.huella || comparisonState(local, remaining) !== this.signature ||
                 JSON.stringify(remote.cierres) !== JSON.stringify(this.response.cierres) ||
-                JSON.stringify(remote.dias) !== JSON.stringify(this.response.dias)) {
-                throw new Error('Las jornadas, los puestos o los cierres cambiaron. Consulta los días de nuevo.');
+                JSON.stringify(remote.dias) !== JSON.stringify(this.response.dias);
+            const warning = 'Las jornadas, los puestos o los cierres cambiaron. Consulta los días de nuevo.';
+            if (changed) {
+                if (!dates.size) throw new Error(warning);
+                const current = dailyComparison(local, remaining);
+                if ([...dates].some(d => !current.has(d) || current.get(d) !== this.daily.get(d))) throw new Error(warning);
             }
             this.local = local;
+            this.response = remote;
             this._plan();
             this.assertCurrent();
+            const picked = selectedPlan(this.plan, dates);
+            if ([...dates].some(d => !this.confirmed.has(d)) || picked.toApply.length !== expected.length ||
+                picked.toApply.some((item, i) => item.key !== expected[i])) throw new Error(warning);
             const pending = this.plan.conflicts.length;
-            const excluded = new Set([...this.imported, ...this.plan.toApply.map(item => item.key)]);
-            const pendingSignature = pending ? comparisonState(local, this._remaining(remote.dias, excluded)) : null;
-            const result = await this.apply(this.plan);
+            const more = pending || picked.toApply.length < this.plan.toApply.length;
+            const excluded = new Set([...this.imported, ...picked.toApply.map(item => item.key)]);
+            const pendingSignature = more ? comparisonState(local, this._remaining(remote.dias, excluded)) : null;
+            const result = await this.apply(picked);
             this.onApplied?.(result);
             if (this.signal.aborted) return;
-            if (pending) {
+            this.confirmed.clear();
+            for (const item of picked.toApply) this.choices.delete(item.key);
+            await this.persist();
+            if (this.signal.aborted) return;
+            const saveWarning = this.saveFailed ? this.saveMessage : '';
+            if (more && !changed) {
+                this.work = new RevisionesWorkspaceController(this);
                 this.preview = false;
                 this.query = this.filter = this.dateFilter = '';
                 this.imported = excluded;
                 this.page = 0;
                 this.signature = pendingSignature;
                 this._plan();
+                if (dates.size) {
+                    this.work.byDay = true;
+                    this.work.view = 'days';
+                }
             } else this._reset();
+            this.resumeMessage = [saveWarning, changed ? 'Cambiaron otros datos del período. Consulta otra vez para revisarlos.' : ''].filter(Boolean).join(' ');
             this.message = 'Jornadas guardadas en SA · ' + result.appliedCount +
                 (pending ? ' · Por decidir ' + pending : '');
             this.notify?.(this.message, 'success');
