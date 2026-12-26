@@ -370,7 +370,7 @@ export function SettingsTestsTab(context) {
                     <input type="checkbox" id="employeeFingerprintPackingTest" ${employeePacking ? 'checked' : ''} ${auth.currentUser?.uid ? '' : 'disabled'}>
                     <span class="stg-switch-copy">
                         <strong>Compactar huellas de nómina repetidas (experimental)</strong>
-                        <small>Solo para una cuenta de prueba, con todos sus dispositivos actualizados. El formato cambia en la nube; desactivar el interruptor no restaura los documentos ya compactados.</small>
+                        <small>Requiere las reglas de protección de Firebase y que todos los dispositivos estén actualizados. Desactivar el interruptor no revierte los documentos ya compactados.</small>
                     </span>
                     <span class="stg-switch-track" aria-hidden="true"><span class="stg-switch-handle"></span></span>
                 </label>

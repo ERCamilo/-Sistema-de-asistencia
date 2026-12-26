@@ -4,7 +4,7 @@ import icons from './IconSystem.js';
 import { state, stateManager } from '../core/AppState.js';
 import { saveApplicationData } from '../services/PersistenceService.js';
 import { APP_CONFIG } from '../config/Config.js';
-import { auth } from '../data/firebase.js';
+import { auth, db, doc, getDocFromServer } from '../data/firebase.js';
 import { setEmployeeFingerprintPackingEnabled } from '../services/EmployeeFingerprintCodec.js';
 import { syncBackToTop } from './BackToTop.js';
 import { SettingsGeneralTab } from './settings/SettingsGeneralTab.js';
@@ -410,14 +410,29 @@ function _toggleAttendanceWatermarkPanel(visible) {
     if (configPanel) configPanel.style.display = visible ? 'grid' : 'none';
 }
 
-function _handleEmployeeFingerprintPackingSwitch(target, row) {
+async function _handleEmployeeFingerprintPackingSwitch(target, row) {
     const uid = auth.currentUser?.uid;
     const requested = target.checked;
-    const approved = !requested || window.confirm('Solo en una cuenta de prueba, después de actualizar todos sus dispositivos. Se escribirá un nuevo formato en Firebase que versiones antiguas no pueden interpretar. ¿Activar?');
-    target.checked = setEmployeeFingerprintPackingEnabled(uid, requested && approved);
-    row.classList.toggle('is-active', target.checked);
-    row.setAttribute('aria-checked', target.checked ? 'true' : 'false');
-    return; // device/account local flag, never copied to synced settings
+    target.disabled = true;
+    let enabled = false;
+    try {
+        if (requested && uid && window.confirm('Actualiza todos los dispositivos de esta cuenta antes de activar. Las versiones antiguas no pueden interpretar empleados compactados. ¿Activar la compactación?')) {
+            // Server-only capability check: rules deployed first. A stale
+            // cached permission or a successful local toggle is not enough.
+            await getDocFromServer(doc(db, 'users', uid, 'employeePackingGuards', 'v2'));
+            if (auth.currentUser?.uid === uid) enabled = setEmployeeFingerprintPackingEnabled(uid, true);
+        } else if (!requested) {
+            setEmployeeFingerprintPackingEnabled(uid, false);
+        }
+    } catch (_) {
+        setEmployeeFingerprintPackingEnabled(uid, false);
+        window.showNotification?.('La protección de Firebase aún no está disponible. Compactación desactivada.', 'warning');
+    } finally {
+        target.disabled = false;
+        target.checked = enabled;
+        row.classList.toggle('is-active', enabled);
+        row.setAttribute('aria-checked', enabled ? 'true' : 'false');
+    }
 }
 
 function _handleSettingsSwitch(target) {

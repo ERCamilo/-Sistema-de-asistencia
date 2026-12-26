@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    EMPLOYEE_FINGERPRINT_POOL, MAX_EMPLOYEE_PACKED_BYTES,
+    EMPLOYEE_FINGERPRINT_POOL, EMPLOYEE_PACKING_REVISION, MAX_EMPLOYEE_PACKED_BYTES,
     packEmployeeFingerprints, unpackEmployeeFingerprints,
     isEmployeeFingerprintPackingEnabled, setEmployeeFingerprintPackingEnabled
 } from '../js/modules/services/EmployeeFingerprintCodec.js';
@@ -96,7 +96,7 @@ test('activation is explicit and bound to account + developer mode', () => {
 import { registerHooks } from 'node:module';
 const fakeFirestore = {
     records: new Map(), auth: { currentUser: { uid: 'synthetic-account' } },
-    callback: null, beforeRead: null, writes: 0,
+    callback: null, beforeRead: null, writes: 0, packingRules: true,
     write(ref, value, options = {}) {
         const next = options.merge ? { ...this.records.get(ref), ...value } : value;
         if (estimatePayrollClosureBytes(next) > 1_048_576) throw Object.assign(new Error('synthetic Firestore size rejection'), {code: 'invalid-argument'});
@@ -120,11 +120,12 @@ export const setDoc = async (...args) => f.write(...args);
 export const deleteDoc = async ref => f.records.delete(ref);
 export const getDocs = async ref => f.collectionSnapshot(ref);
 export const getDoc = async ref => f.snapshot(ref);
+export const serverTimestamp = () => Date.now();
 export const onSnapshot = (_ref, callback) => { f.callback = callback; return () => { f.callback = null; }; };
 export const runTransaction = async (_db, callback) => {
     const pending = [];
     await callback({
-        get: async ref => { const snap = f.snapshot(ref); if (f.beforeRead) f.beforeRead(); return snap; },
+        get: async ref => { if (ref.includes('/employeePackingGuards/') && !f.packingRules) throw Object.assign(new Error('old rules'),{code:'permission-denied'}); const snap = f.snapshot(ref); if (f.beforeRead) f.beforeRead(); return snap; },
         set: (...args) => pending.push(args)
     });
     pending.forEach(args => f.write(...args));
@@ -158,6 +159,7 @@ test('production repository rejects the old large document, then saves, reads an
     await EmployeeRepository.saveOne(original, { mergeRemote: true });
     const cloud = fakeFirestore.records.get(ref);
     assert.ok(cloud[EMPLOYEE_FINGERPRINT_POOL]);
+    assert.equal(cloud[EMPLOYEE_PACKING_REVISION], 1);
     assert.deepEqual(await EmployeeRepository.loadAll(), [original]);
     const notify = [];
     const cleanup = EmployeeRepository.subscribe(value => notify.push(value));
@@ -172,6 +174,7 @@ test('production repository rejects the old large document, then saves, reads an
     update.loans[0].payments[0].updatedAt = 200;
     update.loans[0].payments[0].amount = 777;
     await EmployeeRepository.saveOne(update, { mergeRemote: true });
+    assert.equal(fakeFirestore.records.get(ref)[EMPLOYEE_PACKING_REVISION], 2);
     const [merged] = await EmployeeRepository.loadAll();
     assert.equal(merged.loans[0].payments.length, original.loans[0].payments.length);
     assert.equal(merged.loans[0].payments[0].amount, 777);
@@ -185,6 +188,7 @@ test('loan-ledger recovery updates loans only and preserves compact references',
     ledger.loans[0].payments[1].updatedAt = 300;
     ledger.loans[0].payments[1].voided = true;
     await EmployeeRepository.saveLoanLedger(ledger, uid);
+    assert.equal(fakeFirestore.records.get(ref)[EMPLOYEE_PACKING_REVISION], 3);
     const [updated] = await EmployeeRepository.loadAll();
     assert.equal(updated.loans[0].payments[1].voided, true);
     assert.equal(updated.loans[0].payments[1].payrollPreviewFingerprint, original.loans[0].payments[1].payrollPreviewFingerprint);
@@ -214,4 +218,33 @@ test('account switch during transaction never publishes the pending payload', as
     fakeFirestore.beforeRead = null;
     fakeFirestore.auth.currentUser = { uid };
     assert.equal(fakeFirestore.writes, writes);
+});
+
+test('old rules deny the capability read: new client cannot publish compacted data', async () => {
+    fakeFirestore.records.clear();
+    fakeFirestore.auth.currentUser = { uid };
+    fakeFirestore.packingRules = false;
+    const writes = fakeFirestore.writes;
+    await assert.rejects(EmployeeRepository.saveOne(sample(), { mergeRemote: true }), { code: 'permission-denied' });
+    assert.equal(fakeFirestore.writes, writes);
+    fakeFirestore.packingRules = true;
+});
+
+test('non-merge full employee write also checks server fence and revision, even with opt-in off', async () => {
+    fakeFirestore.records.clear();
+    fakeFirestore.auth.currentUser = { uid };
+    fakeFirestore.packingRules = true;
+    setEmployeeFingerprintPackingEnabled(uid, true);
+    const original = sample();
+    await EmployeeRepository.saveOne(original, { mergeRemote: false });
+    assert.equal(fakeFirestore.records.get(ref)[EMPLOYEE_PACKING_REVISION], 1);
+    setEmployeeFingerprintPackingEnabled(uid, false);
+    const updated = structuredClone(original);
+    updated.updatedAt = 500;
+    updated.loans[0].payments[0].amount = 1234;
+    await EmployeeRepository.saveOne(updated, { mergeRemote: false });
+    assert.equal(fakeFirestore.records.get(ref)[EMPLOYEE_PACKING_REVISION], 2);
+    assert.deepEqual(await EmployeeRepository.loadAll(), [updated]);
+    await assert.rejects(EmployeeRepository.saveOne({...updated,loans:null}),{code:'failed-precondition'});
+    assert.deepEqual(await EmployeeRepository.loadAll(), [updated]);
 });

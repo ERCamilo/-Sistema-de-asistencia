@@ -10,6 +10,19 @@
 import { estimatePayrollClosureBytes } from '../features/payroll/PayrollClosureSize.js';
 
 export const EMPLOYEE_FINGERPRINT_POOL = '_saPayrollFingerprintPoolV1';
+export const EMPLOYEE_PACKING_REVISION = '_saPayrollPackingRevisionV2';
+export function isPackingProtected(employee) {
+    return !!employee && (Object.prototype.hasOwnProperty.call(employee, EMPLOYEE_FINGERPRINT_POOL) ||
+        Object.prototype.hasOwnProperty.call(employee, EMPLOYEE_PACKING_REVISION));
+}
+export function employeePackingRevision(employee) {
+    const revision = employee && Object.prototype.hasOwnProperty.call(employee, EMPLOYEE_PACKING_REVISION)
+        ? employee[EMPLOYEE_PACKING_REVISION] : 0;
+    if (!Number.isSafeInteger(revision) || revision < 0 || revision >= Number.MAX_SAFE_INTEGER) {
+        throw invalidReference();
+    }
+    return revision;
+}
 const REF_SUFFIX = 'RefV1';
 export const MAX_EMPLOYEE_PACKED_BYTES = 850 * 1024;
 const has = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
@@ -55,6 +68,7 @@ function visitFingerprints(employee, transform) {
 /** Fail closed on an absent/invalid reference, including mixed raw + ref. */
 export function unpackEmployeeFingerprints(employee) {
     if (!employee || typeof employee !== 'object') return employee;
+    employeePackingRevision(employee);
     const poolExists = has(employee, EMPLOYEE_FINGERPRINT_POOL);
     const pool = poolExists ? poolEntries(employee[EMPLOYEE_FINGERPRINT_POOL]) : new Map();
     const unpacked = visitFingerprints(employee, (object, key) => {
@@ -65,8 +79,12 @@ export function unpackEmployeeFingerprints(employee) {
         const { [refKey]: ignored, ...rest } = object;
         return { ...rest, [key]: pool.get(reference) };
     });
-    if (!poolExists) return unpacked;
-    const { [EMPLOYEE_FINGERPRINT_POOL]: ignored, ...rest } = unpacked;
+    if (!isPackingProtected(unpacked)) return unpacked;
+    const {
+        [EMPLOYEE_FINGERPRINT_POOL]: ignored,
+        [EMPLOYEE_PACKING_REVISION]: ignoredRevision,
+        ...rest
+    } = unpacked;
     return rest;
 }
 

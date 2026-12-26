@@ -14,6 +14,7 @@ import { SNAPSHOT_REASONS, defaultReasonForType } from './SnapshotReasons.js';
 import { notifySnapshotCreated } from './SnapshotNotifier.js';
 import { runMigrationIfNeeded } from './SchemaMigrationRunner.js';
 import { EmployeeRepository } from './EmployeeRepository.js';
+import { isPackingProtected } from './EmployeeFingerprintCodec.js';
 import { mergeAttendanceRecords } from '../features/attendance/AttendanceMerge.js';
 import { entityInScope, peekEntityScope } from '../features/projects/ProjectContext.js';
 import { PositionRepository } from './PositionRepository.js';
@@ -1327,6 +1328,12 @@ class FirebaseService {
                 let batch = writeBatch(db);
                 let ops = 0;
                 for (const docSnap of snap.docs) {
+                    if (colName === 'employees' && isPackingProtected(docSnap.data?.())) {
+                        if (auth.currentUser?.uid !== uid) throw new Error('Cambió la cuenta durante el borrado');
+                        await EmployeeRepository.deleteOne(docSnap.id);
+                        deleted++;
+                        continue;
+                    }
                     batch.delete(docSnap.ref);
                     ops++;
                     deleted++;
