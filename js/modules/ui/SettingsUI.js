@@ -410,18 +410,20 @@ function _toggleAttendanceWatermarkPanel(visible) {
     if (configPanel) configPanel.style.display = visible ? 'grid' : 'none';
 }
 
+function _handleEmployeeFingerprintPackingSwitch(target, row) {
+    const uid = auth.currentUser?.uid;
+    const requested = target.checked;
+    const approved = !requested || window.confirm('Solo en una cuenta de prueba, después de actualizar todos sus dispositivos. Se escribirá un nuevo formato en Firebase que versiones antiguas no pueden interpretar. ¿Activar?');
+    target.checked = setEmployeeFingerprintPackingEnabled(uid, requested && approved);
+    row.classList.toggle('is-active', target.checked);
+    row.setAttribute('aria-checked', target.checked ? 'true' : 'false');
+    return; // device/account local flag, never copied to synced settings
+}
+
 function _handleSettingsSwitch(target) {
     const row = target.closest('.stg-switch-row');
     if (!row) return;
-    if (target.id === 'employeeFingerprintPackingTest') {
-        const uid = auth.currentUser?.uid;
-        const requested = target.checked;
-        const approved = !requested || window.confirm('Solo en una cuenta de prueba, después de actualizar todos sus dispositivos. Se escribirá un nuevo formato en Firebase que versiones antiguas no pueden interpretar. ¿Activar?');
-        target.checked = setEmployeeFingerprintPackingEnabled(uid, requested && approved);
-        row.classList.toggle('is-active', target.checked);
-        row.setAttribute('aria-checked', target.checked ? 'true' : 'false');
-        return; // device/account local flag, never copied to synced settings
-    }
+    if (target.id === 'employeeFingerprintPackingTest') return _handleEmployeeFingerprintPackingSwitch(target, row);
     if (target.id === 'revisionesCrossProjectTest') {
         const requested = target.checked;
         target.checked = setRevisionesCrossProject(requested);
