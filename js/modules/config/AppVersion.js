@@ -1,6 +1,7 @@
 // Release logic: pure data and injected IO, without browser globals.
-const APP_VERSION = '1.7.208';
+const APP_VERSION = '1.7.209';
 const CHANGELOG = [
+    { version: '1.7.209', date: '2026-12-26', title: 'Cantidad de registros y monto en tablas por comprobante', items: ['Las tablas «Con comprobante» y «Sin comprobante» del Excel de Caja chica ahora muestran la cantidad de registros y el monto total tanto en el encabezado como en la fila de total.'] },
     { version: '1.7.208', date: '2026-12-26', title: 'Corrección de exportación Excel con CSP estricta', items: ['Corrige el error al cargar ExcelJS cuando la política de seguridad (CSP) bloquea eval/Function, permitiendo exportar Caja chica y otros reportes a Excel sin debilitar la seguridad.', 'Limpia la promesa en caché si ExcelJS no se inicializa para que el botón pueda reintentarse.'] },
     { version: '1.7.207', date: '2026-12-26', title: 'Hoja por comprobante en Excel de Caja chica', items: ['El exportador de Caja chica en Excel agrega la hoja «Por comprobante» con dos tablas separadas: gastos con comprobante y gastos sin comprobante.', 'Cada tabla agrupa y secciona los días con colores alternados, número de día al inicio de cada bloque, montos con separador de miles y fila de total con fórmula.'] },
     { version: '1.7.206', date: '2026-12-21', title: 'Importar el Excel de Revisiones', items: ['En Importar asistencia desde Mini → Pegar texto puedes elegir el Excel de Revisiones de la obra activa.', 'Confirma las diferencias con SA por empleado y día. Las horas normales y las extras autorizadas se mantienen separadas.'] },

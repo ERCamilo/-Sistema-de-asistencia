@@ -91,7 +91,7 @@ import {
     receiptBackupState,
     summarizeReceiptBatch
 } from './PettyCashPresentation.js';
-import { buildPeriodSheets, COMPROBANTES_HEADER, DAY_SECTION_PALETTE } from './PettyCashExport.js';
+import { buildPeriodSheets, buildComprobanteTableSummary, COMPROBANTES_HEADER, DAY_SECTION_PALETTE } from './PettyCashExport.js';
 import {
     allocatePettyCashRecordNumber,
     formatPettyCashRecordNumber,
@@ -3001,8 +3001,9 @@ export function registerPettyCashGlobals() {
 
             const renderComprobanteTable = (title, group, startRow) => {
                 const rows = Array.isArray(group?.rows) ? group.rows : [];
+                const summary = buildComprobanteTableSummary(title, group);
                 const titleRow = compSheet.getRow(startRow);
-                titleRow.getCell(1).value = `${title} (${rows.length} ${rows.length === 1 ? 'gasto' : 'gastos'})`;
+                titleRow.getCell(1).value = summary.titleText;
                 compSheet.mergeCells(startRow, 1, startRow, 5);
                 titleRow.height = 24;
                 titleRow.getCell(1).font = { bold: true, size: 12, color: { argb: 'FF0F172A' } };
@@ -3085,13 +3086,13 @@ export function registerPettyCashGlobals() {
                     cell.border = totalBorder;
                     cell.font = { bold: true, color: { argb: 'FF0F172A' } };
                 }
-                totalRow.getCell(2).value = `Total ${title.toLowerCase()}`;
+                totalRow.getCell(2).value = summary.totalLabel;
                 compSheet.mergeCells(nextRow, 2, nextRow, 4);
                 totalRow.getCell(2).alignment = { vertical: 'middle', horizontal: 'left' };
 
                 const totalAmtCell = totalRow.getCell(5);
                 if (rows.length > 0) {
-                    totalAmtCell.value = { formula: `SUM(E${dataStartRow}:E${nextRow - 1})`, result: Number(group.total) || 0 };
+                    totalAmtCell.value = { formula: `SUM(E${dataStartRow}:E${nextRow - 1})`, result: summary.total };
                 } else {
                     totalAmtCell.value = 0;
                 }

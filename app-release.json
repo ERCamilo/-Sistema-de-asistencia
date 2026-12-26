@@ -1,6 +1,14 @@
 {
-  "version": "1.7.208",
+  "version": "1.7.209",
   "changelog": [
+    {
+      "version": "1.7.209",
+      "date": "2026-12-26",
+      "title": "Cantidad de registros y monto en tablas por comprobante",
+      "items": [
+        "Las tablas «Con comprobante» y «Sin comprobante» del Excel de Caja chica ahora muestran la cantidad de registros y el monto total tanto en el encabezado como en la fila de total."
+      ]
+    },
     {
       "version": "1.7.208",
       "date": "2026-12-26",
