@@ -93,14 +93,39 @@ export function buildReceiptGroupedRows(expenses) {
         });
     }
 
-    return { rows, total };
+    return { rows, count: rows.length, total };
+}
+
+/**
+ * Construye el resumen visible (título y etiqueta de total) con la cantidad
+ * de registros y el monto total formateado para cada tabla de comprobantes.
+ * @param {string} title
+ * @param {{ rows?: Array, count?: number, total?: number }} group
+ * @returns {{ count: number, total: number, formattedTotal: string, titleText: string, totalLabel: string }}
+ */
+export function buildComprobanteTableSummary(title, group) {
+    const rows = Array.isArray(group?.rows) ? group.rows : [];
+    const count = Number.isFinite(group?.count) ? group.count : rows.length;
+    const total = Number(group?.total) || 0;
+    const formattedTotal = total.toLocaleString('en-US', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2
+    });
+    const recordWord = count === 1 ? 'registro' : 'registros';
+    return {
+        count,
+        total,
+        formattedTotal,
+        titleText: `${title} · ${count} ${recordWord} · Monto: ${formattedTotal}`,
+        totalLabel: `Total ${title.toLowerCase()} (${count} ${recordWord})`
+    };
 }
 
 /**
  * @param {object} project
  * @param {object} period
  * @param {Array} periodMovements  movimientos YA filtrados del periodo
- * @returns {{ resumen: any[][], beneficiarios: any[][], movimientos: any[][], items: any[][], comprobantes: { conComprobante: { rows: Array, total: number }, sinComprobante: { rows: Array, total: number } } }}
+ * @returns {{ resumen: any[][], beneficiarios: any[][], movimientos: any[][], items: any[][], comprobantes: { conComprobante: { rows: Array, count: number, total: number }, sinComprobante: { rows: Array, count: number, total: number } } }}
  */
 export function buildPeriodSheets(project, period, periodMovements) {
     const movs = (Array.isArray(periodMovements) ? periodMovements.slice() : [])
@@ -187,4 +212,4 @@ export function buildPeriodSheets(project, period, periodMovements) {
     return { resumen, beneficiarios, movimientos, items, comprobantes };
 }
 
-export default { buildPeriodSheets, buildReceiptGroupedRows, formatExportDate, COMPROBANTES_HEADER, DAY_SECTION_PALETTE };
+export default { buildPeriodSheets, buildReceiptGroupedRows, buildComprobanteTableSummary, formatExportDate, COMPROBANTES_HEADER, DAY_SECTION_PALETTE };

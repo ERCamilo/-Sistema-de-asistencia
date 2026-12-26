@@ -33,6 +33,13 @@ export function ensureExcelJSLoaded() {
     }
 
     _loadPromise = new Promise((resolve, reject) => {
+        // ExcelJS 4.3.0 bundles regenerator-runtime, which runs:
+        //   try { regeneratorRuntime = r } catch { Function('r','regeneratorRuntime = r')(r) }
+        // Pre-declaring the property on window makes the strict-mode assignment
+        // succeed without falling back to Function(), which CSP blocks (no 'unsafe-eval').
+        if (typeof window !== 'undefined' && !Object.prototype.hasOwnProperty.call(window, 'regeneratorRuntime')) {
+            window.regeneratorRuntime = undefined;
+        }
         const script = document.createElement('script');
         script.src = SCRIPT_URL;
         script.async = true;
@@ -40,6 +47,7 @@ export function ensureExcelJSLoaded() {
             if (window.ExcelJS) {
                 resolve();
             } else {
+                _loadPromise = null; // Allow retry
                 reject(new Error('ExcelJS loaded but window.ExcelJS is undefined'));
             }
         };

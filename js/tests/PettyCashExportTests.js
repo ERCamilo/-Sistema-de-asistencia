@@ -8,6 +8,7 @@
 import {
     buildPeriodSheets,
     buildReceiptGroupedRows,
+    buildComprobanteTableSummary,
     formatExportDate,
     COMPROBANTES_HEADER,
     DAY_SECTION_PALETTE
@@ -87,6 +88,8 @@ testRunner.addSuite("PettyCashExport — buildPeriodSheets", {
         testRunner.assertEquals(s.items.length, 1);
         testRunner.assertEquals(s.comprobantes.conComprobante.rows.length, 0);
         testRunner.assertEquals(s.comprobantes.sinComprobante.rows.length, 0);
+        testRunner.assertEquals(s.comprobantes.conComprobante.count, 0, 'count con comprobante 0');
+        testRunner.assertEquals(s.comprobantes.sinComprobante.count, 0, 'count sin comprobante 0');
         testRunner.assertEquals(s.comprobantes.conComprobante.total, 0);
         testRunner.assertEquals(s.comprobantes.sinComprobante.total, 0);
     },
@@ -108,6 +111,7 @@ testRunner.addSuite("PettyCashExport — buildPeriodSheets", {
 
         const con = comprobantes.conComprobante;
         testRunner.assertEquals(con.rows.length, 3, '3 gastos con comprobante');
+        testRunner.assertEquals(con.count, 3, 'count con comprobante');
         testRunner.assertEquals(con.rows[0].dayNumber, 1, 'primer gasto día 1');
         testRunner.assertEquals(con.rows[0].isFirstOfDay, true);
         testRunner.assertEquals(con.rows[1].dayNumber, '', 'segundo gasto mismo día sin repetir número');
@@ -119,10 +123,31 @@ testRunner.addSuite("PettyCashExport — buildPeriodSheets", {
 
         const sin = comprobantes.sinComprobante;
         testRunner.assertEquals(sin.rows.length, 2, '2 gastos sin comprobante');
+        testRunner.assertEquals(sin.count, 2, 'count sin comprobante');
         testRunner.assertEquals(sin.rows[0].dayNumber, 2);
         testRunner.assertEquals(sin.rows[1].dayNumber, '');
         testRunner.assertEquals(sin.rows[1].beneficiary, 'Pasaje moto', 'usa description si no hay paidTo');
         testRunner.assertEquals(sin.total, 800, 'total sin comprobante');
+    },
+
+    "buildComprobanteTableSummary incluye cantidad de registros y monto formateado en cada tabla"() {
+        const conSummary = buildComprobanteTableSummary('Con comprobante', { rows: [{}, {}, {}], count: 3, total: 3058.99 });
+        testRunner.assertEquals(conSummary.count, 3);
+        testRunner.assertEquals(conSummary.formattedTotal, '3,058.99');
+        testRunner.assertEquals(conSummary.titleText, 'Con comprobante · 3 registros · Monto: 3,058.99');
+        testRunner.assertEquals(conSummary.totalLabel, 'Total con comprobante (3 registros)');
+
+        const oneSummary = buildComprobanteTableSummary('Sin comprobante', { rows: [{}], count: 1, total: 500 });
+        testRunner.assertEquals(oneSummary.count, 1);
+        testRunner.assertEquals(oneSummary.formattedTotal, '500.00');
+        testRunner.assertEquals(oneSummary.titleText, 'Sin comprobante · 1 registro · Monto: 500.00');
+        testRunner.assertEquals(oneSummary.totalLabel, 'Total sin comprobante (1 registro)');
+
+        const emptySummary = buildComprobanteTableSummary('Sin comprobante', { rows: [], count: 0, total: 0 });
+        testRunner.assertEquals(emptySummary.count, 0);
+        testRunner.assertEquals(emptySummary.formattedTotal, '0.00');
+        testRunner.assertEquals(emptySummary.titleText, 'Sin comprobante · 0 registros · Monto: 0.00');
+        testRunner.assertEquals(emptySummary.totalLabel, 'Total sin comprobante (0 registros)');
     },
 
     "buildReceiptGroupedRows cicla la paleta cuando hay más días que colores"() {
