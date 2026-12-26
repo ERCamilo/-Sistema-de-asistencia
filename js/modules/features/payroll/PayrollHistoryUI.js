@@ -70,10 +70,17 @@ function statusLabel(status) {
     return status === 'voided' ? 'Anulada' : 'Cerrada';
 }
 
-function syncLabel(status) {
-    if (status === 'dead') return '<span class="payroll-history-sync is-error">Error de sincronización</span>';
-    if (status === 'pending') return '<span class="payroll-history-sync is-pending">Pendiente de sincronizar</span>';
+function syncStatusText(status) {
+    if (status === 'dead') return 'Error de sincronización';
+    if (status === 'pending') return 'Pendiente de sincronizar';
+    if (status === 'unknown') return 'Guardado local · nube sin verificar';
     return '';
+}
+
+function syncLabel(status) {
+    const label = syncStatusText(status);
+    if (!label) return '';
+    return `<span class="payroll-history-sync ${status === 'dead' ? 'is-error' : 'is-pending'}">${label}</span>`;
 }
 
 export function filterPayrollClosureHistory(items = [], filters = {}) {
@@ -137,7 +144,7 @@ function renderHistoryCard(closure, review = null) {
                 class="payroll-history-card"
                 data-payroll-action="open-payroll-history-detail"
                 data-id="${text(closure.id)}"
-                aria-label="Abrir nómina del ${text(closure.periodStart)} al ${text(closure.periodEnd)}">
+                aria-label="Abrir nómina del ${text(closure.periodStart)} al ${text(closure.periodEnd)}${syncStatusText(closure.syncStatus) ? ` · ${syncStatusText(closure.syncStatus)}` : ''}">
             ${closureStatusPill(closure, flags)}
             <span class="payroll-history-card__period">
                 <strong>${text(closure.periodStart)} – ${text(closure.periodEnd)}</strong>
@@ -290,6 +297,8 @@ export function renderPayrollHistoryView({
                     <h2 id="payroll-history-title">Historial de nóminas</h2>
                     <p>Consultá cierres guardados sin alterar el generador actual.</p>
                 </div>
+                <button type="button" class="payroll-history__more"
+                        data-payroll-action="refresh-payroll-history" ${loading ? 'disabled' : ''}>Actualizar</button>
             </header>
             <div class="payroll-history__filters" aria-label="Filtros del historial">
                 <label>
@@ -314,6 +323,8 @@ export function renderPayrollHistoryView({
             </div>
             ${renderClosureReview(review, { readOnly })}
             ${error ? `<div class="payroll-history__message is-error" role="alert">${text(error)}</div>` : ''}
+            ${visible.some(closure => ['pending', 'dead'].includes(closure.syncStatus))
+                ? '<div class="payroll-history__message" role="status">Hay cierres guardados en este dispositivo pendientes de confirmación en Firebase. No vuelvas a cerrar ni a cobrar esos préstamos: revisa la sincronización y pulsa Actualizar.</div>' : ''}
             <div class="payroll-history__list" aria-live="polite" aria-busy="${loading}">
                 ${visible.map(closure => renderHistoryCard(closure, review)).join('')}
                 ${missing.map(period => renderMissingPeriodCard(period, { readOnly })).join('')}
@@ -365,7 +376,8 @@ export function renderPayrollHistoryDetail(closure, {
         simulatedNet: money(totals.simulatedNet + calculatePayrollHistoryNet(row, filters))
     }), { gross: 0, bonuses: 0, deductions: 0, loans: 0, net: 0, simulatedNet: 0 });
     const currentById = new Map((currentEmployees || []).map(employee => [String(employee.id), employee]));
-    const canUndo = !forPrint && !readOnly && closure.status === 'closed';
+    const canUndo = !forPrint && !readOnly && closure.status === 'closed' &&
+        !['pending', 'dead', 'unknown'].includes(closure.syncStatus);
     const selectedLeader = leaders.find(leader => String(leader.id) === filters.leaderId);
     return `
         <section class="payroll-history payroll-history-detail" aria-labelledby="payroll-history-detail-title">
@@ -396,7 +408,9 @@ export function renderPayrollHistoryDetail(closure, {
             </header>
             ${forPrint ? `<p class="payroll-history-print-scope">Líder histórico: ${filters.leaderId ? text(selectedLeader?.name || 'Sin nombre') : 'Todos'} · ${plural(rows.length, 'empleado', 'empleados')}</p>` : ''}
             <div class="payroll-history-detail__notice" role="note">
-                ${readOnly && !forPrint ? 'Consulta de solo lectura para la obra activa. ' : ''}Este es un registro histórico inmutable. Los datos actuales del empleado no lo modifican. La impresión usa los importes guardados, sin simulaciones.
+                ${readOnly && !forPrint ? 'Consulta de solo lectura para la obra activa. ' : ''}
+                ${!forPrint && ['pending', 'dead', 'unknown'].includes(closure.syncStatus)
+                    ? 'Confirma la sincronización antes de deshacer este cierre. No lo registres ni cobres otra vez. ' : ''}Este es un registro histórico inmutable. Los datos actuales del empleado no lo modifican. La impresión usa los importes guardados, sin simulaciones.
             </div>
             ${forPrint ? '' : `<div class="payroll-history-detail__controls" aria-label="Filtros y simulación del detalle">
                 <label>
