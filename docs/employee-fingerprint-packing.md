@@ -44,3 +44,24 @@ oversized samples and tests actual EmployeeRepository code against an in-memory
 Firestore boundary, byte-exact canonical string recovery, missing/stale refs,
 loan-ledger edits, account switches and size failure. These are not a real
 Firestore service or production account verification.
+
+## v2 rules fence (second PR)
+Deploy firestore.rules first. The server-only read on the new guard path must
+succeed before an opt-in, and the employee transaction verifies it before
+writing packed data. It never needs a real sentinel document. Ordinary legacy
+documents are unaffected. Every update to protected financial fields must
+advance the integer storage revision by exactly one. Reads decode and strip
+the storage metadata; normal photo/scalar updates that do not change protected
+fields remain allowed. A hard delete of a protected document requires a fresh
+permit in the same atomic transaction, bound to the revision and request time;
+the permit cannot authorize later deletions. New clients handle the permit
+through EmployeeRepository; the cloud wipe uses that path for protected records.
+Old clients can still read and display an incomplete loan preview, so all
+devices must still upgrade before activation. Never roll back deployed rules
+while compacted data exists. The switch remains opt-in and off by default.
+
+Emulator test: run `scripts/test-employee-packing-emulator.mjs` with
+FIRESTORE_EMULATOR_HOST set to an isolated 127.0.0.1 demo emulator using
+`firestore.rules` and project `demo-sa-employee-packing-v2`. It checks the
+actual 1 MiB rejection, exact packed readback, account isolation, rejection of
+legacy overwrite/delete, revision increments and atomic deletion permits.

@@ -1,6 +1,14 @@
 {
-  "version": "1.7.237",
+  "version": "1.7.238",
   "changelog": [
+    {
+      "version": "1.7.238",
+      "date": "2026-12-26",
+      "title": "Protección de guardados de empleados compactados",
+      "items": [
+        "La compactación exige verificar las reglas de Firebase antes de guardar y mantiene una revisión de almacenamiento que impide sobrescrituras de préstamos por clientes antiguos. Los empleados normales conservan su formato y los borrados explícitos de documentos compactados se protegen mediante una transacción."
+      ]
+    },
     {
       "version": "1.7.237",
       "date": "2026-12-26",
@@ -925,16 +933,6 @@
         "Seleccionar empleados en descuentos y bonificaciones abre más rápido y conserva la lista al marcar personas.",
         "En préstamos puedes usar el sueldo disponible o elegir un porcentaje con una barra y un campo numérico; la sugerencia inicial es 30 %.",
         "Antes de aplicar el porcentaje ves cuánto se descuenta y cuánto sueldo queda; la deuda no cobrada sigue pendiente."
-      ]
-    },
-    {
-      "version": "1.7.102",
-      "date": "2026-10-24",
-      "title": "Importes y cálculos seguros en Nómina",
-      "items": [
-        "Otro monto acepta coma decimal y conserva el descuento elegido cuando el campo está vacío o tiene un error.",
-        "Nómina avisa si cambian asistencias, tarifas o configuración y pide actualizar la vista previa antes de exportar o confirmar.",
-        "Actualizar el cálculo conserva la selección de préstamos y evita recuperar resultados anteriores al recibir cambios de otra instancia."
       ]
     }
   ]
