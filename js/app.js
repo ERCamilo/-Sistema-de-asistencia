@@ -91,9 +91,11 @@ import {
     evaluatePettyCashExportWarning,
     resolvePettyCashBackupChoice,
     prefersUncompressedBackup,
+    prefersDeduplicatedBackup,
     BackupIncompleteError
 } from './modules/services/UnifiedBackupBuilder.js';
 import { decodeBackupFileBytes } from './modules/services/SnapshotCodec.js';
+import { parsePortableBackup } from './modules/services/PortableBackupCodec.js';
 import { EmployeesLiveSync } from './modules/services/EmployeesLiveSync.js';
 import { handleRemoteSettings } from './modules/services/SettingsLiveSync.js';
 import { mergeIncomingEmployees } from './modules/services/EmployeesIncomingMerge.js';
@@ -6218,8 +6220,9 @@ window.downloadBackupNow = async function (options = {}) {
         const shouldCompress = typeof options?.compress === 'boolean'
             ? options.compress
             : !prefersUncompressedBackup();
-        const { blob, compressed } = await createBackupBlob(resolved.exportData, {
-            compress: shouldCompress
+        const { blob, compressed, deduplicated } = await createBackupBlob(resolved.exportData, {
+            compress: shouldCompress,
+            deduplicateFingerprints: prefersDeduplicatedBackup()
         });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -6229,7 +6232,8 @@ window.downloadBackupNow = async function (options = {}) {
             exportedAt: resolved.exportData.exportDate,
             mode: resolved.mode,
             prefix: 'asistencia-backup',
-            compressed
+            compressed,
+            deduplicated
         });
         a.href = url;
         a.download = filename;
@@ -6678,8 +6682,9 @@ window.exportData = async function (options = {}) {
         const shouldCompress = typeof options?.compress === 'boolean'
             ? options.compress
             : !prefersUncompressedBackup();
-        const { blob, compressed } = await createBackupBlob(resolved.exportData, {
-            compress: shouldCompress
+        const { blob, compressed, deduplicated } = await createBackupBlob(resolved.exportData, {
+            compress: shouldCompress,
+            deduplicateFingerprints: prefersDeduplicatedBackup()
         });
 
         // Generar nombre de archivo
@@ -6688,7 +6693,8 @@ window.exportData = async function (options = {}) {
             exportedAt: resolved.exportData.exportDate,
             mode: resolved.mode,
             prefix: 'backup',
-            compressed
+            compressed,
+            deduplicated
         });
 
         // Mostrar menú de exportar
@@ -7008,7 +7014,7 @@ window.loadBackupFromFile = function (file, hooks = {}) {
     reader.onload = async (e) => {
         try {
             const { text: backupText } = await decodeBackupFileBytes(e.target.result);
-            let importedData = JSON.parse(backupText);
+            let importedData = parsePortableBackup(backupText);
 
             // F1.9 S1: preserve project surface across LegacyMigrator (which only
             // knows legacy tables). Re-attach verbatim if the migrator drops it —

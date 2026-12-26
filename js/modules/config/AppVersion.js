@@ -1,6 +1,7 @@
 // Release logic: pure data and injected IO, without browser globals.
-const APP_VERSION = '1.7.238';
+const APP_VERSION = '1.7.239';
 const FULL_CHANGELOG = [
+    { version: '1.7.239', date: '2026-12-26', title: 'Respaldo compacto sin pérdida de datos', items: ['Nuevo ajuste opcional en Datos: conserva una sola copia de las huellas de nómina repetidas dentro del respaldo descargado. La restauración recupera las huellas originales y comprueba la integridad antes de aplicar cambios. Las versiones antiguas requieren el formato normal. No cambia la base local ni Firebase.'] },
     { version: '1.7.238', date: '2026-12-26', title: 'Protección de guardados de empleados compactados', items: ['La compactación exige verificar las reglas de Firebase antes de guardar y mantiene una revisión de almacenamiento que impide sobrescrituras de préstamos por clientes antiguos. Los empleados normales conservan su formato y los borrados explícitos de documentos compactados se protegen mediante una transacción.'] },
     { version: '1.7.237', date: '2026-12-26', title: 'Prueba de guardado de empleados grandes', items: ['Prepara un formato experimental que almacena una sola copia de cada huella de nómina repetida en el documento de un empleado. Se reconstruyen las huellas exactas antes de leer o editar los préstamos. La escritura permanece desactivada por defecto y requiere una cuenta de prueba con dispositivos actualizados.'] },
     { version: '1.7.236', date: '2026-12-23', title: 'Base de auditoría de ediciones locales', items: ['Prepara un historial local de cambios de asistencia y empleados, con editor, instalación y obra. Los cambios se registran junto al guardado confirmado y no se envían hasta habilitar la conexión verificada con Revisiones.'] },
