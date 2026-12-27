@@ -1,5 +1,5 @@
 // Release logic: pure data and injected IO, without browser globals.
-const APP_VERSION = '1.7.236';
+const APP_VERSION = '1.7.240';
 const FULL_CHANGELOG = [
     { version: '1.7.236', date: '2026-12-23', title: 'Optimización de huellas en abonos de nómina', items: ['Los nuevos lotes de abonos de nómina guardan la huella canónica completa únicamente en el abono cabecera y la referencian desde los demás pagos del mismo lote, reduciendo el tamaño en almacenamiento local, sincronización y respaldos sin perder trazabilidad.', 'Mantiene compatibilidad total con abonos antiguos e incluye utilidades reversibles e idempotentes para deduplicar y rehidratar huellas históricas.'] },
     { version: '1.7.235', date: '2026-12-23', title: 'Importar cierres faltantes y limpieza segura en Multiobra', items: ['En la resolución de errores de Multiobra (grupo Cierres de nómina), ahora puedes pulsar «Importar cierres faltantes desde respaldo (.json / .json.gz)» para recuperar únicamente los cierres ausentes con vista previa y confirmación.', 'Agrega las herramientas «Eliminar datos de prueba (demo)» y «Eliminar puestos/líderes sin uso» con vista previa y confirmación, protegiendo siempre cualquier registro referenciado por empleados reales o cierres de nómina.'] },

@@ -4,6 +4,8 @@ import icons from './IconSystem.js';
 import { state, stateManager } from '../core/AppState.js';
 import { saveApplicationData } from '../services/PersistenceService.js';
 import { APP_CONFIG } from '../config/Config.js';
+import { auth, db, doc, getDocFromServer } from '../data/firebase.js';
+import { setEmployeeFingerprintPackingEnabled } from '../services/EmployeeFingerprintCodec.js';
 import { syncBackToTop } from './BackToTop.js';
 import { SettingsGeneralTab } from './settings/SettingsGeneralTab.js';
 import {
@@ -17,7 +19,7 @@ import {
 } from './settings/SettingsDraftBar.js';
 import { SettingsDataTab } from './settings/SettingsDataTab.js';
 import { prefersAccountInitials, setAccountInitialsPreference } from './AccountProfile.js';
-import { prefersUncompressedBackup, setUncompressedBackupPreference } from '../services/UnifiedBackupBuilder.js';
+import { prefersUncompressedBackup, setUncompressedBackupPreference, prefersDeduplicatedBackup, setDeduplicatedBackupPreference } from '../services/UnifiedBackupBuilder.js';
 import { SettingsTabCalendar } from './settings/SettingsCalendarTab.js';
 import { SettingsTestsTab } from './settings/SettingsTestsTab.js';
 import { openNfcReadTest } from './settings/NfcReadTest.js';
@@ -97,6 +99,10 @@ const _SETTINGS_ACTION_MAP = {
     'export-data': () => window.exportData?.(),
     'toggle-uncompressed-backup': () => {
         setUncompressedBackupPreference(!prefersUncompressedBackup());
+        context.render?.();
+    },
+    'toggle-deduplicated-backup': () => {
+        setDeduplicatedBackupPreference(!prefersDeduplicatedBackup());
         context.render?.();
     },
     'open-project-setup': () => guardSettingsDraftOnLeave({
@@ -408,9 +414,35 @@ function _toggleAttendanceWatermarkPanel(visible) {
     if (configPanel) configPanel.style.display = visible ? 'grid' : 'none';
 }
 
+async function _handleEmployeeFingerprintPackingSwitch(target, row) {
+    const uid = auth.currentUser?.uid;
+    const requested = target.checked;
+    target.disabled = true;
+    let enabled = false;
+    try {
+        if (requested && uid && window.confirm('Actualiza todos los dispositivos de esta cuenta antes de activar. Las versiones antiguas no pueden interpretar empleados compactados. ¿Activar la compactación?')) {
+            // Server-only capability check: rules deployed first. A stale
+            // cached permission or a successful local toggle is not enough.
+            await getDocFromServer(doc(db, 'users', uid, 'employeePackingGuards', 'v2'));
+            if (auth.currentUser?.uid === uid) enabled = setEmployeeFingerprintPackingEnabled(uid, true);
+        } else if (!requested) {
+            setEmployeeFingerprintPackingEnabled(uid, false);
+        }
+    } catch (_) {
+        setEmployeeFingerprintPackingEnabled(uid, false);
+        window.showNotification?.('La protección de Firebase aún no está disponible. Compactación desactivada.', 'warning');
+    } finally {
+        target.disabled = false;
+        target.checked = enabled;
+        row.classList.toggle('is-active', enabled);
+        row.setAttribute('aria-checked', enabled ? 'true' : 'false');
+    }
+}
+
 function _handleSettingsSwitch(target) {
     const row = target.closest('.stg-switch-row');
     if (!row) return;
+    if (target.id === 'employeeFingerprintPackingTest') return _handleEmployeeFingerprintPackingSwitch(target, row);
     if (target.id === 'revisionesCrossProjectTest') {
         const requested = target.checked;
         target.checked = setRevisionesCrossProject(requested);

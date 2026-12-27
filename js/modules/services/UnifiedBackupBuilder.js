@@ -19,10 +19,12 @@
  */
 
 import { gzipBytes, supportsGzipCodec } from './SnapshotCodec.js';
+import { encodePortableBackup } from './PortableBackupCodec.js';
 
 export const UNIFIED_BACKUP_VERSION = '1.0.0';
 export const UNIFIED_BACKUP_MANIFEST_VERSION = 1;
 export const UNCOMPRESSED_BACKUP_PREF_KEY = 'asistencia_backup_uncompressed_v1';
+export const DEDUPLICATED_BACKUP_PREF_KEY = 'asistencia_backup_fingerprint_pool_v1';
 
 /**
  * Preferencia local de este dispositivo:
@@ -42,12 +44,35 @@ export function setUncompressedBackupPreference(enabled) {
     const value = Boolean(enabled);
     try {
         if (typeof localStorage !== 'undefined') {
-            if (value) localStorage.setItem(UNCOMPRESSED_BACKUP_PREF_KEY, 'true');
+            if (value) {
+                localStorage.setItem(UNCOMPRESSED_BACKUP_PREF_KEY, 'true');
+                localStorage.removeItem(DEDUPLICATED_BACKUP_PREF_KEY);
+            }
             else localStorage.removeItem(UNCOMPRESSED_BACKUP_PREF_KEY);
         }
     } catch (_) {
         /* ignore storage errors */
     }
+    return value;
+}
+
+/** Opt-in, device-local, independent of Firebase/IndexedDB formats. */
+export function prefersDeduplicatedBackup() {
+    if (prefersUncompressedBackup()) return false;
+    try {
+        return typeof localStorage !== 'undefined' &&
+            localStorage.getItem(DEDUPLICATED_BACKUP_PREF_KEY) === 'true';
+    } catch (_) { return false; }
+}
+
+export function setDeduplicatedBackupPreference(enabled) {
+    const value = Boolean(enabled) && !prefersUncompressedBackup();
+    try {
+        if (typeof localStorage !== 'undefined') {
+            if (value) localStorage.setItem(DEDUPLICATED_BACKUP_PREF_KEY, 'true');
+            else localStorage.removeItem(DEDUPLICATED_BACKUP_PREF_KEY);
+        }
+    } catch (_) { /* ignore storage errors */ }
     return value;
 }
 
@@ -125,13 +150,14 @@ export function formatUnifiedBackupFilename({
     exportedAt = new Date().toISOString(),
     mode = 'complete',
     prefix = 'backup',
-    compressed = false
+    compressed = false,
+    deduplicated = false
 } = {}) {
     const safeName = String(companyName || 'asistencia').trim().replace(/\s+/g, '-') || 'asistencia';
     const dateStr = String(exportedAt).split('T')[0];
     const suffix = mode === 'partial' ? '-PARCIAL' : '';
     const ext = compressed ? '.json.gz' : '.json';
-    return `${prefix}-${safeName}-${dateStr}${suffix}${ext}`;
+    return `${prefix}-${safeName}-${dateStr}${suffix}${deduplicated ? '-COMPACTO' : ''}${ext}`;
 }
 
 /**
@@ -142,16 +168,24 @@ export function formatUnifiedBackupFilename({
 export async function createBackupBlob(exportData, {
     compress = false,
     pretty = true,
+    deduplicateFingerprints = false,
     codecSupportsGzip = supportsGzipCodec,
     compressBytes = gzipBytes
 } = {}) {
     const json = pretty ? JSON.stringify(exportData, null, 2) : JSON.stringify(exportData);
     const rawBytes = new TextEncoder().encode(json).length;
     if (compress && codecSupportsGzip()) {
-        const gz = await compressBytes(json);
+        const optimized = deduplicateFingerprints ? encodePortableBackup(json) : null;
+        // GZIP alone already handles short repetitions. Only choose the new
+        // format if the actual compressed file is smaller than the old one.
+        const ordinary = await compressBytes(json);
+        const compact = optimized === null ? null : await compressBytes(optimized);
+        const deduplicated = compact !== null && compact.length < ordinary.length;
+        const gz = deduplicated ? compact : ordinary;
         return {
             blob: new Blob([gz], { type: 'application/gzip' }),
             compressed: true,
+            deduplicated,
             rawBytes,
             outputBytes: gz.length
         };
@@ -159,6 +193,7 @@ export async function createBackupBlob(exportData, {
     return {
         blob: new Blob([json], { type: 'application/json' }),
         compressed: false,
+        deduplicated: false,
         rawBytes,
         outputBytes: rawBytes
     };
@@ -403,8 +438,11 @@ export default {
     UNIFIED_BACKUP_VERSION,
     UNIFIED_BACKUP_MANIFEST_VERSION,
     UNCOMPRESSED_BACKUP_PREF_KEY,
+    DEDUPLICATED_BACKUP_PREF_KEY,
     prefersUncompressedBackup,
     setUncompressedBackupPreference,
+    prefersDeduplicatedBackup,
+    setDeduplicatedBackupPreference,
     BackupIncompleteError,
     formatUnifiedBackupFilename,
     createBackupBlob,
