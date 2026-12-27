@@ -19,7 +19,7 @@ const {outputFiles} = buildSync({stdin:{resolveDir:process.cwd(),contents:`
     const showNotification=msg=>{window.feedback=msg};
     const SyncStatus={refresh:()=>{},getLastSyncedAt:()=>Date.now(),isSyncing:()=>false};
     const SYNC_PAUSE_ENABLED=true, isSyncPaused=()=>false,isDownloadPaused=()=>false;
-    const escapeHTML=x=>x,canDrainOwner=()=>true;
+    const escapeHTML=x=>x,canDrainOwner=()=>true,accountShortcuts=()=>'';
     const MainSyncStore={summary:async()=>{if(window.badRead) throw Error('IDB');return window.totals;},captureSession:()=>()=>true};
     const PettyCashStore={retryAll:async()=>{}};
     const uploadPendingReceipts=async()=>{},drainPendingReceiptDeletes=async()=>{};

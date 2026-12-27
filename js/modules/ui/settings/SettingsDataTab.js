@@ -90,6 +90,16 @@ export function SettingsDataTab(context) {
                 Salir
             </button>
         </div>
+        ${profile.photoURL ? `
+            <button type="button" class="stg-switch-row ${initialsActive ? 'is-active' : ''}" role="switch" aria-checked="${initialsActive}"
+                data-settings-action="use-account-initials">
+                <span class="stg-switch-copy">
+                    <strong>Usar iniciales</strong>
+                    <small>Oculta la foto de Google en este dispositivo.</small>
+                </span>
+                <span class="stg-switch-track" aria-hidden="true"><span class="stg-switch-handle"></span></span>
+            </button>
+        ` : ''}
     `;
 
     const hubHTML = `
