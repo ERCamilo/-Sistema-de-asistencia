@@ -116,6 +116,16 @@ window.draw('general');await refreshDeviceSettingsDiagnostics();window.ready=tru
         assert.ok(deviceStats.includes('1.00 MB (1)'),`Audios reales: ${deviceStats}`);
         assert.ok(!deviceStats.includes('5MB'),`Sin cuota inventada: ${deviceStats}`);
         assert.equal(await page.$eval('[data-settings-sync-card] .stg-value',el=>el.textContent),'Sin sesión');
+        const compactBackupSwitch = '[data-settings-action="toggle-deduplicated-backup"]';
+        const legacyBackupSwitch = '[data-settings-action="toggle-uncompressed-backup"]';
+        assert.equal(await page.$eval(compactBackupSwitch,el=>el.getAttribute('aria-checked')),'false');
+        await page.click(compactBackupSwitch);
+        await page.waitForFunction(selector=>document.querySelector(selector)?.getAttribute('aria-checked')==='true',{},compactBackupSwitch);
+        await page.click(legacyBackupSwitch);
+        await page.waitForFunction(selector=>!document.querySelector(selector),{},compactBackupSwitch);
+        await page.click(legacyBackupSwitch);
+        await page.waitForFunction(selector=>document.querySelector(selector)?.getAttribute('aria-checked')==='false',{},compactBackupSwitch);
+
         await page.evaluate(()=>window.fixtureSetUser({uid:'test-a',email:'ana@example.invalid'}));
         assert.equal(await page.$eval('[data-settings-sync-card] .stg-value',el=>el.textContent),'Error de sincronización');
         assert.ok((await page.$eval('[data-settings-sync-card]',el=>el.textContent)).includes('2 pendientes · 1 con error'));
