@@ -1,3 +1,4 @@
+import { ownerStamp } from '../../services/OutboxOwner.js';
 /**
  * Explicit historical-only recovery when the employee was deleted.
  *
@@ -131,6 +132,7 @@ export async function saveHistoricalClosureRecovery({
     getUid = () => auth?.currentUser?.uid, now = () => Date.now(),
     verifyCloudSource = verifyHistoricalClosureSourceInCloud
 } = {}) {
+    const stamp = ownerStamp();
     const expectedUid = id(getUid());
     if (!expectedUid) throw new Error('Inicia sesión antes de recuperar un cierre histórico.');
     const isolated = () => isFullImportIsolationInProgress()
@@ -182,6 +184,7 @@ export async function saveHistoricalClosureRecovery({
                     if (result.created) {
                         tx.objectStore('payrollClosures').put(result.closure);
                         tx.objectStore('mainSyncOutbox').put({
+                            ...stamp,
                             kind: 'payrollRecoveredClosure',
                             closureId: result.closure.id,
                             closure: result.closure,

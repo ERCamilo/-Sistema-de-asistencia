@@ -23,7 +23,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
 
       - name: Install dependencies
@@ -98,6 +98,14 @@ jobs:
         env:
           CHROMIUM_PATH: /usr/bin/google-chrome
         run: node scripts/check-run05-review.cjs
+
+      - name: Recover offline writes and check sync feedback in Chromium
+        env:
+          CHROME_BIN: /usr/bin/google-chrome
+        run: |
+          node scripts/check-cash-mirror-512.cjs
+          node scripts/outbox-511.cjs
+          node scripts/sync-center-511.cjs
 
       - name: Settings layout in Chromium
         env:
@@ -178,3 +186,8 @@ jobs:
         env:
           CHROMIUM_PATH: /usr/bin/google-chrome
         run: npm run test:payroll-history-print
+
+      - name: Pending local payroll history in Chromium
+        env:
+          CHROMIUM_PATH: /usr/bin/google-chrome
+        run: npm run test:payroll-history-pending

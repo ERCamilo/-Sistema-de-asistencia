@@ -1,34 +1,287 @@
 {
-  "version": "1.7.209",
+  "version": "1.7.241",
   "changelog": [
     {
-      "version": "1.7.209",
-      "date": "2026-12-26",
-      "title": "Cantidad de registros y monto en tablas por comprobante",
+      "version": "1.7.241",
+      "date": "2026-12-27",
+      "title": "Sincronización de main (v1.7.240) en pre-producción",
       "items": [
-        "Las tablas «Con comprobante» y «Sin comprobante» del Excel de Caja chica ahora muestran la cantidad de registros y el monto total tanto en el encabezado como en la fila de total."
+        "Integra en pre-producción los cambios de main hasta v1.7.240: respaldo unificado (.json.gz y compacto), protección de empleados compactados (#527), auditoría local de ediciones, Excel de Revisiones en producción y cierres locales pendientes.",
+        "Conserva las mejoras propias de pre-producción: rediseño de Ajustes estilo Android (M3), encabezado de obra y avisos, integración con Supabase y hoja Por comprobante en Caja chica."
+      ]
+    },
+    {
+      "version": "1.7.240",
+      "date": "2026-12-26",
+      "title": "Respaldo compacto sin pérdida de datos",
+      "items": [
+        "Nuevo ajuste opcional en Datos: conserva una sola copia de las huellas de nómina repetidas dentro del respaldo descargado. La restauración recupera las huellas originales y comprueba la integridad antes de aplicar cambios. Las versiones antiguas requieren el formato normal. No cambia la base local ni Firebase."
+      ]
+    },
+    {
+      "version": "1.7.239",
+      "date": "2026-12-26",
+      "title": "Cierres de nómina pendientes visibles en el historial",
+      "items": [
+        "El historial combina los cierres confirmados de Firebase con los que se guardaron localmente y aún no se han sincronizado. Identifica envíos pendientes o con error, permite consultar el detalle local sin repetir cobros y conserva los filtros y páginas. Si Firebase no responde, muestra los cierres locales con su estado sin verificar."
+      ]
+    },
+    {
+      "version": "1.7.238",
+      "date": "2026-12-26",
+      "title": "Protección de guardados de empleados compactados",
+      "items": [
+        "La compactación exige verificar las reglas de Firebase antes de guardar y mantiene una revisión de almacenamiento que impide sobrescrituras de préstamos por clientes antiguos. Los empleados normales conservan su formato y los borrados explícitos de documentos compactados se protegen mediante una transacción."
+      ]
+    },
+    {
+      "version": "1.7.237",
+      "date": "2026-12-26",
+      "title": "Prueba de guardado de empleados grandes",
+      "items": [
+        "Prepara un formato experimental que almacena una sola copia de cada huella de nómina repetida en el documento de un empleado. Se reconstruyen las huellas exactas antes de leer o editar los préstamos. La escritura permanece desactivada por defecto y requiere una cuenta de prueba con dispositivos actualizados."
+      ]
+    },
+    {
+      "version": "1.7.236",
+      "date": "2026-12-23",
+      "title": "Base de auditoría de ediciones locales",
+      "items": [
+        "Prepara un historial local de cambios de asistencia y empleados, con editor, instalación y obra. Los cambios se registran junto al guardado confirmado y no se envían hasta habilitar la conexión verificada con Revisiones."
+      ]
+    },
+    {
+      "version": "1.7.235",
+      "date": "2026-12-23",
+      "title": "Importar cierres faltantes y limpieza segura en Multiobra",
+      "items": [
+        "En la resolución de errores de Multiobra (grupo Cierres de nómina), ahora puedes pulsar «Importar cierres faltantes desde respaldo (.json / .json.gz)» para recuperar únicamente los cierres ausentes con vista previa y confirmación.",
+        "Agrega las herramientas «Eliminar datos de prueba (demo)» y «Eliminar puestos/líderes sin uso» con vista previa y confirmación, protegiendo siempre cualquier registro referenciado por empleados reales o cierres de nómina."
+      ]
+    },
+    {
+      "version": "1.7.234",
+      "date": "2026-12-23",
+      "title": "Registro de origen en obras y respaldos",
+      "items": [
+        "Guarda el identificador persistente del dispositivo y los datos básicos de cuenta (si hay sesión iniciada) al crear una obra nueva y al generar cada respaldo.",
+        "El manifiesto del respaldo también incluye la versión de SA que lo generó para facilitar comparaciones y diagnósticos."
+      ]
+    },
+    {
+      "version": "1.7.232",
+      "date": "2026-12-23",
+      "title": "Respaldos .json.gz también en el inicio",
+      "items": [
+        "Al restaurar un respaldo desde la pantalla de inicio (onboarding), el selector de archivos ahora acepta tanto .json como .json.gz."
+      ]
+    },
+    {
+      "version": "1.7.231",
+      "date": "2026-12-23",
+      "title": "Cargar faltantes de Caja Chica al respaldar",
+      "items": [
+        "Cuando faltan periodos de Caja Chica por verificar al descargar un respaldo, ahora puedes elegir «Cargar faltantes y respaldar» para sincronizarlos en lote desde la misma ventana sin abrir cada periodo manualmente.",
+        "Mantiene las opciones «Descargar copia parcial» y «Cancelar», respetando la sesión activa y los bloqueos de restauración pendiente."
+      ]
+    },
+    {
+      "version": "1.7.230",
+      "date": "2026-12-23",
+      "title": "Respaldo unificado, GZIP y aviso de Caja Chica",
+      "items": [
+        "Unifica la creación de respaldos descargables en un solo generador compartido entre Exportar datos y Descargar backup ahora.",
+        "El respaldo manual ahora incluye obras, configuración de nómina por obra, caja chica, asignaciones temporales y configuración diaria, y bloquea la descarga si falla la lectura de algún almacén requerido.",
+        "Descarga respaldos comprimidos (.json.gz) por defecto con límite seguro de descompresión y detección por cabecera, e incluye un switch «Sin comprimir (.json)» en Ajustes → Datos para compatibilidad con versiones antiguas de SA.",
+        "Advierte y pide confirmación antes de descargar cuando Caja Chica está vacía localmente o tiene periodos pendientes de verificar en la nube."
+      ]
+    },
+    {
+      "version": "1.7.229",
+      "date": "2026-12-22",
+      "title": "Conciliación de días sin marca de Revisiones",
+      "items": [
+        "Si una ficha tiene 0, null o vacío en el Excel y SA tiene horas, se exige elegir entre conservar SA o registrar ausencia. Los vacíos se identifican por separado porque pueden ser jornadas pendientes; no se borran horas en lote. Los días sin horas en ambos sistemas permanecen visibles en el resumen sin guardar."
+      ]
+    },
+    {
+      "version": "1.7.228",
+      "date": "2026-12-22",
+      "title": "Ausencias y celdas vacías del Excel",
+      "items": [
+        "Un cero confirmado frente a horas de SA requiere elegir qué asistencia conservar. Si se acepta la ausencia, SA guarda 0 h sin asignar cargo. El resumen muestra también ausencias que ya coinciden y celdas vacías sin modificar SA; vuelve a exportar desde Revisiones actualizado."
+      ]
+    },
+    {
+      "version": "1.7.227",
+      "date": "2026-12-22",
+      "title": "Antes y después de las horas en el resumen",
+      "items": [
+        "La columna SA muestra 8 h → 11 h, o 8+3 h → 11 h, solo cuando la jornada cambia. Las filas que no cambian mantienen una única cifra, y las jornadas nuevas indican que no había una marca anterior."
+      ]
+    },
+    {
+      "version": "1.7.226",
+      "date": "2026-12-22",
+      "title": "Desglose de normales y extras en el resumen",
+      "items": [
+        "El resumen presenta 8+3 h cuando quedan horas extra separadas y 11 h si todas se guardan como normales. Los totales muestran el desglose cuando corresponde, la diferencia sigue calculándose con las horas totales y las ediciones manuales se reflejan inmediatamente."
+      ]
+    },
+    {
+      "version": "1.7.225",
+      "date": "2026-12-22",
+      "title": "Repartos iguales y progreso por fecha",
+      "items": [
+        "En la revisión individual ves la fecha, el día del período y cuántos faltan.",
+        "Si SA y Revisiones tienen el mismo total, se aplica automáticamente el reparto elegido: todo normal o normales y extras autorizadas según el Excel. Se mantienen los cargos y no se pide elegir nuevamente; los conflictos reales y las ediciones manuales siguen revisándose."
+      ]
+    },
+    {
+      "version": "1.7.224",
+      "date": "2026-12-22",
+      "title": "Avance automático al resumen diario",
+      "items": [
+        "Al resolver el último pendiente de un Excel, SA muestra una confirmación breve y abre el resumen sin otro clic. Las jornadas excluidas se distinguen y no se guarda nada hasta aplicar.",
+        "El historial de versiones se conserva íntegro sin superar el límite del catálogo de actualizaciones de los navegadores anteriores."
+      ]
+    },
+    {
+      "version": "1.7.223",
+      "date": "2026-12-22",
+      "title": "Memoria de asociaciones por origen",
+      "items": [
+        "Las asociaciones de Excel se recuerdan por ID estable y por par exacto de obras, también al importar desde una copia autorizada. Los vínculos de WhatsApp permanecen independientes. Cambiar una asociación recordada sustituye la anterior, y un nuevo archivo espera los guardados pendientes."
+      ]
+    },
+    {
+      "version": "1.7.222",
+      "date": "2026-12-22",
+      "title": "Excepción individual de obra en importación",
+      "items": [
+        "En una jornada bloqueada por otra obra puedes forzar su reasignación mediante confirmación explícita. Se conserva la nota previa, se añade una nota de auditoría y se protege toda nómina cerrada en origen o destino. El resumen sigue siendo la única pantalla que guarda."
+      ]
+    },
+    {
+      "version": "1.7.221",
+      "date": "2026-12-22",
+      "title": "Edición directa de horas en conciliación",
+      "items": [
+        "Accede con el lápiz a las horas de cualquier coincidencia en conciliación o resumen. Los controles de sumar y restar minutos funcionan también tras elegir SA o Revisiones/Mini como base."
+      ]
+    },
+    {
+      "version": "1.7.220",
+      "date": "2026-12-22",
+      "title": "Editar horas desde el resumen final",
+      "items": [
+        "Pulsa el empleado en el resumen final para editar sus horas por cargo sin regresar a conciliación. Guarda el ajuste o cancélalo sin cambiar el resto de las jornadas; los totales y el botón de aplicar se actualizan al finalizar la edición."
+      ]
+    },
+    {
+      "version": "1.7.219",
+      "date": "2026-12-22",
+      "title": "Conciliación adaptable y horas manuales",
+      "items": [
+        "Las tablas y acciones de conciliación se adaptan al ancho del modal. Al modificar una jornada, elige SA o Revisiones/Mini como base y edita normales y extras; el ajuste explícito se aplica como se introdujo, con una advertencia si cambia el total y sin perder la información original."
+      ]
+    },
+    {
+      "version": "1.7.218",
+      "date": "2026-12-22",
+      "title": "Sugerencias al asociar empleados",
+      "items": [
+        "En las revisiones de Excel, WhatsApp y Mini conectado, el selector compartido muestra primero hasta tres fichas recomendadas por número y nombre, explica las similitudes y discrepancias, y permite buscar entre los demás empleados. Las recomendaciones no confirman ningún vínculo ni asistencia."
+      ]
+    },
+    {
+      "version": "1.7.217",
+      "date": "2026-12-22",
+      "title": "Asociaciones de empleados del Excel",
+      "items": [
+        "Al guardar la selección de un empleado, el importador reutiliza el vínculo en todos los días del documento, sin confirmar sus horas por adelantado. En la misma obra puedes recordar la ficha para futuros Excel. Las pruebas de otra obra conservan el vínculo solo durante la importación.",
+        "Los siguientes pegados de WhatsApp esperan a que las asociaciones guardadas terminen de persistirse antes de volver a buscar coincidencias."
+      ]
+    },
+    {
+      "version": "1.7.216",
+      "date": "2026-12-22",
+      "title": "Personal nuevo y jornadas de otra obra",
+      "items": [
+        "La revisión de personal usa la misma lista local que se valida al aceptar, sin confundir diferencias previas con cambios concurrentes.",
+        "Desde el Excel puedes identificar la ficha, fecha y obra de una clave bloqueada, revisar el vínculo o dejarla pendiente. La asistencia de otra obra ya no entra en el comparador de la obra abierta."
+      ]
+    },
+    {
+      "version": "1.7.215",
+      "date": "2026-12-22",
+      "title": "Elegir días antes de importar Revisiones",
+      "items": [
+        "El Excel muestra las fechas con cambios, iguales o con conflictos antes de revisar. Selecciona los días que quieras importar y deja jornadas o días pendientes sin modificar SA. El resumen identifica las omisiones."
+      ]
+    },
+    {
+      "version": "1.7.214",
+      "date": "2026-12-22",
+      "title": "Continuar cuando una jornada pertenece a otra obra",
+      "items": [
+        "El importador de Revisiones avisa antes de revisar las jornadas de otra obra y permite excluir únicamente las afectadas, sin alterar su historial ni saltar la confirmación final."
+      ]
+    },
+    {
+      "version": "1.7.213",
+      "date": "2026-12-22",
+      "title": "Coincidencias según las horas que muestra SA",
+      "items": [
+        "La suma automática usa las horas por cargo mostradas en SA, incluso si el total interno antiguo quedó desactualizado. Conserva cargos históricos válidos y explica por qué una coincidencia excepcional requiere revisión."
+      ]
+    },
+    {
+      "version": "1.7.212",
+      "date": "2026-12-22",
+      "title": "Coincidencias de horas automáticas",
+      "items": [
+        "Al sumar extras a normales en Documento, SA prepara automáticamente las jornadas fiables de igual total sin pedir elegir la fuente en cada empleado. Las diferencias en el total siguen en revisión."
+      ]
+    },
+    {
+      "version": "1.7.211",
+      "date": "2026-12-22",
+      "title": "Ajustes del importador de Revisiones",
+      "items": [
+        "Los botones de revisión se ajustan al ancho disponible y Aplicar y continuar queda a la derecha.",
+        "Si una jornada o empleado bloquea la importación por su obra, se muestra el número y el motivo sin modificar los datos."
+      ]
+    },
+    {
+      "version": "1.7.210",
+      "date": "2026-12-21",
+      "title": "Conciliación del Excel de Revisiones",
+      "items": [
+        "En Documento, elige antes de abrir el Excel si las extras cuentan como horas normales. Puedes conservar el desglose apagando la opción.",
+        "Las jornadas que ya coinciden en SA se conservan sin pedir que elijas una fuente ni volver a guardarlas.",
+        "Aplica y pasa al siguiente día con el mismo botón, sin buscar otra acción dentro del resumen."
+      ]
+    },
+    {
+      "version": "1.7.209",
+      "date": "2026-12-21",
+      "title": "Un lugar para importar documentos de asistencia",
+      "items": [
+        "El importador separa Texto, Documento y Conectados. En Texto puedes pegar o borrar con un toque; en Documento puedes arrastrar el Excel de Revisiones o buscarlo.",
+        "En Configuración → Pruebas puedes permitir un Excel de otra obra en este dispositivo. El importador avisa de la diferencia y solo aplica a la obra abierta después de revisar y confirmar."
       ]
     },
     {
       "version": "1.7.208",
-      "date": "2026-12-26",
-      "title": "Corrección de exportación Excel con CSP estricta",
+      "date": "2026-12-21",
+      "title": "Corrección de archivos Excel",
       "items": [
-        "Corrige el error al cargar ExcelJS cuando la política de seguridad (CSP) bloquea eval/Function, permitiendo exportar Caja chica y otros reportes a Excel sin debilitar la seguridad.",
-        "Limpia la promesa en caché si ExcelJS no se inicializa para que el botón pueda reintentarse."
+        "Corrige el bloqueo al abrir el Excel de Revisiones en Importar asistencia desde Mini, sin cambiar la política de seguridad de SA."
       ]
     },
     {
       "version": "1.7.207",
-      "date": "2026-12-26",
-      "title": "Hoja por comprobante en Excel de Caja chica",
-      "items": [
-        "El exportador de Caja chica en Excel agrega la hoja «Por comprobante» con dos tablas separadas: gastos con comprobante y gastos sin comprobante.",
-        "Cada tabla agrupa y secciona los días con colores alternados, número de día al inicio de cada bloque, montos con separador de miles y fila de total con fórmula."
-      ]
-    },
-    {
-      "version": "1.7.206",
       "date": "2026-12-21",
       "title": "Importar el Excel de Revisiones",
       "items": [
@@ -37,300 +290,38 @@
       ]
     },
     {
-      "version": "1.7.205",
-      "date": "2026-12-20",
-      "title": "Conexiones de la obra",
-      "items": [
-        "En Ajustes → General → Conexiones puedes comparar la obra activa con una ya creada en Supabase y confirmar qué fichas corresponden a la misma persona.",
-        "Elige qué actualizar en la obra vinculada. Los sueldos y préstamos son opcionales y requieren permisos de administrador.",
-        "Importa los días revisados en Mini y Revisiones. Si las horas o los puestos difieren, puedes decidir por empleado y día. Los períodos cerrados quedan protegidos."
-      ]
-    },
-    {
-      "version": "1.7.204",
-      "date": "2026-12-20",
-      "title": "Copias privadas en Supabase",
-      "items": [
-        "En Ajustes → Datos → Almacenamiento puedes guardar el mismo archivo JSON que descargas localmente, consultar versiones y recuperar una copia con el asistente habitual.",
-        "La copia incluye todas las obras del archivo y queda asociada a tu cuenta de Google. La sincronización de la obra se mantiene separada."
-      ]
-    },
-    {
-      "version": "1.7.203",
-      "date": "2026-12-20",
-      "title": "Vinculación de obras con Supabase",
-      "items": [
-        "Compara nombres y números antes de vincular una obra. Revisiones recibe la solicitud para aprobar las equivalencias sin enviar información financiera.",
-        "En obras vinculadas puedes comparar el personal sin publicar cambios."
-      ]
-    },
-    {
-      "version": "1.7.201",
-      "date": "2026-12-15",
-      "title": "Corrección al vincular o publicar obras nuevas en Supabase",
-      "items": [
-        "Corrige el conteo y armado del personal del proyecto activo al publicar o vincular obras en Supabase.",
-        "Al cambiar de obra y publicar como obra nueva, genera un identificador independiente sin chocar con la obra ya vinculada.",
-        "Muestra avisos claros si algún empleado tiene un problema de validación antes de publicar."
-      ]
-    },
-    {
-      "version": "1.7.200",
-      "date": "2026-12-15",
-      "title": "Escáner de código QR para vincular con Revisiones",
-      "items": [
-        "Desde Conexión y respaldo en Supabase ahora puedes pulsar Escanear QR para usar la cámara directamente y solicitar acceso a una obra de Revisiones sin escribir códigos."
-      ]
-    },
-    {
-      "version": "1.7.199",
-      "date": "2026-12-15",
-      "title": "Cambio de fecha más ágil en Asistencia",
-      "items": [
-        "La vista diaria reutiliza los cálculos de la lista y acorta la animación de fecha. Navegar entre días evita guardados completos innecesarios y mantiene la sincronización del mes activo."
-      ]
-    },
-    {
-      "version": "1.7.198",
-      "date": "2026-12-15",
-      "title": "Invitación por enlace para encargados de Mini",
-      "items": [
-        "Desde Ajustes → Encargados de Mini ahora puedes generar y copiar un enlace de invitación sin pedir códigos técnicos UID.",
-        "Aprueba o rechaza en un clic las solicitudes de acceso enviadas desde Mini con cuenta Google."
-      ]
-    },
-    {
-      "version": "1.7.197",
-      "date": "2026-12-15",
-      "title": "Conexión amigable con Supabase y vinculación segura",
-      "items": [
-        "Elige tu obra de Supabase por nombre, empresa y rol, o publícala como obra nueva sin copiar códigos técnicos.",
-        "Al vincular a una obra existente, si hay diferencias o posibles duplicados el respaldo queda guardado para aprobarse en Revisiones sin perder datos en SA ni en Supabase.",
-        "Importar desde Revisiones respeta automáticamente la obra vinculada y los alias de empleados."
-      ]
-    },
-    {
-      "version": "1.7.196",
-      "date": "2026-12-15",
-      "title": "Ajustes con buscador y navegación por categorías",
-      "items": [
-        "Busca una opción y salta directamente a su control, incluidos Encargados de Mini y Publicar respaldo en Supabase.",
-        "En escritorio puedes consultar las categorías junto a sus opciones. En móvil, usa Atrás para volver a la lista.",
-        "Consulta la versión y las actualizaciones en Aplicación y elige el tema de alto contraste para Ajustes."
-      ]
-    },
-    {
-      "version": "1.7.195",
-      "date": "2026-12-15",
-      "title": "Corrección al abrir Publicar respaldo en Supabase",
-      "items": [
-        "Corrige el error al abrir el diálogo de publicación a Supabase desde Ajustes → Datos usando getEntityScope correctamente."
-      ]
-    },
-    {
-      "version": "1.7.194",
-      "date": "2026-12-15",
-      "title": "Publicar sueldos (día/hora) y préstamos privados en Supabase",
-      "items": [
-        "Desde Publicar respaldo en Supabase ahora puedes incluir sueldos por día/hora y préstamos (capital e interés) en tablas privadas visibles solo para el administrador y cada empleado en Mi Asistencia."
-      ]
-    },
-    {
-      "version": "1.7.193",
-      "date": "2026-12-15",
-      "title": "Gestión de encargados de Mini desde Ajustes",
-      "items": [
-        "Desde Ajustes → Configuración de proyectos ahora puedes listar, dar de alta, revocar y reactivar a los encargados autorizados para usar Mini en la obra activa."
-      ]
-    },
-    {
-      "version": "1.7.192",
-      "date": "2026-12-15",
-      "title": "Publicar respaldo de SA en Supabase",
-      "items": [
-        "Desde Ajustes → Datos ahora puedes publicar el personal (sin sueldos), calendario y cierres de periodo hacia Supabase para actualizar Revisiones, Mini y NFC en un solo paso."
-      ]
-    },
-    {
-      "version": "1.7.191",
-      "date": "2026-12-14",
-      "title": "Importar asistencias confirmadas desde Revisiones",
-      "items": [
-        "Desde la vista diaria de Asistencia puedes consultar los días confirmados en Revisiones, revisar conflictos y periodos cerrados antes de aplicar, e importarlos directamente a SA."
-      ]
-    },
-    {
-      "version": "1.7.190",
-      "date": "2026-12-14",
-      "title": "Obra, cuenta y notificaciones",
-      "items": [
-        "El encabezado destaca la obra activa. En Cuenta encontrarás las transferencias de Mini y la exportación de respaldos.",
-        "La campana reúne los avisos de integración, duplicados, préstamos y actualizaciones por prioridad."
-      ]
-    },
-    {
-      "version": "1.7.189",
-      "date": "2026-12-12",
-      "title": "Panel de edición de asistencia más fluido",
-      "items": [
-        "El panel lateral de edición se desliza al abrir y cerrar sin desplazar la página. Si tienes activado el movimiento reducido, el panel no se anima."
-      ]
-    },
-    {
-      "version": "1.7.188",
-      "date": "2026-12-12",
-      "title": "Deshacer en detalles y acciones masivas de asistencia",
-      "items": [
-        "Deshacer guarda los datos en la obra y fecha originales. Si cambió la cuenta o el registro ya fue modificado, se avisa y se descarta la restauración.",
-        "Guardar cambios en el editor multipuesto permite restaurar los detalles anteriores."
-      ]
-    },
-    {
-      "version": "1.7.187",
-      "date": "2026-12-12",
-      "title": "Deshacer asistencia conserva la obra de origen",
-      "items": [
-        "Al deshacer una marca o eliminación se restauran la obra y los puestos de la asistencia original, incluso si cambió la obra activa."
-      ]
-    },
-    {
-      "version": "1.7.186",
-      "date": "2026-12-12",
-      "title": "Navegación diaria sin saltos",
-      "items": [
-        "Al aparecer y desaparecer la barra flotante, los empleados conservan su posición.",
-        "Al cargar una fecha se muestra el casco de la app en la esquina inferior derecha sin tapar la fecha."
-      ]
-    },
-    {
-      "version": "1.7.185",
-      "date": "2026-12-12",
-      "title": "Fecha y horas en Asistencia",
-      "items": [
-        "Los filtros tienen iconos más visibles y el calendario muestra los siete días sin tapar el mes.",
-        "La barra flotante aparece al ocultarse el selector de horas. La fecha y las horas se animan al cambiar, salvo con movimiento reducido."
-      ]
-    },
-    {
-      "version": "1.7.184",
-      "date": "2026-12-11",
-      "title": "Controles de asistencia más accesibles",
-      "items": [
-        "Se corrigen bordes, alineación y contraste de los controles flotantes, y se facilita llegar a los empleados en móvil.",
-        "Cambiar de fecha conserva la pantalla y muestra un aviso discreto solo al cargar un rango pendiente."
-      ]
-    },
-    {
-      "version": "1.7.183",
-      "date": "2026-12-11",
-      "title": "Desplazamiento adaptativo de Asistencia",
-      "items": [
-        "Las listas diarias grandes de dos columnas en escritorio montan solo las tarjetas cercanas a la zona visible.",
-        "Se conserva la lista completa en móvil y para la navegación por teclado o voz."
-      ]
-    },
-    {
-      "version": "1.7.182",
-      "date": "2026-12-10",
-      "title": "Métricas de asistencia más ágiles",
-      "items": [
-        "La vista diaria reutiliza los cálculos de métricas que no cambian, manteniendo la actualización al modificar registros, jornada, fechas u obra."
-      ]
-    },
-    {
-      "version": "1.7.181",
-      "date": "2026-12-10",
-      "title": "Desplazamiento de Asistencia en escritorio",
-      "items": [
-        "La lista diaria de empleados tiene desplazamiento independiente en pantallas amplias.",
-        "El botón Ir arriba permite volver al comienzo de la lista y de la página, también desde teclado."
-      ]
-    },
-    {
-      "version": "1.7.180",
-      "date": "2026-12-10",
-      "title": "Tarjetas de asistencia sin actualizaciones continuas",
-      "items": [
-        "Consultar las asistencias ya no vuelve a dibujar toda la pantalla por actualizar la fecha de último acceso de los registros. Se conserva la política de retención de datos."
-      ]
-    },
-    {
-      "version": "1.7.178",
-      "date": "2026-12-08",
-      "title": "Navegación y controles de Asistencia",
-      "items": [
-        "El menú actual se activa automáticamente en instalaciones que usaban la navegación clásica.",
-        "Los controles diarios y semanales de Asistencia admiten navegación por teclado y actualizan la fila marcada."
-      ]
-    },
-    {
-      "version": "1.7.177",
-      "date": "2026-12-08",
-      "title": "Botones de reintento más accesibles",
-      "items": [
-        "Cuando una pantalla no logra cargar, el botón de reintento tiene un área de interacción de al menos 44 por 44 píxeles en móvil y escritorio."
-      ]
-    },
-    {
-      "version": "1.7.176",
-      "date": "2026-12-08",
-      "title": "Menos JavaScript al abrir Asistencia",
-      "items": [
-        "Nómina, Préstamos, Reportes, Voz y las herramientas administrativas cargan su código al usarlas.",
-        "La app instalada guarda los módulos necesarios para que las pantallas puedan abrir aun sin conexión."
-      ]
-    },
-    {
-      "version": "1.7.175",
-      "date": "2026-12-08",
-      "title": "Diagnóstico Firebase por cuenta integrado en pre-producción",
-      "items": [
-        "Incorpora desde main (#421) la separación local de observaciones de Firestore por contexto de inicio de sesión y el panel de diagnóstico por cuenta, conservando la arquitectura CSS y las protecciones de pre-producción."
-      ]
-    },
-    {
       "version": "1.7.174",
-      "date": "2026-12-08",
-      "title": "Estilos al abrir pantallas directamente",
+      "date": "2026-12-17",
+      "title": "Perfil de Google y continuidad de sesión",
       "items": [
-        "Duplicados de Personal, el editor y el diálogo NFC, Nueva Obra y la revisión del personal de Mini cargan sus estilos al abrirse, incluso sin conexión.",
-        "El indicador de sincronización mantiene su animación con el registro del ángulo en el nivel raíz de la hoja de estilos."
-      ]
-    },
-    {
-      "version": "1.7.173",
-      "date": "2026-12-07",
-      "title": "Tipografía offline y carga inicial más ligera",
-      "items": [
-        "IBM Plex Sans e IBM Plex Mono se cargan desde la app, incluso sin conexión.",
-        "La app carga primero los estilos de la pantalla principal y solicita los de cada sección cuando se abre. Los estilos diferidos quedan disponibles sin conexión."
+        "El encabezado y Ajustes muestran la foto personalizada de Google. Si Google entrega la silueta azul o el navegador no puede comprobar la imagen, aparecen tus iniciales. También puedes elegir Usar iniciales en Ajustes → Datos.",
+        "Actualiza Firebase y reutiliza el SDK guardado para abrir la aplicación con el perfil local cuando se corta la conexión."
       ]
     },
     {
       "version": "1.7.172",
-      "date": "2026-12-07",
-      "title": "Protección del arranque y los controles",
+      "date": "2026-12-16",
+      "title": "Protección de cambios pendientes al perder la sesión",
       "items": [
-        "El navegador aplica una política más estricta para los scripts de la aplicación. Los controles de asistencia, préstamos, nómina, caja chica y ajustes usan manejadores registrados, y la aplicación instalada conserva el registro del Service Worker.",
-        "En pantallas estrechas, la revisión individual de Mini deja espacio para Guardar selección. En la comparación, la tarjeta reúne la ficha del empleado y muestra juntas las horas de Mini y las que se aplicarán en SA."
+        "Actualiza Firebase y pausa los envíos cuando se interrumpe la sesión. La sincronización se reanuda al verificar la cuenta correspondiente.",
+        "El Centro de sincronización muestra los envíos pendientes y fallidos. Permite reintentar envíos y revisar por día las asistencias antiguas que cumplen las comprobaciones de recuperación.",
+        "Protege los abonos guardados junto con la asistencia. Caja chica conserva los movimientos y sus envíos pendientes, y los avisos distinguen los cambios pendientes de los confirmados."
       ]
     },
     {
       "version": "1.7.171",
-      "date": "2026-12-07",
-      "title": "Reconciliación con respaldo y verificación de cambios",
+      "date": "2026-12-15",
+      "title": "Corrección crítica del almacenamiento local",
       "items": [
-        "Protege los empleados modificados desde otro dispositivo durante la reconciliación, conserva los registros exclusivos de la nube en el respaldo y avisa cuando solo se guardó parte de los empleados."
+        "Restablece IndexedDB como almacenamiento predeterminado incluso en instalaciones vacías y evita confirmar guardados locales fallidos."
       ]
     },
     {
       "version": "1.7.170",
-      "date": "2026-12-07",
-      "title": "Seguridad en pantallas, PWA estable y reconciliación protegida",
+      "date": "2026-12-04",
+      "title": "Preparación de diagnóstico por cuenta",
       "items": [
-        "Refuerza la protección de texto, nombres, notas, respaldos, clima y comprobantes en vistas y diálogos para evitar contenido malicioso o etiquetas visibles por error.",
-        "Reemplaza la herramienta antigua de reconciliación nube ↔ local por un diálogo moderno con respaldo verificado, control de cambios concurrentes y protección contra doble clic.",
-        "Retira módulos en desuso, archivos internos de prueba y referencias obsoletas del Service Worker para entregar una aplicación más liviana y actualizaciones offline confiables."
+        "Se prepara la separación local de las observaciones de Firestore por contexto de inicio de sesión, sin imponer cuotas ni enviar telemetría adicional."
       ]
     },
     {
@@ -939,177 +930,6 @@
         "Selecciona empleados sin filas recortadas y conserva visibles el buscador y los botones, también en pantallas bajas.",
         "Reconoce con iconos y avisos breves los saldos insuficientes, los pagos pausados y el personal fuera de nómina.",
         "El monto y el porcentaje se sincronizan al elegir Todo, Solo interés, escribir una cantidad o mover una barra más compacta; el descuento se actualiza al soltarla."
-      ]
-    },
-    {
-      "version": "1.7.105",
-      "date": "2026-10-24",
-      "title": "Los colores de tu personal en Voz",
-      "items": [
-        "El círculo del empleado usa el color de su posición principal, también al seleccionarlo.",
-        "Solo los empleados desactivados muestran la etiqueta Pausado."
-      ]
-    },
-    {
-      "version": "1.7.104",
-      "date": "2026-10-24",
-      "title": "Empleados más claros en Voz",
-      "items": [
-        "Identifica al empleado por el icono de su posición principal y su estado activo o desactivado.",
-        "El selector de empleados abre sin enfocar el buscador; toca el campo cuando quieras escribir."
-      ]
-    },
-    {
-      "version": "1.7.103",
-      "date": "2026-10-24",
-      "title": "Selección más rápida y descuentos por porcentaje",
-      "items": [
-        "Seleccionar empleados en descuentos y bonificaciones abre más rápido y conserva la lista al marcar personas.",
-        "En préstamos puedes usar el sueldo disponible o elegir un porcentaje con una barra y un campo numérico; la sugerencia inicial es 30 %.",
-        "Antes de aplicar el porcentaje ves cuánto se descuenta y cuánto sueldo queda; la deuda no cobrada sigue pendiente."
-      ]
-    },
-    {
-      "version": "1.7.102",
-      "date": "2026-10-24",
-      "title": "Importes y cálculos seguros en Nómina",
-      "items": [
-        "Otro monto acepta coma decimal y conserva el descuento elegido cuando el campo está vacío o tiene un error.",
-        "Nómina avisa si cambian asistencias, tarifas o configuración y pide actualizar la vista previa antes de exportar o confirmar.",
-        "Actualizar el cálculo conserva la selección de préstamos y evita recuperar resultados anteriores al recibir cambios de otra instancia."
-      ]
-    },
-    {
-      "version": "1.7.101",
-      "date": "2026-10-23",
-      "title": "Equipos completos en Nómina",
-      "items": [
-        "Cambia entre líderes o vuelve a Todos sin que desaparezcan empleados de la nómina.",
-        "Al activar préstamos se conserva el salario calculado de los equipos que no estaban visibles."
-      ]
-    },
-    {
-      "version": "1.7.100",
-      "date": "2026-10-22",
-      "title": "Preparación para detectar obras repetidas",
-      "items": [
-        "Prepara la comparación del personal y de la asistencia de tus obras para reconocer cuando dos obras son en realidad la misma, y para recordar las que descartes.",
-        "Prepara una pantalla para revisar obras repetidas. Todavía no se muestra: la revisión y la fusión llegarán en una próxima versión."
-      ]
-    },
-    {
-      "version": "1.7.99",
-      "date": "2026-10-22",
-      "title": "Voz aprende cómo los llamas",
-      "items": [
-        "Al elegir un empleado, decide si quieres recordar la nueva forma de llamarlo.",
-        "Elige la precisión de las coincidencias automáticas desde la configuración actual de Voz.",
-        "Las coincidencias cercanas siguen pidiendo selección; revisa el préstamo antes de registrarlo."
-      ]
-    },
-    {
-      "version": "1.7.98",
-      "date": "2026-10-22",
-      "title": "Préstamos abre más rápido",
-      "items": [
-        "La pantalla de préstamos calcula los sueldos de riesgo sin copiar repetidamente toda la asistencia.",
-        "Los avisos de riesgo se actualizan al editar asistencias, tarifas o la configuración de nómina.",
-        "El resumen mensual y el historial comparten sus cálculos para evitar trabajo repetido al abrir la pantalla."
-      ]
-    },
-    {
-      "version": "1.7.97",
-      "date": "2026-10-21",
-      "title": "Préstamos más claros y actualización de la aplicación",
-      "items": [
-        "Consulta los gráficos de préstamos por mes y por período también en móvil, y elige el acumulado de todo el historial.",
-        "Actualizar ahora renueva los archivos de la aplicación y reinicia conservando tus datos. En caso de error puedes reintentar.",
-        "Consulta en la ficha de préstamos cuánto lleva ganado cada empleado en el período actual, según su asistencia hasta hoy.",
-        "Distingue el bruto acumulado de la estimación del período completo y consulta las fechas correspondientes."
-      ]
-    },
-    {
-      "version": "1.7.96",
-      "date": "2026-10-21",
-      "title": "Asociaciones de Mini que se recuerdan",
-      "items": [
-        "El aviso de personal recibido en Transferencias directas muestra completo su resumen, también en pantallas pequeñas.",
-        "Las asociaciones hechas al revisar personal de Mini ahora se recuerdan también cuando solo cambia el nombre, y en los empleados repetidos de otros orígenes, para no pedirlas de nuevo al importar asistencia.",
-        "Si en SA hay un empleado activo con el mismo número y un nombre parecido, la lista ofrece «Asociar con…» sin abrir el asistente."
-      ]
-    },
-    {
-      "version": "1.7.95",
-      "date": "2026-10-21",
-      "title": "Revisión de Mini unificada",
-      "items": [
-        "Elige en General la revisión guiada o la comparación con SA, tanto para texto pegado como para Mini conectados.",
-        "Resuelve identidades, duplicados y distribuciones por cargo en la revisión individual sin perder el reporte original.",
-        "Los selectores y las acciones de vincular o registrar personal se acomodan al espacio disponible en escritorio y móvil."
-      ]
-    },
-    {
-      "version": "1.7.94",
-      "date": "2026-10-21",
-      "title": "Tus obras, de un vistazo",
-      "items": [
-        "Abre el menú de obras desde su nombre en el encabezado.",
-        "Consulta empleados, posiciones, préstamos y otros registros por obra.",
-        "Borra obras vacías con confirmación y comprobación de datos antes de guardar."
-      ]
-    },
-    {
-      "version": "1.7.93",
-      "date": "2026-10-21",
-      "title": "Personal de Mini paso a paso",
-      "items": [
-        "Resuelve cada empleado de Mini en pasos: primero qué hacer y luego sólo lo que hace falta.",
-        "Al asociar, ves primero los empleados parecidos y debajo la lista completa por ficha, con pausados.",
-        "Al crear, eliges el puesto con el mismo selector de Personal y puedes usar el sueldo del puesto.",
-        "Recuerda las asociaciones a otra ficha para próximas importaciones de asistencia.",
-        "Cada integración de personal queda como una sola actividad con el número de empleados.",
-        "Todo el personal por revisar aparece en un solo aviso, dividido por Mini y por texto pegado.",
-        "Si resuelves a un empleado repetido en otro Mini o en el texto, también queda resuelto allí.",
-        "Un empleado recordado que ya no existe en SA se puede volver a crear."
-      ]
-    },
-    {
-      "version": "1.7.92",
-      "date": "2026-10-21",
-      "title": "Obras con nombres claros",
-      "items": [
-        "Evita nombres repetidos al crear o renombrar obras.",
-        "Resuelve coincidencias recibidas de la nube sin cambiar los datos de los empleados.",
-        "Retoma los nombres pendientes desde Ajustes → Proyectos."
-      ]
-    },
-    {
-      "version": "1.7.91",
-      "date": "2026-10-21",
-      "title": "Actualizaciones y novedades confiables",
-      "items": [
-        "Vuelve a recibir avisos de actualización y consultar las novedades de cada entrega.",
-        "Importa empleados y salarios diarios desde los reportes de Mini y WhatsApp.",
-        "Mejoras en el historial de préstamos y al restaurar respaldos en otro dispositivo."
-      ]
-    },
-    {
-      "version": "1.7.90",
-      "date": "2026-10-20",
-      "title": "Novedades y actualizaciones a tu ritmo",
-      "items": [
-        "Consulta las mejoras de cada versión desde Ajustes.",
-        "Elige cuándo actualizar sin interrumpir tu trabajo.",
-        "Busca actualizaciones y revisa sus novedades antes de instalarlas."
-      ]
-    },
-    {
-      "version": "1.7.89",
-      "date": "2026-10-20",
-      "title": "Exportaciones a SplitX más completas",
-      "items": [
-        "Exporta empresa, período, días y tarifas por puesto.",
-        "Consulta abonos de préstamos y saldos proyectados por separado."
       ]
     }
   ]

@@ -54,10 +54,20 @@ describe('M3: borrado de comprobantes desde la interfaz', () => {
         jest.restoreAllMocks();
     });
 
+    test.each([undefined,'otra-cuenta'])('aísla el comprobante de %s antes de subirlo',async ownerUid=>{
+        indexedDBService.listReceiptJobs.mockResolvedValue([{
+            ownerUid,txId:'incompatible',originalBlob:new Blob(['test']),userConfirmedAt:111,queueStatus:'confirmed'
+        }]);
+        global.fetch=jest.fn();
+        await uploadPendingReceipts();
+        expect(global.fetch).not.toHaveBeenCalled();
+        expect(indexedDBService.updateReceiptJob).not.toHaveBeenCalled();
+    });
+
     test('movimiento borrado durante la subida: no se resucita y se pide borrar esa versión', async () => {
         resetPettyCash([movement('mov-ui-1')]);
         indexedDBService.listReceiptJobs.mockResolvedValue([{
-            txId: 'mov-ui-1', originalBlob: new Blob([new Uint8Array([0xff, 0xd8, 0xff, 1, 2])], { type: 'image/jpeg' }),
+            ownerUid: UID, txId: 'mov-ui-1', originalBlob: new Blob([new Uint8Array([0xff, 0xd8, 0xff, 1, 2])], { type: 'image/jpeg' }),
             originalSize: 5, userConfirmedAt: 111, queueStatus: 'confirmed', uploadStatus: 'deferred'
         }]);
         indexedDBService.finalizeReceiptBackup.mockResolvedValue(null);   // el registro local ya no existe
@@ -68,10 +78,10 @@ describe('M3: borrado de comprobantes desde la interfaz', () => {
             if (body.action === 'upload') {
                 // El usuario borra el movimiento mientras la subida está en vuelo.
                 state.pettyCash.movements = [];
-                return { ok: true, status: 200, json: async () => ({ ok: true, path: 'b/uid/mov-ui-1/v111-5', receipt: { uploaded_at: '2026-09-28T10:00:00.000Z' } }) };
+                return { ok: true, status: 200, json: async () => ({ ok: true, path: 'firebase-uid-ui/mov-ui-1/v111-5', receipt: { uploaded_at: '2026-09-28T10:00:00.000Z' } }) };
             }
             if (body.action === 'lookup') {
-                return { ok: true, status: 200, json: async () => ({ ok: true, signedUrl: 'signed://x', receipt: { transaction_id: 'mov-ui-1', uploaded_at: '2026-09-28T10:00:00.000Z' } }) };
+                return { ok: true, status: 200, json: async () => ({ ok: true, signedUrl: 'signed://x', receipt: { transaction_id: 'mov-ui-1', storage_path:'firebase-uid-ui/mov-ui-1/v111-5', uploaded_at: '2026-09-28T10:00:00.000Z' } }) };
             }
             return { ok: true, status: 200, json: async () => ({ ok: true, deleted: true }) };
         });

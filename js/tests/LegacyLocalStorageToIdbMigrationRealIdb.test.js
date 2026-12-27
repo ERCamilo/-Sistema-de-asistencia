@@ -12,7 +12,7 @@
  */
 
 import 'fake-indexeddb/auto';
-import { loadApplicationData } from '../modules/services/PersistenceService.js';
+import { loadApplicationData, saveApplicationData } from '../modules/services/PersistenceService.js';
 import { state } from '../modules/core/AppState.js';
 import indexedDBService from '../modules/services/IndexedDBService.js';
 import dataService from '../modules/services/DataService.js';
@@ -90,6 +90,41 @@ describe('Legacy localStorage → REAL IndexedDB migration (public boot path)', 
         Object.assign(state, snap);
         localStorage.clear();
         loadAllSpy.mockRestore();
+    });
+
+    test('fresh IDB stores a synthetic dataset larger than the localStorage quota, including note text', async () => {
+        state.useIndexedDB = undefined;
+        state.isDataLoaded = false;
+        expect(await loadApplicationData()).toBe(false);
+        expect(state.useIndexedDB).toBe(true);
+
+        const blob = legacyBlob();
+        const text = 'x'.repeat(6400);
+        const attendance = {};
+        for (let i = 0; i < 1000; i++) {
+            const date = new Date(Date.UTC(2023, 0, i + 1)).toISOString().slice(0, 10);
+            attendance['emp-legacy-1-' + date] = {
+                employeeId: 'emp-legacy-1', date, present: true, hoursWorked: 8,
+                notes: text, noteUpdatedAt: 100, voiceNoteRequests: [{voiceRequestId: 'req-' + i, voiceActorUid: 'synthetic'}]
+            };
+        }
+        expect(() => localStorage.setItem('asistencia-data', JSON.stringify({ ...blob, attendance })))
+            .toThrow();
+        state.employees = blob.employees.map(e => new Employee(e));
+        state.positions = blob.positions.map(p => new Position(p));
+        state.leaders = [];
+        state.attendance = attendance;
+        const saved = await saveApplicationData({ immediate: true, localOnly: true, skipValidation: true });
+        expect(saved.localOk).toBe(true);
+        expect(localStorage.getItem('asistencia-data')).toBeNull();
+        indexedDBService.db.close();
+        indexedDBService.db = null;
+        indexedDBService.isInitialized = false;
+        const restored = await indexedDBService.loadFullState();
+        expect(Object.keys(restored.attendance)).toHaveLength(1000);
+        for (const [key, record] of Object.entries(attendance)) {
+            expect(restored.attendance[key]).toMatchObject({ notes: record.notes, hoursWorked: 8, voiceNoteRequests: record.voiceNoteRequests });
+        }
     });
 
     test('first boot migrates the seeded blob into the REAL stores and flags migrated-to-idb', async () => {

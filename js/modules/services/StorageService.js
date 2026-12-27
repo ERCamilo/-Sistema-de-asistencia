@@ -48,7 +48,9 @@ export class StorageService {
         } catch (e) {
             console.error(`${icons.get('info')} Error al guardar en localStorage:`, e);
             if (window.debug) window.debug.error(`${icons.get('info')} Error al guardar en localStorage:`, e);
-            Notification.error('Error al guardar datos', 5000);
+            Notification.error(e?.name === 'QuotaExceededError'
+                ? 'Almacenamiento local lleno. El guardado no se confirmó; conserva la aplicación abierta y descarga un respaldo.'
+                : 'Error al guardar datos', 5000);
             return false;
         }
     }
