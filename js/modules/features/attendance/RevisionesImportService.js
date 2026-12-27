@@ -223,7 +223,7 @@ function candidate(item, scope) {
 // El conjunto revisable es estable durante una consulta. Las demás jornadas
 // y los cierres se vuelven a leer y validar al importar.
 export function updateReviewDecisions(plan, changes, projectId) {
-    if (!changes.length) return;
+    if (!changes.length) return [];
     const selected = new Map(changes);
     const changed = new Set();
     const groups = ['conflicts','kept','toApply'];
@@ -234,10 +234,17 @@ export function updateReviewDecisions(plan, changes, projectId) {
         delete item.manual;
     }
     for (const name of groups) plan[name] = plan[name].filter(item => !changed.has(item));
-    const partial = { ...plan, review: [] };
+    const partial = { conflicts: [], kept: [], toApply: [], review: [] };
     for (const item of changed) classify(partial, item, selected.get(item.key), projectId);
-    for (const name of groups) plan[name].sort((a, b) => a.order - b.order);
+    const updates = [];
+    for (const name of groups) {
+        if (!partial[name].length) continue;
+        plan[name].push(...partial[name]);
+        plan[name].sort((a, b) => a.order - b.order);
+        for (const item of partial[name]) updates.push({ item, group: name });
+    }
     plan.touchedDates = [...new Set(plan.toApply.map(item => item.date))].sort();
+    return updates;
 }
 
 export function planRevisionesImport({

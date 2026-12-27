@@ -1,4 +1,4 @@
-import { patchPositions } from './RevisionesPanels.js';
+import { patchPositions, patchDays, proposal, patchSummary } from './RevisionesPanels.js';
 import { updateReviewDecisions } from '../../features/attendance/RevisionesImportService.js';
 import { batchRows, canConfirm, daysOf, groupPositions } from '../../features/attendance/RevisionesWorkspace.js';
 import { formatDay, employeeName } from './RevisionesViewUtils.js';
@@ -26,6 +26,7 @@ export class RevisionesWorkspaceController {
     refresh() {
         const s = this.owner;
         this.days = daysOf(s.rows);
+        this.dayMap = new Map(this.days.map(day => [day.date, day]));
         this.groups = groupPositions(s.plan, s.choices, s.local);
         this.groupMap = new Map(this.groups.map(g => [g.employeeId, g]));
         this.group = this.groupMap.get(this.person) || this.groups[0];
@@ -47,7 +48,7 @@ export class RevisionesWorkspaceController {
         this.group = this.groups.find(g => g.employeeId === id);
         this.view = 'positions';
         this.clearBatch();
-        if (render) this.owner._render();
+        if (render) this.owner._showEmployee();
     }
 
     clearBatch() {
@@ -97,14 +98,29 @@ export class RevisionesWorkspaceController {
         }
         s.confirmed = new Set(revert ? action.before : action.after);
         const changed = action.entries.map(({ key }) => [key, s.choices.get(key)]);
-        updateReviewDecisions(s.plan, changed, s.response.saProjectId);
-        for (const group of ['conflicts', 'kept', 'toApply']) {
-            for (const item of s.plan[group]) s.rowByItem.get(item).group = group;
+        const updates = updateReviewDecisions(s.plan, changed, s.response.saProjectId);
+        const count = group => group === 'toApply' ? 'ready' : group;
+        for (const { item, group } of updates) {
+            const row = s.rowByItem.get(item);
+            const day = this.dayMap.get(item.date);
+            day[count(row.group)]--;
+            day[count(group)]++;
+            row.group = group;
         }
+        // Las fichas y fechas son estables mientras no cambie la consulta.
+        const partial = { review: updates.map(u => u.item), conflicts: updates.filter(u => u.group === 'conflicts').map(u => u.item) };
+        for (const patch of groupPositions(partial, s.choices, s.local)) {
+            const group = this.groupMap.get(patch.employeeId);
+            for (const row of patch.rows) {
+                const current = group.rows.find(r => r.item === row.item);
+                group.pending += Number(row.unresolved) - Number(current.unresolved);
+                Object.assign(current, row);
+            }
+        }
+        for (const date of s.confirmed) if (!canConfirm(this.dayMap.get(date))) s.confirmed.delete(date);
         this.clearBatch();
-        this.refresh();
         s.persist();
-        if (!patchPositions(s, changed)) s._render(focusKey, true);
+        if (!patchPositions(s, changed) && !patchDays(s) && !s._patchList(updates)) s._render(focusKey, true);
     }
 
     choose(key, choice) {
@@ -118,8 +134,23 @@ export class RevisionesWorkspaceController {
         if (!changes.length) return;
         if (!ask) return this.commit(label, changes);
         this.proposal = { label, changes };
-        this.owner._render(null, true);
-        this.owner.modal.element.querySelector('[data-cancel-batch]')?.focus();
+        const root = this.owner.modal.element;
+        const footer = root.querySelector('.rv-footer');
+        this.trigger = document.activeElement;
+        root.querySelector('.modal-body').setAttribute('inert', '');
+        footer.classList.add('rv-proposal');
+        footer.innerHTML = String(proposal(this.proposal));
+        footer.querySelector('[data-cancel-batch]').focus({ preventScroll:true });
+    }
+
+    closeProposal() {
+        const root = this.owner.modal.element;
+        root.querySelector('.modal-body').removeAttribute('inert');
+        root.querySelector('.rv-footer').classList.remove('rv-proposal');
+        this.proposal = null;
+        patchSummary(this.owner);
+        this.trigger?.focus({ preventScroll:true });
+        this.trigger = null;
     }
 
     batch(btn) {
@@ -173,7 +204,7 @@ export class RevisionesWorkspaceController {
         const key = control.dataset.mark;
         if (control.checked) this.marked.add(key);
         else this.marked.delete(key);
-        this.owner._render(null, true);
+        patchPositions(this.owner, []);
     }
 
     handle(btn) {
@@ -194,15 +225,14 @@ export class RevisionesWorkspaceController {
         else if (d.scope || 'resetMarks' in d) {
             this.marked.clear();
             this.mode = d.scope || 'pending';
-            s._render(null, true);
+            patchPositions(s, []);
         } else if (d.cell) this.cell(btn);
         else if (d.batch || 'clearEmployee' in d || 'hints' in d) this.batch(btn);
         else if ('cancelBatch' in d) {
-            this.proposal = null;
-            s._render(null, true);
+            this.closeProposal();
         } else if ('acceptBatch' in d && this.proposal) {
             const { label, changes } = this.proposal;
-            this.proposal = null;
+            this.closeProposal();
             this.commit(label, changes);
         } else if ('undoReview' in d && this.history.length) {
             const step = this.history.pop();

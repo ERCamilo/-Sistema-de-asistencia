@@ -466,3 +466,39 @@ test('un cero explícito frente a horas pide decidir y dos ceros no escriben', a
     expect(modal.plan.unchanged.map(i => i.key)).toEqual([key(3)]);
     expect(modal.plan.toApply).toHaveLength(0);
 });
+
+test('marcar, asignar, editar y confirmar en grupo conservan la tabla y su desplazamiento', async () => {
+    await fixture().open();
+    const render = jest.spyOn(modal, '_render');
+    const scroll = find('.rv-scroll');
+    scroll.scrollTop = 91;
+    scroll.scrollLeft = 32;
+    click('[data-mark="' + key(1) + '"]');
+    click('[data-batch="p"]');
+    click('[data-edit="' + key(2) + '"][data-mode="remote"]');
+    click('[data-whole="q"]');
+    click('[data-save-edit]');
+    click('[data-clear-employee]');
+    click('[data-accept-batch]');
+    expect(find('.rv-scroll')).toBe(scroll);
+    expect([scroll.scrollLeft,scroll.scrollTop]).toEqual([32,91]);
+    expect(find('.modal-body').hasAttribute('inert')).toBe(false);
+    expect(render).not.toHaveBeenCalled();
+    expect(modal.work.group.pending).toBe(3);
+    expect(modal.work.days.map(day => day.conflicts)).toEqual([1,1,1]);
+});
+
+test('una decisión en Jornadas conserva las demás tarjetas y actualiza los contadores', async () => {
+    await fixture().open();
+    tab('list');
+    const other = find('[data-review-key="' + key(3) + '"]');
+    expect(other).toBeTruthy();
+    click('[data-rev-job="' + key(1) + '"][data-position="p"]');
+    expect(find('[data-review-key="' + key(3) + '"]')).toBe(other);
+    expect(find('.sc-stats strong').textContent).toBe('1');
+    tab('days');
+    const day = find('[data-review-date="' + d(3) + '"]');
+    confirm(1);
+    expect(find('[data-review-date="' + d(3) + '"]')).toBe(day);
+    expect(modal.confirmed.has(d(1))).toBe(true);
+});

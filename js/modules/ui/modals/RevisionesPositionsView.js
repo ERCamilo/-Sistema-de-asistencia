@@ -8,7 +8,7 @@ const days = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
 const money = new Intl.NumberFormat('es-DO', { style: 'currency', currency: 'DOP', maximumFractionDigits: 2 });
 const shortHours = (n, extra) => decimal.format(n) + ' h' + (extra ? ' + ' + decimal.format(extra) + ' HE' : '');
 
-function employeeButtons(s, matches) {
+export function employeeButtons(s, matches) {
     const w = s.work;
 
     return matches.length ? matches.map(g => html`<button type="button" data-person="${g.employeeId}"
@@ -19,15 +19,26 @@ function employeeButtons(s, matches) {
 }
 
 function impact(s, group) {
+    if (s.project.rol !== 'admin' || !group.rows.some(r => !r.unresolved && r.choice?.action !== 'local')) return '';
+    return html`<details class="sc-fold" data-impact>
+        <summary>Impacto en nómina · Ver estimación</summary>
+        <div data-estimate></div>
+    </details>`;
+}
+
+export function renderEstimate(s, panel) {
+    const target = panel.querySelector('[data-estimate]');
+    if (target && panel.open && !target.childElementCount) target.innerHTML = String(estimate(s, s.work.group));
+}
+
+function estimate(s, group) {
     if (s.project.rol !== 'admin') return '';
     let cost;
     try { cost = estimatePay(s.local, group, s.project.rol); }
     catch { cost = { missing: true }; }
     if (!cost) return '';
     if (cost.missing) return html`<small>No se pudo calcular el importe. Revisa las tarifas y la configuración.</small>`;
-    return html`<details class="sc-fold" data-impact>
-        <summary>Impacto en nómina · Ver estimación</summary>
-        <div class="sc-stack">
+    return html`<div class="sc-stack">
             <small>Solo ${cost.count} jornadas elegidas en esta tabla. Importe bruto con recargos, antes de bonos y descuentos.</small>
             <div class="sc-list">${cost.breakdown.map(p => html`<p><span>${p.positionName} · ${money.format(p.hourlyRate)}/h</span>
                 <strong>${money.format(p.subtotal)}</strong></p>`)}
@@ -35,8 +46,7 @@ function impact(s, group) {
                 <p>Con la selección <strong>${money.format(cost.proposed)}</strong></p>
                 <p>Diferencia <strong>${cost.delta > 0 ? '+' : ''}${money.format(cost.delta)}</strong></p>
             </div>
-        </div>
-    </details>`;
+        </div>`;
 }
 
 function partsOf(row) {
@@ -121,6 +131,7 @@ export function matrix(s, group, keys = null) {
     const inactive = s.editor ? 'inert' : '';
     const mode = w.marked.size ? 'Marcadas' : w.mode === 'all' ? 'Todas' : 'Pendientes';
     return html`<div class="sc-stack rv-matrix">
+        <div class="sc-stack" data-matrix-tools>
         <div class="sc-split" ${inactive}>
             <div><h3>${employeeName(rows[0].item)}</h3>
                 <small>${rows.length} ${rows.length === 1 ? 'jornada' : 'jornadas'} · ${group.pending} por decidir · HE = horas extra</small></div>
@@ -139,6 +150,7 @@ export function matrix(s, group, keys = null) {
         <small>Elige una tarjeta por fecha o pulsa ↓ para aplicar un puesto a varias jornadas. Toca las horas para repartirlas.</small>
         ${rows.some(r => r.review) ? html`<small class="sc-notice sc-warn">Las diferencias de horas o de puestos ya revisados se resuelven de una en una con ⇄.</small>` : ''}
         ${!jobs.length ? html`<small>Asigna un puesto a esta ficha en SA y vuelve a consultar.</small>` : ''}
+        </div>
         <div class="rv-scroll" tabindex="0" role="region" aria-label="Tabla de puestos por fecha">
             <table class="rv-table" style="--jobs:${jobs.length}" aria-label="Puestos de ${group.employee.name}">
                 <thead ${inactive}><tr><th scope="col">Fecha</th><th scope="col">Horas</th>
@@ -152,10 +164,12 @@ export function matrix(s, group, keys = null) {
                 <tfoot>${totals(group)}</tfoot>
             </table>
         </div>
+        <div data-matrix-bottom class="sc-stack">
         ${s.editor ? '' : html`<div class="sc-inline">
             ${hints.length ? html`<button type="button" data-hints>Aceptar sugerencias · ${hints.length}</button>
                 <small>El borde discontinuo indica una sugerencia de Mini o del historial de SA.</small>` : ''}
         </div>${impact(s, group)}`}
+        </div>
     </div>`;
 }
 

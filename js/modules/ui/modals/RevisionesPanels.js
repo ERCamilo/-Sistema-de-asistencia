@@ -1,7 +1,7 @@
 import { html } from '../../utils/SafeHtml.js';
 import { canConfirm, selectedPlan } from '../../features/attendance/RevisionesWorkspace.js';
 import { formatDay, disabled } from './RevisionesViewUtils.js';
-import { positionsView, matrix } from './RevisionesPositionsView.js';
+import { positionsView, matrix, renderEstimate } from './RevisionesPositionsView.js';
 
 function daysView(s) {
     const days = s.work.days;
@@ -13,7 +13,7 @@ function daysView(s) {
         ${days.map(d => {
             const done = s.confirmed.has(d.date);
             const state = done ? 'Confirmado' : d.blocked ? 'Con bloqueos' : d.conflicts ? 'Por revisar' : d.ready ? 'Resuelto' : 'Sin cambios';
-            return html`<div class="rv-day">
+            return html`<div class="rv-day" data-review-date="${d.date}">
                 <div><strong>${formatDay(d.date)}</strong>
                     <small>${d.total} ${d.total === 1 ? 'recibida' : 'recibidas'} · ${d.ready} para importar</small>
                     ${d.blocked || d.conflicts ? html`<small>${d.conflicts} por decidir · ${d.blocked} ${d.blocked === 1 ? 'bloqueada' : 'bloqueadas'}</small>` : ''}
@@ -39,7 +39,7 @@ function history(s) {
     </div>`;
 }
 
-function proposal({ label, changes }) {
+export function proposal({ label, changes }) {
     return html`<div class="sc-stack">
         <h3>${label}</h3>
         <p>${changes.length === 1 ? 'Se cambiará 1 jornada' : 'Se cambiarán ' + changes.length + ' jornadas'} de este empleado. Las decisiones anteriores se reemplazarán y los días afectados se reabrirán.</p>
@@ -87,7 +87,6 @@ export function saveStatus(s) {
 
 export function workspaceView(s, list, draft) {
     const w = s.work;
-    if (w.proposal) return proposal(w.proposal);
     if (s.editor) return positionsView(s);
     return html`<div class="sc-stack">
         ${progress(s)}
@@ -115,15 +114,18 @@ function footer(s) {
 
 // Conservar el nodo de la tabla, el desplazamiento y las filas sin cambios.
 export function patchPositions(s, changed) {
-    if (s.work.view !== 'positions' || !changed.length) return false;
+    if (s.work.view !== 'positions') return false;
     const root = s.modal.element;
     const current = root.querySelector('.rv-matrix');
     const actions = root.querySelector('.rv-footer');
     if (!current || !actions || current.querySelector('[data-editor]')) return false;
     const group = s.work.group;
-    const offsets = [current.querySelector('.rv-scroll').scrollLeft, current.querySelector('.rv-scroll').scrollTop];
     const keys = new Set(changed.map(([key]) => key));
-    for (const el of current.querySelectorAll('[data-mark]:checked')) keys.add(el.dataset.mark);
+    for (const el of current.querySelectorAll('[data-mark]')) {
+        const marked = s.work.marked.has(el.dataset.mark);
+        el.checked = marked;
+        el.closest('tr').classList.toggle('rv-marked', marked);
+    }
     const temp = document.createElement('template');
     temp.innerHTML = String(matrix(s, group, keys));
     const next = temp.content.firstElementChild;
@@ -132,15 +134,25 @@ export function patchPositions(s, changed) {
     const previous = focused?.dataset?.cell;
     const job = focused?.dataset?.job;
     for (const row of next.querySelectorAll('[data-job-row]')) rows.get(row.dataset.jobRow)?.replaceWith(row);
-    const scroller = current.querySelector('.rv-scroll');
-    for (const section of ['thead','tfoot']) scroller.querySelector(section).replaceWith(next.querySelector(section));
-    next.querySelector('.rv-scroll').replaceWith(scroller);
-    if (current.querySelector('[data-impact]')?.open) next.querySelector('[data-impact]')?.setAttribute('open','');
-    current.replaceWith(next);
-    [scroller.scrollLeft, scroller.scrollTop] = offsets;
-    root.querySelector('.rv-progress').outerHTML = String(progress(s));
-    actions.outerHTML = String(footer(s));
-    for (const el of root.querySelectorAll('[data-person]')) {
+    // No mover la tabla a un fragmento desconectado: se perderían el foco y el scroll.
+    for (const selector of ['[data-matrix-tools]', 'thead']) {
+        current.querySelector(selector).replaceWith(next.querySelector(selector));
+    }
+    const opened = current.querySelector('[data-impact]')?.open;
+    if (changed.length) current.querySelector('tfoot').replaceWith(next.querySelector('tfoot'));
+    const bottom = current.querySelector('[data-matrix-bottom]');
+    const updated = next.querySelector('[data-matrix-bottom]');
+    if (changed.length) bottom.replaceWith(updated);
+    else bottom.firstElementChild.replaceWith(updated.firstElementChild);
+    const panel = current.querySelector('[data-impact]');
+    if (changed.length && opened && panel) {
+        panel.open = true;
+        renderEstimate(s, panel);
+    }
+    if (changed.length) patchSummary(s);
+    const affected = new Set(changed.map(([key]) => key.slice(0, -11)));
+    if (affected.size) for (const el of root.querySelectorAll('[data-person]')) {
+        if (!affected.has(el.dataset.person)) continue;
         const g = s.work.groupMap.get(el.dataset.person);
         if (!g) continue;
         const badge = el.querySelector('.sc-badge');
@@ -149,7 +161,37 @@ export function patchPositions(s, changed) {
         badge.className = 'sc-badge ' + (g.pending ? 'sc-warn' : 'sc-ok');
         badge.textContent = value;
     }
-    if (previous) [...next.querySelectorAll('[data-cell]')].find(el =>
+    if (previous) [...current.querySelectorAll('[data-cell]')].find(el =>
         el.dataset.cell === previous && el.dataset.job === job)?.focus({ preventScroll:true });
+    return true;
+}
+
+export function patchSummary(s) {
+    const root = s.modal.element;
+    root.querySelector('.rv-progress').outerHTML = String(progress(s));
+    const template = document.createElement('template');
+    template.innerHTML = String(footer(s));
+    root.querySelector('.rv-footer').replaceChildren(...template.content.firstElementChild.childNodes);
+}
+
+export function patchDays(s) {
+    if (s.work.view !== 'days') return false;
+    const root = s.modal.element;
+    const template = document.createElement('template');
+    template.innerHTML = String(daysView(s));
+    const buttons = template.content.querySelectorAll('[data-confirm-day]');
+    const active = document.activeElement;
+    const date = active?.dataset?.confirmDay;
+    const days = template.content.querySelectorAll('[data-review-date]');
+    const current = root.querySelectorAll('[data-review-date]');
+    if (days.length !== current.length) return false;
+    root.querySelector('[data-confirm-day]').replaceWith(buttons[0]);
+    days.forEach((day, i) => {
+        if (!current[i].isEqualNode(day)) current[i].replaceWith(day);
+    });
+    patchSummary(s);
+    if (date !== undefined && !active.isConnected) {
+        [...root.querySelectorAll('[data-confirm-day]')].find(b => b.dataset.confirmDay === date)?.focus({ preventScroll:true });
+    }
     return true;
 }

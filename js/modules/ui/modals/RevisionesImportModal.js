@@ -15,7 +15,8 @@ import { editorView, readEditor, handleEditorAction } from './RevisionesAllocati
 
 import { selectedPlan } from '../../features/attendance/RevisionesWorkspace.js';
 import { RevisionesWorkspaceController } from './RevisionesWorkspaceController.js';
-import { workspaceView } from './RevisionesPanels.js';
+import { renderEstimate, employeeButtons, matrix } from './RevisionesPositionsView.js';
+import { workspaceView, patchSummary } from './RevisionesPanels.js';
 import { RevisionesDraftStore, draftIndex } from '../../services/RevisionesDraftStore.js';
 import { offerResume, loadProgress, persistProgress, draftView, cloudProgress } from './RevisionesProgress.js';
 
@@ -145,7 +146,7 @@ function viewRow({ item, group, review }, s) {
         unmatched: 'Revisa la equivalencia de la ficha en Conexiones → Actualizar obra → Personal.',
         skippedRejected: 'Comprueba la decisión y las horas en Revisiones antes de volver a consultar.'
     }[group];
-    return html`<article class="sc-day">
+    return html`<article class="sc-day" data-review-key="${key}">
         <div class="sc-split"><strong>${employeeName(item)}</strong><small>${formatDay(day.fecha)}</small></div>
         <div class="sc-inline"><span class="sc-badge ${group === 'toApply' ? 'sc-ok' : group === 'conflicts' ? 'sc-warn' : ''}">${groups[group]}</span>
             ${group === 'toApply' && item.existing?.deletedAt != null ? html`<span class="sc-badge sc-ok">Se restaurará en SA</span>` : ''}
@@ -238,7 +239,7 @@ function resultView(s) {
     return workspaceView(s, comparisons, draftView);
 }
 
-function comparisons(s) {
+function comparisons(s, controlsOnly = false) {
     const p = s.plan;
     if (s.work.inspect) return html`<div class="sc-stack">
         <button type="button" data-rv-view="positions">← Volver a puestos</button>
@@ -269,7 +270,7 @@ function comparisons(s) {
             <label>Día<select data-date-filter><option value="">Todo el período</option>
                 ${dates.map(date => html`<option value="${date}" ${date === s.dateFilter ? 'selected' : ''}>${formatDay(date)}</option>`)}
             </select></label>
-        </div><div data-queue>${listView(s, rows)}</div>` : ''}
+        </div><div data-queue>${controlsOnly ? '' : listView(s, rows)}</div>` : ''}
 
     </div>`;
 }
@@ -310,19 +311,31 @@ export class RevisionesImportModal {
         el.classList.add('sa-connect-layer');
         this.unsubscribe = this.observe?.(() => this.close());
         offerResume(this);
+        el.addEventListener('toggle', e => {
+            if (e.target.matches('[data-impact]') && e.target.isConnected) renderEstimate(this, e.target);
+        }, true);
         el.addEventListener('input', e => {
             if (this.editor && !this.busy) {
                 this.editor.dirty = true;
                 return readEditor(el, this.editor, e.target);
             }
             if (e.target.matches('[data-search-person]')) {
-                const { value, selectionStart, selectionEnd } = e.target;
-                this.work.search = value;
-                this.work.clearBatch();
-                this._render(null, true);
-                const search = el.querySelector('[data-search-person]');
-                search.focus({ preventScroll: true });
-                search.setSelectionRange(selectionStart, selectionEnd);
+                const w = this.work;
+                w.search = e.target.value;
+                const query = normalizeMiniAttendanceName(w.search);
+                const matches = w.groups.filter(g => normalizeMiniAttendanceName(employeeName(g.rows[0].item)).includes(query));
+                const people = el.querySelector('[data-people]');
+                people.innerHTML = String(employeeButtons(this, matches));
+                const content = people.parentElement.nextElementSibling;
+                if (!matches.includes(w.group)) {
+                    const hint = document.createElement('p');
+                    hint.textContent = matches.length ? 'Elige una ficha de los resultados para ver sus jornadas.' : '';
+                    content?.remove();
+                    people.parentElement.after(hint);
+                } else if (!content?.matches('.rv-matrix')) {
+                    content?.remove();
+                    people.parentElement.insertAdjacentHTML('afterend', String(matrix(this, w.group)));
+                }
                 return;
             }
             if (e.target.matches('[data-rev-search]') && this.plan && !this.busy) {
@@ -363,6 +376,7 @@ export class RevisionesImportModal {
             if (btn.hasAttribute('data-hours-mode')) return this._changeMode(btn.dataset.hoursMode === 'normal');
             if (this.editor && btn.matches('[data-edit], [data-inspect]')) {
                 if (this.editor.dirty && !window.confirm('¿Descartar los cambios sin confirmar de este reparto?')) return;
+                this._closeInset();
                 this.editor = null;
             }
             if (this.editor && btn.matches('[data-even], [data-copy-parts], [data-whole]')) return handleEditorAction(el, this.editor, btn);
@@ -379,20 +393,29 @@ export class RevisionesImportModal {
                     previous: previous?.hoursWorked === item.source.hoursWorked && previous?.overtimeHours === item.source.overtimeHours ? previous : null };
                 this.listTop = el.querySelector('.modal-body').scrollTop;
                 this.tableTop = el.querySelector('.rv-scroll')?.scrollTop || 0;
-                this._render(null, this.work.view === 'positions');
+                this.tableLeft = el.querySelector('.rv-scroll')?.scrollLeft || 0;
+                const row = btn.closest('[data-job-row]');
+                if (row) this._openInset(row, btn);
+                else this._render();
                 readEditor(el, this.editor);
-                el.querySelector('[data-editor]')?.scrollIntoView?.({ block: 'nearest' });
-                el.querySelector('[data-regular], [data-absent]')?.focus();
+                el.querySelector('[data-editor]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+                el.querySelector('[data-regular], [data-absent]')?.focus({ preventScroll:true });
             } else if (btn.matches('[data-save-edit], [data-cancel-edit]') && this.editor) {
                 const key = this.editor.item.key;
                 const save = btn.hasAttribute('data-save-edit');
                 const choice = save && readEditor(el, this.editor);
                 if (save && !choice) return;
+                const trigger = this._closeInset();
                 this.editor = null;
                 if (save) this._choose(key, choice);
-                else this._render(key);
+                else if (!trigger) this._render(key);
                 const table = el.querySelector('.rv-scroll');
-                if (table) table.scrollTop = this.tableTop;
+                if (table) {
+                    table.scrollLeft = this.tableLeft;
+                    table.scrollTop = this.tableTop;
+                    const row = [...table.querySelectorAll('[data-job-row]')].find(r => r.dataset.jobRow === key);
+                    (trigger?.isConnected ? trigger : row?.querySelector('.rv-hours'))?.focus({ preventScroll:true });
+                }
                 el.querySelector('.modal-body').scrollTop = this.listTop;
             } else if (btn.hasAttribute('data-rev-job')) {
                 this._choose(btn.dataset.revJob, { action: 'remote', positionId: btn.dataset.position });
@@ -435,6 +458,80 @@ export class RevisionesImportModal {
     }
 
     close() { this.modal.close(); }
+
+    _showEmployee() {
+        const root = this.modal.element;
+        const people = root.querySelector('[data-people]');
+        if (!people || root.querySelector('[data-search-person]').value !== this.work.search) return this._render();
+        for (const btn of people.querySelectorAll('[data-person]')) {
+            const selected = String(btn.dataset.person === this.work.person);
+            if (btn.getAttribute('aria-pressed') !== selected) btn.setAttribute('aria-pressed', selected);
+        }
+        people.parentElement.nextElementSibling?.remove();
+        people.parentElement.insertAdjacentHTML('afterend', String(matrix(this, this.work.group)));
+    }
+
+    _patchList(updates) {
+        const root = this.modal.element;
+        const queue = root.querySelector('[data-queue]');
+        if (this.work.view !== 'list' || !queue || !updates.length) return false;
+        const body = root.querySelector('.modal-body');
+        const top = body.scrollTop;
+        const active = document.activeElement;
+        const focus = active?.dataset;
+        if (!this.work.inspect) {
+            const temp = document.createElement('template');
+            temp.innerHTML = String(comparisons(this, true));
+            const controls = temp.content.firstElementChild;
+            for (const node of [...queue.parentElement.children]) if (node !== queue) node.remove();
+            controls.querySelector('[data-queue]').remove();
+            queue.before(...controls.children);
+        }
+        if (this.filter && this.filter !== 'extra') queue.innerHTML = String(listView(this));
+        else {
+            const visible = new Map([...queue.querySelectorAll('[data-review-key]')].map(el => [el.dataset.reviewKey, el]));
+            for (const { item } of updates) {
+                const article = visible.get(item.key);
+                if (article) article.outerHTML = String(viewRow(this.rowByItem.get(item), this));
+            }
+        }
+        patchSummary(this);
+        body.scrollTop = top;
+        if (focus && !active.isConnected) {
+            const target = [...queue.querySelectorAll('button')].find(btn =>
+                JSON.stringify(btn.dataset) === JSON.stringify(focus));
+            target?.focus({ preventScroll:true });
+        }
+        return true;
+    }
+
+    _openInset(row, trigger) {
+        const root = this.modal.element;
+        const inset = document.createElement('tr');
+        const cell = inset.insertCell();
+        cell.colSpan = row.cells.length;
+        cell.className = 'rv-inset';
+        cell.innerHTML = String(editorView(this.editor));
+        const footer = root.querySelector('.rv-footer');
+        const actions = cell.querySelector('.sc-actions');
+        const previous = [...footer.childNodes];
+        footer.replaceChildren(...actions.childNodes);
+        actions.remove();
+        const locked = root.querySelectorAll('.rv-range, [data-hours-options], .rv-progress, .rv-people, [data-matrix-tools], thead, [data-matrix-bottom], [data-cell], [data-mark]');
+        for (const node of locked) node.setAttribute('inert', '');
+        row.after(inset);
+        this.inset = { inset, trigger, footer, previous, locked };
+    }
+
+    _closeInset() {
+        if (!this.inset) return;
+        const { inset, trigger, footer, previous, locked } = this.inset;
+        this.inset = null;
+        inset.remove();
+        footer.replaceChildren(...previous);
+        for (const node of locked) node.removeAttribute('inert');
+        return trigger;
+    }
 
     async _changeMode(combine) {
         if (combine === this.combineExtras) return;
@@ -505,7 +602,7 @@ export class RevisionesImportModal {
                 <label>Hasta<input type="date" data-rev-hasta value="${this.hasta}" ${disabled(this.busy)}></label>
                 <button type="button" data-rev-fetch ${disabled(this.busy)}>Consultar días</button>
             </div></details>
-            ${this.plan && !this.busy && !this.preview && !this.editor && !this.included && !this.work.proposal ? html`<div class="sc-stack">
+            ${this.plan && !this.busy && !this.preview && !this.editor && !this.included && !this.work.proposal ? html`<div class="sc-stack" data-hours-options>
                 <div class="sc-switch" role="group" aria-label="Cómo importar las horas">
                     <button type="button" data-hours-mode="normal" aria-pressed="${String(this.combineExtras)}">Todas como normales</button>
                     <button type="button" data-hours-mode="split" aria-pressed="${String(!this.combineExtras)}">Separar extras</button>

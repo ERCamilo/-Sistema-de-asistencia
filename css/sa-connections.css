@@ -128,9 +128,11 @@
 .rv-toolbar { border-bottom: var(--line); padding-bottom: 5px; }
 .rv-toolbar .sc-text { font-size: 13px; }
 .rv-footer small { margin-right: auto; }
+.rv-footer.rv-proposal { display: block; max-height: 48dvh; overflow: auto; }
+.rv-proposal .sc-actions { position: sticky; bottom: 0; background: #191919; }
 .rv-columns { display: grid; grid-template-columns: minmax(164px, 21%) 1fr; align-items: start; gap: 18px; }
 .rv-people { position: sticky; top: 0; }
-.rv-people [data-people] { display: grid; gap: 6px; padding: 4px; overflow: auto; max-height: 47dvh; }
+.rv-people [data-people] { contain: layout paint; display: grid; gap: 6px; padding: 4px; overflow: auto; max-height: 47dvh; }
 .rv-people button { justify-content: space-between; text-align: left; padding: 10px 12px; border-color: transparent; background: #232323; }
 .rv-people small { font-size: 12px; }
 .rv-people button[aria-pressed=true] { background: #1e302a; border-color: var(--mint); }
@@ -138,7 +140,8 @@
 .rv-matrix .sc-switch button { flex: auto; white-space: nowrap; }
 [data-resume-area]:empty, [data-rev-feedback]:empty { display:none; }
 .rv-scroll { scroll-padding: 78px 12px 50px 88px; overflow: auto; max-height: 59dvh; border: var(--line); border-radius: 14px; container-type: inline-size; }
-.rv-scroll:has(.rv-inset) { max-height: none; }
+.rv-wide .modal-body, .rv-scroll { overflow-anchor: none; }
+.sa-connect > .sc-stack[data-hours-options] { animation: none; }
 .rv-table { width: 100%; font-size: 13px; border-collapse: separate; border-spacing: 0; font-variant-numeric: tabular-nums; }
 .rv-table :is(th,td) { text-align: center; padding: 6px; background: #212121; border-bottom: 1px solid #333; }
 .rv-table thead th, .rv-table tfoot td, .rv-table tfoot th { position: sticky; z-index: 2; background: #2b2b2b; }
