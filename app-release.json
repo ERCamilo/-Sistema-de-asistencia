@@ -1,12 +1,20 @@
 {
-  "version": "1.7.239",
+  "version": "1.7.240",
   "changelog": [
     {
-      "version": "1.7.239",
+      "version": "1.7.240",
       "date": "2026-12-26",
       "title": "Respaldo compacto sin pérdida de datos",
       "items": [
         "Nuevo ajuste opcional en Datos: conserva una sola copia de las huellas de nómina repetidas dentro del respaldo descargado. La restauración recupera las huellas originales y comprueba la integridad antes de aplicar cambios. Las versiones antiguas requieren el formato normal. No cambia la base local ni Firebase."
+      ]
+    },
+    {
+      "version": "1.7.239",
+      "date": "2026-12-26",
+      "title": "Cierres de nómina pendientes visibles en el historial",
+      "items": [
+        "El historial combina los cierres confirmados de Firebase con los que se guardaron localmente y aún no se han sincronizado. Identifica envíos pendientes o con error, permite consultar el detalle local sin repetir cobros y conserva los filtros y páginas. Si Firebase no responde, muestra los cierres locales con su estado sin verificar."
       ]
     },
     {
@@ -922,15 +930,6 @@
       "items": [
         "El círculo del empleado usa el color de su posición principal, también al seleccionarlo.",
         "Solo los empleados desactivados muestran la etiqueta Pausado."
-      ]
-    },
-    {
-      "version": "1.7.104",
-      "date": "2026-10-24",
-      "title": "Empleados más claros en Voz",
-      "items": [
-        "Identifica al empleado por el icono de su posición principal y su estado activo o desactivado.",
-        "El selector de empleados abre sin enfocar el buscador; toca el campo cuando quieras escribir."
       ]
     }
   ]

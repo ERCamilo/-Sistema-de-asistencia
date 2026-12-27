@@ -148,3 +148,8 @@ jobs:
         env:
           CHROMIUM_PATH: /usr/bin/google-chrome
         run: npm run test:payroll-history-print
+
+      - name: Pending local payroll history in Chromium
+        env:
+          CHROMIUM_PATH: /usr/bin/google-chrome
+        run: npm run test:payroll-history-pending
