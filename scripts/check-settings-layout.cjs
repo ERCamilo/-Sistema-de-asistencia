@@ -116,8 +116,8 @@ window.draw('general');await refreshDeviceSettingsDiagnostics();window.ready=tru
         assert.ok(deviceStats.includes('1.00 MB (1)'),`Audios reales: ${deviceStats}`);
         assert.ok(!deviceStats.includes('5MB'),`Sin cuota inventada: ${deviceStats}`);
         assert.equal(await page.$eval('[data-settings-sync-card] .stg-value',el=>el.textContent),'Sin sesión');
-        await page.click('[data-settings-action="open-settings-section"][data-value="storage"]');
-        await page.waitForSelector('[data-settings-action="toggle-deduplicated-backup"]', { visible: true });
+        await page.locator('[data-settings-action="open-settings-section"][data-value="storage"]').click();
+        await page.waitForFunction(() => { const p = document.querySelector('[data-settings-panel="storage"]'); return p && !p.hidden && p.querySelector('[data-settings-action="toggle-deduplicated-backup"]'); });
         const compactBackupSwitch = '[data-settings-action="toggle-deduplicated-backup"]';
         const legacyBackupSwitch = '[data-settings-action="toggle-uncompressed-backup"]';
         assert.equal(await page.$eval(compactBackupSwitch,el=>el.getAttribute('aria-checked')),'false');
@@ -128,7 +128,8 @@ window.draw('general');await refreshDeviceSettingsDiagnostics();window.ready=tru
         await page.locator(legacyBackupSwitch).click();
         await page.waitForFunction(selector=>document.querySelector(selector)?.getAttribute('aria-checked')==='false',{},compactBackupSwitch);
 
-        await page.click('[data-settings-panel="storage"] [data-settings-action="settings-back"]');
+        await page.locator('[data-settings-panel="storage"] [data-settings-action="settings-back"]').click();
+        await page.waitForFunction(() => { const h = document.querySelector('[data-settings-hub="data"]'); return h && !h.hidden; });
         await page.evaluate(()=>window.fixtureSetUser({uid:'test-a',email:'ana@example.invalid'}));
         assert.equal(await page.$eval('[data-settings-sync-card] .stg-value',el=>el.textContent),'Error de sincronización');
         assert.ok((await page.$eval('[data-settings-sync-card]',el=>el.textContent)).includes('2 pendientes · 1 con error'));
