@@ -158,3 +158,14 @@ test('sin atajo cuando el nombre no se parece',async()=>{
  model.employees=[emp('e-1','1','Luis Mora')];
  await open();expect(host.querySelector('[data-intake-quick="0"]')).toBeNull();
 });
+
+test('usa el personal duradero que muestra la revisión y envía ambas huellas al aceptar',async()=>{
+ store.readReviewSnapshot=jest.fn().mockResolvedValue({model:{employees:[emp('e-durable','1','Ana')],positions:[]},version:{current:'a',canonical:'b'}});
+ store.accept.mockResolvedValue({result:{mappings:[{miniLocalId:'m-1',saEmployeeId:'e-durable'}]}});
+ await open();
+ expect(store.readReviewSnapshot).toHaveBeenCalledWith(scope,8);
+ expect(host.querySelector('[data-intake-quick]')).not.toBeNull();
+ click('[data-intake-quick]');
+ click('[data-intake-accept]');await tick();await tick();
+ expect(store.accept.mock.calls[0][2].version).toEqual({current:'a',canonical:'b'});
+});

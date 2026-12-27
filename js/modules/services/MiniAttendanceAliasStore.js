@@ -39,18 +39,30 @@ export function normalizeMiniAttendanceAliasScope(scope = {}) {
     };
 }
 
-function identity(scope, rawNumber, rawName) {
+// Excel has a stable source employee ID in its namespace. Its number/name
+// are display snapshots, not lookup keys. Text reports have no such ID.
+function isExcelScope(scope) {
+    try {
+        const source = JSON.parse(scope.sourceId);
+        return Array.isArray(source) && source.length === 3 && source[0] === 'revisiones-excel' &&
+            typeof source[1] === 'string' && !!source[1] && typeof source[2] === 'string' && !!source[2];
+    } catch (_) { return false; }
+}
+
+function identity(scope, rawNumber, rawName, legacy = false) {
     const normalizedScope = normalizeMiniAttendanceAliasScope(scope);
     const sourceNumberNormalized = normalizeMiniAttendanceNumber(rawNumber);
     const sourceNameNormalized = normalizeMiniAttendanceName(rawName);
-    if (!sourceNumberNormalized || !sourceNameNormalized) {
+    const stable = !legacy && isExcelScope(normalizedScope);
+    if (!stable && (!sourceNumberNormalized || !sourceNameNormalized)) {
         throw new TypeError('Alias source number and name are required');
     }
     return {
         ...normalizedScope,
         sourceNumberNormalized,
         sourceNameNormalized,
-        aliasId: encodedTuple([
+        ...(stable ? { stableSourceId: true } : {}),
+        aliasId: stable ? encodedTuple(['mini-alias-excel-v1', normalizedScope.ownerUid, normalizedScope.siteId, normalizedScope.sourceId]) : encodedTuple([
             'mini-alias-v1',
             normalizedScope.ownerUid,
             normalizedScope.siteId,
@@ -79,6 +91,7 @@ export class MiniAttendanceAliasStore {
         this.db = db;
         this.now = now;
         this.auditSequence = 0;
+        this.pendingMutations = new Map();
     }
 
     async _write(alias, eventType, previousTargetEmployeeId = null, actorUid = null) {
@@ -107,10 +120,37 @@ export class MiniAttendanceAliasStore {
         return alias;
     }
 
+    // The next import can open before the previous IndexedDB write completes.
+    // Serialize same-scope mutations and let readers observe the durable result.
+    _mutate(scopeKey, work) {
+        const pending = this.pendingMutations.get(scopeKey);
+        const operation = (pending || Promise.resolve()).catch(() => {}).then(work);
+        this.pendingMutations.set(scopeKey, operation);
+        const clear = () => {
+            if (this.pendingMutations.get(scopeKey) === operation) this.pendingMutations.delete(scopeKey);
+        };
+        operation.then(clear, clear);
+        return operation;
+    }
+
+    async _waitForMutations(scopeKey) {
+        // Mutations added while waiting also belong to the current scope.
+        let pending;
+        while ((pending = this.pendingMutations.get(scopeKey))) {
+            await pending.catch(() => {});
+            if (this.pendingMutations.get(scopeKey) === pending) break;
+        }
+    }
+
     async record(input, options = {}) {
         const key = identity(input.scope, input.rawNumber, input.rawName);
+        return this._mutate(key.scopeKey, () => this._record(key, input, options));
+    }
+
+    async _record(key, input, options) {
         const targetEmployeeId = required(input.targetEmployeeId, 'targetEmployeeId');
-        const existing = await this.db.get(ALIASES, key.aliasId);
+        if (options.beforeWrite) await options.beforeWrite();
+        const existing = await this._readAlias(key, input.scope, input.rawNumber, input.rawName);
         if (existing && existing.targetEmployeeId !== targetEmployeeId &&
             options.allowReplace !== true) {
             throw new MiniAttendanceAliasConflictError(existing, targetEmployeeId);
@@ -118,8 +158,8 @@ export class MiniAttendanceAliasStore {
         const at = this.now();
         const alias = {
             ...key,
-            sourceNumberSnapshot: String(input.rawNumber).trim(),
-            sourceNameSnapshot: String(input.rawName).trim(),
+            sourceNumberSnapshot: String(input.rawNumber ?? "").trim(),
+            sourceNameSnapshot: String(input.rawName ?? "").trim(),
             targetEmployeeId,
             targetNumberSnapshot: input.targetNumberSnapshot ?? null,
             targetNameSnapshot: input.targetNameSnapshot ?? null,
@@ -136,11 +176,17 @@ export class MiniAttendanceAliasStore {
 
     async forget(input, options = {}) {
         const key = identity(input.scope, input.rawNumber, input.rawName);
-        const existing = await this.db.get(ALIASES, key.aliasId);
+        return this._mutate(key.scopeKey, () => this._forget(key, options));
+    }
+
+    async _forget(key, options) {
+        if (options.beforeWrite) await options.beforeWrite();
+        const existing = await this._readAlias(key, key, key.sourceNumberNormalized, key.sourceNameNormalized);
         if (!existing) return null;
         const at = this.now();
         return this._write({
             ...existing,
+            ...(key.stableSourceId ? { ...key, sourceNumberNormalized: existing.sourceNumberNormalized, sourceNameNormalized: existing.sourceNameNormalized } : {}),
             revision: existing.revision + 1,
             active: false,
             updatedAt: at,
@@ -148,16 +194,39 @@ export class MiniAttendanceAliasStore {
         }, 'forgotten', existing.targetEmployeeId, options.actorUid);
     }
 
+    async _readAlias(key, scope, rawNumber, rawName) {
+        const direct = await this.db.get(ALIASES, key.aliasId);
+        if (direct || !key.stableSourceId) return direct;
+        if (typeof this.db.query === 'function') {
+            const legacy = (await this.db.query(ALIASES, 'scopeKey', key.scopeKey))
+                .filter(alias => alias.scopeKey === key.scopeKey && alias.aliasId !== key.aliasId)
+                .sort((a,b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+            // If older variants disagreed, ask again; a newer tombstone stays forgotten.
+            if (legacy.length) {
+                if (!legacy[0].active || legacy[0].tombstonedAt != null) return legacy[0];
+                if (new Set(legacy.filter(a => a.active && a.tombstonedAt == null).map(a => a.targetEmployeeId)).size !== 1) return null;
+                return legacy[0];
+            }
+        }
+        try {
+            const oldKey = identity(scope, rawNumber, rawName, true);
+            const old = await this.db.get(ALIASES, oldKey.aliasId);
+            if (old && old.scopeKey === key.scopeKey) return old;
+        } catch (_) { /* Empty/renamed Excel snapshots are valid for the ID. */ }
+        return null;
+    }
+
     async lookup({ scope, rawNumber, rawName, employees = [] }) {
         const key = identity(scope, rawNumber, rawName);
-        const alias = await this.db.get(ALIASES, key.aliasId);
+        await this._waitForMutations(key.scopeKey);
+        const alias = await this._readAlias(key, scope, rawNumber, rawName);
         if (!alias) return { status: 'missing', alias: null, employee: null };
         if (alias.scopeKey !== key.scopeKey || alias.ownerUid !== key.ownerUid ||
             alias.siteId !== key.siteId || alias.sourceId !== key.sourceId) {
             return { status: 'stale', reason: 'scope_mismatch', alias, employee: null };
         }
-        if (alias.sourceNumberNormalized !== key.sourceNumberNormalized ||
-            alias.sourceNameNormalized !== key.sourceNameNormalized) {
+        if (!key.stableSourceId && (alias.sourceNumberNormalized !== key.sourceNumberNormalized ||
+            alias.sourceNameNormalized !== key.sourceNameNormalized)) {
             return { status: 'stale', reason: 'identity_mismatch', alias, employee: null };
         }
         if (!alias.active || alias.tombstonedAt != null) {
@@ -173,6 +242,7 @@ export class MiniAttendanceAliasStore {
 
     async list(scope, { includeInactive = false } = {}) {
         const normalizedScope = normalizeMiniAttendanceAliasScope(scope);
+        await this._waitForMutations(normalizedScope.scopeKey);
         const aliases = await this.db.query(ALIASES, 'scopeKey', normalizedScope.scopeKey);
         return aliases
             .filter(alias => includeInactive || (alias.active === true && alias.tombstonedAt == null))

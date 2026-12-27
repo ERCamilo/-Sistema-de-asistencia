@@ -129,7 +129,7 @@ function batchFixture(data, otherProject = 'A') {
 test('contrasta el lote completo y permite conservar un abono coherente sin repetirlo', () => {
     const data = batchFixture(fixture());
     const row = diagnoseExtendedProjectData(data, projects).find(issue => issue.kind === 'payments');
-    expect(row.batchReview).toMatchObject({count:2,expected:2,unassigned:1,projectId:'A',problem:''});
+    expect(row.batchReview).toMatchObject({count:2,expected:2,unassigned:1,projectId:'A',problem:'',amountEvidence:'total'});
     expect(planFinancialRecovery(data).employees[0].loans[0].payments).toHaveLength(1);
 });
 
@@ -144,6 +144,64 @@ test.each(['duplicate','missing','amount','voided','other-owner','conflicting-to
     if (reason === 'conflicting-total') second.payrollBatchTotal = 160;
     const before = JSON.stringify(data);
     expect(() => planFinancialRecovery(data)).toThrow(/lote/i);
+    expect(JSON.stringify(data)).toBe(before);
+});
+
+function withAmountEvidence(data) {
+    batchFixture(data);
+    const p = data.employees[0].loans[0].payments[0];
+    p.payrollBatchSnapshot = { id:'batch', total:150, employeeCount:2,
+        employees:[{employeeId:'e',paymentAmount:100},{employeeId:'other',paymentAmount:50}],
+        paymentRefs:[{employeeId:'e',loanId:'l',paymentId:'p'}, {employeeId:'other',loanId:'l2',paymentId:'p2'}]
+    };
+    return data;
+}
+
+test('impide intercambiar importes de empleados sin alterar el total del lote', () => {
+    const data = withAmountEvidence(fixture());
+    expect(planFinancialRecovery(data).employees[0].loans[0].payments[0].amount).toBe(100);
+    expect(diagnoseExtendedProjectData(data, projects).find(r => r.kind === 'payments').batchReview.amountEvidence).toBe('employee');
+    data.employees[0].loans[0].payments[0].amount = 50;
+    data.employees[1].loans[0].payments[0].amount = 100;
+    const before = JSON.stringify(data);
+    expect(() => planFinancialRecovery(data)).toThrow(/importe/i);
+    expect(diagnoseExtendedProjectData(data, projects).find(r => r.kind === 'payments').batchReview.problem).toMatch(/importe/i);
+    expect(JSON.stringify(data)).toBe(before);
+});
+
+test.each([null, '', false, 100.001, -100, undefined])('bloquea un desglose parcial o inválido (%s)', invalid => {
+    const data = withAmountEvidence(fixture());
+    data.employees[0].loans[0].payments[0].payrollBatchSnapshot.employees[0].paymentAmount = invalid;
+    expect(() => planFinancialRecovery(data)).toThrow(/importe/i);
+});
+
+test('contrasta importes por préstamo con la vista previa, incluidos los no seleccionados', () => {
+    const data = fixture();
+    const employee = data.employees[0];
+    const first = employee.loans[0].payments[0];
+    Object.assign(first, {payrollBatchId:'batch',payrollExpectedPaymentCount:2,payrollBatchTotal:150,payrollBatchEmployeeCount:1});
+    employee.loans.push({id:'l2',payments:[{...first,id:'p2',amount:50}]}, {id:'l3',payments:[]});
+    first.payrollBatchSnapshot = {id:'batch', total:150, employeeCount:1,
+        employees:[{employeeId:'e',paymentAmount:150}],
+        paymentRefs:[{employeeId:'e',loanId:'l',paymentId:'p'}, {employeeId:'e',loanId:'l2',paymentId:'p2'}],
+        previewRows:[{_employeeId:'e',_loans:150,_loanDetails:[
+            {loanId:'l',selectedAmount:100},{loanId:'l2',selectedAmount:50},{loanId:'l3',selectedAmount:0}
+        ]},{_employeeId:'without-payments',_loans:0,_loanDetails:[]}]};
+    expect(planFinancialRecovery(data).employees[0].loans[0].payments[0].amount).toBe(100);
+    first.amount = 50;
+    employee.loans[1].payments[0].amount = 100;
+    expect(() => planFinancialRecovery(data)).toThrow(/importe/i);
+});
+
+test('contrasta los abonos con el cierre original incluso si el lote fue alterado coherentemente', () => {
+    const data = linkedFixture();
+    expect(planFinancialRecovery(data).employees[0].loans[0].payments[0].amount).toBe(100);
+    const p = data.employees[0].loans[0].payments[0];
+    p.amount = 125;
+    p.payrollBatchTotal = 125;
+    const before = JSON.stringify(data);
+    expect(() => planFinancialRecovery(data)).toThrow(/importe/i);
+    expect(diagnoseExtendedProjectData(data, projects).find(r => r.kind === 'payments').batchReview.problem).toMatch(/importe/i);
     expect(JSON.stringify(data)).toBe(before);
 });
 
@@ -200,6 +258,20 @@ describe('atomic financial assignment', () => {
         expect(await db.getAll('employees')).toEqual(before);
         expect(await db.getAll('payrollClosures')).toEqual(data.payrollClosures);
         expect(await db.getAll('mainSyncOutbox')).toEqual([]);
+    });
+    test('un intercambio de importes impide modificar empleados, cierres, memoria y outbox', async () => {
+        withAmountEvidence(data);
+        data.employees[0].loans[0].payments[0].amount = 50;
+        data.employees[1].loans[0].payments[0].amount = 100;
+        for (const employee of data.employees) await db.update('employees', employee);
+        stateManager.setState({ employees: data.employees }, { silent: true });
+        const before = await db.getAll('employees');
+        const memory = JSON.stringify(stateManager._state.employees);
+        expect(await applyOwnershipRepair(params())).toMatchObject({status:REPAIR_STATUS.CONFLICT,reason:expect.stringMatching(/importe/i)});
+        expect(await db.getAll('employees')).toEqual(before);
+        expect(await db.getAll('payrollClosures')).toEqual(data.payrollClosures);
+        expect(await db.getAll('mainSyncOutbox')).toEqual([]);
+        expect(JSON.stringify(stateManager._state.employees)).toBe(memory);
     });
     test('conserva el vínculo al reabrir IndexedDB y al repetir la reparación', async () => {
         data = linkedFixture();

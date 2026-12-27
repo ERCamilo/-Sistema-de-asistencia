@@ -1,4 +1,4 @@
-import { payrollOwner, reviewPayrollPayments } from './PayrollPaymentReview.js';
+import { indexPayrollBatchClosures, payrollOwner, reviewPayrollPayments } from './PayrollPaymentReview.js';
 /** Read-only diagnostics. Financial snapshots and embedded plans are never rewritten. */
 import { recoveredClosureSources } from './ProjectFinancialRecovery.js';
 import { isPayrollAdjustmentInstallmentPlan } from '../payroll/PayrollAdjustmentInstallmentPlan.js';
@@ -11,7 +11,7 @@ export function diagnoseExtendedProjectData(data = {}, projects = []) {
     const employeeIds = new Set(employees.map(employee => id(employee.id)).filter(Boolean));
     const issues = [];
     const recovered = recoveredClosureSources(data.payrollClosures);
-    const batches = reviewPayrollPayments(employees, known);
+    const batches = reviewPayrollPayments(employees, known, indexPayrollBatchClosures(data.payrollClosures, recovered));
     const closures = new Map(list(data.payrollClosures).map(closure => [id(closure.id), closure]));
     const ownershipReason = record => !id(record.projectId) ? 'Sin obra asignada'
         : !known.has(id(record.projectId)) ? 'La obra de origen no está disponible' : '';

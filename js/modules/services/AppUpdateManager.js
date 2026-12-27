@@ -1,6 +1,7 @@
 // Release lifecycle. Preparation never saves, activates or reloads the page.
 function createReleaseManager(options) {
     const policy = options.policy;
+    const newsHistory = policy.FULL_CHANGELOG?.[0]?.version === policy.APP_VERSION ? policy.FULL_CHANGELOG : policy.CHANGELOG;
     const key = name => `${options.prefix}:${name}`;
     const read = name => { try { return options.read(key(name)); } catch (_) { return null; } };
     const write = (name, value) => { try { options.write(key(name), value); return true; } catch (_) { return false; } };
@@ -126,7 +127,7 @@ function createReleaseManager(options) {
     const reloadSafely = () => runOperation('reload', async () => {});
     function showNews(manual = false) {
         if (dialogOpen) return;
-        const entries = manual ? policy.CHANGELOG : pendingNews;
+        const entries = manual ? newsHistory : pendingNews;
         if (!entries.length || (!manual && !options.canShow())) return;
         dialogOpen = options.show('news', entries, policy.APP_VERSION, closeNews, apply);
     }
@@ -171,7 +172,7 @@ function createReleaseManager(options) {
             if (pendingSuccess) { flush(); return; }
         }
         if (!seen || !/^\d+\.\d+\.\d+$/.test(seen)) write('lastSeenVersion', policy.APP_VERSION);
-        else pendingNews = policy.getUnseenReleases(seen, policy.CHANGELOG);
+        else pendingNews = policy.getUnseenReleases(seen, newsHistory);
         flush();
     }
     async function performCheck() {

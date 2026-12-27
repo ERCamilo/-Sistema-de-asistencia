@@ -1684,37 +1684,14 @@ body.has-sidebar {
     text-align: center;
 }
 .header-user-pill .header-user-avatar {
-    position: relative;
     width: 36px;
     height: 36px;
-    border-radius: 50%;
     background: #475569;
     color: #fff;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    font-weight: 700;
     font-size: 12px;
-    flex: none;
-    overflow: hidden;
     box-shadow: inset 0 0 0 1px rgba(125, 211, 252, 0.2);
 }
 
-.header-user-initials {
-    line-height: 1;
-}
-
-.header-user-pill .header-user-avatar-img {
-    position: absolute;
-    inset: 0;
-    display: block;
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-    object-position: center;
-    border-radius: inherit;
-    background: #475569;
-}
 .header-user-name {
     font-size: 13px;
     font-weight: 600;
@@ -1722,7 +1699,7 @@ body.has-sidebar {
     white-space: nowrap;
 }
 
-/* Hide the user pill on small screens to save header room */
+/* Compact the account button on small screens. */
 @media (max-width: 640px) {
     .header-user-pill .header-user-name { display: none; }
     .header-user-pill {

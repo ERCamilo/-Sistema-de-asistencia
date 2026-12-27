@@ -95,3 +95,52 @@ export const getDeviceId = () => {
     _tabDeviceId = deviceId;
     return deviceId;
 };
+
+const PERSISTENT_DEVICE_ID_KEY = 'asistencia_persistent_device_id_v1';
+let _memoryPersistentDeviceId = null;
+
+/**
+ * ID estable por navegador/dispositivo (persistido en localStorage).
+ * Funciona incluso sin login y no contiene datos personales.
+ */
+export const getPersistentDeviceId = () => {
+    if (_memoryPersistentDeviceId) return _memoryPersistentDeviceId;
+    try {
+        if (typeof localStorage !== 'undefined') {
+            const existing = localStorage.getItem(PERSISTENT_DEVICE_ID_KEY);
+            if (existing && existing.trim()) {
+                _memoryPersistentDeviceId = existing.trim();
+                return _memoryPersistentDeviceId;
+            }
+            const created = `dev-${randomToken()}`;
+            localStorage.setItem(PERSISTENT_DEVICE_ID_KEY, created);
+            _memoryPersistentDeviceId = created;
+            return created;
+        }
+    } catch (_) {
+        /* localStorage bloqueado o entorno sin DOM */
+    }
+    _memoryPersistentDeviceId = `dev-${randomToken()}`;
+    return _memoryPersistentDeviceId;
+};
+
+/**
+ * Construye metadatos ligeros de origen para obras (`createdBy`) y respaldos (`exportedBy`).
+ */
+export const buildOriginInfo = ({ user = null, deviceId = null } = {}) => {
+    const resolvedDeviceId = deviceId || getPersistentDeviceId();
+    if (user && user.uid) {
+        return {
+            uid: String(user.uid),
+            name: user.displayName ? String(user.displayName) : null,
+            email: user.email ? String(user.email) : null,
+            deviceId: resolvedDeviceId
+        };
+    }
+    return {
+        uid: null,
+        name: 'Sin sesión (local)',
+        email: null,
+        deviceId: resolvedDeviceId
+    };
+};

@@ -23,7 +23,7 @@ describe('ProjectStore — REAL IndexedDB runtime (fake-indexeddb)', () => {
         const store = new ProjectStore({ db: svc });
 
         await svc.init();
-        expect(svc.db.version).toBe(22);
+        expect(svc.db.version).toBe(23);
         expect(Array.from(svc.db.objectStoreNames)).toContain('projects');
 
         const created = await store.create(Project.create({ name: 'Obra Norte' }));

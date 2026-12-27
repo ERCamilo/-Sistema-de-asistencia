@@ -1,3 +1,4 @@
+import { reviewPayrollPayments } from '../modules/features/projects/PayrollPaymentReview.js';
 import {
     buildPayrollLoanSettlementBatch,
     activatePayrollLoanSettlementBatch,
@@ -86,6 +87,20 @@ describe('Payroll loan settlement batches', () => {
         });
         expect(batch.employees[0].loans[0].chargeCount).toBe(2);
         expect(batch.previewRows[0]).not.toHaveProperty('_positionBreakdown');
+    });
+
+    test('la recuperación valida el desglose persistido por el escritor real', () => {
+        const first = employee('emp-1', 'Ana'), second = employee('emp-2', 'Luis');
+        const firstLoan = installmentLoan(first, 1000), secondLoan = installmentLoan(second, 2000);
+        const rows = [payrollRow(first, firstLoan), payrollRow(second, secondLoan),
+            {_employeeId:'without-payments', _loans:0, _loanDetails:[]}];
+        const batch = buildBatch([first, second], rows);
+        applyPayrollLoanSettlementBatch([first, second], batch);
+        const payments = [firstLoan.payments[0], secondLoan.payments[0]];
+        const known = new Set(['A']);
+        expect(reviewPayrollPayments([first, second], known).get(batch.id)).toMatchObject({problem:'', amountEvidence:'loan'});
+        [payments[0].amount, payments[1].amount] = [payments[1].amount, payments[0].amount];
+        expect(reviewPayrollPayments([first, second], known).get(batch.id).problem).toMatch(/importe/i);
     });
 
     test('starts the undo window when the verified batch is activated, not when the modal opened', () => {

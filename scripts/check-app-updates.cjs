@@ -34,10 +34,10 @@ const server=http.createServer((req,res)=>{
   if(rel==='index.html') content=fixture;
   else if(rel==='js/modules/services/PersistenceService.js') content=`export async function saveApplicationData(options){window.saveOptions=options;if(window.saveMode==='fail')throw Error('disk failed');if(window.saveMode==='pending'){window.saving=true;await new Promise(resolve=>window.finishSave=resolve);}return {localOk:true};}`;
   else if(rel==='js/modules/ui/settings/SettingsDraftBar.js') content='export const isSettingsDraftDirty=()=>window.dirty===true;';
-  else if(rel==='app-release.json') content=JSON.stringify(invalid?{}:{version:published?next:current,changelog:published?[entry,...originalManifest.changelog]:originalManifest.changelog});
+  else if(rel==='app-release.json') content=JSON.stringify(invalid?{}:{version:published?next:current,changelog:published?[entry,...originalManifest.changelog].slice(0,100):originalManifest.changelog});
   else { const file=path.resolve(ROOT,rel);if(!file.startsWith(ROOT+path.sep)){res.writeHead(403).end();return;}try{content=fs.readFileSync(file);}catch{res.writeHead(404).end();return;} }
   if(rel==='sw.js')content=content.toString().replace(/const CACHE_VERSION = '[^']*'/,`const CACHE_VERSION = 'update-test-${published?2:1}'`);
-  if(published&&rel==='js/modules/config/AppVersion.js')content=content.toString().replace(`const APP_VERSION = '${current}'`,`const APP_VERSION = '${next}'`).replace('const CHANGELOG = [','const CHANGELOG = ['+JSON.stringify(entry)+',');
+  if(published&&rel==='js/modules/config/AppVersion.js')content=content.toString().replace(`const APP_VERSION = '${current}'`,`const APP_VERSION = '${next}'`).replace('const FULL_CHANGELOG = [','const FULL_CHANGELOG = ['+JSON.stringify(entry)+',');
   res.setHeader('Content-Type',{'.html':'text/html','.js':'text/javascript','.css':'text/css','.json':'application/json','.svg':'image/svg+xml','.png':'image/png'}[path.extname(rel)]||'application/octet-stream');res.setHeader('Cache-Control','no-store');if(slowAssets&&rel==='js/modules/config/AppVersion.js'&&!url.search) setTimeout(()=>res.end(content),5000);else res.end(content);
 });
 server.on('connection',socket=>{sockets.add(socket);socket.once('close',()=>sockets.delete(socket));});

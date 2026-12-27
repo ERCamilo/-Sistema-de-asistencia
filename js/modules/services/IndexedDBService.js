@@ -1,3 +1,4 @@
+import { SA_AUDIT_STORE, pendingSaAudit, buildSaAuditEvent, completeSaAudit } from '../features/audit/SaMutationAudit.js';
 import { generateUUID } from '../utils/Helpers.js';
 import { payrollClosureRestoreOptions, resolveRestoredPayrollClosure } from '../features/payroll/PayrollClosureBackup.js';
 /**
@@ -42,7 +43,7 @@ function isSaveStateOwnedStore(storeName) {
 }
 
 export class IndexedDBService {
-    constructor(dbName = 'attendance-app-db', version = 22) {
+    constructor(dbName = 'attendance-app-db', version = 23) {
         this.dbName = dbName;
         this.version = version;
         this.db = null;
@@ -341,6 +342,13 @@ export class IndexedDBService {
                     inboxStore.createIndex('receivedAt', 'receivedAt', { unique: false });
                 }
 
+
+                // v23: audit events are local-only and survive normal state replacement.
+                if (!db.objectStoreNames.contains(SA_AUDIT_STORE)) {
+                    const audit = db.createObjectStore('saAuditOutbox', { keyPath: 'eventId' });
+                    audit.createIndex('actorProject', ['actor.uid', 'projectId'], { unique: false });
+                    audit.createIndex('actorProjectDelivery', ['actor.uid', 'projectId', 'deliveryTarget'], { unique: false });
+                }
 
                 // Store: progreso y versiones revisadas de consolidación Mini↔Mini (v22).
                 // Vive separado del inbox raw: descartar/recrear un consolidado jamás
@@ -707,6 +715,18 @@ export class IndexedDBService {
             const queue = !!intent;
             const stores = queue ? [storeName, 'mainSyncOutbox'] : [storeName];
             if (intent?.loan) stores.push('employees');
+            const candidates = new Map();
+            if (this.db.objectStoreNames.contains(SA_AUDIT_STORE)) {
+                for (const [name, rows] of [[storeName, records], ['employees', intent?.loan ? intent.employees : []]]) {
+                    if (name !== 'attendance' && name !== 'employees') continue;
+                    for (const row of rows || []) {
+                        const item = pendingSaAudit(name, row);
+                        if (item) candidates.set(`${name}:${name === 'attendance' ? row.key : row.id}`, item);
+                    }
+                }
+                if (candidates.size) stores.push(SA_AUDIT_STORE);
+            }
+            const captured = [];
             const transaction = this.db.transaction(stores, 'readwrite');
             const store = transaction.objectStore(storeName);
             let count = 0;
@@ -714,6 +734,7 @@ export class IndexedDBService {
             transaction.oncomplete = () => {
                 if (queue) intent.committed = true;
                 if (intent?.loan) intent.loan.committed = true;
+                for (const [name, row, item] of captured) completeSaAudit(name, row, item);
                 resolve(count);
             };
             transaction.onerror = () => {
@@ -729,18 +750,24 @@ export class IndexedDBService {
                     for (const record of rows) {
                         const row = this._serializeForIDB(record);
                         byKey.set(row[target.keyPath], row);
-                        if (!plan) { target.put(row); continue; }
+                        const audit = candidates.get(`${target.name}:${row[target.keyPath]}`);
+                        if (!plan && !audit) { target.put(row); continue; }
                         const read = target.get(row[target.keyPath]);
                         read.onsuccess = () => {
                             const old = read.result;
-                            if (!plan.valid() || this._isDatasetEpochStale()
+                            if (plan && (!plan.valid() || this._isDatasetEpochStale()
                                 || Number(old?.updatedAt || 0) > Number(row.updatedAt || 0)
                                 || Number(old?.noteUpdatedAt || 0) > Number(row.noteUpdatedAt || 0)
-                                || (old?.deletedAt && !row.deletedAt && old.deletedAt >= (row.updatedAt || 0))) {
+                                || (old?.deletedAt && !row.deletedAt && old.deletedAt >= (row.updatedAt || 0)))) {
                                 transaction.abort();
                                 return;
                             }
-                            if (old?.recoveryProtected && target.name === 'attendance') row.recoveryProtected = true;
+                            if (plan && old?.recoveryProtected && target.name === 'attendance') row.recoveryProtected = true;
+                            if (audit && !this._isDatasetEpochStale()) {
+                                const event = buildSaAuditEvent(audit, old, row);
+                                if (event) transaction.objectStore(SA_AUDIT_STORE).add(event);
+                                captured.push([target.name, row, audit]);
+                            }
                             target.put(row);
                         };
                     }

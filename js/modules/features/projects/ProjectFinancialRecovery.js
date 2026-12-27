@@ -1,4 +1,4 @@
-import { needsPaymentRecovery, reviewPayrollPayments } from './PayrollPaymentReview.js';
+import { indexPayrollBatchClosures, needsPaymentRecovery, reviewPayrollPayments } from './PayrollPaymentReview.js';
 import { buildPayrollClosureId, validatePayrollClosureForScopedWrite } from '../payroll/PayrollClosure.js';
 
 const id = value => String(value ?? '').trim();
@@ -93,13 +93,7 @@ export function planFinancialRecovery({
     }
     // Original and restored closures represent one settlement. Only the restored
     // identity may be attached to a payment in the destination project.
-    const batchClosures = new Map();
-    for (const closure of [...payrollClosures, ...newClosures]) {
-        const batchId = id(closure.loanSettlementBatchId);
-        if (!batchId || closureMap.has(id(closure.id))) continue;
-        if (!batchClosures.has(batchId)) batchClosures.set(batchId, []);
-        batchClosures.get(batchId).push(closure);
-    }
+    const batchClosures = indexPayrollBatchClosures([...payrollClosures, ...newClosures], closureMap);
     const batches = reviewPayrollPayments(employees, known, batchClosures);
     function verifiedClosure(payment) {
         const candidates = batchClosures.get(id(payment.payrollBatchId)) || [];

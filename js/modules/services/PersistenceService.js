@@ -31,6 +31,7 @@ import { generateUUID, slugify } from '../utils/Helpers.js';
 import { regeneratePettyCashIds } from './PettyCashIdRegen.js';
 import { PettyCashStore } from '../features/pettycash/PettyCashStore.js';
 import { debug } from '../utils/Debug.js';
+import { stageSaAudit, clearSaAuditCandidates } from '../features/audit/SaMutationAudit.js';
 import { stampAttendanceWrite, tombstoneAttendanceWrite } from '../features/attendance/AttendanceRecordWriter.js';
 import { createAttendanceRangeLoader } from './AttendanceRangeLoader.js';
 import { mergeAttendanceRecords } from '../features/attendance/AttendanceMerge.js';
@@ -48,7 +49,7 @@ import { withoutMergedAway } from '../features/employees/EmployeeMergeRegistry.j
 import { Position } from '../features/employees/Position.js';
 import { Leader } from '../features/employees/Leader.js';
 import { Attendance } from '../features/attendance/Attendance.js';
-import { getDemoSeed } from '../data/DemoSeed.js';
+import { getDemoSeed, assertSafeToLoadDemoData } from '../data/DemoSeed.js';
 import { announceDatasetReplaced } from './CrossTabDatasetGuard.js';
 
 // ⚡ Debounce de guardado: colapsa llamadas rápidas en un solo guardado
@@ -826,6 +827,7 @@ let _dataOperationDepth = 0;
 
 /** Bloquea todo guardado implícito (debounce, pagehide) durante un borrado local. */
 export function beginLocalDataWipe() {
+    clearSaAuditCandidates();
     syncFirebaseMirrorDebounced.discard();
     _localDataWipeInProgress = true;
 }
@@ -857,7 +859,10 @@ export function endFullImportIsolation({ commit = false } = {}) {
     if (_fullImportIsolationDepth === 0) {
         const deferred = [...new Set(_fullImportDeferredPositionDeleteIds)];
         _fullImportDeferredPositionDeleteIds = [];
-        if (commit) deferred.forEach(id => enqueueCloudPositionDelete(id));
+        if (commit) {
+            clearSaAuditCandidates();
+            deferred.forEach(id => enqueueCloudPositionDelete(id));
+        }
     }
     _onMutationIsolationReleased();
 }
@@ -1723,6 +1728,15 @@ export async function loadApplicationData() {
 export async function loadDemoDataIntoDB() {
     try {
         console.log('🌱 PersistenceService: Iniciando carga de datos DEMO...');
+        const hasSession = Boolean(globalThis.currentUser?.uid);
+        const existingEmployees = typeof indexedDBService?.getAll === 'function'
+            ? await indexedDBService.getAll('employees').catch(() => [])
+            : (Array.isArray(state?.employees) ? state.employees : []);
+        const existingProjects = typeof indexedDBService?.getAll === 'function'
+            ? await indexedDBService.getAll('projects').catch(() => [])
+            : [];
+        assertSafeToLoadDemoData({ hasSession, existingEmployees, existingProjects });
+
         const seed = getDemoSeed();
         
         // 1. Guardar en IndexedDB limpiando primero
@@ -2628,6 +2642,7 @@ export function swapEmployeeNumbers(idA, idB) {
     const ts = Date.now();
     a.updatedAt = ts; b.updatedAt = ts;
     a._isDirty = true; b._isDirty = true;
+    stageSaAudit('employees', a); stageSaAudit('employees', b);
     return true;
 }
 
@@ -2938,6 +2953,7 @@ export function reassignEmployeeNumber(employeeId, newNumber, opts = {}) {
     emp.updatedAt = Date.now();
     emp._isDirty = true;
 
+    stageSaAudit('employees', emp);
     const tail = opts.allowCollision && state.employees.some(e => sameEmployeeNumber(e.number, newNumber) && e.id !== employeeId)
         ? ' [conflicto temporal — el wizard lo resolverá en el siguiente paso]'
         : '';
