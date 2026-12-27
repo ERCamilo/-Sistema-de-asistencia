@@ -79,9 +79,15 @@ function checkMiniMetadata(release, ref) {
     base = resolve(base);
     const files = runtimeChanges(base, ref, anchor);
     const previous = await snapshot(base, true);
-    const problems = policy.getReleaseErrors(previous, manifest, files.length > 0);
+    const previousPolicy = !MINI && previous ? await loadPolicy(read(canonical, base)) : null;
+    const isLegacyPreWindowBase = !MINI && previous && !previousPolicy?.FULL_CHANGELOG && previous.changelog.length > (candidatePolicy.RELEASE_WINDOW || Infinity);
+    const problems = isLegacyPreWindowBase
+      ? (previousPolicy.getReleaseErrors(null, previous, false).length ? ['No se pudo validar el catálogo de la versión base.'] : [
+          ...(policy.compareVersions(manifest.version, previous.version) <= 0 ? [`Los cambios de la aplicación requieren una versión mayor que ${previous.version}.`] : []),
+          ...(JSON.stringify(manifest.changelog[0].items.map(i => i.trim())) === JSON.stringify(previous.changelog[0].items.map(i => i.trim())) ? ['Añade novedades propias de esta entrega; no reutilices las de la versión anterior.'] : [])
+        ])
+      : policy.getReleaseErrors(previous, manifest, files.length > 0);
     if (!MINI && previous && files.length) {
-      const previousPolicy = await loadPolicy(read(canonical, base));
       const previousHistory = previousPolicy.FULL_CHANGELOG || previousPolicy.CHANGELOG;
       const currentHistory = candidatePolicy.FULL_CHANGELOG || candidatePolicy.CHANGELOG;
       if (previousHistory.some(entry => !currentHistory.some(saved => JSON.stringify(saved) === JSON.stringify(entry)))) {
