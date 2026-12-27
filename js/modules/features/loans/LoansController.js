@@ -29,6 +29,7 @@ import { nextLoanNumber } from './LoanDataBackfill.js';
 import { state, stateManager } from '../../core/AppState.js';
 import { render } from '../../core/RenderManager.js';
 import { html } from '../../utils/SafeHtml.js';
+import { captureOutboxDataset } from '../../services/OutboxOwner.js';
 import { saveApplicationData } from '../../services/PersistenceService.js';
 import { getDateKey } from '../../utils/DateUtils.js';
 import {
@@ -272,6 +273,23 @@ export function setLoanDraftField(field, value) {
     }
 }
 
+// Reintentar el mismo libro en memoria, sin crear un segundo préstamo o abono.
+function persistLedger(emp, {announce}) {
+    const current = captureOutboxDataset();
+    const attempt = async () => {
+        if (!current() || findScopedLoanEmployee(emp.id) !== emp) return;
+        const result = await saveApplicationData({immediate:true,requireLocalSuccess:true,
+            loanEmployeeIds:[emp.id],announce});
+        if (!current() || findScopedLoanEmployee(emp.id) !== emp || result?.localOk !== false) return;
+        window.showConfirm?.({
+            title:'Guardado sin confirmar',
+            message:'La edición sigue en memoria. No cierres la aplicación ni registres el importe otra vez.',
+            confirmText:'Reintentar guardado',cancelText:'Volver',type:'warning',onConfirm:attempt
+        });
+    };
+    return attempt();
+}
+
 function _doCreateLoan(emp) {
     const draft = state.loansLedger.newLoanDraft;
     try {
@@ -282,7 +300,7 @@ function _doCreateLoan(emp) {
         state.loansLedger.newLoanDraft = createEmptyLoanDraft();
         // Toast honesto: lo emite SaveOutcomeNotifier con el resultado REAL.
         // concept escapado: el toast lo renderiza por innerHTML (Notification.render).
-        saveApplicationData({ immediate: true, announce: `Préstamo registrado: ${escapeHTML(loan.concept)}` });
+        persistLedger(emp, {announce: `Préstamo registrado: ${escapeHTML(loan.concept)}`});
         render();
     } catch (err) {
         alertMsg(`❌ ${err.message}`);
@@ -384,7 +402,7 @@ export function submitPayment(loanId) {
         const resolvedDraft = resolveLoanPaymentDraft(loan, state.loansLedger.paymentDraft);
         const payment = recordPayment(emp, loanId, resolvedDraft, { projectScope: captureEntityProjectScope() });
         state.loansLedger.showPaymentFormForLoan = null;
-        saveApplicationData({ immediate: true, announce: `Abono registrado: ${payment.amount.toFixed(2)}` });
+        persistLedger(emp, {announce: `Abono registrado: ${payment.amount.toFixed(2)}`});
         render();
     } catch (err) {
         alertMsg(`❌ ${err.message}`);
@@ -411,7 +429,7 @@ export function settleLoanByFullPayment(loanId) {
             const currentEmp = findScopedLoanEmployee(empId);
             if (!currentEmp) return;
             recordPayment(currentEmp, loanId, { amount: balance, date: getDateKey(new Date()), note: 'Saldo completo' }, { projectScope: captureEntityProjectScope() });
-            saveApplicationData({ immediate: true, announce: 'Préstamo saldado' });
+            saveApplicationData({ immediate: true, loanEmployeeIds:[emp.id], announce: 'Préstamo saldado' });
             render();
         } catch (err) {
             alertMsg(`❌ ${err.message}`);
@@ -443,7 +461,7 @@ export function writeOffLoanWithConfirm(loanId) {
             const currentEmp = findScopedLoanEmployee(empId);
             if (!currentEmp) return;
             writeOffLoan(currentEmp, loanId, null, { projectScope: captureEntityProjectScope() });
-            saveApplicationData({ immediate: true, announce: 'Préstamo anulado' });
+            saveApplicationData({ immediate: true, loanEmployeeIds:[emp.id], announce: 'Préstamo anulado' });
             render();
         } catch (err) {
             alertMsg(`❌ ${err.message}`);
@@ -471,7 +489,7 @@ export function reopenLoanHandler(loanId) {
     if (!emp) return;
     try {
         reopenLoan(emp, loanId, { projectScope: captureEntityProjectScope() });
-        saveApplicationData({ immediate: true, announce: 'Préstamo reactivado' });
+        saveApplicationData({ immediate: true, loanEmployeeIds:[emp.id], announce: 'Préstamo reactivado' });
         render();
     } catch (err) {
         alertMsg(`❌ ${err.message}`);
@@ -495,7 +513,7 @@ export function deleteLoanWithConfirm(loanId) {
             const currentEmp = findScopedLoanEmployee(empId);
             if (!currentEmp) return;
             deleteLoan(currentEmp, loanId, { projectScope: captureEntityProjectScope() });
-            saveApplicationData({ immediate: true, announce: 'Préstamo eliminado' });
+            saveApplicationData({ immediate: true, loanEmployeeIds:[emp.id], announce: 'Préstamo eliminado' });
             render();
         } catch (err) {
             alertMsg(`❌ ${err.message}`);
@@ -524,7 +542,7 @@ export function voidPaymentHandler(loanId, paymentId) {
             const currentEmp = findScopedLoanEmployee(empId);
             if (!currentEmp) return;
             voidPayment(currentEmp, loanId, paymentId, null, { projectScope: captureEntityProjectScope() });
-            saveApplicationData({ immediate: true, announce: 'Abono anulado' });
+            saveApplicationData({ immediate: true, loanEmployeeIds:[emp.id], announce: 'Abono anulado' });
             render();
         } catch (err) {
             alertMsg(`❌ ${err.message}`);
@@ -625,7 +643,7 @@ export function submitRefinance(loanId) {
         const ev = refinanceLoan(emp, loanId, params, { projectScope: captureEntityProjectScope() });
         state.loansLedger.showRefinanceFormForLoan = null;
         saveApplicationData({
-            immediate: true,
+            immediate: true, loanEmployeeIds:[emp.id],
             announce: ev.basis === 'pending'
                 ? 'Nuevo plan de cuotas: el interés pendiente se mantiene'
                 : `Préstamo refinanciado: +${ev.interestAmount.toFixed(2)} de interés`
@@ -651,7 +669,7 @@ export function voidRefinanceHandler(loanId, refinId) {
             const currentEmp = findScopedLoanEmployee(empId);
             if (!currentEmp) return;
             voidRefinancing(currentEmp, loanId, refinId, null, { projectScope: captureEntityProjectScope() });
-            saveApplicationData({ immediate: true, announce: 'Refinanciamiento anulado' });
+            saveApplicationData({ immediate: true, loanEmployeeIds:[emp.id], announce: 'Refinanciamiento anulado' });
             render();
         } catch (err) {
             alertMsg(`❌ ${err.message}`);
@@ -698,7 +716,7 @@ export function resolveDupKeepBoth(loanIdA, loanIdB) {
     }
     try {
         resolveDuplicateAsDistinct(emp, loanIdA, loanIdB);
-        saveApplicationData({ immediate: true, announce: 'Duplicado resuelto: son préstamos distintos' });
+        saveApplicationData({ immediate: true, loanEmployeeIds:[emp.id], announce: 'Duplicado resuelto: son préstamos distintos' });
         render();
     } catch (err) {
         alertMsg(`❌ ${err.message}`);
@@ -731,7 +749,7 @@ export function resolveDupDeleteLoan(loanId) {
         onConfirm: () => {
             try {
                 resolveDuplicateByDeleting(emp, loanId);
-                saveApplicationData({ immediate: true, announce: 'Duplicado eliminado' });
+                saveApplicationData({ immediate: true, loanEmployeeIds:[emp.id], announce: 'Duplicado eliminado' });
                 render();
             } catch (err) {
                 alertMsg(`❌ ${err.message}`);

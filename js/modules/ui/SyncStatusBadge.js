@@ -145,6 +145,9 @@ export function renderSyncStatusBadge(opts = {}) {
         return badgeHtml('error', 'Error de sync', extra, compact);
     }
 
+    if (opts.unknown) return badgeHtml('warning','Estado sin verificar','',compact);
+    if (opts.failed || opts.unassigned) return badgeHtml('warning','Requiere revisión','',compact);
+    if (opts.pending) return badgeHtml('pending','Pendiente de envío','',compact);
     if (lastSyncedAt === null) {
         return badgeHtml('pending', 'Aún no sincronizado', '', compact);
     }
@@ -163,11 +166,12 @@ let _activeInterval = null;
 let _activeClickHandler = null;
 const UPDATE_INTERVAL_MS = 5000;
 
-function _refreshAllBadges({ getAuth, getOnline, getUploadPaused, compact }) {
+function _refreshAllBadges({ getAuth, getOnline, getUploadPaused, getQueue, compact }) {
     if (typeof document === 'undefined') return;
     const badges = document.querySelectorAll('[data-role="sync-badge"]');
     if (badges.length === 0) return;
     const baseOpts = {
+        ...getQueue?.(),
         lastSyncedAt:    SyncStatus.getLastSyncedAt(),
         hasError:        SyncStatus.hasError(),
         isSyncing:       typeof SyncStatus.isSyncing === 'function' ? SyncStatus.isSyncing() : false,

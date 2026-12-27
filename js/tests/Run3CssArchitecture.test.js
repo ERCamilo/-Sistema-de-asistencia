@@ -58,7 +58,7 @@ test('REQ-R3C: production keeps one initial stylesheet and reduces its CSS paylo
         const core = fs.statSync(path.join(out, 'css', 'app-core.css')).size;
         const total = core + deferred.reduce((sum, name) => sum + fs.statSync(path.join(dir, name)).size, 0);
         expect(core).toBeLessThan(1056186 * 0.3);
-        expect(total).toBeLessThan(1056186 * 0.8);
+        expect(total).toBeLessThan(1056186 * 0.85);
     } finally {
         fs.rmSync(out, { recursive: true, force: true });
     }

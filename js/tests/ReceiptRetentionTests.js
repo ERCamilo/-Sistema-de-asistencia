@@ -57,7 +57,9 @@ testRunner.addSuite("Comprobantes — conservación del original + cascada al bo
     },
 
     "uploadPendingReceipts verifica la recuperación antes de liberar el original"() {
-        const block = UI_SRC.match(/export async function uploadPendingReceipts[\s\S]{0,6000}?\n\}/);
+        testRunner.assert(/export async function uploadPendingReceipts[\s\S]{0,450}uploadConfirmedReceipts/.test(UI_SRC),
+            'el punto de entrada debe delegar en la subida verificada');
+        const block = UI_SRC.match(/async function uploadConfirmedReceipts[\s\S]{0,7000}?\n\}/);
         testRunner.assert(!!block, 'uploadPendingReceipts debe existir');
         const uploadAt = block[0].indexOf('uploadReceiptBackup');
         const lookupAt = block[0].indexOf('lookupReceiptBackup', uploadAt);

@@ -49,12 +49,21 @@ describe('Ajustes: selector real de ayuda y controlador', () => {
     });
 });
 
-test('Datos: dos errores de avatar terminan en respaldo local sin nuevas URLs remotas', () => {
-    const ctx=context({settings:settings(),snapshots:[]});ctx.currentUser={uid:'account',displayName:'Ana Perez',email:'a@example.invalid',photoURL:'https://lh3.googleusercontent.com/missing.png'};
+test('Datos: usa el perfil de Google y conserva las iniciales si falla la foto', () => {
+    const ctx = context({ settings: settings(), snapshots: [] });
+    ctx.currentUser = {
+        uid: 'account',
+        email: 'a@example.invalid',
+        photoURL: 'https://lh3.googleusercontent.com/missing.png',
+        providerData: [{ providerId: 'google.com', displayName: 'Ana Perez' }]
+    };
     const root=document.createElement('div');document.body.append(root);DOMDiff.apply(root,SettingsDataTab(ctx));
     const img=root.querySelector('.stg-user-card img');
     expect(img.hasAttribute('onerror')).toBe(false);
     img.dispatchEvent(new Event('error'));
+    expect(img.src).toBe('https://lh3.googleusercontent.com/missing.png');
+    expect(root.querySelector('.stg-user-card-name').textContent).toBe('Ana Perez');
+    // A CORS or image failure leaves the initials without retrying an unchecked URL.
     img.dispatchEvent(new Event('error'));
     expect(root.querySelector('.stg-user-card img')).toBeNull();
     DOMDiff.apply(root,SettingsDataTab(ctx));

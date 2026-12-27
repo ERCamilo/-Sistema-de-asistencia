@@ -63,7 +63,7 @@ describe('MiniAttendanceImportModal — Conectados vs Pegar texto slice', () => 
         document.body.replaceChildren();
     });
 
-    test('initial UI offers the choice between Conectados and Pegar texto', () => {
+    test('initial UI offers Texto, Documento and Conectados', () => {
         const modal = new MiniAttendanceImportModal({
             proposedDate: '2026-09-06',
             importMode: 'paste'
@@ -80,7 +80,7 @@ describe('MiniAttendanceImportModal — Conectados vs Pegar texto slice', () => 
         expect(pasteBtn.classList.contains('is-active')).toBe(true);
         expect(connectedBtn.classList.contains('is-active')).toBe(false);
         expect([...modeTabs.querySelectorAll('[data-mini-mode]')].map(btn => btn.dataset.miniMode))
-            .toEqual(['paste', 'connected']);
+            .toEqual(['paste', 'document', 'connected']);
         expect(host.querySelector('.mini-import-content-gutter')).not.toBeNull();
 
         // Pegar texto view is visible by default

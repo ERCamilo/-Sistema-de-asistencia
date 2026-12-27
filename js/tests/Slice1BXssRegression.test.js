@@ -133,10 +133,10 @@ describe('Slice 1B — Cierre XSS en Vistas Principales y Fallback (REQ-R1B-01 .
         };
         DOMDiff.apply(host, Header({ companyName: 'Constructora', activeTab: 'attendance' }));
         assertNoInjectedXss(host, {
-            allowImgSelector: '.header-p2p-app-icon, .header-user-avatar-img, .header-logo > img[src="./icon.svg"]',
+            allowImgSelector: '.header-p2p-app-icon, .account-avatar-photo, .header-logo > img[src="./icon.svg"]',
             allowOnAttrs: [['onerror', 'this.remove()']]
         });
-        expect(host.querySelector('.header-user-avatar-img')?.getAttribute('src'))
+        expect(host.querySelector('.account-avatar-photo')?.getAttribute('src'))
             .toBe('https://lh3.googleusercontent.com/photo.jpg');
     });
 
