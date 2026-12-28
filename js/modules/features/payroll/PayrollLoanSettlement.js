@@ -14,6 +14,7 @@ import { isProjectsEnabled } from '../../config/FeatureFlags.js';
 import { captureEntityProjectScope, entityInScope } from '../projects/EntityProjectScope.js';
 import {
     buildBatchFingerprintMap,
+    hasPayrollFingerprintConflict,
     resolvePaymentPreviewFingerprint
 } from './PayrollFingerprintDedup.js';
 
@@ -415,6 +416,9 @@ function preflightPayrollBatch(employees, batch) {
                 money(existing.amount) !== money(item.amount) || !sameChargeKeys) {
                 throw new Error(`Conflicto de identidad en el pago de ${item.concept}`);
             }
+            if (hasPayrollFingerprintConflict(existing, batchHeaderFingerprints)) {
+                throw new Error(`La huella de Nómina del pago de ${item.concept} es contradictoria`);
+            }
             const existingFingerprint = resolvePaymentPreviewFingerprint(existing, batchHeaderFingerprints);
             const sameBatch = text(existing.payrollBatchId) === text(batch.id) &&
                 existingFingerprint === batch.previewFingerprint;
@@ -685,6 +689,8 @@ export function listPayrollLoanSettlementBatches(employees, {
         const snapshotEntry = linked.find(({ payment }) => payment.payrollBatchSnapshot);
         const header = snapshotEntry?.payment.payrollBatchSnapshot;
         const metadata = linked[0].payment;
+        const fingerprintConflict = linked.some(({ payment }) => hasPayrollFingerprintConflict(payment, batchHeaderFingerprints))
+            ? 'La huella de Nómina del lote es contradictoria' : null;
         const snapshot = header ? clone(header) : {
             id,
             projectId: snapshotEntry?.payment.payrollProjectId || metadata.payrollProjectId || null,
@@ -730,7 +736,7 @@ export function listPayrollLoanSettlementBatches(employees, {
         } catch (error) {
             lineageConflict = error.message;
         }
-        const incomplete = expectedCount === 0 || missingPaymentCount > 0 || !!lineageConflict;
+        const incomplete = expectedCount === 0 || missingPaymentCount > 0 || !!lineageConflict || !!fingerprintConflict;
         const voided = !incomplete && leaves.length > 0 &&
             leaves.every(({ payment }) => payment.voided === true);
         const voidedPayment = voided
@@ -743,6 +749,7 @@ export function listPayrollLoanSettlementBatches(employees, {
             projectId: snapshot.projectId || metadata.payrollProjectId || null,
             incomplete,
             ...(lineageConflict ? { lineageConflict } : {}),
+            ...(fingerprintConflict ? { fingerprintConflict, previewFingerprint: '' } : {}),
             missingPaymentCount,
             voided,
             voidedAt: voidedPayment ? Number(voidedPayment.voidedAt || voidedPayment.updatedAt || 0) : null,
@@ -763,7 +770,7 @@ export function findPayrollLoanSettlementBatch(employees, filters = {}) {
 
 export function getClosedPayrollPreviewRows(employees, periodStart, periodEnd) {
     const batch = findPayrollLoanSettlementBatch(employees, { periodStart, periodEnd });
-    if (!batch || batch.voided || !Array.isArray(batch.previewRows)) return null;
+    if (!batch || batch.voided || batch.fingerprintConflict || !Array.isArray(batch.previewRows)) return null;
     return clone(batch.previewRows);
 }
 
@@ -777,7 +784,7 @@ export function undoPayrollLoanSettlementBatch(employees, batchId, {
         assertTandaBBlockedWhenScoped('PayrollLoanSettlement.undoPayrollLoanSettlementBatch');
     }
     if (batch.incomplete) {
-        throw new Error(batch.lineageConflict || 'El lote está incompleto y todavía se está sincronizando');
+        throw new Error(batch.lineageConflict || batch.fingerprintConflict || 'El lote está incompleto y todavía se está sincronizando');
     }
     if (batch.voided) {
         throw new Error('El lote ya fue anulado y no se puede deshacer nuevamente');

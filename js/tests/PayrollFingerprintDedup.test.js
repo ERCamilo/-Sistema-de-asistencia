@@ -60,13 +60,13 @@ describe('PayrollFingerprintDedup (#527 Part B)', () => {
         }
     });
 
-    test('never drops a sibling fingerprint whose content differs from the header', () => {
+    test('never compacts any sibling in a batch whose fingerprints contradict each other', () => {
         const { employees } = makeBatchEmployees(3);
         employees[2].loans[0].payments[0].payrollPreviewFingerprint = '{"different":true}';
         const result = deduplicatePayrollFingerprintsInEmployees(employees);
 
-        expect(result.deduplicatedCount).toBe(1);
-        expect(result.employees[1].loans[0].payments[0].payrollPreviewFingerprint).toBeNull();
+        expect(result.deduplicatedCount).toBe(0);
+        expect(result.employees).toEqual(employees);
         expect(result.employees[2].loans[0].payments[0].payrollPreviewFingerprint).toBe('{"different":true}');
     });
 
@@ -78,4 +78,48 @@ describe('PayrollFingerprintDedup (#527 Part B)', () => {
         expect(resolvePaymentPreviewFingerprint(deduped.employees[0].loans[0].payments[0], map)).toBe(canonicalFp);
         expect(resolvePaymentPreviewFingerprint(deduped.employees[2].loans[0].payments[0], map)).toBe(canonicalFp);
     });
+});
+
+test('una referencia explícitamente cruzada no hidrata ni adopta la huella ajena', () => {
+    const { employees, batchId, canonicalFp } = makeBatchEmployees(3);
+    const sibling = employees[1].loans[0].payments[0];
+    sibling.payrollPreviewFingerprint = null;
+    sibling.payrollPreviewFingerprintRef = 'OTHER';
+    employees.push({id:'foreign',loans:[{id:'foreign-loan',payments:[{
+        id:'foreign-pay',source:'payroll',payrollBatchId:'OTHER',payrollPreviewFingerprint:canonicalFp
+    }]}]});
+    const map=buildBatchFingerprintMap(employees);
+    expect(resolvePaymentPreviewFingerprint(sibling,map)).toBe('');
+    const hydrated=hydratePayrollFingerprintsInEmployees(employees);
+    expect(hydrated.employees[1].loans[0].payments[0]).toEqual(sibling);
+    expect(deduplicatePayrollFingerprintsInEmployees(employees).employees).toEqual(employees);
+    expect(resolvePaymentPreviewFingerprint(employees[3].loans[0].payments[0],map)).toBe(canonicalFp);
+    expect(batchId).not.toBe('OTHER');
+});
+
+test('cabeceras contradictorias no seleccionan primera huella ni cambian datos al compactar o hidratar', () => {
+    const {employees, canonicalFp} = makeBatchEmployees(3);
+    const sibling = employees[1].loans[0].payments[0];
+    sibling.payrollPreviewFingerprint=null;
+    sibling.payrollPreviewFingerprintRef=sibling.payrollBatchId;
+    employees[2].loans[0].payments[0].payrollPreviewFingerprint='otra huella';
+    for(const rows of [employees,[...employees].reverse()]) {
+        expect(resolvePaymentPreviewFingerprint(sibling,buildBatchFingerprintMap(rows))).toBe('');
+        expect(deduplicatePayrollFingerprintsInEmployees(rows).employees).toEqual(rows);
+        expect(hydratePayrollFingerprintsInEmployees(rows).employees).toEqual(rows);
+    }
+    expect(employees[0].loans[0].payments[0].payrollPreviewFingerprint).toBe(canonicalFp);
+});
+
+test('huella directa incompatible con snapshot y snapshot de otro lote no se pueden resolver', () => {
+    const {employees, canonicalFp} = makeBatchEmployees(2);
+    const header=employees[0].loans[0].payments[0];
+    for(const snapshot of [
+        {...header.payrollBatchSnapshot,previewFingerprint:'otra'},
+        {...header.payrollBatchSnapshot,id:'OTHER',previewFingerprint:canonicalFp}
+    ]) {
+        header.payrollBatchSnapshot=snapshot;
+        expect(resolvePaymentPreviewFingerprint(header,buildBatchFingerprintMap(employees))).toBe('');
+        expect(deduplicatePayrollFingerprintsInEmployees(employees).employees).toEqual(employees);
+    }
 });
