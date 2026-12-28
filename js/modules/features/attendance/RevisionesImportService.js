@@ -3,6 +3,7 @@ import { captureAttendancePositionAssignments } from '../employees/EmployeePosit
 import { state, stateManager, invalidateEmployeeStats, buildAttendanceIndex } from '../../core/AppState.js';
 import { saveApplicationData } from '../../services/PersistenceService.js';
 import { stampAttendanceWrite, attendanceNoteFields } from './AttendanceRecordWriter.js';
+import { wasEmployeeActiveOnDate } from '../../utils/DateUtils.js';
 import { entityInScope } from '../projects/EntityProjectScope.js';
 
 const stamp = row => JSON.stringify(row ?? null);
@@ -169,7 +170,7 @@ function classify(plan, item, decision, projectId) {
     // Una jornada eliminada puede conservar horas históricas, pero ya no aporta horas a SA.
     const active = existing && existing.deletedAt == null;
     const zero = active && existing.hoursWorked === 0 && (existing.overtimeHours ?? 0) === 0;
-    if ((!active || zero) && !item.needsPosition) return plan.toApply.push(item);
+    if (!item.missingMark && (!active || zero) && !item.needsPosition) return plan.toApply.push(item);
     plan.review.push(item);
     item.source = record;
     if (decision?.action === 'local') return plan.kept.push(item);
@@ -247,6 +248,34 @@ export function updateReviewDecisions(plan, changes, projectId) {
     return updates;
 }
 
+// Una consulta completa devuelve decisiones, no una cuadrícula de todas las fichas.
+// Una fila local sin contraparte es una propuesta para comparar, nunca una decisión remota.
+const missingMark = Symbol('sin marca recibida');
+export function comparisonDays(local, response) {
+    const { dias, desde, hasta } = response;
+    if (response.since != null || (response.filas != null && response.filas !== dias.length)) {
+        throw new Error('La consulta de Revisiones está incompleta. Vuelve a consultar el intervalo completo.');
+    }
+    const covered = new Set(dias.map(d => idOf(d.origenEmployeeId || d.saEmployeeId) + '-' + d.fecha));
+    const employees = new Map(local.employees.filter(e => e.deletedAt == null && entityInScope(e, local.scope))
+        .map(e => [idOf(e), e]));
+    const missing = [];
+    for (const key of Object.keys(local.attendance)) {
+        const fecha = key.slice(-10);
+        if (fecha < desde || fecha > hasta || key.at(-11) !== '-' || covered.has(key) || !validDate(fecha)) continue;
+        const id = key.slice(0, -11);
+        const employee = employees.get(id);
+        const row = local.attendance[key];
+        if (!employee || !row?.present || row.deletedAt != null || !entityInScope(row, local.scope) ||
+            (row.employeeId && idOf(row.employeeId) !== id) || (row.date && row.date !== fecha)) continue;
+        // No pasar la asistencia al helper: la marca de SA no prueba que la ficha estaba activa.
+        if (!wasEmployeeActiveOnDate(employee, fecha)) continue;
+        missing.push({ [missingMark]: true, estado:'sin_marca', origenEmployeeId:id, fecha,
+            ausencia:true, horasNormales:0, horasExtraAutorizadas:0 });
+    }
+    return dias.concat(missing.sort((a,b) => a.fecha.localeCompare(b.fecha) || a.origenEmployeeId.localeCompare(b.origenEmployeeId)));
+}
+
 export function planRevisionesImport({
     days = [], cierres = [], localClosures = [], employees = [], positions = [], attendance = {},
     scope = null, reviewProjectId = null, decisions = new Map(), combineExtras = false
@@ -262,8 +291,8 @@ export function planRevisionesImport({
         const employeeId = String(day?.origenEmployeeId || day?.saEmployeeId || '').trim();
         const key = employeeId + '-' + date;
         const employee = employeeById.get(employeeId);
-        const item = { day, employee, employeeId, key, date, order };
-        if (!validDate(date) || !employeeId || !statuses.has(day?.estado) || (day.estado === 'rechazado' && day.ausencia !== true)) {
+        const item = { day, employee, employeeId, key, date, order, missingMark: day?.[missingMark] === true };
+        if (!validDate(date) || !employeeId || (!item.missingMark && !statuses.has(day?.estado)) || (day.estado === 'rechazado' && day.ausencia !== true)) {
             plan.skippedRejected.push(item);
             continue;
         }
@@ -286,7 +315,7 @@ export function planRevisionesImport({
         item.record = candidate(item, scope);
         const active = existing && existing.deletedAt == null;
         const ignoreZero = active ? existing.hoursWorked === 0 && !existing.overtimeHours : !day.ausencia;
-        if (item.record && !item.record.present && ignoreZero) {
+        if (!item.missingMark && item.record && !item.record.present && ignoreZero) {
             plan.unchanged.push(item);
             continue;
         }
@@ -356,8 +385,13 @@ export async function applyRevisionesImportPlan(plan, { now = Date.now(), deps =
     function commit(rollback) {
         io.batchSetState(() => {
             for (const write of writes) {
-                if (!rollback) attendance[write.key] = write.record;
-                else if (attendance[write.key] === write.record) {
+                if (!rollback) {
+                    attendance[write.key] = write.record;
+                    // AppState copia el valor asignado y devuelve un proxy. Comparar
+                    // la instancia realmente instalada, sin revertir ediciones posteriores.
+                    write.installed = attendance[write.key];
+                    write.installedStamp = stamp(write.installed);
+                } else if (attendance[write.key] === write.installed && stamp(write.installed) === write.installedStamp) {
                     if (write.existing) attendance[write.key] = write.existing;
                     else delete attendance[write.key];
                 }

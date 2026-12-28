@@ -7,7 +7,7 @@ import { ensureAttendanceRange } from '../../services/PersistenceService.js';
 import { saApiClient } from '../../services/SaApiClient.js';
 import { requireConnection } from '../../services/SaLinkReview.js';
 import {
-    applyRevisionesImportPlan, comparisonState, dailyComparison, planRevisionesImport, validDate
+    applyRevisionesImportPlan, comparisonDays, comparisonState, dailyComparison, planRevisionesImport, validDate
 } from '../../features/attendance/RevisionesImportService.js';
 
 import { id, hours, formatDay, disabled, employeeName, duration, jobLabel, applyReviewColors } from './RevisionesViewUtils.js';
@@ -47,6 +47,7 @@ function sumHours(rows, field) {
 
 function differences(item) {
     const { existing: a, record: b, needsPosition } = item;
+    if (item.missingMark) return ['Sin marca recibida'];
     const reasons = [];
     if (a?.deletedAt != null) reasons.push('Eliminada en SA');
     else if (a) {
@@ -101,14 +102,15 @@ function decisionRow(item, choice) {
         const note = local ? existing?.notes : day.nota;
         return html`<button type="button" data-rev-choice="${key}" data-value="${value}" aria-pressed="${String(active)}"
             class="rv-source">
-            ${positionWatermark(shown, jobs, local)}
+            ${!local && item.missingMark ? '' : positionWatermark(shown, jobs, local)}
             <span class="sc-kicker">${local ? 'SA' : 'Revisiones'} ${active ? '✓' : ''}</span>
-            ${recordView(shown, jobs)}
+            ${!local && item.missingMark ? html`<strong>Marcar ausencia · 0 h</strong>` : recordView(shown, jobs)}
             ${note ? html`<small>${note}</small>` : ''}
             ${local && !existing ? html`<small>Omitir jornada</small>` : ''}
         </button>`;
     }
     return html`<div class="sc-inline">${differences({ ...item, record: source, resolved: !!record.selectedPosition || item.manual || action === 'local' }).map(label => html`<span class="sc-badge sc-warn">${label}</span>`)}</div>
+        ${item.missingMark ? html`<p>Revisiones no devolvió una marca confirmada. Si la revisión sigue pendiente, deja esta jornada pendiente. Elegir ausencia reemplazará las horas de SA al importar.</p>` : ''}
         <div class="sc-compare" role="group" aria-label="Elegir asistencia de ${employeeName(item)}">${card(true)}${card(false)}</div>
         ${needsPosition ? html`<p>${mini ? 'Mini indicó ' + mini + '. ' : ''}${jobs.length
             ? 'Elige un puesto para todas las horas de Revisiones o repártelas.'
@@ -166,7 +168,7 @@ function matches(row, s) {
     const { item, group } = row;
     if (s.work.inspect && s.work.inspect !== item.key) return false;
     if (s.included && s.confirmed.size && !s.confirmed.has(item.date)) return false;
-    if (s.filter === 'extra' ? !excluded(item) : s.filter === 'job' ? group !== 'conflicts' || !item.needsPosition :
+    if (s.filter === 'missing' ? !item.missingMark : s.filter === 'extra' ? !excluded(item) : s.filter === 'job' ? group !== 'conflicts' || !item.needsPosition :
         s.filter && s.filter !== group) return false;
     if (s.dateFilter && s.dateFilter !== item.date) return false;
     const term = normalizeMiniAttendanceName(s.query);
@@ -197,6 +199,7 @@ function preview(s) {
     const notes = p.toApply.filter(i => i.notesOnly).length;
     const restored = changed.filter(i => i.existing?.deletedAt != null).length;
     const absences = changed.filter(i => !i.record.present).length;
+    const missing = changed.filter(i => i.missingMark && !i.record.present);
     return html`<div class="sc-stack">
         <h3>Confirmar importación</h3>
         <strong>${s.combineExtras ? 'Extras autorizadas sumadas a normales' : 'Normales y extras autorizadas por separado'}</strong>
@@ -214,6 +217,7 @@ function preview(s) {
             <p>Horas normales <strong>${sumHours(changed, 'hoursWorked')}</strong></p>
             <p>Extras autorizadas <strong>${sumHours(changed, 'overtimeHours')}</strong></p>
         </div>
+        ${missing.length ? html`<p class="sc-notice sc-warn">Asistencias que pasarán a ausencia por falta de marca · ${missing.length}. Comprueba las fechas en «Ver jornadas incluidas».</p>` : ''}
         ${omitted ? html`<p class="sc-notice sc-warn">Quedan fuera ${duration(omitted)} de extras sin autorizar de estas jornadas.</p>` : ''}
         <p>${p.conflicts.length} por decidir · ${p.kept.length} conservadas en SA. Esas jornadas no se modificarán.</p>
         <button type="button" data-included>Ver jornadas incluidas</button>
@@ -239,10 +243,11 @@ function comparisons(s, controlsOnly = false) {
         <button type="button" data-rv-view="positions">← Volver a puestos</button>
         <div data-queue>${listView(s)}</div></div>`;
     const rows = s.rows;
+    const missing = rows.filter(r => r.item.missingMark);
     const extra = rows.filter(r => excluded(r.item));
     const excludedHours = extra.reduce((sum, r) => sum + Math.round(excluded(r.item) * 100), 0) / 100;
     const counts = Object.entries(groups).map(([key, label]) => [key, label, p[key].length]);
-    counts.push(['job','Puesto por confirmar', p.conflicts.filter(item => item.needsPosition).length], ['extra','Extras sin autorizar',extra.length]);
+    counts.push(['missing','Sin marca recibida',missing.length], ['job','Puesto por confirmar', p.conflicts.filter(item => item.needsPosition).length], ['extra','Extras sin autorizar',extra.length]);
     const dates = [...new Set(rows.map(r => r.item.date))].sort();
     const blocked = p.blockedClosed.length + p.unmatched.length + p.skippedRejected.length;
     return html`<div class="sc-stack">
@@ -255,6 +260,7 @@ function comparisons(s, controlsOnly = false) {
         </div>
         ${blocked || p.kept.length ? html`<small>${p.blockedClosed.length} cerradas · ${p.unmatched.length} sin ficha · ${p.skippedRejected.length} inválidas o sin aprobación · ${p.kept.length} conservadas</small>` : ''}
         ${extra.length ? html`<button type="button" class="sc-warn" data-extra>Ver ${extra.length} con extras sin autorizar · ${duration(excludedHours)}</button>` : ''}
+        ${missing.length ? html`<small class="sc-notice sc-warn">Asistencias de SA sin marca recibida · ${missing.length}. Comprueba si siguen pendientes en Revisiones antes de elegir ausencia.</small>` : ''}
         <small>Solo se reciben jornadas revisadas. Las pendientes o con un cálculo posterior se revisan en Revisiones.</small>
         ${rows.length ? html`<label>Buscar empleado<input type="search" data-rev-search placeholder="Nombre o número de ficha" value="${s.query}"></label>
         <div class="sc-stack">
@@ -589,6 +595,7 @@ export class RevisionesImportModal {
         this.page = 0;
         this.rows = [];
         this.rowByItem = null;
+        this.compared = null;
         this.response = this.plan = this.local = this.signature = this.daily = null;
         this.message = this.error = '';
     }
@@ -673,7 +680,7 @@ export class RevisionesImportModal {
         this.plan = planRevisionesImport({
             ...this.local, combineExtras: this.combineExtras, cierres: this.response.cierres, decisions: this.choices,
             reviewProjectId: this.response.saProjectId,
-            days: this._remaining(this.response.dias)
+            days: this._remaining(this.compared)
         });
         this.rows = queue(this.plan);
         this.rowByItem = new Map(this.rows.map(row => [row.item, row]));
@@ -697,15 +704,13 @@ export class RevisionesImportModal {
         }
         // SA puede haber liberado meses históricos de la memoria. Recuperarlos
         // antes de comparar y otra vez antes de guardar evita tratarlos como altas.
-        if (result.dias.length) {
-            this.assertCurrent();
-            try {
-                await this.ensureRange(desde, hasta);
-            } catch {
-                throw new Error('No se pudo comprobar el historial de SA. Revisa la conexión y vuelve a consultar.');
-            }
-            this.assertCurrent();
+        this.assertCurrent();
+        try {
+            await this.ensureRange(desde, hasta);
+        } catch {
+            throw new Error('No se pudo comprobar el historial de SA. Revisa la conexión y vuelve a consultar.');
         }
+        this.assertCurrent();
         return result;
     }
 
@@ -734,8 +739,9 @@ export class RevisionesImportModal {
             if (this.signal.aborted) return;
             this.response = response;
             this.local = local;
-            this.signature = comparisonState(local, response.dias);
-            this.daily = dailyComparison(local, response.dias);
+            this.compared = comparisonDays(local, response);
+            this.signature = comparisonState(local, this.compared);
+            this.daily = dailyComparison(local, this.compared);
             this._plan();
             await loadProgress(this);
             if (this.signal.aborted) return;
@@ -754,7 +760,8 @@ export class RevisionesImportModal {
             const remote = await this._fetch();
             const local = await this.readCurrent();
             if (this.signal.aborted) return;
-            const remaining = this._remaining(remote.dias);
+            const compared = comparisonDays(local, remote);
+            const remaining = this._remaining(compared);
             const changed = remote.huella !== this.response.huella || comparisonState(local, remaining) !== this.signature ||
                 JSON.stringify(remote.cierres) !== JSON.stringify(this.response.cierres) ||
                 JSON.stringify(remote.dias) !== JSON.stringify(this.response.dias);
@@ -766,6 +773,7 @@ export class RevisionesImportModal {
             }
             this.local = local;
             this.response = remote;
+            this.compared = compared;
             this._plan();
             this.assertCurrent();
             const picked = selectedPlan(this.plan, dates);
@@ -774,7 +782,7 @@ export class RevisionesImportModal {
             const pending = this.plan.conflicts.length;
             const more = pending || picked.toApply.length < this.plan.toApply.length;
             const excluded = new Set([...this.imported, ...picked.toApply.map(item => item.key)]);
-            const pendingSignature = more ? comparisonState(local, this._remaining(remote.dias, excluded)) : null;
+            const pendingSignature = more ? comparisonState(local, this._remaining(compared, excluded)) : null;
             const result = await this.apply(picked);
             this.onApplied?.(result);
             if (this.signal.aborted) return;

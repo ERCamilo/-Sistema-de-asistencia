@@ -537,3 +537,34 @@ test('diagnóstico bajo demanda termina sin datos de la ficha ni cambios en el b
         jest.useRealTimers();
     }
 });
+
+test('la falta de marca impide confirmar ese día y se conserva al importar los demás', async () => {
+    const f = fixture();
+    f.local.employees.push({id:'b', active:true, name:'Otro', number:'010', positions:['p']});
+    f.local.attendance['b-' + d(1)] = {present:true, hoursWorked:7, overtimeHours:1};
+    await f.open();
+    cell(1,'p'); cell(2,'q');
+    tab('days');
+    expect(find('[data-confirm-day="' + d(1) + '"]')).toBeNull();
+    confirm(2);
+    await modal._handleApply();
+    expect(f.apply.mock.calls[0][0].toApply.map(i=>i.key)).toEqual([key(2)]);
+    expect(modal.plan.conflicts.filter(i=>i.missingMark).map(i=>i.key)).toEqual(['b-' + d(1)]);
+    expect(f.local.attendance['b-' + d(1)].hoursWorked).toBe(7);
+});
+
+test('no reutiliza una ausencia del borrador cuando llega la marca de Revisiones', async () => {
+    const f = fixture();
+    f.local.attendance[key(4)] = {present:true, hoursWorked:8, overtimeHours:0};
+    await f.open();
+    modal._choose(key(4), {action:'remote'});
+    await modal.persist();
+    await f.open();
+    expect(modal.choices.get(key(4))).toEqual({action:'remote'});
+    f.response.dias.push({...f.response.dias[0], fecha:d(4), horasNormales:6});
+    await f.open();
+    expect(modal.choices.has(key(4))).toBe(false);
+    const current = modal.plan.conflicts.find(i => i.key === key(4));
+    expect(current.source).toMatchObject({present:true,hoursWorked:6});
+    expect(current.missingMark).toBe(false);
+});

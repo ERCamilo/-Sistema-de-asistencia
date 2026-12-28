@@ -139,6 +139,16 @@ async function checkMatrix(page, click, wait, capture) {
     await click('.rv-range summary');
     await click('[data-rev-fetch]');
     await wait('[data-hints]');
+    // El segundo lote omite las dos asistencias recién guardadas.
+    await click('[data-rv-view="list"]');
+    await page.select('[data-filter]', 'missing');
+    assert.equal(await page.$$eval('[data-queue] article', rows=>rows.length), 2);
+    const noMark = '[data-rev-choice="A-2026-02-10"][data-value="remote"]';
+    assert.match(await page.$eval(noMark, el=>el.innerText), /Marcar ausencia/);
+    await click(noMark);
+    assert.equal(await page.evaluate(()=>window.stateFixture.attendance['A-2026-02-10'].hoursWorked),8);
+    await click('[data-undo-review]');
+    await click('[data-rv-view="positions"]');
     const hoursBtn='[data-edit="A-2026-02-07"].rv-hours';
     assert.equal(await page.$eval(hoursBtn,el=>el.textContent.trim()),'10 h');
     await click('[data-hours-mode="split"]');
