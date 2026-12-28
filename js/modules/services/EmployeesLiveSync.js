@@ -40,7 +40,7 @@ export const EmployeesLiveSync = {
      * @returns {boolean} true si se creó una suscripción (o ya había una),
      *   false si los argumentos no eran válidos.
      */
-    start({ subscribe, onApply } = {}) {
+    start({ subscribe, onApply, onConflict } = {}) {
         if (typeof subscribe !== 'function' || typeof onApply !== 'function') {
             return false;
         }
@@ -49,6 +49,7 @@ export const EmployeesLiveSync = {
             return true;
         }
 
+        let notifiedConflict = null;
         try {
             _unsubscribe = subscribe((employees) => {
                 // Activar guard para que la siguiente escritura no rebote.
@@ -57,8 +58,16 @@ export const EmployeesLiveSync = {
                         window._isApplyingRemoteData = true;
                     }
                     onApply(employees);
+                    notifiedConflict = null;
                 } catch (e) {
                     console.error('❌ EmployeesLiveSync.onApply error:', e);
+                    if (e?.reason === 'payroll-consolidation-conflict' && typeof onConflict === 'function') {
+                        const signature = e.reason + ':' + (e.employeeId || '');
+                        if (signature !== notifiedConflict) {
+                            notifiedConflict = signature;
+                            try { onConflict(e); } catch (notificationError) { console.warn('No se pudo notificar el conflicto de préstamos:', notificationError); }
+                        }
+                    }
                 } finally {
                     // Devolver flag a false tras un margen — alineado con el
                     // listener parent del mirror sync.

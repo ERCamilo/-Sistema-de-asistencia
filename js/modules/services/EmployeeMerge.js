@@ -24,6 +24,7 @@ import { normalizeEmployeePhoto } from '../features/employees/Employee.js';
  * No muta los inputs. Útil para read-modify-write antes de saveOne.
  */
 
+import { assertNoConcurrentPayrollConversion } from '../features/loans/LoanPaymentLineage.js';
 import { generateUUID } from '../utils/Helpers.js';
 import { fingerprintId } from './RecordKey.js';
 import { mergeTombstoneMaps, tombstoneSetFor, TOMBSTONE_FIELDS } from './NestedTombstones.js';
@@ -275,6 +276,7 @@ export function mergeEmployees(server, local) {
     if (!server) return employeeWithValidAdjustmentPlans(local);
     if (!local) return employeeWithValidAdjustmentPlans(server);
 
+    assertNoConcurrentPayrollConversion(server, local);
     const winnerSide = pickNewerScalar(server, local);
     const winner = winnerSide === 'server' ? server : local;
     const loser  = winnerSide === 'server' ? local : server;

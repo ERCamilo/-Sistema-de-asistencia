@@ -148,6 +148,7 @@ self.SW_PRECACHE_MANIFEST = [
     "./js/modules/features/loans/LoanFlowChart.js",
     "./js/modules/features/loans/LoanHistoryPanel.js",
     "./js/modules/features/loans/LoanPayPeriods.js",
+    "./js/modules/features/loans/LoanPaymentLineage.js",
     "./js/modules/features/loans/LoanPaymentPlan.js",
     "./js/modules/features/loans/LoanPortfolio.js",
     "./js/modules/features/loans/LoanPortfolioList.js",

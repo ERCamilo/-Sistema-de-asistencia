@@ -136,3 +136,50 @@ test('catálogo público mantiene 100 entregas sin autorizar borrar el historial
     const result=check();assert.equal(result.status,0,result.stderr);
     release(next,history.slice(0,-1));rejected(check(),/historial publicado/);
 }));
+
+test('selección local explícita de preproducción conserva su historial divergente sin relajar main', () => fixture(({ dir, git, write, release, commit }) => {
+  const mainRelease = { ...newer, items: ['Entrega exclusiva de main.'] };
+  const preprodRelease = { ...newer, items: ['Entrega exclusiva de preproducción.'] };
+  release(mainRelease, [older]);
+  const main = commit(); git('update-ref', 'refs/remotes/origin/main', main);
+  git('checkout', '-qb', 'candidate', 'base');
+  release(preprodRelease, [older]);
+  const preprod = commit(); git('update-ref', 'refs/remotes/origin/pre-produccion', preprod);
+  release({ ...newer, version: '1.11.0' }, [preprodRelease, older]);
+  write('index.html', '<main>Candidato de preproducción</main>');
+  const candidate = commit();
+  const checkTarget = (target, extra = []) => {
+    const env = { ...process.env }; delete env.SA_RELEASE_TARGET;
+    if (target !== undefined) env.SA_RELEASE_TARGET = target;
+    return spawnSync(process.execPath, [cli, '--root', dir, '--check', '--release', '--head', candidate, ...extra], { encoding: 'utf8', env });
+  };
+  rejected(checkTarget(), /historial/);
+  const accepted = checkTarget('pre-produccion'); assert.equal(accepted.status, 0, accepted.stderr);
+  rejected(checkTarget('pre-produccion', ['--base', main]), /historial/);
+  rejected(checkTarget('desconocida'), /destino|SA_RELEASE_TARGET/);
+  git('update-ref', 'refs/remotes/origin/pre-produccion', main);
+  rejected(checkTarget('pre-produccion'), /ancestro|preproducción|pre-produccion/);
+  git('update-ref', '-d', 'refs/remotes/origin/pre-produccion');
+  rejected(checkTarget('pre-produccion'), /pre-produccion/);
+}));
+
+test('pre-push valida el SHA remoto real de main y preproducción aun con destino local indicado', () => fixture(({ dir, git, write, release, commit }) => {
+  const mainRelease = { ...newer, items: ['Entrega de main.'] };
+  const preprodRelease = { ...newer, items: ['Entrega de preproducción.'] };
+  release(mainRelease, [older]);
+  const main = commit(); git('update-ref', 'refs/remotes/origin/main', main);
+  git('checkout', '-qb', 'candidate', 'base');
+  release(preprodRelease, [older]);
+  const preprod = commit(); git('update-ref', 'refs/remotes/origin/pre-produccion', preprod);
+  release({ ...newer, version: '1.11.0' }, [preprodRelease, older]);
+  write('index.html', '<main>Hotfix</main>'); const candidate = commit();
+  const hook = path.join(root, '.githooks/pre-push');
+  write('scripts/release-manifest.cjs', 'process.argv.splice(2,0,"--root",'+JSON.stringify(dir)+');require('+JSON.stringify(cli)+');');
+  const push = (target, base, localTarget) => spawnSync('sh', [hook], {
+    cwd: dir, encoding: 'utf8', env: { ...process.env, SA_RELEASE_TARGET: localTarget },
+    input: 'refs/heads/candidate '+candidate+' refs/heads/'+target+' '+base+'\n'
+  });
+  rejected(push('main', main, 'pre-produccion'), /historial/);
+  const direct = push('pre-produccion', preprod, 'main'); assert.equal(direct.status, 0, direct.stderr);
+  const draft = push('hotfix/candidate', '0'.repeat(40), 'pre-produccion'); assert.equal(draft.status, 0, draft.stderr);
+}));
