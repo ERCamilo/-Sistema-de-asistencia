@@ -13,6 +13,7 @@ const cents = value => {
 };
 const structural = payment => payment?.voided === true && payment.voidReason === 'consolidation-undone';
 const retired = payment => payment?.voided === true && payment.voidReason === 'consolidation-restored';
+const cancelledPayment = payment => payment?.voided === true && !structural(payment) && !retired(payment);
 const identity = ({ employee, loan, payment }) => key(employee.id, loan.id, payment.id);
 const problem = () => new Error('Revisa el linaje de los abonos de la consolidación: hay partes faltantes o contradictorias.');
 
@@ -40,12 +41,13 @@ export function buildLoanPaymentLineage(entries) {
         if (matches.length !== 1) throw problem();
         return matches[0];
     }
-    function resolve(root) {
+    function resolve(root, onVisit = () => {}) {
         const seen = new Set();
         function visit(entry, ancestors = []) {
             const k = identity(entry);
             if (![entry.employee.id, entry.loan.id, entry.payment.id].every(value => id(value).trim()) || seen.has(k) || exact.get(k)?.length !== 1 || ancestors.length >= 100) throw problem();
             seen.add(k);
+            onVisit(entry);
             const p = entry.payment;
             const parts = (children.get(k) || []).filter(child => !retired(child.payment));
             if (!structural(p)) {
@@ -94,33 +96,60 @@ export function assertNoConcurrentPayrollConversion(server, local) {
     const remoteEntries = loanPaymentEntries([server]), localEntries = loanPaymentEntries([local]);
     const remote = new Map(remoteEntries.map(entry => [identity(entry), entry]));
     const localById = new Map(localEntries.map(entry => [identity(entry), entry]));
+    const conflict = entry => {
+        const error = new Error('Conflicto de nómina y consolidaciones: se anuló un abono mientras otro dispositivo modificaba su consolidación. Revisa el libro de préstamos antes de sincronizar; no se reemplazaron los datos.');
+        error.code = 'failed-precondition';
+        error.reason = 'payroll-consolidation-conflict';
+        error.employeeId = id(entry.employee.id);
+        throw error;
+    };
+    const indexes = [buildLoanPaymentLineage(remoteEntries), buildLoanPaymentLineage(localEntries)];
     for (const entry of localEntries) {
         const other = remote.get(identity(entry));
         if (!other) continue;
         const a = other.payment, b = entry.payment;
+        // A converted leaf financially cancelled on one side cannot be retired
+        // on the other: restoration never legitimately retires a cancelled leaf.
+        if (a.source === 'payroll' && b.source === 'payroll' && a.origin === 'conversion' && b.origin === 'conversion' &&
+            ((retired(a) && cancelledPayment(b)) || (retired(b) && cancelledPayment(a)))) conflict(entry);
+        // A live root versus a structurally voided root with cancelled terminal
+        // leaves is also ambiguous, even if a counterpart leaf is missing locally.
+        // Recursive traversal includes nested conversions.
+        if (a.source === 'payroll' && b.source === 'payroll' && (a.payrollBatchId || b.payrollBatchId || a.payrollClosureId || b.payrollClosureId || a.origin === 'conversion')) {
+            for (const [convertedEntry, live, index] of [[other, b, indexes[0]], [entry, a, indexes[1]]]) {
+                if (!structural(convertedEntry.payment) || live.voided === true) continue;
+                let leaves;
+                try { leaves = index.resolve(convertedEntry); } catch { conflict(entry); }
+                if (leaves.some(leaf => cancelledPayment(leaf.payment))) conflict(entry);
+            }
+        }
         const converted = structural(a) ? a : structural(b) ? b : null;
         const cancelled = converted === a ? b : a;
         if (!converted || cancelled.voided !== true || structural(cancelled) || retired(cancelled) ||
             converted.source !== 'payroll' || !(converted.payrollBatchId || converted.payrollClosureId)) continue;
         // Normal sequential restore -> cancel is not a race when the cancelling
-        // snapshot demonstrably saw and retired every direct conversion leaf.
-        // A later undo reuses IDs, so also require strictly newer retirements.
-        const conversionSide = converted === a ? remoteEntries : localEntries;
+        // snapshot demonstrably saw and retired every node in the conversion
+        // graph, including intermediate structural nodes of nested conversions.
+        // Require matching identity, amounts, and strictly newer retirement
+        // timestamps; a re-undo can reuse deterministic IDs.
+        const conversionIndex = converted === a ? indexes[0] : indexes[1];
+        const convertedEntry = converted === a ? other : entry;
         const cancelledSideById = converted === a ? localById : remote;
-        const parts = conversionSide.filter(child => !retired(child.payment) &&
-            id(child.payment.convertedFrom?.loanId) === id(entry.loan.id) &&
-            id(child.payment.convertedFrom?.paymentId) === id(converted.id));
-        if (parts.length && Number(cancelled.updatedAt) > Number(converted.updatedAt) &&
-            parts.every(part => {
-                const counterpart = cancelledSideById.get(identity(part))?.payment;
-                return !part.payment.voided && retired(counterpart) &&
-                    cents(counterpart.amount) === cents(part.payment.amount) &&
-                    Number(counterpart.updatedAt) > Number(part.payment.updatedAt);
+        const nodes = [];
+        try { conversionIndex.resolve(convertedEntry, node => { if (node !== convertedEntry) nodes.push(node); }); }
+        catch { conflict(entry); }
+        if (nodes.length && Number(cancelled.updatedAt) > Number(converted.updatedAt) &&
+            nodes.every(node => {
+                const counterpart = cancelledSideById.get(identity(node))?.payment;
+                const p = node.payment;
+                return !cancelledPayment(p) && retired(counterpart) &&
+                    cents(counterpart.amount) === cents(p.amount) &&
+                    id(counterpart.convertedFrom?.loanId) === id(p.convertedFrom?.loanId) &&
+                    id(counterpart.convertedFrom?.paymentId) === id(p.convertedFrom?.paymentId) &&
+                    id(counterpart.payrollClosureId) === id(p.payrollClosureId) &&
+                    Number(counterpart.updatedAt) > Number(p.updatedAt) &&
+                    Number(cancelled.updatedAt) > Number(counterpart.updatedAt);
             })) continue;
-        const error = new Error('Conflicto de nómina y consolidaciones: se anuló un abono mientras otro dispositivo deshacía su consolidación. Revisa el libro de préstamos antes de sincronizar; no se reemplazaron los datos.');
-        error.code = 'failed-precondition';
-        error.reason = 'payroll-consolidation-conflict';
-        error.employeeId = id(entry.employee.id);
-        throw error;
+        conflict(entry);
     }
 }
