@@ -97,6 +97,8 @@ describe('Payroll loan settlement batches', () => {
         const batch = buildBatch([first, second], rows);
         applyPayrollLoanSettlementBatch([first, second], batch);
         const payments = [firstLoan.payments[0], secondLoan.payments[0]];
+        expect(payments.filter(payment => payment.payrollPreviewFingerprintRef === batch.id)).toHaveLength(1);
+        expect(payments.filter(payment => payment.payrollBatchSnapshot)).toHaveLength(1);
         const known = new Set(['A']);
         expect(reviewPayrollPayments([first, second], known).get(batch.id)).toMatchObject({problem:'', amountEvidence:'loan'});
         [payments[0].amount, payments[1].amount] = [payments[1].amount, payments[0].amount];

@@ -95,14 +95,12 @@ export function planFinancialRecovery({
     // identity may be attached to a payment in the destination project.
     const batchClosures = indexPayrollBatchClosures([...payrollClosures, ...newClosures], closureMap);
     const batches = reviewPayrollPayments(employees, known, batchClosures);
-    function verifiedClosure(payment) {
-        const candidates = batchClosures.get(id(payment.payrollBatchId)) || [];
-        if (!candidates.length) return null;
+    function verifiedClosure(batch) {
+        if (!batch.closureId) return null;
+        const candidates = [...(batchClosures.byReference.get(batch.closureId) || [])];
         const [closure] = candidates;
-        if (candidates.length !== 1 || !id(closure.id) || closure.status !== 'closed'
-            || id(closure.projectId) !== target
-            || (id(payment.payrollPeriodStart) && payment.payrollPeriodStart !== closure.periodStart)
-            || (id(payment.payrollPeriodEnd) && payment.payrollPeriodEnd !== closure.periodEnd)) {
+        if (candidates.length !== 1 || id(closure.id) !== batch.closureId || closure.status !== 'closed'
+            || id(closure.projectId) !== target) {
             throw new Error('El cierre del lote no identifica de forma única el abono. Revisa la nómina original.');
         }
         validatePayrollClosureForScopedWrite(closure, target);
@@ -167,15 +165,17 @@ export function planFinancialRecovery({
                         .some(value => known.has(id(value)) && id(value) !== target)) {
                         throw new Error('El lote o pago tiene referencias a otra obra.');
                     }
-                    if (batch && repairOwner) {
+                    const repairBatch = batch && (repairOwner || [payment.payrollClosureId, payment.payrollBatchSnapshot?.closureId]
+                        .some(ref => closureMap.has(id(ref))));
+                    if (repairBatch) {
                         if (batch.problem) throw new Error('Revisa el lote de abonos. ' + batch.problem + ' Comprueba la nómina antes de reasignar.');
                         if (batch.projectId && batch.projectId !== target) {
                             throw new Error('El lote de abonos tiene referencias a otra obra. Revisa la nómina original antes de continuar.');
                         }
                     }
                     const patched = rewriteReferences(copy(payment), 'el pago "' + id(payment.id) + '" de "' + (employee.name || employee.id) + '" (' + employee.id + '), registro "' + id(record.id) + '"', { ...recovery, allowMissing: recovery.allowMissing || orphan(previous) || repairOwner });
-                    if (batch && repairOwner) {
-                        const closureId = verifiedClosure(patched);
+                    if (repairBatch) {
+                        const closureId = verifiedClosure(batch);
                         if (closureId) {
                             for (const ref of [patched.payrollClosureId, patched.payrollBatchSnapshot?.closureId]) {
                                 if (id(ref) && id(ref) !== id(closureId)) throw new Error('El lote apunta a otro cierre.');

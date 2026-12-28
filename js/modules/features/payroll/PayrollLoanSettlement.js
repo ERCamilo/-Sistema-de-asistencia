@@ -11,6 +11,10 @@ import { buildPayrollClosureSnapshot, canonicalProjectId } from './PayrollClosur
 import { assertTandaBBlockedWhenScoped } from '../../config/TandaBGate.js';
 import { isProjectsEnabled } from '../../config/FeatureFlags.js';
 import { captureEntityProjectScope, entityInScope } from '../projects/EntityProjectScope.js';
+import {
+    buildBatchFingerprintMap,
+    resolvePaymentPreviewFingerprint
+} from './PayrollFingerprintDedup.js';
 
 export const PAYROLL_LOAN_UNDO_WINDOW_MS = 30_000;
 
@@ -390,6 +394,7 @@ function preflightPayrollBatch(employees, batch) {
         ? (employees || []).filter(e => entityInScope(e, operationScope))
         : (employees || []);
     const employeeById = new Map(filteredEmployees.map(employee => [text(employee.id), employee]));
+    const batchHeaderFingerprints = buildBatchFingerprintMap(filteredEmployees);
     const operations = [];
 
     for (const item of batch.items) {
@@ -409,8 +414,9 @@ function preflightPayrollBatch(employees, batch) {
                 money(existing.amount) !== money(item.amount) || !sameChargeKeys) {
                 throw new Error(`Conflicto de identidad en el pago de ${item.concept}`);
             }
+            const existingFingerprint = resolvePaymentPreviewFingerprint(existing, batchHeaderFingerprints);
             const sameBatch = text(existing.payrollBatchId) === text(batch.id) &&
-                existing.payrollPreviewFingerprint === batch.previewFingerprint;
+                existingFingerprint === batch.previewFingerprint;
             const immediateSuccessor = Boolean(
                 batch.closureId && batch.supersedesClosureId &&
                 text(batch.closureId) !== text(batch.supersedesClosureId) &&
@@ -460,11 +466,13 @@ function preflightPayrollBatch(employees, batch) {
 }
 
 function relinkPayrollPayment(payment, operation, batch, firstPaymentId, now) {
+    const isHeader = operation.item.paymentId === firstPaymentId;
     payment.payrollBatchId = batch.id;
     if (batch.projectId) payment.payrollProjectId = batch.projectId;
     payment.payrollClosureId = batch.closureId || null;
     payment.payrollSupersedesClosureId = batch.supersedesClosureId || null;
-    payment.payrollPreviewFingerprint = batch.previewFingerprint;
+    payment.payrollPreviewFingerprint = isHeader ? batch.previewFingerprint : null;
+    payment.payrollPreviewFingerprintRef = isHeader ? null : batch.id;
     payment.payrollIdempotencyKey = operation.item.idempotencyKey;
     payment.payrollChargeKeys = [...operation.item.chargeKeys];
     payment.payrollPeriodStart = batch.periodStart;
@@ -474,7 +482,7 @@ function relinkPayrollPayment(payment, operation, batch, firstPaymentId, now) {
     payment.payrollBatchTotal = batch.total;
     payment.payrollBatchEmployeeCount = batch.employeeCount;
     payment.payrollExpectedPaymentCount = batch.paymentRefs.length;
-    payment.payrollBatchSnapshot = operation.item.paymentId === firstPaymentId
+    payment.payrollBatchSnapshot = isHeader
         ? compactBatchSnapshot(batch)
         : null;
     payment.updatedAt = Number(now) || Date.now();
@@ -502,6 +510,7 @@ function applyPayrollPaymentRecord(employee, loan, params) {
     if (params.payrollClosureId) payment.payrollClosureId = String(params.payrollClosureId);
     if (params.payrollSupersedesClosureId) payment.payrollSupersedesClosureId = String(params.payrollSupersedesClosureId);
     if (params.payrollPreviewFingerprint) payment.payrollPreviewFingerprint = String(params.payrollPreviewFingerprint);
+    if (params.payrollPreviewFingerprintRef) payment.payrollPreviewFingerprintRef = String(params.payrollPreviewFingerprintRef);
     if (params.payrollIdempotencyKey) payment.payrollIdempotencyKey = String(params.payrollIdempotencyKey);
     if (Array.isArray(params.payrollChargeKeys)) payment.payrollChargeKeys = [...new Set(params.payrollChargeKeys.map(String))];
     if (params.payrollPeriodStart) payment.payrollPeriodStart = String(params.payrollPeriodStart);
@@ -616,6 +625,7 @@ export function applyPayrollLoanSettlementBatch(employees, batch, { now = Date.n
             payments.push(payment);
             continue;
         }
+        const isHeader = operation.item.paymentId === firstPaymentId;
         const paymentParams = {
             id: operation.item.paymentId,
             date: batch.paymentDate,
@@ -628,7 +638,8 @@ export function applyPayrollLoanSettlementBatch(employees, batch, { now = Date.n
             payrollProjectId: batch.projectId || null,
             payrollClosureId: batch.closureId || null,
             payrollSupersedesClosureId: batch.supersedesClosureId || null,
-            payrollPreviewFingerprint: batch.previewFingerprint,
+            payrollPreviewFingerprint: isHeader ? batch.previewFingerprint : null,
+            payrollPreviewFingerprintRef: isHeader ? null : batch.id,
             payrollIdempotencyKey: operation.item.idempotencyKey,
             payrollChargeKeys: operation.item.chargeKeys,
             payrollPeriodStart: batch.periodStart,
@@ -638,7 +649,7 @@ export function applyPayrollLoanSettlementBatch(employees, batch, { now = Date.n
             payrollBatchTotal: batch.total,
             payrollBatchEmployeeCount: batch.employeeCount,
             payrollExpectedPaymentCount: batch.paymentRefs.length,
-            payrollBatchSnapshot: operation.item.paymentId === firstPaymentId
+            payrollBatchSnapshot: isHeader
                 ? compactBatchSnapshot(batch)
                 : null
         };
@@ -659,6 +670,7 @@ export function listPayrollLoanSettlementBatches(employees, {
     batchId = null
 } = {}) {
     const entries = paymentEntries(employees);
+    const batchHeaderFingerprints = buildBatchFingerprintMap(employees);
     const grouped = new Map();
     for (const entry of entries) {
         if (entry.payment.source !== 'payroll' || !entry.payment.payrollBatchId) continue;
@@ -679,7 +691,7 @@ export function listPayrollLoanSettlementBatches(employees, {
             source: 'payroll',
             periodStart: text(metadata.payrollPeriodStart),
             periodEnd: text(metadata.payrollPeriodEnd),
-            previewFingerprint: text(metadata.payrollPreviewFingerprint),
+            previewFingerprint: resolvePaymentPreviewFingerprint(metadata, batchHeaderFingerprints),
             createdAt: Number(metadata.payrollBatchCreatedAt || metadata.recordedAt || 0),
             undoUntil: Number(metadata.payrollBatchUndoUntil || 0),
             total: money(metadata.payrollBatchTotal),

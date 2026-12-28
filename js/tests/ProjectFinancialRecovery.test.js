@@ -118,6 +118,8 @@ test('configuration recovery never replaces current destination rules', () => {
 });
 function batchFixture(data, otherProject = 'A') {
     const first = data.employees[0].loans[0].payments[0];
+    // This fixture represents a separate, unlinked historical batch.
+    delete first.payrollClosureId;
     Object.assign(first, { payrollBatchId: 'batch', payrollExpectedPaymentCount: 2,
         payrollBatchTotal: 150, payrollBatchEmployeeCount: 2 });
     data.employees.push({ id:'other', projectId:otherProject, loans:[{id:'l2',payments:[
@@ -179,6 +181,7 @@ test('contrasta importes por préstamo con la vista previa, incluidos los no sel
     const data = fixture();
     const employee = data.employees[0];
     const first = employee.loans[0].payments[0];
+    delete first.payrollClosureId;
     Object.assign(first, {payrollBatchId:'batch',payrollExpectedPaymentCount:2,payrollBatchTotal:150,payrollBatchEmployeeCount:1});
     employee.loans.push({id:'l2',payments:[{...first,id:'p2',amount:50}]}, {id:'l3',payments:[]});
     first.payrollBatchSnapshot = {id:'batch', total:150, employeeCount:1,
@@ -388,4 +391,145 @@ test.each([true, false])('corrige la obra general sin inventar un cierre y conse
     expect(saved.projectRecovery.recoveredAt).toBe(123);
     expect(diagnoseExtendedProjectData({ employees }, projects)).toEqual([]);
     expect(planFinancialRecovery({ ...data, employees }).employees).toEqual([]);
+});
+
+
+function directClosureFixture({ batchId = null, amount = 100, headerOnly = false } = {}) {
+    const data = linkedFixture();
+    const payment = data.employees[0].loans[0].payments[0];
+    const closure = data.payrollClosures[0];
+    closure.loanSettlementBatchId = batchId;
+    payment.amount = amount;
+    payment.payrollBatchTotal = amount;
+    if (headerOnly) payment.payrollBatchSnapshot = {id:'b', total:amount, closureId:closure.id};
+    else payment.payrollClosureId = closure.id;
+    return data;
+}
+const reviewOf = data => diagnoseExtendedProjectData(data, projects).find(r => r.kind === 'payments')?.batchReview;
+
+test.each([
+    {batchId:null,amount:125},
+    {batchId:'other-batch',amount:125},
+    {batchId:'other-batch',amount:100},
+    {batchId:null,amount:125,headerOnly:true}
+])('auditoría: bloquea un cierre referenciado con evidencia contradictoria (%j)', options => {
+    const data = directClosureFixture(options), before = JSON.stringify(data);
+    expect(reviewOf(data).problem).toMatch(/importe|lote/i);
+    expect(() => planFinancialRecovery(data)).toThrow(/importe|lote/i);
+    expect(JSON.stringify(data)).toBe(before);
+});
+
+test.each([false,true])('auditoría: admite un cierre coherente sin ID redundante (cabecera=%s)', headerOnly => {
+    const data = directClosureFixture({headerOnly});
+    const result = planFinancialRecovery(data), closure = result.closures[0];
+    const p = result.employees[0].loans[0].payments[0];
+    expect(p).toMatchObject({id:'p',amount:100,payrollClosureId:closure.id});
+    expect(closure.rows[0].loans).toBe(100);
+    const issue = diagnoseExtendedProjectData(data, projects).find(r => r.kind === 'payments');
+    expect(issue.batchReview).toMatchObject({problem:'',amountEvidence:'employee'});
+    expect(issue.paymentClosureMissing).toBe(false);
+    expect(planFinancialRecovery({...data,employees:result.employees,payrollClosures:[...data.payrollClosures,closure]})).toMatchObject({employees:[],closures:[]});
+});
+
+test.each(['refs','voided','period','foreign','ambiguous'])('auditoría: el cierre directo debe ser verificable (%s)', cause => {
+    const data = directClosureFixture(), c = data.payrollClosures[0];
+    if (cause === 'refs') c.paymentRefs[0].loanId = 'other';
+    if (cause === 'voided') c.status = 'voided';
+    if (cause === 'period') data.employees[0].loans[0].payments[0].payrollPeriodStart = '2026-08-01';
+    if (cause === 'foreign') c.projectId = 'B';
+    if (cause === 'ambiguous') data.payrollClosures.push({...c,id:'other',loanSettlementBatchId:'b'});
+    expect(() => planFinancialRecovery(data)).toThrow();
+    if (cause !== 'foreign') expect(reviewOf(data).problem).not.toBe('');
+});
+
+test('auditoría: acepta referencias a origen y a la misma identidad recuperada', () => {
+    const data = directClosureFixture(), first = planFinancialRecovery(data);
+    const recovered = first.closures[0];
+    data.payrollClosures.push(recovered);
+    const payment = data.employees[0].loans[0].payments[0];
+    payment.payrollBatchSnapshot = {id:'b',total:100,closureId:recovered.id};
+    const next = planFinancialRecovery(data);
+    expect(next.closures).toEqual([]);
+    expect(next.employees[0].loans[0].payments[0]).toMatchObject({
+        payrollClosureId:recovered.id,payrollBatchSnapshot:{closureId:recovered.id},amount:100
+    });
+});
+
+test('auditoría: verifica también el lote del original cuando el cierre recuperado perdió ese ID', () => {
+    const data = linkedFixture(), first = planFinancialRecovery(data);
+    const restored = first.closures[0];
+    restored.loanSettlementBatchId = null;
+    data.payrollClosures.push(restored);
+    const p = data.employees[0].loans[0].payments[0];
+    p.amount = 125; p.payrollBatchTotal = 125;
+    expect(reviewOf(data).problem).toMatch(/importe/i);
+    expect(() => planFinancialRecovery(data)).toThrow(/importe/i);
+});
+test('auditoría: no ignora el original si el cierre ya fue recuperado', () => {
+    const data = directClosureFixture(), first = planFinancialRecovery(data);
+    data.payrollClosures.push(first.closures[0]);
+    data.payrollClosures[0].rows[0].loans = 75;
+    expect(reviewOf(data).problem).toMatch(/importe/i);
+    expect(() => planFinancialRecovery(data)).toThrow(/importe/i);
+});
+test('auditoría: valida también la reasignación de un vínculo si la obra del pago ya es válida', () => {
+    const data = directClosureFixture({amount:125}), p = data.employees[0].loans[0].payments[0];
+    p.payrollProjectId = 'A';
+    expect(() => planFinancialRecovery(data)).toThrow(/importe/i);
+});
+test('auditoría: no asigna un cierre directo sin referencias de pago verificables', () => {
+    const data = directClosureFixture();
+    data.payrollClosures[0].paymentRefs = [];
+    expect(reviewOf(data).problem).toMatch(/referencias/i);
+    expect(() => planFinancialRecovery(data)).toThrow(/referencias/i);
+});
+
+function periodFixture() {
+    const data = withAmountEvidence(fixture());
+    data.payrollClosures = [];
+    const p = data.employees[0].loans[0].payments[0], q = data.employees[1].loans[0].payments[0];
+    Object.assign(p,{payrollPeriodStart:'2026-09-01',payrollPeriodEnd:'2026-09-15'});
+    Object.assign(p.payrollBatchSnapshot,{periodStart:'2026-09-01',periodEnd:'2026-09-15'});
+    Object.assign(q,{payrollPeriodStart:'2026-09-01',payrollPeriodEnd:'2026-09-15'});
+    return data;
+}
+test.each(['other-employee','header','reversed','invalid'])('auditoría: rechaza períodos contradictorios o inválidos (%s)', cause => {
+    const data = periodFixture(), p = data.employees[0].loans[0].payments[0], q = data.employees[1].loans[0].payments[0];
+    if (cause === 'other-employee') Object.assign(q,{payrollPeriodStart:'2026-10-01',payrollPeriodEnd:'2026-10-15'});
+    if (cause === 'header') p.payrollBatchSnapshot.periodEnd = '2026-09-30';
+    if (cause === 'reversed') {
+        for (const record of [p,q]) Object.assign(record,{payrollPeriodStart:'2026-09-20',payrollPeriodEnd:'2026-09-15'});
+        p.payrollBatchSnapshot.periodStart = '2026-09-20';
+    }
+    if (cause === 'invalid') for (const record of [p,q]) record.payrollPeriodStart = '2026-09-31';
+    expect(reviewOf(data).problem).toMatch(/período/i);
+    expect(() => planFinancialRecovery(data)).toThrow(/período/i);
+});
+test('auditoría: no inventa períodos faltantes si no hay contradicción', () => {
+    const data = periodFixture(), q = data.employees[1].loans[0].payments[0];
+    delete q.payrollPeriodStart; delete q.payrollPeriodEnd;
+    expect(reviewOf(data).problem).toBe('');
+    expect(planFinancialRecovery(data).employees[0].loans[0].payments[0].amount).toBe(100);
+});
+
+test.each(['direct-amount','period'])('auditoría: ante %s la transacción no cambia ningún almacén ni memoria', async cause => {
+    const data = cause === 'direct-amount' ? directClosureFixture({amount:125}) : periodFixture();
+    if (cause === 'period') data.employees[1].loans[0].payments[0].payrollPeriodEnd = '2026-10-15';
+    data.employees[0].projectId = 'missing';
+    const db = new IndexedDBService('review-513-' + Math.random()); await db.init();
+    const previous = stateManager._state.employees;
+    try {
+        for (const project of projects) await db.update('projects', project);
+        for (const employee of data.employees) await db.update('employees', employee);
+        for (const closure of data.payrollClosures) await db.update('payrollClosures', closure);
+        stateManager.setState({employees:data.employees},{silent:true});
+        const before = await db.getAll('employees'), closures = await db.getAll('payrollClosures');
+        const memory = JSON.stringify(stateManager._state.employees);
+        const result = await applyOwnershipRepair({action:REPAIR_ACTION.MAP_TO_EXISTING,targetProjectId:'A',employees:[{id:'e'}],financialEmployeeIds:['e'],recoverFinancial:true,_db:db});
+        expect(result.status).toBe(REPAIR_STATUS.CONFLICT);
+        expect(await db.getAll('employees')).toEqual(before);
+        expect(await db.getAll('payrollClosures')).toEqual(closures);
+        expect(await db.getAll('mainSyncOutbox')).toEqual([]);
+        expect(JSON.stringify(stateManager._state.employees)).toBe(memory);
+    } finally { db.db.close(); stateManager.setState({employees:previous},{silent:true}); }
 });

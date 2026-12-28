@@ -93,11 +93,15 @@ export function diagnoseExtendedProjectData(data = {}, projects = []) {
                     projectId);
                 const issue = issues[issues.length - 1];
                 const batch = batches.get(id(payment.payrollBatchId));
-                if (batch) issue.batchReview = batch;
+                if (batch) {
+                    const {closureId, ...summary} = batch;
+                    issue.batchReview = summary;
+                    issue.paymentClosureMissing = !closureId;
+                }
                 issue.paymentEmployeeId = id(employee.id);
                 issue.paymentAmount = id(payment.amount);
                 issue.paymentPeriod = [payment.payrollPeriodStart, payment.payrollPeriodEnd].filter(Boolean).join(' — ');
-                issue.paymentClosureMissing = !closures.has(id(payment.payrollClosureId));
+                if (!batch) issue.paymentClosureMissing = !closures.has(id(payment.payrollClosureId));
             }
         }
     }
