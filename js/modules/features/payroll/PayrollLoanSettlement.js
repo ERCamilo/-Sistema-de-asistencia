@@ -7,6 +7,7 @@ import {
     round2,
     voidPayment
 } from '../loans/LoansService.js';
+import { buildLoanPaymentLineage } from '../loans/LoanPaymentLineage.js';
 import { buildPayrollClosureSnapshot, canonicalProjectId } from './PayrollClosure.js';
 import { assertTandaBBlockedWhenScoped } from '../../config/TandaBGate.js';
 import { isProjectsEnabled } from '../../config/FeatureFlags.js';
@@ -671,6 +672,7 @@ export function listPayrollLoanSettlementBatches(employees, {
 } = {}) {
     const entries = paymentEntries(employees);
     const batchHeaderFingerprints = buildBatchFingerprintMap(employees);
+    const lineage = buildLoanPaymentLineage(entries);
     const grouped = new Map();
     for (const entry of entries) {
         if (entry.payment.source !== 'payroll' || !entry.payment.payrollBatchId) continue;
@@ -711,15 +713,28 @@ export function listPayrollLoanSettlementBatches(employees, {
             ? [...expectedIds].map(idKey => linkedById.get(idKey)).filter(Boolean)
             : [...linkedById.values()];
         const missingPaymentCount = Math.max(0, expectedCount - foundExpected.length);
-        const incomplete = expectedCount === 0 || missingPaymentCount > 0;
-        // Un abono anulado al deshacer una consolidación sigue vivo en sus partes
-        // convertidas: el cierre solo cuenta como anulado si esas partes también lo están.
-        const isVoid = payment => payment.voided === true && (payment.voidReason !== 'consolidation-undone' ||
-            entries.filter(entry => text(entry.payment.convertedFrom?.paymentId) === text(payment.id)).every(entry => entry.payment.voided));
-        const voided = !incomplete && foundExpected.length > 0 &&
-            foundExpected.every(({ payment }) => isVoid(payment));
+        let lineageConflict = null;
+        let leaves = [];
+        try {
+            const refs = Array.isArray(snapshot.paymentRefs) ? snapshot.paymentRefs : [];
+            const roots = refs.length ? refs.map(ref => lineage.find(ref)) : foundExpected;
+            const seen = new Set();
+            for (const root of roots) {
+                if (!linked.includes(root)) throw new Error('El abono vinculado no pertenece al lote.');
+                for (const leaf of lineage.resolve(root)) {
+                    if (seen.has(leaf)) throw new Error('Hay referencias de abonos repetidas.');
+                    seen.add(leaf);
+                    leaves.push(leaf);
+                }
+            }
+        } catch (error) {
+            lineageConflict = error.message;
+        }
+        const incomplete = expectedCount === 0 || missingPaymentCount > 0 || !!lineageConflict;
+        const voided = !incomplete && leaves.length > 0 &&
+            leaves.every(({ payment }) => payment.voided === true);
         const voidedPayment = voided
-            ? foundExpected.map(entry => entry.payment)
+            ? leaves.map(entry => entry.payment)
                 .sort((left, right) => Number(right.voidedAt || 0) - Number(left.voidedAt || 0))[0]
             : null;
         return {
@@ -727,6 +742,7 @@ export function listPayrollLoanSettlementBatches(employees, {
             id,
             projectId: snapshot.projectId || metadata.payrollProjectId || null,
             incomplete,
+            ...(lineageConflict ? { lineageConflict } : {}),
             missingPaymentCount,
             voided,
             voidedAt: voidedPayment ? Number(voidedPayment.voidedAt || voidedPayment.updatedAt || 0) : null,
@@ -761,7 +777,7 @@ export function undoPayrollLoanSettlementBatch(employees, batchId, {
         assertTandaBBlockedWhenScoped('PayrollLoanSettlement.undoPayrollLoanSettlementBatch');
     }
     if (batch.incomplete) {
-        throw new Error('El lote está incompleto y todavía se está sincronizando');
+        throw new Error(batch.lineageConflict || 'El lote está incompleto y todavía se está sincronizando');
     }
     if (batch.voided) {
         throw new Error('El lote ya fue anulado y no se puede deshacer nuevamente');
@@ -774,27 +790,25 @@ export function undoPayrollLoanSettlementBatch(employees, batchId, {
         ? (employees || []).filter(e => entityInScope(e, operationScope))
         : (employees || []);
     const entries = paymentEntries(scopedEmployees);
-    const targets = (batch.paymentRefs || []).map(ref => {
-        const target = entries.find(({ employee, loan, payment }) =>
-            text(employee.id) === text(ref.employeeId) &&
-            text(loan.id) === text(ref.loanId) &&
-            text(payment.id) === text(ref.paymentId)
-        );
-        if (!target) throw new Error('El lote está incompleto y no se puede deshacer de forma segura');
-        if (text(target.payment.payrollClosureId) !== text(batch.closureId)) {
+    const lineage = buildLoanPaymentLineage(entries);
+    const targets = [];
+    const seen = new Set();
+    // Preflight the entire graph, even branches that are already voided, before
+    // mutating a single payment. The same leaf must never be counted twice.
+    for (const ref of (batch.paymentRefs || [])) {
+        const target = lineage.find(ref);
+        if (text(target.payment.payrollClosureId) !== text(batch.closureId) ||
+            text(target.payment.payrollBatchId) !== text(batch.id)) {
             throw new Error('El pago vinculado pertenece a otro cierre de Nómina');
         }
-        return target;
-    });
-    let voidedCount = 0;
-    // Un abono de un préstamo consolidado que luego se deshizo vive en las partes
-    // convertidas (convertedFrom): al deshacer el cierre se anulan también.
-    for (const { payment } of [...targets]) {
-        if (!(payment.voided && payment.voidReason === 'consolidation-undone')) continue;
-        for (const entry of entries) {
-            if (entry.payment.convertedFrom?.paymentId === payment.id && !entry.payment.voided) targets.push(entry);
+        for (const leaf of lineage.resolve(target)) {
+            if (seen.has(leaf)) throw new Error('Hay referencias de abonos repetidas.');
+            seen.add(leaf);
+            targets.push(leaf);
         }
     }
+    if (!targets.length) throw new Error('El lote está incompleto y no se puede deshacer de forma segura');
+    let voidedCount = 0;
     for (const { employee, loan, payment } of targets) {
         if (payment.voided) continue;
         if (isProjectsEnabled()) {

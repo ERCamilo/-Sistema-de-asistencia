@@ -23,6 +23,7 @@
  */
 
 import { LOAN_STATUS, REFINANCE_BASES, round2, getBalance, assertLoanEmployeeInScope } from './LoansService.js';
+import { buildLoanPaymentLineage, loanPaymentEntries } from './LoanPaymentLineage.js';
 import { getAccountSummary, allocateAccountPayment, getLoanPending, getLoanNumbers, MOVEMENT_ORIGIN } from './LoanAccount.js';
 
 export const CONSOLIDATION_REASON = 'consolidation';
@@ -79,12 +80,74 @@ export function isRepairedConsolidation(loan) {
     return Boolean(loan?.consolidationUndone?.repairedAt);
 }
 
+
+const stable = value => Array.isArray(value) ? value.map(stable)
+    : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(k => [k, stable(value[k])])) : value;
+const same = (a, b) => JSON.stringify(stable(a)) === JSON.stringify(stable(b));
+const without = (value, fields) => Object.fromEntries(Object.entries(value || {}).filter(([key]) => !fields.includes(key)));
+const auditFields = ['updatedAt'];
+const movement = value => Object.fromEntries(Object.entries(without(value, auditFields))
+    .filter(([key, v]) => !(['voidedAt', 'voidedBy', 'voidReason'].includes(key) && v == null)));
+const structuralFields = ['updatedAt', 'voided', 'voidedAt', 'voidedBy', 'voidReason'];
+
+// The undo snapshot is an audit baseline, not a license to replace newer
+// financial activity. Exclude only the deterministic records this undo made.
+function restoreFinancialConflict(emp, cons) {
+    const saved = cons.consolidationUndone.snapshot;
+    const current = new Map((emp.loans || []).map(loan => [String(loan.id), loan]));
+    const lineage = buildLoanPaymentLineage(loanPaymentEntries([emp]));
+    for (const old of saved) {
+        const loan = current.get(String(old.id));
+        if (!loan) return true;
+        const isConsolidated = String(loan.id) === String(cons.id);
+        if (isConsolidated ? loan.status !== LOAN_STATUS.WRITTEN_OFF : loan.status === LOAN_STATUS.WRITTEN_OFF) return true;
+        for (const field of ['principal', 'interestRate', 'interestIncluded', 'startDate', 'dueDate', 'installmentMode', 'installmentCount', 'installments', 'edits', 'consolidatedFromLoanIds']) {
+            const fallback = ['installments', 'edits', 'consolidatedFromLoanIds'].includes(field) ? [] : null;
+            if (!same(old[field] ?? fallback, loan[field] ?? fallback)) return true;
+        }
+        for (const field of ['payments', 'refinancings']) {
+            const generated = item => String(item.convertedFrom?.loanId ?? '') === String(cons.id);
+            const oldItems = (old[field] || []).filter(item => !generated(item));
+            const items = (loan[field] || []).filter(item => !generated(item));
+            if (oldItems.length !== items.length) return true;
+            const byId = new Map(items.map(item => [String(item.id), item]));
+            if (byId.size !== items.length) return true;
+            for (const previous of oldItems) {
+                const item = byId.get(String(previous.id));
+                if (!item) return true;
+                if (isConsolidated && !previous.voided) {
+                    if (item.voided !== true || item.voidReason !== 'consolidation-undone' ||
+                        !same(without(previous, structuralFields), without(item, structuralFields))) return true;
+                    if (field === 'payments') {
+                        try {
+                            const entry = lineage.find({employeeId:emp.id, loanId:loan.id, paymentId:item.id});
+                            if (lineage.resolve(entry).some(leaf => leaf.payment.voided)) return true;
+                        } catch { return true; }
+                    }
+                } else if (!same(movement(previous), movement(item))) return true;
+            }
+            // If a generated payment/charge was cancelled after the undo, the
+            // previous snapshot cannot safely replace it.
+            if ((loan[field] || []).filter(generated).some(item => item.voided && item.voidReason !== 'consolidation-restored')) return true;
+        }
+    }
+    return false;
+}
+
 /** Por qué no se puede «Volver a consolidar» esta consolidación (o null si se puede). */
 export function consolidationRestoreBlock(emp, loanId) {
     const cons = (emp?.loans || []).find(l => String(l.id) === String(loanId));
     if (!cons?.consolidationUndone?.snapshot) return 'Esta consolidación no está deshecha';
     if (isRepairedConsolidation(cons)) return 'Esta consolidación se reparó: la copia de cómo estaba ya no es confiable y volver a consolidarla dejaría mal el saldo.';
     if ((emp.loans || []).some(l => isDamagedConsolidation(emp, l))) return 'Esta cuenta tiene una consolidación dañada: repárala primero desde «Consolidaciones» en la pantalla de Préstamos.';
+    if (!Array.isArray(cons.consolidationUndone.sourceIds) || !Array.isArray(cons.consolidationUndone.snapshot)) return 'El historial de esta consolidación está incompleto. Revisa los préstamos antes de restaurarla.';
+    const sourceIds = new Set(cons.consolidationUndone.sourceIds.map(String));
+    const snapshotIds = new Set(cons.consolidationUndone.snapshot.map(loan => String(loan?.id ?? '')));
+    if (!sourceIds.size || snapshotIds.size !== sourceIds.size + 1 || !snapshotIds.has(String(cons.id)) || [...sourceIds].some(id => !snapshotIds.has(id))) return 'El historial de esta consolidación está incompleto. Revisa los préstamos antes de restaurarla.';
+    if ((emp.loans || []).some(l => sourceIds.has(String(l.id)) && isUndoneConsolidation(l))) {
+        return 'Uno de sus préstamos era otra consolidación que también se deshizo: vuelve a consolidar esa primero';
+    }
+    if (restoreFinancialConflict(emp, cons)) return 'Hay movimientos financieros posteriores o contradictorios. No se puede volver a consolidar sin revisar los abonos y conservar su saldo.';
     return null;
 }
 
