@@ -18,8 +18,8 @@ async function digest(value) {
 
 // No guardar fichas, sueldos, textos ni una copia de las asistencias. La referencia
 // cambia cuando se modifica la revisión, la ficha, un puesto o el registro local.
-export async function draftIndex(rows, hash = digest, combine = false) {
-    const entries = await Promise.all(rows.map(async ({ item }) => {
+export async function draftIndex(rows, hash = digest, combine = false, signal) {
+    const fingerprint = async ({ item }) => {
         const { key, date, day, employee, jobs, existing } = item;
         const { lastAccessed, key: unused, ...local } = existing || {};
         const context = employee && [employee.id, employee.positions, employee.positionAssignments,
@@ -28,12 +28,19 @@ export async function draftIndex(rows, hash = digest, combine = false) {
         if (combine && (day.horasExtraAutorizadas > 0 || existing?.overtimeHours > 0)) fields.push('normal');
         const token = await hash(fields);
         return { key, date, token };
-    }));
+    };
     const tokens = new Map(), days = new Map();
-    for (const { key, date, token } of entries) {
-        if (!days.has(date)) days.set(date, []);
-        days.get(date).push(token);
-        tokens.set(key, { date, token });
+    // Limitar el trabajo en vuelo y dejar atender eventos al consultar períodos grandes.
+    const batchSize = 128;
+    for (let start = 0; start < rows.length; start += batchSize) {
+        if (signal?.aborted) throw new Error('Consulta cancelada');
+        const batch = await Promise.all(rows.slice(start, start + batchSize).map(fingerprint));
+        for (const { key, date, token } of batch) {
+            if (!days.has(date)) days.set(date, []);
+            days.get(date).push(token);
+            tokens.set(key, { date, token });
+        }
+        if (start + batchSize < rows.length && globalThis.scheduler?.yield) await globalThis.scheduler.yield();
     }
     const fingerprints = new Map(await Promise.all([...days].map(async ([date, list]) =>
         [date, await hash(list.sort())])));

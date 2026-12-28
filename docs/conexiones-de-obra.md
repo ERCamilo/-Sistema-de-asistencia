@@ -34,6 +34,8 @@ Busca por nombre o número de ficha y usa **Mostrar → Por decidir** para ver l
 
 ### Repartir horas en la tabla de puestos
 
+Si la pantalla se siente lenta, tras consultar abre **Cambiar fechas y diagnóstico → Medir rendimiento · 10 s**. Mantén la pestaña visible. Para comprobar el reposo, espera sin tocar nada. Luego puedes repetir la prueba mientras eliges puestos. La medición muestra la versión, las pausas y los cambios del modal. Las tareas largas corresponden a toda la página cuando el navegador permite medirlas. El informe se queda en pantalla y no contiene datos del personal.
+
 Entra en **Puestos** y elige una ficha por nombre o número. Si una persona tiene varias fechas con puestos por decidir, la tabla se abre al consultar. Cada fila corresponde a una fecha. La tarjeta seleccionada toma el color y el icono del puesto y muestra las horas asignadas. Las demás quedan atenuadas. **HE** significa horas extra autorizadas.
 
 1. Pulsa una tarjeta para asignar todas las horas del día a ese puesto. Pulsa de nuevo para quitar la elección.

@@ -1,6 +1,7 @@
+import { BUILD } from '../../config/BuildInfo.js';
 import { html } from '../../utils/SafeHtml.js';
 import { canConfirm, selectedPlan } from '../../features/attendance/RevisionesWorkspace.js';
-import { formatDay, disabled } from './RevisionesViewUtils.js';
+import { formatDay, disabled, applyReviewColors } from './RevisionesViewUtils.js';
 import { positionsView, matrix, renderEstimate } from './RevisionesPositionsView.js';
 
 function daysView(s) {
@@ -128,6 +129,7 @@ export function patchPositions(s, changed) {
     }
     const temp = document.createElement('template');
     temp.innerHTML = String(matrix(s, group, keys));
+    applyReviewColors(temp.content);
     const next = temp.content.firstElementChild;
     const rows = new Map([...current.querySelectorAll('[data-job-row]')].map(el => [el.dataset.jobRow, el]));
     const focused = document.activeElement;
@@ -194,4 +196,62 @@ export function patchDays(s) {
         [...root.querySelectorAll('[data-confirm-day]')].find(b => b.dataset.confirmDay === date)?.focus({ preventScroll:true });
     }
     return true;
+}
+
+// Medición local bajo demanda. No lee el contenido de las jornadas ni envía telemetría.
+export function measureReview(s) {
+    if (s.measuring || document.hidden || s.signal.aborted) return;
+    const root = s.modal.element;
+    const show = (running, text) => {
+        s.measuring = running;
+        s.measurement = text;
+        const button = root.querySelector('[data-measure-review]');
+        if (button) button.disabled = running;
+        const report = root.querySelector('[data-review-report]');
+        if (report) report.textContent = text;
+    };
+    show(true, 'Midiendo durante 10 s. Mantén la pestaña visible.');
+    let last = performance.now(), longest = 0, gaps = 0, frame, changes = 0, tasks = 0, blocked = 0;
+    const mutations = new MutationObserver(() => { changes++; });
+    mutations.observe(root, { childList:true, subtree:true, attributes:true, characterData:true });
+    const sample = () => {
+        const now = performance.now();
+        const delay = now - last;
+        longest = Math.max(longest, delay);
+        if (delay >= 50) gaps++;
+        last = now;
+        frame = requestAnimationFrame(sample);
+    };
+    const collect = entries => {
+        for (const entry of entries) {
+            tasks++;
+            blocked += entry.duration;
+        }
+    };
+    let observer;
+    if (globalThis.PerformanceObserver?.supportedEntryTypes?.includes('longtask')) {
+        observer = new PerformanceObserver(list => collect(list.getEntries()));
+        observer.observe({ type: 'longtask' });
+    }
+    const finish = () => {
+        clearTimeout(timer);
+        cancelAnimationFrame(frame);
+        mutations.disconnect();
+        if (observer) {
+            collect(observer.takeRecords());
+            observer.disconnect();
+        }
+        document.removeEventListener('visibilitychange', finish);
+        s.signal.removeEventListener('abort', finish);
+        if (s.signal.aborted) return;
+        longest = Math.max(longest, performance.now() - last);
+        const cpu = observer ? tasks + ' tareas largas (' + Math.round(blocked) + ' ms)' : 'Tareas largas no disponibles';
+        show(false, document.hidden ? 'Medición interrumpida al ocultar la pestaña.' :
+            'SA ' + BUILD + ' · 10 s · ' + cpu + ' · ' + gaps + ' intervalos ≥50 ms · pausa máxima ' +
+            Math.round(longest) + ' ms · ' + changes + ' tandas de cambios en el modal.');
+    };
+    frame = requestAnimationFrame(sample);
+    const timer = setTimeout(finish, 10000);
+    document.addEventListener('visibilitychange', finish);
+    s.signal.addEventListener('abort', finish, { once:true });
 }

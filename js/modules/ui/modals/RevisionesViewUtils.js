@@ -19,7 +19,7 @@ function duration(value) {
 }
 function jobLabel(job) {
     const svg = renderPositionIconSvg(resolvePositionIcon(job), { size: 22 });
-    return html`<span style="color:${safePositionColor(job.color)}">${unsafeHtml(svg, 'SVG del catálogo fijo de puestos')}</span>${job.name}`;
+    return html`<span class="rv-job-icon" data-rv-color="${jobColor(job)}">${unsafeHtml(svg, 'SVG del catálogo fijo de puestos')}</span>${job.name}`;
 }
 
 
@@ -36,4 +36,14 @@ export function jobColor(job) {
 export function pencil() {
     return html`<svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
         stroke-linejoin="round"><path d="M4 15 17 2l5 5L9 20l-6 1zM14 5l5 5"/></svg>`;
+}
+
+// Aplicar solo las variables validadas, sin insertar atributos style en el HTML.
+export function applyReviewColors(root) {
+    for (const node of root.querySelectorAll('[data-rv-color]')) {
+        node.style.setProperty('--job', safePositionColor(node.dataset.rvColor));
+    }
+    for (const table of root.querySelectorAll('[data-rv-jobs]')) {
+        table.style.setProperty('--jobs', String(table.dataset.rvJobs));
+    }
 }

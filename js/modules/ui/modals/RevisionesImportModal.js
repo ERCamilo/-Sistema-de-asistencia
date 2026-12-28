@@ -10,13 +10,13 @@ import {
     applyRevisionesImportPlan, comparisonState, dailyComparison, planRevisionesImport, validDate
 } from '../../features/attendance/RevisionesImportService.js';
 
-import { id, hours, formatDay, disabled, employeeName, duration, jobLabel } from './RevisionesViewUtils.js';
+import { id, hours, formatDay, disabled, employeeName, duration, jobLabel, applyReviewColors } from './RevisionesViewUtils.js';
 import { editorView, readEditor, handleEditorAction } from './RevisionesAllocationEditor.js';
 
 import { selectedPlan } from '../../features/attendance/RevisionesWorkspace.js';
 import { RevisionesWorkspaceController } from './RevisionesWorkspaceController.js';
 import { renderEstimate, employeeButtons, matrix } from './RevisionesPositionsView.js';
-import { workspaceView, patchSummary } from './RevisionesPanels.js';
+import { workspaceView, patchSummary, measureReview } from './RevisionesPanels.js';
 import { RevisionesDraftStore, draftIndex } from '../../services/RevisionesDraftStore.js';
 import { offerResume, loadProgress, persistProgress, draftView, cloudProgress } from './RevisionesProgress.js';
 
@@ -75,10 +75,6 @@ function badge(manual) {
         </svg>${manual ? 'Modificada manualmente' : 'Pendiente de revisión'}</span>`;
 }
 
-function outline(active, color) {
-    return active ? 'border-color:' + color + ';box-shadow:0 0 0 1px ' + color + ',0 0 12px ' + color + '55' : '';
-}
-
 function positionWatermark(row, jobs, local) {
     const worked = row?.present && row.deletedAt == null;
     const parts = worked ? row.positionHours || [] : [];
@@ -87,11 +83,10 @@ function positionWatermark(row, jobs, local) {
     const positions = [...new Set(ids.filter(pid => pid != null && pid !== false).map(String))]
         .map(pid => jobs.find(job => id(job) === pid)).filter(Boolean);
     if (local && !positions.length) return '';
-    return html`<span aria-hidden="true" data-watermark
-        style="position:absolute;right:5px;top:6px;max-width:78%;display:flex;justify-content:flex-end;pointer-events:none;z-index:-1;opacity:.22">
-        ${positions.length ? positions.map(job => html`<span style="color:${safePositionColor(job.color)};display:flex">
+    return html`<span aria-hidden="true" data-watermark>
+        ${positions.length ? positions.map(job => html`<span class="rv-job-icon" data-rv-color="${safePositionColor(job.color)}">
             ${unsafeHtml(renderPositionIconSvg(resolvePositionIcon(job), { size: 60 }), 'Icono del catálogo fijo de puestos')}
-        </span>`) : html`<span style="font:bold 64px/1 sans-serif;color:#b8ffda;padding-right:6px">?</span>`}
+        </span>`) : html`<span class="rv-unknown">?</span>`}
     </span>`;
 }
 
@@ -102,13 +97,12 @@ function decisionRow(item, choice) {
     function card(local) {
         const value = local ? 'local' : 'remote';
         const active = action === value;
-        const color = local ? '#48acff' : '#58edaa';
         const shown = local ? existing : active ? record : source;
         const note = local ? existing?.notes : day.nota;
         return html`<button type="button" data-rev-choice="${key}" data-value="${value}" aria-pressed="${String(active)}"
-            style="position:relative;isolation:isolate;display:grid;align-content:start;justify-content:stretch;text-align:left;${outline(active, color)}">
+            class="rv-source">
             ${positionWatermark(shown, jobs, local)}
-            <span class="sc-kicker" style="color:${color}">${local ? 'SA' : 'Revisiones'} ${active ? '✓' : ''}</span>
+            <span class="sc-kicker">${local ? 'SA' : 'Revisiones'} ${active ? '✓' : ''}</span>
             ${recordView(shown, jobs)}
             ${note ? html`<small>${note}</small>` : ''}
             ${local && !existing ? html`<small>Omitir jornada</small>` : ''}
@@ -122,7 +116,7 @@ function decisionRow(item, choice) {
             <div class="sc-inline">${jobs.map(job => {
                 const active = action === 'remote' && record.positionHours.length === 1 && record.selectedPosition === id(job);
                 return html`<button type="button" data-rev-job="${key}" data-position="${id(job)}" aria-pressed="${String(active)}"
-                    style="${outline(active, safePositionColor(job.color))}">${jobLabel(job)}${active ? ' ✓' : ''}</button>`;
+                    data-rv-color="${safePositionColor(job.color)}">${jobLabel(job)}${active ? ' ✓' : ''}</button>`;
             })}
             ${jobs.length > 1 ? html`<button type="button" data-edit="${key}" data-mode="remote">Repartir horas</button>` : ''}</div>` : ''}
         ${action === 'pending' ? html`<div>${badge(false)}<small>Esta jornada no se guardará en SA.</small></div>` : ''}
@@ -154,7 +148,7 @@ function viewRow({ item, group, review }, s) {
             ${day.ausencia ? html`<span class="sc-badge">Ausencia</span>` : ''}</div>
         ${excluded(item) ? html`<p class="sc-notice sc-warn">${duration(excluded(item))} extra sin autorizar. No se suman al importar.</p>` : ''}
         ${review ? decisionRow(item, s.choices.get(key)) : reason ? html`<p>${reason}</p>` :
-            html`<div>${recordView(record, jobs)}${record.notes ? html`<small style="white-space:pre-line">${record.notes}</small>` : ''}</div>`}
+            html`<div>${recordView(record, jobs)}${record.notes ? html`<small class="rv-note">${record.notes}</small>` : ''}</div>`}
     </article>`;
 }
 
@@ -308,7 +302,7 @@ export class RevisionesImportModal {
             onClose: () => { this.abort.abort(); this.unsubscribe?.(); this._reset(); }
         }).open();
         const el = this.modal.element;
-        el.classList.add('sa-connect-layer');
+        el.classList.add('sa-connect-layer', 'rv-review');
         this.unsubscribe = this.observe?.(() => this.close());
         offerResume(this);
         el.addEventListener('toggle', e => {
@@ -335,6 +329,7 @@ export class RevisionesImportModal {
                 } else if (!content?.matches('.rv-matrix')) {
                     content?.remove();
                     people.parentElement.insertAdjacentHTML('afterend', String(matrix(this, w.group)));
+                    applyReviewColors(people.parentElement.nextElementSibling);
                 }
                 return;
             }
@@ -342,6 +337,7 @@ export class RevisionesImportModal {
                 this.query = e.target.value;
                 this.page = 0;
                 el.querySelector('[data-queue]').innerHTML = String(listView(this));
+                applyReviewColors(el.querySelector('[data-queue]'));
                 return;
             }
             if (!e.target.matches('[data-rev-desde], [data-rev-hasta]') || this.busy) return;
@@ -361,6 +357,7 @@ export class RevisionesImportModal {
                 this[control.matches('[data-filter]') ? 'filter' : 'dateFilter'] = control.value;
                 this.page = 0;
                 el.querySelector('[data-queue]').innerHTML = String(listView(this));
+                applyReviewColors(el.querySelector('[data-queue]'));
             }
         });
         el.addEventListener('click', e => {
@@ -373,6 +370,7 @@ export class RevisionesImportModal {
             }
             if (btn.hasAttribute('data-rev-fetch')) return this._handleFetch();
             if (!this.plan) return;
+            if (btn.hasAttribute('data-measure-review')) return measureReview(this);
             if (btn.hasAttribute('data-hours-mode')) return this._changeMode(btn.dataset.hoursMode === 'normal');
             if (this.editor && btn.matches('[data-edit], [data-inspect]')) {
                 if (this.editor.dirty && !window.confirm('¿Descartar los cambios sin confirmar de este reparto?')) return;
@@ -469,6 +467,7 @@ export class RevisionesImportModal {
         }
         people.parentElement.nextElementSibling?.remove();
         people.parentElement.insertAdjacentHTML('afterend', String(matrix(this, this.work.group)));
+        applyReviewColors(people.parentElement.nextElementSibling);
     }
 
     _patchList(updates) {
@@ -495,6 +494,7 @@ export class RevisionesImportModal {
                 if (article) article.outerHTML = String(viewRow(this.rowByItem.get(item), this));
             }
         }
+        applyReviewColors(queue);
         patchSummary(this);
         body.scrollTop = top;
         if (focus && !active.isConnected) {
@@ -512,6 +512,7 @@ export class RevisionesImportModal {
         cell.colSpan = row.cells.length;
         cell.className = 'rv-inset';
         cell.innerHTML = String(editorView(this.editor));
+        applyReviewColors(cell);
         const footer = root.querySelector('.rv-footer');
         const actions = cell.querySelector('.sc-actions');
         const previous = [...footer.childNodes];
@@ -553,7 +554,7 @@ export class RevisionesImportModal {
             this.busy = 'Actualizando horas…';
             this._render();
             try {
-                const index = await draftIndex(this.rows, this.hash, combine);
+                const index = await draftIndex(this.rows, this.hash, combine, this.signal);
                 if (this.signal.aborted) return;
                 this.index = index;
                 await this.persist();
@@ -596,12 +597,15 @@ export class RevisionesImportModal {
         return html`<div class="sa-connect">
             <div class="sc-split"><h3>${this.project.nombre || this.project.sa_project_id}</h3><span class="sc-badge sc-ok">Obra vinculada</span></div>
             <details class="rv-range" ${this.plan ? '' : 'open'} ${this.preview || this.editor || this.included || this.work.proposal ? 'hidden' : ''}>
-            <summary ${this.plan ? '' : 'hidden'}>${formatDay(this.desde)} – ${formatDay(this.hasta)} · Cambiar fechas</summary>
+            <summary ${this.plan ? '' : 'hidden'}>${formatDay(this.desde)} – ${formatDay(this.hasta)} · Cambiar fechas y diagnóstico</summary>
             <div class="sc-dates" ${(this.preview || this.editor) ? 'hidden' : ''}>
                 <label>Desde<input type="date" data-rev-desde value="${this.desde}" ${disabled(this.busy)}></label>
                 <label>Hasta<input type="date" data-rev-hasta value="${this.hasta}" ${disabled(this.busy)}></label>
                 <button type="button" data-rev-fetch ${disabled(this.busy)}>Consultar días</button>
-            </div></details>
+            </div>
+            ${this.plan && !this.busy ? html`<button type="button" class="sc-text" data-measure-review ${disabled(this.measuring)}>Medir rendimiento · 10 s</button>
+                <small data-review-report role="status">${this.measurement || 'Medición local, sin enviar datos.'}</small>` : ''}
+            </details>
             ${this.plan && !this.busy && !this.preview && !this.editor && !this.included && !this.work.proposal ? html`<div class="sc-stack" data-hours-options>
                 <div class="sc-switch" role="group" aria-label="Cómo importar las horas">
                     <button type="button" data-hours-mode="normal" aria-pressed="${String(this.combineExtras)}">Todas como normales</button>
@@ -637,6 +641,7 @@ export class RevisionesImportModal {
         root.classList.toggle('rv-wide', this.work.view === 'positions' && !this.preview && !this.included);
         body.tabIndex = 0;
         body.innerHTML = String(this._markup());
+        applyReviewColors(body);
         placeConnectionFooter(body);
         const list = body.querySelector('[data-people]');
         if (list && people) {

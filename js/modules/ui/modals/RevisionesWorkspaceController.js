@@ -27,7 +27,7 @@ export class RevisionesWorkspaceController {
         const s = this.owner;
         this.days = daysOf(s.rows);
         this.dayMap = new Map(this.days.map(day => [day.date, day]));
-        this.groups = groupPositions(s.plan, s.choices, s.local);
+        this.groups = groupPositions(s.plan, s.choices);
         this.groupMap = new Map(this.groups.map(g => [g.employeeId, g]));
         this.group = this.groupMap.get(this.person) || this.groups[0];
         if (this.person !== this.group?.employeeId) this.marked.clear();
@@ -109,7 +109,7 @@ export class RevisionesWorkspaceController {
         }
         // Las fichas y fechas son estables mientras no cambie la consulta.
         const partial = { review: updates.map(u => u.item), conflicts: updates.filter(u => u.group === 'conflicts').map(u => u.item) };
-        for (const patch of groupPositions(partial, s.choices, s.local)) {
+        for (const patch of groupPositions(partial, s.choices)) {
             const group = this.groupMap.get(patch.employeeId);
             for (const row of patch.rows) {
                 const current = group.rows.find(r => r.item === row.item);

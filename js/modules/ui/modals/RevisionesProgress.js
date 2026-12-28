@@ -46,7 +46,7 @@ export async function loadProgress(s) {
             s.combineExtras = !!days[0].combine;
             s._plan();
         }
-        const index = await draftIndex(s.rows, s.hash, s.combineExtras);
+        const index = await draftIndex(s.rows, s.hash, s.combineExtras, s.signal);
         if (s.signal.aborted) return;
         s.assertCurrent();
         s.index = index;

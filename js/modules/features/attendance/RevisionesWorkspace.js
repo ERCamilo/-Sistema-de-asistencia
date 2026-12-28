@@ -65,7 +65,17 @@ export function suggestPosition(item, attendance = {}, scope = null) {
     return null;
 }
 
-export function groupPositions(plan, choices, local) {
+// Buscar hasta 35 días de historial únicamente para la ficha visible.
+export function prepareSuggestions(group, local) {
+    for (const row of group.rows) {
+        const { item, eligible } = row;
+        if (eligible && !Object.hasOwn(item, 'hint')) item.hint = suggestPosition(item, local.attendance, local.scope);
+        row.suggestion = eligible ? item.hint : null;
+    }
+}
+
+const compareNumbers = new Intl.Collator('es', { numeric: true });
+export function groupPositions(plan, choices) {
     const pending = new Set(plan.conflicts);
     const map = new Map();
     for (const item of plan.review) {
@@ -77,14 +87,12 @@ export function groupPositions(plan, choices, local) {
         const unresolved = pending.has(item);
         const review = needsComparison(item);
         const eligible = unresolved && !review && choice?.action !== 'pending';
-        if (eligible && !Object.hasOwn(item, 'hint')) item.hint = suggestPosition(item, local.attendance, local.scope);
-        const suggestion = eligible ? item.hint : null;
-        group.rows.push({ item, choice, unresolved, review, eligible, suggestion });
+        group.rows.push({ item, choice, unresolved, review, eligible, suggestion: null });
         if (unresolved) group.pending++;
     }
     for (const group of map.values()) group.rows.sort((a, b) => a.item.date.localeCompare(b.item.date));
     return [...map.values()].sort((a, b) => b.rows.length - a.rows.length ||
-        String(a.employee.number).localeCompare(String(b.employee.number), 'es', { numeric: true }));
+        compareNumbers.compare(a.employee.number, b.employee.number));
 }
 
 export function batchRows(group, marked, mode) {

@@ -117,6 +117,29 @@
 
 @layer features {
 .sa-connect-layer.rv-wide .modal-container { width: min(1140px, 100%); max-width: none; }
+.sa-connect-layer.rv-review {
+    background: #090909;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+}
+.rv-review .rv-note { white-space: pre-line; }
+.rv-review .rv-job-icon { display: flex; color: var(--job); }
+.rv-review .rv-bar i { background: var(--job); }
+.rv-review .sc-compare .rv-source {
+    position: relative; isolation: isolate; display: grid; align-content: start;
+    justify-content: stretch; text-align: left; --job: #58edaa;
+}
+.rv-review .rv-source[data-value="local"] { --job: #48acff; }
+.rv-review .rv-source .sc-kicker { color: var(--job); }
+.rv-review .sa-connect :is(.rv-source, [data-rev-job])[aria-pressed="true"] {
+    border-color: var(--job);
+    box-shadow: 0 0 0 1px var(--job), 0 0 12px color-mix(in srgb, var(--job) 33%, transparent);
+}
+.rv-review [data-watermark] {
+    position: absolute; right: 5px; top: 6px; max-width: 78%; display: flex;
+    justify-content: flex-end; pointer-events: none; z-index: -1; opacity: .22;
+}
+.rv-review .rv-unknown { font: bold 64px/1 sans-serif; color: #b8ffda; padding-right: 6px; }
 .rv-range summary { color: var(--dim); cursor: pointer; font-size: 13px; }
 .rv-range[open] summary:not([hidden]) { margin-bottom: 10px; }
 .rv-progress, .rv-people, .rv-distribution { display: grid; gap: 8px; }

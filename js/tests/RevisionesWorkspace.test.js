@@ -502,3 +502,38 @@ test('una decisión en Jornadas conserva las demás tarjetas y actualiza los con
     expect(find('[data-review-date="' + d(3) + '"]')).toBe(day);
     expect(modal.confirmed.has(d(1))).toBe(true);
 });
+
+test('calcula sugerencias al mostrar cada ficha y conserva el color al decidir', async () => {
+    const f = fixture();
+    f.local.positions[0].color = '#119933';
+    f.local.employees.push({ id:'b', name:'Otra persona', number:'010', positions:['p','q'] });
+    f.response.dias.push({ ...f.response.dias[0], origenEmployeeId:'b', puestosMini:[{id:'p',name:'Ayudante'}] });
+    await f.open();
+    const other = modal.work.groupMap.get('b').rows[0];
+    expect(other.item).not.toHaveProperty('hint');
+    click('[data-person="b"]');
+    expect(other.suggestion).toMatchObject({ positionId:'p' });
+    click('[data-hints]');
+    expect(find('[data-cell][aria-pressed="true"]').style.getPropertyValue('--job')).toBe('#119933');
+});
+
+test('diagnóstico bajo demanda termina sin datos de la ficha ni cambios en el borrador', async () => {
+    const f = fixture();
+    await f.open();
+    jest.useFakeTimers();
+    try {
+        click('[data-measure-review]');
+        expect(find('[data-measure-review]').disabled).toBe(true);
+        jest.advanceTimersByTime(10000);
+        expect(find('[data-measure-review]').disabled).toBe(false);
+        const report = find('[data-review-report]').textContent;
+        expect(report).toContain('pausa máxima');
+        expect(report).not.toMatch(/María|Nota reservada/);
+        expect(f.db.atomicMutate).not.toHaveBeenCalled();
+        click('[data-measure-review]');
+        modal.close();
+        expect(jest.getTimerCount()).toBeLessThan(5);
+    } finally {
+        jest.useRealTimers();
+    }
+});

@@ -1,6 +1,6 @@
 import { html } from '../../utils/SafeHtml.js';
 import { normalizeMiniAttendanceName as normalized } from '../../features/attendance/MiniAttendanceDraft.js';
-import { batchRows, estimatePay } from '../../features/attendance/RevisionesWorkspace.js';
+import { batchRows, estimatePay, prepareSuggestions } from '../../features/attendance/RevisionesWorkspace.js';
 import { decimal, disabled, employeeName, formatDay, id, jobColor, jobIcon, pencil } from './RevisionesViewUtils.js';
 import { editorView } from './RevisionesAllocationEditor.js';
 
@@ -61,7 +61,7 @@ function positionCell(row, job, editing) {
     const label = part ? shortHours(part.hours, part.overtimeHours) : hint ? suggestion.reason : '';
     const source = suggestion?.reason === 'Mini' ? 'Mini' : 'SA';
     const title = job.name + ' · ' + formatDay(item.date) + (hint ? ' · Sugerencia de ' + source + ' · ' + label : label ? ' · ' + label : '');
-    return html`<td><button type="button" class="rv-slot ${hint ? 'rv-hint' : ''}" style="--job:${jobColor(job)}"
+    return html`<td><button type="button" class="rv-slot ${hint ? 'rv-hint' : ''}" data-rv-color="${jobColor(job)}"
         aria-pressed="${String(!!part)}" aria-label="${title}" title="${title}" data-cell="${item.key}" data-job="${id(job)}"
         ${disabled(review || editing)}>
         ${jobIcon(job, 20)}
@@ -125,6 +125,7 @@ function totals(group) {
 export function matrix(s, group, keys = null) {
     const { jobs, rows } = group;
     const w = s.work;
+    prepareSuggestions(group, s.local);
     const batch = batchRows(group, w.marked, w.mode);
     const hints = rows.filter(row => row.suggestion && (!w.marked.size || w.marked.has(row.item.key)));
     const canClear = rows.some(r => r.choice && (!w.marked.size || w.marked.has(r.item.key)));
@@ -152,7 +153,7 @@ export function matrix(s, group, keys = null) {
         ${!jobs.length ? html`<small>Asigna un puesto a esta ficha en SA y vuelve a consultar.</small>` : ''}
         </div>
         <div class="rv-scroll" tabindex="0" role="region" aria-label="Tabla de puestos por fecha">
-            <table class="rv-table" style="--jobs:${jobs.length}" aria-label="Puestos de ${group.employee.name}">
+            <table class="rv-table" data-rv-jobs="${jobs.length}" aria-label="Puestos de ${group.employee.name}">
                 <thead ${inactive}><tr><th scope="col">Fecha</th><th scope="col">Horas</th>
                 ${jobs.map(job => html`<th scope="col">
                     <button type="button" data-batch="${id(job)}" ${disabled(!batch.length)}

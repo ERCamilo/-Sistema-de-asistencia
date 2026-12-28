@@ -113,8 +113,9 @@ export function attachSettingsDiagnostics(context, {
     let disposed = false, timer = null, storageFlight = null, queueFlight = null;
     let storageAt = -Infinity, queueAt = -Infinity, visible = false;
     const mounted = () => !!doc.querySelector('#settings-screen [data-settings-storage-card], #settings-screen [data-settings-sync-card], #settings-screen [data-settings-sync-summary]');
+    const covered = () => !!doc.querySelector('.rv-review[data-modal-overlay]');
     const paint = () => {
-        if (disposed || !mounted()) return;
+        if (disposed || !mounted() || covered()) return;
         const storageCells = doc.querySelectorAll('[data-settings-storage-card]');
         const syncCell = doc.querySelector('[data-settings-sync-card]');
         const syncSummary = doc.querySelector('[data-settings-sync-summary]');
@@ -125,7 +126,7 @@ export function attachSettingsDiagnostics(context, {
         if (recordsCell) DOMDiff.patchSelf(recordsCell, StorageRecords(context.state?.useIndexedDB));
     };
     const refresh = async (force = false, forceQueues = force) => {
-        if (disposed || !mounted()) return;
+        if (disposed || !mounted() || covered()) return;
         paint();
         const work = [];
         if (!storageFlight && (force || now() - storageAt >= 30000)) {

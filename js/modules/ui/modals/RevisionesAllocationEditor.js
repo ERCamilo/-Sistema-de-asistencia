@@ -15,7 +15,7 @@ function distribution(jobs, field, caption) {
     return html`<div class="rv-distribution" data-dist="${field}" hidden>
         <div class="sc-split"><small>${caption}</small><small data-distributed></small></div>
         <div class="rv-bar">
-            ${jobs.map(job => html`<i style="background:${jobColor(job)}"></i>`)}
+            ${jobs.map(job => html`<i data-rv-color="${jobColor(job)}"></i>`)}
             ${jobs.slice(1).map((job, index) => html`<input type="range" min="0" step="0.01" data-boundary="${index}"
                 aria-label="${caption} entre ${jobs[index].name} y ${job.name}">`)}
         </div>
