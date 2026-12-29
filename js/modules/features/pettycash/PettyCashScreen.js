@@ -1,4 +1,5 @@
 import './PettyCashDomActions.js';
+import { shellIcon } from '../../ui/IconSystem.js';
 /**
  * Pantalla nueva de Caja chica (HTML puro): saldo, acciones, filtros por estado,
  * interruptor «primero en revisión», tarjetas de gastos y columna del editor.
@@ -24,7 +25,7 @@ export function balanceCardHTML({ saldo = 0, reposiciones = 0, gastos = 0, reemb
     return `<section class="pcn-balance" data-pcn-balance>
         <div class="pcn-balance-label">Saldo disponible</div>
         <div class="pcn-balance-value" data-pcn-saldo data-negative="${saldo < 0}">${rd(saldo)}</div>
-        <div class="pcn-track"><span data-pcn-spent-bar style="width:${used}%"></span></div>
+        <progress class="pcn-track" data-pcn-spent-bar value="${used}" max="100" aria-label="Porcentaje del fondo gastado"></progress>
         <div class="pcn-balance-foot"><span>Fondo ${rd(reposiciones)}</span><span>Gastado ${rd(gastos)}</span></div>
         ${reembolso > 0 ? `<div class="pcn-balance-refund">Por reembolsar ${rd(reembolso)}</div>` : ''}
         ${projectTotal === null || projectTotal === undefined ? '' : `<div class="pcn-balance-project" data-pcn-project-total data-negative="${projectTotal < 0}"><span>Saldo total del proyecto</span><b>${rd(projectTotal)}</b></div>`}
@@ -36,19 +37,22 @@ export function movementCardHTML({ movement: m, key, duplicate }, { cerrada = fa
     const title = isGasto ? (m.paidTo || m.description || 'Gasto') : (m.description || 'Reposición');
     const state = isGasto ? RECEIPT_STATES[key] : null;
     const unsent = isGasto && receiptBackupState(m)?.state === 'pending';
-    const meta = [formatPettyCashDate(receiptDate(m)), isGasto ? m.category : 'Reposición'].filter(Boolean).map(esc).join(' · ');
+    const meta = [formatPettyCashDate(receiptDate(m)), isGasto ? m.category : 'Reposición',
+        isGasto && m.ncf ? `NCF: ${m.ncf}` : '', isGasto && m.paidTo ? m.description : ''].filter(Boolean).map(esc).join(' · ');
     const dupLabel = duplicate?.confidence === 'exact' ? 'Coincide con' : 'Se parece a';
-    return `<div class="pcn-card" data-pcn-card="${esc(m.id)}" data-selected="${!!selected}" data-app-fn="pcOpenMovement" data-arg="${esc(m.id)}" role="button" tabindex="0" title="Ver / editar detalle">
-        <div class="pcn-card-main">
-            <div class="pcn-card-title"><span class="pcn-card-num">${esc(formatPettyCashRecordNumber(m.recordNumber))}</span> ${esc(title)}</div>
-            <div class="pcn-card-meta">${meta}${isGasto && datesConflict(m) ? ' · <span class="pcn-twodates" data-pcn-twodates title="Tiene dos fechas distintas: ábrela para elegir la correcta">2 fechas</span>' : ''}${unsent ? ' · <span class="pcn-unsent">Sin subir</span>' : ''}</div>
-            ${duplicate ? `<button type="button" class="pcn-dup" data-app-fn="pcOpenDuplicateReference" data-arg="${esc(duplicate.referenceId)}" data-app-stop="1" title="${esc(duplicate.reason)}. Abrir registro de referencia.">⚠ ${dupLabel} ${esc(formatPettyCashRecordNumber(duplicate.referenceNumber))} · ${esc(duplicate.referencePeriodLabel)}</button>` : ''}
-        </div>
-        <div class="pcn-card-side">
-            <div class="pcn-card-amount" data-kind="${isGasto ? 'gasto' : 'reposicion'}">${isGasto ? '−' : '+'} ${rd(m.amount)}</div>
-            ${state ? `<div class="pcn-state" data-pcn-state="${key}"><span class="pcn-dot" style="background:${state.color}"></span>${state.label}</div>` : ''}
-        </div>
-        ${cerrada ? '' : `<button type="button" class="pcn-del" data-app-fn="pcDeleteMovement" data-arg="${esc(m.id)}" data-app-stop="1" aria-label="Eliminar">✕</button>`}
+    return `<div class="pcn-card" data-pcn-card="${esc(m.id)}" data-selected="${!!selected}">
+        <button type="button" class="pcn-card-open" data-app-fn="pcOpenMovement" data-arg="${esc(m.id)}" title="Ver / editar detalle" aria-expanded="${!!selected}">
+            <span class="pcn-card-main">
+                <span class="pcn-card-title"><span class="pcn-card-num">${esc(formatPettyCashRecordNumber(m.recordNumber))}</span> ${esc(title)}</span>
+                <span class="pcn-card-meta">${meta}${isGasto && datesConflict(m) ? ' · <span class="pcn-twodates" data-pcn-twodates title="Tiene dos fechas distintas: ábrela para elegir la correcta">2 fechas</span>' : ''}${unsent ? ' · <span class="pcn-unsent">Sin subir</span>' : ''}</span>
+            </span>
+            <span class="pcn-card-side">
+                <span class="pcn-card-amount" data-kind="${isGasto ? 'gasto' : 'reposicion'}">${isGasto ? '−' : '+'} ${rd(m.amount)}</span>
+                ${state ? `<span class="pcn-state" data-pcn-state="${key}"><span class="pcn-dot" data-tone="${key}"></span>${state.label}</span>` : ''}
+            </span>
+        </button>
+        ${duplicate ? `<button type="button" class="pcn-dup" data-app-fn="pcOpenDuplicateReference" data-arg="${esc(duplicate.referenceId)}" data-app-stop="1" title="${esc(duplicate.reason)}. Abrir registro de referencia.">${shellIcon('alert', { size: 14 })} ${dupLabel} ${esc(formatPettyCashRecordNumber(duplicate.referenceNumber))} · ${esc(duplicate.referencePeriodLabel)}</button>` : ''}
+        ${cerrada ? '' : `<button type="button" class="pcn-del" data-app-fn="pcDeleteMovement" data-arg="${esc(m.id)}" data-app-stop="1" aria-label="Eliminar">${shellIcon('close')}</button>`}
     </div>`;
 }
 
@@ -60,11 +64,20 @@ export function movementCardHTML({ movement: m, key, duplicate }, { cerrada = fa
  * @param {{movement:object, key:string, duplicate:object|null}[]} model.items  ya ordenados y filtrados
  * @param {object} model.counts  conteos por filtro
  */
+function outsideSearchHTML(outside, options) {
+    if (!outside?.items?.length) return '';
+    return `<section class="pcn-outside-search" data-pcn-outside-search aria-label="Pendientes fuera de la búsqueda">
+        <div class="pcn-sec">Pendientes fuera de la búsqueda <b>${outside.total}</b></div>
+        <div class="pcn-cards">${outside.items.map(it => movementCardHTML(it, { cerrada: options.cerrada, selected: it.movement.id === options.selectedId })).join('')}</div>
+        ${outside.hasMore ? '<button type="button" class="pcn-ghost" data-app-fn="pcLoadMoreMovements">Mostrar más pendientes</button>' : ''}
+    </section>`;
+}
+
 export function screenHTML(model) {
     const { period, summary, cameraMode, items, counts, filter, reviewFirst, selectedId, editing, editorHTML, slots = {}, hasMore, moreLabel } = model;
     const cerrada = !!period?.cerrada;
     const cta = cameraMode === 'native'
-        ? `<label class="pcn-cta" data-pcn-cta>${CAMERA_ICON} Tomar foto de factura<input type="file" accept="image/*" capture="environment" data-ui-change="pcCameraBatchPhoto" style="display:none;"></label>`
+        ? `<label class="pcn-cta" data-pcn-cta>${CAMERA_ICON} Tomar foto de factura<input type="file" accept="image/*" capture="environment" data-ui-change="pcCameraBatchPhoto" class="pcn-file-input"></label>`
         : `<button type="button" class="pcn-cta" data-pcn-cta data-app-fn="pcOpenCamera">${CAMERA_ICON} Tomar foto de factura</button>`;
     const groups = groupReviewFirst(items, { first: reviewFirst, filter });
     const list = groups.length
@@ -89,11 +102,12 @@ export function screenHTML(model) {
             <div class="pcn-filters">${FILTERS.map(([k, label]) =>
                 `<button type="button" class="pcn-filter" data-pcn-filter data-app-fn="pcFilterState" data-arg="${k}" aria-pressed="${k === filter}">${label} <b>${counts?.[k] ?? 0}</b></button>`).join('')}</div>
             ${slots.sort || ''}
+            ${outsideSearchHTML(model.outside, { cerrada, selectedId })}
             ${list}
             ${hasMore ? `<div class="pcn-more"><button type="button" class="pcn-ghost" data-app-fn="pcLoadMoreMovements">${esc(moreLabel)}</button></div>` : ''}
             ${slots.after || ''}
         </div>
         ${editing ? `<div class="pcn-backdrop" data-pcn-backdrop data-app-fn="pcCancelMovementEdit"></div>
-        <aside class="pcn-side" data-pcn-side>${editorHTML || ''}</aside>` : ''}
+        <aside class="pcn-side" data-pcn-side="${esc(selectedId)}" aria-label="Detalle del movimiento" data-ui-keydown="pcEditorKeydown">${editorHTML || ''}</aside>` : ''}
     </div>`;
 }

@@ -2,7 +2,7 @@
  * Caja chica → cámara nueva: estado de cada foto a partir de la cola de
  * lectura y del gasto, y el botón "Cámara" según el interruptor de Tests.
  */
-import { cameraItemsState, applyReceiptFix, rereadReceipt, copyCameraDiagnostics, PettyCashTab } from '../modules/features/pettycash/PettyCashUI.js';
+import { loadPettyCashScreen, cameraItemsState, applyReceiptFix, rereadReceipt, copyCameraDiagnostics, PettyCashTab } from '../modules/features/pettycash/PettyCashUI.js';
 import { state } from '../modules/core/AppState.js';
 import { commitAutoSaveSwitch } from '../modules/ui/SettingsUI.js';
 import { SettingsTestsTab } from '../modules/ui/settings/SettingsTestsTab.js';
@@ -211,3 +211,6 @@ describe('rereadReceipt (volver a leer desde la vista previa)', () => {
         expect(process).not.toHaveBeenCalled();
     });
 });
+
+// REQ-R7A-01: esperar la vista diferida antes de comprobar el HTML definitivo.
+beforeAll(() => loadPettyCashScreen());

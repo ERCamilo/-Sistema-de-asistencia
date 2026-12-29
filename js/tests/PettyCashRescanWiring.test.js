@@ -3,7 +3,7 @@
  * nunca manda la miniatura al lector, lo escrito antes no tapa lo que el lector
  * corrige y el botón dice qué está pasando.
  */
-import { PettyCashTab, registerPettyCashGlobals } from '../modules/features/pettycash/PettyCashUI.js';
+import { loadPettyCashScreen, PettyCashTab, registerPettyCashGlobals } from '../modules/features/pettycash/PettyCashUI.js';
 import { state } from '../modules/core/AppState.js';
 import { indexedDBService } from '../modules/services/IndexedDBService.js';
 import { auth } from '../modules/data/firebase.js';
@@ -130,3 +130,6 @@ describe('foto reducida', () => {
         expect(document.querySelector('[data-app-fn="pcEditorReloadSource"]')).not.toBeNull();
     });
 });
+
+// REQ-R7A-01: esperar la vista diferida antes de comprobar el HTML definitivo.
+beforeAll(() => loadPettyCashScreen());

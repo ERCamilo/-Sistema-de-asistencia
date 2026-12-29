@@ -2,7 +2,7 @@ import {
     normalizePettyCashMovementSort,
     sortPettyCashMovements
 } from '../modules/features/pettycash/PettyCashMovementSort.js';
-import { PettyCashTab } from '../modules/features/pettycash/PettyCashUI.js';
+import { loadPettyCashScreen, PettyCashTab } from '../modules/features/pettycash/PettyCashUI.js';
 import { state } from '../modules/core/AppState.js';
 
 const movements = [
@@ -133,3 +133,6 @@ describe('Caja Chica — controles de orden', () => {
         expect(html.indexOf('Monto bajo')).toBeLessThan(html.indexOf('Monto alto'));
     });
 });
+
+// REQ-R7A-01: esperar la vista diferida antes de comprobar el HTML definitivo.
+beforeAll(() => loadPettyCashScreen());

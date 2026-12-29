@@ -14,10 +14,10 @@ describe('Caja Chica — presupuesto de escrituras de comprobantes', () => {
     });
 
     test('confirmar persiste en nube el contador del proyecto y el movimiento final', () => {
-        const confirmStart = source.indexOf('window.pcConfirmMovement = async');
-        const confirmEnd = source.indexOf('window.pcExportExcel', confirmStart);
+        const confirmStart = source.indexOf('async function persistReviewedMovement(');
+        const confirmEnd = source.indexOf('function openNextMovementAfterSave', confirmStart);
         const confirmSource = source.slice(confirmStart, confirmEnd);
         expect(confirmSource).toContain("saveProject(project, null, 'receipt-confirm')");
-        expect(confirmSource).toContain("saveMovement(mov, 'Movimiento confirmado', 'receipt-confirm')");
+        expect(confirmSource).toContain("saveMovement(mov, 'Movimiento actualizado', wasPending || mov.receiptStatus ? 'receipt-confirm' : 'manual')");
     });
 });

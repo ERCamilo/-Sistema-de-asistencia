@@ -29,11 +29,10 @@ export function editorUiAction(ui, name, arg, shown = {}) {
     return next;
 }
 
-/** Lo que hay escrito en el formulario, con las claves del gasto (sin hasReceipt). */
+/** Lo que hay escrito en el formulario, con las claves del gasto. */
 export function readEditorDraft(root = document) {
     const draft = {};
     for (const [id, def] of Object.entries(EDITOR_FIELDS)) {
-        if (id === 'pce-receipt') continue;
         const el = root.getElementById ? root.getElementById(id) : root.querySelector(`#${id}`);
         if (!el) continue;
         if (def.type === 'checkbox') draft[def.key] = !!el.checked;
