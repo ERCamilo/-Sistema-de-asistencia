@@ -135,14 +135,14 @@ test('solo las notas diferentes se agregan sin reemplazar los datos originales n
     expect(modal.plan.toApply[0].record.notes).toContain('* Nota-2: Otra nota');
 });
 
-test.each([[0,8,0,1],[0,0,0,1],[8,0,0,0],[8,7,0,0],[0,8,1,0]])(
+test.each([[0,8,0,1],[0,0,0,0],[8,0,0,0],[8,7,0,0],[0,8,1,0]])(
     'SA %s, revisiones %s, extras locales %s, aplicación automática %s', async (sa,remote,extra,auto) => {
         const { local, response } = makeModal();
         local.attendance['a-2026-09-02'] = { present: true, hoursWorked: sa, overtimeHours: extra, selectedPosition:'p' };
         response.dias[0].horasNormales = remote;
         await modal._handleFetch();
         expect(modal.plan.toApply).toHaveLength(auto);
-        expect(modal.plan.conflicts).toHaveLength(1-auto);
+        expect(modal.plan.conflicts).toHaveLength(sa || remote || extra ? 1-auto : 0);
     });
 
 test('reparte 3 + 5, valida extras y recuerda el reparto de la misma revisión', async () => {
@@ -153,6 +153,7 @@ test('reparte 3 + 5, valida extras y recuerda el reparto de la misma revisión',
     await modal._handleFetch();
     const find = sel => document.querySelector(sel);
     expect(find('[data-position="q"] svg')).toBeTruthy();
+    await modal._changeMode(false);
     find('[data-mode="remote"]').click();
     const [a,b] = document.querySelectorAll('[data-regular]');
     a.value = '3';
@@ -218,7 +219,7 @@ test('una jornada eliminada con puesto confirmado se recupera al importar sin pe
     expect(modal.plan.conflicts).toHaveLength(0);
     expect(document.querySelector('[data-rev-choice]')).toBeNull();
     expect(modal.plan.toApply[0].record).toMatchObject({ present:true, deletedAt:null,
-        hoursWorked:8, overtimeHours:3, selectedPosition:'p', notes:'* Nota-1: Revisado día a día' });
+        hoursWorked:11, overtimeHours:0, selectedPosition:'p', notes:'* Nota-1: Revisado día a día' });
     document.querySelector('[data-preview-import]').click();
     expect(document.querySelector('[data-rev-results]').textContent).toContain('Jornadas que se restaurarán 1');
     expect(apply).not.toHaveBeenCalled();
@@ -234,4 +235,63 @@ test('un cierre impide restaurar una jornada eliminada', async () => {
     await modal._handleFetch();
     expect(modal.plan.blockedClosed).toHaveLength(1);
     expect(modal.plan.toApply).toHaveLength(0);
+});
+
+test('sin filas de Revisiones, carga el historial y solo compara asistencias de fichas activas en la fecha', async () => {
+    const { local, response, ensureRange, apply } = makeModal();
+    response.dias = [];
+    local.scope = { enabled:true, projectId:'obra', defaultProjectId:'obra' };
+    local.employees[0].active = false;
+    local.employees[0].hireDate = '2026-09-02';
+    local.employees[0].statusHistory = [{date:'2026-09-04',active:false}];
+    local.employees.push({id:'b',active:false}, {id:'c',active:true,projectId:'otra'});
+    const present = { present:true, hoursWorked:8, overtimeHours:0 };
+    ensureRange.mockImplementation(async () => {
+        local.attendance = {
+            'a-2026-09-01':present, 'a-2026-09-02':present, 'a-2026-09-03':{...present,deletedAt:1},
+            'a-2026-09-04':present, 'b-2026-09-02':present, 'c-2026-09-02':present, 'a-2026-08-31':present
+        };
+    });
+    await modal._handleFetch();
+    expect(ensureRange).toHaveBeenCalledTimes(1);
+    expect(modal.plan.conflicts.map(i => i.key)).toEqual(['a-2026-09-02']);
+    expect(modal.plan.toApply).toHaveLength(0);
+    expect(document.querySelector('[data-filter] option[value="missing"]').textContent).toContain('(1)');
+    expect(document.querySelector('[data-rev-choice][data-value="remote"]').textContent).toContain('Marcar ausencia');
+    document.querySelector('[data-rev-choice][data-value="pending"]').click();
+    expect(modal.plan.conflicts).toHaveLength(1);
+    document.querySelector('[data-rev-choice][data-value="local"]').click();
+    expect(modal.plan.kept).toHaveLength(1);
+    document.querySelector('[data-rev-choice][data-value="remote"]').click();
+    expect(local.attendance['a-2026-09-02'].hoursWorked).toBe(8);
+    expect(apply).not.toHaveBeenCalled();
+    document.querySelector('[data-preview-import]').click();
+    expect(document.body.textContent).toContain('pasarán a ausencia');
+    await modal._handleApply();
+    expect(apply.mock.calls[0][0].toApply[0].record).toMatchObject({present:false, hoursWorked:0, overtimeHours:0, positionHours:[]});
+});
+
+test('una marca que aparece en la segunda lectura invalida la ausencia elegida', async () => {
+    const { local, response, apply } = makeModal();
+    local.attendance['a-2026-09-03'] = {present:true, hoursWorked:8};
+    await modal._handleFetch();
+    expect(modal.plan.conflicts).toHaveLength(1);
+    modal._choose('a-2026-09-03', {action:'remote'});
+    response.dias.push({...response.dias[0], fecha:'2026-09-03'});
+    await modal._handleApply();
+    expect(apply).not.toHaveBeenCalled();
+    expect(modal.error).toContain('cambiaron');
+});
+
+test('una fecha cerrada no se puede convertir en ausencia y una respuesta parcial no acredita días sin marca', async () => {
+    const { local, response } = makeModal();
+    local.attendance['a-2026-09-03'] = {present:true, hoursWorked:8};
+    response.cierres.push({status:'closed', periodStart:'2026-09-03',periodEnd:'2026-09-03'});
+    await modal._handleFetch();
+    expect(modal.plan.blockedClosed.map(i=>i.key)).toEqual(['a-2026-09-03']);
+    expect(modal.plan.conflicts).toHaveLength(0);
+    response.filas = 3;
+    await modal._handleFetch();
+    expect(modal.error).toContain('incompleta');
+    expect(modal.plan).toBeNull();
 });

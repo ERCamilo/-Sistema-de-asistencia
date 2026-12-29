@@ -185,3 +185,20 @@ test('cambio de cuenta, pausas y red se leen del estado actual', () => {
     expect(getSettingsSyncStatus(context).uploadPaused).toBe(true);
     context.currentUser = null; expect(getSettingsSyncStatus(context).user).toBeNull();
 });
+
+test('pausa diagnósticos de Ajustes durante la conciliación y vuelve a medir al salir', async () => {
+    jest.useFakeTimers();
+    document.body.innerHTML = '<div id="settings-screen"><div data-settings-sync-summary></div></div><div class="rv-review" data-modal-overlay></div>';
+    const measureQueues = jest.fn(async () => emptyQueue);
+    const measureStorage = jest.fn(async () => measurement);
+    cleanup = attachSettingsDiagnostics({ state: {settings:{}} }, { measureStorage, measureQueues });
+    jest.advanceTimersByTime(10000);
+    await settle();
+    expect(measureQueues).not.toHaveBeenCalled();
+    expect(measureStorage).not.toHaveBeenCalled();
+    document.querySelector('.rv-review').remove();
+    jest.advanceTimersByTime(5000);
+    await settle();
+    expect(measureQueues).toHaveBeenCalledTimes(1);
+    expect(measureStorage).toHaveBeenCalledTimes(1);
+});

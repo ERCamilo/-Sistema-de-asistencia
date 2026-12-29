@@ -1,3 +1,5 @@
+import { state, stateManager } from '../modules/core/AppState.js';
+import { daysOf, canConfirm } from '../modules/features/attendance/RevisionesWorkspace.js';
 import { SaApiClient, SaApiError } from '../modules/services/SaApiClient.js';
 import { planRevisionesImport, applyRevisionesImportPlan } from '../modules/features/attendance/RevisionesImportService.js';
 import { Attendance } from '../modules/features/attendance/Attendance.js';
@@ -419,4 +421,36 @@ describe('Conciliación de la obra activa', () => {
         await expect(applyRevisionesImportPlan(plan, { deps })).rejects.toThrow('cambió');
         expect(saveApplicationData).toHaveBeenCalledTimes(1);
     });
+});
+
+test('un fallo de guardado con AppState no deja horas en memoria como si ya se hubieran importado', async () => {
+    const original = stateManager.getState().attendance;
+    const fecha = '2026-12-04';
+    const key = 'a-' + fecha;
+    const before = { present:true, hoursWorked:0, overtimeHours:0 };
+    const day = { fecha, saEmployeeId:'a', horasNormales:8, horasExtraAutorizadas:0, horasExtraSinAutorizar:3, estado:'verificado' };
+    stateManager.batchSetState(raw => { raw.attendance = { [key]:before }; });
+    try {
+        const args = { employees:[{id:'a',positions:['p']}], positions:[{id:'p',name:'P'}],
+            attendance:state.attendance, combineExtras:true, days:[day, { ...day, saEmployeeId:'b' },
+                { ...day, fecha:'2026-12-05' }, { ...day, fecha:'2026-12-06' }] };
+        const plan = planRevisionesImport(args);
+        expect(plan.unmatched).toHaveLength(1);
+        expect(plan.toApply).toHaveLength(3);
+        expect(plan.toApply[0].record).toMatchObject({hoursWorked:8, overtimeHours:0});
+        expect(canConfirm(daysOf([{item:plan.toApply[0],group:'toApply'}, {item:plan.unmatched[0],group:'unmatched'}])[0])).toBe(false);
+        const deps = { invalidateEmployeeStats:jest.fn(), buildAttendanceIndex:jest.fn(),
+            saveApplicationData:jest.fn(async () => {
+                state.attendance['a-2026-12-06'].notes = 'Edición posterior';
+                return { localOk:false };
+            }) };
+        await expect(applyRevisionesImportPlan(plan, {deps})).rejects.toThrow('guardar');
+        expect(deps.saveApplicationData).toHaveBeenCalledTimes(1);
+        expect(state.attendance[key]).toEqual(before);
+        expect(state.attendance['a-2026-12-05']).toBeUndefined();
+        expect(state.attendance['a-2026-12-06'].notes).toBe('Edición posterior');
+        expect(planRevisionesImport(args).toApply.map(r => r.key)).toEqual([key,'a-2026-12-05']);
+    } finally {
+        stateManager.batchSetState(raw => { raw.attendance = original; });
+    }
 });
