@@ -172,8 +172,10 @@ function isScopedClosure(closure, capturedPid) {
 }
 
 function compareByClosedAt(left, right) {
+    const a = String(left.id);
+    const b = String(right.id);
     return Number(right.closedAt || 0) - Number(left.closedAt || 0) ||
-        String(right.id).localeCompare(String(left.id));
+        (a === b ? 0 : a < b ? 1 : -1);
 }
 
 function closureSummary(closure = {}) {

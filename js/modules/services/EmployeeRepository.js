@@ -14,12 +14,64 @@
 
 import {
     auth, db,
-    doc, setDoc, deleteDoc, collection, getDocs, onSnapshot, getDoc, runTransaction
+    doc, setDoc, deleteDoc, collection, getDocs, onSnapshot, getDoc, runTransaction, serverTimestamp
 } from '../data/firebase.js';
 import { mergeEmployees } from './EmployeeMerge.js';
 import { SyncStatus } from './SyncStatus.js';
 import { normalizeEmployeePhotoField } from '../features/employees/Employee.js';
 import { employeeReconcileFingerprint } from './CloudReconcile.js';
+import {
+    EMPLOYEE_FINGERPRINT_POOL, EMPLOYEE_PACKING_REVISION, employeePackingRevision, isPackingProtected, isEmployeeFingerprintPackingEnabled,
+    packEmployeeFingerprints, unpackEmployeeFingerprints
+} from './EmployeeFingerprintCodec.js';
+
+function cloudEmployee(employee, uid, previous = null) {
+    // Continue reading/writing already compacted documents even after the test
+    // switch is turned off, but never opt another account into the new format.
+    const enabled = isEmployeeFingerprintPackingEnabled(uid) ||
+        (Array.isArray(previous?.[EMPLOYEE_FINGERPRINT_POOL]) && previous[EMPLOYEE_FINGERPRINT_POOL].length > 0);
+    const packed = packEmployeeFingerprints(employee, { enabled, previous });
+    if (isPackingProtected(previous) || isPackingProtected(packed)) {
+        packed[EMPLOYEE_PACKING_REVISION] = employeePackingRevision(previous) + 1;
+    }
+    return packed;
+}
+
+// A transaction read checks the server rules on the new, read-only path.
+// Old rules deny it even for the owner. No new format is written without
+// proof of the fence, and no extra Firebase operation for ordinary employees.
+async function requirePackingRules(transaction, uid, document) {
+    if (!isPackingProtected(document)) return;
+    await transaction.get(doc(db, 'users', uid, 'employeePackingGuards', 'v2'));
+}
+
+async function writeEmployeeTransaction(ref, payload, uid, verify, { mergeRemote = false } = {}) {
+    await runTransaction(db, async transaction => {
+        const snap = await transaction.get(ref);
+        verify();
+        const rawRemote = snap.exists() ? snap.data() : null;
+        if (isPackingProtected(rawRemote) && Object.prototype.hasOwnProperty.call(payload, 'loans') &&
+            !Array.isArray(payload.loans)) {
+            throw Object.assign(new Error('El libro de préstamos no es válido'), { code: 'failed-precondition' });
+        }
+        const remote = unpackEmployeeFingerprints(rawRemote);
+        const merged = normalizeEmployeePhotoField(mergeRemote && remote ? mergeEmployees(remote, payload) : payload);
+        if (mergeRemote && Number.isFinite(remote?.deletedAt) && !Number.isFinite(merged.deletedAt)) {
+            merged.deletedAt = null;
+        }
+        const packed = cloudEmployee(merged, uid, rawRemote);
+        // With merge:true, an omitted pool would leave the old pool behind.
+        // Clear it only when replacing the full loans array with raw loans.
+        if (!mergeRemote && Array.isArray(payload.loans) && isPackingProtected(rawRemote) &&
+            !Object.prototype.hasOwnProperty.call(packed, EMPLOYEE_FINGERPRINT_POOL)) {
+            packed[EMPLOYEE_FINGERPRINT_POOL] = [];
+        }
+        await requirePackingRules(transaction, uid, packed);
+        verify();
+        if (mergeRemote) transaction.set(ref, packed);
+        else transaction.set(ref, packed, { merge: true });
+    });
+}
 
 const COLLECTION = 'employees';
 
@@ -53,6 +105,39 @@ function assertReconcileScope({ expectedUid, verifyScope } = {}) {
 }
 
 export const EmployeeRepository = {
+    // Recuperar solo el libro de préstamos. No recrear empleados eliminados
+    // ni reemplazar el salario, la obra o la ficha con una copia sin conexión.
+    async saveLoanLedger(ledger, uid) {
+        const verify = () => {
+            if (!uid || auth.currentUser?.uid !== uid) throw new Error('Cambió la cuenta de préstamos');
+        };
+        verify();
+        const ref = employeeDocRef(ledger.id);
+        await runTransaction(db, async tx => {
+            const snap = await tx.get(ref);
+            verify();
+            const rawRemote = snap.exists() ? snap.data() : null;
+            const remote = unpackEmployeeFingerprints(rawRemote);
+            if (!remote || remote.deletedAt != null ||
+                (remote.id != null && String(remote.id) !== String(ledger.id)) ||
+                (remote.projectId ?? null) !== (ledger.projectId ?? null)) {
+                throw Object.assign(new Error('Revisa el empleado y su obra antes de recuperar préstamos'),
+                    {code:'failed-precondition'});
+            }
+            const merged = mergeEmployees(remote, unpackEmployeeFingerprints(ledger));
+            const packed = cloudEmployee(merged, uid, rawRemote);
+            const patch = {loans: packed.loans, updatedAt: Math.max(Number(remote.updatedAt)||0, Number(ledger.updatedAt)||0)};
+            if (Array.isArray(packed.loanAgreements)) patch.loanAgreements = packed.loanAgreements;
+            if (packed[EMPLOYEE_FINGERPRINT_POOL] || rawRemote?.[EMPLOYEE_FINGERPRINT_POOL]) {
+                patch[EMPLOYEE_FINGERPRINT_POOL] = packed[EMPLOYEE_FINGERPRINT_POOL] || [];
+            }
+            if (isPackingProtected(packed)) patch[EMPLOYEE_PACKING_REVISION] = packed[EMPLOYEE_PACKING_REVISION];
+            await requirePackingRules(tx, uid, packed);
+            verify();
+            tx.set(ref, patch, {merge:true});
+        });
+    },
+
 
     async savePhotoSignal(employeeId, signal) {
         const id = String(employeeId || '').trim();
@@ -107,7 +192,7 @@ export const EmployeeRepository = {
                 const data = typeof d.data === 'function' ? d.data() : d;
                 if (!data) return;
                 if (!includeDeleted && Number.isFinite(data.deletedAt)) return;
-                result.push(normalizeEmployeePhotoField(data));
+                result.push(normalizeEmployeePhotoField(unpackEmployeeFingerprints(data)));
             });
             return result;
         } catch (e) {
@@ -140,34 +225,24 @@ export const EmployeeRepository = {
 
         // Garantizar updatedAt. Si el caller ya pasó uno (ej. en migración),
         // respetarlo.
-        let payload = { ...employee };
+        let payload = { ...unpackEmployeeFingerprints(employee) };
+        const uid = auth.currentUser?.uid;
+        const verify = () => {
+            if (!uid || auth.currentUser?.uid !== uid) throw new Error('Cambió la cuenta al guardar el empleado');
+        };
         if (typeof payload.updatedAt !== 'number') {
             payload.updatedAt = Date.now();
         }
 
         try {
-            if (opts.mergeRemote) {
-                await runTransaction(db, async transaction => {
-                    assertReconcileScope(opts);
-                    const snap = await transaction.get(ref);
-                    assertReconcileScope(opts);
-                    const remote = snap.exists() ? snap.data() : null;
-                    const merged = normalizeEmployeePhotoField(remote ? mergeEmployees(remote, payload) : payload);
-                    // Explicitly clear an old deletion marker when the merge
-                    // selected a newer recovery.
-                    if (Number.isFinite(remote?.deletedAt) && !Number.isFinite(merged.deletedAt)) {
-                        merged.deletedAt = null;
-                    }
-                    // `merged` ya contiene todos los campos del remoto (mergeEmployees
-                    // parte de {...remoto, ...local}), así que se REEMPLAZA el
-                    // documento. Con merge:true Firestore fusiona los mapas anidados
-                    // clave a clave: una clave quitada localmente (p. ej. un puesto
-                    // duplicado en positionSalaries) nunca se borraba en la nube,
-                    // volvía en el siguiente snapshot, la validación la quitaba otra
-                    // vez y los dispositivos entraban en un bucle de re-subidas.
-                    transaction.set(ref, merged);
-                });
+            const hasFinancialFields = ['loans', 'loanAgreements', 'deletedItemIds']
+                .some(key => Object.prototype.hasOwnProperty.call(payload, key));
+            if (opts.mergeRemote || hasFinancialFields || isEmployeeFingerprintPackingEnabled(uid)) {
+                await writeEmployeeTransaction(ref, payload, uid, verify, { mergeRemote: Boolean(opts.mergeRemote) });
             } else {
+                // A scalar-only merge cannot touch a previously packed loan
+                // array or its pool, even under the old rules.
+                verify();
                 await setDoc(ref, normalizeEmployeePhotoField(payload), { merge: true });
             }
             SyncStatus.markSynced();
@@ -276,8 +351,38 @@ export const EmployeeRepository = {
         const id = String(employeeId || '').trim();
         const ref = employeeDocRef(id);
         if (!ref) return;
+        const uid = auth.currentUser?.uid;
+        const verify = () => {
+            if (!uid || auth.currentUser?.uid !== uid) throw new Error('Cambió la cuenta al borrar el empleado');
+        };
         try {
-            await deleteDoc(ref);
+            verify();
+            try {
+                await deleteDoc(ref);
+                return;
+            } catch (error) {
+                if (error?.code !== 'permission-denied') throw error;
+            }
+            // A protected record can be hard-deleted only by issuing a permit
+            // and deleting in the SAME transaction. Rules bind its revision and
+            // request.time; a stale client cannot replay a previous permit.
+            const permit = doc(db, 'users', uid, 'employeePackingDeletePermits', id);
+            await runTransaction(db, async tx => {
+                const snap = await tx.get(ref);
+                verify();
+                if (!snap.exists()) return;
+                const raw = snap.data();
+                if (!isPackingProtected(raw)) throw Object.assign(new Error('No se pudo eliminar el empleado'), { code: 'permission-denied' });
+                await requirePackingRules(tx, uid, raw);
+                verify();
+                tx.set(permit, { revision: employeePackingRevision(raw), issuedAt: serverTimestamp() });
+                tx.delete(ref);
+            });
+            // Permits are single-request proof, not permanent authorizations.
+            // Cleanup is best effort, and only under the captured account.
+            if (auth.currentUser?.uid === uid) {
+                try { await deleteDoc(permit); } catch (_) {}
+            }
         } catch (e) {
             console.error(`❌ EmployeeRepository.deleteOne(${id}) error:`, e);
             throw e;
@@ -297,11 +402,18 @@ export const EmployeeRepository = {
         try {
             return onSnapshot(ref, (snap) => {
                 const list = [];
-                if (snap && typeof snap.forEach === 'function') {
-                    snap.forEach(d => {
-                        const data = typeof d.data === 'function' ? d.data() : d;
-                        if (data) list.push(normalizeEmployeePhotoField(data));
-                    });
+                try {
+                    if (snap && typeof snap.forEach === 'function') {
+                        snap.forEach(d => {
+                            const data = typeof d.data === 'function' ? d.data() : d;
+                            if (data) list.push(normalizeEmployeePhotoField(unpackEmployeeFingerprints(data)));
+                        });
+                    }
+                } catch (error) {
+                    // Never emit a partial employee collection on decode failure.
+                    SyncStatus.markError(error);
+                    console.error('No se pudo recuperar un empleado de la nube:', error);
+                    return;
                 }
                 try { onChange(list); } catch (e) { console.error('subscribe callback error:', e); }
             });

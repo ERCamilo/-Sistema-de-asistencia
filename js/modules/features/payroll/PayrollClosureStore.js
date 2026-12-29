@@ -1,3 +1,4 @@
+import { financialStamp, payrollQueueKey, belongsToDataset, ownerStamp, captureOutboxDataset } from '../../services/OutboxOwner.js';
 import indexedDBService from '../../services/IndexedDBService.js';
 import {
     PAYROLL_CLOSURE_IDENTITY_KIND,
@@ -193,10 +194,13 @@ export class PayrollClosureStore {
         };
         const batches = [{ storeName: 'employees', records: clone(employees || []) }];
         if (enqueueCloud) {
+            const stamp = financialStamp();
             batches.push({
                 storeName: 'mainSyncOutbox',
                 records: [{
-                    key: `payroll:${incoming.id}`,
+                    ...stamp,
+                    key: payrollQueueKey(incoming.id, stamp),
+                    ...(stamp.ownerUid ? {revision: globalThis.crypto?.randomUUID?.() || Date.now()+'-'+Math.random()} : {}),
                     kind: 'payrollClosureBundle',
                     closureId: incoming.id,
                     closure: incoming,
@@ -428,6 +432,51 @@ export class PayrollClosureStore {
         return (records || []).filter(item => ownsClosure(item, pid)).map(clone);
     }
 
+    /**
+     * Intenciones de cierre propias que aún no están confirmadas por la nube.
+     * La cola solo identifica el estado: el detalle proviene del cierre durable,
+     * nunca del payload de una cola ajena ni de una copia remota incompleta.
+     */
+    async listUnconfirmedClosures() {
+        const scoped = isProjectsEnabled();
+        const pid = scoped ? captureScopedProjectId() : null;
+        if (scoped && pid == null) return [];
+        const stamp = ownerStamp();
+        const sameDataset = captureOutboxDataset();
+        const ensureCurrent = () => {
+            if (!sameDataset() || isProjectsEnabled() !== scoped) {
+                const error = new Error('Cambió la cuenta o el alcance del historial de nómina.');
+                error.code = 'PAYROLL_CLOSURE_STALE_READ';
+                throw error;
+            }
+            ensureNotStale(pid);
+        };
+        ensureCurrent();
+        const kinds = ['payrollClosure', 'payrollClosureBundle', 'payrollRecoveredClosure'];
+        // Leer solo los tipos relevantes: el outbox también contiene copias
+        // grandes de empleados, asistencias y del estado general.
+        const groups = await Promise.all(kinds.map(kind =>
+            this.db.query('mainSyncOutbox', 'kind', kind)));
+        ensureCurrent();
+        const states = new Map();
+        for (const entry of groups.flat()) {
+            if (!belongsToDataset(entry, stamp) || !kinds.includes(entry?.kind)) continue;
+            const id = String(entry.closureId || '');
+            if (!id || !['pending', 'dead'].includes(entry.status)) continue;
+            if (scoped && (entry.projectId && String(entry.projectId) !== pid ||
+                entry.closure?.projectId && String(entry.closure.projectId) !== pid)) continue;
+            if (entry.status === 'dead' || !states.has(id)) states.set(id, entry.status);
+        }
+        const items = [];
+        for (const [id, syncStatus] of states) {
+            const closure = await this.db.get(PAYROLL_CLOSURE_STORE, id);
+            ensureCurrent();
+            if (!closure || String(closure.id) !== id || (scoped && !ownsClosure(closure, pid))) continue;
+            items.push({ ...clone(closure), syncStatus });
+        }
+        return items;
+    }
+
     async getSyncStates(closureIds = []) {
         const ids = [...new Set((closureIds || []).map(String).filter(Boolean))];
         const states = Object.fromEntries(ids.map(id => [id, 'synced']));
@@ -436,6 +485,7 @@ export class PayrollClosureStore {
             const wanted = new Set(ids);
             const entries = await this.db.getAll('mainSyncOutbox').catch(() => []);
             for (const entry of entries || []) {
+            if (!belongsToDataset(entry)) continue;
                 const id = String(entry?.closureId || '');
                 if (!['payrollClosure', 'payrollClosureBundle', 'payrollRecoveredClosure'].includes(entry?.kind) || !wanted.has(id)) continue;
                 if (entry.status === 'dead') states[id] = 'dead';
@@ -456,6 +506,7 @@ export class PayrollClosureStore {
         const entries = await this.db.getAll('mainSyncOutbox').catch(() => []);
         ensureNotStale(pid);
         for (const entry of entries || []) {
+            if (!belongsToDataset(entry)) continue;
             const id = String(entry?.closureId || '');
             if (!ownedIds.has(id)) continue;
             if (!['payrollClosure', 'payrollClosureBundle', 'payrollRecoveredClosure'].includes(entry?.kind)) continue;

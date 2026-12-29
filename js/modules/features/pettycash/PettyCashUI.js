@@ -83,6 +83,7 @@ import {
     receiptDeleteTransport
 } from './PettyCashReceiptRemoteDelete.js';
 import { isDetachedRestoreSyncBlocked } from '../../services/DetachedRestoreGuard.js';
+import { financialStamp, canDrainOwner, captureOutboxDataset } from '../../services/OutboxOwner.js';
 import { getLocalOwnerUid } from '../../services/LocalDataOwner.js';
 import {
     formatPettyCashDate,
@@ -91,7 +92,7 @@ import {
     receiptBackupState,
     summarizeReceiptBatch
 } from './PettyCashPresentation.js';
-import { buildPeriodSheets } from './PettyCashExport.js';
+import { buildPeriodSheets, buildComprobanteTableSummary, COMPROBANTES_HEADER, DAY_SECTION_PALETTE } from './PettyCashExport.js';
 import {
     allocatePettyCashRecordNumber,
     formatPettyCashRecordNumber,
@@ -982,6 +983,103 @@ export async function activatePettyCashSync() {
     return startPettyCashSync();
 }
 
+/**
+ * Carga bajo demanda el catálogo y todos los periodos de Caja Chica que aún
+ * no estén verificados desde servidor en este dispositivo, para completar un
+ * respaldo sin tener que abrir cada periodo manualmente.
+ * Respeta sesión, `expectedUid`, epoch y `DetachedRestoreGuard`.
+ */
+export async function syncAllPettyCashForBackup({ onProgress = null, timeoutMs = 15000 } = {}) {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return { ok: false, reason: 'offline', coverage: getPettyCashBackupCoverage(), loadedPeriods: 0, failedPeriods: [] };
+    }
+    const expectedUid = auth?.currentUser?.uid || null;
+    if (!expectedUid) {
+        return { ok: false, reason: 'no-session', coverage: getPettyCashBackupCoverage(), loadedPeriods: 0, failedPeriods: [] };
+    }
+    if (isDetachedRestoreSyncBlocked()) {
+        return { ok: false, reason: 'detached-restore-blocked', coverage: getPettyCashBackupCoverage(), loadedPeriods: 0, failedPeriods: [] };
+    }
+
+    await activatePettyCashSync();
+    const epoch = _syncEpoch;
+    const isCurrent = () => isSyncSessionCurrent(expectedUid, epoch);
+
+    const deadline = Date.now() + Math.max(500, Number(timeoutMs) || 15000);
+    while (isCurrent() && !(_remoteCatalogSynced.projects && _remoteCatalogSynced.periods) && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+    if (!isCurrent()) {
+        return { ok: false, reason: 'session-changed', coverage: getPettyCashBackupCoverage(), loadedPeriods: 0, failedPeriods: [] };
+    }
+    if (!(_remoteCatalogSynced.projects && _remoteCatalogSynced.periods)) {
+        return { ok: false, reason: 'catalog-timeout', coverage: getPettyCashBackupCoverage(), loadedPeriods: 0, failedPeriods: [] };
+    }
+
+    const initialCoverage = getPettyCashBackupCoverage();
+    const missingIds = [...initialCoverage.missingPeriodIds];
+    let loadedPeriods = 0;
+    const failedPeriods = [];
+
+    for (let i = 0; i < missingIds.length; i += 1) {
+        if (!isCurrent()) {
+            return { ok: false, reason: 'session-changed', coverage: getPettyCashBackupCoverage(), loadedPeriods, failedPeriods };
+        }
+        const cleanId = String(missingIds[i]).trim();
+        onProgress?.({ current: i + 1, total: missingIds.length, periodId: cleanId });
+        try {
+            const list = await PettyCashRepository.movements.loadForPeriod(cleanId);
+            if (!Array.isArray(list) || !isCurrent()) {
+                failedPeriods.push(cleanId);
+                continue;
+            }
+            const meta = list._snapshotMeta || null;
+            const confirmed = isConfirmedServerMeta(meta);
+            const merged = await PettyCashStore.applyRemote(
+                'movements',
+                dedupById(list),
+                {
+                    periodIds: [cleanId],
+                    fromCache: Boolean(meta?.fromCache),
+                    hasPendingWrites: Boolean(meta?.hasPendingWrites),
+                    retainLocal: !confirmed,
+                    expectedUid,
+                    isCurrent
+                }
+            );
+            if (merged === null || !isCurrent()) {
+                failedPeriods.push(cleanId);
+                continue;
+            }
+            pc().movements = dedupById(merged);
+            if (confirmed) {
+                _remoteLoadedMovementPeriods.add(cleanId);
+                _remoteVerifiedMovementPeriods.add(cleanId);
+                loadedPeriods += 1;
+            } else {
+                failedPeriods.push(cleanId);
+            }
+        } catch (error) {
+            console.warn('petty cash backup sync period failed:', cleanId, error);
+            failedPeriods.push(cleanId);
+        }
+    }
+
+    if (loadedPeriods > 0) {
+        await normalizeMovementIdentity(pc());
+        window.render?.();
+    }
+
+    const finalCoverage = getPettyCashBackupCoverage();
+    return {
+        ok: finalCoverage.mode === 'verified-complete',
+        reason: finalCoverage.mode === 'verified-complete' ? null : (failedPeriods.length > 0 ? 'period-errors' : 'incomplete'),
+        coverage: finalCoverage,
+        loadedPeriods,
+        failedPeriods
+    };
+}
+
 export async function loadPettyCashLocal() {
     if (_pcLocalLoadPromise) return _pcLocalLoadPromise;
     _pcLocalLoadPromise = (async () => {
@@ -1135,33 +1233,47 @@ function receiptOcrMetadata(movement) {
 // Respalda en Supabase (vía n8n) únicamente originales ya confirmados por el
 // usuario. El Blob local se conserva; los reintentos son idempotentes por txId.
 let _uploadingReceipts = false;
-export async function uploadPendingReceipts() {
+export async function uploadPendingReceipts(report = null) {
+    // Serializar también la escritura de la referencia remota entre pestañas.
+    if (globalThis.navigator?.locks?.request) {
+        const same = captureOutboxDataset();
+        return navigator.locks.request('sa-receipt-uploads', () => same() && uploadConfirmedReceipts(report));
+    }
+    return uploadConfirmedReceipts(report);
+}
+
+async function uploadConfirmedReceipts(report) {
     if (_uploadingReceipts) return;
     const url = APP_CONFIG && APP_CONFIG.RECEIPT_UPLOAD_URL;
     const user = auth && auth.currentUser;
-    if (!url || !user) return;
+    if (!url || !user || !canDrainOwner()) return;
+    const current = captureOutboxDataset();
     if (isDetachedRestoreSyncBlocked()) return;
     let pend = [];
     try {
         const confirmed = await indexedDBService.listReceiptJobs(['confirmed']);
-        pend = confirmed.filter(isReceiptReadyForBackup);
+        pend = confirmed.filter(rec => rec.ownerUid === user.uid && isReceiptReadyForBackup(rec));
     } catch { return; }
     if (!pend || !pend.length) return;
     const expectedUid = user.uid;
     _uploadingReceipts = true;
     try {
         const idToken = await user.getIdToken();
-        if (auth?.currentUser?.uid !== expectedUid) return;
+        if (!current() || !canDrainOwner() || auth?.currentUser?.uid !== expectedUid) return;
         for (const rec of pend) {
-            if (auth?.currentUser?.uid !== expectedUid) return;
+            const expected = {ownerUid:expectedUid,originalId:rec.originalId,
+                userConfirmedAt:rec.userConfirmedAt,token:receiptUploadToken(rec),
+                valid:()=>current() && canDrainOwner() && auth?.currentUser?.uid === expectedUid};
+            if (!current() || !canDrainOwner() || auth?.currentUser?.uid !== expectedUid) return;
             try {
                 const movement = pc().movements.find(m => m.id === rec.txId);
                 const fileDataUrl = await blobToDataUrl(rec.originalBlob);
-                if (auth?.currentUser?.uid !== expectedUid) return;
-                await indexedDBService.updateReceiptJob(rec.txId, {
-                    uploadStatus: 'uploading',
-                    uploadLastError: null
-                });
+                if (!current() || !canDrainOwner() || auth?.currentUser?.uid !== expectedUid) return;
+                const started = await indexedDBService.updateReceiptJob(rec.txId, {
+                    uploadStatus: 'uploading', uploadLastError: null
+                },expected);
+                if (!started) continue;
+                if (!current() || !canDrainOwner() || auth?.currentUser?.uid !== expectedUid) return;
                 const data = await uploadReceiptBackup({
                     url,
                     idToken,
@@ -1182,32 +1294,24 @@ export async function uploadPendingReceipts() {
                     idToken,
                     txId: rec.txId
                 });
-                if (auth?.currentUser?.uid !== expectedUid) return;
-                if (!isReceiptBackupVerified(remote, rec.txId)) {
+                if (!current() || !canDrainOwner() || auth?.currentUser?.uid !== expectedUid) return;
+                if (!isReceiptBackupVerified(remote, rec.txId, data, expected)) {
                     throw new Error('El respaldo remoto no pudo verificarse.');
                 }
-                const remotePath = data.path || data.receipt?.storage_path || remote.receipt?.storage_path || null;
+                const remotePath = remote.receipt.storage_path;
                 // Versión del servidor: el borrado remoto solo afecta a esta versión.
                 const remoteVersion = data.receipt?.uploaded_at || remote.receipt?.uploaded_at || null;
                 const verifiedAt = Date.now();
-                // El movimiento pudo borrarse mientras se subía: no resucitarlo.
-                const liveMovement = pc().movements.find(m => m.id === rec.txId) || null;
-                if (liveMovement) {
-                    liveMovement.receiptStatus = 'uploaded';
-                    liveMovement.receiptStorage = 'supabase';
-                    liveMovement.receiptUrl = remotePath;
-                    liveMovement.updatedAt = verifiedAt;
-                    await saveMovement(liveMovement, null, 'receipt-backup');
-                }
                 const finalized = await indexedDBService.finalizeReceiptBackup(rec.txId, {
-                    remotePath,
+                    expected, remotePath,
                     remoteVersion,
                     remoteUploadToken: receiptUploadToken(rec),
                     remoteUploadedAt: verifiedAt,
                     remoteVerifiedAt: verifiedAt,
                     uploadLastError: null
                 });
-                if (!finalized) {
+                if (!expected.valid() || finalized === false) continue;
+                if (finalized === null) {
                     // El comprobante local ya no existe (movimiento borrado a mitad
                     // de la subida): pedir el borrado lógico de lo que se acaba de subir.
                     await enqueueReceiptRemoteDelete({
@@ -1216,8 +1320,23 @@ export async function uploadPendingReceipts() {
                         receipt: { uploadStatus: 'uploaded', remoteVersion },
                         ownerUid: user.uid
                     });
+                    continue;
+                }
+                if (report && typeof report.receipts === 'number') report.receipts++;
+                // El movimiento pudo borrarse mientras se subía: no resucitarlo.
+                const liveMovement = pc().movements.find(m => m.id === rec.txId) || null;
+                if (liveMovement && liveMovement === movement) {
+                    const saved = await saveMovement({...liveMovement,receiptStatus:'uploaded',
+                        receiptStorage:'supabase',receiptUrl:remotePath,updatedAt:verifiedAt},
+                        null,'receipt-backup',{receiptToken:expected.token});
+                    if (!expected.valid() || saved?.localOk === false) continue;
+                    liveMovement.receiptStatus = 'uploaded';
+                    liveMovement.receiptStorage = 'supabase';
+                    liveMovement.receiptUrl = remotePath;
+                    liveMovement.updatedAt = verifiedAt;
                 }
             } catch (e) {
+                if (!current() || !canDrainOwner() || auth?.currentUser?.uid !== expectedUid) return;
                 console.warn('⚠️ uploadPendingReceipts(' + rec.txId + '):', e);
                 const attempts = (Number(rec.uploadAttempts) || 0) + 1;
                 await indexedDBService.updateReceiptJob(rec.txId, {
@@ -1225,12 +1344,13 @@ export async function uploadPendingReceipts() {
                     uploadAttempts: attempts,
                     uploadLastError: e.message || 'Error de respaldo',
                     nextUploadRetryAt: Date.now() + Math.min(60 * 60 * 1000, 15_000 * (2 ** Math.min(attempts, 6)))
-                }).catch(() => null);
+                },expected).catch(() => null);
             }
         }
         persist(); window.render?.();
     } finally {
         _uploadingReceipts = false;
+        window.dispatchEvent(new Event('sa:outbox-change'));
     }
     drainPendingReceiptDeletes();
 }
@@ -2300,7 +2420,7 @@ export async function savePettyCashMovementDraft(form, fields, { periodId = null
                 await saveLocalReceiptCapture(mov.id, form.photoCapture, {
                     periodId: period.id,
                     projectId: period.projectId,
-                    queueStatus: 'confirmed',
+                    queueStatus: 'confirmed', ownerUid: financialStamp().ownerUid || null,
                     ocrStatus: form.ocr ? 'extracted' : 'skipped',
                     userConfirmedAt: Date.now()
                 });
@@ -2308,7 +2428,7 @@ export async function savePettyCashMovementDraft(form, fields, { periodId = null
                 await indexedDBService.updateReceiptJob(mov.id, {
                     periodId: period.id,
                     projectId: period.projectId,
-                    queueStatus: 'confirmed',
+                    queueStatus: 'confirmed', ownerUid: financialStamp().ownerUid || null,
                     ocrStatus: form.ocr ? 'extracted' : 'skipped',
                     userConfirmedAt: Date.now()
                 });
@@ -2335,9 +2455,13 @@ export async function savePettyCashMovementDraft(form, fields, { periodId = null
         photo ? 'receipt-confirm' : 'manual',
         { requireLocal: !!voiceRequestId }
     );
-    if (voiceRequestId && outcome?.localOk !== true) {
+    if (voiceRequestId && outcome?.localOk && outcome.queuedOffline === false) {
+        throw new Error('El gasto está en este dispositivo. Conservamos el borrador para reintentar el envío del mismo movimiento.');
+    }
+    if (outcome?.localOk === false || (voiceRequestId && outcome?.localOk !== true)) {
         if (photo) await indexedDBService.updateReceiptJob(mov.id, { queueStatus: 'draft', userConfirmedAt: null }).catch(() => {});
-        throw new Error('No se pudo conservar el cargo localmente. Reintenta sin crear otra grabación.');
+        throw new Error(voiceRequestId ? 'No se pudo conservar el cargo localmente. Reintenta sin crear otra grabación.'
+            : 'No se pudo guardar el movimiento. Conservamos el formulario para reintentar.');
     }
     guard();
     if (!d.movements.some(item => item.id === mov.id)) d.movements.push(mov);
@@ -2357,6 +2481,7 @@ export function registerPettyCashGlobals() {
     window.cancelPettyCashIdleStop = cancelPettyCashIdleStop;
     window.getPettyCashCatalogState = getPettyCashCatalogState;
     window.getPettyCashBackupCoverage = getPettyCashBackupCoverage;
+    window.syncAllPettyCashForBackup = syncAllPettyCashForBackup;
     window.stopPettyCashSync = async () => {
         _syncEpoch += 1;
         cancelPettyCashIdleStop();
@@ -2939,7 +3064,7 @@ export function registerPettyCashGlobals() {
         if (mov.receiptStatus) {
             try {
                 await indexedDBService.updateReceiptJob(movId, {
-                    queueStatus: 'confirmed',
+                    queueStatus: 'confirmed', ownerUid: financialStamp().ownerUid || null,
                     userConfirmedAt: Date.now()
                 });
                 await refreshReceiptQueueSummary();
@@ -2989,7 +3114,123 @@ export function registerPettyCashGlobals() {
             benefSheet.getRow(1).height = 24;
             benefSheet.getRow(1).eachCell(c => { c.style = tableHeaderStyle; });
 
-            // Hoja 3: Movimientos completos
+            // Hoja 3: Por comprobante (dos tablas con los días seccionados por color)
+            const compSheet = wb.addWorksheet('Por comprobante');
+            compSheet.columns = [
+                { width: 5 },  // Nº día
+                { width: 14 }, // Fecha
+                { width: 36 }, // Beneficiario/Comercio
+                { width: 20 }, // Categoría
+                { width: 16 }  // Monto
+            ];
+
+            const renderComprobanteTable = (title, group, startRow) => {
+                const rows = Array.isArray(group?.rows) ? group.rows : [];
+                const summary = buildComprobanteTableSummary(title, group);
+                const titleRow = compSheet.getRow(startRow);
+                titleRow.getCell(1).value = summary.titleText;
+                compSheet.mergeCells(startRow, 1, startRow, 5);
+                titleRow.height = 24;
+                titleRow.getCell(1).font = { bold: true, size: 12, color: { argb: 'FF0F172A' } };
+                titleRow.getCell(1).alignment = { vertical: 'middle', horizontal: 'left' };
+
+                const headerRowIdx = startRow + 1;
+                const headerRow = compSheet.getRow(headerRowIdx);
+                headerRow.height = 24;
+                COMPROBANTES_HEADER.forEach((label, idx) => {
+                    const col = idx + 1;
+                    const cell = headerRow.getCell(col);
+                    cell.value = label;
+                    if (col >= 2) {
+                        cell.style = tableHeaderStyle;
+                    }
+                });
+
+                const dataStartRow = headerRowIdx + 1;
+                let nextRow = dataStartRow;
+
+                if (rows.length === 0) {
+                    const emptyRow = compSheet.getRow(nextRow);
+                    emptyRow.getCell(2).value = 'Sin gastos en esta sección';
+                    compSheet.mergeCells(nextRow, 2, nextRow, 5);
+                    emptyRow.getCell(2).font = { italic: true, color: { argb: 'FF64748B' } };
+                    emptyRow.getCell(2).alignment = { vertical: 'middle', horizontal: 'left' };
+                    emptyRow.height = 20;
+                    nextRow += 1;
+                } else {
+                    for (const item of rows) {
+                        const palette = DAY_SECTION_PALETTE[item.colorIndex] || DAY_SECTION_PALETTE[0];
+                        const dayFill = { type: 'pattern', pattern: 'solid', fgColor: { argb: palette.fill } };
+                        const dayFont = { color: { argb: palette.font } };
+                        const r = compSheet.getRow(nextRow);
+                        r.height = 20;
+
+                        const dayCell = r.getCell(1);
+                        dayCell.value = item.dayNumber;
+                        if (item.isFirstOfDay) {
+                            dayCell.fill = dayFill;
+                            dayCell.font = dayFont;
+                            dayCell.alignment = { vertical: 'middle', horizontal: 'right' };
+                        }
+
+                        const dateCell = r.getCell(2);
+                        dateCell.value = item.formattedDate;
+                        dateCell.fill = dayFill;
+                        dateCell.font = dayFont;
+                        dateCell.alignment = { vertical: 'middle', horizontal: 'center' };
+
+                        const benefCell = r.getCell(3);
+                        benefCell.value = item.beneficiary;
+                        benefCell.fill = dayFill;
+                        benefCell.font = dayFont;
+                        benefCell.alignment = { vertical: 'middle', horizontal: 'left' };
+
+                        const catCell = r.getCell(4);
+                        catCell.value = item.category;
+                        catCell.fill = dayFill;
+                        catCell.font = dayFont;
+                        catCell.alignment = { vertical: 'middle', horizontal: 'left' };
+
+                        const amtCell = r.getCell(5);
+                        amtCell.value = item.amount;
+                        amtCell.fill = dayFill;
+                        amtCell.font = dayFont;
+                        amtCell.numFmt = '#,##0.00';
+                        amtCell.alignment = { vertical: 'middle', horizontal: 'right' };
+
+                        nextRow += 1;
+                    }
+                }
+
+                const totalRow = compSheet.getRow(nextRow);
+                totalRow.height = 22;
+                const totalBorder = { top: { style: 'thin', color: { argb: 'FF1E293B' } } };
+                for (let c = 2; c <= 5; c++) {
+                    const cell = totalRow.getCell(c);
+                    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+                    cell.border = totalBorder;
+                    cell.font = { bold: true, color: { argb: 'FF0F172A' } };
+                }
+                totalRow.getCell(2).value = summary.totalLabel;
+                compSheet.mergeCells(nextRow, 2, nextRow, 4);
+                totalRow.getCell(2).alignment = { vertical: 'middle', horizontal: 'left' };
+
+                const totalAmtCell = totalRow.getCell(5);
+                if (rows.length > 0) {
+                    totalAmtCell.value = { formula: `SUM(E${dataStartRow}:E${nextRow - 1})`, result: summary.total };
+                } else {
+                    totalAmtCell.value = 0;
+                }
+                totalAmtCell.numFmt = '#,##0.00';
+                totalAmtCell.alignment = { vertical: 'middle', horizontal: 'right' };
+
+                return nextRow + 1;
+            };
+
+            const nextTableRow = renderComprobanteTable('Con comprobante', sheets.comprobantes?.conComprobante, 1);
+            renderComprobanteTable('Sin comprobante', sheets.comprobantes?.sinComprobante, nextTableRow + 2);
+
+            // Hoja 4: Movimientos completos
             const movSheet = wb.addWorksheet('Movimientos');
             movSheet.addRows(sheets.movimientos);
             movSheet.columns = [
@@ -3509,7 +3750,7 @@ export function registerPettyCashGlobals() {
                 await saveLocalReceiptCapture(mov.id, pendingCapture, {
                     periodId: mov.periodId,
                     projectId: mov.projectId,
-                    queueStatus: 'confirmed',
+                    queueStatus: 'confirmed', ownerUid: financialStamp().ownerUid || null,
                     ocrStatus: 'pending',
                     userConfirmedAt: Date.now()
                 });
@@ -3530,7 +3771,7 @@ export function registerPettyCashGlobals() {
         } else if (mov.receiptStatus) {
             try {
                 await indexedDBService.updateReceiptJob(mov.id, {
-                    queueStatus: 'confirmed',
+                    queueStatus: 'confirmed', ownerUid: financialStamp().ownerUid || null,
                     userConfirmedAt: Date.now()
                 });
                 receiptReadyForBackup = true;

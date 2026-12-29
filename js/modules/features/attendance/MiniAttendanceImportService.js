@@ -2,6 +2,7 @@ import { captureAttendancePositionAssignments } from '../employees/EmployeePosit
 import { state, stateManager, invalidateEmployeeStats, buildAttendanceIndex } from '../../core/AppState.js';
 import { saveApplicationData } from '../../services/PersistenceService.js';
 import { stampAttendanceWrite } from './AttendanceRecordWriter.js';
+import { stageSaAudit, discardSaAuditCandidate } from '../audit/SaMutationAudit.js';
 
 const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/u;
 
@@ -141,6 +142,7 @@ function resultFor(plan, writtenKeys) {
 export async function applyMiniAttendancePlan(plan, {
     now = Date.now(),
     announce = 'Asistencia importada',
+    confirmLocalSave = false,
     deps = {}
 } = {}) {
     validateMiniAttendanceApplyPlan(plan);
@@ -161,14 +163,51 @@ export async function applyMiniAttendancePlan(plan, {
         record: runtime.stampAttendanceWrite(captureAttendancePositionAssignments(mutableClone(write.record), runtime.state, now), now)
     }));
     const touchedEmployees = [...new Set(stampedWrites.map(write => write.employeeId))];
+    const unwrap = value => value?._rawTarget || value;
+    const originalMap = confirmLocalSave ? unwrap(runtime.state.attendance) : null;
+    const previous = confirmLocalSave ? new Map(stampedWrites.map(write => [
+        write.key, Object.hasOwn(originalMap, write.key) ? mutableClone(originalMap[write.key]) : undefined
+    ])) : null;
+    const writtenSnapshot = confirmLocalSave ? new Map(stampedWrites.map(write => [
+        write.key, JSON.stringify(write.record)
+    ])) : null;
 
     runtime.batchSetState(batchState => {
         const target = batchState || runtime.state;
-        for (const write of stampedWrites) target.attendance[write.key] = write.record;
+        for (const write of stampedWrites) {
+            target.attendance[write.key] = write.record;
+            stageSaAudit('attendance', write.record, 'attendance.import');
+        }
         touchedEmployees.forEach(employeeId => runtime.invalidateEmployeeStats(employeeId));
         runtime.buildAttendanceIndex(plan.date);
     });
-    await runtime.saveApplicationData({ dateKey: plan.date, announce });
+    if (!confirmLocalSave) {
+        await runtime.saveApplicationData({ dateKey: plan.date, announce });
+    } else {
+        try {
+            const outcome = await runtime.saveApplicationData({
+                dateKey: plan.date, announce, immediate: true, requireLocalSuccess: true
+            });
+            if (outcome?.localOk !== true) throw new Error('No se pudo confirmar el guardado en este dispositivo.');
+        } catch (error) {
+            for (const { record } of stampedWrites) discardSaAuditCandidate('attendance', record);
+            // Only roll back our own speculative writes. A dataset swap or a
+            // newer edit during the save must win over this rollback.
+            runtime.batchSetState(batchState => {
+                const target = batchState || runtime.state;
+                if (unwrap(target.attendance) !== originalMap) return;
+                for (const { key, record } of stampedWrites) {
+                    const current = unwrap(target.attendance[key]);
+                    if (current !== record || JSON.stringify(current) !== writtenSnapshot.get(key)) continue;
+                    if (previous.get(key) === undefined) delete target.attendance[key];
+                    else target.attendance[key] = previous.get(key);
+                }
+                touchedEmployees.forEach(employeeId => runtime.invalidateEmployeeStats(employeeId));
+                runtime.buildAttendanceIndex(plan.date);
+            });
+            throw error;
+        }
+    }
     return resultFor(plan, stampedWrites.map(write => write.key));
 }
 

@@ -32,11 +32,11 @@ function setup(previous = snapshot, scope = originalScope) {
     const enqueueDaily = jest.fn(async (dateKey, records, owner) => {
         outbox.set(JSON.stringify([owner.projectId, dateKey]), JSON.stringify(records));
     });
-    const enqueue = new Function('state', 'peekEntityScope', 'entityInScope', 'MainSyncStore',
+    const capture = new Function('state', 'peekEntityScope', 'entityInScope',
         section(persistence, 'function dailySaveRequests', 'function mergeDailySaveRequests')
-        + section(persistence, 'function enqueueDailyAttendance', 'function captureMirrorSnapshot')
-        + 'return enqueueDailyAttendance;')(state, peekEntityScope, entityInScope, { enqueueDaily });
-    const saveApplicationData = jest.fn(options => Promise.all(enqueue(options)));
+        + section(persistence, 'function captureDailySnapshots', 'async function _executeSave')
+        + 'return captureDailySnapshots;')(state, peekEntityScope, entityInScope);
+    const saveApplicationData = jest.fn(options => Promise.all(capture(options).map(snap => enqueueDaily(snap.date, snap.records, snap.scope))));
     const showNotificationFn = jest.fn();
     UndoManager.init({ saveFn: saveApplicationData, renderFn: noop, showNotificationFn });
     const window = {};

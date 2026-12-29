@@ -21,7 +21,8 @@ test('local confirmado y nube pendiente se distinguen del guardado en nube confi
 test('con resultado local confirmado el timeout solo expresa que falta confirmar la nube', () => {
     const { notifier, notify } = setup(); notifier.recordLocalResult({ localOk: true, cloudExpected: true, label: 'Configuración guardada' });
     jest.advanceTimersByTime(100);
-    expect(notify.mock.calls[1][0].message).toMatch(/solo en este equipo.*aún no en la nube/);
+    expect(notify.mock.calls[1][0].message).toMatch(/en este equipo.*no se recibió confirmación de la nube/);
+    expect(notify.mock.calls[1][0].message).not.toMatch(/aún no en la nube/);
 });
 
 test('una respuesta de nube anterior no confirma una nueva escritura local pendiente', () => {

@@ -88,7 +88,7 @@ describe('scripts/build.cjs', () => {
             }
         }
         expect([bundle, ...chunks.map(name => read('js/chunks/' + name))]
-            .some(source => source.includes('https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js'))).toBe(true);
+            .some(source => source.includes('https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js'))).toBe(true);
         expect(bundle).toMatch(/\/\/# sourceMappingURL=app\.js\.map\s*$/);
         expect(exists('js/app.js.map')).toBe(true);
         expect(result.bundledModules).toBeGreaterThan(300);

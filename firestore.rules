@@ -202,8 +202,72 @@ service cloud.firestore {
     match /users/{userId}/data/{documentId} {
       allow read, write: if isAccountOwner(userId);
     }
+    // Version fence for the employee loan packing protocol. Existing raw
+    // documents remain writable by legacy clients. A compacted employee
+    // requires a monotonically advancing storage revision for loan changes;
+    // photo, attendance-independent scalar edits and tombstones may keep it.
+    function employeePackingProtected(data) {
+      return data.keys().hasAny(['_saPayrollFingerprintPoolV1', '_saPayrollPackingRevisionV2']);
+    }
+
+    function employeePackingRevision(data) {
+      return data.get('_saPayrollPackingRevisionV2', 0);
+    }
+
+    function employeePackingValid(data) {
+      return employeePackingRevision(data) is int &&
+        employeePackingRevision(data) > 0 &&
+        (!data.keys().hasAny(['_saPayrollFingerprintPoolV1']) ||
+          data._saPayrollFingerprintPoolV1 is list);
+    }
+
+    function employeePackingUpdateAllowed(before, after) {
+      return (!employeePackingProtected(before) && !employeePackingProtected(after)) ||
+        (employeePackingProtected(before) &&
+          !after.diff(before).affectedKeys().hasAny([
+            'loans', 'loanAgreements', 'deletedItemIds', '_saPayrollFingerprintPoolV1',
+            '_saPayrollPackingRevisionV2'
+          ])) ||
+        (employeePackingValid(after) &&
+          employeePackingRevision(after) == employeePackingRevision(before) + 1);
+    }
+
+    function employeePackingDoc(userId, employeeId) {
+      return /databases/$(database)/documents/users/$(userId)/employees/$(employeeId);
+    }
+    function employeePackingPermit(userId, employeeId) {
+      return /databases/$(database)/documents/users/$(userId)/employeePackingDeletePermits/$(employeeId);
+    }
+    function validEmployeePackingDeletePermit(userId, employeeId) {
+      let employee = employeePackingDoc(userId, employeeId);
+      return exists(employee) && employeePackingProtected(get(employee).data) &&
+        request.resource.data.keys().hasOnly(['revision', 'issuedAt']) &&
+        request.resource.data.revision == employeePackingRevision(get(employee).data) &&
+        request.resource.data.issuedAt == request.time && !existsAfter(employee);
+    }
+    function employeePackingDeleteAllowed(userId, employeeId, data) {
+      return !employeePackingProtected(data) ||
+        (getAfter(employeePackingPermit(userId, employeeId)).data.revision == employeePackingRevision(data) &&
+          getAfter(employeePackingPermit(userId, employeeId)).data.issuedAt == request.time);
+    }
+    match /users/{userId}/employeePackingGuards/{documentId} {
+      // Read-only rules capability probe; the document need not exist.
+      allow get: if isAccountOwner(userId) && documentId == 'v2';
+    }
+    match /users/{userId}/employeePackingDeletePermits/{employeeId} {
+      allow create, update: if isAccountOwner(userId) &&
+        validEmployeePackingDeletePermit(userId, employeeId);
+      allow delete: if isAccountOwner(userId);
+    }
     match /users/{userId}/employees/{documentId} {
-      allow read, write: if isAccountOwner(userId);
+      allow read: if isAccountOwner(userId);
+      allow create: if isAccountOwner(userId) &&
+        (!employeePackingProtected(request.resource.data) ||
+          (employeePackingValid(request.resource.data) && employeePackingRevision(request.resource.data) == 1));
+      allow update: if isAccountOwner(userId) &&
+        employeePackingUpdateAllowed(resource.data, request.resource.data);
+      allow delete: if isAccountOwner(userId) &&
+        employeePackingDeleteAllowed(userId, documentId, resource.data);
     }
     match /users/{userId}/positions/{documentId} {
       allow read, write: if isAccountOwner(userId);
