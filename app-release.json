@@ -1,6 +1,15 @@
 {
-  "version": "1.7.250",
+  "version": "1.7.252",
   "changelog": [
+    {
+      "version": "1.7.252",
+      "date": "2026-12-29",
+      "title": "Validación de descuentos y linaje financiero",
+      "items": [
+        "Los descuentos legítimos por nómina con cuotas no seleccionadas o importes parciales se registran sin falsos bloqueos; el total realmente descontado debe coincidir con los abonos.",
+        "Se rechazan identidades repetidas, huellas o cabeceras contradictorias y cambios no conciliados en el interés de consolidaciones antes de modificar el libro de préstamos."
+      ]
+    },
     {
       "version": "1.7.250",
       "date": "2026-12-29",
@@ -915,16 +924,6 @@
         "Voz avisa cuando detecta silencio o volumen muy bajo y permite escuchar, repetir o enviar de todos modos.",
         "Vuelve a Voz con Atrás después de abrir préstamos o registrar un gasto, conservando el estado de la operación.",
         "Al regresar, las operaciones completadas se muestran como registradas y no vuelven a enviarse."
-      ]
-    },
-    {
-      "version": "1.7.110",
-      "date": "2026-10-26",
-      "title": "Tu espacio de Voz",
-      "items": [
-        "Abre el nuevo modal de Voz desde General para configurar reconocimiento y captura.",
-        "Consulta, agrega, edita y elimina pronunciaciones de cada empleado.",
-        "Escucha y gestiona las grabaciones de esta obra sin modificar sus préstamos."
       ]
     }
   ]

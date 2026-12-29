@@ -90,10 +90,50 @@ const movement = value => Object.fromEntries(Object.entries(without(value, audit
     .filter(([key, v]) => !(['voidedAt', 'voidedBy', 'voidReason'].includes(key) && v == null)));
 const structuralFields = ['updatedAt', 'voided', 'voidedAt', 'voidedBy', 'voidReason'];
 
+// Restoring retires the generated charges as well as payments. Verify that
+// the active generated charges still represent precisely the original debt.
+function hasConvertedChargeConflict(emp, cons, saved) {
+    const original = saved.find(loan => String(loan.id) === String(cons.id));
+    if (!original) return true;
+    const sources = new Set(cons.consolidationUndone.sourceIds.map(String));
+    const cents = value => typeof value === 'number' && Number.isFinite(value) && value >= 0 &&
+        Number.isSafeInteger(Math.round(value * 100)) && Math.abs(value * 100 - Math.round(value * 100)) < 1e-6
+        ? Math.round(value * 100) : null;
+    const expected = new Map([['interest', cents(ownInterest(original))]]);
+    for (const charge of original.refinancings || []) {
+        if (charge.voided) continue;
+        const id = String(charge.id ?? '');
+        const key = 'refinancing:' + id;
+        if (!id || expected.has(key)) return true;
+        expected.set(key, cents(charge.interestAmount));
+    }
+    if ([...expected.values()].some(value => value == null)) return true;
+    const totals = new Map(), seen = new Set();
+    for (const loan of emp.loans || []) {
+        for (const charge of loan.refinancings || []) {
+            const from = charge.convertedFrom;
+            if (String(from?.loanId ?? '') !== String(cons.id)) continue;
+            if (charge.voided && charge.voidReason === 'consolidation-restored') continue;
+            if (charge.voided || !sources.has(String(loan.id)) || charge.reason !== CONSOLIDATION_REASON) return true;
+            const origin = from.kind === 'interest' && from.refinancingId == null
+                ? 'interest' : from.kind == null && from.refinancingId != null ? 'refinancing:' + String(from.refinancingId) : null;
+            const identity = JSON.stringify([String(loan.id), String(charge.id ?? '')]);
+            const n = cents(charge.interestAmount);
+            if (!expected.has(origin) || seen.has(identity) || !charge.id || !n) return true;
+            seen.add(identity);
+            const sum = (totals.get(origin) || 0) + n;
+            if (!Number.isSafeInteger(sum)) return true;
+            totals.set(origin, sum);
+        }
+    }
+    return [...expected].some(([key, value]) => (totals.get(key) || 0) !== value);
+}
+
 // The undo snapshot is an audit baseline, not a license to replace newer
 // financial activity. Exclude only the deterministic records this undo made.
 function restoreFinancialConflict(emp, cons) {
     const saved = cons.consolidationUndone.snapshot;
+    if (hasConvertedChargeConflict(emp, cons, saved)) return true;
     const current = new Map((emp.loans || []).map(loan => [String(loan.id), loan]));
     const lineage = buildLoanPaymentLineage(loanPaymentEntries([emp]));
     for (const old of saved) {
@@ -143,7 +183,9 @@ export function consolidationRestoreBlock(emp, loanId) {
     if (!Array.isArray(cons.consolidationUndone.sourceIds) || !Array.isArray(cons.consolidationUndone.snapshot)) return 'El historial de esta consolidación está incompleto. Revisa los préstamos antes de restaurarla.';
     const sourceIds = new Set(cons.consolidationUndone.sourceIds.map(String));
     const snapshotIds = new Set(cons.consolidationUndone.snapshot.map(loan => String(loan?.id ?? '')));
-    if (!sourceIds.size || snapshotIds.size !== sourceIds.size + 1 || !snapshotIds.has(String(cons.id)) || [...sourceIds].some(id => !snapshotIds.has(id))) return 'El historial de esta consolidación está incompleto. Revisa los préstamos antes de restaurarla.';
+    if (!sourceIds.size || sourceIds.size !== cons.consolidationUndone.sourceIds.length ||
+        snapshotIds.size !== cons.consolidationUndone.snapshot.length || snapshotIds.size !== sourceIds.size + 1 ||
+        sourceIds.has(String(cons.id)) || sourceIds.has('') || !snapshotIds.has(String(cons.id)) || [...sourceIds].some(id => !snapshotIds.has(id))) return 'El historial de esta consolidación está incompleto. Revisa los préstamos antes de restaurarla.';
     if ((emp.loans || []).some(l => sourceIds.has(String(l.id)) && isUndoneConsolidation(l))) {
         return 'Uno de sus préstamos era otra consolidación que también se deshizo: vuelve a consolidar esa primero';
     }

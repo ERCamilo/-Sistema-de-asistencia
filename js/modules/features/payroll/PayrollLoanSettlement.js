@@ -79,7 +79,7 @@ function compactPreviewRow(row = {}) {
         _invalidLoanNet: Boolean(row._invalidLoanNet),
         _loanDetails: (row._loanDetails || []).map(detail => ({
             loanId: text(detail.loanId),
-            selectedAmount: money(detail.selectedAmount),
+            selectedAmount: money(detail.selectedAmount ?? (detail.selectedCharges || []).reduce((sum, charge) => sum + money(charge.amount), 0)),
             selectedCharges: (detail.selectedCharges || []).map(canonicalCharge)
         }))
     };
@@ -823,27 +823,56 @@ function inspectBatchEvidence(id, linked, lineage, incoming = null) {
     // The real writer persists a JSON fingerprint containing canonical rows.
     // When that recognized format is available, it provides an additional
     // historical amount check even if previewRows have been stripped.
-    const fingerprint = linked.map(({payment})=>payment.payrollPreviewFingerprint || payment.payrollBatchSnapshot?.previewFingerprint).find(Boolean);
-    let fingerprintData;
-    try { fingerprintData = JSON.parse(fingerprint); } catch { /* legacy opaque fingerprint */ }
-    if (Array.isArray(fingerprintData?.rows) && fingerprintData.rows.length &&
-        fingerprintData.rows.every(row=>Array.isArray(row?.loanDetails))) {
+    const fingerprints = new Set();
+    for (const value of [...linked.flatMap(({payment}) => [payment.payrollPreviewFingerprint,
+        payment.payrollBatchSnapshot?.previewFingerprint]), incoming?.previewFingerprint]) {
+        if (value == null) continue;
+        if (typeof value !== 'string') fail('huella inválida');
+        if (value.trim()) fingerprints.add(value.trim());
+    }
+    if (fingerprints.size > 1) fail('huellas de cabeceras contradictorias');
+    // The writer skips zero-deduction rows and unselected details. The same
+    // selection semantics must be used for the historical evidence, but the
+    // advertised deduction must still exactly equal the selected charges.
+    const collectSelected = (rows, totalField, employeeField, detailsField, label) => {
         const amounts = new Map();
-        for (const row of fingerprintData.rows) {
-            for (const detail of row.loanDetails) {
-                if (!validId(row.employeeId) || !validId(detail?.loanId)) fail('identidad de huella');
-                const n = present(detail.selectedAmount) ? amount(detail.selectedAmount)
-                    : Array.isArray(detail.selectedCharges) ? detail.selectedCharges.reduce((sum,charge)=>sum+amount(charge.amount),0) : null;
-                if (n == null) fail('importe de huella incompleto');
-                if (n) add(amounts,loanKey(row.employeeId,detail.loanId),n);
+        for (const row of rows) {
+            if (!Array.isArray(row?.[detailsField])) fail('detalle de ' + label + ' malformado');
+            const total = row[totalField] == null ? null : amount(row[totalField]);
+            if (total === 0) continue;
+            let selected = 0;
+            for (const detail of row[detailsField]) {
+                if (!detail || typeof detail !== 'object' || Array.isArray(detail)) fail('detalle inválido');
+                const charges = detail.selectedCharges;
+                if (charges != null && !Array.isArray(charges)) fail('selección de cargos inválida');
+                if (Array.isArray(charges) && !charges.length) continue;
+                const chargeTotal = Array.isArray(charges)
+                    ? charges.reduce((sum, charge) => sum + amount(charge?.amount), 0) : null;
+                const n = detail.selectedAmount == null ? chargeTotal : amount(detail.selectedAmount);
+                // selectedAmount is the actual deduction; selectedCharges describe eligible
+                // charges and can exceed it in salary-limited or custom modes.
+                if (n == null) fail('importe de ' + label + ' contradictorio');
+                if (!n) continue;
+                if (!validId(row[employeeField]) || !validId(detail.loanId)) fail('identidad de ' + label);
+                selected += n;
+                if (!Number.isSafeInteger(selected)) fail('importe inválido');
+                add(amounts, loanKey(row[employeeField], detail.loanId), n);
             }
+            if (total != null && total !== selected) fail('importe de ' + label + ' contradictorio');
         }
-        expectedPerLoan.push(amounts);
+        return amounts;
+    };
+    let fingerprintData;
+    try { fingerprintData = JSON.parse([...fingerprints][0]); } catch { /* legacy opaque fingerprint */ }
+    if (Array.isArray(fingerprintData?.rows) && fingerprintData.rows.length &&
+        fingerprintData.rows.every(row => Array.isArray(row?.loanDetails))) {
+        expectedPerLoan.push(collectSelected(fingerprintData.rows, 'loans', 'employeeId', 'loanDetails', 'huella'));
         for (const field of ['projectId','periodStart','periodEnd']) compareMeta(field,fingerprintData[field]);
     }
+    const refAmounts = new Map();
     for (const header of headers) {
         if (typeof header !== 'object' || Array.isArray(header)) fail('cabecera inválida');
-        if (present(header.id) && text(header.id) !== id) fail('identificador de lote');
+        if (header.id != null && (typeof header.id !== 'string' || (header.id.trim() && text(header.id) !== id))) fail('identificador de lote');
         for (const field of ['closureId','projectId','periodStart','periodEnd','supersedesClosureId']) compareMeta(field,header[field]);
         if (present(header.total)) totals.add(amount(header.total));
         if (present(header.employeeCount)) employeeCounts.add(count(header.employeeCount));
@@ -854,8 +883,13 @@ function inspectBatchEvidence(id, linked, lineage, incoming = null) {
                 const k = refKey(ref);
                 if (refs.has(k)) fail('referencias de pago repetidas');
                 refs.set(k,ref);
-                if (present(ref.amount) && ((byKey.has(k) && amount(ref.amount) !== amount(byKey.get(k).payment.amount)) ||
-                    (incomingAmounts?.has(k) && amount(ref.amount) !== incomingAmounts.get(k)))) fail('importe de abono');
+                if (ref.amount != null) {
+                    const n = amount(ref.amount);
+                    if ((refAmounts.has(k) && refAmounts.get(k) !== n) ||
+                        (byKey.has(k) && n !== amount(byKey.get(k).payment.amount)) ||
+                        (incomingAmounts?.has(k) && n !== incomingAmounts.get(k))) fail('importe de abono');
+                    refAmounts.set(k, n);
+                }
             }
             if (expected && (expected.size !== refs.size || [...expected.keys()].some(k=>!refs.has(k)))) fail('cabeceras contradictorias');
             expected = refs;
@@ -864,16 +898,7 @@ function inspectBatchEvidence(id, linked, lineage, incoming = null) {
         if (header.previewRows != null) {
             if (!Array.isArray(header.previewRows)) fail('vista previa malformada');
             if (header.previewRows.length) {
-                const rows = new Map();
-                for (const row of header.previewRows) {
-                    if (!Array.isArray(row?._loanDetails)) fail('detalle de vista previa malformado');
-                    for (const detail of row._loanDetails) {
-                        if (!validId(row._employeeId) || !validId(detail?.loanId)) fail('identidad de vista previa');
-                        const n = amount(detail.selectedAmount);
-                        if (n) add(rows,loanKey(row._employeeId,detail.loanId),n);
-                    }
-                }
-                expectedPerLoan.push(rows);
+                expectedPerLoan.push(collectSelected(header.previewRows, '_loans', '_employeeId', '_loanDetails', 'vista previa'));
             }
         }
         if (header.employees != null) {
