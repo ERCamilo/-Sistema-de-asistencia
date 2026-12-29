@@ -7,12 +7,14 @@ import {
     round2,
     voidPayment
 } from '../loans/LoansService.js';
+import { buildLoanPaymentLineage } from '../loans/LoanPaymentLineage.js';
 import { buildPayrollClosureSnapshot, canonicalProjectId } from './PayrollClosure.js';
 import { assertTandaBBlockedWhenScoped } from '../../config/TandaBGate.js';
 import { isProjectsEnabled } from '../../config/FeatureFlags.js';
 import { captureEntityProjectScope, entityInScope } from '../projects/EntityProjectScope.js';
 import {
     buildBatchFingerprintMap,
+    hasPayrollFingerprintConflict,
     resolvePaymentPreviewFingerprint
 } from './PayrollFingerprintDedup.js';
 
@@ -395,6 +397,14 @@ function preflightPayrollBatch(employees, batch) {
         : (employees || []);
     const employeeById = new Map(filteredEmployees.map(employee => [text(employee.id), employee]));
     const batchHeaderFingerprints = buildBatchFingerprintMap(filteredEmployees);
+    const existingEntries = paymentEntries(filteredEmployees);
+    const linked = existingEntries.filter(({payment}) => payment.source === 'payroll' && text(payment.payrollBatchId) === text(batch.id));
+    if (linked.length) {
+        const expected = new Set(batch.items.map(item => JSON.stringify([item.employeeId,item.loanId,item.paymentId].map(text))));
+        if (linked.some(({employee,loan,payment})=>!expected.has(JSON.stringify([employee.id,loan.id,payment.id].map(text))))) {
+            throw new Error('Lote de Nómina incompleto o contradictorio: abono adicional fuera de las referencias');
+        }
+    }
     const operations = [];
 
     for (const item of batch.items) {
@@ -413,6 +423,9 @@ function preflightPayrollBatch(employees, batch) {
             if (text(existing.payrollIdempotencyKey) !== text(item.idempotencyKey) ||
                 money(existing.amount) !== money(item.amount) || !sameChargeKeys) {
                 throw new Error(`Conflicto de identidad en el pago de ${item.concept}`);
+            }
+            if (hasPayrollFingerprintConflict(existing, batchHeaderFingerprints)) {
+                throw new Error(`La huella de Nómina del pago de ${item.concept} es contradictoria`);
             }
             const existingFingerprint = resolvePaymentPreviewFingerprint(existing, batchHeaderFingerprints);
             const sameBatch = text(existing.payrollBatchId) === text(batch.id) &&
@@ -462,6 +475,9 @@ function preflightPayrollBatch(employees, batch) {
             payment: existing || null
         });
     }
+    // A partial delivery may be completed by the validated writer, but a
+    // contradictory persisted lot must not be confirmed as a replay.
+    if (linked.length) inspectBatchEvidence(text(batch.id),linked,buildLoanPaymentLineage(existingEntries));
     return operations;
 }
 
@@ -663,6 +679,164 @@ export function applyPayrollLoanSettlementBatch(employees, batch, { now = Date.n
     return { batch, payments, createdCount, restoredCount };
 }
 
+// Only exact composite identities and available historical amounts authorize
+// cancellation. A fingerprint is not a substitute for a consistent ledger.
+function inspectBatchEvidence(id, linked, lineage) {
+    const fail = reason => { throw new Error('Lote de Nómina incompleto o contradictorio: ' + reason); };
+    const present = value => value !== undefined && value !== null && value !== '';
+    const validId = value => (typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value))) && text(value).trim();
+    const refKey = ref => {
+        if (![ref?.employeeId, ref?.loanId, ref?.paymentId].every(validId)) fail('referencia de abono inválida');
+        return JSON.stringify([ref.employeeId, ref.loanId, ref.paymentId].map(text));
+    };
+    const entryRef = ({employee, loan, payment}) => ({employeeId: employee.id, loanId: loan.id, paymentId: payment.id});
+    const amount = value => {
+        if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 ||
+            !Number.isSafeInteger(Math.round(value * 100)) || Math.abs(value * 100 - Math.round(value * 100)) > 1e-6) fail('importe inválido');
+        return Math.round(value * 100);
+    };
+    const count = value => {
+        if (!Number.isSafeInteger(value) || value < 0) fail('recuento inválido');
+        return value;
+    };
+    const add = (map, key, value) => {
+        const next = (map.get(key) || 0) + value;
+        if (!Number.isSafeInteger(next)) fail('importe inválido');
+        map.set(key, next);
+    };
+    const sameMap = (a,b) => a.size === b.size && [...a].every(([k,v]) => b.get(k) === v);
+    const loanKey = (employeeId, loanId) => JSON.stringify([text(employeeId),text(loanId)]);
+    const headers = linked.map(e=>e.payment.payrollBatchSnapshot).filter(value=>value != null);
+    const byKey = new Map();
+    const counts = new Set(), totals = new Set(), employeeCounts = new Set();
+    const meta = new Map();
+    const compareMeta = (key,value) => {
+        if (!present(value)) return;
+        if (key === 'projectId') value = text(value);
+        const v = text(value);
+        if (meta.has(key) && meta.get(key) !== v) fail(key === 'closureId' ? 'El pago vinculado pertenece a otro cierre de Nómina' : 'metadatos ' + key);
+        meta.set(key,v);
+    };
+    const perLoan = new Map(), perEmployee = new Map();
+    let actualTotal = 0;
+    for (const entry of linked) {
+        const p = entry.payment;
+        const k = refKey(entryRef(entry));
+        if (byKey.has(k)) fail('identidad repetida');
+        byKey.set(k,entry);
+        if (present(p.payrollExpectedPaymentCount)) counts.add(count(p.payrollExpectedPaymentCount));
+        if (present(p.payrollBatchTotal)) totals.add(amount(p.payrollBatchTotal));
+        if (present(p.payrollBatchEmployeeCount)) employeeCounts.add(count(p.payrollBatchEmployeeCount));
+        for (const [field,value] of Object.entries({closureId:p.payrollClosureId,projectId:p.payrollProjectId,periodStart:p.payrollPeriodStart,periodEnd:p.payrollPeriodEnd,supersedesClosureId:p.payrollSupersedesClosureId})) compareMeta(field,value);
+        const n = amount(p.amount);
+        if (!n) fail('abono sin importe');
+        actualTotal += n;
+        if (!Number.isSafeInteger(actualTotal)) fail('importe inválido');
+        add(perLoan,loanKey(entry.employee.id,entry.loan.id),n);
+        add(perEmployee,text(entry.employee.id),n);
+    }
+    let expected = null;
+    const expectedPerLoan = [], expectedPerEmployee = [];
+    // The real writer persists a JSON fingerprint containing canonical rows.
+    // When that recognized format is available, it provides an additional
+    // historical amount check even if previewRows have been stripped.
+    const fingerprint = linked.map(({payment})=>payment.payrollPreviewFingerprint || payment.payrollBatchSnapshot?.previewFingerprint).find(Boolean);
+    let fingerprintData;
+    try { fingerprintData = JSON.parse(fingerprint); } catch { /* legacy opaque fingerprint */ }
+    if (Array.isArray(fingerprintData?.rows) && fingerprintData.rows.length &&
+        fingerprintData.rows.every(row=>Array.isArray(row?.loanDetails))) {
+        const amounts = new Map();
+        for (const row of fingerprintData.rows) {
+            for (const detail of row.loanDetails) {
+                if (!validId(row.employeeId) || !validId(detail?.loanId)) fail('identidad de huella');
+                const n = present(detail.selectedAmount) ? amount(detail.selectedAmount)
+                    : Array.isArray(detail.selectedCharges) ? detail.selectedCharges.reduce((sum,charge)=>sum+amount(charge.amount),0) : null;
+                if (n == null) fail('importe de huella incompleto');
+                if (n) add(amounts,loanKey(row.employeeId,detail.loanId),n);
+            }
+        }
+        expectedPerLoan.push(amounts);
+        for (const field of ['projectId','periodStart','periodEnd']) compareMeta(field,fingerprintData[field]);
+    }
+    for (const header of headers) {
+        if (typeof header !== 'object' || Array.isArray(header)) fail('cabecera inválida');
+        if (present(header.id) && text(header.id) !== id) fail('identificador de lote');
+        for (const field of ['closureId','projectId','periodStart','periodEnd','supersedesClosureId']) compareMeta(field,header[field]);
+        if (present(header.total)) totals.add(amount(header.total));
+        if (present(header.employeeCount)) employeeCounts.add(count(header.employeeCount));
+        if (Object.prototype.hasOwnProperty.call(header,'paymentRefs')) {
+            if (!Array.isArray(header.paymentRefs)) fail('referencias de pago malformadas');
+            const refs = new Map();
+            for (const ref of header.paymentRefs) {
+                const k = refKey(ref);
+                if (refs.has(k)) fail('referencias de pago repetidas');
+                refs.set(k,ref);
+                if (present(ref.amount) && byKey.has(k) && amount(ref.amount) !== amount(byKey.get(k).payment.amount)) fail('importe de abono');
+            }
+            if (expected && (expected.size !== refs.size || [...expected.keys()].some(k=>!refs.has(k)))) fail('cabeceras contradictorias');
+            expected = refs;
+            counts.add(refs.size);
+        }
+        if (header.previewRows != null) {
+            if (!Array.isArray(header.previewRows)) fail('vista previa malformada');
+            if (header.previewRows.length) {
+                const rows = new Map();
+                for (const row of header.previewRows) {
+                    if (!Array.isArray(row?._loanDetails)) fail('detalle de vista previa malformado');
+                    for (const detail of row._loanDetails) {
+                        if (!validId(row._employeeId) || !validId(detail?.loanId)) fail('identidad de vista previa');
+                        const n = amount(detail.selectedAmount);
+                        if (n) add(rows,loanKey(row._employeeId,detail.loanId),n);
+                    }
+                }
+                expectedPerLoan.push(rows);
+            }
+        }
+        if (header.employees != null) {
+            if (!Array.isArray(header.employees)) fail('desglose de empleados malformado');
+            if (header.employees.length) {
+                const rows = new Map();
+                for (const row of header.employees) {
+                    if (!validId(row?.employeeId) || rows.has(text(row.employeeId))) fail('desglose de empleados contradictorio');
+                    rows.set(text(row.employeeId),amount(row.paymentAmount));
+                }
+                expectedPerEmployee.push(rows);
+            }
+        }
+    }
+    if (counts.size > 1 || totals.size > 1 || employeeCounts.size > 1) fail('totales o recuentos contradictorios');
+    if (expectedPerLoan.some(rows=>!sameMap(rows,expectedPerLoan[0])) ||
+        expectedPerEmployee.some(rows=>!sameMap(rows,expectedPerEmployee[0]))) fail('desgloses de cabeceras contradictorios');
+    if (expected && [...byKey.keys()].some(k=>!expected.has(k))) fail('abono adicional fuera de las referencias');
+    const expectedCount = counts.size ? [...counts][0] : 0;
+    if (byKey.size > expectedCount && expectedCount > 0) fail('cantidad de abonos excede el recuento');
+    const missingPaymentCount = Math.max(0,expectedCount-byKey.size);
+    const incomplete = expectedCount === 0 || missingPaymentCount > 0 || !expected?.size;
+    // Missing records are distinct from contradictory amounts; compare complete
+    // totals only when all referenced roots have arrived.
+    if (!incomplete) {
+        if (totals.size && !totals.has(actualTotal)) fail('importe total de los abonos');
+        if (employeeCounts.size && !employeeCounts.has(perEmployee.size)) fail('recuento de empleados');
+        if (expectedPerLoan.some(rows=>!sameMap(rows,perLoan))) fail('importe por préstamo');
+        if (expectedPerEmployee.some(rows=>!sameMap(rows,perEmployee))) fail('importe por empleado');
+    }
+    const leaves = [], seen = new Set();
+    for (const [k,ref] of expected || []) {
+        if (!byKey.has(k)) continue;
+        const root = lineage.find(ref);
+        if (root !== byKey.get(k)) fail('identidad del abono');
+        if (text(root.payment.payrollClosureId) !== text(meta.get('closureId'))) fail('El pago vinculado pertenece a otro cierre de Nómina');
+        const owners = new Set([root.employee.projectId,root.loan.projectId,root.payment.projectId,root.payment.payrollProjectId,meta.get('projectId')].map(text).filter(Boolean));
+        if (owners.size > 1) fail('obra del abono contradictoria');
+        for (const leaf of lineage.resolve(root)) {
+            if (seen.has(leaf)) fail('referencias de abonos repetidas');
+            seen.add(leaf);
+            leaves.push(leaf);
+        }
+    }
+    return {incomplete,missingPaymentCount,leaves,refs:expected ? [...expected.values()] : []};
+}
+
 export function listPayrollLoanSettlementBatches(employees, {
     periodStart = null,
     periodEnd = null,
@@ -671,6 +845,7 @@ export function listPayrollLoanSettlementBatches(employees, {
 } = {}) {
     const entries = paymentEntries(employees);
     const batchHeaderFingerprints = buildBatchFingerprintMap(employees);
+    const lineage = buildLoanPaymentLineage(entries);
     const grouped = new Map();
     for (const entry of entries) {
         if (entry.payment.source !== 'payroll' || !entry.payment.payrollBatchId) continue;
@@ -683,6 +858,8 @@ export function listPayrollLoanSettlementBatches(employees, {
         const snapshotEntry = linked.find(({ payment }) => payment.payrollBatchSnapshot);
         const header = snapshotEntry?.payment.payrollBatchSnapshot;
         const metadata = linked[0].payment;
+        const fingerprintConflict = linked.some(({ payment }) => hasPayrollFingerprintConflict(payment, batchHeaderFingerprints))
+            ? 'La huella de Nómina del lote es contradictoria' : null;
         const snapshot = header ? clone(header) : {
             id,
             projectId: snapshotEntry?.payment.payrollProjectId || metadata.payrollProjectId || null,
@@ -701,32 +878,29 @@ export function listPayrollLoanSettlementBatches(employees, {
             paymentRefs: [],
             previewRows: null
         };
-        const linkedById = new Map(linked.map(entry => [text(entry.payment.id), entry]));
-        const expectedIds = new Set((snapshot.paymentRefs || []).map(ref => text(ref.paymentId)));
-        const expectedCount = Math.max(
-            expectedIds.size,
-            ...linked.map(({ payment }) => Number(payment.payrollExpectedPaymentCount || 0))
-        );
-        const foundExpected = expectedIds.size > 0
-            ? [...expectedIds].map(idKey => linkedById.get(idKey)).filter(Boolean)
-            : [...linkedById.values()];
-        const missingPaymentCount = Math.max(0, expectedCount - foundExpected.length);
-        const incomplete = expectedCount === 0 || missingPaymentCount > 0;
-        // Un abono anulado al deshacer una consolidación sigue vivo en sus partes
-        // convertidas: el cierre solo cuenta como anulado si esas partes también lo están.
-        const isVoid = payment => payment.voided === true && (payment.voidReason !== 'consolidation-undone' ||
-            entries.filter(entry => text(entry.payment.convertedFrom?.paymentId) === text(payment.id)).every(entry => entry.payment.voided));
-        const voided = !incomplete && foundExpected.length > 0 &&
-            foundExpected.every(({ payment }) => isVoid(payment));
+        let lineageConflict = null;
+        let evidence = {incomplete:true,missingPaymentCount:0,leaves:[],refs:[]};
+        try {
+            evidence = inspectBatchEvidence(id, linked, lineage);
+        } catch (error) {
+            lineageConflict = error.message;
+        }
+        const {leaves,missingPaymentCount} = evidence;
+        const incomplete = evidence.incomplete || !!lineageConflict || !!fingerprintConflict;
+        const voided = !incomplete && leaves.length > 0 &&
+            leaves.every(({ payment }) => payment.voided === true);
         const voidedPayment = voided
-            ? foundExpected.map(entry => entry.payment)
+            ? leaves.map(entry => entry.payment)
                 .sort((left, right) => Number(right.voidedAt || 0) - Number(left.voidedAt || 0))[0]
             : null;
         return {
             ...snapshot,
             id,
+            paymentRefs: evidence.refs,
             projectId: snapshot.projectId || metadata.payrollProjectId || null,
             incomplete,
+            ...(lineageConflict ? { lineageConflict } : {}),
+            ...(fingerprintConflict ? { fingerprintConflict, previewFingerprint: '' } : {}),
             missingPaymentCount,
             voided,
             voidedAt: voidedPayment ? Number(voidedPayment.voidedAt || voidedPayment.updatedAt || 0) : null,
@@ -747,7 +921,7 @@ export function findPayrollLoanSettlementBatch(employees, filters = {}) {
 
 export function getClosedPayrollPreviewRows(employees, periodStart, periodEnd) {
     const batch = findPayrollLoanSettlementBatch(employees, { periodStart, periodEnd });
-    if (!batch || batch.voided || !Array.isArray(batch.previewRows)) return null;
+    if (!batch || batch.voided || batch.incomplete || !Array.isArray(batch.previewRows)) return null;
     return clone(batch.previewRows);
 }
 
@@ -761,7 +935,7 @@ export function undoPayrollLoanSettlementBatch(employees, batchId, {
         assertTandaBBlockedWhenScoped('PayrollLoanSettlement.undoPayrollLoanSettlementBatch');
     }
     if (batch.incomplete) {
-        throw new Error('El lote está incompleto y todavía se está sincronizando');
+        throw new Error(batch.lineageConflict || batch.fingerprintConflict || 'El lote está incompleto y todavía se está sincronizando');
     }
     if (batch.voided) {
         throw new Error('El lote ya fue anulado y no se puede deshacer nuevamente');
@@ -774,27 +948,25 @@ export function undoPayrollLoanSettlementBatch(employees, batchId, {
         ? (employees || []).filter(e => entityInScope(e, operationScope))
         : (employees || []);
     const entries = paymentEntries(scopedEmployees);
-    const targets = (batch.paymentRefs || []).map(ref => {
-        const target = entries.find(({ employee, loan, payment }) =>
-            text(employee.id) === text(ref.employeeId) &&
-            text(loan.id) === text(ref.loanId) &&
-            text(payment.id) === text(ref.paymentId)
-        );
-        if (!target) throw new Error('El lote está incompleto y no se puede deshacer de forma segura');
-        if (text(target.payment.payrollClosureId) !== text(batch.closureId)) {
+    const lineage = buildLoanPaymentLineage(entries);
+    const targets = [];
+    const seen = new Set();
+    // Preflight the entire graph, even branches that are already voided, before
+    // mutating a single payment. The same leaf must never be counted twice.
+    for (const ref of (batch.paymentRefs || [])) {
+        const target = lineage.find(ref);
+        if (text(target.payment.payrollClosureId) !== text(batch.closureId) ||
+            text(target.payment.payrollBatchId) !== text(batch.id)) {
             throw new Error('El pago vinculado pertenece a otro cierre de Nómina');
         }
-        return target;
-    });
-    let voidedCount = 0;
-    // Un abono de un préstamo consolidado que luego se deshizo vive en las partes
-    // convertidas (convertedFrom): al deshacer el cierre se anulan también.
-    for (const { payment } of [...targets]) {
-        if (!(payment.voided && payment.voidReason === 'consolidation-undone')) continue;
-        for (const entry of entries) {
-            if (entry.payment.convertedFrom?.paymentId === payment.id && !entry.payment.voided) targets.push(entry);
+        for (const leaf of lineage.resolve(target)) {
+            if (seen.has(leaf)) throw new Error('Hay referencias de abonos repetidas.');
+            seen.add(leaf);
+            targets.push(leaf);
         }
     }
+    if (!targets.length) throw new Error('El lote está incompleto y no se puede deshacer de forma segura');
+    let voidedCount = 0;
     for (const { employee, loan, payment } of targets) {
         if (payment.voided) continue;
         if (isProjectsEnabled()) {

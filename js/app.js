@@ -8864,6 +8864,7 @@ function _initOutgoingConflictGuard() {
                     if (state.settings.schemaVersion >= 2) {
                         EmployeesLiveSync.start({
                             subscribe: (cb) => EmployeeRepository.subscribe(cb),
+                            onConflict: error => showNotification(error.message, 'error', 12000),
                             onApply: (emps) => {
                                 if (isDownloadPaused()) { debug.log('⏸️ Descarga pausada — LiveSync empleados ignorado.'); return; }
                                 // Fase 2 U2: fusión por-registro en vez de reemplazo mayorista —

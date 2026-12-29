@@ -84,7 +84,9 @@ export function diagnoseExtendedProjectData(data = {}, projects = []) {
     for (const employee of employees) {
         for (const loan of list(employee.loans)) {
             for (const [index, payment] of list(loan.payments).entries()) {
-                if (payment.source !== 'payroll' && !payment.payrollProjectId && !payment.payrollBatchId) continue;
+                const batch = batches.forPayment(employee.id, loan.id, payment.id);
+                if (payment.source !== 'payroll' && !payment.payrollProjectId && !payment.payrollBatchId
+                    && !payment.payrollClosureId && !payment.payrollBatchSnapshot && !batch) continue;
                 const projectId = payrollOwner(payment);
                 if (known.has(projectId)) continue;
                 add('payments', id(employee.id) + ':' + id(loan.id) + ':' + (payment.id || index),
@@ -92,7 +94,6 @@ export function diagnoseExtendedProjectData(data = {}, projects = []) {
                     projectId ? 'La obra original del pago no está disponible' : 'El pago de nómina no identifica su obra',
                     projectId);
                 const issue = issues[issues.length - 1];
-                const batch = batches.get(id(payment.payrollBatchId));
                 if (batch) {
                     const {closureId, ...summary} = batch;
                     issue.batchReview = summary;
