@@ -1,3 +1,4 @@
+import { stageSaAudit } from '../audit/SaMutationAudit.js';
 import { effectivePositionLeaderId } from './EmployeePositionAssignments.js';
 ﻿/**
  * 👤 EmployeesList — Card template + handlers for employees.
@@ -363,6 +364,7 @@ export function toggleEmployeeStatus(employeeId) {
                 timestamp: new Date().getTime()
             });
 
+            stageSaAudit('employees', emp);
             saveApplicationData();
             if (window.showAlert) {
                 window.showAlert(`${icons.get('info')} Empleado ${escapeHTML(emp.name)} ${actionPast} correctamente`, 'success');

@@ -1,7 +1,9 @@
 import '../utils/DelegatedEvents.js';
 import { logoSource, openNotices, editLogo } from './HeaderMenus.js';
 import { shellIcon } from './IconSystem.js';
-import { escapeHTML, escapeAttr, safeUrl } from '../utils/Sanitize.js'; // REQ-R1B-01
+import icons from './IconSystem.js';
+import { getAccountProfile, renderAccountAvatar } from './AccountProfile.js';
+import { escapeHTML, escapeAttr } from '../utils/Sanitize.js';
 import { isProjectsEnabled } from '../config/FeatureFlags.js';
 
 // ============================================
@@ -64,30 +66,17 @@ function _renderUserPill() {
                     <span class="header-login-text">Cuenta</span>
                 </button>`;
     }
-    const displayName = String(u.displayName || u.email || 'Usuario');
+    const profile = getAccountProfile(u);
+    const { displayName } = profile;
     // Compact name: "Erlin C." from "Erlin Camilo"
     const parts = displayName.split(/\s+/).filter(Boolean);
     const compact = parts.length >= 2
         ? `${parts[0]} ${parts[1][0]}.`
         : parts[0] || 'Usuario';
-    const initials = (parts[0]?.[0] || 'U').toUpperCase() + (parts[1]?.[0] || '').toUpperCase();
-    const photoURL = u.photoURL
-        || u.providerData?.find((provider) => provider?.photoURL)?.photoURL
-        || '';
-    const safePhotoURL = safeUrl(photoURL); // REQ-R1B-01
-    const avatar = `
-        <span class="header-user-avatar" aria-hidden="true">
-            <span class="header-user-initials">${escapeHTML(initials)}</span>
-            ${safePhotoURL
-                ? `<img src="${escapeAttr(safePhotoURL)}" alt="" class="header-user-avatar-img"
-                        referrerpolicy="no-referrer" decoding="async" data-img-fallback="remove">`
-                : ''}
-        </span>
-    `;
     return `<button type="button" class="header-user-pill" data-app-fn="openSyncCenterModal"
                 title="${escapeAttr(displayName)} — abrir Centro de Sincronización"
                 aria-label="Cuenta y sincronización">
-                ${avatar}
+                ${renderAccountAvatar(u, profile, 'header-user-avatar')}
                 <span class="header-user-name">${escapeHTML(compact)}</span>
             </button>`;
 }

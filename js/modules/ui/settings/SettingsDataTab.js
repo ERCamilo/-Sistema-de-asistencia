@@ -3,7 +3,8 @@ import './SettingsDomActions.js';
  * SettingsDataTab.js - Componente de la pestaña Datos, Sincronización y Backups
  * Arquitectura: Hub agrupado estilo Android (Material 3) + subpantallas enfocadas.
  */
-import { escapeHTML, escapeAttr } from '../../utils/Sanitize.js';
+import { escapeHTML } from '../../utils/Sanitize.js';
+import { getAccountProfile, prefersAccountInitials, renderAccountAvatar } from '../AccountProfile.js';
 import { DateUtils } from '../../utils/DateUtils.js';
 import { getReasonInfo } from '../../services/SnapshotReasons.js';
 import { renderProjectReconciliationSettingsAction } from '../../features/projects/ProjectReconciliationStatus.js';
@@ -47,19 +48,17 @@ function renderDataSubpage(section, activeSection, body, split = false) {
         </section>
     `;
 }
+import { prefersUncompressedBackup, prefersDeduplicatedBackup } from '../../services/UnifiedBackupBuilder.js';
 
 export function SettingsDataTab(context) {
     const state = context.state;
     const currentUser = context.currentUser;
     const activeSection = context.activeSection || null;
     const deviceStatusHTML = context.deviceStatusHTML || '';
-    const initials = (currentUser?.displayName || 'Usuario')
-        .trim()
-        .split(/\s+/)
-        .slice(0, 2)
-        .map(part => part[0] || '')
-        .join('')
-        .toUpperCase();
+    const profile = currentUser ? getAccountProfile(currentUser) : null;
+    const initialsActive = !!profile?.photoURL && prefersAccountInitials();
+    const uncompressedBackup = prefersUncompressedBackup();
+    const deduplicatedBackup = prefersDeduplicatedBackup();
 
     const subtitles = buildDataSubtitles(state, currentUser);
     const sectionsById = new Map();
@@ -82,18 +81,25 @@ export function SettingsDataTab(context) {
         </div>
     ` : `
         <div class="stg-user-card">
-            <span class="stg-account-avatar" aria-hidden="true" data-memo-f="${escapeAttr(JSON.stringify(['account-avatar', currentUser.uid || currentUser.email, currentUser.displayName, currentUser.photoURL]))}">
-                <span>${escapeHTML(initials)}</span>
-                ${currentUser.photoURL ? `<img src="${escapeAttr(currentUser.photoURL)}" alt="" data-img-fallback="remove">` : ''}
-            </span>
+            ${renderAccountAvatar(currentUser, profile, 'stg-account-avatar')}
             <div class="stg-user-card-info">
-                <div class="stg-user-card-name">${escapeHTML(currentUser.displayName || 'Usuario')}</div>
-                <div class="stg-user-card-email">${escapeHTML(currentUser.email || '')}</div>
+                <div class="stg-user-card-name">${escapeHTML(profile.displayName)}</div>
+                <div class="stg-user-card-email">${escapeHTML(profile.email)}</div>
             </div>
             <button type="button" data-settings-action="logout-firebase" class="stg-logout-btn">
                 Salir
             </button>
         </div>
+        ${profile.photoURL ? `
+            <button type="button" class="stg-switch-row ${initialsActive ? 'is-active' : ''}" role="switch" aria-checked="${initialsActive}"
+                data-settings-action="use-account-initials">
+                <span class="stg-switch-copy">
+                    <strong>Usar iniciales</strong>
+                    <small>Oculta la foto de Google en este dispositivo.</small>
+                </span>
+                <span class="stg-switch-track" aria-hidden="true"><span class="stg-switch-handle"></span></span>
+            </button>
+        ` : ''}
     `;
 
     const hubHTML = `
@@ -240,10 +246,20 @@ export function SettingsDataTab(context) {
         </div>
 
         <div class="stg-m3-section">
-            <div class="stg-m3-section-title">Archivo de respaldo (.json)</div>
+            <div class="stg-m3-section-title">Archivo de respaldo (${uncompressedBackup ? '.json' : '.json.gz'})</div>
             <div class="stg-m3-group stg-m3-group--padded stg-json-backup-stack">
+                <button type="button" class="stg-switch-row ${uncompressedBackup ? 'is-active' : ''}" role="switch" aria-checked="${uncompressedBackup}"
+                    data-settings-action="toggle-uncompressed-backup">
+                    <span class="stg-switch-copy"><strong>Sin comprimir (.json)</strong><small>Compatible con versiones antiguas de SA y herramientas externas.</small></span>
+                    <span class="stg-switch-track" aria-hidden="true"><span class="stg-switch-handle"></span></span>
+                </button>
+                ${!uncompressedBackup ? `<button type="button" class="stg-switch-row ${deduplicatedBackup ? 'is-active' : ''}" role="switch" aria-checked="${deduplicatedBackup}"
+                    data-settings-action="toggle-deduplicated-backup">
+                    <span class="stg-switch-copy"><strong>Respaldo compacto</strong><small>Reduce huellas de nómina repetidas sin pérdida de datos. Solo se restaura en SA actualizado.</small></span>
+                    <span class="stg-switch-track" aria-hidden="true"><span class="stg-switch-handle"></span></span>
+                </button>` : ''}
                 <button type="button" id="settings-export-json-btn" data-settings-action="export-data" class="btn btn-secondary stg-full-btn">
-                    Descargar respaldo
+                    Descargar respaldo ${uncompressedBackup ? '(.json)' : '(.json.gz)'}
                 </button>
                 <button type="button" data-settings-action="open-import-input" class="btn btn-secondary stg-full-btn">
                     Cargar respaldo
@@ -251,8 +267,8 @@ export function SettingsDataTab(context) {
                 <button type="button" id="settings-private-backups-btn" data-settings-action="private-backups" class="btn btn-secondary stg-full-btn">
                     Mis copias privadas en Supabase
                 </button>
-                <small>Guarda o recupera el archivo JSON de todas tus obras. Solo tu cuenta puede abrirlo desde SA.</small>
-                <input type="file" id="import-file-input" class="stg-visually-hidden-file" accept=".json" aria-label="Seleccionar archivo de respaldo JSON" data-ui-change="importData">
+                <small>Guarda o recupera el respaldo (.json o .json.gz) de todas tus obras. Solo tu cuenta puede abrirlo desde SA.</small>
+                <input type="file" id="import-file-input" class="stg-visually-hidden-file" accept=".json,.gz,.json.gz,application/gzip,application/json" aria-label="Seleccionar archivo de respaldo" data-ui-change="importData">
             </div>
         </div>
     `);

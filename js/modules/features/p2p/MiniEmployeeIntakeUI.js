@@ -30,8 +30,11 @@ export async function renderEmployeeIntakeReview(host,entry,{onBack=()=>{},proje
     const fromAttendance=!!entry.local&&!doneLabel;
     if(scope.projectId!==entry.payload.saProjectId || !scope.enabled || readOwner()!==owner)throw new Error('Selecciona la obra de esta propuesta para revisarla.');
     await refreshActivePayrollSettings({render:false});
-    const model=readState(), hours=Number(getActivePayrollSettings(model)?.regularHoursPerDay)||8;
-    const version=intakeReviewVersion(model,scope,hours);
+    const current=readState(), hours=Number(getActivePayrollSettings(current)?.regularHoursPerDay)||8;
+    const reviewed=typeof store.readReviewSnapshot==='function'
+        ? await store.readReviewSnapshot(scope,hours)
+        : {model:current,version:intakeReviewVersion(current,scope,hours)};
+    const {model,version}=reviewed;
     const employees=model.employees.filter(e=>!e.deletedAt&&entityInScope(e,scope)), positions=model.positions.filter(p=>!p.deletedAt&&entityInScope(p,scope));
     const links=await store.linksFor(entry.peerId,scope.projectId);
     if(readOwner()!==owner || (await resolveScope()).projectId!==scope.projectId)throw new Error('La cuenta o la obra cambiaron. Vuelve a abrir la revisión.');

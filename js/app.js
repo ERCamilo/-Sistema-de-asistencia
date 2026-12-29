@@ -60,7 +60,12 @@ import { stopProjectCatalogLiveSync } from './modules/features/projects/ProjectC
 import { getActivePayrollSettings, getActiveDayHours } from './modules/features/payroll/ActivePayrollSettings.js';
 import { resolveAttendanceDetailRange } from './modules/features/attendance/AttendanceDetailEarnings.js';
 import { absorbIncomingMergeMarkers, persistDuplicateResolution } from './modules/features/employees/EmployeeDuplicateService.js';
-import { resetEntityScope } from './modules/features/projects/EntityProjectScope.js';
+import { resetEntityScope, getScopedSidebarCounters } from './modules/features/projects/EntityProjectScope.js';
+import { canDrainOwner } from './modules/services/OutboxOwner.js';
+import { reviewLegacy, recoverDay } from './modules/services/LegacyAttendanceRecovery.js';
+import { legacySession } from './modules/services/LegacyAttendanceSession.js';
+import { retryFeedback } from './modules/services/SaveOutcomeNotifier.js';
+import { refreshQueueView } from './modules/services/SyncQueueView.js';
 import { MainSyncStore } from './modules/services/MainSyncStore.js';
 import { PayrollClosureLiveSync } from './modules/features/payroll/PayrollClosureLiveSync.js';
 import { startPayrollLiveSyncAfterOutboxDrain } from './modules/features/payroll/PayrollClosureLiveSyncStartup.js';
@@ -72,7 +77,7 @@ import { installSaProductionTurn } from './modules/features/p2p/SaProductionTurn
 import { createVoiceBridge } from './modules/features/voice/VoiceBootBridge.js';
 import { NfcIntegration } from './modules/features/nfc/NfcIntegration.js';
 import { captureVoiceRetentionUpgradeContext, createVoiceRetentionUpgradePrompt, defaultCanShowVoiceRetentionPrompt } from './modules/features/voice/VoiceRetentionUpgradePrompt.js';
-import { isDeveloperMode } from './modules/ui/settings/DeveloperMode.js';
+import { allowsRevisionesCrossProject, isDeveloperMode } from './modules/ui/settings/DeveloperMode.js';
 import { openVoiceAttendanceEmployee } from './modules/features/voice/VoiceAttendanceNavigation.js';
 import { getTotalDue as voiceLoanTotal, generateInstallmentSchedule as voiceLoanSchedule, validateLoanInput as validateVoiceLoan, round2 as roundVoiceMoney } from './modules/features/loans/LoansService.js';
 import { getAccountSummary as voiceAccountSummary } from './modules/features/loans/LoanAccount.js';
@@ -84,6 +89,18 @@ import { _payrollClosureRepositoryInternals } from './modules/features/payroll/P
 import { sanitizePettyCashForSnapshot, preparePettyCashBackupForRestore } from './modules/services/SnapshotSanitizer.js';
 import { sanitizeExportConfig } from './modules/services/ExportConfigSanitizer.js';
 import { buildProjectBackupManifest, diagnoseProjectBackup } from './modules/services/ProjectBackupManifest.js';
+import {
+    buildUnifiedBackupSnapshot,
+    formatUnifiedBackupFilename,
+    createBackupBlob,
+    evaluatePettyCashExportWarning,
+    resolvePettyCashBackupChoice,
+    prefersUncompressedBackup,
+    prefersDeduplicatedBackup,
+    BackupIncompleteError
+} from './modules/services/UnifiedBackupBuilder.js';
+import { decodeBackupFileBytes } from './modules/services/SnapshotCodec.js';
+import { parsePortableBackup } from './modules/services/PortableBackupCodec.js';
 import { EmployeesLiveSync } from './modules/services/EmployeesLiveSync.js';
 import { handleRemoteSettings } from './modules/services/SettingsLiveSync.js';
 import { mergeIncomingEmployees } from './modules/services/EmployeesIncomingMerge.js';
@@ -126,6 +143,7 @@ import { debounce, renderInChunks, perfMonitor } from './modules/utils/Performan
 // ============================================
 import { Notification, NotificationSystem } from './modules/components/Notification.js';
 import { Modal } from './modules/components/Modal.js';
+import { assertRevisionesWriteScope, assertRevisionesForcePayrollOpen, revisionesForceMatches } from './modules/features/attendance/RevisionesExcelImport.js';
 import {
     buildDefaultMiniAttendanceAliasScope,
     miniAttendanceAliasStore
@@ -137,7 +155,8 @@ import { Employee } from './modules/features/employees/Employee.js';
 import { Position } from './modules/features/employees/Position.js';
 import { Leader } from './modules/features/employees/Leader.js';
 import { Attendance } from './modules/features/attendance/Attendance.js';
-import { stampAttendanceWrite as stampBaseAttendanceWrite, attendanceNoteFields, tombstoneAttendanceWrite, restoreAttendanceWrite } from './modules/features/attendance/AttendanceRecordWriter.js';
+import { stampAttendanceWrite as stampBaseAttendanceWrite, attendanceNoteFields, tombstoneAttendanceWrite as tombstoneBaseAttendanceWrite, restoreAttendanceWrite } from './modules/features/attendance/AttendanceRecordWriter.js';
+import { configureSaAuditIdentity, stageSaAudit, clearSaAuditCandidates } from './modules/features/audit/SaMutationAudit.js';
 import {
     buildBulkUndoPlan,
     buildClearVisibleAttendancePlan,
@@ -157,6 +176,7 @@ import { escapeHTML as _escapeHTML_split } from './modules/utils/Sanitize.js';
 import { html as _safeHtmlTag } from './modules/utils/SafeHtml.js';
 // Local alias so the detail panel can use escapeHTML(...) without colliding
 // with any other escapeHTML helper defined later in this file.
+MainSyncStore.bindAuthOwner(() => auth.currentUser?.uid ?? null);
 const escapeHTML = _escapeHTML_split;
 import { formatCurrency } from './modules/utils/Formatters.js';
 
@@ -208,13 +228,15 @@ import lazyLoader from './modules/utils/LazyLoader.js';
 import offlineManager from './modules/services/OfflineManager.js';
 import workerPool from './modules/utils/WebWorkerPool.js';
 
-import { firebaseConfig, APP_CONFIG } from './modules/config/Config.js';
+import { firebaseConfig, APP_CONFIG, getPersistentDeviceId, buildOriginInfo } from './modules/config/Config.js';
+import { BUILD } from './modules/config/BuildInfo.js';
+import { formatBuild } from './modules/utils/BuildVersion.js';
 import { AnalyticsUI, PayrollUI } from './modules/features/ApplicationTabs.js';
 import {
     PettyCashTab, registerPettyCashGlobals, canCapturePettyCashReceipt,
     openReceiptCamera, pettyCashVoiceContext, prepareReceiptCapture,
     scanPettyCashDraftReceipt, savePettyCashMovementDraft,
-    openPettyCashVoiceMovement, discardPettyCashVoiceDraft
+    openPettyCashVoiceMovement, discardPettyCashVoiceDraft, uploadPendingReceipts, drainPendingReceiptDeletes
 } from './modules/features/pettycash/PettyCashUI.js';
 import { initBottomNav, watchMicPermission } from './modules/ui/navigation/BottomNav.js';
 import { renderBottomNav } from './modules/ui/navigation/BottomNav.js';
@@ -302,11 +324,15 @@ window.armApplyingFlagWatchdog = armApplyingFlagWatchdog;
 
 import { captureAttendancePositionAssignments } from './modules/features/employees/EmployeePositionAssignments.js';
 import { notifyPayRateChange, payRateChanged } from './modules/features/payroll/PayRateChangeNotice.js';
+configureSaAuditIdentity(() => auth.currentUser);
+function tombstoneAttendanceWrite(record, now = Date.now()) {
+    return stageSaAudit('attendance', tombstoneBaseAttendanceWrite(record, now));
+}
 function stampAttendanceWrite(record, now = Date.now()) {
-    return stampBaseAttendanceWrite(captureAttendancePositionAssignments(record, {
+    return stageSaAudit('attendance', stampBaseAttendanceWrite(captureAttendancePositionAssignments(record, {
         employees: state.employees, positions: state.positions, leaders: state.leaders, attendance: state.attendance,
         settings: getActivePayrollSettings(state)
-    }, now), now);
+    }, now), now));
 }
 
 // ============================================
@@ -623,6 +649,13 @@ window.App.Sync = {
             return;
         }
         try {
+            const expectedUid = window.currentUser.uid;
+            const verifyOwner = () => {
+                if (!canDrainOwner() || auth.currentUser?.uid !== expectedUid) {
+                    throw new Error('La cuenta cambió durante la sincronización');
+                }
+            };
+            verifyOwner();
             SyncStatus.markSyncing();   // spinner del badge (dos flechas girando)
             state.syncStatus = 'syncing';
             render();
@@ -641,6 +674,7 @@ window.App.Sync = {
                 mergeAttendance: mergeAttendanceRecords
             });
 
+            verifyOwner();
             if (mergeResult.ok && mergeResult.merged) {
                 stateManager.batchSetState(() => {
                     state.employees = mergeResult.merged.employees.map(e => e instanceof Employee ? e : new Employee(e));
@@ -654,11 +688,23 @@ window.App.Sync = {
             }
 
             // 2. PUSH: Subir el estado combinado resultante a Firebase
+            verifyOwner();
             await FirebaseService.saveFullState(state);
+            verifyOwner();
             if (state.settingsActiveTab === 'data') {
                 state.snapshots = await FirebaseService.listSnapshots();
             }
 
+            const totals = await MainSyncStore.summary();
+            if (totals.pending || totals.failed || totals.unassigned) {
+                stateManager.batchSetState(() => {
+                    state.syncStatus = 'idle';
+                });
+                SyncStatus.clearError();
+                showNotification('Quedan cambios locales sin enviar. Revisa Sincronización.', 'warning');
+                render();
+                return;
+            }
             state.syncStatus = 'synced';
             SyncStatus.markSynced();    // apaga el spinner → ✓ al día
             showNotification('✅ Sincronización completa (datos combinados y actualizados)', 'success');
@@ -723,18 +769,25 @@ window.App.Sync = {
         // cambio que aún no llegó a la nube se perdería con la descarga (caso
         // #004 Wilmer, 2026-09-29).
         let pendingUploads = 0;
+        let uploading;
         try {
-            pendingUploads = await MainSyncStore.pendingCount();
-            if (pendingUploads > 0) {
-                const uploading = showNotification(`☁️ Subiendo ${pendingUploads} cambio(s) pendiente(s) antes de descargar...`, 'loading');
-                await drainMainSyncOutboxUntilEmpty().catch(() => {});
-                pendingUploads = await MainSyncStore.pendingCount();
-                uploading.update({
-                    message: pendingUploads ? `⚠️ ${pendingUploads} cambio(s) no se pudieron subir.` : '✅ Cambios pendientes subidos.',
-                    type: pendingUploads ? 'warning' : 'success', closable: true, duration: 5000
-                });
+            const before = await MainSyncStore.summary({forReplacement:true});
+            if (before.pending) {
+                uploading = showNotification('Subiendo cambios antes de descargar…', 'loading');
+                await drainMainSyncOutboxUntilEmpty();
             }
-        } catch (_) { /* sin outbox legible: se avisa igual con el texto general */ }
+            const after = await MainSyncStore.summary({forReplacement:true});
+            pendingUploads = after.pending + after.failed + after.unassigned;
+            uploading?.update({
+                message: pendingUploads ? 'Quedan cambios sin enviar.' : 'Cambios pendientes subidos.',
+                type: pendingUploads ? 'warning' : 'success', closable: true, duration: 5000
+            });
+        } catch {
+            const message = 'No se pudo comprobar la cola local. Se canceló el reemplazo para proteger tus cambios.';
+            if (uploading) uploading.update({message, type:'error', closable:true});
+            else showNotification(message, 'error');
+            return;
+        }
         const confirmed = await confirmDataOperation({
             title: '⚠️ Descargar y Reemplazar',
             flow: 'cloud-to-device',
@@ -1910,26 +1963,12 @@ function validateDataIntegrity() {
 // window.loadFromLocalStorage = loadApplicationData;
 
 
-function exportDataToJSON() {
-    const dataStr = JSON.stringify(state, null, 2);
-    const blob = new Blob([dataStr], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `asistencia-backup-${getDateKey(new Date())}.json`;
-    link.click();
-
-    debug.log('📥 Datos exportados');
-}
-
 function clearAllData() {
     // Usar el nuevo sistema robusto de DataService
     dataService.reset();
 }
 
 // Funciones globales de utilidad
-window.exportData = exportDataToJSON;
 window.clearData = clearAllData;
 
 
@@ -3621,7 +3660,9 @@ window.openMiniAttendanceImport = async () => {
         inboxStore,
         consolidationStore: miniAttendanceConsolidationStore,
         connectedReviewMode: state.settings?.miniConnectedReviewMode,
-        guardRevisionesExcel: entityScope?.enabled && saProjectId ? async ({ dates, load, plan }) => {
+        getRevisionesAttendance: () => state.attendance,
+        allowsRevisionesCrossProject,
+        guardRevisionesExcel: entityScope?.enabled && saProjectId ? async ({ dates, load, plan, forceCandidate }) => {
             const check = async () => {
                 const scope = await getEntityScope();
                 if (!scope?.enabled || scope.projectId !== saProjectId || scope.defaultProjectId !== entityScope.defaultProjectId ||
@@ -3636,22 +3677,38 @@ window.openMiniAttendanceImport = async () => {
             const closures = await indexedDBService.getAll('payrollClosures');
             const scope = await check();
             if (!Array.isArray(closures)) throw new Error('No se pudieron comprobar los cierres de nómina.');
+            const closedDates = new Set();
             for (const closure of closures.filter(c => c.status === 'closed' && !c.deletedAt && entityInScope(c, scope))) {
                 const from = closure.periodStart || closure.period_start, to = closure.periodEnd || closure.period_end;
                 if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from > to) {
                     throw new Error('Hay un cierre de nómina que no se pudo comprobar.');
                 }
-                if (dates.some(date => date >= from && date <= to)) {
+                const affected = dates.filter(date => date >= from && date <= to);
+                if (affected.length && !load) {
                     throw new Error('El Excel incluye jornadas de un período de nómina cerrado. No se aplicaron horas de ese período.');
                 }
+                affected.forEach(date => closedDates.add(date));
             }
             const employees = state.employees.filter(employee => !employee.deletedAt && entityInScope(employee, scope));
             const positions = state.positions.filter(position => !position.deletedAt && entityInScope(position, scope));
-            if (plan?.writes.some(({key, record}) => !employees.some(employee => employee.id === record.employeeId) ||
-                (state.attendance[key] && !entityInScope(state.attendance[key], scope)))) {
-                throw new Error('Una jornada o empleado ya no pertenece a la obra activa.');
+            if (forceCandidate) {
+                if (!revisionesForceMatches(forceCandidate, state.attendance[forceCandidate.key], scope, forceCandidate.key) ||
+                    !employees.some(employee => employee.id === forceCandidate.employeeId && employee.active !== false)) {
+                    throw new Error('La jornada o la ficha cambió. Vuelve a abrir el Excel.');
+                }
+                assertRevisionesForcePayrollOpen(forceCandidate, closures, scope);
             }
-            return { employees, positions };
+            for (const write of plan?.writes || []) {
+                if (write.revisionesForce) {
+                    assertRevisionesForcePayrollOpen(write.revisionesForce, closures, scope);
+                    if (write.record.positionHours.some(part => !positions.some(position => position.id === part.positionId) ||
+                        !employees.find(employee => employee.id === write.record.employeeId)?.positions?.includes(part.positionId))) {
+                        throw new Error('El cargo seleccionado ya no pertenece al empleado y la obra abierta.');
+                    }
+                }
+            }
+            assertRevisionesWriteScope(plan, { employees: state.employees, attendance: state.attendance, scope });
+            return { employees, positions, closedDates: [...closedDates] };
         } : null,
         onRequestSubmissions: async ({ miniId, targetMiniIds, date, rangeStart, rangeEnd, groupingMode, onProgress, signal }) => {
             const currentProjectId = await projectContext.getActiveProjectId();
@@ -4162,11 +4219,28 @@ window.openCuentasPorCobrar = () => {
 //   ❌ rojo   = error.
 //   🔌 rojo   = sin conexión a Internet.
 //   👤 gris   = sin sesión.
+let badgeQueue;
+let queueRequest = 0;
+function readBadgeQueue() {
+    return badgeQueue?.uid === window.currentUser?.uid && canDrainOwner()
+        ? badgeQueue?.summary || {unknown:true} : {unknown:true};
+}
+async function updateBadgeQueue() {
+    const request = ++queueRequest;
+    const uid = window.currentUser?.uid;
+    badgeQueue = null;
+    if (!uid) return;
+    const summary = await MainSyncStore.summary().catch(() => null);
+    if (request !== queueRequest || uid !== window.currentUser?.uid) return;
+    badgeQueue = {uid,summary};
+    SyncStatus.refresh();
+}
 window.renderSyncStatusBadgeForHeader = () => {
     // Sin sesión el badge DESAPARECE: no hay nada que sincronizar y el login
     // se hace desde el botón "Iniciar sesión" (avatar). Ver AuthHeaderTests.
     if (!window.currentUser) return '';
     const badge = renderSyncStatusBadge({
+        ...readBadgeQueue(),
         lastSyncedAt: SyncStatus.getLastSyncedAt(),
         hasError:     SyncStatus.hasError(),
         isSyncing:    SyncStatus.isSyncing(),
@@ -4199,6 +4273,7 @@ if (typeof window !== 'undefined') {
     // al que se entra por el avatar. Esto elimina el doble comportamiento
     // (abrir modal Y ejecutar acción en el mismo clic) que confundía.
     attachLiveBadge({
+        getQueue: readBadgeQueue,
         getAuth:          () => !!window.currentUser,
         getOnline:        () => typeof navigator !== 'undefined' ? navigator.onLine !== false : true,
         getUploadPaused:  () => SYNC_PAUSE_ENABLED && isSyncPaused(),
@@ -4820,26 +4895,107 @@ function AttendanceLayoutModal() {
     `;
 }
 
+let reviewingLegacy = false;
+window.syncCenterReviewLegacy = async () => {
+    if (reviewingLegacy) return;
+    reviewingLegacy = true;
+    try {
+        const api = legacySession(({day,count,projectId,account,voiceCount,verifyCount}) => confirmDataOperation({
+            title:'Confirmar asistencia del '+day,
+            flow:'device-to-cloud',
+            bullets:[
+                'Cuenta de destino: '+account+' · Obra: '+projectId,
+                'La cola antigua no identifica al dueño. Confirma que estos '+count+' registros pertenecen a esta cuenta y obra.',
+                ...(voiceCount ? ['Registros con notas dictadas: '+voiceCount+'. Si faltan, se enviarán el texto y sus referencias de voz. El audio queda fuera del envío.'] : []),
+                ...(verifyCount ? ['Notas sin autor verificable: '+verifyCount+'. Deben existir idénticas en la nube para continuar.'] : []),
+                'Se comprobarán los empleados y el día en la nube. Solo se agregarán registros ausentes. Una diferencia detiene el día completo.'
+            ],
+            requireTyping:voiceCount ? 'RECUPERAR CON NOTAS' : 'RECUPERAR',
+            confirmText:'Comprobar y recuperar'
+        }), () => SyncStatus.isSyncing());
+        const {days} = await reviewLegacy(api);
+        if (!days.length) {
+            showNotification('Sin días aptos en la obra activa. Solo se revisa asistencia antigua con copia local idéntica y hasta 50 registros por día. Los pendientes se conservan.', 'warning');
+            return;
+        }
+        const choice = await confirmDataOperation({
+            title:'Revisar asistencia antigua',
+            flow:'device-to-cloud',
+            bullets:['Selecciona un solo día. Esta revisión local aún no envía datos.'],
+            checkboxes:days.map((day,i)=>({id:'day'+i,label:day,checked:days.length === 1})),
+            confirmText:'Continuar'
+        });
+        if (!choice) return;
+        const selected = days.filter((_,i)=>choice['day'+i]);
+        if (selected.length !== 1) return showNotification('Selecciona un solo día.', 'warning');
+        const result = await recoverDay(api,selected[0]);
+        if (result === 'cancelled') return;
+        const messages = {
+            unverified:'Una nota sin autor verificable falta en la nube. Se conserva el día completo en este dispositivo.',
+            matched:'La nube ya tenía la misma asistencia. Se verificó el día sin volver a subirlo.',
+            recovered:'Se completó la asistencia faltante del '+selected[0]+'.',
+            conflict:'Hay diferencias en la nube. Se conserva el pendiente sin sobrescribir datos.',
+            blocked:'No se pudo validar la cuenta, la obra o los registros. Se conserva el pendiente.',
+            stale:'La sesión o los datos cambiaron. Vuelve a revisar el día para verificar su estado.'
+        };
+        showNotification(messages[result], ['matched','recovered'].includes(result) ? 'success' : 'warning');
+    } catch {
+        showNotification('No se pudo confirmar la recuperación. Revisa el día de nuevo al recuperar la conexión.', 'warning');
+    } finally {
+        reviewingLegacy = false;
+        await updateQueueView();
+    }
+};
+
+function updateQueueView() {
+    return refreshQueueView(MainSyncStore, () => ({
+        online: navigator.onLine !== false,
+        signedIn: !!window.currentUser,
+        verified: canDrainOwner(),
+        paused: SYNC_PAUSE_ENABLED && isSyncPaused(),
+        syncing: SyncStatus.isSyncing()
+    }));
+}
+for (const event of ['sa:outbox-change', 'online', 'offline', 'focus']) {
+    window.addEventListener(event, updateQueueView);
+    window.addEventListener(event, updateBadgeQueue);
+}
+// Entre pestañas solo circula una invalidación, nunca datos de las cuentas.
+if (typeof BroadcastChannel !== 'undefined') {
+    const changes = new BroadcastChannel('sa-outbox-v1');
+    window.addEventListener('sa:outbox-change', () => changes.postMessage('refresh'));
+    changes.onmessage = () => { updateBadgeQueue(); updateQueueView(); };
+}
+updateBadgeQueue();
+window.syncCenterRetryFailed = async () => {
+    if (!canDrainOwner() || !window.currentUser || navigator.onLine === false || isSyncPaused()) return;
+    const button = document.querySelector('[data-sync-outbox] button');
+    if (!button || button.disabled) return;
+    button.disabled = true;
+    try {
+        const session = MainSyncStore.captureSession();
+        const channels = {...await PettyCashStore.retryAll(),receipts:0};
+        if (!session()) return;
+        const [,deletes] = await Promise.all([uploadPendingReceipts(channels),drainPendingReceiptDeletes()]);
+        channels.receipts += deletes?.done || 0;
+        if (!session()) return;
+        const report = await retryFailedCloudSync();
+        if (!session()) return;
+        const {complete,message} = retryFeedback({...report,channels});
+        showNotification(message, complete ? 'success' : 'warning');
+    }
+    catch { showNotification('No se pudo reintentar el envío. Revisa la conexión.', 'warning'); }
+    finally { button.disabled = false; await updateQueueView(); await updateBadgeQueue(); }
+};
+
 function SyncCenterModal() {
     const lastSyncedAt = SyncStatus.getLastSyncedAt();
-    const isOnline = typeof navigator !== 'undefined' ? navigator.onLine !== false : true;
     const hasUser = !!window.currentUser;
     const userLabel = window.currentUser?.displayName || window.currentUser?.email || 'Sin sesión';
     const lastSyncLabel = lastSyncedAt
         ? new Date(lastSyncedAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
         : 'Aún no sincronizado';
-    const stateLabel = !isOnline
-        ? 'Sin conexión'
-        : !hasUser
-            ? 'Sin sesión'
-            : state.syncStatus === 'syncing'
-                ? 'Sincronizando'
-                : state.syncStatus === 'error'
-                    ? 'Error'
-                    : lastSyncedAt
-                        ? 'Sincronizado'
-                        : 'Pendiente';
-
+    requestAnimationFrame(updateQueueView);
     const isPaused = SYNC_PAUSE_ENABLED && isSyncPaused();
     const isDownloadPausedNow = isDownloadPaused();
     const notesIcon = `
@@ -4872,9 +5028,12 @@ function SyncCenterModal() {
                     <button type="button" class="sync-center-close" data-app-fn="close-modal" aria-label="Cerrar">×</button>
                 </div>
 
-                <div class="sync-center-status-line">
-                    <strong>${escapeHTML(stateLabel)}</strong>
-                    <span>${escapeHTML(lastSyncLabel)} · ${escapeHTML(userLabel)}</span>
+                <div class="sync-center-status-line" data-sync-outbox aria-live="polite">
+                    <strong>Revisando envíos…</strong>
+                    <span>${escapeHTML(userLabel)} · ${escapeHTML(lastSyncLabel)}</span>
+                    <span data-counts></span>
+                    <button type="button" hidden data-app-fn="syncCenterRetryFailed">Reintentar envíos fallidos</button>
+                    <button type="button" hidden data-app-fn="syncCenterReviewLegacy">Revisar asistencia antigua</button>
                 </div>
 
                 <div class="sync-center-actions sa-sync-now">
@@ -5306,29 +5465,49 @@ window.updateInstallPWAButton = function () {
 // FUNCIONES DE BACKUP MANUAL (CANVAS DE CLAUDE)
 // ============================================
 
-window.downloadBackupNow = async function () {
+window.downloadBackupNow = async function (options = {}) {
     try {
-        const payrollClosures = await readPayrollClosuresForBackup(indexedDBService);
-        const backupData = {
-            version: '1.0.0',
-            timestamp: new Date().toISOString(),
-            appName: state.settings.companyName,
-            data: {
-                payrollClosures,
-                employees: state.employees,
-                positions: state.positions,
-                leaders: state.leaders,
-                attendance: state.attendance,
-                settings: state.settings
+        const buildSnapshot = () => buildUnifiedBackupSnapshot({
+            state,
+            readPayrollClosures: () => readPayrollClosuresForBackup(indexedDBService),
+            readPettyCash: () => (deliver ? PettyCashStore.loadLocal({ strict: true }) : PettyCashStore.loadLocal()),
+            sanitizePettyCash: sanitizePettyCashForSnapshot,
+            attachPettyCashCoverage: attachPettyCashBackupCoverage,
+            attachProjectBackup: maybeAttachProjectBackup,
+            allowPartial: false,
+            source: 'downloadBackupNow',
+            deviceId: getPersistentDeviceId(),
+            appVersion: APP_VERSION,
+            exportedBy: buildOriginInfo({ user: auth?.currentUser || null })
+        });
+        const resolved = await resolvePettyCashBeforeBackup(await buildSnapshot(), buildSnapshot, {
+            skipCoverageConfirm: Boolean(options?.skipCoverageConfirm),
+            partialLabel: 'Descargar copia parcial',
+            notify: (msg, type) => {
+                if (type === 'error') Notification.error?.(msg);
+                else Notification.info?.(msg);
             }
-        };
+        });
+        if (!resolved.ok) return;
 
-        const json = JSON.stringify(backupData, null, 2);
-        const blob = new Blob([json], { type: 'application/json' });
+        const shouldCompress = typeof options?.compress === 'boolean'
+            ? options.compress
+            : !prefersUncompressedBackup();
+        const { blob, compressed, deduplicated } = await createBackupBlob(resolved.exportData, {
+            compress: shouldCompress,
+            deduplicateFingerprints: prefersDeduplicatedBackup()
+        });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
 
-        const filename = `asistencia-backup-${new Date().toISOString().split('T')[0]}.json`;
+        const filename = formatUnifiedBackupFilename({
+            companyName: state.settings.companyName,
+            exportedAt: resolved.exportData.exportDate,
+            mode: resolved.mode,
+            prefix: 'asistencia-backup',
+            compressed,
+            deduplicated
+        });
         a.href = url;
         a.download = filename;
         document.body.appendChild(a);
@@ -5340,7 +5519,10 @@ window.downloadBackupNow = async function () {
         debug.log('💾 Backup manual creado');
     } catch (error) {
         debug.error('❌ Error creando backup:', error);
-        Notification.error('❌ Error al crear backup');
+        const message = error instanceof BackupIncompleteError
+            ? `❌ ${error.message}`
+            : '❌ Error al crear backup';
+        Notification.error(message);
     }
 };
 
@@ -5612,23 +5794,29 @@ async function maybeAttachProjectBackup(exportData, strict = false) {
         indexedDBService.getAll('projects').catch(fallback),
         indexedDBService.getAll('projectPayrollConfigs').catch(fallback)
     ]);
+    if (!Array.isArray(projectsForBackup)) {
+        throw new Error('No se pudo leer el catálogo de obras (projects).');
+    }
+    if (!Array.isArray(configsForBackup)) {
+        throw new Error('No se pudo leer la configuración de nómina por obra (projectPayrollConfigs).');
+    }
     let defaultId = null;
     let activeId = null;
     try { defaultId = localStorage.getItem('asistencia_default_project_id'); } catch (_) { /* stay null */ }
     try { activeId = localStorage.getItem('asistencia_active_project_id'); } catch (_) { /* stay null */ }
     const manifest = buildProjectBackupManifest({
-        employees: exportData.data.employees,
-        positions: exportData.data.positions,
-        leaders: exportData.data.leaders,
-        attendance: exportData.data.attendance,
-        projects: projectsForBackup || [],
-        projectPayrollConfigs: configsForBackup || [],
+        employees: state.employees,
+        positions: state.positions,
+        leaders: state.leaders,
+        attendance: state.attendance,
+        projects: projectsForBackup,
+        projectPayrollConfigs: configsForBackup,
         defaultProjectId: defaultId,
         activeProjectId: activeId,
         exportedAt: exportData.exportDate
     });
-    exportData.data.projects = Array.isArray(projectsForBackup) ? projectsForBackup : [];
-    exportData.data.projectPayrollConfigs = Array.isArray(configsForBackup) ? configsForBackup : [];
+    exportData.data.projects = projectsForBackup;
+    exportData.data.projectPayrollConfigs = configsForBackup;
     exportData.data.projectBackup = manifest;
 }
 
@@ -5644,66 +5832,155 @@ function attachPettyCashBackupCoverage(exportData, pettyCashBackup) {
     }
 }
 
-// The local menu and optional destinations consume the same serialized file.
-window.exportData = async function (destination) {
+function showPettyCashBackupChoiceModal(warning, { canSync = false } = {}, partialLabel = 'Exportar copia parcial') {
+    if (!canSync) {
+        if (typeof Modal?.confirm !== 'function') return Promise.resolve('partial');
+        return Modal.confirm({
+            title: warning.title,
+            message: warning.message,
+            confirmText: partialLabel,
+            cancelText: 'Cancelar'
+        }).then((ok) => (ok ? 'partial' : 'cancel'));
+    }
+    if (typeof document === 'undefined') return Promise.resolve('cancel');
+
+    return new Promise((resolve) => {
+        const overlay = document.createElement('div');
+        overlay.className = 'modal-overlay';
+        overlay.setAttribute('role', 'dialog');
+        overlay.setAttribute('aria-modal', 'true');
+        overlay.setAttribute('aria-labelledby', 'pc-backup-choice-title');
+        overlay.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.65);display:flex;align-items:center;justify-content:center;padding:16px;z-index:10050;';
+
+        const card = document.createElement('div');
+        card.style.cssText = 'background:var(--bg-card,#1e293b);color:var(--text,#f8fafc);border:1px solid var(--border,rgba(148,163,184,.25));border-radius:14px;max-width:440px;width:100%;padding:20px;box-shadow:0 20px 50px rgba(0,0,0,.4);';
+        card.innerHTML = `
+            <h3 id="pc-backup-choice-title" style="margin:0 0 8px;font-size:1.05rem;">${escapeHTML(warning.title)}</h3>
+            <p style="margin:0 0 18px;font-size:.9rem;line-height:1.45;color:var(--text-dim,#cbd5e1);">${escapeHTML(warning.message)}</p>
+            <div style="display:flex;flex-direction:column;gap:8px;">
+                <button type="button" data-choice="sync" class="btn-primary" style="width:100%;justify-content:center;padding:10px 14px;border-radius:8px;">Cargar faltantes y respaldar</button>
+                <button type="button" data-choice="partial" class="btn-secondary" style="width:100%;justify-content:center;padding:10px 14px;border-radius:8px;">${escapeHTML(partialLabel)}</button>
+                <button type="button" data-choice="cancel" class="btn-secondary" style="width:100%;justify-content:center;padding:10px 14px;border-radius:8px;opacity:.85;">Cancelar</button>
+            </div>
+        `;
+
+        const cleanup = (choice) => {
+            document.removeEventListener('keydown', onKeyDown);
+            overlay.remove();
+            resolve(choice);
+        };
+        const onKeyDown = (e) => {
+            if (e.key === 'Escape') cleanup('cancel');
+        };
+        overlay.addEventListener('click', (e) => {
+            if (e.target === overlay) cleanup('cancel');
+        });
+        card.querySelectorAll('button[data-choice]').forEach((btn) => {
+            btn.addEventListener('click', () => cleanup(btn.getAttribute('data-choice')));
+        });
+        document.addEventListener('keydown', onKeyDown);
+        overlay.appendChild(card);
+        document.body.appendChild(overlay);
+        card.querySelector('button[data-choice="sync"]')?.focus();
+    });
+}
+
+async function resolvePettyCashBeforeBackup(initialSnapshot, buildSnapshot, {
+    skipCoverageConfirm = false,
+    partialLabel = 'Exportar copia parcial',
+    notify = showNotification
+} = {}) {
+    if (skipCoverageConfirm) {
+        return { ok: true, exportData: initialSnapshot.exportData, mode: initialSnapshot.mode };
+    }
+    const decision = await resolvePettyCashBackupChoice({
+        snapshot: initialSnapshot,
+        hasSession: Boolean(auth?.currentUser),
+        canSync: typeof window.syncAllPettyCashForBackup === 'function' && navigator.onLine !== false,
+        promptChoice: (warning, ctx) => showPettyCashBackupChoiceModal(warning, ctx, partialLabel),
+        syncMissing: () => {
+            notify?.('Cargando periodos faltantes de Caja Chica...', 'info');
+            return window.syncAllPettyCashForBackup({
+                onProgress: ({ current, total }) => {
+                    notify?.(`Cargando Caja Chica (${current}/${total})...`, 'info');
+                }
+            });
+        },
+        rebuildSnapshot: buildSnapshot
+    });
+    if (decision.action === 'cancel') return { ok: false };
+    if (decision.action === 'sync-failed') {
+        const msg = decision.syncResult?.reason === 'offline'
+            ? 'Sin conexión: no se pudieron cargar los periodos faltantes de Caja Chica.'
+            : decision.syncResult?.reason === 'detached-restore-blocked'
+                ? 'Hay una restauración pendiente: decide qué hacer antes de sincronizar Caja Chica.'
+                : 'No se pudieron verificar todos los periodos de Caja Chica. Intenta nuevamente o descarga una copia parcial.';
+        notify?.(`❌ ${msg}`, 'error');
+        return { ok: false };
+    }
+    return { ok: true, exportData: decision.exportData, mode: decision.mode };
+}
+
+window.exportData = async function (options = {}) {
+    const destination = options;
     const deliver = typeof destination?.saveFile === 'function';
     try {
         const account = auth?.currentUser, owner = getLocalOwnerUid();
-        const [payrollClosures, attendance] = await Promise.all([
-            readPayrollClosuresForBackup(indexedDBService),
-            readAttendanceForBackup(indexedDBService, state)
-        ]);
-        // 💵 M3: incluir la caja chica en el backup. Se lee de PettyCashStore
-        // (IndexedDB, la verdad durable) y NO de state.pettyCash, que puede
-        // no estar cargado si nunca se abrió la pestaña en esta sesión.
-        // sanitize garantiza que solo van datos (sin form/fotos/estado UI).
-        let pettyCashBackup = null;
-        try {
-            pettyCashBackup = sanitizePettyCashForSnapshot(deliver ? await PettyCashStore.loadLocal({ strict: true }) : await PettyCashStore.loadLocal());
-        } catch (e) {
-            if (deliver) throw e;
-            console.warn('⚠️ exportData: no se pudo leer caja chica (se exporta sin ella):', e);
-        }
-
-        // Crear objeto con todos los datos
-        const exportData = {
-            version: '1.0.0',
-            exportDate: new Date().toISOString(),
-            companyName: state.settings.companyName,
-            data: {
-                payrollClosures,
+        const attendance = await readAttendanceForBackup(indexedDBService, state);
+        const buildSnapshot = () => buildUnifiedBackupSnapshot({
+            // Contrato base: settings: state.settings, pettyCash y delega superficie Multiobra al helper.
+            state: {
                 settings: state.settings,
                 positions: state.positions,
                 employees: state.employees,
                 leaders: state.leaders,
                 attendance,
                 tempAssignments: state.tempAssignments || [],
-                dayHoursConfig: state.dayHoursConfig || {},
-                ...(pettyCashBackup ? { pettyCash: pettyCashBackup } : {})
-            }
-        };
-        attachPettyCashBackupCoverage(exportData, pettyCashBackup);
+                dayHoursConfig: state.dayHoursConfig || {}
+            },
+            readPayrollClosures: () => readPayrollClosuresForBackup(indexedDBService),
+            // 💵 M3: lee la verdad durable de pettyCash desde PettyCashStore (no de state.pettyCash)
+            readPettyCash: () => PettyCashStore.loadLocal(),
+            sanitizePettyCash: sanitizePettyCashForSnapshot,
+            attachPettyCashCoverage: attachPettyCashBackupCoverage,
+            // F1.9 S1: superficie project-aware aditiva, solo ON (helper retorna sin claves si OFF).
+            attachProjectBackup: maybeAttachProjectBackup,
+            allowPartial: false,
+            source: 'exportData',
+            deviceId: getPersistentDeviceId(),
+            appVersion: APP_VERSION,
+            exportedBy: buildOriginInfo({ user: auth?.currentUser || null })
+        });
+        const resolved = await resolvePettyCashBeforeBackup(await buildSnapshot(), buildSnapshot, {
+            skipCoverageConfirm: Boolean(options?.skipCoverageConfirm),
+            partialLabel: 'Exportar copia parcial',
+            notify: showNotification
+        });
+        if (!resolved.ok) return;
 
-        // F1.9 S1: superficie project-aware aditiva, solo ON.
-        // OFF queda byte-idéntica (helper retorna sin claves ni lecturas).
-        try {
-            await maybeAttachProjectBackup(exportData, deliver);
-        } catch (e) {
-            if (deliver) throw e;
-            console.warn('⚠️ exportData: no se pudo adjuntar manifiesto de proyecto (se exporta sin él):', e);
-        }
+        // Crear blob (.json.gz por defecto, o .json si el switch de compatibilidad está activo)
+        const shouldCompress = typeof options?.compress === 'boolean'
+            ? options.compress
+            : !prefersUncompressedBackup();
+        const { blob, compressed, deduplicated } = await createBackupBlob(resolved.exportData, {
+            compress: shouldCompress,
+            deduplicateFingerprints: prefersDeduplicatedBackup()
+        });
 
         if (account !== auth?.currentUser || owner !== getLocalOwnerUid()) {
             throw new Error('La cuenta cambió. Vuelve a preparar la copia.');
         }
         // Generar nombre de archivo
-        const dateStr = new Date().toISOString().split('T')[0];
-        const filename = `backup-${state.settings.companyName.replace(/\s+/g, '-')}-${dateStr}.json`;
+        const filename = formatUnifiedBackupFilename({
+            companyName: state.settings.companyName,
+            exportedAt: resolved.exportData.exportDate,
+            mode: resolved.mode,
+            prefix: 'backup',
+            compressed,
+            deduplicated
+        });
 
-        // Crear blob
-        const blob = new Blob([JSON.stringify(exportData, null, 2)], { type: 'application/json' });
-
-        if (deliver) return destination.saveFile({ filename, blob, coverage: exportData.data.pettyCashCoverage });
+        if (deliver) return destination.saveFile({ filename, blob, coverage: resolved.exportData.data.pettyCashCoverage });
         // Mostrar menú de exportar
         showExportMenu({
             filename: filename,
@@ -5715,7 +5992,10 @@ window.exportData = async function (destination) {
     } catch (error) {
         if (deliver) throw error;
         console.error('Error exportando datos:', error);
-        showNotification('❌ Error al exportar datos', 'error');
+        const message = error instanceof BackupIncompleteError
+            ? `❌ ${error.message}`
+            : '❌ Error al exportar datos';
+        showNotification(message, 'error');
     }
 };
 
@@ -5944,6 +6224,24 @@ if (typeof window !== 'undefined') {
     });
 }
 
+async function prepareOutboxSession(uid, isCurrent) {
+    const unassigned = await MainSyncStore.unassignedCount().catch(() => null);
+    if (!isCurrent()) return false;
+    if (unassigned === null || !MainSyncStore.resumeForOwner(uid)) {
+        MainSyncStore.pauseForAuthChange();
+        state.syncStatus = 'error';
+        showNotification(unassigned === null
+            ? 'No se pudo leer la cola local. Sincronización en pausa.'
+            : 'No se pudo verificar la cuenta local. Sincronización en pausa.', 'error');
+        return false;
+    }
+    updateBadgeQueue();
+    if (unassigned) showNotification(
+        'Hay cambios locales sin cuenta verificada. Se conservarán sin enviar hasta revisarlos.', 'warning'
+    );
+    return true;
+}
+
 async function passDetachedRestoreGate(user, isCurrent) {
     const marker = getDetachedRestore();
     if (!marker) return { proceed: true, prepared: false };
@@ -5966,6 +6264,7 @@ async function passDetachedRestoreGate(user, isCurrent) {
             try { await initProjectsInfrastructure({ uid: user.uid }); } catch (_) { /* igual que el login */ }
             prepared = true;
             if (!isCurrent()) return { ok: false };
+            if (!MainSyncStore.resumeForOwner(user.uid)) return { ok: false };
             return uploadDetachedRestoreToAccount();
         },
         useCloud: () => replaceLocalWithCloud(),
@@ -6002,7 +6301,8 @@ window.loadBackupFromFile = function (file, hooks = {}) {
     const reader = new FileReader();
     reader.onload = async (e) => {
         try {
-            let importedData = JSON.parse(e.target.result);
+            const { text: backupText } = await decodeBackupFileBytes(e.target.result);
+            let importedData = parsePortableBackup(backupText);
 
             // F1.9 S1: preserve project surface across LegacyMigrator (which only
             // knows legacy tables). Re-attach verbatim if the migrator drops it —
@@ -6157,7 +6457,7 @@ window.loadBackupFromFile = function (file, hooks = {}) {
             if (onError) onError(err);
         }
     };
-    reader.readAsText(file);
+    reader.readAsArrayBuffer(file);
 };
 
 window.openPrivateBackups = async function () {
@@ -7548,6 +7848,7 @@ function _initOutgoingConflictGuard() {
 
         // 4. Inicializar Auth y Sincronización (Tiempo Real)
         FirebaseService.onAuthStateChanged(async (user) => {
+            MainSyncStore.pauseForAuthChange();
             const _authCallback = _authStartupGuard.begin(user);
             const _isCurrentAuthCallback = _authCallback.isCurrent;
 
@@ -7564,9 +7865,9 @@ function _initOutgoingConflictGuard() {
                     state.modalType = null;
                 });
             }
-            // A0.5 G2–G5: aislamiento por uid — limpiar scope/colas/listeners al cambiar de cuenta o cerrar sesión
-            { const _prevUid=_lastAuthUid; const _nextUid=user?String(user.uid):null; const _isSwitch=!!(_prevUid&&_nextUid&&_prevUid!==_nextUid); const _isLogout=!!(_prevUid&&!_nextUid); if(_isSwitch||_isLogout){ try{PayrollClosureLiveSync.stop()}catch(_){} try{resetEntityScope()}catch(_){} try{await MainSyncStore.clearAll()}catch(_){} if(!_isCurrentAuthCallback())return; try{if(typeof _mirrorUnsub==='function')_mirrorUnsub()}catch(_){} try{if(typeof _settingsUnsub==='function')_settingsUnsub()}catch(_){} try{if(typeof window._attendanceUnsubscribe==='function')window._attendanceUnsubscribe()}catch(_){} try{if(typeof EmployeesLiveSync.stop==='function')EmployeesLiveSync.stop()}catch(_){} try{if(typeof PositionsLiveSync.stop==='function')PositionsLiveSync.stop()}catch(_){} try{if(typeof LeadersLiveSync.stop==='function')LeadersLiveSync.stop()}catch(_){} try{stopProjectCatalogLiveSync()}catch(_){} try{await window.stopPettyCashSync?.()}catch(_){} if(!_isCurrentAuthCallback())return; _mirrorUnsub=null;_settingsUnsub=null; if(typeof window._attendanceUnsubscribe!=='undefined')window._attendanceUnsubscribe=null; if(typeof window._currentSubRange!=='undefined')window._currentSubRange=null; if(_isSwitch){ try{localStorage.removeItem('asistencia_default_project_id')}catch(_){} try{localStorage.removeItem('asistencia_active_project_id')}catch(_){} try{localStorage.removeItem('migration.projectAdoption.v1')}catch(_){} } } _lastAuthUid=_nextUid; if(!user) try{PayrollClosureLiveSync.stop()}catch(_){} }
-            state.syncStatus = user ? 'synced' : 'idle';
+            // A0.5 G2–G5: aislamiento por uid — detener envíos y limpiar scope/listeners al cambiar de cuenta o cerrar sesión
+            { const _prevUid=_lastAuthUid; const _nextUid=user?String(user.uid):null; const _isSwitch=!!(_prevUid&&_nextUid&&_prevUid!==_nextUid); const _isLogout=!!(_prevUid&&!_nextUid); if(_isSwitch||_isLogout){ clearSaAuditCandidates(); try{PayrollClosureLiveSync.stop()}catch(_){} try{resetEntityScope()}catch(_){}  if(!_isCurrentAuthCallback())return; try{if(typeof _mirrorUnsub==='function')_mirrorUnsub()}catch(_){} try{if(typeof _settingsUnsub==='function')_settingsUnsub()}catch(_){} try{if(typeof window._attendanceUnsubscribe==='function')window._attendanceUnsubscribe()}catch(_){} try{if(typeof EmployeesLiveSync.stop==='function')EmployeesLiveSync.stop()}catch(_){} try{if(typeof PositionsLiveSync.stop==='function')PositionsLiveSync.stop()}catch(_){} try{if(typeof LeadersLiveSync.stop==='function')LeadersLiveSync.stop()}catch(_){} try{stopProjectCatalogLiveSync()}catch(_){} try{await window.stopPettyCashSync?.()}catch(_){} if(!_isCurrentAuthCallback())return; _mirrorUnsub=null;_settingsUnsub=null; if(typeof window._attendanceUnsubscribe!=='undefined')window._attendanceUnsubscribe=null; if(typeof window._currentSubRange!=='undefined')window._currentSubRange=null; if(_isSwitch){ try{localStorage.removeItem('asistencia_default_project_id')}catch(_){} try{localStorage.removeItem('asistencia_active_project_id')}catch(_){} try{localStorage.removeItem('migration.projectAdoption.v1')}catch(_){} } } _lastAuthUid=_nextUid; if(!user) try{PayrollClosureLiveSync.stop()}catch(_){} }
+            state.syncStatus = 'idle';
             render(); // Actualización inmediata de UI (Perfil/SyncStatus)
 
             if (user) {
@@ -7612,9 +7913,8 @@ function _initOutgoingConflictGuard() {
                 if (!_restoreGate.proceed) return;
                 if (!_restoreGate.prepared) { claimLocalOwnership(user.uid);try{await initProjectsInfrastructure({uid:user.uid})}catch(_){} }
                 if (!_isCurrentAuthCallback()) return;
-                // 🚚 U8: reanudar subidas a la nube que quedaron pendientes de una
-                // sesión anterior (pestaña cerrada a medio subir). No espera a que
-                // el usuario haga otro cambio cualquiera para disparar la sync.
+                // Verificar dueño y drenar antes de iniciar LiveSync.
+                if (!await prepareOutboxSession(user.uid, _isCurrentAuthCallback)) return;
                 await runAuthStartupAfterDrain({
                     isCurrent: _isCurrentAuthCallback,
                     startAfterDrain: () => startPayrollLiveSyncAfterOutboxDrain({

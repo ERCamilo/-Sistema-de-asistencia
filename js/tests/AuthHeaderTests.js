@@ -76,7 +76,7 @@ testRunner.addSuite('AuthHeader — avatar abre el CS; login sin sesión', {
         } finally { global.window.currentUser = prev; }
     },
 
-    'la foto de Google llena el círculo y conserva iniciales como respaldo'() {
+    'la foto de Google y las iniciales se incluyen en el botón de cuenta'() {
         global.window = global.window || {};
         const prev = global.window.currentUser;
         global.window.currentUser = {
@@ -86,28 +86,18 @@ testRunner.addSuite('AuthHeader — avatar abre el CS; login sin sesión', {
         };
         try {
             const html = renderHeader();
-            testRunner.assert(/class="header-user-avatar"/.test(html),
+            testRunner.assert(/class="header-user-avatar account-avatar"/.test(html),
                 'el círculo del avatar debe envolver foto e iniciales');
-            testRunner.assert(/class="header-user-avatar-img"/.test(html),
+            testRunner.assert(/class="account-avatar-photo"/.test(html),
                 'debe renderizar la foto recibida desde Google');
-            testRunner.assert(/header-user-initials[^>]*>EC</.test(html),
-                'las iniciales permanecen detrás de la foto como fallback');
-            const host = document.createElement('div');
-            document.body.append(host);
-            try {
-                host.innerHTML = html;
-                const image = host.querySelector('.header-user-avatar-img');
-                testRunner.assert(!image.hasAttribute('onerror'), 'no instala código inline');
-                image.dispatchEvent(new Event('error'));
-                testRunner.assert(!host.contains(image), 'el fallo de imagen revela las iniciales');
-                testRunner.assertEquals(host.querySelector('.header-user-initials').textContent, 'EC');
-            } finally {
-                host.remove();
-            }
+            testRunner.assert(/account-avatar-initials[^>]*>EC</.test(html),
+                'las iniciales se conservan junto a la foto');
+            testRunner.assert(html.includes('crossorigin="anonymous"'),
+                'las fotos de Google deben permitir comprobar si son la silueta genérica');
         } finally { global.window.currentUser = prev; }
     },
 
-    'usa la foto del proveedor de Google si photoURL principal está vacío'() {
+    'conserva las iniciales si la cuenta no tiene foto principal, como en Mini'() {
         global.window = global.window || {};
         const prev = global.window.currentUser;
         global.window.currentUser = {
@@ -118,9 +108,24 @@ testRunner.addSuite('AuthHeader — avatar abre el CS; login sin sesión', {
         };
         try {
             const html = renderHeader();
-            testRunner.assert(html.includes('provider-photo.jpg'),
-                'debe recuperar la foto publicada por el proveedor de Google');
+            testRunner.assert(!html.includes('provider-photo.jpg'),
+                'solo se considera photoURL de la cuenta');
+            testRunner.assert(/account-avatar-initials[^>]*>EC</.test(html));
         } finally { global.window.currentUser = prev; }
+    },
+
+    'omite el avatar generado por Google cuando no hay una foto personalizada'() {
+        const previous = window.currentUser;
+        window.currentUser = {
+            displayName: 'Ana Pérez',
+            photoURL: 'https://lh3.googleusercontent.com/a/generated-avatar-fixture=s96-c',
+            providerData: [{ providerId: 'google.com', photoURL: 'https://ssl.gstatic.com/accounts/ui/avatar_2x.png' }]
+        };
+        try {
+            const html = renderHeader();
+            testRunner.assert(/account-avatar-initials[^>]*>AP</.test(html));
+            testRunner.assert(!html.includes('account-avatar-photo'));
+        } finally { window.currentUser = previous; }
     },
 
     'sin sesión, aparece el botón Iniciar sesión que abre el modal de login'() {

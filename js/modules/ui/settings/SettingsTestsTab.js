@@ -5,6 +5,9 @@
 import { receiptCameraEnabled } from '../../features/pettycash/PettyCashCameraProfile.js';
 import icons from '../IconSystem.js';
 import { createCameraDiagnostics } from '../../features/pettycash/PettyCashCameraDiagnostics.js';
+import { allowsRevisionesCrossProject } from './DeveloperMode.js';
+import { auth } from '../../data/firebase.js';
+import { isEmployeeFingerprintPackingEnabled } from '../../services/EmployeeFingerprintCodec.js';
 import { SettingsNfcReadTestCard } from './NfcReadTest.js';
 import { NfcSettingsFields } from '../../features/nfc/NfcViews.js';
 import { escapeHTML, escapeAttr } from '../../utils/Sanitize.js';
@@ -370,6 +373,8 @@ export function SettingsTestsTab(context) {
                 </div>
             </section>
 `;
+    const crossProject = allowsRevisionesCrossProject();
+    const employeePacking = isEmployeeFingerprintPackingEnabled(auth.currentUser?.uid);
 
     const hubHTML = `
         <div class="stg-hub" data-settings-hub="tests" ${activeSection && !context?.split ? 'hidden' : ''}>
@@ -427,6 +432,28 @@ export function SettingsTestsTab(context) {
     `);
 
     const diagnosticsPanel = page('diagnostics', `
+        <section class="stg-card stg-test-card" aria-labelledby="mini-excel-test-title">
+            <h4 id="mini-excel-test-title" class="stg-test-card-heading">Importador de asistencia</h4>
+            <label class="stg-switch-row ${crossProject ? 'is-active' : ''}" role="switch" aria-checked="${crossProject}">
+                <input type="checkbox" id="revisionesCrossProjectTest" ${crossProject ? 'checked' : ''}>
+                <span class="stg-switch-copy">
+                    <strong>Permitir Excel de otra obra</strong>
+                    <small>Solo en este dispositivo. El importador normal te avisa si los códigos no coinciden. Si confirmas, las horas se guardan en la obra que tienes abierta.</small>
+                </span>
+                <span class="stg-switch-track" aria-hidden="true"><span class="stg-switch-handle"></span></span>
+            </label>
+        </section>
+        <section class="stg-card stg-test-card" aria-labelledby="employee-packing-test-title">
+            <h4 id="employee-packing-test-title" class="stg-test-card-heading">Guardado de empleados grandes</h4>
+            <label class="stg-switch-row ${employeePacking ? 'is-active' : ''}" role="switch" aria-checked="${employeePacking}">
+                <input type="checkbox" id="employeeFingerprintPackingTest" ${employeePacking ? 'checked' : ''} ${auth.currentUser?.uid ? '' : 'disabled'}>
+                <span class="stg-switch-copy">
+                    <strong>Compactar huellas de nómina repetidas (experimental)</strong>
+                    <small>Requiere las reglas de protección de Firebase y que todos los dispositivos estén actualizados. Desactivar el interruptor no revierte los documentos ya compactados.</small>
+                </span>
+                <span class="stg-switch-track" aria-hidden="true"><span class="stg-switch-handle"></span></span>
+            </label>
+        </section>
         <section class="stg-card stg-test-card" aria-labelledby="onboarding-preview-title">
             <h4 id="onboarding-preview-title" class="stg-test-card-heading">Guía de inicio</h4>
             <p class="stg-test-copy">

@@ -74,7 +74,10 @@ function progress(s) {
                 <button type="button" data-undo-review class="sc-text" ${disabled(!w.history.length)}>↶ Deshacer</button>
                 <button type="button" data-rv-view="history" class="sc-text">Historial</button>
             </div>
-            <div class="sc-inline" data-save-status role="status">${saveStatus(s)}</div>
+            <div class="sc-inline">
+                <div class="sc-inline" data-save-status role="status">${saveStatus(s)}</div>
+                ${s.drafts ? html`<button type="button" class="sc-text" data-rv-view="draft">Borrador</button>` : ''}
+            </div>
         </div>
     </div>`;
 }
@@ -82,8 +85,7 @@ function progress(s) {
 export function saveStatus(s) {
     if (!s.drafts) return '';
     return html`<small>${s.saveMessage}</small>
-        ${s.saveFailed ? html`<button type="button" data-save-again>Reintentar</button>` : ''}
-        <button type="button" class="sc-text" data-rv-view="draft">Borrador</button>`;
+        ${s.saveFailed ? html`<button type="button" data-save-again>Reintentar</button>` : ''}`;
 }
 
 export function workspaceView(s, list, draft) {

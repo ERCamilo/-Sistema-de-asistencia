@@ -168,6 +168,9 @@ function makeRepo(COLLECTION, metricCollection) {
                 await runTransaction(db, async transaction => {
                     const current = await transaction.get(ref);
                     const remote = current.exists() ? current.data() : null;
+                    if (context.valid && !context.valid()) throw Error('Cambió la sesión de caja');
+                    if (context.operationId && remote?.cashOperationId === context.operationId) return;
+                    if (context.operationId) payload.cashOperationId = context.operationId;
                     const remoteTime = Number(remote?.updatedAt);
                     const localTime = Number(payload.updatedAt);
                     if (remote && Number.isFinite(remoteTime) && remoteTime > 0
@@ -213,7 +216,22 @@ function makeRepo(COLLECTION, metricCollection) {
                 operation: 'delete', collection: metricCollection, stage: 'cloud-attempt', source
             });
             try {
-                await deleteDoc(ref);
+                if (context.valid) {
+                    await runTransaction(db, async transaction => {
+                        const snap = await transaction.get(ref);
+                        if (!context.valid() || auth.currentUser?.uid !== context.ownerUid) throw Error('Cambió la sesión de caja');
+                        if (!snap.exists()) return;
+                        const remote = snap.data();
+                        const version = Number(remote.updatedAt || remote.createdAt);
+                        const expected = Number(context.expectedUpdatedAt);
+                        if (!expected || !version || version > expected ||
+                            (version === expected && context.expectedOperationId && remote.cashOperationId !== context.expectedOperationId)) {
+                            throw Object.assign(Error('El registro remoto cambió o falta su versión. Revisa la baja.'),
+                                {code:'failed-precondition'});
+                        }
+                        transaction.delete(ref);
+                    });
+                } else await deleteDoc(ref);
                 PettyCashPersistenceMetrics.record({
                     operation: 'delete', collection: metricCollection, stage: 'cloud-success', source,
                     durationMs: Date.now() - startedAt

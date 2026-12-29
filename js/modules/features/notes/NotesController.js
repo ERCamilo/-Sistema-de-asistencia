@@ -411,6 +411,10 @@ export async function saveNoteModal() {
             notifyVoiceNote('No se pudo guardar la nota en este dispositivo. El borrador de voz sigue disponible.');
             return;
         }
+        if (saved.queuedOffline === false) {
+            notifyVoiceNote('La nota quedó en este dispositivo. No se pudo asegurar el envío. Se conserva el borrador de voz.');
+            return;
+        }
         context.onSaved?.();
     } else {
         saveApplicationData(options);

@@ -75,7 +75,7 @@ function runBackup(deps) {
     return new Promise(resolve => {
         const input = document.createElement('input');
         input.type = 'file';
-        input.accept = '.json';
+        input.accept = '.json,.gz,.json.gz,application/gzip,application/json';
         input.setAttribute('data-onb-v2-file', '');
         input.style.display = 'none';
         document.body.appendChild(input);

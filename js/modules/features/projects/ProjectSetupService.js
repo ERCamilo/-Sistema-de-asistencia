@@ -1,4 +1,5 @@
 import { isProjectsEnabled, setProjectsEnabled } from '../../config/FeatureFlags.js';
+import { buildOriginInfo } from '../../config/Config.js';
 import { initProjectsInfrastructure } from './ProjectsBoot.js';
 import { syncProjectCatalogWithin } from './ProjectCatalogSync.js';
 import { projectStore } from './ProjectStore.js';
@@ -329,7 +330,10 @@ export class ProjectSetupService {
         const existingProjects = await this.store.listAll();
         assertUniqueProjectName(normalizedName, existingProjects);
 
-        const payload = { name: normalizedName };
+        const payload = {
+            name: normalizedName,
+            createdBy: buildOriginInfo({ user: globalThis.currentUser || null })
+        };
         if (metadata && typeof metadata === 'object') {
             payload.metadata = metadata;
         }

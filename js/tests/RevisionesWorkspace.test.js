@@ -568,3 +568,16 @@ test('no reutiliza una ausencia del borrador cuando llega la marca de Revisiones
     expect(current.source).toMatchObject({present:true,hoursWorked:6});
     expect(current.missingMark).toBe(false);
 });
+
+test('el guardado asíncrono conserva el botón Borrador y su foco', async () => {
+    await fixture().open();
+    const button = find('[data-rv-view="draft"]');
+    button.focus();
+    const saving = modal.persist();
+    expect(find('[data-rv-view="draft"]')).toBe(button);
+    await saving;
+    expect(document.activeElement).toBe(button);
+    expect(find('[data-save-status]').textContent).toContain('Guardado en este equipo');
+    button.click();
+    expect(find('[data-cloud="read"]')).toBeTruthy();
+});

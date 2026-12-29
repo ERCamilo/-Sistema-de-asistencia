@@ -1,3 +1,5 @@
+import { auth } from '../../data/firebase.js';
+import { captureOutboxDataset } from '../../services/OutboxOwner.js';
 import { MainSyncStore } from '../../services/MainSyncStore.js';
 import payrollClosureStore from './PayrollClosureStore.js';
 import { PayrollClosureConflictError } from './PayrollClosureMerge.js';
@@ -27,6 +29,14 @@ function overlapsPeriod(closure, periodStart, periodEnd) {
 function cursorFor(closure) {
     if (!closure?.id) return null;
     return { closedAt: Number(closure.closedAt) || 0, id: String(closure.id) };
+}
+
+// Mismo orden que los cursores de Firestore/IndexedDB (IDs canónicos ASCII).
+function compareHistoryClosures(left, right) {
+    const time = Number(right.closedAt || 0) - Number(left.closedAt || 0);
+    const a = String(left.id);
+    const b = String(right.id);
+    return time || (a === b ? 0 : a < b ? 1 : -1);
 }
 
 function cursorToken(cursor) {
@@ -142,6 +152,65 @@ export class PayrollClosureSync {
             cursor = page.nextCursor;
         }
         return { items, nextCursor: cursor };
+    }
+
+    /**
+     * Historial visible: remoto paginado + cierres locales aún en la cola propia.
+     * El cursor siempre procede de la última fila ENTREGADA, no de una página
+     * remota que pudo contener filas desplazadas por pendientes locales.
+     */
+    async pullHistoryPage(options = {}) {
+        const scope = captureRemoteScope();
+        const scoped = isProjectsEnabled();
+        const uid = auth.currentUser?.uid ?? null;
+        const sameDataset = captureOutboxDataset();
+        const ensureCurrent = () => {
+            if (!sameDataset() || uid !== (auth.currentUser?.uid ?? null) || scoped !== isProjectsEnabled()) {
+                const error = new Error('Cambió la cuenta o el alcance del historial de nómina.');
+                error.code = 'PAYROLL_CLOSURE_STALE_READ';
+                throw error;
+            }
+            if (scope) ensureNotStale(scope);
+        };
+        ensureCurrent();
+        const { excludeIds = [], ...queryOptions } = options;
+        const excluded = new Set(excludeIds.map(String));
+        const pageSize = normalizedPageSize(queryOptions.limit);
+        const { status, periodStart, periodEnd, cursor } = queryOptions;
+        const qualifies = item => item?.id && !excluded.has(String(item.id)) &&
+            (!cursor || compareHistoryClosures(item, cursor) > 0) &&
+            (!status || item.status === status) && overlapsPeriod(item, periodStart, periodEnd);
+
+        // Identificar pendientes antes de preguntar a la nube: si una anulación
+        // local aún no subió, su copia remota anterior no debe reaparecer bajo
+        // el filtro Cerradas. La cola tiene prioridad hasta su confirmación.
+        const pending = await this.localStore.listUnconfirmedClosures();
+        ensureCurrent();
+        const pendingIds = new Set(pending.map(item => String(item.id)));
+        const local = pending.filter(qualifies);
+
+        const remote = new Map();
+        const visited = new Set();
+        let next = cursor || null;
+        // Buscar hasta llenar una página remota no duplicada; los sobrantes
+        // podrán consultarse otra vez desde el cursor combinado.
+        do {
+            const token = cursorToken(next);
+            if (visited.has(token)) throw new Error('La paginación remota del historial no avanzó.');
+            visited.add(token);
+            const page = await this.pullPage({ ...queryOptions, limit: pageSize, cursor: next });
+            ensureCurrent();
+            for (const item of page.items || []) {
+                const id = String(item.id);
+                if (!pendingIds.has(id) && qualifies(item)) remote.set(id, { ...item, syncStatus: 'synced' });
+            }
+            next = page.nextCursor || null;
+        } while (remote.size < pageSize && next);
+
+        const combined = [...local, ...remote.values()].sort(compareHistoryClosures);
+        const items = combined.slice(0, pageSize);
+        const last = items.at(-1);
+        return { items, nextCursor: last && (combined.length > pageSize || next) ? cursorFor(last) : null };
     }
 
     async pullDetail(id) {
