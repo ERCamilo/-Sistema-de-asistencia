@@ -169,6 +169,22 @@ async function checkMatrix(page, click, wait, capture) {
     await wait('[data-hints]');
     await click('[data-hints]');
     await click('[data-cell="A-2026-02-07"][data-job="q"]');
+    // Medir ambos estados en el mismo turno, sin depender de la velocidad de IndexedDB.
+    const stable = await page.evaluate(() => {
+        const status = document.querySelector('[data-save-status] small');
+        const original = status.textContent;
+        const positions = text => {
+            status.textContent = text;
+            return ['[data-rv-view="draft"]', '[data-batch="p"]'].map(selector => {
+                const { x, y } = document.querySelector(selector).getBoundingClientRect();
+                return [x, y];
+            });
+        };
+        const result = [positions('Guardando…'), positions('Guardado en este equipo')];
+        status.textContent = original;
+        return result;
+    });
+    assert.deepEqual(stable[0], stable[1], 'El guardado no debe desplazar Borrador ni la asignación de pendientes');
     await click('[data-batch="p"]');
     assert.equal(await page.$$eval('[data-cell][aria-pressed=true]',buttons=>buttons.length),4);
     await click('[data-undo-review]');

@@ -150,6 +150,8 @@
 .rv-progress .sc-switch span { padding: 1px 6px; background: #ffffff12; border-radius: 5px; font-size: 12px; }
 .rv-toolbar { border-bottom: var(--line); padding-bottom: 5px; }
 .rv-toolbar .sc-text { font-size: 13px; }
+/* El cambio de Guardando… a Guardado no debe mover la tabla durante un clic. */
+.rv-toolbar [data-save-status]:not(:empty) { width: 11rem; max-width: 100%; }
 .rv-footer small { margin-right: auto; }
 .rv-footer.rv-proposal { display: block; max-height: 48dvh; overflow: auto; }
 .rv-proposal .sc-actions { position: sticky; bottom: 0; background: #191919; }
