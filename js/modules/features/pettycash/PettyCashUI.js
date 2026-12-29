@@ -2018,11 +2018,13 @@ function releaseEditorSource() {
     const d = pc();
     if (d._editSource?.objectUrl) { try { URL.revokeObjectURL(d._editSource.url); } catch { /* noop */ } }
     d._editSource = undefined;
+    d._editSourceError = null;
 }
 /** Foto del gasto para el editor: copia local, respaldo en la nube o vista previa. */
 async function loadEditorSource(movId) {
     const d = pc();
     let source = null;
+    let sourceError = null;
     try {
         const rec = await Promise.resolve(indexedDBService.getReceipt(movId)).catch(() => null);
         const mime = rec?.originalType || rec?.originalBlob?.type || null;
@@ -2033,13 +2035,28 @@ async function loadEditorSource(movId) {
                 const idToken = await auth.currentUser.getIdToken();
                 const remote = await lookupReceiptBackup({ url: APP_CONFIG.RECEIPT_UPLOAD_URL, idToken, txId: movId });
                 if (remote.signedUrl) source = { url: remote.signedUrl, mime: remote.receipt?.mime_type || mime, preview: rec?.previewDataUrl || null };
-            } catch { /* sin red: se usa la vista previa */ }
+                else sourceError = 'not-found';
+            } catch (err) {
+                const msg = String(err?.message || err || '');
+                const status = Number(err?.status || 0);
+                if (status === 401 || /INVALID_FIREBASE_TOKEN|MISSING_ID_TOKEN/i.test(msg)) sourceError = 'unauthorized';
+                else if (status === 404 || /RECEIPT_NOT_FOUND|RECEIPT_DELETED/i.test(msg)) sourceError = 'not-found';
+                else sourceError = 'network';
+                console.warn('[PettyCash] loadEditorSource backup lookup failed:', movId, sourceError, msg);
+            }
+        } else if (!auth?.currentUser) {
+            sourceError = 'no-session';
         }
         if (!source && (rec?.dataUrl || rec?.previewDataUrl)) {
             // Con la miniatura (480 px) la foto se ve borrosa: se avisa en lugar de dejar que parezca un fallo.
             source = { url: rec.dataUrl || rec.previewDataUrl, mime: 'image/jpeg', preview: rec.previewDataUrl || null, reduced: !rec.dataUrl };
+            sourceError = null;
         }
-    } catch { source = null; }
+    } catch (err) {
+        source = null;
+        sourceError = 'network';
+        console.warn('[PettyCash] loadEditorSource failed:', movId, err);
+    }
     if (d.editMov !== movId) {
         if (source?.objectUrl) { try { URL.revokeObjectURL(source.url); } catch { /* noop */ } }
         return;
@@ -2050,6 +2067,7 @@ async function loadEditorSource(movId) {
         return;
     }
     d._editSource = source;
+    d._editSourceError = source ? null : sourceError;
     repaintEditor();
 }
 /** Abre el editor de un gasto: pantalla en su estado inicial y la foto cargándose. */
@@ -2097,6 +2115,7 @@ function _newMovementEditor(mov, cerrada) {
         context: editorContext(mov),
         ui: editorUi(),
         source: editorPhotoSource(d),
+        sourceError: d._editSourceError || null,
         showConfidence: state.settings?.pettyCashReadConfidence === true,
         rescan: { busy: !!d._rescanStatus, result: d._rescanResult || null },
         queue: (() => {
@@ -2165,7 +2184,7 @@ function _movementEditForm(mov, cerrada) {
 
 function _movementSearchControl(query, missing = null) {
     return `<div class="pc-search-bar"><div style="position:relative;margin:0 0 10px;">
-        <span aria-hidden="true" style="position:absolute;left:11px;top:50%;transform:translateY(-50%);color:#64748b;display:flex;pointer-events:none;">
+        <span aria-hidden="true" style="position:absolute;left:11px;top:50%;transform:translateY(-50%);color:#94a3b8;display:flex;pointer-events:none;">
             ${icons.get('search', { size: 17 })}
         </span>
         <input type="search" value="${esc(query)}"
@@ -2490,6 +2509,14 @@ export function registerPettyCashGlobals() {
             window.pcCancelMovementEdit?.();
         });
     }
+    window.pcRetryEditorPhoto = () => {
+        const d = pc();
+        if (!d.editMov) return;
+        d._editSource = undefined;
+        d._editSourceError = null;
+        repaintEditor();
+        loadEditorSource(d.editMov);
+    };
     window.startPettyCashSync = startPettyCashSync;
     window.activatePettyCashSync = activatePettyCashSync;
     window.schedulePettyCashIdleStop = schedulePettyCashIdleStop;
