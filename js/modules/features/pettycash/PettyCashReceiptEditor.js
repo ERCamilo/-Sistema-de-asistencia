@@ -95,9 +95,9 @@ const closeButtonHTML = () => `<button type="button" class="pcn-icon-btn" data-a
 function fileInputs(disabled) {
     if (disabled) return '';
     return `<label class="pcn-tool"><span>Cámara</span>
-            <input type="file" accept="image/*" capture="environment" data-ui-change="pcPhotoEdit" style="display:none;"></label>
+            <input class="pcn-sr-only" type="file" accept="image/*" capture="environment" data-ui-change="pcPhotoEdit"></label>
         <label class="pcn-tool"><span>Imagen o PDF</span>
-            <input type="file" accept="image/*,application/pdf" data-ui-change="pcPhotoEdit" style="display:none;"></label>`;
+            <input class="pcn-sr-only" type="file" accept="image/*,application/pdf" data-ui-change="pcPhotoEdit"></label>`;
 }
 
 function viewerHTML(mov, { cerrada, ui, source, rescan = {} }) {

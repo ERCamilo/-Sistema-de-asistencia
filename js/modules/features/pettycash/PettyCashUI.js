@@ -2475,6 +2475,16 @@ export async function savePettyCashMovementDraft(form, fields, { periodId = null
 }
 
 export function registerPettyCashGlobals() {
+    if (!window.__pcEscBound && typeof document !== 'undefined') {
+        window.__pcEscBound = true;
+        document.addEventListener('keydown', (e) => {
+            if (e.key !== 'Escape') return;
+            if (!pc()?.editMov) return;
+            if (document.querySelector('[data-pcam], .modal-overlay, .modal-backdrop, [role="dialog"]:not([data-pcn-side])')) return;
+            e.preventDefault();
+            window.pcCancelMovementEdit?.();
+        });
+    }
     window.startPettyCashSync = startPettyCashSync;
     window.activatePettyCashSync = activatePettyCashSync;
     window.schedulePettyCashIdleStop = schedulePettyCashIdleStop;

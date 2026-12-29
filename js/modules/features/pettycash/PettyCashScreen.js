@@ -24,7 +24,7 @@ export function balanceCardHTML({ saldo = 0, reposiciones = 0, gastos = 0, reemb
     return `<section class="pcn-balance" data-pcn-balance>
         <div class="pcn-balance-label">Saldo disponible</div>
         <div class="pcn-balance-value" data-pcn-saldo data-negative="${saldo < 0}">${rd(saldo)}</div>
-        <div class="pcn-track"><span data-pcn-spent-bar style="width:${used}%"></span></div>
+        <div class="pcn-track" role="progressbar" aria-label="Porcentaje del fondo gastado" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${used}"><span data-pcn-spent-bar style="width:${used}%"></span></div>
         <div class="pcn-balance-foot"><span>Fondo ${rd(reposiciones)}</span><span>Gastado ${rd(gastos)}</span></div>
         ${reembolso > 0 ? `<div class="pcn-balance-refund">Por reembolsar ${rd(reembolso)}</div>` : ''}
         ${projectTotal === null || projectTotal === undefined ? '' : `<div class="pcn-balance-project" data-pcn-project-total data-negative="${projectTotal < 0}"><span>Saldo total del proyecto</span><b>${rd(projectTotal)}</b></div>`}
@@ -38,18 +38,20 @@ export function movementCardHTML({ movement: m, key, duplicate }, { cerrada = fa
     const unsent = isGasto && receiptBackupState(m)?.state === 'pending';
     const meta = [formatPettyCashDate(receiptDate(m)), isGasto ? m.category : 'Reposición'].filter(Boolean).map(esc).join(' · ');
     const dupLabel = duplicate?.confidence === 'exact' ? 'Coincide con' : 'Se parece a';
-    return `<div class="pcn-card" data-pcn-card="${esc(m.id)}" data-selected="${!!selected}" data-app-fn="pcOpenMovement" data-arg="${esc(m.id)}" role="button" tabindex="0" title="Ver / editar detalle">
-        <div class="pcn-card-main">
-            <div class="pcn-card-title"><span class="pcn-card-num">${esc(formatPettyCashRecordNumber(m.recordNumber))}</span> ${esc(title)}</div>
-            <div class="pcn-card-meta">${meta}${isGasto && datesConflict(m) ? ' · <span class="pcn-twodates" data-pcn-twodates title="Tiene dos fechas distintas: ábrela para elegir la correcta">2 fechas</span>' : ''}${unsent ? ' · <span class="pcn-unsent">Sin subir</span>' : ''}</div>
-            ${duplicate ? `<button type="button" class="pcn-dup" data-app-fn="pcOpenDuplicateReference" data-arg="${esc(duplicate.referenceId)}" data-app-stop="1" title="${esc(duplicate.reason)}. Abrir registro de referencia.">⚠ ${dupLabel} ${esc(formatPettyCashRecordNumber(duplicate.referenceNumber))} · ${esc(duplicate.referencePeriodLabel)}</button>` : ''}
-        </div>
-        <div class="pcn-card-side">
-            <div class="pcn-card-amount" data-kind="${isGasto ? 'gasto' : 'reposicion'}">${isGasto ? '−' : '+'} ${rd(m.amount)}</div>
-            ${state ? `<div class="pcn-state" data-pcn-state="${key}"><span class="pcn-dot" style="background:${state.color}"></span>${state.label}</div>` : ''}
-        </div>
+    return `<article class="pcn-card" data-pcn-card="${esc(m.id)}" data-selected="${!!selected}">
+        <button type="button" class="pcn-card-open" data-app-fn="pcOpenMovement" data-arg="${esc(m.id)}" title="Ver / editar detalle">
+            <span class="pcn-card-main">
+                <span class="pcn-card-title"><span class="pcn-card-num">${esc(formatPettyCashRecordNumber(m.recordNumber))}</span> ${esc(title)}</span>
+                <span class="pcn-card-meta">${meta}${isGasto && datesConflict(m) ? ' · <span class="pcn-twodates" data-pcn-twodates title="Tiene dos fechas distintas: ábrela para elegir la correcta">2 fechas</span>' : ''}${unsent ? ' · <span class="pcn-unsent">Por subir</span>' : ''}</span>
+            </span>
+            <span class="pcn-card-side">
+                <span class="pcn-card-amount" data-kind="${isGasto ? 'gasto' : 'reposicion'}">${isGasto ? '−' : '+'} ${rd(m.amount)}</span>
+                ${state ? `<span class="pcn-state" data-pcn-state="${key}"><span class="pcn-dot" style="background:${state.color}"></span>${state.label}</span>` : ''}
+            </span>
+        </button>
+        ${duplicate ? `<button type="button" class="pcn-dup" data-app-fn="pcOpenDuplicateReference" data-arg="${esc(duplicate.referenceId)}" data-app-stop="1" title="${esc(duplicate.reason)}. Abrir registro de referencia.">⚠ ${dupLabel} ${esc(formatPettyCashRecordNumber(duplicate.referenceNumber))} · ${esc(duplicate.referencePeriodLabel)}</button>` : ''}
         ${cerrada ? '' : `<button type="button" class="pcn-del" data-app-fn="pcDeleteMovement" data-arg="${esc(m.id)}" data-app-stop="1" aria-label="Eliminar">✕</button>`}
-    </div>`;
+    </article>`;
 }
 
 /**
@@ -64,11 +66,11 @@ export function screenHTML(model) {
     const { period, summary, cameraMode, items, counts, filter, reviewFirst, selectedId, editing, editorHTML, slots = {}, hasMore, moreLabel } = model;
     const cerrada = !!period?.cerrada;
     const cta = cameraMode === 'native'
-        ? `<label class="pcn-cta" data-pcn-cta>${CAMERA_ICON} Tomar foto de factura<input type="file" accept="image/*" capture="environment" data-ui-change="pcCameraBatchPhoto" style="display:none;"></label>`
+        ? `<label class="pcn-cta" data-pcn-cta>${CAMERA_ICON} Tomar foto de factura<input class="pcn-sr-only" type="file" accept="image/*" capture="environment" data-ui-change="pcCameraBatchPhoto"></label>`
         : `<button type="button" class="pcn-cta" data-pcn-cta data-app-fn="pcOpenCamera">${CAMERA_ICON} Tomar foto de factura</button>`;
     const groups = groupReviewFirst(items, { first: reviewFirst, filter });
     const list = groups.length
-        ? groups.map((g) => `${g.title ? `<div class="pcn-sec" data-pcn-section="${g.id}">${g.title} <b>${g.items.length}</b></div>` : ''}
+        ? groups.map((g) => `${g.title ? `<h2 class="pcn-sec" data-pcn-section="${g.id}">${g.title} <b>${g.items.length}</b></h2>` : ''}
             <div class="pcn-cards">${g.items.map((it) => movementCardHTML(it, { cerrada, selected: it.movement.id === selectedId })).join('')}</div>`).join('')
         : `<div class="pcn-empty" data-pcn-empty>${filter !== 'todos' ? 'No hay registros con ese estado.' : 'Sin movimientos aún.'}</div>`;
     return `<div class="pcn-screen" data-pcn-screen data-editing="${!!editing}">
@@ -93,7 +95,7 @@ export function screenHTML(model) {
             ${hasMore ? `<div class="pcn-more"><button type="button" class="pcn-ghost" data-app-fn="pcLoadMoreMovements">${esc(moreLabel)}</button></div>` : ''}
             ${slots.after || ''}
         </div>
-        ${editing ? `<div class="pcn-backdrop" data-pcn-backdrop data-app-fn="pcCancelMovementEdit"></div>
-        <aside class="pcn-side" data-pcn-side>${editorHTML || ''}</aside>` : ''}
+        ${editing ? `<div class="pcn-backdrop" data-pcn-backdrop data-app-fn="pcCancelMovementEdit" aria-hidden="true"></div>
+        <aside class="pcn-side" data-pcn-side role="dialog" aria-modal="true" aria-label="Editor de registro">${editorHTML || ''}</aside>` : ''}
     </div>`;
 }
