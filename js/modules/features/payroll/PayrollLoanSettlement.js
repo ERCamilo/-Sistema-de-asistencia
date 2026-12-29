@@ -398,12 +398,13 @@ function preflightPayrollBatch(employees, batch) {
     const employeeById = new Map(filteredEmployees.map(employee => [text(employee.id), employee]));
     const batchHeaderFingerprints = buildBatchFingerprintMap(filteredEmployees);
     const existingEntries = paymentEntries(filteredEmployees);
-    const linked = existingEntries.filter(({payment}) => payment.source === 'payroll' && text(payment.payrollBatchId) === text(batch.id));
-    if (linked.length) {
-        const expected = new Set(batch.items.map(item => JSON.stringify([item.employeeId,item.loanId,item.paymentId].map(text))));
-        if (linked.some(({employee,loan,payment})=>!expected.has(JSON.stringify([employee.id,loan.id,payment.id].map(text))))) {
-            throw new Error('Lote de Nómina incompleto o contradictorio: abono adicional fuera de las referencias');
-        }
+    const linked = existingEntries.filter(({payment}) => text(payment.payrollBatchId) === text(batch.id));
+    const expected = new Set(batch.items.map(item => JSON.stringify([item.employeeId,item.loanId,item.paymentId].map(text))));
+    if (linked.some(({employee,loan,payment})=>!expected.has(JSON.stringify([employee.id,loan.id,payment.id].map(text))))) {
+        throw new Error('Lote de Nómina incompleto o contradictorio: abono adicional fuera de las referencias');
+    }
+    if (linked.some(({payment}) => payment.source !== 'payroll')) {
+        throw new Error('Lote de Nómina incompleto o contradictorio: origen del abono');
     }
     const operations = [];
 
@@ -418,6 +419,9 @@ function preflightPayrollBatch(employees, batch) {
         const existing = (loan.payments || []).find(payment => text(payment.id) === text(item.paymentId));
 
         if (existing) {
+            if (existing.source !== 'payroll') {
+                throw new Error(`Conflicto de origen en el pago de Nómina de ${item.concept}`);
+            }
             const sameChargeKeys = JSON.stringify((existing.payrollChargeKeys || []).map(text)) ===
                 JSON.stringify((item.chargeKeys || []).map(text));
             if (text(existing.payrollIdempotencyKey) !== text(item.idempotencyKey) ||
@@ -475,10 +479,10 @@ function preflightPayrollBatch(employees, batch) {
             payment: existing || null
         });
     }
-    // A partial delivery may be completed by the validated writer, but a
-    // contradictory persisted lot must not be confirmed as a replay.
-    if (linked.length) inspectBatchEvidence(text(batch.id),linked,buildLoanPaymentLineage(existingEntries));
-    return operations;
+    // Compare every persisted header (even the references of roots not yet
+    // delivered) against the incoming lot before restore/relink can replace it.
+    inspectBatchEvidence(text(batch.id),linked,buildLoanPaymentLineage(existingEntries),batch);
+    return { operations, filteredEmployees };
 }
 
 function relinkPayrollPayment(payment, operation, batch, firstPaymentId, now) {
@@ -604,7 +608,67 @@ export function applyPayrollLoanSettlementBatch(employees, batch, { now = Date.n
     if (isProjectsEnabled() && !batch?.projectId) {
         assertTandaBBlockedWhenScoped('PayrollLoanSettlement.applyPayrollLoanSettlementBatch');
     }
-    const operations = preflightPayrollBatch(employees, batch);
+    const { operations, filteredEmployees } = preflightPayrollBatch(employees, batch);
+    // Run the actual domain writer on isolated copies of touched ledgers.
+    // Nothing is committed until the projected lot is complete.
+    const stage = stagePayrollBatch(filteredEmployees, operations);
+    const result = applyPreparedPayrollBatch(stage.operations, batch, { now, recordedBy });
+    const projected = findPayrollLoanSettlementBatch(stage.employees, { batchId: batch.id });
+    if (!projected || projected.incomplete || projected.voided ||
+        projected.previewFingerprint !== batch.previewFingerprint ||
+        (batch.closureId && text(projected.closureId) !== text(batch.closureId))) {
+        throw new Error(projected?.lineageConflict || projected?.fingerprintConflict ||
+            'Lote de Nómina incompleto o contradictorio después de la aplicación proyectada');
+    }
+    return { ...result, payments: stage.commit(result.payments) };
+}
+
+/**
+ * Copy only objects the writer mutates: employee timestamps, loan fields and
+ * arrays, and roots to restore/relink. Untouched nested snapshots are shared
+ * read-only. Commit preserves existing loan/payment and payment-array identities.
+ */
+function stagePayrollBatch(employees, operations) {
+    const employeeCopies = new Map(), loanCopies = new Map(), originalByCopy = new Map();
+    const staged = operations.map(operation => {
+        if (operation.kind === 'existing') return operation;
+        const { employee, loan, payment } = operation;
+        if (!employeeCopies.has(employee)) employeeCopies.set(employee, { ...employee, loans: [...employee.loans] });
+        const employeeCopy = employeeCopies.get(employee);
+        if (!loanCopies.has(loan)) {
+            const loanCopy = { ...loan, payments: [...(loan.payments || [])] };
+            loanCopies.set(loan, loanCopy);
+            employeeCopy.loans[employee.loans.indexOf(loan)] = loanCopy;
+        }
+        const loanCopy = loanCopies.get(loan);
+        let paymentCopy = null;
+        if (payment) {
+            paymentCopy = { ...payment };
+            loanCopy.payments[loan.payments.indexOf(payment)] = paymentCopy;
+            originalByCopy.set(paymentCopy, payment);
+        }
+        return { ...operation, employee: employeeCopy, loan: loanCopy, payment: paymentCopy };
+    });
+    return {
+        operations: staged,
+        employees: employees.map(employee => employeeCopies.get(employee) || employee),
+        commit(payments) {
+            for (const [copy, original] of originalByCopy) Object.assign(original, copy);
+            for (const [loan, copy] of loanCopies) {
+                const originalPayments = loan.payments || [];
+                const added = copy.payments.slice(originalPayments.length);
+                const { payments: _payments, ...fields } = copy;
+                Object.assign(loan, fields);
+                if (!loan.payments) loan.payments = originalPayments;
+                loan.payments.push(...added);
+            }
+            for (const [employee, copy] of employeeCopies) employee.updatedAt = copy.updatedAt;
+            return payments.map(payment => originalByCopy.get(payment) || payment);
+        }
+    };
+}
+
+function applyPreparedPayrollBatch(operations, batch, { now, recordedBy }) {
     const firstPaymentId = batch.paymentRefs?.[0]?.paymentId;
     let createdCount = 0;
     let restoredCount = 0;
@@ -681,7 +745,7 @@ export function applyPayrollLoanSettlementBatch(employees, batch, { now = Date.n
 
 // Only exact composite identities and available historical amounts authorize
 // cancellation. A fingerprint is not a substitute for a consistent ledger.
-function inspectBatchEvidence(id, linked, lineage) {
+function inspectBatchEvidence(id, linked, lineage, incoming = null) {
     const fail = reason => { throw new Error('Lote de Nómina incompleto o contradictorio: ' + reason); };
     const present = value => value !== undefined && value !== null && value !== '';
     const validId = value => (typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value))) && text(value).trim();
@@ -707,6 +771,25 @@ function inspectBatchEvidence(id, linked, lineage) {
     const sameMap = (a,b) => a.size === b.size && [...a].every(([k,v]) => b.get(k) === v);
     const loanKey = (employeeId, loanId) => JSON.stringify([text(employeeId),text(loanId)]);
     const headers = linked.map(e=>e.payment.payrollBatchSnapshot).filter(value=>value != null);
+    let incomingAmounts = null;
+    if (incoming) {
+        // An explicit correction successor can change closure metadata,
+        // but not the references/amounts of the same lot.
+        const header = compactBatchSnapshot(incoming);
+        delete header.closureId;
+        delete header.supersedesClosureId;
+        headers.push(header);
+        incomingAmounts = new Map();
+        for (const item of incoming.items) {
+            const k = refKey(item);
+            if (incomingAmounts.has(k)) fail('identidades entrantes repetidas');
+            incomingAmounts.set(k, amount(item.amount));
+        }
+        if (!Array.isArray(incoming.paymentRefs) ||
+            incoming.paymentRefs.length !== incomingAmounts.size ||
+            new Set(incoming.paymentRefs.map(refKey)).size !== incomingAmounts.size ||
+            incoming.paymentRefs.some(ref => !incomingAmounts.has(refKey(ref)))) fail('referencias entrantes contradictorias');
+    }
     const byKey = new Map();
     const counts = new Set(), totals = new Set(), employeeCounts = new Set();
     const meta = new Map();
@@ -771,7 +854,8 @@ function inspectBatchEvidence(id, linked, lineage) {
                 const k = refKey(ref);
                 if (refs.has(k)) fail('referencias de pago repetidas');
                 refs.set(k,ref);
-                if (present(ref.amount) && byKey.has(k) && amount(ref.amount) !== amount(byKey.get(k).payment.amount)) fail('importe de abono');
+                if (present(ref.amount) && ((byKey.has(k) && amount(ref.amount) !== amount(byKey.get(k).payment.amount)) ||
+                    (incomingAmounts?.has(k) && amount(ref.amount) !== incomingAmounts.get(k)))) fail('importe de abono');
             }
             if (expected && (expected.size !== refs.size || [...expected.keys()].some(k=>!refs.has(k)))) fail('cabeceras contradictorias');
             expected = refs;
@@ -850,6 +934,7 @@ export function listPayrollLoanSettlementBatches(employees, {
     for (const entry of entries) {
         if (entry.payment.source !== 'payroll' || !entry.payment.payrollBatchId) continue;
         const key = text(entry.payment.payrollBatchId);
+        if (batchId && text(batchId) !== key) continue;
         if (!grouped.has(key)) grouped.set(key, []);
         grouped.get(key).push(entry);
     }
