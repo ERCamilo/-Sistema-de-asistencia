@@ -300,6 +300,31 @@ describe('Conciliación de la obra activa', () => {
     });
     const useRemote = new Map([[key,{action:'remote'}]]);
 
+    test('una nota aislada conserva el historial de puestos y queda guardada una sola vez', async () => {
+        const args = data();
+        const original = args.attendance[key];
+        original.positionAssignments = [{ positionId: 'p1', rate: 75 }];
+        args.days = [{ ...day, positionHours: [split('p1')], nota: 'Revisar | Validada' }];
+        const plan = planRevisionesImport(args);
+        await applyRevisionesImportPlan(plan, { now: 1234, deps: {
+            state: args, batchSetState: fn => fn(), invalidateEmployeeStats: jest.fn(),
+            buildAttendanceIndex: jest.fn(), saveApplicationData: async () => ({ localOk:true })
+        } });
+        expect(args.attendance[key]).toEqual({ ...original, notes: 'Revisar\n* Nota-1: Validada',
+            updatedAt: 1234, noteUpdatedAt: 1234, deletedAt: null });
+        expect(planRevisionesImport(args).unchanged).toHaveLength(1);
+    });
+
+    test.each([
+        ['remote', 'p1', 7, 0], ['remote', 'p1', 9, 0], ['manual', 'p1', 8, 1],
+        ['manual', 'otro', 5, 0], ['manual', 'p1', 25, 0], ['manual', 'p1', -1, 0]
+    ])('rechaza un reparto inválido de %s en %s con %s normales y %s extra', (action, positionId, hours, overtimeHours) => {
+        const args = data();
+        args.days = [{ ...day, positionHours: null }];
+        args.decisions = new Map([[key, { action, parts: [{ positionId, hours, overtimeHours }] }]]);
+        expect(planRevisionesImport(args)).toMatchObject({ toApply: [], conflicts: [{ key }] });
+    });
+
     test('el puesto elegido se recuerda al recargar solo para la misma revisión sin reparto', () => {
         const input = data();
         const reviewed = { ...day, positionHours: null, decididoEn: '2026-12-10T21:04:00Z',
@@ -335,7 +360,7 @@ describe('Conciliación de la obra activa', () => {
         args.days = [{ ...day, nota: 'Nota revisada' }];
         const plan = planRevisionesImport({ ...args, decisions: useRemote });
         expect(plan.toApply[0].record).toMatchObject({ employeeId: 'a', projectId: 'local', selectedPosition: 'p2',
-            hoursWorked: 8, overtimeHours: 0, notes: 'Revisar | Nota revisada', noteCard: { title: 'Informe' } });
+            hoursWorked: 8, overtimeHours: 0, notes: 'Revisar\n* Nota-1: Nota revisada', noteCard: { title: 'Informe' } });
         args.attendance[key] = plan.toApply[0].record;
         expect(planRevisionesImport(args).unchanged).toHaveLength(1);
     });
