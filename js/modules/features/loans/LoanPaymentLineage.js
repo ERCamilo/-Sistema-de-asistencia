@@ -30,7 +30,7 @@ export function buildLoanPaymentLineage(entries) {
         if (!exact.has(k)) exact.set(k, []);
         exact.get(k).push(entry);
         const from = entry.payment.convertedFrom;
-        if (!from?.loanId || !from?.paymentId) continue;
+        if (!id(from?.loanId).trim() || !id(from?.paymentId).trim()) continue;
         const parent = key(entry.employee.id, from.loanId, from.paymentId);
         if (!children.has(parent)) children.set(parent, []);
         children.get(parent).push(entry);
@@ -94,15 +94,23 @@ export function buildLoanPaymentLineage(entries) {
 export function assertNoConcurrentPayrollConversion(server, local) {
     if (id(server?.id) !== id(local?.id)) return;
     const remoteEntries = loanPaymentEntries([server]), localEntries = loanPaymentEntries([local]);
-    const remote = new Map(remoteEntries.map(entry => [identity(entry), entry]));
-    const localById = new Map(localEntries.map(entry => [identity(entry), entry]));
-    const conflict = entry => {
-        const error = new Error('Conflicto de nómina y consolidaciones: se anuló un abono mientras otro dispositivo modificaba su consolidación. Revisa el libro de préstamos antes de sincronizar; no se reemplazaron los datos.');
+    const conflict = (entry, message) => {
+        const error = new Error(message || 'Conflicto de nómina y consolidaciones: se anuló un abono mientras otro dispositivo modificaba su consolidación. Revisa el libro de préstamos antes de sincronizar; no se reemplazaron los datos.');
         error.code = 'failed-precondition';
         error.reason = 'payroll-consolidation-conflict';
         error.employeeId = id(entry.employee.id);
         throw error;
     };
+    const indexUnique = entries => {
+        const index = new Map();
+        for (const entry of entries) {
+            const k = identity(entry);
+            if (index.has(k)) conflict(entry, 'Identidad de abono repetida: revisa el libro de préstamos antes de sincronizar; no se reemplazaron los datos.');
+            index.set(k, entry);
+        }
+        return index;
+    };
+    const remote = indexUnique(remoteEntries), localById = indexUnique(localEntries);
     const indexes = [buildLoanPaymentLineage(remoteEntries), buildLoanPaymentLineage(localEntries)];
     for (const entry of localEntries) {
         const other = remote.get(identity(entry));

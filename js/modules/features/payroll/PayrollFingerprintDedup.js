@@ -32,6 +32,7 @@ function fingerprintEvidence(payment) {
     const conflict = invalidValue(payment?.payrollPreviewFingerprint)
         || invalidValue(payment?.payrollPreviewFingerprintRef)
         || invalidValue(snapshot?.previewFingerprint)
+        || invalidValue(snapshot?.id)
         || (snapshot != null && (typeof snapshot !== 'object' || Array.isArray(snapshot)))
         || (!!ref && ref !== batchId)
         || (!!snapshotId && snapshotId !== batchId)
