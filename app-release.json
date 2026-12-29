@@ -1,6 +1,15 @@
 {
-  "version": "1.7.248",
+  "version": "1.7.250",
   "changelog": [
+    {
+      "version": "1.7.250",
+      "date": "2026-12-29",
+      "title": "Recepción segura de abonos de nómina",
+      "items": [
+        "Al completar un lote recibido parcialmente, se comprueban todas las referencias, importes y orígenes contra la evidencia existente antes de registrar un nuevo abono.",
+        "Los lotes contradictorios se conservan sin cambios; los reintentos válidos completan únicamente los abonos faltantes, sin duplicar pagos ni modificar los previamente registrados."
+      ]
+    },
     {
       "version": "1.7.248",
       "date": "2026-12-28",
@@ -916,17 +925,6 @@
         "Abre el nuevo modal de Voz desde General para configurar reconocimiento y captura.",
         "Consulta, agrega, edita y elimina pronunciaciones de cada empleado.",
         "Escucha y gestiona las grabaciones de esta obra sin modificar sus préstamos."
-      ]
-    },
-    {
-      "version": "1.7.109",
-      "date": "2026-10-24",
-      "title": "Sincronización de obras más segura",
-      "items": [
-        "Evita mezclar obras al cambiar de cuenta o cerrar sesión.",
-        "Protege las horas editadas y los ajustes de nómina frente a respuestas atrasadas.",
-        "Mantiene la selección de obra y bloquea la sincronización durante una restauración pendiente.",
-        "Evita que una escritura antigua sobrescriba cambios más recientes de otro dispositivo."
       ]
     }
   ]
