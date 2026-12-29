@@ -221,7 +221,7 @@ function fieldHTML(id, label, mov, { cerrada, span = '', type = null, mode = 'te
     // La fecha de la factura es la de emisión; `date` solo es el respaldo (PettyCashDates).
     const value = id === 'pce-date' ? receiptDate(mov) : (mov[def.key] == null ? '' : mov[def.key]);
     const kind = type || (def.type === 'number' ? 'number' : def.type === 'date' ? 'date' : 'text');
-    const extra = def.type === 'number' ? ' step="0.01" inputmode="decimal"' : (mode === 'numeric' ? ' inputmode="numeric"' : '');
+    const extra = def.type === 'number' ? ' min="0" step="0.01" inputmode="decimal"' : (mode === 'numeric' ? ' inputmode="numeric"' : '');
     return `<div class="pcn-field ${span}">
         <label class="pcn-label" for="${id}">${label}${low ? ' <span class="pcn-low" data-pcn-low title="El lector no está seguro de este dato"></span>' : ''}</label>
         <input id="${id}" class="pcn-input${warn ? ' is-warn' : ''}" type="${kind}"${extra} ${cerrada ? 'disabled' : ''} value="${esc(value)}">

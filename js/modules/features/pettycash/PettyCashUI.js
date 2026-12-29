@@ -54,7 +54,7 @@ import {
 } from './PettyCashReceiptOCR.js';
 import { createReceiptQueueProcessor } from './PettyCashReceiptProcessor.js';
 import { createCameraDiagnostics } from './PettyCashCameraDiagnostics.js';
-import { receiptReviewState, checkReceipt, fixesFor } from './PettyCashReceiptChecks.js';
+import { receiptReviewState, checkReceipt, fixesFor, parseMoneyInput } from './PettyCashReceiptChecks.js';
 import { isMissingReceipt, movementReviewState, reviewFilterCounts, needsAttention } from './PettyCashReceiptReview.js';
 import { receiptFileName, downloadReceipt, shareReceipt } from './PettyCashReceiptShare.js';
 import { isValidBox } from './PettyCashBoxMath.js';
@@ -2363,8 +2363,8 @@ export async function savePettyCashMovementDraft(form, fields, { periodId = null
     const existing = voiceRequestId && d.movements.find(item => item.voiceRequestId === voiceRequestId);
     if (existing) return existing;
     if (!form) throw Error('No hay un borrador de gasto.');
-    const amount = parseFloat(fields.amount);
-    if (!Number.isFinite(amount) || amount <= 0) throw Error('Ingresa un monto válido mayor que 0.');
+    const amount = parseMoneyInput(fields.amount);
+    if (amount === null) throw Error('Ingresa un monto válido mayor que 0.');
     const photo = form.photoDataUrl || null;
     const hasLocalOriginal = !!form.receiptStoredLocally;
     const now = Date.now();
@@ -2742,9 +2742,15 @@ export function registerPettyCashGlobals() {
         if (!period) return;
         const label = document.getElementById('pc-per-label')?.value?.trim();
         if (!label) { Modal.alert({ title: 'Nombre requerido', message: 'El nombre del periodo no puede estar vacío.' }); return; }
+        const openingDate = document.getElementById('pc-per-open')?.value || period.openingDate || today();
+        const closingDate = document.getElementById('pc-per-close')?.value || null;
+        if (closingDate && openingDate && closingDate < openingDate) {
+            Modal.alert({ title: 'Fechas inválidas', message: 'La fecha de cierre no puede ser anterior a la fecha de apertura.' });
+            return;
+        }
         period.label = label;
-        period.openingDate = document.getElementById('pc-per-open')?.value || period.openingDate || today();
-        period.closingDate = document.getElementById('pc-per-close')?.value || null;
+        period.openingDate = openingDate;
+        period.closingDate = closingDate;
         period.updatedAt = Date.now();
         pc().periodForm = null;
         persist(); savePeriod(period, 'Periodo actualizado'); window.render?.();
@@ -2791,8 +2797,9 @@ export function registerPettyCashGlobals() {
     };
 
     window.pcSaveMovement = async () => {
-        const form = pc().form;
-        if (!currentPeriod() || !form) return;
+        const d = pc();
+        const form = d.form;
+        if (!currentPeriod() || !form || d._savingForm) return;
         const fields = {
             amount: document.getElementById('pc-amount')?.value,
             date: document.getElementById('pc-date')?.value,
@@ -2801,8 +2808,10 @@ export function registerPettyCashGlobals() {
             category: document.getElementById('pc-cat')?.value,
             hasReceipt: document.getElementById('pc-receipt')?.checked
         };
+        d._savingForm = true;
         try { return await savePettyCashMovementDraft(form, fields); }
         catch (error) { Modal.alert({ title: 'Gasto', message: error.message }); }
+        finally { d._savingForm = false; }
     };
 
     window.pcOpenMovement = (movId) => {
@@ -2834,11 +2843,48 @@ export function registerPettyCashGlobals() {
             .catch((error) => console.warn('petty cash history load', error));
         window.render?.();
     };
-    window.pcCancelMovementEdit = () => {
-        pc().editMov = null;
-        pc()._editPhoto = null;
-        pc()._editPhotoCapture = null;
-        pc()._rescanStatus = null;
+    window.pcCancelMovementEdit = async (force = false) => {
+        const d = pc();
+        if (!force && d.editMov) {
+            const mov = d.movements.find(m => m.id === d.editMov);
+            const hasStagedPhoto = !!(d._editPhoto && d._editPhotoFor === d.editMov);
+            let dirty = hasStagedPhoto;
+            if (!dirty && mov) {
+                const val = (id) => document.getElementById(id)?.value;
+                const amountEl = document.getElementById('pce-amount');
+                if (amountEl) {
+                    const typed = String(val('pce-amount') ?? '').trim();
+                    const origAmt = mov.amount != null ? String(mov.amount) : '';
+                    if (typed !== origAmt) dirty = true;
+                }
+                const checks = [
+                    ['pce-desc', mov.description || ''],
+                    ['pce-tienda', mov.paidTo || ''],
+                    ['pce-ncf', mov.ncf || ''],
+                    ['pce-rnc', mov.rncEmisor || ''],
+                    ['pce-rnccli', mov.rncCliente || ''],
+                    ['pce-notas', mov.notas || '']
+                ];
+                for (const [id, orig] of checks) {
+                    const el = document.getElementById(id);
+                    if (el && el.value.trim() !== String(orig).trim()) { dirty = true; break; }
+                }
+            }
+            if (dirty) {
+                const ok = await Modal.confirm({
+                    title: 'Cambios sin guardar',
+                    message: 'Tienes cambios sin guardar en este registro. ¿Descartarlos?',
+                    confirmText: 'Descartar',
+                    cancelText: 'Seguir editando',
+                    type: 'danger'
+                });
+                if (!ok) return;
+            }
+        }
+        d.editMov = null;
+        d._editPhoto = null;
+        d._editPhotoCapture = null;
+        d._rescanStatus = null;
         closeEditorState();
         window.render?.();
     };
@@ -3703,101 +3749,159 @@ export function registerPettyCashGlobals() {
 
     window.pcSaveMovementEdit = async () => {
         const d = pc();
+        if (d._savingEdit) return;
         const mov = d.movements.find(m => m.id === d.editMov);
         if (!mov) return;
-        const numOrNull = (id) => { const v = document.getElementById(id)?.value; return (v === '' || v == null) ? null : round2(parseFloat(v)); };
-        const txt = (id) => document.getElementById(id)?.value?.trim() || '';
-        const amount = parseFloat(document.getElementById('pce-amount')?.value);
-        if (!Number.isFinite(amount) || amount <= 0) { Modal.alert({ title: 'Monto inválido', message: 'Ingresa un monto válido mayor que 0.' }); return; }
-        mov.amount = round2(amount);
-        // Solo se escribe la fecha si la persona la cambió: un gasto con dos fechas distintas conserva las dos.
-        const typedDate = document.getElementById('pce-date')?.value || '';
-        if (typedDate && typedDate !== receiptDate(mov)) { mov.date = typedDate; if (mov.type === 'gasto') mov.fechaEmision = typedDate; }
-        mov.description = txt('pce-desc');
-        if (mov.type === 'gasto') {
-            mov.paidTo = txt('pce-tienda');
-            mov.rncEmisor = txt('pce-rnc');
-            mov.cliente = txt('pce-cliente');
-            mov.rncCliente = txt('pce-rnccli');
-            mov.ncf = txt('pce-ncf');
-            mov.category = document.getElementById('pce-cat')?.value || '';
-            mov.hasReceipt = !!document.getElementById('pce-receipt')?.checked;
-            mov.subtotal = numOrNull('pce-subtotal');
-            mov.itbis = numOrNull('pce-itbis');
-            mov.total = numOrNull('pce-total');
-            if (!mov.fechaEmision) mov.fechaEmision = mov.date; // la fecha de la factura es la de emisión
-            mov.fechaVencimiento = document.getElementById('pce-fvenc')?.value || null;
-            mov.notas = document.getElementById('pce-notas')?.value?.trim() || '';
-            // Datos fiscales que solo trae el editor nuevo: sin el campo, el gasto queda como está.
-            if (document.getElementById('pce-descuento')) mov.descuento = numOrNull('pce-descuento');
-            if (document.getElementById('pce-propina')) mov.propina = numOrNull('pce-propina');
-            if (document.getElementById('pce-exento')) mov.exento = numOrNull('pce-exento');
-            const included = document.getElementById('pce-itbisincl');
-            if (included?.checked) mov.itbisIncluido = true;
-            else if (included && mov.itbisIncluido === true) mov.itbisIncluido = false; // «no se sabe» (null) se respeta
+        const period = d.periods.find(p => p.id === mov.periodId);
+        if (period?.status === 'cerrada') {
+            Modal.alert({ title: 'Periodo cerrado', message: 'No se pueden editar movimientos de un periodo cerrado.' });
+            return;
         }
-        mov.reviewPending = false; // guardar el detalle = revisado/confirmado
-        delete mov.localDraft;
-        mov.updatedAt = Date.now();
+        const numOrNull = (id) => {
+            const el = document.getElementById(id);
+            if (!el) return null;
+            const v = String(el.value ?? '').trim();
+            if (!v) return null;
+            const n = parseMoneyInput(v, { allowZero: true });
+            return n === null ? NaN : round2(n);
+        };
+        const txt = (id) => document.getElementById(id)?.value?.trim() || '';
+        const amount = parseMoneyInput(document.getElementById('pce-amount')?.value);
+        if (amount === null) {
+            Modal.alert({ title: 'Monto inválido', message: 'Ingresa un monto válido mayor que 0.' });
+            return;
+        }
+        const updated = { ...mov, amount: round2(amount) };
+        // Solo se escribe la fecha si la persona la cambió: un gasto con dos fechas distintas conserva las dos.
+        const dateEl = document.getElementById('pce-date');
+        const typedDate = dateEl?.value || '';
+        if (dateEl && !typedDate && receiptDate(mov)) {
+            Modal.alert({ title: 'Fecha requerida', message: 'La fecha del registro no puede quedar vacía.' });
+            return;
+        }
+        if (typedDate && typedDate !== receiptDate(mov)) { updated.date = typedDate; if (updated.type === 'gasto') updated.fechaEmision = typedDate; }
+        updated.description = txt('pce-desc');
+        if (updated.type === 'gasto') {
+            updated.paidTo = txt('pce-tienda');
+            updated.rncEmisor = txt('pce-rnc');
+            updated.cliente = txt('pce-cliente');
+            updated.rncCliente = txt('pce-rnccli');
+            updated.ncf = txt('pce-ncf');
+            updated.category = document.getElementById('pce-cat')?.value || '';
+            updated.hasReceipt = !!document.getElementById('pce-receipt')?.checked;
+            const fiscalFields = [
+                ['subtotal', 'pce-subtotal', 'Subtotal'],
+                ['itbis', 'pce-itbis', 'ITBIS'],
+                ['total', 'pce-total', 'Total'],
+                ['descuento', 'pce-descuento', 'Descuento'],
+                ['propina', 'pce-propina', 'Propina'],
+                ['exento', 'pce-exento', 'Exento']
+            ];
+            for (const [key, id, label] of fiscalFields) {
+                if (!document.getElementById(id)) continue;
+                const val = numOrNull(id);
+                if (Number.isNaN(val)) {
+                    Modal.alert({ title: 'Monto fiscal inválido', message: `${label} debe ser un número válido mayor o igual a 0.` });
+                    return;
+                }
+                updated[key] = val;
+            }
+            if (!updated.fechaEmision) updated.fechaEmision = updated.date; // la fecha de la factura es la de emisión
+            updated.fechaVencimiento = document.getElementById('pce-fvenc')?.value || null;
+            updated.notas = document.getElementById('pce-notas')?.value?.trim() || '';
+            const included = document.getElementById('pce-itbisincl');
+            if (included?.checked) updated.itbisIncluido = true;
+            else if (included && updated.itbisIncluido === true) updated.itbisIncluido = false; // «no se sabe» (null) se respeta
+        }
+        // Si quedan alertas rojas sin resolver, pedir confirmación explícita antes de marcar como revisado.
+        if (updated.type === 'gasto') {
+            const redIssues = (checkReceipt(updated, editorContext(mov)) || []).filter(i => i.tone === 'red');
+            if (redIssues.length > 0) {
+                const list = redIssues.map(i => `• ${i.text || i.message || i.code}`).join('\n');
+                const ok = await Modal.confirm({
+                    title: 'Alertas pendientes',
+                    message: `Este gasto todavía tiene alertas críticas:\n${list}\n\n¿Confirmar y marcar como revisado de todos modos?`,
+                    confirmText: 'Guardar igual',
+                    cancelText: 'Volver a revisar',
+                    type: 'danger'
+                });
+                if (!ok) return;
+            }
+        }
+        updated.reviewPending = false; // guardar el detalle = revisado/confirmado
+        delete updated.localDraft;
+        updated.updatedAt = Date.now();
         // Lo que está en espera solo vale para el gasto al que pertenece (nunca se le pone a otro la foto de uno).
-        const stagedForOther = !!d._editPhotoFor && d._editPhotoFor !== mov.id;
+        const stagedForOther = !!d._editPhotoFor && d._editPhotoFor !== updated.id;
         const pendingPhoto = stagedForOther ? null : d._editPhoto;
         const pendingCapture = stagedForOther ? null : d._editPhotoCapture;
         let receiptReadyForBackup = false;
-        // Sustituir la copia local únicamente después de que el usuario guarde.
-        if (pendingPhoto && pendingCapture && mov.type === 'gasto') {
-            try {
-                await saveLocalReceiptCapture(mov.id, pendingCapture, {
-                    periodId: mov.periodId,
-                    projectId: mov.projectId,
-                    queueStatus: 'confirmed', ownerUid: financialStamp().ownerUid || null,
-                    ocrStatus: 'pending',
-                    userConfirmedAt: Date.now()
-                });
-                mov.receiptStatus = 'local';
-                mov.receiptStorage = 'local-only';
-                mov.receiptKind = pendingCapture.receiptKind;
-                mov.receiptMimeType = pendingCapture.originalType;
-                mov.receiptPageCount = pendingCapture.pageCount;
-                mov.hasReceipt = true;
-                mov.updatedAt = Date.now();
-                // Los recuadros de la foto enderezada se escriben junto con ella, no antes (ni si la foto no se guardó).
-                if (d._editBoxes && !stagedForOther) applyStagedBoxes(mov, d._editBoxes);
-                receiptReadyForBackup = true;
-            } catch (e) {
-                console.warn('⚠️ saveReceipt local (edit):', e);
-                Modal.alert({ title: 'Comprobante', message: 'Los cambios se guardaron, pero el comprobante no se pudo guardar localmente.' });
+        let photoSaveFailed = false;
+        d._savingEdit = true;
+        try {
+            // Sustituir la copia local únicamente después de que el usuario guarde.
+            if (pendingPhoto && pendingCapture && updated.type === 'gasto') {
+                try {
+                    await saveLocalReceiptCapture(updated.id, pendingCapture, {
+                        periodId: updated.periodId,
+                        projectId: updated.projectId,
+                        queueStatus: 'confirmed', ownerUid: financialStamp().ownerUid || null,
+                        ocrStatus: 'pending',
+                        userConfirmedAt: Date.now()
+                    });
+                    updated.receiptStatus = 'local';
+                    updated.receiptStorage = 'local-only';
+                    updated.receiptKind = pendingCapture.receiptKind;
+                    updated.receiptMimeType = pendingCapture.originalType;
+                    updated.receiptPageCount = pendingCapture.pageCount;
+                    updated.hasReceipt = true;
+                    updated.updatedAt = Date.now();
+                    // Los recuadros de la foto enderezada se escriben junto con ella, no antes (ni si la foto no se guardó).
+                    if (d._editBoxes && !stagedForOther) applyStagedBoxes(updated, d._editBoxes);
+                    receiptReadyForBackup = true;
+                } catch (e) {
+                    photoSaveFailed = true;
+                    console.warn('⚠️ saveReceipt local (edit):', e);
+                    Modal.alert({ title: 'Comprobante', message: 'El comprobante no se pudo guardar localmente. Conservamos la foto para que reintentes.' });
+                }
+            } else if (updated.receiptStatus) {
+                try {
+                    await indexedDBService.updateReceiptJob(updated.id, {
+                        queueStatus: 'confirmed', ownerUid: financialStamp().ownerUid || null,
+                        userConfirmedAt: Date.now()
+                    });
+                    receiptReadyForBackup = true;
+                } catch (e) {
+                    console.warn('confirm existing receipt after edit', e);
+                }
             }
-        } else if (mov.receiptStatus) {
-            try {
-                await indexedDBService.updateReceiptJob(mov.id, {
-                    queueStatus: 'confirmed', ownerUid: financialStamp().ownerUid || null,
-                    userConfirmedAt: Date.now()
-                });
-                receiptReadyForBackup = true;
-            } catch (e) {
-                console.warn('confirm existing receipt after edit', e);
+            const idx = d.movements.findIndex(m => m.id === updated.id);
+            if (idx >= 0) d.movements[idx] = updated;
+            await saveMovement(
+                updated,
+                'Movimiento actualizado',
+                updated.receiptStatus ? 'receipt-confirm' : 'manual'
+            );
+            d.editMov = null;
+            if (!photoSaveFailed) {
+                d._editPhoto = null; d._editPhotoCapture = null; d._editBoxes = null; d._editPhotoFor = null;
             }
-        }
-        d.editMov = null; d._editPhoto = null; d._editPhotoCapture = null; d._editBoxes = null; d._editPhotoFor = null;
-        closeEditorState();
-        persist();
-        await saveMovement(
-            mov,
-            'Movimiento actualizado',
-            mov.receiptStatus ? 'receipt-confirm' : 'manual'
-        );
-        // Pantalla ancha: al guardar se abre el siguiente registro que pide atención.
-        const wide = typeof window.matchMedia === 'function' && window.matchMedia('(min-width: 960px)').matches;
-        if (newPettyCashScreen() && wide) {
-            const ids = attentionQueueIds(pc().periods.find((item) => item.id === mov.periodId)).filter((id) => id !== mov.id);
-            const order = pc().movements.map((item) => item.id);
-            const next = ids.find((id) => order.indexOf(id) > order.indexOf(mov.id)) || ids[0];
-            if (next) window.pcOpenMovement(next);
-        }
-        window.render?.();
-        if (receiptReadyForBackup) {
-            uploadPendingReceipts().catch((error) => console.warn('receipt backup after edit', error));
+            closeEditorState();
+            persist();
+            // Pantalla ancha: al guardar se abre el siguiente registro que pide atención.
+            const wide = typeof window.matchMedia === 'function' && window.matchMedia('(min-width: 960px)').matches;
+            if (newPettyCashScreen() && wide) {
+                const ids = attentionQueueIds(pc().periods.find((item) => item.id === updated.periodId)).filter((id) => id !== updated.id);
+                const order = pc().movements.map((item) => item.id);
+                const next = ids.find((id) => order.indexOf(id) > order.indexOf(updated.id)) || ids[0];
+                if (next) window.pcOpenMovement(next);
+            }
+            window.render?.();
+            if (receiptReadyForBackup) {
+                uploadPendingReceipts().catch((error) => console.warn('receipt backup after edit', error));
+            }
+        } finally {
+            d._savingEdit = false;
         }
     };
 
@@ -3805,8 +3909,16 @@ export function registerPettyCashGlobals() {
         const d = pc();
         const mov = d.movements.find(m => m.id === movId);
         if (!mov) return;
+        const period = d.periods.find(p => p.id === mov.periodId);
+        if (period?.status === 'cerrada') {
+            Modal.alert({ title: 'Periodo cerrado', message: 'No se pueden eliminar movimientos de un periodo cerrado.' });
+            return;
+        }
         const label = mov.type === 'gasto' ? (mov.paidTo || mov.description || 'gasto') : 'reposición';
-        const ok = await Modal.confirm({ title: '🗑️ Eliminar movimiento', message: `¿Eliminar "${label}" de ${rd(mov.amount)}?`, confirmText: 'Eliminar', cancelText: 'Cancelar', type: 'danger' });
+        const localWarn = mov.receiptStatus === 'local'
+            ? '\n\nAtención: la foto del comprobante aún NO se ha subido a la nube. Al borrar este registro perderás la única copia.'
+            : '';
+        const ok = await Modal.confirm({ title: '🗑️ Eliminar movimiento', message: `¿Eliminar "${label}" de ${rd(mov.amount)}?${localWarn}`, confirmText: 'Eliminar', cancelText: 'Cancelar', type: 'danger' });
         if (!ok) return;
         if (mov.receiptStatus) await discardMovementReceipt(movId);
         removeMovementDoc(movId, 'Movimiento eliminado');
@@ -3819,11 +3931,33 @@ export function registerPettyCashGlobals() {
     window.pcClosePeriod = async () => {
         const d = pc();
         const period = currentPeriod();
-        if (!period) return;
-        const r = resumenPeriodo(movementsOfPeriod(d.movements, period.id));
-        const contadoStr = await Modal.prompt({ title: '🔒 Cerrar periodo — conciliación', message: html`Saldo calculado: <b>${rd(r.saldo)}</b>. Ingresa el efectivo realmente contado (RD$):`, inputType: 'number', defaultValue: String(Math.max(0, r.saldo)), confirmText: 'Cerrar periodo', cancelText: 'Cancelar' });
+        if (!period || period.status === 'cerrada') return;
+        const periodMovs = movementsOfPeriod(d.movements, period.id);
+        const r = resumenPeriodo(periodMovs);
+        const pendingReview = periodMovs.filter(m => m.reviewPending).length;
+        const missingReceipts = periodMovs.filter(m => isMissingReceipt(m)).length;
+        const localUnsynced = periodMovs.filter(m => m.receiptStatus === 'local').length;
+        if (pendingReview || missingReceipts || localUnsynced) {
+            const notes = [];
+            if (pendingReview) notes.push(`• ${pendingReview} por revisar`);
+            if (missingReceipts) notes.push(`• ${missingReceipts} sin comprobante`);
+            if (localUnsynced) notes.push(`• ${localUnsynced} foto(s) sin subir a la nube`);
+            const ack = await Modal.confirm({
+                title: 'Pendientes antes de cerrar',
+                message: `Este periodo aún tiene:\n${notes.join('\n')}\n\nEl cierre es definitivo. ¿Continuar con el arqueo?`,
+                confirmText: 'Continuar',
+                cancelText: 'Volver',
+                type: 'danger'
+            });
+            if (!ack) return;
+        }
+        const contadoStr = await Modal.prompt({ title: '🔒 Cerrar periodo — conciliación', message: html`Saldo calculado: <b>${rd(r.saldo)}</b>. Ingresa el efectivo realmente contado (RD$):`, inputType: 'text', defaultValue: String(Math.max(0, r.saldo)), confirmText: 'Cerrar periodo', cancelText: 'Cancelar' });
         if (contadoStr === null) return;
-        const contado = round2(parseFloat(contadoStr) || 0);
+        const contado = parseMoneyInput(contadoStr, { allowZero: true });
+        if (contado === null) {
+            Modal.alert({ title: 'Efectivo inválido', message: 'Ingresa un monto contado válido mayor o igual a 0. El periodo no se cerró.' });
+            return;
+        }
         const diferencia = round2(contado - r.saldo);
         period.status = 'cerrada';
         period.saldoFinal = r.saldo;
