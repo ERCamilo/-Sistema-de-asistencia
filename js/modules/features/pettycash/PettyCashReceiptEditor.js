@@ -223,7 +223,7 @@ function fieldHTML(id, label, mov, { cerrada, span = '', type = null, mode = 'te
     const kind = type || (def.type === 'number' ? 'number' : def.type === 'date' ? 'date' : 'text');
     const extra = def.type === 'number' ? ' min="0" step="0.01" inputmode="decimal"' : (mode === 'numeric' ? ' inputmode="numeric"' : '');
     return `<div class="pcn-field ${span}">
-        <label class="pcn-label" for="${id}">${label}${low ? ' <span class="pcn-low" data-pcn-low title="El lector no está seguro de este dato"></span>' : ''}</label>
+        <label class="pcn-label" for="${id}">${label}${low ? ' <span class="pcn-low" data-pcn-low aria-hidden="true"></span> <span class="pcn-hint" style="display:inline;margin:0;font-weight:600;">Verificar</span>' : ''}</label>
         <input id="${id}" class="pcn-input${warn ? ' is-warn' : ''}" type="${kind}"${extra} ${cerrada ? 'disabled' : ''} value="${esc(value)}">
     </div>`;
 }

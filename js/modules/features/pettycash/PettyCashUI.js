@@ -1461,7 +1461,7 @@ export function PettyCashTab() {
         const period = proj ? currentPeriod() : null;
         const inner = period
             ? _periodPanel(period, top)
-            : `${top}${proj ? '<div style="color:#64748b;padding:20px 0;">Selecciona o crea un periodo de caja.</div>' : _emptyProjects(obra)}`;
+            : `${top}${proj ? '<div class="pcn-empty" data-pcn-empty style="display:flex;flex-direction:column;align-items:center;gap:12px;padding:28px 16px;border:1px dashed #2a3a56;border-radius:14px;color:#a4b1c7;text-align:center;"><div>Selecciona o crea un periodo de caja para empezar a registrar movimientos.</div><button type="button" style="min-height:44px;padding:0 20px;border:0;border-radius:12px;background:#06b6d4;color:#081a24;font-family:inherit;font-size:.9rem;font-weight:700;cursor:pointer;" data-app-fn="pcNewPeriod">+ Crear periodo</button></div>' : _emptyProjects(obra)}`;
         return `<div class="pc-wrap" style="max-width:1280px;margin:0 auto;padding:16px;color:#e2e8f0;">${inner}</div>`;
     }
     return `
@@ -1624,14 +1624,17 @@ function _compactTopbar(d, obra, proj) {
         ? `<button type="button" class="pcn-link" data-app-fn="pcToggleAllObras" data-petty-obra-filter>${d.showAllObras
             ? `Ver solo las cajas de ${esc(obraName(obra.obraId))}`
             : `Ver cajas de todas las obras (${view.hiddenCount} más)`}</button>` : '';
-    const iconBtn = (fn, title, icon) => `<button type="button" class="pcn-icon-btn pcn-icon-btn--sm" data-app-fn="${fn}" title="${title}" aria-label="${title}">${icon}</button>`;
+    const iconBtn = (fn, title, svg) => `<button type="button" class="pcn-icon-btn pcn-icon-btn--sm" data-app-fn="${fn}" title="${title}" aria-label="${title}">${svg}</button>`;
+    const svgEdit = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+    const svgFiscal = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M8 7h8M8 11h8M8 15h5"/></svg>';
+    const svgTrash = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>';
     return `<div class="pcn-topbar" data-pcn-topbar>
         <select class="pcn-select" data-ui-change="pcSelectProject" aria-label="Caja chica">
             <option value="">— Selecciona un proyecto —</option>${projectOptions}
         </select>
         ${proj ? `<select class="pcn-select pcn-select--period" data-pcn-period data-ui-change="pcSelectPeriod" aria-label="Periodo">${periodOptions}</select>
         <button type="button" class="pcn-link" data-app-fn="pcNewPeriod">+ Periodo</button>
-        ${iconBtn('pcEditProject', 'Renombrar proyecto', '✏️')}${iconBtn('pcEditProjectFiscal', 'Datos fiscales del proyecto', '🧾')}${iconBtn('pcDeleteProject', 'Eliminar proyecto', '🗑️')}` : ''}
+        ${iconBtn('pcEditProject', 'Renombrar proyecto', svgEdit)}${iconBtn('pcEditProjectFiscal', 'Datos fiscales del proyecto', svgFiscal)}${iconBtn('pcDeleteProject', 'Eliminar proyecto', svgTrash)}` : ''}
         <button type="button" class="pcn-link" data-app-fn="pcNewProject">+ Proyecto</button>
         ${scopeLink}
         ${_officialLinkDiagnostic(d, proj)}
@@ -1847,22 +1850,24 @@ function attentionQueueIds(period) {
 }
 
 function _periodHeaderHTML(period, cerrada) {
+    const svgEdit = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+    const svgTrash = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>';
     return `<div class="pcn-period-head" style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:8px;">
         <div>
-            <div style="font-weight:700;font-size:1.05rem;display:flex;align-items:center;gap:8px;">
-                ${esc(period.label)} ${cerrada ? '<span style="font-size:.7rem;color:#fbbf24;">🔒 cerrada</span>' : ''}
-                <button type="button" data-app-fn="pcEditPeriod" title="Editar nombre / fechas" style="background:transparent;border:none;color:#64748b;cursor:pointer;font-size:.85rem;">✏️</button>
-                <button type="button" data-app-fn="pcDeletePeriod" title="Eliminar periodo" style="background:transparent;border:none;color:#64748b;cursor:pointer;font-size:.85rem;">🗑️</button>
+            <div style="font-weight:700;font-size:1.05rem;display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
+                <span>${esc(period.label)}</span> ${cerrada ? '<span style="font-size:.75rem;color:#fbbf24;margin-left:4px;">Cerrada</span>' : ''}
+                <button type="button" data-app-fn="pcEditPeriod" title="Editar nombre / fechas" aria-label="Editar nombre y fechas del periodo" style="min-width:44px;min-height:44px;display:inline-flex;align-items:center;justify-content:center;background:transparent;border:none;color:#94a3b8;cursor:pointer;border-radius:8px;">${svgEdit}</button>
+                <button type="button" data-app-fn="pcDeletePeriod" title="Eliminar periodo" aria-label="Eliminar periodo" style="min-width:44px;min-height:44px;display:inline-flex;align-items:center;justify-content:center;background:transparent;border:none;color:#94a3b8;cursor:pointer;border-radius:8px;">${svgTrash}</button>
             </div>
-            <div style="font-size:.72rem;color:#64748b;margin-top:4px;">📅 Apertura: ${esc(formatPettyCashDate(period.openingDate))} · Cierre: ${esc(formatPettyCashDate(period.closingDate))}</div>
+            <div style="font-size:.75rem;color:#94a3b8;margin-top:2px;">Apertura: ${esc(formatPettyCashDate(period.openingDate))} · Cierre: ${esc(formatPettyCashDate(period.closingDate))}</div>
         </div>
     </div>`;
 }
 
 function _periodFooterHTML(cerrada) {
     return `<div style="margin-top:14px;display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;">
-        <button type="button" data-app-fn="pcExportExcel" style="background:#1e293b;border:1px solid #334155;color:#cbd5e1;border-radius:8px;padding:7px 12px;cursor:pointer;font-size:.85rem;">⬇️ Excel</button>
-        ${cerrada ? '' : '<button type="button" data-app-fn="pcClosePeriod" style="background:transparent;border:1px solid #475569;color:#cbd5e1;border-radius:8px;padding:7px 12px;cursor:pointer;font-size:.85rem;">🔒 Cerrar periodo</button>'}
+        <button type="button" data-app-fn="pcExportExcel" style="min-height:44px;background:#1e293b;border:1px solid #334155;color:#e2e8f0;border-radius:10px;padding:0 14px;cursor:pointer;font-size:.85rem;font-weight:600;">Excel</button>
+        ${cerrada ? '' : '<button type="button" data-app-fn="pcClosePeriod" style="min-height:44px;background:transparent;border:1px solid #475569;color:#e2e8f0;border-radius:10px;padding:0 14px;cursor:pointer;font-size:.85rem;font-weight:600;">Cerrar periodo</button>'}
     </div>`;
 }
 
@@ -2188,12 +2193,12 @@ function _movementSortControls(d, count, totalCount = count) {
         ? 'M12 4v14m0 0 5-5m-5 5-5-5'
         : 'M12 20V6m0 0 5 5m-5-5-5 5';
     return `<div style="display:flex;align-items:flex-end;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:0 0 10px;">
-        <div style="font-size:.72rem;color:#64748b;font-variant-numeric:tabular-nums;">${count === totalCount ? count : `${count} de ${totalCount}`} registro${totalCount === 1 ? '' : 's'}</div>
+        <div style="font-size:.75rem;color:#94a3b8;font-variant-numeric:tabular-nums;">${count === totalCount ? count : `${count} de ${totalCount}`} registro${totalCount === 1 ? '' : 's'}</div>
         <div style="display:flex;align-items:flex-end;gap:8px;flex:1;justify-content:flex-end;min-width:min(100%,280px);">
-            <label style="display:flex;flex-direction:column;gap:4px;flex:1;max-width:220px;font-size:.62rem;font-weight:800;letter-spacing:.05em;color:#64748b;">
+            <label style="display:flex;flex-direction:column;gap:4px;flex:1;max-width:220px;font-size:.72rem;font-weight:700;letter-spacing:.05em;color:#94a3b8;">
                 ORDENAR
                 <select aria-label="Ordenar registros" data-ui-change="pcSetMovementSort"
-                    style="width:100%;min-height:38px;background:#263244;color:#f8fafc;border:1px solid #475569;border-radius:8px;padding:7px 30px 7px 10px;font-size:.78rem;font-weight:700;">
+                    style="width:100%;min-height:44px;background:#263244;color:#f8fafc;border:1px solid #475569;border-radius:8px;padding:7px 30px 7px 10px;font-size:.82rem;font-weight:700;">
                     <option value="recordNumber" ${sort.field === 'recordNumber' ? 'selected' : ''}>Número de registro</option>
                     <option value="invoiceDate" ${sort.field === 'invoiceDate' ? 'selected' : ''}>Fecha de factura</option>
                     <option value="amount" ${sort.field === 'amount' ? 'selected' : ''}>Monto</option>
@@ -2201,7 +2206,7 @@ function _movementSortControls(d, count, totalCount = count) {
             </label>
             <button type="button" data-app-fn="pcToggleMovementSortDirection"
                 aria-label="Cambiar dirección del orden" title="Cambiar dirección del orden"
-                style="min-height:38px;background:#06b6d4;color:#06202a;border:none;border-radius:8px;padding:7px 11px;display:inline-flex;align-items:center;justify-content:center;gap:6px;font-size:.72rem;font-weight:850;white-space:nowrap;cursor:pointer;">
+                style="min-height:44px;background:#06b6d4;color:#06202a;border:none;border-radius:8px;padding:7px 12px;display:inline-flex;align-items:center;justify-content:center;gap:6px;font-size:.75rem;font-weight:850;white-space:nowrap;cursor:pointer;">
                 <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="${arrowPath}"/></svg>
                 ${directionLabel}
             </button>
