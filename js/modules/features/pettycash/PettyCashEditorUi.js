@@ -62,6 +62,12 @@ export function fitEditorScreen({ doc = document, win = window } = {}) {
     const el = doc.querySelector('[data-pcn-screen]');
     if (!el) return false;
     const wide = typeof win.matchMedia === 'function' && win.matchMedia('(min-width: 960px)').matches;
+    const side = doc.querySelector('[data-pcn-side]');
+    if (side) {
+        side.setAttribute('role', wide ? 'region' : 'dialog');
+        if (wide) side.removeAttribute('aria-modal');
+        else side.setAttribute('aria-modal', 'true');
+    }
     if (!wide) { el.style.height = ''; return false; }
     // Distancia al borde superior de la ventana cuando la página está arriba del todo.
     const top = el.getBoundingClientRect().top + (win.scrollY || 0);

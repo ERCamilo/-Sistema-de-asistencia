@@ -1,0 +1,114 @@
+/**
+ * Contratos de diseño UX/UI (Olas 1, 2 y 3) derivados de la auditoría Playwright + EGM.
+ * Verifica en fuente:
+ *   - Ola 1: 3 columnas solo en >= 1440px (o con menú colapsado a riel en >= 1280px),
+ *     sin scroll horizontal oculto en .pcn-deck-selectors, deck móvil compacto con
+ *     padding inferior seguro, y altura calc(100dvh - 92px) sin doble scroll vertical.
+ *   - Ola 2: wrap en .pcn-filters (sin scroll anidado), trash SVG en .pcn-del (no '✕'),
+ *     role="region" en escritorio, footer siempre con border-top y flex-wrap controlado,
+ *     campos fiscales sin recorte excesivo, y aclaración de pendientes en POR REVISAR.
+ *   - Ola 3: transiciones con prefers-reduced-motion, color-scheme: dark en inputs,
+ *     barra roja cuando saldo < 0, tokens alineados al shell, signo '− ' consistente,
+ *     pin de 32px en DesktopNav y atenuación de activo duplicado en .sidebar-frequent.
+ */
+const fs = require('fs');
+const path = require('path');
+
+const read = (rel) => fs.readFileSync(path.join(__dirname, '..', '..', rel), 'utf8');
+
+describe('UX/UI Polish — Ola 1 (Layout, overflow y scrolls)', () => {
+    const css = read('css/pettycash-screen.css');
+
+    test('la vista de 3 columnas se activa en >= 1440px o con menú compacto en >= 1280px', () => {
+        expect(css).toMatch(/@media\s*\(min-width:\s*1440px\)/);
+        expect(css).toMatch(/app-sidebar\[data-compact\]/);
+        expect(css).not.toMatch(/@media\s*\(min-width:\s*1280px\)\s*\{\s*\.pcn-work\s*\{[^}]*\}\s*\.pcn-side\s+\.pcn-body\s*\{\s*display:\s*grid;/);
+    });
+
+    test('la barra superior no oculta botones CRUD tras overflow-x: auto', () => {
+        const block = css.slice(css.indexOf('.pcn-deck-selectors {'), css.indexOf('.pcn-deck-selectors .pcn-page-title'));
+        expect(block).not.toMatch(/overflow-x:\s*auto/);
+        expect(block).toMatch(/flex-wrap:\s*wrap/);
+    });
+
+    test('la pantalla de escritorio descuenta la altura real de la cabecera (>= 92px) para evitar scroll fantasma', () => {
+        expect(css).toMatch(/height:\s*calc\(100dvh\s*-\s*9[0-9]px\)/);
+    });
+
+    test('en móvil el deck es compacto, oculta .pcn-period-head duplicado y reserva espacio inferior para nav', () => {
+        expect(css).toMatch(/@media\s*\(max-width:\s*959px\)/);
+        expect(css).toMatch(/\.pcn-deck-selectors\s+\.pcn-period-head/);
+        expect(css).toMatch(/padding-bottom:\s*1[3-6][0-9]px/);
+    });
+});
+
+describe('UX/UI Polish — Ola 2 (Claridad, Poka-Yoke, filtros y ARIA)', () => {
+    const css = read('css/pettycash-screen.css');
+    const screenJs = read('js/modules/features/pettycash/PettyCashScreen.js');
+    const editorUiJs = read('js/modules/features/pettycash/PettyCashEditorUi.js');
+
+    test('los filtros hacen wrap sin scroll horizontal anidado', () => {
+        const line = css.match(/\.pcn-filters\s*\{[^}]+\}/)?.[0] || '';
+        expect(line).toMatch(/flex-wrap:\s*wrap/);
+        expect(line).not.toMatch(/overflow-x:\s*auto/);
+    });
+
+    test('el botón eliminar de cada tarjeta usa icono de papelera SVG en vez de "✕"', () => {
+        expect(screenJs).toMatch(/class="pcn-del"[^>]*>.*<svg/s);
+        expect(screenJs).not.toMatch(/class="pcn-del"[^>]*>✕<\/button>/);
+    });
+
+    test('fitEditorScreen ajusta role="region" en escritorio y role="dialog" en móvil', () => {
+        expect(editorUiJs).toMatch(/setAttribute\('role',\s*wide\s*\?\s*'region'\s*:\s*'dialog'\)/);
+        expect(editorUiJs).toMatch(/aria-modal/);
+    });
+
+    test('.pcn-footer base tiene border-top y mantiene botones en una fila en escritorio', () => {
+        const base = css.match(/\.pcn-footer\s*\{[^}]+\}/)?.[0] || '';
+        expect(base).toMatch(/border-top:\s*1px solid var\(--pcn-line\)/);
+        expect(css).toMatch(/\.pcn-side\s+\.pcn-footer\s*\{[^}]*flex-wrap:\s*nowrap/);
+    });
+
+    test('el encabezado POR REVISAR aclara cuando incluye sin comprobante / otra empresa y el panel vacío suma atención real', () => {
+        expect(screenJs).toMatch(/counts\?\.respaldo/);
+        expect(screenJs).toMatch(/counts\?\.otra/);
+        expect(screenJs).toMatch(/data-pcn-section/);
+    });
+
+    test('en escritorio las columnas del formulario evitan truncar NCF y fecha', () => {
+        expect(css).toMatch(/\.pcn-grid\s*\{[^}]*minmax\(160px,\s*1fr\)/);
+    });
+});
+
+describe('UX/UI Polish — Ola 3 (Movimiento, coherencia visual, tokens y nits)', () => {
+    const css = read('css/pettycash-screen.css');
+    const navCss = read('css/sidebar-shell.css');
+    const screenJs = read('js/modules/features/pettycash/PettyCashScreen.js');
+
+    test('panel lateral y backdrop tienen transiciones suaves respetando prefers-reduced-motion', () => {
+        expect(css).toMatch(/@keyframes\s+pcnFadeIn/);
+        expect(css).toMatch(/@keyframes\s+pcnSheetUp/);
+        expect(css).toMatch(/prefers-reduced-motion:\s*reduce[^}]*\.pcn-side/);
+    });
+
+    test('los inputs declaran color-scheme: dark y --pcn-* mapea tokens del shell', () => {
+        const inputRule = css.match(/\.pcn-input\s*\{[^}]+\}/)?.[0] || '';
+        expect(inputRule).toMatch(/color-scheme:\s*dark/);
+        expect(css).toMatch(/--pcn-panel:\s*var\(--panel,/);
+        expect(css).toMatch(/--pcn-line:\s*var\(--border,/);
+    });
+
+    test('la barra de progreso cambia a rojo cuando saldo < 0', () => {
+        expect(screenJs).toMatch(/data-over="\$\{saldo < 0\}"/);
+        expect(css).toMatch(/\.pcn-track\[data-over="true"\]\s*>\s*span\s*\{[^}]*background:\s*var\(--pcn-bad\)/);
+    });
+
+    test('el saldo negativo usa signo "− " consistente antes de RD$', () => {
+        expect(screenJs).toMatch(/const rdSigned =/);
+    });
+
+    test('el pin del sidebar en escritorio mide 32px y atenúa el activo duplicado en Más usadas', () => {
+        expect(navCss).toMatch(/\.sidebar-pin\s*\{[^}]*width:\s*32px/);
+        expect(navCss).toMatch(/\.sidebar-frequent\s+\.sidebar-child\.active/);
+    });
+});

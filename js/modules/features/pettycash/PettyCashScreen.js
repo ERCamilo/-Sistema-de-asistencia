@@ -14,20 +14,25 @@ import { formatPettyCashRecordNumber } from './PettyCashRecordNumber.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const rd = (n) => 'RD$ ' + (Number(n) || 0).toLocaleString('es-DO', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const rdSigned = (n) => {
+    const v = Number(n) || 0;
+    return v < 0 ? '− ' + rd(Math.abs(v)) : rd(v);
+};
 
 const FILTERS = Object.freeze([['todos', 'Todos'], ['revisar', RECEIPT_STATES.revisar.label], ['respaldo', RECEIPT_STATES.respaldo.label],
     ['consumo', RECEIPT_STATES.consumo.label], ['otra', RECEIPT_STATES.otra.label], ['leida', RECEIPT_STATES.leida.label]]);
 const CAMERA_ICON = '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>';
+const TRASH_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v6M14 11v6"/></svg>';
 
 export function balanceCardHTML({ saldo = 0, reposiciones = 0, gastos = 0, reembolso = 0, projectTotal = null } = {}) {
     const used = reposiciones > 0 ? Math.min(100, Math.max(0, Math.round((gastos / reposiciones) * 100))) : 0;
     return `<section class="pcn-balance" data-pcn-balance>
         <div class="pcn-balance-label">Saldo disponible</div>
-        <div class="pcn-balance-value" data-pcn-saldo data-negative="${saldo < 0}">${rd(saldo)}</div>
-        <div class="pcn-track" role="progressbar" aria-label="Porcentaje del fondo gastado" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${used}"><span data-pcn-spent-bar style="width:${used}%"></span></div>
+        <div class="pcn-balance-value" data-pcn-saldo data-negative="${saldo < 0}">${rdSigned(saldo)}</div>
+        <div class="pcn-track" data-over="${saldo < 0}" role="progressbar" aria-label="Porcentaje del fondo gastado" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${used}"><span data-pcn-spent-bar style="width:${used}%"></span></div>
         <div class="pcn-balance-foot"><span>Fondo ${rd(reposiciones)}</span><span>Gastado ${rd(gastos)}</span></div>
         ${reembolso > 0 ? `<div class="pcn-balance-refund">Por reembolsar ${rd(reembolso)}</div>` : ''}
-        ${projectTotal === null || projectTotal === undefined ? '' : `<div class="pcn-balance-project" data-pcn-project-total data-negative="${projectTotal < 0}"><span>Saldo total del proyecto</span><b>${rd(projectTotal)}</b></div>`}
+        ${projectTotal === null || projectTotal === undefined ? '' : `<div class="pcn-balance-project" data-pcn-project-total data-negative="${projectTotal < 0}"><span>Saldo total del proyecto</span><b>${rdSigned(projectTotal)}</b></div>`}
     </section>`;
 }
 
@@ -50,7 +55,7 @@ export function movementCardHTML({ movement: m, key, duplicate }, { cerrada = fa
             </span>
         </button>
         ${duplicate ? `<button type="button" class="pcn-dup" data-app-fn="pcOpenDuplicateReference" data-arg="${esc(duplicate.referenceId)}" data-app-stop="1" title="${esc(duplicate.reason)}. Abrir registro de referencia.">⚠ ${dupLabel} ${esc(formatPettyCashRecordNumber(duplicate.referenceNumber))} · ${esc(duplicate.referencePeriodLabel)}</button>` : ''}
-        ${cerrada ? '' : `<button type="button" class="pcn-del" data-app-fn="pcDeleteMovement" data-arg="${esc(m.id)}" data-app-stop="1" aria-label="Eliminar">✕</button>`}
+        ${cerrada ? '' : `<button type="button" class="pcn-del" data-app-fn="pcDeleteMovement" data-arg="${esc(m.id)}" data-app-stop="1" aria-label="Eliminar" title="Eliminar registro">${TRASH_ICON}</button>`}
     </article>`;
 }
 
@@ -69,16 +74,20 @@ export function screenHTML(model) {
         ? `<label class="pcn-cta" data-pcn-cta>${CAMERA_ICON} Tomar foto de factura<input class="pcn-sr-only" type="file" accept="image/*" capture="environment" data-ui-change="pcCameraBatchPhoto"></label>`
         : `<button type="button" class="pcn-cta" data-pcn-cta data-app-fn="pcOpenCamera">${CAMERA_ICON} Tomar foto de factura</button>`;
     const groups = groupReviewFirst(items, { first: reviewFirst, filter });
+    const hasOtherAttention = (Number(counts?.respaldo) || 0) + (Number(counts?.otra) || 0) > 0;
     const list = groups.length
-        ? groups.map((g) => `${g.title ? `<h2 class="pcn-sec" data-pcn-section="${g.id}">${g.title} <b>${g.items.length}</b></h2>` : ''}
-            <div class="pcn-cards">${g.items.map((it) => movementCardHTML(it, { cerrada, selected: it.movement.id === selectedId })).join('')}</div>`).join('')
+        ? groups.map((g) => {
+            const secHint = g.id === 'review' && hasOtherAttention ? ' <small class="pcn-sec-hint">atención</small>' : '';
+            return `${g.title ? `<h2 class="pcn-sec" data-pcn-section="${g.id}">${g.title}${secHint} <b>${g.items.length}</b></h2>` : ''}
+            <div class="pcn-cards">${g.items.map((it) => movementCardHTML(it, { cerrada, selected: it.movement.id === selectedId })).join('')}</div>`;
+        }).join('')
         : `<div class="pcn-empty" data-pcn-empty>${filter !== 'todos' ? 'No hay registros con ese estado.' : 'Sin movimientos aún.'}</div>`;
-    const pendingCount = Number(counts?.revisar) || 0;
+    const pendingCount = (Number(counts?.revisar) || 0) + (Number(counts?.respaldo) || 0) + (Number(counts?.otra) || 0);
     const emptyPane = `<aside class="pcn-side pcn-side--empty" data-pcn-side-empty aria-label="Detalle del registro">
         <div class="pcn-empty-pane">
             <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 7h8M8 11h8M8 15h5"/></svg>
             <strong>Selecciona un registro</strong>
-            <p>${pendingCount > 0 ? `Tienes <b>${pendingCount}</b> ${pendingCount === 1 ? 'registro pendiente' : 'registros pendientes'} por revisar.` : 'Elige un movimiento de la lista para ver su factura y editar sus datos.'}</p>
+            <p>${pendingCount > 0 ? `Tienes <b>${pendingCount}</b> ${pendingCount === 1 ? 'registro pendiente' : 'registros pendientes'} por atender.` : 'Elige un movimiento de la lista para ver su factura y editar sus datos.'}</p>
         </div>
     </aside>`;
     return `<div class="pcn-screen" data-pcn-screen data-editing="${!!editing}">

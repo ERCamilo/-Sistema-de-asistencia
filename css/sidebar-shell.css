@@ -128,12 +128,13 @@ body.has-sidebar {
 .sidebar-frequent .sidebar-label { white-space:normal; overflow-wrap:normal; }
 .sidebar-shortcuts { flex:none; display:grid; gap:0; min-width:0; }
 .sidebar-shortcut-groups { display:grid; gap:10px; min-width:0; }
-.sidebar-shortcut-row { display:grid; grid-template-columns:minmax(0,1fr) 28px; align-items:center; gap:0; min-width:0; }
+.sidebar-shortcut-row { display:grid; grid-template-columns:minmax(0,1fr) 32px; align-items:center; gap:0; min-width:0; }
 .sidebar-shortcut-row:not(:has(.sidebar-pin)) { grid-template-columns:minmax(0,1fr); }
 .sidebar-shortcut-row > .sidebar-item { gap:5px; padding-inline:6px; font-size:12px; }
 .sidebar-shortcut-row .sidebar-label { white-space:normal; overflow-wrap:anywhere; }
 .sidebar-shortcut-row > .sidebar-item .sidebar-icon { width:19px; height:19px; }
-.sidebar-pin { width:28px; height:44px; display:grid; place-items:center; color:var(--text-dim); background:transparent; border:0; border-radius:11px; cursor:pointer; transition:color var(--dur-fast,160ms) ease,background var(--dur-fast,160ms) ease; }
+.sidebar-pin { width:32px; height:44px; display:grid; place-items:center; color:var(--text-dim); background:transparent; border:0; border-radius:11px; cursor:pointer; transition:color var(--dur-fast,160ms) ease,background var(--dur-fast,160ms) ease; }
+.sidebar-frequent .sidebar-child.active { background:transparent; box-shadow:none; color:var(--text); font-weight:600; }
 .sidebar-pin svg { width:13px; height:13px; opacity:.48; }
 .sidebar-shortcut-row:hover .sidebar-pin svg,.sidebar-pin:focus-visible svg { opacity:1; }
 .sidebar-pin[aria-pressed=true] { color:var(--accent); }
