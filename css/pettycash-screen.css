@@ -218,18 +218,137 @@ textarea.pcn-input { padding: 10px 12px; resize: vertical; }
     }
 }
 
-/* PC: lista a la izquierda y editor a la derecha. */
-@media (min-width: 960px) {
-    .pcn-screen[data-editing="true"] { display: grid; grid-template-columns: minmax(340px, 400px) minmax(0, 1fr); gap: 16px; align-items: start; }
-    .pcn-backdrop { display: none; }
-    .pcn-side { position: sticky; top: 8px; left: auto; right: auto; bottom: auto; z-index: auto; height: auto; max-height: calc(100vh - 16px);
-        border-radius: 14px; box-shadow: none; overflow: auto; background: transparent; }
-    .pcn-side .pcn-editor { flex: none; border: 1px solid var(--pcn-accent); border-radius: 14px; }
-    .pcn-side .pcn-body { overflow: visible; }
+/* Estructura base móvil (flujo vertical idéntico al original). */
+.pcn-deck, .pcn-deck-top, .pcn-deck-selectors, .pcn-deck-actions, .pcn-work {
+    display: flex; flex-direction: column; gap: 12px; min-width: 0;
 }
-/* Pantalla ancha con el editor angosto (una sola columna): la foto se queda fija arriba al desplazar. */
+.pcn-side--empty { display: none; }
+.pcn-empty-pane {
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+    max-width: 360px; padding: 28px; text-align: center; color: var(--pcn-dim);
+}
+.pcn-empty-pane strong { font-size: 1.05rem; color: var(--pcn-text); }
+.pcn-empty-pane p { margin: 0; font-size: .88rem; line-height: 1.45; }
+
+/* PC estilo Gmail (>= 960px): barra y KPIs arriba, lista | detalle debajo sin doble scroll. */
 @media (min-width: 960px) {
+    .pc-wrap:has([data-pcn-screen]) {
+        max-width: none !important;
+        padding: 8px 14px 10px !important;
+    }
+    .pcn-screen {
+        display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 8px;
+        height: calc(100dvh - 64px); min-height: 460px; overflow: hidden;
+    }
+    .pcn-deck { gap: 6px; }
+    .pcn-deck-top {
+        flex-direction: row; align-items: center; justify-content: space-between;
+        gap: 10px; flex-wrap: nowrap;
+    }
+    .pcn-deck-selectors {
+        flex: 1 1 auto; min-width: 0;
+        flex-direction: row; align-items: center; gap: 10px; flex-wrap: nowrap;
+        overflow-x: auto; scrollbar-width: none;
+    }
+    .pcn-deck-selectors::-webkit-scrollbar { display: none; }
+    .pcn-deck-selectors .pcn-page-title {
+        flex: 0 0 auto; font-size: .98rem; white-space: nowrap; gap: 6px;
+    }
+    .pcn-deck-selectors .pcn-topbar {
+        flex: 1 1 auto; min-width: 0; margin-bottom: 0;
+        flex-wrap: nowrap; gap: 4px; align-items: center;
+    }
+    .pcn-deck-selectors .pcn-select { flex: 0 1 180px; min-width: 120px; max-width: 240px; }
+    .pcn-deck-selectors .pcn-select--period { flex: 0 0 auto; min-width: 152px; max-width: 190px; }
+    .pcn-deck-selectors .pcn-link {
+        flex: 0 0 auto; white-space: nowrap; font-size: .78rem; padding: 0 6px;
+    }
+    .pcn-deck-selectors .pcn-icon-btn--sm { flex: 0 0 auto; width: 40px; height: 40px; }
+    .pcn-deck-selectors .pcn-period-head,
+    .pcn-deck-selectors .r07-recon-hint,
+    .pcn-deck-selectors .r07-recon-section-head { display: none !important; }
+    .pcn-deck-actions {
+        flex: 0 0 auto; flex-direction: row; align-items: center; gap: 6px;
+    }
+    .pcn-deck-actions .pcn-cta {
+        width: auto; min-height: 44px; padding: 0 14px; border-radius: 12px;
+        font-size: .85rem; white-space: nowrap; box-shadow: none;
+    }
+    .pcn-deck-actions .pcn-actions { flex-wrap: nowrap; gap: 6px; }
+    .pcn-deck-actions .pcn-ghost {
+        flex: 0 0 auto; min-height: 44px; padding: 0 11px; border-radius: 10px;
+        font-size: .8rem; white-space: nowrap;
+    }
+    /* Franja compacta de KPIs en 1 sola línea */
+    .pcn-deck .pcn-balance {
+        display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px;
+        padding: 6px 12px; border-radius: 10px;
+    }
+    .pcn-deck .pcn-balance-label { font-size: .72rem; white-space: nowrap; }
+    .pcn-deck .pcn-balance-value { font-size: 1.05rem; margin-top: 0; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .pcn-deck .pcn-track { flex: 1 1 90px; max-width: 160px; margin: 0; height: 6px; }
+    .pcn-deck .pcn-balance-foot { display: inline-flex; gap: 12px; white-space: nowrap; font-size: .76rem; }
+    .pcn-deck .pcn-balance-refund { margin-top: 0; font-size: .76rem; white-space: nowrap; }
+    .pcn-deck .pcn-balance-project {
+        margin-top: 0; margin-left: auto; padding-top: 0; padding-left: 12px;
+        border-top: 0; border-left: 1px solid var(--pcn-line); white-space: nowrap; font-size: .76rem;
+    }
+
+    .pcn-work {
+        display: grid; grid-template-columns: minmax(320px, 380px) minmax(0, 1fr);
+        gap: 12px; min-height: 0; overflow: hidden;
+    }
+    .pcn-list-pane {
+        height: 100%; min-height: 0; overflow-y: auto; padding-right: 6px;
+        scrollbar-width: thin; overscroll-behavior: contain;
+    }
+    .pcn-backdrop { display: none; }
+    .pcn-side {
+        position: static; left: auto; right: auto; bottom: auto; z-index: auto;
+        height: 100%; max-height: none; overflow: hidden;
+        display: flex; flex-direction: column;
+        border-radius: 14px; box-shadow: none; background: transparent;
+    }
+    .pcn-side--empty {
+        display: flex; align-items: center; justify-content: center;
+        border: 1px dashed var(--pcn-line); background: rgba(19, 29, 46, .45);
+    }
+    .pcn-side .pcn-editor {
+        flex: 1 1 0; min-height: 0; margin: 0;
+        border: 1px solid var(--pcn-line); border-radius: 14px;
+        display: flex; flex-direction: column; overflow: hidden;
+    }
+    .pcn-side .pcn-head { flex: 0 0 auto; }
+    .pcn-side .pcn-body {
+        flex: 1 1 0; min-height: 0; overflow-y: auto;
+        scrollbar-width: thin; overscroll-behavior: contain;
+    }
     .pcn-view { position: sticky; top: 0; z-index: 2; }
+}
+
+/* Escritorio ancho (>= 1280px): 3 columnas — Lista | Foto fija | Datos (scroll único). */
+@media (min-width: 1280px) {
+    .pcn-work { grid-template-columns: minmax(320px, 370px) minmax(0, 1fr); }
+    .pcn-side .pcn-body {
+        display: grid; grid-template-columns: minmax(340px, 47%) minmax(0, 1fr);
+        overflow: hidden;
+    }
+    .pcn-side .pcn-view {
+        position: static; height: 100%; min-height: 0; overflow: hidden;
+        max-width: none; align-self: stretch;
+        border-right: 1px solid var(--pcn-line);
+    }
+    .pcn-side .pcn-winwrap { flex: 1 1 0; min-height: 0; }
+    .pcn-side .pcn-win { flex: 1 1 0; height: auto; min-height: 0; }
+    .pcn-side .pcn-form {
+        height: 100%; min-height: 0; overflow-y: auto;
+        scrollbar-width: thin; overscroll-behavior: contain;
+        display: flex; flex-direction: column;
+    }
+    .pcn-side .pcn-footer {
+        flex: 0 0 auto; position: sticky; bottom: 0;
+        margin-top: auto; border-top: 1px solid var(--pcn-line);
+    }
 }
 
 /* ── Barra superior de una línea ─────────────────────────────────────────── */
@@ -246,13 +365,6 @@ textarea.pcn-input { padding: 10px 12px; resize: vertical; }
 .pcn-balance-project[data-negative="true"] b { color: #f87171; }
 .pcn-view > .pcn-fold + .pcn-fold { margin-top: 0; }
 
-/* PC con el editor abierto: la lista y el detalle se desplazan por separado. */
-@media (min-width: 960px) {
-    .pcn-screen[data-editing="true"] { overflow: hidden; }
-    .pcn-screen[data-editing="true"] > .pcn-main { height: 100%; overflow-y: auto; padding-right: 6px; scrollbar-width: thin; overscroll-behavior: contain; }
-    .pcn-screen[data-editing="true"] > .pcn-side { position: static; height: 100%; max-height: none; overflow-y: auto; scrollbar-width: thin; overscroll-behavior: contain; }
-}
-
 /* ── Marcar la posición de un dato ───────────────────────────────────────── */
 .pcn-stage[data-edit] { cursor: crosshair; }
 .pcn-stage[data-edit="adjust"] .pcn-box { pointer-events: auto; cursor: move; }
@@ -265,11 +377,6 @@ textarea.pcn-input { padding: 10px 12px; resize: vertical; }
 .pcn-page-title { display: flex; align-items: center; gap: 8px; font-size: 1.15rem; font-weight: 700; color: #f4f6fa; }
 .pcn-main > .pcn-topbar { margin-bottom: 0; }
 .pcn-period-head { margin-top: -2px; }
-@media (min-width: 960px) {
-    /* Con el editor abierto, la columna de la lista es angosta: caja arriba y periodo debajo. */
-    .pcn-screen[data-editing="true"] .pcn-select { flex: 1 1 100%; }
-    .pcn-screen[data-editing="true"] .pcn-select--period { flex: 1 1 120px; }
-}
 
 /* Editor de esquinas (PettyCashCornerEditor.js): capa a pantalla completa para enderezar la factura. */
 .pcc { position: fixed; inset: 0; z-index: 3100; display: flex; flex-direction: column; background: #070d17; color: #f4f6fa;

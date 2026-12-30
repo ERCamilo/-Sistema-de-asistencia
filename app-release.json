@@ -1,6 +1,15 @@
 {
-  "version": "1.7.245",
+  "version": "1.7.246",
   "changelog": [
+    {
+      "version": "1.7.246",
+      "date": "2026-12-30",
+      "title": "Caja chica de escritorio estilo Gmail en 3 columnas",
+      "items": [
+        "Reorganiza Caja chica en escritorio con barra de selectores/acciones y franja compacta de KPIs arriba, y debajo paneles a altura fija sin doble scroll: Lista | Foto fija | Datos (scroll único) en pantallas ≥ 1280px.",
+        "Mantiene el diseño móvil sin cambios y agrega un panel derecho de estado vacío con pendientes cuando no hay un registro abierto."
+      ]
+    },
     {
       "version": "1.7.245",
       "date": "2026-12-30",
@@ -914,17 +923,6 @@
         "Abre el nuevo modal de Voz desde General para configurar reconocimiento y captura.",
         "Consulta, agrega, edita y elimina pronunciaciones de cada empleado.",
         "Escucha y gestiona las grabaciones de esta obra sin modificar sus préstamos."
-      ]
-    },
-    {
-      "version": "1.7.109",
-      "date": "2026-10-24",
-      "title": "Sincronización de obras más segura",
-      "items": [
-        "Evita mezclar obras al cambiar de cuenta o cerrar sesión.",
-        "Protege las horas editadas y los ajustes de nómina frente a respuestas atrasadas.",
-        "Mantiene la selección de obra y bloquea la sincronización durante una restauración pendiente.",
-        "Evita que una escritura antigua sobrescriba cambios más recientes de otro dispositivo."
       ]
     }
   ]

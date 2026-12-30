@@ -73,29 +73,45 @@ export function screenHTML(model) {
         ? groups.map((g) => `${g.title ? `<h2 class="pcn-sec" data-pcn-section="${g.id}">${g.title} <b>${g.items.length}</b></h2>` : ''}
             <div class="pcn-cards">${g.items.map((it) => movementCardHTML(it, { cerrada, selected: it.movement.id === selectedId })).join('')}</div>`).join('')
         : `<div class="pcn-empty" data-pcn-empty>${filter !== 'todos' ? 'No hay registros con ese estado.' : 'Sin movimientos aún.'}</div>`;
-    return `<div class="pcn-screen" data-pcn-screen data-editing="${!!editing}">
-        <div class="pcn-main">
-            ${slots.top || ''}
-            ${balanceCardHTML(summary)}
-            ${cerrada ? '' : `${cta}
-            <div class="pcn-actions" data-pcn-actions>
-                <button type="button" class="pcn-ghost" data-app-fn="pcOpenForm" data-arg="gasto">Gasto manual</button>
-                <button type="button" class="pcn-ghost" data-app-fn="pcOpenForm" data-arg="reposicion">Reposición</button>
-                <button type="button" class="pcn-ghost" data-app-fn="pcOpenReceiptSourcePicker">Archivos</button>
-            </div>`}
-            ${slots.before || ''}
-            <button type="button" class="pcn-switch" data-pcn-review-first role="switch" aria-checked="${!!reviewFirst}" data-app-fn="pcToggleReviewFirst">
-                <span class="pcn-switch-track"><i></i></span>Mostrar primero los registros en revisión
-            </button>
-            ${slots.search || ''}
-            <div class="pcn-filters">${FILTERS.map(([k, label]) =>
-                `<button type="button" class="pcn-filter" data-pcn-filter data-app-fn="pcFilterState" data-arg="${k}" aria-pressed="${k === filter}">${label} <b>${counts?.[k] ?? 0}</b></button>`).join('')}</div>
-            ${slots.sort || ''}
-            ${list}
-            ${hasMore ? `<div class="pcn-more"><button type="button" class="pcn-ghost" data-app-fn="pcLoadMoreMovements">${esc(moreLabel)}</button></div>` : ''}
-            ${slots.after || ''}
+    const pendingCount = Number(counts?.revisar) || 0;
+    const emptyPane = `<aside class="pcn-side pcn-side--empty" data-pcn-side-empty aria-label="Detalle del registro">
+        <div class="pcn-empty-pane">
+            <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 7h8M8 11h8M8 15h5"/></svg>
+            <strong>Selecciona un registro</strong>
+            <p>${pendingCount > 0 ? `Tienes <b>${pendingCount}</b> ${pendingCount === 1 ? 'registro pendiente' : 'registros pendientes'} por revisar.` : 'Elige un movimiento de la lista para ver su factura y editar sus datos.'}</p>
         </div>
-        ${editing ? `<div class="pcn-backdrop" data-pcn-backdrop data-app-fn="pcCancelMovementEdit" aria-hidden="true"></div>
-        <aside class="pcn-side" data-pcn-side role="dialog" aria-modal="true" aria-label="Editor de registro">${editorHTML || ''}</aside>` : ''}
+    </aside>`;
+    return `<div class="pcn-screen" data-pcn-screen data-editing="${!!editing}">
+        <header class="pcn-deck" data-pcn-deck>
+            <div class="pcn-deck-top">
+                <div class="pcn-deck-selectors">${slots.top || ''}</div>
+                ${cerrada ? '' : `<div class="pcn-deck-actions">
+                    ${cta}
+                    <div class="pcn-actions" data-pcn-actions>
+                        <button type="button" class="pcn-ghost" data-app-fn="pcOpenForm" data-arg="gasto">Gasto manual</button>
+                        <button type="button" class="pcn-ghost" data-app-fn="pcOpenForm" data-arg="reposicion">Reposición</button>
+                        <button type="button" class="pcn-ghost" data-app-fn="pcOpenReceiptSourcePicker">Archivos</button>
+                    </div>
+                </div>`}
+            </div>
+            ${balanceCardHTML(summary)}
+        </header>
+        <div class="pcn-work" data-pcn-work>
+            <div class="pcn-main pcn-list-pane">
+                ${slots.before || ''}
+                <button type="button" class="pcn-switch" data-pcn-review-first role="switch" aria-checked="${!!reviewFirst}" data-app-fn="pcToggleReviewFirst">
+                    <span class="pcn-switch-track"><i></i></span>Mostrar primero los registros en revisión
+                </button>
+                ${slots.search || ''}
+                <div class="pcn-filters">${FILTERS.map(([k, label]) =>
+                    `<button type="button" class="pcn-filter" data-pcn-filter data-app-fn="pcFilterState" data-arg="${k}" aria-pressed="${k === filter}">${label} <b>${counts?.[k] ?? 0}</b></button>`).join('')}</div>
+                ${slots.sort || ''}
+                ${list}
+                ${hasMore ? `<div class="pcn-more"><button type="button" class="pcn-ghost" data-app-fn="pcLoadMoreMovements">${esc(moreLabel)}</button></div>` : ''}
+                ${slots.after || ''}
+            </div>
+            ${editing ? `<div class="pcn-backdrop" data-pcn-backdrop data-app-fn="pcCancelMovementEdit" aria-hidden="true"></div>
+            <aside class="pcn-side" data-pcn-side role="dialog" aria-modal="true" aria-label="Editor de registro">${editorHTML || ''}</aside>` : emptyPane}
+        </div>
     </div>`;
 }

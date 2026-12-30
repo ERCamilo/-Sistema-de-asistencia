@@ -205,12 +205,14 @@ describe('barra superior compacta', () => {
     });
 });
 
-describe('encabezado en la columna izquierda', () => {
-    test('con caja y periodo, el título, la barra de caja y el periodo van dentro de la pantalla, antes del saldo', () => {
+describe('encabezado en la barra superior compartida', () => {
+    test('con caja y periodo, el título, la barra de caja y el periodo van en el deck superior antes del saldo', () => {
         seed(); paint();
-        const main = document.querySelector('[data-pcn-screen] .pcn-main');
-        const order = [...main.children].map((el) => (el.matches('.pcn-page-title') ? 'title' : el.hasAttribute('data-pcn-topbar') ? 'topbar' : el.matches('.pcn-period-head') ? 'period' : el.hasAttribute('data-pcn-balance') ? 'balance' : '?'));
-        expect(order.slice(0, 4)).toEqual(['title', 'topbar', 'period', 'balance']);
+        const deck = document.querySelector('[data-pcn-screen] [data-pcn-deck]');
+        const selectors = deck.querySelector('.pcn-deck-selectors');
+        const order = [...selectors.children].map((el) => (el.matches('.pcn-page-title') ? 'title' : el.hasAttribute('data-pcn-topbar') ? 'topbar' : el.matches('.pcn-period-head') ? 'period' : '?'));
+        expect(order.slice(0, 3)).toEqual(['title', 'topbar', 'period']);
+        expect(deck.querySelector('[data-pcn-balance]')).not.toBeNull();
         expect(document.querySelector('.pc-wrap > .pcn-page-title')).toBeNull();
     });
     test('los botones de periodo (Excel, Cerrar periodo) siguen al final de la columna', () => {
@@ -223,10 +225,10 @@ describe('encabezado en la columna izquierda', () => {
         expect(document.querySelector('[data-pcn-screen]')).toBeNull();
         expect(document.querySelector('[data-pcn-topbar]')).not.toBeNull();
     });
-    test('con el editor abierto el encabezado sigue en la columna de la lista, no encima del editor', async () => {
+    test('con el editor abierto el encabezado sigue en el deck superior, no encima del editor', async () => {
         seed(); paint();
         window.pcOpenMovement('g2'); await flush();
-        expect(document.querySelector('[data-pcn-screen] .pcn-main [data-pcn-topbar]')).not.toBeNull();
+        expect(document.querySelector('[data-pcn-screen] [data-pcn-deck] [data-pcn-topbar]')).not.toBeNull();
         expect(document.querySelector('[data-pcn-side] [data-pcn-topbar]')).toBeNull();
     });
 });
