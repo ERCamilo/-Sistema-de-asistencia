@@ -347,7 +347,8 @@ export async function resolvePettyCashBackupChoice({
  * @param {object} options
  * @param {object} options.state - Estado en memoria (`settings`, `positions`, `employees`, `leaders`, `attendance`, `tempAssignments`, `dayHoursConfig`).
  * @param {() => Promise<Array>} [options.readAttendanceRecords] - Lector durable completo de attendance (sin filtro de fecha/obra).
- * @param {() => object} [options.readMemoryAttendance] - Asistencia viva tras las lecturas asíncronas.
+ * @param {() => object} [options.readMemoryAttendance] - Asistencia viva (solo si no se inyecta readMemoryState).
+ * @param {() => object} [options.readMemoryState] - Estado vivo completo tras las lecturas asíncronas.
  * @param {() => Promise<Array>} options.readPayrollClosures - Lector durable de cierres de nómina.
  * @param {() => Promise<object|null>} [options.readPettyCash] - Lector durable de caja chica.
  * @param {(snapshot: object) => object|null} [options.sanitizePettyCash] - Saneador opcional de caja chica.
@@ -363,6 +364,7 @@ export async function buildUnifiedBackupSnapshot({
     readPayrollClosures,
     readAttendanceRecords = null,
     readMemoryAttendance = null,
+    readMemoryState = null,
     assertCurrent = () => {},
     readPettyCash = null,
     sanitizePettyCash = (v) => v,
@@ -406,12 +408,29 @@ export async function buildUnifiedBackupSnapshot({
     }
 
     assertCurrent();
-    let attendance = state?.attendance && typeof state.attendance === 'object' ? state.attendance : {};
+    let records, attendanceRead = false;
     if (typeof readAttendanceRecords === 'function') {
         try {
-            const records = await readAttendanceRecords();
-            assertCurrent();
-            attendance = mergeBackupAttendance(readMemoryAttendance?.() || attendance, records);
+            records = await readAttendanceRecords();
+            attendanceRead = true;
+        } catch (error) {
+            failures.push({ store: 'attendance', message: getErrorMessage(error) });
+            warnings.push('attendance-read-failed');
+        }
+    }
+    assertCurrent();
+
+    // A normal edit may replace state arrays during a durable read without
+    // changing dataset generation. Capture the entire live memory together,
+    // not a roster from before the await and attendance from afterwards.
+    const memory = readMemoryState?.() || state;
+    let attendance = memory?.attendance && typeof memory.attendance === 'object' ? memory.attendance : {};
+    if (attendanceRead) {
+        try {
+            attendance = mergeBackupAttendance(
+                typeof readMemoryState === 'function' ? attendance : (readMemoryAttendance?.() || attendance),
+                records
+            );
         } catch (error) {
             failures.push({ store: 'attendance', message: getErrorMessage(error) });
             warnings.push('attendance-read-failed');
@@ -419,22 +438,25 @@ export async function buildUnifiedBackupSnapshot({
     }
 
     assertCurrent();
-    const settings = state?.settings && typeof state.settings === 'object' ? state.settings : {};
+    const settings = memory?.settings && typeof memory.settings === 'object' ? memory.settings : {};
+    // Detach the JSON data before another await (project catalogue/coverage):
+    // later in-place edits cannot alter records or the manifest's counts.
+    const data = JSON.parse(JSON.stringify({
+        payrollClosures,
+        settings,
+        positions: Array.isArray(memory?.positions) ? memory.positions : [],
+        employees: Array.isArray(memory?.employees) ? memory.employees : [],
+        leaders: Array.isArray(memory?.leaders) ? memory.leaders : [],
+        attendance,
+        tempAssignments: Array.isArray(memory?.tempAssignments) ? memory.tempAssignments : [],
+        dayHoursConfig: memory?.dayHoursConfig && typeof memory.dayHoursConfig === 'object' ? memory.dayHoursConfig : {},
+        ...(pettyCashBackup ? { pettyCash: pettyCashBackup } : {})
+    }));
     const exportData = {
         version: UNIFIED_BACKUP_VERSION,
         exportDate: exportedAt,
-        companyName: settings.companyName || '',
-        data: {
-            payrollClosures,
-            settings,
-            positions: Array.isArray(state?.positions) ? state.positions : [],
-            employees: Array.isArray(state?.employees) ? state.employees : [],
-            leaders: Array.isArray(state?.leaders) ? state.leaders : [],
-            attendance,
-            tempAssignments: Array.isArray(state?.tempAssignments) ? state.tempAssignments : [],
-            dayHoursConfig: state?.dayHoursConfig && typeof state.dayHoursConfig === 'object' ? state.dayHoursConfig : {},
-            ...(pettyCashBackup ? { pettyCash: pettyCashBackup } : {})
-        }
+        companyName: data.settings.companyName || '',
+        data
     };
 
     if (typeof attachPettyCashCoverage === 'function') {

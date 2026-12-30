@@ -6201,7 +6201,7 @@ window.downloadBackupNow = async function (options = {}) {
             state,
             assertCurrent,
             readAttendanceRecords: () => indexedDBService.getAll('attendance'),
-            readMemoryAttendance: () => state.attendance,
+            readMemoryState: () => state,
             readPayrollClosures: () => readPayrollClosuresForBackup(indexedDBService),
             readPettyCash: () => PettyCashStore.loadLocal(),
             sanitizePettyCash: sanitizePettyCashForSnapshot,
@@ -6536,9 +6536,9 @@ async function maybeAttachProjectBackup(exportData) {
     try { defaultId = localStorage.getItem('asistencia_default_project_id'); } catch (_) { /* stay null */ }
     try { activeId = localStorage.getItem('asistencia_active_project_id'); } catch (_) { /* stay null */ }
     const manifest = buildProjectBackupManifest({
-        employees: state.employees,
-        positions: state.positions,
-        leaders: state.leaders,
+        employees: exportData.data.employees,
+        positions: exportData.data.positions,
+        leaders: exportData.data.leaders,
         attendance: exportData.data.attendance,
         projects: projectsForBackup,
         projectPayrollConfigs: configsForBackup,
@@ -6659,18 +6659,9 @@ window.exportData = async function (options = {}) {
         assertCurrent();
         const buildSnapshot = () => buildUnifiedBackupSnapshot({
             // Contrato base: settings: state.settings, pettyCash y delega superficie Multiobra al helper.
-            state: {
-                settings: state.settings,
-                positions: state.positions,
-                employees: state.employees,
-                leaders: state.leaders,
-                attendance: state.attendance,
-                tempAssignments: state.tempAssignments || [],
-                dayHoursConfig: state.dayHoursConfig || {}
-            },
             assertCurrent,
             readAttendanceRecords: () => indexedDBService.getAll('attendance'),
-            readMemoryAttendance: () => state.attendance,
+            readMemoryState: () => state,
             readPayrollClosures: () => readPayrollClosuresForBackup(indexedDBService),
             // 💵 M3: lee la verdad durable de pettyCash desde PettyCashStore (no de state.pettyCash)
             readPettyCash: () => PettyCashStore.loadLocal(),
