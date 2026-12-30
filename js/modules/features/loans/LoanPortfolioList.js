@@ -118,12 +118,32 @@ export function groupLoansByDay(items = [], { excludeRefinanced = false } = {}) 
     for (const day of days) {
         let group = monthMap.get(day.monthKey);
         if (!group) {
-            group = { monthKey: day.monthKey, label: monthLabel(day.monthKey), days: [] };
+            group = {
+                monthKey: day.monthKey,
+                label: monthLabel(day.monthKey),
+                days: [],
+                employees: new Set(),
+                loanCount: 0,
+                totalPrincipal: 0,
+                totalInterest: 0
+            };
             monthMap.set(day.monthKey, group);
         }
         group.days.push(day);
+        for (const empId of day.employees) group.employees.add(empId);
+        group.loanCount += day.loanCount;
+        group.totalPrincipal = round2(group.totalPrincipal + day.totalPrincipal);
+        group.totalInterest = round2(group.totalInterest + day.totalInterest);
     }
-    return [...monthMap.values()];
+    return [...monthMap.values()].map(g => ({
+        monthKey: g.monthKey,
+        label: g.label,
+        days: g.days,
+        employeeCount: g.employees.size,
+        loanCount: g.loanCount,
+        totalPrincipal: g.totalPrincipal,
+        totalInterest: g.totalInterest
+    }));
 }
 
 /** Fecha inicial, último refinanciamiento y última modificación de un grupo de préstamos. */
@@ -264,7 +284,10 @@ export function PortfolioDayList(items, { months: precomputedMonths = null, sear
     return `<div class="lp-days">
         ${months.map(month => `
         <section class="lp-month-group" aria-label="${escapeAttr(month.label)}">
-            <h3 class="lp-month-stick">${escapeHTML(month.label)}</h3>
+            <div class="lp-month-stick">
+                <h3 class="lp-month-stick__title">${escapeHTML(month.label)}</h3>
+                <span class="lp-month-stick__tot" aria-label="Total del mes"><b>${formatCurrency(month.totalPrincipal)}</b>${month.totalInterest > 0 ? `<small>+ ${formatCurrency(month.totalInterest)} int.</small>` : ''}</span>
+            </div>
             ${renderListHeader('day')}
             ${month.days.map(day => {
                 const isOpen = Boolean(openDays[day.dayKey]);
@@ -280,7 +303,7 @@ export function PortfolioDayList(items, { months: precomputedMonths = null, sear
                 return `<div class="lp-day${isOpen ? ' is-open' : ''}${hasRefi && !excludeRefinanced ? ' is-refinanced' : ''}">
                     <button type="button" class="lp-day__head" data-app-fn="lpToggleDay" data-arg="${escapeAttr(day.dayKey)}" aria-expanded="${isOpen}"${isOpen ? ` aria-controls="${escapeAttr(bodyId)}"` : ''}>
                         <span class="lp-day__date"><b>${escapeHTML(day.dayNum)}</b>${day.weekday ? `<small>${escapeHTML(day.weekday)}</small>` : ''}</span>
-                        <span class="lp-day__cell" data-label="Empleados">${pl(day.employeeCount, 'empleado')}</span>
+                        <span class="lp-day__cell lp-day__cell--emps" data-label="Empleados">${pl(day.employeeCount, 'empleado')}</span>
                         <span class="lp-day__cell" data-label="Préstamos">${pl(day.loanCount, 'préstamo')}</span>
                         <span class="lp-day__cell is-r" data-label="Monto">${formatCurrency(day.totalPrincipal)}</span>
                         <span class="lp-day__cell is-r lp-day__int" data-label="Interés"><b>${formatCurrency(day.totalInterest)}</b>${refiMark}</span>

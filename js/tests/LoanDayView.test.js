@@ -218,5 +218,28 @@ describe('Endgame Ronda 1 — TDD (Rojo -> Fix -> Verde)', () => {
         expect(openHtml).toMatch(/<button type="button" class="lp-emp/);
         expect(openHtml).not.toMatch(/<div class="lp-emp[^"]*" role="button"/);
     });
+
+    test('la barra sticky de mes muestra el total del mes y el día abierto marca empleados para resalte amarillo', () => {
+        const sample = [
+            makeItem({ id: 'm1', empId: 'e1', name: 'Ana', number: '10', principal: 1000, interestRate: 10, startDate: '2026-12-03' }),
+            makeItem({ id: 'm2', empId: 'e2', name: 'Luis', number: '12', principal: 2000, interestRate: 10, startDate: '2026-12-04', refiAmount: 50 })
+        ];
+        const all = groupLoansByDay(sample, { excludeRefinanced: false })[0];
+        expect(all.totalPrincipal).toBe(3000);
+        expect(all.totalInterest).toBe(350);
+        expect(all.employeeCount).toBe(2);
+        expect(all.loanCount).toBe(2);
+
+        const filtered = groupLoansByDay(sample, { excludeRefinanced: true })[0];
+        expect(filtered.totalPrincipal).toBe(1000);
+        expect(filtered.totalInterest).toBe(100);
+
+        const html = PortfolioDayList(sample, { openDays: { '2026-12-04': true }, excludeRefinanced: false });
+        expect(html).toContain('lp-month-stick__tot');
+        expect(html).toContain('$3,000.00');
+        expect(html).toContain('+$350.00'.replace('+', '+ '));
+        expect(html).toContain('lp-day is-open is-refinanced');
+        expect(html).toContain('lp-day__cell--emps');
+    });
 });
 

@@ -1,6 +1,16 @@
 {
-  "version": "1.7.248",
+  "version": "1.7.249",
   "changelog": [
+    {
+      "version": "1.7.249",
+      "date": "2026-12-30",
+      "title": "Total del mes, día fijo al bajar y resalte amarillo en vista Por día",
+      "items": [
+        "Muestra el total del mes (capital e interés proyectado, respetando el filtro de refinanciados) en la parte derecha de la barra fija de mes y año.",
+        "Mantiene fijo el encabezado del día desplegado justo debajo de la barra del mes para saber siempre qué día estás viendo al hacer scroll.",
+        "Resalta el día abierto con una raya amarilla a la derecha y en amarillo el número del día y el conteo de empleados (conservando la raya morada a la izquierda cuando tiene refinanciamiento)."
+      ]
+    },
     {
       "version": "1.7.248",
       "date": "2026-12-30",
@@ -912,16 +922,6 @@
         "Las posiciones mencionadas ayudan a ordenar empleados con nombres parecidos, incluyendo posiciones secundarias.",
         "Los conflictos entre nombre, número y posición requieren selección; puedes ignorar una pista equivocada.",
         "Cambiar de empleado conserva el monto, la tasa, las fechas y la nota del préstamo."
-      ]
-    },
-    {
-      "version": "1.7.114",
-      "date": "2026-10-27",
-      "title": "Actualiza cuando estés listo",
-      "items": [
-        "La nueva versión se prepara en segundo plano y espera tu confirmación para guardar y reiniciar.",
-        "Si la descarga se interrumpe, puedes reintentar o recargar sin quedar esperando indefinidamente.",
-        "Reparar interfaz renueva los archivos de la aplicación y conserva tus datos, fotos y comprobantes."
       ]
     }
   ]
