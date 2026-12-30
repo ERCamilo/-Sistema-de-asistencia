@@ -230,6 +230,8 @@ export function laVoiceChangeEmployee() {
     laClose(); context.changeEmployee?.();
 }
 export function laClose() {
+    isImeComposing = false;
+    imePendingPatch = false;
     persistVoicePaymentDraft();
     voicePaymentContext = null;
     update(view => { view.modal = null; });
@@ -280,6 +282,8 @@ export function laOpen(type, loanId = null) {
             : { type, amount: Math.max(suggestedAgreementMinimum(emp), 100), startPayDate: future[1]?.payDate || future[0]?.payDate || '', interestMode: AGREEMENT_INTEREST.NONE, rate: 5, onNewLoan: AGREEMENT_NEW_LOANS.INCLUDE, note: '' };
     }
     if (modal) {
+        isImeComposing = false;
+        imePendingPatch = false;
         if (!ui().modal) lastFocusedBeforeModal = typeof document !== 'undefined' ? document.activeElement : null;
         ensureModalKeyHandler();
         update(view => { view.modal = modal; view.ask = null; });
@@ -289,41 +293,94 @@ export function laOpen(type, loanId = null) {
 
 const NUMERIC = new Set(['amount', 'rate', 'count', 'freq']);
 
+let isImeComposing = false;
+let imePendingPatch = false;
+
+function focusSelectorOf(el) {
+    if (!el) return null;
+    if (el.id) return { id: el.id };
+    const fn = el.getAttribute?.('data-app-fn');
+    if (!fn) return null;
+    const arg = el.getAttribute('data-arg');
+    const arg2 = el.getAttribute('data-arg2');
+    return { fn, arg, arg2 };
+}
+
+function findFocusTarget(container, desc) {
+    if (!container || !desc) return null;
+    if (desc.id) {
+        const byId = document.getElementById(desc.id);
+        return byId && container.contains(byId) ? byId : null;
+    }
+    const candidates = container.querySelectorAll('[data-app-fn]');
+    for (const el of candidates) {
+        if (el.getAttribute('data-app-fn') === desc.fn &&
+            el.getAttribute('data-arg') === desc.arg &&
+            el.getAttribute('data-arg2') === desc.arg2) {
+            return el;
+        }
+    }
+    return null;
+}
+
+function bindImeListeners() {
+    if (typeof document === 'undefined' || globalThis.__loansImeBound) return;
+    globalThis.__loansImeBound = true;
+    document.addEventListener('compositionstart', (event) => {
+        if (event.target?.closest?.('.la-ov')) isImeComposing = true;
+    });
+    document.addEventListener('compositionend', () => {
+        if (!isImeComposing) return;
+        isImeComposing = false;
+        if (imePendingPatch) {
+            imePendingPatch = false;
+            patchAccountModal();
+        }
+    });
+}
+
 function patchAccountModal() {
     if (typeof document === 'undefined') return false;
+    bindImeListeners();
     const overlay = document.querySelector('.la-ov');
+    const mdEl = overlay?.querySelector?.('.la-md');
     const emp = selectedEmployee();
     const modal = ui().modal;
-    if (!overlay || !emp || !modal) return false;
+    if (!overlay || !mdEl || !emp || !modal) return false;
     const active = document.activeElement;
-    const focusId = active && overlay.contains(active) ? active.id : null;
+    const focusDesc = active && mdEl.contains(active) ? focusSelectorOf(active) : null;
     const selStart = active && typeof active.selectionStart === 'number' ? active.selectionStart : null;
     const selEnd = active && typeof active.selectionEnd === 'number' ? active.selectionEnd : null;
-    const bodyEl = overlay.querySelector('.la-md__b');
-    const scrollTop = bodyEl ? bodyEl.scrollTop : 0;
+    const overlayScrollTop = overlay.scrollTop || 0;
+    const bodyEl = mdEl.querySelector('.la-md__b');
+    const bodyScrollTop = bodyEl ? bodyEl.scrollTop : 0;
 
     const template = document.createElement('template');
     template.innerHTML = renderAccountModal(emp, modal).trim();
     const nextOverlay = template.content.firstElementChild;
-    if (!nextOverlay) return false;
-    overlay.replaceWith(nextOverlay);
+    const nextMd = nextOverlay?.querySelector?.('.la-md');
+    if (!nextOverlay || !nextMd) return false;
+    overlay.className = nextOverlay.className;
+    mdEl.className = nextMd.className;
+    mdEl.innerHTML = nextMd.innerHTML;
 
-    const nextBody = nextOverlay.querySelector('.la-md__b');
-    if (nextBody && scrollTop) nextBody.scrollTop = scrollTop;
-    if (focusId) {
-        const nextFocus = document.getElementById(focusId);
-        if (nextFocus && typeof nextFocus.focus === 'function') {
-            nextFocus.focus();
-            if (selStart !== null && typeof nextFocus.setSelectionRange === 'function') {
-                try { nextFocus.setSelectionRange(selStart, selEnd ?? selStart); } catch (_) { /* input type does not support selection */ }
-            }
+    overlay.scrollTop = overlayScrollTop;
+    const nextBody = mdEl.querySelector('.la-md__b');
+    if (nextBody && bodyScrollTop) nextBody.scrollTop = bodyScrollTop;
+    const nextFocus = findFocusTarget(mdEl, focusDesc);
+    if (nextFocus && typeof nextFocus.focus === 'function') {
+        try { nextFocus.focus({ preventScroll: true }); } catch (_) { nextFocus.focus(); }
+        if (selStart !== null && typeof nextFocus.setSelectionRange === 'function') {
+            try { nextFocus.setSelectionRange(selStart, selEnd ?? selStart); } catch (_) { /* input type does not support selection */ }
         }
     }
     return true;
 }
 
-/** Cambia un campo de la ventana y vuelve a calcular (parchea solo el modal si está montado). */
+/** Cambia un campo de la ventana y vuelve a calcular (parchea solo el contenido de .la-md). */
 export function laField(field, value) {
+    if (!ui().modal) return;
+    bindImeListeners();
     update(view => {
         if (!view.modal) return;
         let next = value;
@@ -336,6 +393,11 @@ export function laField(field, value) {
             view.modal.sel = sel;
         }
     }, { redraw: false });
+    if (isImeComposing) {
+        imePendingPatch = true;
+        persistVoicePaymentDraft();
+        return;
+    }
     if (!patchAccountModal()) render();
     persistVoicePaymentDraft();
 }

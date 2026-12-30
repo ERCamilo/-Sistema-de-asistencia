@@ -89,7 +89,7 @@ function renderChart(days, selected, scope) {
     const max = Math.max(...days.map(day => day.result), 1);
     const unit = max > 100000 ? 50000 : max > 20000 ? 10000 : max > 5000 ? 2000 : 1000;
     const top = Math.ceil(max / unit) * unit;
-    const x = iso => P.l + (W - P.l - P.r) * (t1 === t0 ? 0.5 : (tsByDate.get(iso) - t0) / (t1 - t0));
+    const x = iso => P.l + (W - P.l - P.r) * (t1 === t0 ? 0.5 : ((tsByDate.get(iso) ?? Date.parse(iso)) - t0) / (t1 - t0));
     const y = value => P.t + (H - P.t - P.b) * (1 - value / top);
     const path = key => days.map((day, i) => (i
         ? `H${x(day.date).toFixed(1)} V${y(key(day)).toFixed(1)}`
@@ -107,10 +107,10 @@ function renderChart(days, selected, scope) {
         .map(day => { const p = parts(day.date); return `<text x="${x(day.date)}" y="${H - 6}" text-anchor="middle" class="loan-history-chart__label">${MONTHS[p.m - 1]}${narrow ? '' : ` ${p.y}`}</text>`; })
         .join('');
     const markStep = days.length > 90 ? Math.ceil(days.length / 60) : 1;
-    const markDays = markStep === 1 ? days : days.filter((day, i) => i === 0 || i === days.length - 1 || i % markStep === 0 || day === selected);
+    const markDays = markStep === 1 ? days : days.filter((day, i) => i === 0 || i === days.length - 1 || i % markStep === 0 || day.date === selected.date);
     const marks = markDays.map(day => {
         const kind = dominantKind(day);
-        const isSelected = day === selected;
+        const isSelected = day.date === selected.date;
         return `
             <g class="loan-history-chart__mark ${KINDS[kind].css}" data-app-fn="selectLoanHistoryDate" data-arg="${escapeAttr(scope)}" data-arg2="${day.date}" role="button" tabindex="-1" aria-label="${shortDate(day.date)}">
                 <circle cx="${x(day.date)}" cy="${y(day.result)}" r="11" class="loan-history-chart__hit"/>
@@ -369,7 +369,7 @@ function renderLoanHistoryBalanceDetails(capitalAfter, selected) {
 let _flowCache = { key: null, value: null };
 
 function getMemoizedFlows(employees, kind, from, today, payPeriod, totalBucket, totalSelected) {
-    const ppKey = payPeriod ? `${payPeriod.periodLength || ''}|${payPeriod.startDate || ''}|${payPeriod.payDay || ''}|${payPeriod.frequency || ''}` : '';
+    const ppKey = payPeriod ? `${payPeriod.periodLength || ''}|${payPeriod.periodStart || ''}|${payPeriod.payDay || ''}` : '';
     const key = `${loanDataKey(employees)}|${kind}|${from}|${today}|${totalSelected ? `${totalBucket.start}..${totalBucket.end}` : 'range'}|${ppKey}`;
     if (_flowCache.key === key) return _flowCache.value;
     const periodBuckets = buildFlowBuckets(kind, { from, to: today, payPeriod });

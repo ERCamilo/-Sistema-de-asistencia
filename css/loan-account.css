@@ -389,7 +389,7 @@
 @media (max-width: 620px) { .lp-adv { grid-template-columns: 1fr; } }
 .lp-emps { background: var(--lp-surface); border: 1px solid var(--lp-line); border-radius: 12px; overflow: hidden; }
 .lp-emp { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-top: 1px solid var(--lp-line); cursor: pointer; color: var(--lp-text); }
-.lp-emps > .lp-emp { content-visibility: auto; contain-intrinsic-size: 56px; }
+.lp-emps > .lp-emp { content-visibility: auto; contain-intrinsic-block-size: auto 56px; }
 .lp-emp:first-child { border-top: 0; }
 .lp-emp:hover, .lp-emp:focus-visible { background: var(--lp-surface-2); }
 .lp-emp:focus-visible { outline: 2px solid var(--accent, #1fb6ff); outline-offset: -2px; }

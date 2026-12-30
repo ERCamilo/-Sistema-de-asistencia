@@ -498,7 +498,7 @@ describe('Seguridad, teclado y exportación (revisión Goldfish)', () => {
         if (prevConfirm) window.showConfirm = prevConfirm;
     });
 
-    test('laField parchea solo el modal .la-ov y conserva el foco sin reconstruir la ficha de fondo (R.4)', () => {
+    test('laField parchea solo el contenido interno de .la-md sin reemplazar .la-ov/.la-md ni perder foco (R.4)', () => {
         const emp = { id: 'patch-test', name: 'Persona Patch', number: '903', loans: [] };
         loan(emp, 1000, '2026-09-01', { number: 1, dueDate: '2026-10-03' });
         state.employees = [emp];
@@ -507,14 +507,60 @@ describe('Seguridad, teclado y exportación (revisión Goldfish)', () => {
         const body = html();
 
         const bgNode = body.querySelector('.la-hub');
+        const ovNode = body.querySelector('.la-ov');
+        const mdNode = body.querySelector('.la-md');
         const amountInput = body.querySelector('#la-amount');
         amountInput.focus();
 
         laField('amount', '250');
 
         expect(body.querySelector('.la-hub')).toBe(bgNode);
+        expect(body.querySelector('.la-ov')).toBe(ovNode);
+        expect(body.querySelector('.la-md')).toBe(mdNode);
         expect(body.querySelector('#la-amount').value).toBe('250');
         expect(document.activeElement.id).toBe('la-amount');
+    });
+
+    test('laField restaura el foco en botones sin id (.la-chips / .la-seg) y no redibuja cuando no hay modal', () => {
+        const emp = { id: 'patch-chip-test', name: 'Persona Chip', number: '904', loans: [] };
+        loan(emp, 1000, '2026-09-01', { number: 1, dueDate: '2026-10-03' });
+        state.employees = [emp];
+        selectLoansEmployee(emp.id);
+        laOpen('pay');
+        const body = html();
+
+        const chipBtn = body.querySelector('.la-chips button[data-app-fn="laField"][data-arg="amount"]');
+        expect(chipBtn).toBeTruthy();
+        chipBtn.focus();
+        laField('amount', chipBtn.getAttribute('data-arg2'));
+        expect(document.activeElement?.getAttribute('data-app-fn')).toBe('laField');
+        expect(document.activeElement?.getAttribute('data-arg')).toBe('amount');
+        expect(document.activeElement?.getAttribute('data-arg2')).toBe(chipBtn.getAttribute('data-arg2'));
+
+        laClose();
+        state.loansLedger.account.modal = null;
+        const sentinel = document.createElement('div');
+        sentinel.id = 'sentinel-no-modal';
+        body.appendChild(sentinel);
+        laField('amount', '123');
+        expect(body.querySelector('#sentinel-no-modal')).toBe(sentinel);
+        sentinel.remove();
+    });
+
+    test('laField espera a compositionend cuando hay composición IME activa', () => {
+        const emp = { id: 'ime-test', name: 'Persona IME', number: '905', loans: [] };
+        loan(emp, 1000, '2026-09-01', { number: 1, dueDate: '2026-10-03' });
+        state.employees = [emp];
+        selectLoansEmployee(emp.id);
+        laOpen('edit', emp.loans[0].id);
+        const body = html();
+        const reasonInput = body.querySelector('#la-reason');
+        reasonInput.focus();
+        reasonInput.dispatchEvent(new Event('compositionstart', { bubbles: true }));
+        laField('reason', 'Correcci');
+        expect(body.querySelector('#la-reason')).toBe(reasonInput);
+        reasonInput.dispatchEvent(new Event('compositionend', { bubbles: true }));
+        expect(body.querySelector('#la-reason').value).toBe('Correcci');
     });
 });
 
