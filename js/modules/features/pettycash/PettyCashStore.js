@@ -20,7 +20,7 @@ import { PettyCashPersistenceMetrics } from './PettyCashPersistenceMetrics.js';
 import { createCrossTabLock } from '../../services/CrossTabLock.js';
 import { normalizeOfficialProjectId } from './PettyCashOfficialLink.js';
 import { isDetachedRestoreSyncBlocked } from '../../services/DetachedRestoreGuard.js';
-import { captureOutboxDataset, canDrainOwner, financialStamp, ownerStamp } from '../../services/OutboxOwner.js';
+import { captureOutboxDataset, captureLocalRestoreIdentity, canDrainOwner, financialStamp, ownerStamp } from '../../services/OutboxOwner.js';
 import { getLocalOwnerUid } from '../../services/LocalDataOwner.js';
 
 const STORE = { projects: 'pettyCashProjects', periods: 'pettyCashPeriods', movements: 'pettyCashMovements' };
@@ -633,12 +633,16 @@ export const PettyCashStore = {
 
     /** Explicit local backup restore, never remote authority. Merge runs inside the
      * same transaction as the main dataset; no session or cloud write is required. */
-    prepareLocalRestore(pettyCash, { retainLocal = false } = {}) {
+    prepareLocalRestore(pettyCash, { retainLocal = false, isDatasetCurrent = () => true } = {}) {
         const expectedUid = ownerStamp().ownerUid ?? null;
+        const identity = captureLocalRestoreIdentity();
         return {
             data: pettyCash,
+            isCurrent: () => identity.isCurrent() && isDatasetCurrent(),
+            subscribe: identity.subscribe,
+            canEnqueue: () => identity.isCurrent() && cashSessionActive(expectedUid),
             merge: (col, local, queued) => mergeCashSnapshot(
-                col, pettyCash[col], { retainLocal }, expectedUid, local, queued
+                col, pettyCash[col].filter(item => item?.id), { retainLocal }, expectedUid, local, queued
             )
         };
     },
@@ -864,13 +868,16 @@ export const PettyCashStore = {
      *
      * @returns {Promise<{queued: number, skipped: number}>}
      */
-    async enqueueRestored(pettyCash, { mode = 'merge', now = Date.now(), awaitFlush = false } = {}) {
+    async enqueueRestored(pettyCash, { mode = 'merge', now = Date.now(), awaitFlush = false, isCurrent = null } = {}) {
+        const assertCurrent = () => { if (isCurrent && !isCurrent()) throw new Error('Cambió la cuenta durante la restauración de Caja Chica'); };
+        assertCurrent();
         const ownerUid = resolveOwnerUid();
         const result = { queued: 0, skipped: 0 };
         if (!pettyCash || typeof pettyCash !== 'object') return result;
         const replace = mode === 'replace';
         const source = replace ? RESTORE_SOURCE.REPLACE : RESTORE_SOURCE.MERGE;
         const outbox = (await indexedDBService.getAll(OUTBOX)) || [];
+        assertCurrent();
         const queuedIds = new Set(outbox
             .filter((entry) => ['pending', 'dead'].includes(entry?.status) && matchesOwner(entry, ownerUid))
             .map((entry) => `${entry.col}\u0000${entry.id}`));
@@ -884,7 +891,9 @@ export const PettyCashStore = {
                     continue;
                 }
                 const item = replace ? { ...original, updatedAt: now } : { ...original };
+                assertCurrent();
                 if (replace) await indexedDBService.update(STORE[col], item);
+                assertCurrent();
                 await indexedDBService.update(OUTBOX, {
                     op: 'save', col, id: item.id, data: item, source,
                     ownerUid,

@@ -1241,6 +1241,8 @@ export class IndexedDBService {
         const ownStores = ['employees', 'positions', 'leaders', 'attendance', 'settings', 'sync_queue']
             .filter(name => this.db.objectStoreNames.contains(name));
         const cashRestore = options.pettyCashRestore;
+        const staleRestore = () => Object.assign(new Error('Cambió la cuenta o los datos durante la restauración local'), { code: 'stale-session' });
+        if (cashRestore && !cashRestore.isCurrent()) throw staleRestore();
         const pettyCash = cashRestore?.data ?? (Object.prototype.hasOwnProperty.call(options, 'pettyCash')
             ? options.pettyCash : state?.pettyCash);
         const pettyCashStores = ['pettyCashProjects', 'pettyCashPeriods', 'pettyCashMovements'];
@@ -1315,14 +1317,30 @@ export class IndexedDBService {
             const tx = this.db.transaction(transactionStores, 'readwrite');
             let operationError = null;
             let settled = false;
+            const abortStale = () => {
+                operationError = staleRestore();
+                try { tx.abort(); } catch (_) { /* already completing */ }
+            };
+            const unsubscribe = cashRestore?.subscribe(abortStale) || (() => {});
+            const assertCurrent = () => {
+                if (cashRestore && !cashRestore.isCurrent()) throw staleRestore();
+            };
+            const guardRequest = req => {
+                if (cashRestore) req.addEventListener('success', () => {
+                    if (!cashRestore.isCurrent()) abortStale();
+                }, { once: true });
+                return req;
+            };
             const fail = () => {
                 if (settled) return;
                 settled = true;
+                unsubscribe();
                 reject(operationError || tx.error || new Error('Atomic full-state replacement failed'));
             };
             tx.oncomplete = () => {
                 if (settled) return;
                 settled = true;
+                unsubscribe();
                 stats.employees = empMap.size;
                 stats.positions = (state.positions || []).length;
                 stats.leaders = leaderMap.size;
@@ -1343,19 +1361,21 @@ export class IndexedDBService {
             tx.onerror = fail;
             tx.onabort = fail;
             try {
-                storesToReplace.filter(name => !cashRestore || !cashStores.includes(name)).forEach(name => tx.objectStore(name).clear());
+                assertCurrent();
+                storesToReplace.filter(name => !cashRestore || !cashStores.includes(name)).forEach(name => guardRequest(tx.objectStore(name).clear()));
                 const putAll = (storeName, records) => {
                     if (!storesToReplace.includes(storeName)) return;
                     const store = tx.objectStore(storeName);
-                    records.forEach(record => store.put(this._serializeForIDB(record)));
+                    records.forEach(record => guardRequest(store.put(this._serializeForIDB(record))));
                 };
                 for (const closure of payrollClosures) {
                     const store = tx.objectStore('payrollClosures');
-                    const request = store.get(closure.id);
+                    const request = guardRequest(store.get(closure.id));
                     request.onsuccess = () => {
                         try {
+                            assertCurrent();
                             const merged = resolveRestoredPayrollClosure(request.result, closure);
-                            if (merged.write) store.put(this._serializeForIDB(merged.value));
+                            if (merged.write) guardRequest(store.put(this._serializeForIDB(merged.value)));
                         } catch (error) {
                             operationError = error;
                             try { tx.abort(); } catch (_) { fail(); }
@@ -1368,34 +1388,37 @@ export class IndexedDBService {
                 putAll('attendance', attendance);
                 if (attendance.length === 0 && storesToReplace.includes('attendance')) {
                     const store = tx.objectStore('attendance');
-                    store.put({ key: '__full_replace_write_probe__' });
-                    store.delete('__full_replace_write_probe__');
+                    guardRequest(store.put({ key: '__full_replace_write_probe__' }));
+                    guardRequest(store.delete('__full_replace_write_probe__'));
                 }
                 if (storesToReplace.includes('settings')) {
                     const store = tx.objectStore('settings');
-                    if (state.settings) store.put(this._serializeForIDB({ ...state.settings, key: 'app' }));
+                    if (state.settings) guardRequest(store.put(this._serializeForIDB({ ...state.settings, key: 'app' })));
                     if (protectedKeys.size > 0) {
-                        store.put(this._serializeForIDB({
+                        guardRequest(store.put(this._serializeForIDB({
                             key: ATTENDANCE_RECOVERY_PROTECTION_KEY,
                             version: 1,
                             source: 'full-import',
                             createdAt: Number(options.recoveryProtectionCreatedAt) || Date.now(),
                             recordKeys: [...protectedKeys]
-                        }));
+                        })));
                     }
                 }
                 if (cashRestore) {
-                    const queued = tx.objectStore('pettyCashOutbox').getAll();
+                    const queued = guardRequest(tx.objectStore('pettyCashOutbox').getAll());
                     queued.onsuccess = () => {
                         try {
+                            assertCurrent();
                             for (const [index, col] of ['projects', 'periods', 'movements'].entries()) {
                                 const name = pettyCashStores[index];
                                 const store = tx.objectStore(name);
-                                const local = store.getAll();
+                                const local = guardRequest(store.getAll());
                                 local.onsuccess = () => {
                                     try {
+                                        assertCurrent();
                                         const merged = cashRestore.merge(col, local.result, queued.result);
-                                        store.clear();
+                                        assertCurrent();
+                                        guardRequest(store.clear());
                                         putAll(name, merged);
                                     } catch (error) {
                                         operationError = error;

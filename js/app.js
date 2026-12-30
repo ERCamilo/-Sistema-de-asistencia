@@ -3,7 +3,7 @@ import { openFirebaseDiagnostics } from './modules/features/diagnostics/Firebase
 import { downloadFirestoreTracking, firestoreTracker } from './modules/services/diagnostics/FirestoreTracking.js';
 import { startAppUpdates } from './modules/ui/AppUpdates.js';
 import { readPayrollClosuresForBackup, payrollClosureRestoreOptions } from './modules/features/payroll/PayrollClosureBackup.js';
-import { beginFullImportIsolation, endFullImportIsolation, resumeSuspendedSaveOptions, beginLocalDataWipe, isLocalDataWipeInProgress } from './modules/services/PersistenceService.js';
+import { beginFullImportIsolation, endFullImportIsolation, resumeSuspendedSaveOptions, beginLocalDataWipe, isLocalDataWipeInProgress, stampDatasetEpochOptions } from './modules/services/PersistenceService.js';
 import { installCrossTabDatasetGuard } from './modules/services/CrossTabDatasetGuard.js';
 import FirebaseService from './modules/services/FirebaseService.js';
 import { saveApplicationData, saveToIndexedDB, loadApplicationData, validateDataIntegrity, prepareDataForNewAccount, createAutoBackup, restoreAutoBackup, sanitizePositions, purgeMergedPositionsFromLocalStore, loadDemoDataIntoDB, drainMainSyncOutboxUntilEmpty, retryFailedCloudSync, ensureAttendanceRange } from './modules/services/PersistenceService.js';
@@ -6732,7 +6732,7 @@ window.createFirebaseSnapshot = async function (type = 'auto', reason = null) {
  * 🛠️ Aplica los datos de un backup al estado actual y guarda localmente
  */
 async function applyBackupData(importedData, { pettyCashCloud = 'none', onProjectChoiceRetry = null } = {}) {
-    let previous = null, suspendedSaveOptions = null, isolationActive = false, durableCommitted = false;
+    let previous = null, suspendedSaveOptions = null, isolationActive = false, durableCommitted = false, pettyCashRestore = null;
     try {
         const data = importedData.data;
         const closureOptions = payrollClosureRestoreOptions(data);
@@ -6740,14 +6740,24 @@ async function applyBackupData(importedData, { pettyCashCloud = 'none', onProjec
             ? preparePettyCashBackupForRestore(data.pettyCash) : null;
         const coverageMode = data.pettyCashCoverage?.mode || null;
         const partialCoverage = Boolean(coverageMode && coverageMode !== 'verified-complete');
-        const pettyCashRestore = preparedPettyCash
-            ? PettyCashStore.prepareLocalRestore(preparedPettyCash.pettyCash, { retainLocal: partialCoverage }) : null;
+        const restoreEpoch = stampDatasetEpochOptions({});
+        pettyCashRestore = preparedPettyCash
+            ? PettyCashStore.prepareLocalRestore(preparedPettyCash.pettyCash, {
+                retainLocal: partialCoverage,
+                isDatasetCurrent: () => restoreEpoch.__datasetEpochRef.value === restoreEpoch.__datasetEpoch
+            }) : null;
+        const assertRestoreCurrent = () => {
+            if (pettyCashRestore && !pettyCashRestore.isCurrent()) {
+                throw new Error('Cambió la cuenta o los datos antes de restaurar Caja Chica');
+            }
+        };
         // Obras: mismo preflight que FULL, antes de tocar nada. Adopta el
         // catálogo y la config de nómina del respaldo y asigna los datos sin
         // obra; sin esto la config se perdía y los projectId del respaldo
         // quedaban huérfanos en un dispositivo que no conocía la obra.
         const previousProjectPointers = readRestoreProjectPointers();
         const projects = await prepareRestoreProjectSurface(data);
+        assertRestoreCurrent();
         suspendedSaveOptions = beginFullImportIsolation();
         isolationActive = true;
         previous = { settings: state.settings, employees: state.employees, positions: state.positions,
@@ -6791,6 +6801,7 @@ async function applyBackupData(importedData, { pettyCashCloud = 'none', onProjec
             ? { clearFirst: true, ...closureOptions, projectSurface: projects, entityScope: projects.incomingScope }
             : { clearFirst: true, ...closureOptions };
         // Explicitly exclude any stale UI cache when the backup has no cash surface.
+        assertRestoreCurrent();
         if (!await saveToIndexedDB({ ...saveOptions, pettyCash: null, pettyCashRestore })) {
             throw new Error('No se pudo restaurar el respaldo; se conservaron los datos anteriores.');
         }
@@ -6814,7 +6825,12 @@ async function applyBackupData(importedData, { pettyCashCloud = 'none', onProjec
                     ? 'merge'
                     : pettyCashCloud;
                 if (effectivePettyCashCloud === 'merge' || effectivePettyCashCloud === 'replace') {
-                    await PettyCashStore.enqueueRestored(preparedPettyCash.pettyCash, { mode: effectivePettyCashCloud });
+                    // Our durable commit advances the epoch exactly once. An
+                    // intervening replacement or auth transition forbids queuing.
+                    const isCurrent = () => pettyCashRestore.canEnqueue()
+                        && restoreEpoch.__datasetEpochRef.value === restoreEpoch.__datasetEpoch + 1;
+                    if (!isCurrent()) throw new Error('La sesión cambió antes de sincronizar Caja Chica');
+                    await PettyCashStore.enqueueRestored(preparedPettyCash.pettyCash, { mode: effectivePettyCashCloud, isCurrent });
                 }
                 if (pettyCashCloud === 'replace' && partialCoverage) {
                     pettyCashRestoreWarning = 'Respaldo parcial de Caja Chica: se aplicó en modo fusión para proteger periodos no incluidos.';
@@ -6836,14 +6852,15 @@ async function applyBackupData(importedData, { pettyCashCloud = 'none', onProjec
 
         return true;
     } catch (error) {
-        if (!durableCommitted && previous) {
+        const stillCurrent = !pettyCashRestore || pettyCashRestore.isCurrent();
+        if (!durableCommitted && previous && stillCurrent) {
             stateManager.batchSetState(() => Object.assign(stateManager.getState(), previous));
             invalidateAllStats();
             buildAttendanceIndex();
             render();
         }
         if (isolationActive) endFullImportIsolation({ commit: false });
-        if (!durableCommitted) resumeSuspendedSaveOptions(suspendedSaveOptions);
+        if (!durableCommitted && stillCurrent) resumeSuspendedSaveOptions(suspendedSaveOptions);
         if (handleRestoreProjectChoiceRequired(error, onProjectChoiceRetry)) {
             showNotification('Hay datos sin obra asignada. Elige una obra para continuar la restauración.', 'warning');
             return false;

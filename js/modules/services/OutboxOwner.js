@@ -9,6 +9,36 @@ let interrupted = null;
 let explicitLogout = false;
 let datasetGeneration = 0;
 
+// A local file restore is explicit and also allowed on a clean detached device.
+const localRestoreWatchers = new Set();
+function notifyLocalRestoreIdentity() {
+    for (const check of localRestoreWatchers) check();
+}
+
+export function captureLocalRestoreIdentity() {
+    const generation = datasetGeneration;
+    const owner = datasetUid;
+    const localOwner = getLocalOwnerUid();
+    const session = readSession;
+    const uid = session?.() ?? null;
+    const logout = explicitLogout;
+    const isCurrent = () => generation === datasetGeneration && owner === datasetUid
+        && localOwner === getLocalOwnerUid() && session === readSession
+        && uid === (readSession?.() ?? null) && logout === explicitLogout;
+    return {
+        isCurrent,
+        subscribe(onStale) {
+            const check = () => { if (!isCurrent()) onStale(); };
+            localRestoreWatchers.add(check);
+            globalThis.addEventListener?.('storage', check);
+            return () => {
+                localRestoreWatchers.delete(check);
+                globalThis.removeEventListener?.('storage', check);
+            };
+        }
+    };
+}
+
 // Una reconexión del mismo usuario conserva el vuelo. A → B → A lo invalida.
 export function captureOutboxDataset() {
     const generation = datasetGeneration;
@@ -21,6 +51,7 @@ export function captureOutboxDataset() {
 export function markExplicitLogout(value) {
     if (value) datasetGeneration++;
     explicitLogout = value;
+    notifyLocalRestoreIdentity();
 }
 
 export function canQueueInterruptedDaily() {
@@ -35,6 +66,7 @@ export function bindAuthOwner(readUid) {
     readSession = readUid;
     datasetUid = getLocalOwnerUid();
     admitted = null;
+    notifyLocalRestoreIdentity();
 }
 
 export function pauseOwner() {
@@ -42,6 +74,7 @@ export function pauseOwner() {
     if (uid && uid !== datasetUid) datasetGeneration++;
     interrupted = uid || explicitLogout ? null : (admitted || interrupted);
     admitted = null;
+    notifyLocalRestoreIdentity();
 }
 
 export function resumeForOwner(uid) {
@@ -51,6 +84,7 @@ export function resumeForOwner(uid) {
     interrupted = null;
     if (datasetUid !== uid) datasetGeneration++;
     admitted = datasetUid = uid;
+    notifyLocalRestoreIdentity();
     return true;
 }
 
