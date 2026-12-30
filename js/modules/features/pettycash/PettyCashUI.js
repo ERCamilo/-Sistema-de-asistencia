@@ -1647,9 +1647,9 @@ function _compactTopbar(d, obra, proj) {
         <select class="pcn-select" data-ui-change="pcSelectProject" aria-label="Caja chica">
             <option value="">— Selecciona un proyecto —</option>${projectOptions}
         </select>
-        ${proj ? `<select class="pcn-select pcn-select--period" data-pcn-period data-ui-change="pcSelectPeriod" aria-label="Periodo">${periodOptions}</select>
-        <button type="button" class="pcn-link" data-app-fn="pcNewPeriod">+ Periodo</button>
-        ${iconBtn('pcEditProject', 'Renombrar proyecto', svgEdit)}${iconBtn('pcEditProjectFiscal', 'Datos fiscales del proyecto', svgFiscal)}${iconBtn('pcDeleteProject', 'Eliminar proyecto', svgTrash)}` : ''}
+        ${proj ? `${iconBtn('pcEditProject', 'Renombrar proyecto', svgEdit)}${iconBtn('pcEditProjectFiscal', 'Datos fiscales del proyecto', svgFiscal)}${iconBtn('pcDeleteProject', 'Eliminar proyecto', svgTrash)}
+        <select class="pcn-select pcn-select--period" data-pcn-period data-ui-change="pcSelectPeriod" aria-label="Periodo">${periodOptions}</select>
+        <button type="button" class="pcn-link" data-app-fn="pcNewPeriod">+ Periodo</button>` : ''}
         <button type="button" class="pcn-link" data-app-fn="pcNewProject">+ Proyecto</button>
         ${scopeLink}
         ${_officialLinkDiagnostic(d, proj)}
@@ -2205,7 +2205,7 @@ function _movementSearchControl(query, missing = null) {
         <input type="search" value="${esc(query)}"
             class="employee-search-input petty-cash-search-input"
             aria-label="Buscar movimientos del periodo"
-            placeholder="Buscar por número, proveedor, NCF, fecha o monto..."
+            placeholder="Buscar factura, NCF o monto"
             data-ui-input="pcSetMovementSearch"
             style="width:100%;min-height:44px;background:#172033;color:#f8fafc;border:1px solid #334155;border-radius:9px;padding:8px ${query ? '52px' : '12px'} 8px 38px;font-size:.82rem;outline:none;">
         ${query ? `<button type="button" data-app-fn="pcClearMovementSearch" aria-label="Limpiar búsqueda"
@@ -2226,22 +2226,22 @@ function _movementSortControls(d, count, totalCount = count) {
     const arrowPath = sort.direction === 'desc'
         ? 'M12 4v14m0 0 5-5m-5 5-5-5'
         : 'M12 20V6m0 0 5 5m-5-5-5 5';
-    return `<div style="display:flex;align-items:flex-end;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:0 0 10px;">
+    return `<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:0 0 10px;">
         <div style="font-size:.75rem;color:#94a3b8;font-variant-numeric:tabular-nums;">${count === totalCount ? count : `${count} de ${totalCount}`} registro${totalCount === 1 ? '' : 's'}</div>
-        <div style="display:flex;align-items:flex-end;gap:8px;flex:1;justify-content:flex-end;min-width:min(100%,280px);">
-            <label style="display:flex;flex-direction:column;gap:4px;flex:1;max-width:220px;font-size:.72rem;font-weight:700;letter-spacing:.05em;color:#94a3b8;">
+        <div style="display:flex;align-items:flex-end;gap:8px;flex:1;justify-content:flex-end;min-width:min(100%,260px);">
+            <label style="display:flex;flex-direction:column;gap:4px;flex:1;max-width:200px;font-size:.7rem;font-weight:700;letter-spacing:.05em;color:#94a3b8;">
                 ORDENAR
                 <select aria-label="Ordenar registros" data-ui-change="pcSetMovementSort"
-                    style="width:100%;min-height:44px;background:#263244;color:#f8fafc;border:1px solid #475569;border-radius:8px;padding:7px 30px 7px 10px;font-size:.82rem;font-weight:700;">
-                    <option value="recordNumber" ${sort.field === 'recordNumber' ? 'selected' : ''}>Número de registro</option>
+                    style="width:100%;min-height:44px;background:#1e293b;color:#f8fafc;border:1px solid #475569;border-radius:8px;padding:7px 28px 7px 10px;font-size:.82rem;font-weight:700;">
+                    <option value="recordNumber" ${sort.field === 'recordNumber' ? 'selected' : ''}>N.º registro</option>
                     <option value="invoiceDate" ${sort.field === 'invoiceDate' ? 'selected' : ''}>Fecha de factura</option>
                     <option value="amount" ${sort.field === 'amount' ? 'selected' : ''}>Monto</option>
                 </select>
             </label>
             <button type="button" data-app-fn="pcToggleMovementSortDirection"
                 aria-label="Cambiar dirección del orden" title="Cambiar dirección del orden"
-                style="min-height:44px;background:#06b6d4;color:#06202a;border:none;border-radius:8px;padding:7px 12px;display:inline-flex;align-items:center;justify-content:center;gap:6px;font-size:.75rem;font-weight:850;white-space:nowrap;cursor:pointer;">
-                <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="${arrowPath}"/></svg>
+                style="min-height:44px;background:#1e293b;color:#f1f5f9;border:1px solid #475569;border-radius:8px;padding:7px 12px;display:inline-flex;align-items:center;justify-content:center;gap:6px;font-size:.75rem;font-weight:700;white-space:nowrap;cursor:pointer;">
+                <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="${arrowPath}"/></svg>
                 ${directionLabel}
             </button>
         </div>

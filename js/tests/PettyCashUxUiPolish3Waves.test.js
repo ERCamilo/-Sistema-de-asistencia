@@ -26,9 +26,10 @@ describe('UX/UI Polish — Ola 1 (Layout, overflow y scrolls)', () => {
     });
 
     test('la barra superior no oculta botones CRUD tras overflow-x: auto', () => {
-        const block = css.slice(css.indexOf('.pcn-deck-selectors {'), css.indexOf('.pcn-deck-selectors .pcn-page-title'));
-        expect(block).not.toMatch(/overflow-x:\s*auto/);
-        expect(block).toMatch(/flex-wrap:\s*wrap/);
+        const blocks = [...css.matchAll(/\.pcn-deck-selectors\s*\{[^}]+\}/g)].map((m) => m[0]);
+        const desktop = blocks.find((b) => b.includes('flex-direction: row')) || '';
+        expect(desktop).not.toMatch(/overflow-x:\s*auto/);
+        expect(desktop).toMatch(/flex-wrap:\s*wrap/);
     });
 
     test('la pantalla de escritorio descuenta la altura real de la cabecera (>= 92px) para evitar scroll fantasma', () => {
@@ -112,3 +113,49 @@ describe('UX/UI Polish — Ola 3 (Movimiento, coherencia visual, tokens y nits)'
         expect(navCss).toMatch(/\.sidebar-frequent\s+\.sidebar-child\.active/);
     });
 });
+
+describe('UX/UI Polish — Ola 4 (2.ª ronda Goldfish)', () => {
+    const css = read('css/pettycash-screen.css');
+    const screenJs = read('js/modules/features/pettycash/PettyCashScreen.js');
+    const editorUiJs = read('js/modules/features/pettycash/PettyCashEditorUi.js');
+    const uiJs = read('js/modules/features/pettycash/PettyCashUI.js');
+
+    test('en modal móvil bloquea scroll del fondo y marca .pcn-deck / .pcn-list-pane como inert', () => {
+        expect(editorUiJs).toMatch(/documentElement\.style\.overflow/);
+        expect(editorUiJs).toMatch(/inert/);
+    });
+
+    test('en móvil .pcn-tools se mantiene en una sola fila horizontal y .pcn-split mide 44px', () => {
+        expect(css).toMatch(/@media\s*\(max-width:\s*959px\)[\s\S]*\.pcn-tools\s*\{[^}]*flex-wrap:\s*nowrap/);
+        expect(css).toMatch(/\.pcn-split\s*\{[^}]*height:\s*44px/);
+    });
+
+    test('baja la saturación cian: filtro activo usa tinta suave y botón de orden es neutro', () => {
+        expect(css).toMatch(/\.pcn-filter\[aria-pressed="true"\]\s*\{[^}]*color-mix\(/);
+        expect(uiJs).toMatch(/pcToggleMovementSortDirection[\s\S]{0,220}background:#1e293b/);
+    });
+
+    test('badge RESTO usa gris neutro (ámbar solo para POR REVISAR)', () => {
+        expect(css).toMatch(/\[data-pcn-section="rest"\]\s+b\s*\{[^}]*background:\s*var\(--pcn-line\)/);
+    });
+
+    test('botón eliminar centrado verticalmente y con aria-label único por registro', () => {
+        expect(css).toMatch(/\.pcn-del\s*\{[^}]*top:\s*50%[^}]*translateY\(-50%\)/);
+        expect(screenJs).toMatch(/aria-label="Eliminar \$\{esc\(formatPettyCashRecordNumber\(m\.recordNumber\)\)\}/);
+    });
+
+    test('en escritorio apilado (<1440px) el placeholder vacío es compacto y el botón Guardar no queda oculto', () => {
+        expect(css).toMatch(/\.pcn-side\s+\.pcn-win--empty\s*\{[^}]*min-height:\s*96px/);
+        expect(css).toMatch(/\.pcn-card\s*\{[^}]*transition:\s*border-color/);
+    });
+
+    test('ordena con etiqueta corta "N.º registro", placeholder móvil corto y CRUD de proyecto junto al select de Proyecto', () => {
+        expect(uiJs).toMatch(/value="recordNumber"[^>]*>N\.º registro<\/option>/);
+        expect(uiJs).toMatch(/placeholder="Buscar factura, NCF o monto"/);
+        const start = uiJs.indexOf('function _compactTopbar(');
+        const topbar = uiJs.slice(start, uiJs.indexOf('function _officialLinkDiagnostic(', start));
+        expect(topbar).toMatch(/pcDeleteProject/);
+        expect(topbar.indexOf('pcDeleteProject')).toBeLessThan(topbar.indexOf('data-pcn-period'));
+    });
+});
+

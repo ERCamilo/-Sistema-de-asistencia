@@ -60,7 +60,13 @@ export function draftSignature(issues = []) {
  */
 export function fitEditorScreen({ doc = document, win = window } = {}) {
     const el = doc.querySelector('[data-pcn-screen]');
-    if (!el) return false;
+    const unlock = () => {
+        if (doc.documentElement?.style) doc.documentElement.style.overflow = '';
+        if (doc.body?.style) doc.body.style.overflow = '';
+        doc.querySelector('[data-pcn-deck]')?.removeAttribute?.('inert');
+        doc.querySelector('.pcn-list-pane')?.removeAttribute?.('inert');
+    };
+    if (!el) { unlock(); return false; }
     const wide = typeof win.matchMedia === 'function' && win.matchMedia('(min-width: 960px)').matches;
     const side = doc.querySelector('[data-pcn-side]');
     if (side) {
@@ -68,7 +74,19 @@ export function fitEditorScreen({ doc = document, win = window } = {}) {
         if (wide) side.removeAttribute('aria-modal');
         else side.setAttribute('aria-modal', 'true');
     }
-    if (!wide) { el.style.height = ''; return false; }
+    if (!wide) {
+        el.style.height = '';
+        if (side) {
+            if (doc.documentElement?.style) doc.documentElement.style.overflow = 'hidden';
+            if (doc.body?.style) doc.body.style.overflow = 'hidden';
+            doc.querySelector('[data-pcn-deck]')?.setAttribute?.('inert', '');
+            doc.querySelector('.pcn-list-pane')?.setAttribute?.('inert', '');
+        } else {
+            unlock();
+        }
+        return false;
+    }
+    unlock();
     // Distancia al borde superior de la ventana cuando la página está arriba del todo.
     const top = el.getBoundingClientRect().top + (win.scrollY || 0);
     el.style.height = `${Math.max(460, Math.round(win.innerHeight - top - 12))}px`;

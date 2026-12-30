@@ -55,7 +55,7 @@ export function movementCardHTML({ movement: m, key, duplicate }, { cerrada = fa
             </span>
         </button>
         ${duplicate ? `<button type="button" class="pcn-dup" data-app-fn="pcOpenDuplicateReference" data-arg="${esc(duplicate.referenceId)}" data-app-stop="1" title="${esc(duplicate.reason)}. Abrir registro de referencia.">⚠ ${dupLabel} ${esc(formatPettyCashRecordNumber(duplicate.referenceNumber))} · ${esc(duplicate.referencePeriodLabel)}</button>` : ''}
-        ${cerrada ? '' : `<button type="button" class="pcn-del" data-app-fn="pcDeleteMovement" data-arg="${esc(m.id)}" data-app-stop="1" aria-label="Eliminar" title="Eliminar registro">${TRASH_ICON}</button>`}
+        ${cerrada ? '' : `<button type="button" class="pcn-del" data-app-fn="pcDeleteMovement" data-arg="${esc(m.id)}" data-app-stop="1" aria-label="Eliminar ${esc(formatPettyCashRecordNumber(m.recordNumber))} ${esc(title)}" title="Eliminar ${esc(title)}">${TRASH_ICON}</button>`}
     </article>`;
 }
 
