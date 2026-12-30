@@ -497,5 +497,24 @@ describe('Seguridad, teclado y exportación (revisión Goldfish)', () => {
         expect(JSON.stringify(emp)).toBe(snapshot2);
         if (prevConfirm) window.showConfirm = prevConfirm;
     });
+
+    test('laField parchea solo el modal .la-ov y conserva el foco sin reconstruir la ficha de fondo (R.4)', () => {
+        const emp = { id: 'patch-test', name: 'Persona Patch', number: '903', loans: [] };
+        loan(emp, 1000, '2026-09-01', { number: 1, dueDate: '2026-10-03' });
+        state.employees = [emp];
+        selectLoansEmployee(emp.id);
+        laOpen('pay');
+        const body = html();
+
+        const bgNode = body.querySelector('.la-hub');
+        const amountInput = body.querySelector('#la-amount');
+        amountInput.focus();
+
+        laField('amount', '250');
+
+        expect(body.querySelector('.la-hub')).toBe(bgNode);
+        expect(body.querySelector('#la-amount').value).toBe('250');
+        expect(document.activeElement.id).toBe('la-amount');
+    });
 });
 

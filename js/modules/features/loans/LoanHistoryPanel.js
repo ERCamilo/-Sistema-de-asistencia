@@ -12,6 +12,7 @@ import './LoansDomActions.js';
  */
 import { saveLoanUiMemory } from './LoanUiMemory.js';
 import { buildTimeline } from './LoanTimeline.js';
+import { loanDataKey } from './LoanDataKey.js';
 import { state } from '../../core/AppState.js';
 import { getDateKey } from '../../utils/DateUtils.js';
 import { getActivePayrollSettings } from '../payroll/ActivePayrollSettings.js';
@@ -82,12 +83,13 @@ function renderChart(days, selected, scope) {
     const narrow = W < 560;
     const H = narrow ? 220 : 250;
     const P = { l: narrow ? 44 : 58, r: 12, t: 62, b: 26 };
-    const t0 = Date.parse(days[0].date);
-    const t1 = Date.parse(days.at(-1).date);
+    const tsByDate = new Map(days.map(day => [day.date, Date.parse(day.date)]));
+    const t0 = tsByDate.get(days[0].date);
+    const t1 = tsByDate.get(days.at(-1).date);
     const max = Math.max(...days.map(day => day.result), 1);
     const unit = max > 100000 ? 50000 : max > 20000 ? 10000 : max > 5000 ? 2000 : 1000;
     const top = Math.ceil(max / unit) * unit;
-    const x = iso => P.l + (W - P.l - P.r) * (t1 === t0 ? 0.5 : (Date.parse(iso) - t0) / (t1 - t0));
+    const x = iso => P.l + (W - P.l - P.r) * (t1 === t0 ? 0.5 : (tsByDate.get(iso) - t0) / (t1 - t0));
     const y = value => P.t + (H - P.t - P.b) * (1 - value / top);
     const path = key => days.map((day, i) => (i
         ? `H${x(day.date).toFixed(1)} V${y(key(day)).toFixed(1)}`
@@ -104,7 +106,9 @@ function renderChart(days, selected, scope) {
         .filter((_, i) => !narrow || i % 2 === 0)
         .map(day => { const p = parts(day.date); return `<text x="${x(day.date)}" y="${H - 6}" text-anchor="middle" class="loan-history-chart__label">${MONTHS[p.m - 1]}${narrow ? '' : ` ${p.y}`}</text>`; })
         .join('');
-    const marks = days.map(day => {
+    const markStep = days.length > 90 ? Math.ceil(days.length / 60) : 1;
+    const markDays = markStep === 1 ? days : days.filter((day, i) => i === 0 || i === days.length - 1 || i % markStep === 0 || day === selected);
+    const marks = markDays.map(day => {
         const kind = dominantKind(day);
         const isSelected = day === selected;
         return `
@@ -362,6 +366,21 @@ function renderLoanHistoryBalanceDetails(capitalAfter, selected) {
         </section>`;
 }
 
+let _flowCache = { key: null, value: null };
+
+function getMemoizedFlows(employees, kind, from, today, payPeriod, totalBucket, totalSelected) {
+    const ppKey = payPeriod ? `${payPeriod.periodLength || ''}|${payPeriod.startDate || ''}|${payPeriod.payDay || ''}|${payPeriod.frequency || ''}` : '';
+    const key = `${loanDataKey(employees)}|${kind}|${from}|${today}|${totalSelected ? `${totalBucket.start}..${totalBucket.end}` : 'range'}|${ppKey}`;
+    if (_flowCache.key === key) return _flowCache.value;
+    const periodBuckets = buildFlowBuckets(kind, { from, to: today, payPeriod });
+    const buckets = totalSelected ? [totalBucket] : periodBuckets;
+    const flows = buckets.length ? computeLoanFlows(employees.flatMap(emp => emp.loans || []), buckets) : new Map();
+    const closedEnds = closedPeriodEndsOf(employees);
+    const value = { periodBuckets, buckets, flows, closedEnds };
+    _flowCache = { key, value };
+    return value;
+}
+
 /** «Por mes» / «Por periodo»: barras de lo que se debía frente a lo cobrado y lo que faltó. */
 function renderFlowSection(panel, scope, employees, allDays, portfolio = false) {
     const kind = panel.view === 'period' ? 'period' : 'month';
@@ -371,13 +390,11 @@ function renderFlowSection(panel, scope, employees, allDays, portfolio = false) 
         return '<p class="lf-note">Configura el periodo de Nómina para ver la vista por periodo.</p>';
     }
     const from = rangeStart(panel.range) || allDays[0].date;
-    const periodBuckets = buildFlowBuckets(kind, { from, to: today, payPeriod });
     const totalBucket = { key: HISTORY_TOTAL_KEY, start: allDays[0].date, end: allDays.at(-1).date,
         label: 'Todo', long: 'Acumulado total · historial completo', total: true };
     const totalSelected = kind === 'period' && panel.bucket === HISTORY_TOTAL_KEY;
-    const buckets = totalSelected ? [totalBucket] : periodBuckets;
+    const { periodBuckets, buckets, flows, closedEnds } = getMemoizedFlows(employees, kind, from, today, payPeriod, totalBucket, totalSelected);
     if (!buckets.length) return '';
-    const flows = computeLoanFlows(employees.flatMap(emp => emp.loans || []), buckets);
     // Sin elección: el último mes o nómina con movimientos (el en curso puede estar vacío).
     const active = o => o.nNew || o.nRefi || o.payOld + o.paySame + o.excess + o.gift + o.adjustUp + o.adjustDown > 0.004;
     const selected = buckets.some(b => b.key === panel.bucket) ? panel.bucket
@@ -393,7 +410,7 @@ function renderFlowSection(panel, scope, employees, allDays, portfolio = false) 
     </div>`;
     const what = kind === 'period' ? 'periodo' : 'mes';
     const chart = `${renderFlowLegend()}
-        <div class="lf-plot">${renderFlowChart({ scope, buckets, flows, selected, today, closedEnds: closedPeriodEndsOf(employees) })}</div>`;
+        <div class="lf-plot">${renderFlowChart({ scope, buckets, flows, selected, today, closedEnds })}</div>`;
     // Al tocar una barra: el puente de ese periodo y, plegada, la tabla con todo el desglose.
     const detail = `${renderFlowBridge({ bucket, flow: flows.get(selected), today })}
         <details class="lf-more"><summary>Ver el desglose en tabla</summary>${renderFlowPanel({ kind, bucket, flow: flows.get(selected), buckets, today })}</details>`;

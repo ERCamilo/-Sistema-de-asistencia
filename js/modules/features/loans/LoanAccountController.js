@@ -29,7 +29,7 @@ import {
     voidAccountMovement, editLoan, undoLoanEdit, closeLoanWithReason, undoLoanClosure,
     saveLoanAgreement, cancelLoanAgreement, getActiveLoanAgreement, suggestedAgreementMinimum
 } from './LoanAccount.js';
-import { getAccountPayPeriods, closedPeriodEnds } from './LoanAccountView.js';
+import { getAccountPayPeriods, closedPeriodEnds, renderAccountModal } from './LoanAccountView.js';
 import { undoConsolidation, restoreConsolidation, findConsolidations, consolidationUndoOrder } from './LoanConsolidationUndo.js';
 import { nextLoanNumber, planLoanBackfill, applyLoanBackfill, resolvePaymentReview } from './LoanDataBackfill.js';
 import { getActivePayrollSettings } from '../payroll/ActivePayrollSettings.js';
@@ -289,7 +289,40 @@ export function laOpen(type, loanId = null) {
 
 const NUMERIC = new Set(['amount', 'rate', 'count', 'freq']);
 
-/** Cambia un campo de la ventana y vuelve a calcular. */
+function patchAccountModal() {
+    if (typeof document === 'undefined') return false;
+    const overlay = document.querySelector('.la-ov');
+    const emp = selectedEmployee();
+    const modal = ui().modal;
+    if (!overlay || !emp || !modal) return false;
+    const active = document.activeElement;
+    const focusId = active && overlay.contains(active) ? active.id : null;
+    const selStart = active && typeof active.selectionStart === 'number' ? active.selectionStart : null;
+    const selEnd = active && typeof active.selectionEnd === 'number' ? active.selectionEnd : null;
+    const bodyEl = overlay.querySelector('.la-md__b');
+    const scrollTop = bodyEl ? bodyEl.scrollTop : 0;
+
+    const template = document.createElement('template');
+    template.innerHTML = renderAccountModal(emp, modal).trim();
+    const nextOverlay = template.content.firstElementChild;
+    if (!nextOverlay) return false;
+    overlay.replaceWith(nextOverlay);
+
+    const nextBody = nextOverlay.querySelector('.la-md__b');
+    if (nextBody && scrollTop) nextBody.scrollTop = scrollTop;
+    if (focusId) {
+        const nextFocus = document.getElementById(focusId);
+        if (nextFocus && typeof nextFocus.focus === 'function') {
+            nextFocus.focus();
+            if (selStart !== null && typeof nextFocus.setSelectionRange === 'function') {
+                try { nextFocus.setSelectionRange(selStart, selEnd ?? selStart); } catch (_) { /* input type does not support selection */ }
+            }
+        }
+    }
+    return true;
+}
+
+/** Cambia un campo de la ventana y vuelve a calcular (parchea solo el modal si está montado). */
 export function laField(field, value) {
     update(view => {
         if (!view.modal) return;
@@ -302,7 +335,8 @@ export function laField(field, value) {
             for (const item of getAccountSummary(emp).loans) sel[item.loan.id] = !item.dueDate || item.dueDate <= next;
             view.modal.sel = sel;
         }
-    });
+    }, { redraw: false });
+    if (!patchAccountModal()) render();
     persistVoicePaymentDraft();
 }
 

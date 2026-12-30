@@ -140,16 +140,34 @@ function ledgerData(scopedState) {
     if (ledgerDataCache.key === key) return ledgerDataCache.value;
 
     const allWithDebt = getEmployeesWithDebt(scopedState);
-    // Conteo por unidad individual para los badges
-    const allLoansFlat = employees.flatMap(e => e.loans || []);
+    // Conteo por unidad individual en una sola pasada para los badges
+    let activeLoanCount = 0;
+    let settledLoanCount = 0;
+    let inactiveEmpLoanCount = 0;
+    let totalLoanCount = 0;
+    for (const emp of employees) {
+        const isInactive = emp.active === false;
+        for (const loan of emp.loans || []) {
+            if (loan.status === LOAN_STATUS.ACTIVE) {
+                activeLoanCount += 1;
+                if (isInactive) inactiveEmpLoanCount += 1;
+            }
+            if (loan.status === LOAN_STATUS.PAID || getBalance(loan) <= 0.01) {
+                settledLoanCount += 1;
+            }
+            if (loan.status !== LOAN_STATUS.WRITTEN_OFF) {
+                totalLoanCount += 1;
+            }
+        }
+    }
     const value = {
         allWithDebt,
         inactiveWithDebt: allWithDebt.filter(employee => employee.active === false),
         allInactive: getEmployeesWithOnlyInactiveLoans(scopedState),
-        activeLoanCount: allLoansFlat.filter(l => l.status === LOAN_STATUS.ACTIVE).length,
-        settledLoanCount: allLoansFlat.filter(l => l.status === LOAN_STATUS.PAID || getBalance(l) <= 0.01).length,
-        inactiveEmpLoanCount: employees.filter(e => e.active === false).flatMap(e => e.loans || []).filter(l => l.status === LOAN_STATUS.ACTIVE).length,
-        totalLoanCount: allLoansFlat.filter(l => l.status !== LOAN_STATUS.WRITTEN_OFF).length,
+        activeLoanCount,
+        settledLoanCount,
+        inactiveEmpLoanCount,
+        totalLoanCount,
         totalExposure: getTotalExposure(scopedState),
         totalPaid: getTotalPaidActive(scopedState),
         totalLoans: allWithDebt.reduce((sum, e) => sum + e.loanCount, 0),
