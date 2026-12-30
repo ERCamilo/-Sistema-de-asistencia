@@ -1,6 +1,14 @@
 {
-  "version": "1.7.249",
+  "version": "1.7.250",
   "changelog": [
+    {
+      "version": "1.7.250",
+      "date": "2026-12-30",
+      "title": "Botones de ayuda (i) compactos en Préstamos",
+      "items": [
+        "Ajusta los círculos de información (i) a un tamaño visual discreto (18–20 px) manteniendo el área táctil invisible de 44×44 px para celular y resaltándolos al pasar el cursor o abrirlos."
+      ]
+    },
     {
       "version": "1.7.249",
       "date": "2026-12-30",
@@ -912,16 +920,6 @@
         "Consulta el estado y el error de cada envío desde Voz → Grabaciones, y reintenta uno o todos los pendientes.",
         "Los envíos solicitados sin conexión se retoman en la misma cuenta y obra; los resultados conservan tus ediciones para revisión.",
         "Los reintentos conservan el identificador de la grabación y evitan envíos simultáneos, también entre pestañas."
-      ]
-    },
-    {
-      "version": "1.7.115",
-      "date": "2026-10-27",
-      "title": "Voz reconoce la posición como pista",
-      "items": [
-        "Las posiciones mencionadas ayudan a ordenar empleados con nombres parecidos, incluyendo posiciones secundarias.",
-        "Los conflictos entre nombre, número y posición requieren selección; puedes ignorar una pista equivocada.",
-        "Cambiar de empleado conserva el monto, la tasa, las fechas y la nota del préstamo."
       ]
     }
   ]

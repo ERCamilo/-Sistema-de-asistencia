@@ -264,14 +264,15 @@
 .lp-month { display: flex; align-items: center; gap: 4px 12px; flex-wrap: wrap; background: var(--lp-surface); border: 1px solid var(--lp-line); border-radius: 10px; padding: 9px 12px; color: var(--lp-text); font-size: .86rem; }
 .lp-month small { color: var(--lp-faint); font-size: .76rem; }
 .lp-tip { position: relative; display: inline-flex; margin-left: auto; align-items: center; }
-.lp-tip > button { min-width: 44px; min-height: 44px; border-radius: 50%; border: 1px solid var(--lp-line-2); background: var(--lp-surface-2); color: var(--lp-dim); font: inherit; font-weight: 700; font-size: .78rem; cursor: pointer; display: inline-grid; place-items: center; padding: 0; }
-.lp-tip > button[aria-expanded="true"] { border-color: var(--lp-accent); color: var(--lp-accent); }
+.lp-tip > button { position: relative; width: 20px; height: 20px; min-width: 20px; min-height: 20px; border-radius: 50%; border: 1px solid var(--lp-line-2); background: var(--lp-surface-2); color: var(--lp-dim); font: inherit; font-weight: 700; font-size: .72rem; line-height: 1; cursor: pointer; display: inline-grid; place-items: center; padding: 0; }
+.lp-tip > button::after { content: ''; position: absolute; top: 50%; left: 50%; width: 44px; height: 44px; transform: translate(-50%, -50%); }
+.lp-tip > button:hover, .lp-tip > button[aria-expanded="true"] { border-color: var(--lp-accent); color: var(--lp-accent); }
 .lp-pop { position: absolute; z-index: 20; top: calc(100% + 8px); right: -6px; width: min(310px, 80vw); background: var(--lp-app); border: 1px solid var(--lp-line-2); border-radius: 10px; padding: 10px 12px; font-size: .78rem; line-height: 1.45; color: var(--lp-dim); box-shadow: 0 14px 32px -14px rgba(0, 0, 0, .8); display: flex; flex-direction: column; gap: 6px; }
 .lp-pop strong { color: var(--lp-text); font-weight: 600; }
 .lp-pop ul { margin: 0; padding-left: 15px; }
 .lp-pop small { color: var(--lp-faint); }
-.lp-tip.is-inline { margin-left: 4px; vertical-align: middle; }
-.lp-tip.is-inline > button { min-width: 44px; min-height: 44px; font-size: .72rem; }
+.lp-tip.is-inline { margin-left: 6px; vertical-align: middle; }
+.lp-tip.is-inline > button { width: 18px; height: 18px; min-width: 18px; min-height: 18px; font-size: .68rem; }
 .lp-tip.is-inline .lp-pop { right: auto; left: -140px; width: 260px; font-weight: 400; }
 .lp-ex { margin: 0 0 4px; color: var(--lp-dim); font-size: .8rem; }
 @media (max-width: 900px) { .lp-tip.is-inline { position: static; } .lp-tip.is-inline .lp-pop { left: 12px; right: 12px; width: auto; top: auto; margin-top: 26px; } .lp-mdetail { position: relative; } }
@@ -565,7 +566,8 @@
 .is-portfolio button:focus-visible, .la button:focus-visible, .loan-history select:focus-visible {
     outline: 2px solid var(--accent, #1fb6ff); outline-offset: 2px;
 }
-.lp-tip > button { min-width: 44px; min-height: 44px; background: var(--lp-surface-2); color: var(--lp-text); }
+.lp-tip > button { min-width: 20px; min-height: 20px; background: var(--lp-surface-2); color: var(--lp-dim); }
+.lp-tip.is-inline > button { min-width: 18px; min-height: 18px; }
 .lp-who { grid-template-columns: minmax(0, 1fr) auto; padding: 8px 0; }
 .lp-who__name { overflow-wrap: anywhere; }
 .lp-who__name small { display: block; color: var(--lp-faint); }
