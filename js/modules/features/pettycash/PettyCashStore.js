@@ -117,6 +117,19 @@ function cashSessionActive(uid) {
     return !!uid && auth?.currentUser?.uid === uid && canDrainOwner() && !isDetachedRestoreSyncBlocked();
 }
 
+// Restore/remote merge must never move the receipt counter backwards or
+// erase a valid linkage merely because an older payload does not carry it.
+function preserveProjectRegisters(localProject, incomingProject) {
+    let next = incomingProject;
+    const localCounter = Number(localProject.nextRecordNumber) || 0;
+    const incomingCounter = Number(incomingProject.nextRecordNumber) || 0;
+    if (localCounter > incomingCounter) next = { ...next, nextRecordNumber: localCounter };
+    const localLink = normalizeOfficialProjectId(localProject?.officialProjectId);
+    const incomingLink = normalizeOfficialProjectId(incomingProject?.officialProjectId);
+    if (localLink && !incomingLink) next = { ...next, officialProjectId: localLink };
+    return next;
+}
+
 function mergeCashSnapshot(col, remote, scope, expectedUid, local, queued) {
     const localById = new Map((local || []).filter((item) => item?.id).map(
         (item) => [String(item.id), item]
@@ -154,22 +167,7 @@ function mergeCashSnapshot(col, remote, scope, expectedUid, local, queued) {
         localById.forEach((localProject, id) => {
             const remoteProject = merged.get(id);
             if (!remoteProject) return;
-            let next = remoteProject;
-            const localCounter = Number(localProject.nextRecordNumber) || 0;
-            const remoteCounter = Number(remoteProject.nextRecordNumber) || 0;
-            if (localCounter > remoteCounter) {
-                next = { ...next, nextRecordNumber: localCounter };
-            }
-            // F1.7 (DEP-SA-001, narrow additive rule): un remoto legacy sin
-            // vínculo válido propio jamás borra el vínculo local. Sólo un
-            // remoto con officialProjectId válido y no-null ejerce la
-            // autoridad de merge existente. Sin tocar queries, outbox,
-            // flush, contadores (arriba) ni otros campos.
-            const localLink = normalizeOfficialProjectId(localProject?.officialProjectId);
-            const remoteLink = normalizeOfficialProjectId(remoteProject?.officialProjectId);
-            if (localLink && !remoteLink) {
-                next = { ...next, officialProjectId: localLink };
-            }
+            const next = preserveProjectRegisters(localProject, remoteProject);
             if (next !== remoteProject) merged.set(id, next);
         });
     }
@@ -224,7 +222,9 @@ function mergeFileCashQueue(col, current, queued, tasks, ownerUid, replace) {
     for (const task of tasks.filter(entry => entry.col === col)) {
         const id = String(task.id), merged = records.get(id);
         if (protectedIds.has(id) || !merged || merged.localDraft === true) continue;
-        const data = replace ? task.data : merged;
+        const data = replace
+            ? (col === 'projects' ? preserveProjectRegisters(merged, task.data) : task.data)
+            : merged;
         records.set(id, data);
         writes.push({ ...task, data });
         protectedIds.add(id);

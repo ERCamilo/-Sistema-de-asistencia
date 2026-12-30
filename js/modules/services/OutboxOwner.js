@@ -29,7 +29,10 @@ export function captureLocalRestoreIdentity() {
     const uid = session?.() ?? null;
     const logout = explicitLogout;
     const token = datasetReplacementToken();
-    const isCurrent = () => generation === datasetGeneration && owner === datasetUid
+    // A clean/disconnected device may restore locally. A signed-in tab
+    // awaiting ownership resolution must not overwrite a different owner.
+    const ownedSession = uid === null || (uid === owner && uid === localOwner);
+    const isCurrent = () => ownedSession && generation === datasetGeneration && owner === datasetUid
         && localOwner === getLocalOwnerUid() && session === readSession
         && uid === (readSession?.() ?? null) && logout === explicitLogout
         && token !== undefined && datasetReplacementToken() === token;

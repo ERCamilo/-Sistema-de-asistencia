@@ -260,3 +260,32 @@ describe('file restore shared-dataset and atomic queue contract', () => {
     });
 
 });
+
+describe('final review: stable ownership and protected project registers', () => {
+    test('signed B with stable dataset and local owner A cannot capture a valid local restore', async () => {
+        uid = 'B'; // auth has changed before the startup owner callback ran
+        await expect(Promise.resolve().then(() => save(PettyCashStore.prepareLocalRestore(incoming)))).rejects.toThrow();
+        await untouched();
+    });
+    test('explicitly disconnected A can restore locally without claiming or queuing another account', async () => {
+        uid = null;
+        pauseOwner(); // locally owned A is retained; no session at restore time
+        await save(PettyCashStore.prepareLocalRestore(incoming));
+        expect(await db.getAll('pettyCashMovements')).toEqual(incoming.movements);
+        expect(await db.getAll('pettyCashOutbox')).toEqual([]);
+    });
+    test('atomic FILE replacement preserves monotonic counter and official project link when backup is legacy', async () => {
+        const { auth } = require('../modules/data/firebase.js');
+        const previous = auth.currentUser;
+        auth.currentUser = { uid: 'A' };
+        await db.update('pettyCashProjects', { id: 'project', name: 'Nuevo', nextRecordNumber: 82, officialProjectId: 'PRJ-real', updatedAt: 500 });
+        const payload = { ...incoming, projects: [{ id: 'project', name: 'Del respaldo', nextRecordNumber: 5, updatedAt: 100 }] };
+        try {
+            await save(PettyCashStore.prepareLocalRestore(payload, { cloudMode: 'replace' }));
+            const record = await db.get('pettyCashProjects', 'project');
+            expect(record).toMatchObject({ id: 'project', name: 'Del respaldo', nextRecordNumber: 82, officialProjectId: 'PRJ-real' });
+            const queue = await db.getAll('pettyCashOutbox');
+            expect(queue.find(entry => entry.col === 'projects')).toMatchObject({ ownerUid: 'A', source: 'backup-replace', data: record });
+        } finally { auth.currentUser = previous; }
+    });
+});
