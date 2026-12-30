@@ -30,11 +30,11 @@ export function defaultCorners() {
  * resultado sobre una copia pequeña de la foto) y un fallo nunca impide abrir el editor.
  * @returns {{corners:number[][], source:'quad'|'rect'|'default'}}
  */
-export function startingCorners({ analyze = () => null, detect = () => null } = {}) {
+export function startingCorners({ analyze = () => null, detect = () => null, margin = STRAIGHTEN_MARGIN } = {}) {
     try {
         const found = analyze();
         if (found && Array.isArray(found.corners)) {
-            const corners = expandQuad(found.corners, STRAIGHTEN_MARGIN).map(pt);
+            const corners = expandQuad(found.corners, margin).map(pt);
             if (isValidQuad(corners)) return { corners, source: 'quad' };
         }
     } catch (_) { /* se prueba con lo siguiente */ }

@@ -33,8 +33,10 @@ import { CAMERA_V2 } from './PettyCashCameraProfile.js';
 import { stitchParts, bottomBand, liveAlignment, OVERLAP_FRACTION, MAX_STITCH_WIDTH } from './PettyCashStitch.js';
 import { takeShot, renderShot, encodeImage, photoFromShot, extensionFor } from './PettyCashCapture.js';
 import { assessCapturedShot } from './PettyCashShotQuality.js';
-import { cropShotToPaper } from './PettyCashPaperCrop.js';
-import { straightenShotToPaper } from './PettyCashPaperStraighten.js';
+import { cropShotToPaper, detectPaper, PAPER_SIZE } from './PettyCashPaperCrop.js';
+import { straightenShotToPaper, analyzeQuad, straightenCanvas } from './PettyCashPaperStraighten.js';
+import { startingCorners } from './PettyCashCorners.js';
+import { openCornerEditor } from './PettyCashCornerEditor.js';
 
 export const CAMERA_POLL_MS = 1500;
 /** Cuánto dura "Recibido" antes de mostrar el resultado. */
@@ -46,7 +48,7 @@ export const RESOLVED_ADVANCE_MS = 1700;
 const FLASH_MS = 350;
 const TIP_MS = 5000;
 const MAX_PARTS = 4;
-const MAX_ZOOM = 4;
+const MAX_ZOOM = 10;
 const DOUBLE_TAP_MS = 300;
 const DONE = new Set(['ok', 'review', 'failed']);
 const RESULT_VIBRATION = { ok: 20, review: [15, 60, 15], failed: [40, 40, 40] };
@@ -185,25 +187,38 @@ function fixLabel(issue, fix) {
 }
 const FIX_PLACEHOLDER = { ncf: 'B0100000000', rnc: 'RNC o cédula', 'rnc-client': 'RNC del cliente', amount: '0.00', date: 'dd/mm/aaaa' };
 
-async function defaultToBitmap(blob, doc, maxWidth = PART_MAX_WIDTH) {
+async function defaultToBitmap(blob, doc, maxWidth = PART_MAX_WIDTH, { byLongSide = false } = {}) {
     if (typeof globalThis.createImageBitmap === 'function') {
         // Las partes se guardan en memoria hasta unirlas: se reducen para no gastar de más.
         const bitmap = await globalThis.createImageBitmap(blob);
-        if (bitmap.width <= maxWidth) return bitmap;
-        const resized = await globalThis.createImageBitmap(bitmap, {
-            resizeWidth: maxWidth,
-            resizeHeight: Math.round(bitmap.height * (maxWidth / bitmap.width)),
-            resizeQuality: 'high'
-        });
-        bitmap.close?.();
-        return resized;
+        const ref = byLongSide ? Math.max(bitmap.width, bitmap.height) : bitmap.width;
+        if (ref <= maxWidth) return bitmap;
+        const scale = maxWidth / ref;
+        try {
+            return await globalThis.createImageBitmap(bitmap, {
+                resizeWidth: Math.max(1, Math.round(bitmap.width * scale)),
+                resizeHeight: Math.max(1, Math.round(bitmap.height * scale)),
+                resizeQuality: 'high'
+            });
+        } finally {
+            try { bitmap.close?.(); } catch (_) { /* ya liberada */ }
+        }
     }
     const url = URL.createObjectURL(blob);
     try {
         const img = doc.createElement('img');
         img.src = url;
         await img.decode();
-        return img;
+        const iw = img.naturalWidth || img.width;
+        const ih = img.naturalHeight || img.height;
+        const ref = byLongSide ? Math.max(iw, ih) : iw;
+        if (!(iw > 0) || !(ih > 0) || ref <= maxWidth) return img;
+        const scale = maxWidth / ref;
+        const canvas = doc.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(iw * scale));
+        canvas.height = Math.max(1, Math.round(ih * scale));
+        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+        return canvas;
     } finally {
         URL.revokeObjectURL(url);
     }
@@ -272,6 +287,9 @@ export function createReceiptCamera({
     cropShot = (shot) => cropShotToPaper(shot, { doc, margin: profile().paperMargin }),
     straighten = () => false,
     straightenShot = (shot, hooks) => straightenShotToPaper(shot, { doc, margin: profile().straightenMargin, ...hooks }),
+    confirmBeforeSend = () => false,
+    onConfirmChange = null,
+    openConfirmEditor = openCornerEditor,
     capture,
     getItemsState = async () => new Map(),
     onReview = () => {},
@@ -295,6 +313,8 @@ export function createReceiptCamera({
 } = {}) {
     let root = null;
     let P = CAMERA_V2;      // versión de la cámara de esta sesión (se lee al abrir)
+    let confirmMode = false; // pausa antes de enviar a OCR con recorte/enderezado manual
+    let confirmEditor = null; // handle del editor de esquinas abierto en modo confirmación
     const withAdvanced = (advanced) => ({ ...videoConstraints(P), advanced: [advanced] });
     let stream = null;
     let track = null;
@@ -317,6 +337,8 @@ export function createReceiptCamera({
     let shown = { id: null, sig: '', phase: '' };
     let receivedTimer = null;
     let view = { s: 1, px: 0, py: 0, focus: -1, fit: false };
+    let sheetCollapsed = false;
+    let sheetDrag = null;
     let resizeObserver = null;
     let viewObserver = null;
     const pointers = new Map();
@@ -353,6 +375,7 @@ export function createReceiptCamera({
         <section class="pcam-tray" data-pcam-tray hidden aria-label="Facturas de esta tanda"></section>
         <footer class="pcam-bottom">
             <div class="pcam-modes">
+                <button type="button" class="pcam-mode" data-pcam-confirm aria-pressed="false"><span>Con confirmación</span></button>
                 <button type="button" class="pcam-mode" data-pcam-long aria-pressed="false">${ico(ICON.long, 16)}<span>Factura larga</span></button>
             </div>
             <div class="pcam-status"><span class="pcam-summary" data-pcam-summary aria-live="polite"></span></div>
@@ -406,14 +429,21 @@ export function createReceiptCamera({
         done.disabled = long.on && long.parts.length < 2;
         const mode = q('[data-pcam-long]');
         mode.setAttribute('aria-pressed', String(long.on));
+        const confirmBtn = q('[data-pcam-confirm]');
+        if (confirmBtn) {
+            confirmBtn.hidden = long.on;
+            confirmBtn.setAttribute('aria-pressed', String(confirmMode));
+            const label = confirmBtn.querySelector('span');
+            if (label) label.textContent = confirmMode ? 'Con confirmación' : 'Captura rápida';
+        }
         const tray = q('[data-pcam-tray]');
         tray.hidden = !trayOpen || !items.length;
         if (tray.hidden) { traySig = ''; return; }
         const tsig = items.map(i => `${i.id}:${i.state}`).join('|');
         if (tsig === traySig) return;
         traySig = tsig;
-        tray.innerHTML = `<div class="pcam-tray-head"><b>Esta tanda · ${items.length}</b><span>La más reciente primero</span></div>
-            <div class="pcam-tray-row">${items.map((item, i) => [item, i]).reverse().map(([item, i]) => `
+        tray.innerHTML = `<div class="pcam-tray-head"><b>Esta tanda · ${items.length}</b><span>Más antigua primero</span></div>
+            <div class="pcam-tray-row">${items.map((item, i) => `
                 <button type="button" class="pcam-thumb" data-pcam-thumb="${i}" aria-label="Factura ${i + 1}: ${esc(STATE_UI[item.state]?.label || '')}" style="background-image:url('${esc(item.preview)}')">
                     <span class="pcam-dot pcam-tone-${STATE_UI[item.state]?.tone || 'reading'}"></span>
                 </button>`).join('')}</div>`;
@@ -525,7 +555,15 @@ export function createReceiptCamera({
     const paintDots = () => {
         const dots = q('[data-pcam-dots]');
         if (!dots) return;
-        dots.innerHTML = items.map((it, i) => `<span class="pcam-pip${i === previewIndex ? ' is-on' : ''} pcam-tone-${DONE.has(it.state) ? STATE_UI[it.state].tone : 'reading'}"></span>`).join('');
+        const indices = pending ? pendingIndexes() : items.map((_, i) => i);
+        dots.innerHTML = indices.map((i) => {
+            const it = items[i];
+            if (!it) return '';
+            const active = i === previewIndex;
+            const tone = DONE.has(it.state) ? STATE_UI[it.state].tone : 'reading';
+            const label = `Ir a factura ${i + 1}: ${esc(STATE_UI[it.state]?.label || '')}`;
+            return `<button type="button" class="pcam-pip${active ? ' is-on' : ''} pcam-tone-${tone}" data-pcam-dot="${i}" aria-label="${label}"${active ? ' aria-current="true"' : ''}></button>`;
+        }).join('');
     };
 
     const paintSeal = (state, animate) => {
@@ -673,14 +711,29 @@ export function createReceiptCamera({
         zoomToBox(box, { focus: JUMP_FOCUS, jump: key });
     };
 
+    const photoCenter = (el) => {
+        const r = el?.getBoundingClientRect?.() || { left: 0, top: 0, width: 0, height: 0 };
+        return { cx: r.left + r.width / 2, cy: r.top + r.height / 2 };
+    };
     const onPhotoDown = (event) => {
         if (event.target?.closest?.('button')) return;
         pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
-        event.currentTarget?.setPointerCapture?.(event.pointerId);
+        try { event.currentTarget?.setPointerCapture?.(event.pointerId); } catch (_) { /* opcional */ }
         const pts = [...pointers.values()];
         if (pts.length === 2) {
-            gesture = { type: 'pinch', d: Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) || 1, s: view.s };
-        } else {
+            const { cx, cy } = photoCenter(event.currentTarget);
+            const mx = (pts[0].x + pts[1].x) / 2 - cx;
+            const my = (pts[0].y + pts[1].y) / 2 - cy;
+            gesture = {
+                type: 'pinch',
+                d: Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) || 1,
+                s: view.s,
+                px: view.px,
+                py: view.py,
+                mx,
+                my
+            };
+        } else if (pts.length === 1) {
             gesture = { type: 'pan', x: event.clientX, y: event.clientY, px: view.px, py: view.py, t: Date.now(), moved: false };
         }
         q('[data-pcam-zoom]')?.classList.add('is-dragging');
@@ -690,9 +743,15 @@ export function createReceiptCamera({
         pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
         const pts = [...pointers.values()];
         if (gesture.type === 'pinch' && pts.length === 2) {
-            const d = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+            const { cx, cy } = photoCenter(event.currentTarget);
+            const d = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) || 1;
             const s = Math.max(1, Math.min(MAX_ZOOM, gesture.s * (d / gesture.d)));
-            view = { ...view, ...clampView(s, view.px, view.py), fit: false };
+            const ratio = s / (gesture.s || 1);
+            const mx = (pts[0].x + pts[1].x) / 2 - cx;
+            const my = (pts[0].y + pts[1].y) / 2 - cy;
+            const px = mx - (gesture.mx - gesture.px) * ratio;
+            const py = my - (gesture.my - gesture.py) * ratio;
+            view = { ...view, ...clampView(s, s <= 1 ? 0 : px, s <= 1 ? 0 : py), fit: false };
             applyView();
         } else if (gesture.type === 'pan') {
             const dx = event.clientX - gesture.x;
@@ -711,7 +770,12 @@ export function createReceiptCamera({
             const now = Date.now();
             if (now - lastTap < DOUBLE_TAP_MS) { lastTap = 0; lastTouchToggle = now; toggleZoomAt(event.clientX, event.clientY); } else lastTap = now;
         }
-        gesture = pointers.size ? gesture : null;
+        if (pointers.size === 1) {
+            const [rem] = [...pointers.values()];
+            gesture = { type: 'pan', x: rem.x, y: rem.y, px: view.px, py: view.py, t: Date.now(), moved: true };
+        } else if (pointers.size === 0) {
+            gesture = null;
+        }
     };
 
     const layoutPhoto = () => {
@@ -732,6 +796,20 @@ export function createReceiptCamera({
         zoom.style.height = `${Math.round(nh * fit)}px`;
     };
 
+    const setSheetCollapsed = (next) => {
+        sheetCollapsed = !!next;
+        const preview = q('[data-pcam-preview]');
+        preview?.classList.toggle('is-sheet-collapsed', sheetCollapsed);
+        const toggle = q('[data-pcam-sheet-toggle]');
+        if (toggle) {
+            toggle.setAttribute('aria-expanded', String(!sheetCollapsed));
+            toggle.setAttribute('aria-label', sheetCollapsed ? 'Mostrar detalles de la factura' : 'Ocultar detalles para ver más foto');
+        }
+        const label = q('[data-pcam-sheet-label]');
+        if (label) label.textContent = sheetCollapsed ? 'Ver datos' : 'Ocultar panel';
+        layoutPhoto();
+    };
+
     /** Arma la vista previa una sola vez por foto; luego solo se actualiza lo que cambia. */
     const buildPreview = () => {
         const host = q('[data-pcam-preview-host]');
@@ -740,7 +818,7 @@ export function createReceiptCamera({
         if (!item) { resizeObserver?.disconnect(); resizeObserver = null; host.innerHTML = ''; shown = { id: null, sig: '', phase: '' }; return; }
         view = { s: 1, px: 0, py: 0, focus: -1, fit: false };
         resizeObserver?.disconnect(); resizeObserver = null;
-        host.innerHTML = `<div class="pcam-preview" data-pcam-preview role="dialog" aria-modal="true" aria-label="Vista previa de la factura ${previewIndex + 1}">
+        host.innerHTML = `<div class="pcam-preview${sheetCollapsed ? ' is-sheet-collapsed' : ''}" data-pcam-preview role="dialog" aria-modal="true" aria-label="Vista previa de la factura ${previewIndex + 1}">
             <header class="pcam-top">
                 <button type="button" class="pcam-icon" data-pcam-action="back" aria-label="Volver a la cámara">${ico(ICON.back)}</button>
                 <span class="pcam-counter" data-pcam-counter>${counterText()}</span>
@@ -756,7 +834,7 @@ export function createReceiptCamera({
                 <div class="pcam-seal-host" data-pcam-seal-host></div>
                 <button type="button" class="pcam-nav is-prev" data-pcam-prev aria-label="Foto anterior"${stepIndex(-1) < 0 ? ' disabled' : ''}>${ico(ICON.back)}</button>
                 <button type="button" class="pcam-nav is-next" data-pcam-next aria-label="Foto siguiente"${stepIndex(1) < 0 || stepIndex(1) >= items.length ? ' disabled' : ''}>${ico(ICON.next)}</button>
-                <span class="pcam-zoomhint" data-pcam-zoomhint>Toca dos veces para acercar</span>
+                <span class="pcam-zoomhint" data-pcam-zoomhint>Pellizca o toca dos veces para acercar</span>
                 <div class="pcam-zoombar" role="group" aria-label="Zoom de la foto">
                     <button type="button" class="pcam-zb" data-pcam-zoom-in aria-label="Acercar">+</button>
                     <button type="button" class="pcam-zb" data-pcam-zoom-out aria-label="Alejar">−</button>
@@ -765,10 +843,35 @@ export function createReceiptCamera({
             </div>
             <div class="pcam-meta">
                 <span class="pcam-chip" data-pcam-chip role="status"></span>
-                <div class="pcam-dots" data-pcam-dots></div>
+                <div class="pcam-dots" data-pcam-dots role="group" aria-label="Facturas de la tanda"></div>
             </div>
-            <section class="pcam-sheet" data-pcam-sheet></section>
+            <div class="pcam-sheet-wrap" data-pcam-sheet-wrap>
+                <button type="button" class="pcam-sheet-handle" data-pcam-sheet-toggle aria-expanded="${!sheetCollapsed}" aria-label="${sheetCollapsed ? 'Mostrar detalles de la factura' : 'Ocultar detalles para ver más foto'}">
+                    <span class="pcam-grab" aria-hidden="true"></span>
+                    <span class="pcam-sheet-toggle-label" data-pcam-sheet-label>${sheetCollapsed ? 'Ver datos' : 'Ocultar panel'}</span>
+                </button>
+                <section class="pcam-sheet" data-pcam-sheet></section>
+            </div>
         </div>`;
+        const handle = q('[data-pcam-sheet-toggle]');
+        if (handle) {
+            handle.addEventListener('pointerdown', (e) => {
+                sheetDrag = { y: e.clientY, id: e.pointerId, moved: false };
+                try { handle.setPointerCapture?.(e.pointerId); } catch (_) { /* opcional */ }
+            });
+            handle.addEventListener('pointermove', (e) => {
+                if (!sheetDrag || e.pointerId !== sheetDrag.id) return;
+                const dy = e.clientY - sheetDrag.y;
+                if (Math.abs(dy) > 10) sheetDrag.moved = true;
+                if (dy > 36 && !sheetCollapsed) { sheetDrag = { ...sheetDrag, triggered: true }; setSheetCollapsed(true); }
+                else if (dy < -36 && sheetCollapsed) { sheetDrag = { ...sheetDrag, triggered: true }; setSheetCollapsed(false); }
+            });
+            handle.addEventListener('pointerup', () => {
+                if (sheetDrag?.triggered) handle.dataset.pcamSuppressClick = '1';
+                sheetDrag = null;
+            });
+            handle.addEventListener('pointercancel', () => { sheetDrag = null; });
+        }
         const photo = q('[data-pcam-photo]');
         photo.addEventListener('pointerdown', onPhotoDown);
         photo.addEventListener('pointermove', onPhotoMove);
@@ -1024,10 +1127,11 @@ export function createReceiptCamera({
      * el botón queda libre enseguida; recortar, codificar y guardar va después,
      * en orden, sin hacer esperar la siguiente foto.
      */
-    const runSaving = (task) => {
-        const session = sessionId;
-        saving += 1;
-        paintBar();
+    const runSaving = (task, session = sessionId) => {
+        if (session === sessionId) {
+            saving += 1;
+            paintBar();
+        }
         saveChain = saveChain
             .then(() => task(session))
             .catch((error) => { if (session === sessionId) notify(`No se guardó la foto (${error?.message || 'error'}). Puedes tomarla de nuevo.`, 'warning'); })
@@ -1035,13 +1139,17 @@ export function createReceiptCamera({
     };
 
     const shoot = async () => {
-        if (grabbing || !root) return;
+        if (grabbing || confirmEditor || !root) return;
+        const capturedSession = sessionId;
         grabbing = true;
         q('[data-pcam-shutter]')?.setAttribute('aria-busy', 'true');
         // Recién se tocó para enfocar: se espera a que termine, si no la foto sale borrosa.
         const settle = P.focusAtPoint ? focusSettleLeft() : 0;
         if (settle > 0) await new Promise((resolve) => setTimeout(resolve, settle));
-        if (!root) { grabbing = false; return; }
+        if (!root || capturedSession !== sessionId) {
+            if (capturedSession === sessionId) { grabbing = false; q('[data-pcam-shutter]')?.removeAttribute('aria-busy'); }
+            return;
+        }
         vibrate(12);
         flash();
         // Factura larga: la franja para alinear en vivo sale del mismo video que
@@ -1051,28 +1159,154 @@ export function createReceiptCamera({
         let shot;
         const grabStart = clock();
         let grabMs = 0;
+        let grabFailed = false;
         try {
             shot = await grabFrame(q('[data-pcam-video]'), track);
             grabMs = Math.round(clock() - grabStart);
         } catch (error) {
-            notify(`No se pudo tomar la foto (${error?.message || 'error'}). Inténtalo de nuevo.`, 'warning');
+            grabFailed = true;
+            if (capturedSession === sessionId) notify(`No se pudo tomar la foto (${error?.message || 'error'}). Inténtalo de nuevo.`, 'warning');
             return;
         } finally {
-            grabbing = false;
-            q('[data-pcam-shutter]')?.removeAttribute('aria-busy');
+            if (capturedSession === sessionId && (grabFailed || long.on || !confirmMode || typeof openConfirmEditor !== 'function')) {
+                grabbing = false;
+                q('[data-pcam-shutter]')?.removeAttribute('aria-busy');
+            }
         }
+        if (!root || capturedSession !== sessionId) return;
         const origin = shot?.origin || 'other';
         if (long.on) {
             notePart();
             const seen = (long.status === 'ok' || long.status === 'below') && Number.isFinite(long.yFrac);
             const hint = seen ? long.yFrac : null;
-            runSaving(async (session) => { if (session === sessionId) await shootPart(shot, videoBand, hint); });
+            runSaving(async (session) => { if (session === sessionId) await shootPart(shot, videoBand, hint); }, capturedSession);
             note('shot', { origin, grabMs, saveMs: 0, kb: 0, mime: null, long: true });
             return;
         }
         // La nitidez y la luz se miden ANTES de procesar la toma: guardarla consume la imagen.
         let quality = null;
         try { quality = assessShot(shot); } catch (_) { quality = null; }
+        const enqueueBlob = (blob, extra = {}) => runSaving(async (session) => {
+            const saveStart = clock();
+            const type = blob.type || 'image/jpeg';
+            const file = new File([blob], `factura-${Date.now()}.${extensionFor(type)}`, { type });
+            const saved = await capture(file); // entra a la cola aunque ya se haya cerrado la cámara
+            const round2 = (n) => Math.round(n * 100) / 100;
+            note('shot', {
+                origin, grabMs, saveMs: Math.round(clock() - saveStart), kb: Math.round(blob.size / 1024), mime: type, long: false,
+                ...extra,
+                ...(quality?.measure ? { sharp: quality.measure.sharpness === null ? null : round2(quality.measure.sharpness), lum: Math.round(quality.measure.brightness), flag: quality.assessment.issues[0] || null } : {})
+            });
+            if (session === sessionId) {
+                addItem(saved, file);
+                if (quality && quality.assessment && !quality.assessment.ok && quality.assessment.hint) notify(quality.assessment.hint, 'warning');
+            }
+        }, capturedSession);
+        // Modo normal con confirmación: pausa antes de enviar a Gemini para revisar nitidez, recortar/enderezar o retomar.
+        if (confirmMode && typeof openConfirmEditor === 'function') {
+            let confirmCanvas = null;
+            let editorHandle = null;
+            const releaseGrab = () => {
+                if (capturedSession === sessionId) {
+                    grabbing = false;
+                    q('[data-pcam-shutter]')?.removeAttribute('aria-busy');
+                }
+            };
+            try {
+                if (shot instanceof Blob) {
+                    const bmp = await defaultToBitmap(shot, doc, P.photo.maxLongSide, { byLongSide: true });
+                    try {
+                        if (!root || capturedSession !== sessionId) return;
+                        const w = bmp.naturalWidth || bmp.width;
+                        const h = bmp.naturalHeight || bmp.height;
+                        if (!(w > 0) || !(h > 0)) throw new Error('la imagen no tiene dimensiones válidas');
+                        const c = doc.createElement('canvas');
+                        c.width = w; c.height = h;
+                        c.getContext('2d').drawImage(bmp, 0, 0, w, h);
+                        confirmCanvas = c;
+                    } finally {
+                        try { bmp.close?.(); } catch (_) { /* ya liberada */ }
+                    }
+                } else {
+                    confirmCanvas = renderShot(shot, { doc, maxLongSide: P.photo.maxLongSide, maxPixels: P.photo.maxPixels });
+                }
+                if (!root || capturedSession !== sessionId) return;
+                const smallImage = () => {
+                    const w = Math.min(PAPER_SIZE, confirmCanvas.width);
+                    const h = Math.max(1, Math.round(confirmCanvas.height * (w / confirmCanvas.width)));
+                    const small = doc.createElement('canvas');
+                    small.width = w; small.height = h;
+                    small.getContext('2d').drawImage(confirmCanvas, 0, 0, w, h);
+                    return small.getContext('2d').getImageData(0, 0, w, h);
+                };
+                const suggest = () => {
+                    let cached = null;
+                    const img = () => { cached = cached || smallImage(); return cached; };
+                    const result = startingCorners({
+                        analyze: () => analyzeQuad(img(), { margin: P.straightenMargin }),
+                        detect: () => detectPaper(img(), { margin: P.paperMargin }),
+                        margin: P.straightenMargin
+                    });
+                    return Array.isArray(result) ? result : (result?.corners || [[0, 0], [1, 0], [1, 1], [0, 1]]);
+                };
+                const warnHint = quality?.assessment && !quality.assessment.ok && quality.assessment.hint
+                    ? `${quality.assessment.hint} Puedes retomar o ajustar las esquinas.`
+                    : 'Ajusta las esquinas si hace falta antes de enviar a escanear.';
+                const clearEditor = () => { if (confirmEditor === editorHandle) confirmEditor = null; };
+                editorHandle = openConfirmEditor({
+                    doc,
+                    canvas: confirmCanvas,
+                    corners: suggest(),
+                    title: 'Revisa y recorta la factura',
+                    hint: warnHint,
+                    cancelLabel: 'Retomar',
+                    skipLabel: 'Sin recortar',
+                    applyLabel: 'Usar y escanear',
+                    busyLabel: 'Procesando…',
+                    applyErrorPrefix: 'No se pudo procesar',
+                    onAuto: suggest,
+                    onCancel: () => {
+                        clearEditor();
+                        if (capturedSession === sessionId) showTip('Foto descartada. No se envió a escanear.');
+                    },
+                    onSkip: async () => {
+                        const blob = await encodeImage(confirmCanvas, P.photo.quality);
+                        if (!blob) throw new Error('no se pudo preparar la foto');
+                        clearEditor();
+                        enqueueBlob(blob, { confirmed: 'full' });
+                        return true;
+                    },
+                    onApply: async (corners) => {
+                        const straight = await straightenCanvas(confirmCanvas, corners, { doc, maxSide: P.photo.maxLongSide, maxPixels: P.photo.maxPixels });
+                        if (!straight) throw new Error('no se pudo recortar la foto');
+                        const blob = await encodeImage(straight, P.photo.quality);
+                        if (!blob) throw new Error('no se pudo preparar la foto');
+                        clearEditor();
+                        enqueueBlob(blob, { confirmed: 'cropped' });
+                        return true;
+                    }
+                });
+                if (capturedSession === sessionId) confirmEditor = editorHandle;
+                return;
+            } catch (error) {
+                if (confirmEditor === editorHandle) confirmEditor = null;
+                console.warn('confirm editor failed', error);
+                // Si confirmCanvas ya se creó, renderShot ya liberó shot.source: guardar confirmCanvas directo y nunca reintentar toPhoto(shot).
+                if (confirmCanvas) {
+                    try {
+                        const blob = await encodeImage(confirmCanvas, P.photo.quality);
+                        if (!blob) throw new Error('encode vacío');
+                        enqueueBlob(blob, { confirmed: 'fallback' });
+                    } catch (encodeError) {
+                        console.warn('confirm fallback encode failed', encodeError);
+                        if (capturedSession === sessionId) notify('No se guardó la foto. Puedes tomarla de nuevo.', 'warning');
+                    }
+                    return;
+                }
+            } finally {
+                releaseGrab();
+            }
+        }
         // Enderezar (opcional): recorta al papel y lo dibuja recto. Si no hay nada que enderezar o falla, cae al recorte recto.
         let straightInfo = null;
         let straightDeclined = null;
@@ -1325,6 +1559,15 @@ export function createReceiptCamera({
         if (t.matches('[data-pcam-close]')) { close(); return; }
         if (t.matches('[data-pcam-shutter]')) { shoot(); return; }
         if (t.matches('[data-pcam-torch]')) { toggleTorch(); return; }
+        if (t.matches('[data-pcam-confirm]')) {
+            confirmMode = !confirmMode;
+            try { onConfirmChange?.(confirmMode); } catch (_) { /* no bloquear la cámara */ }
+            paintBar();
+            showTip(confirmMode
+                ? 'Modo normal: revisa y recorta antes de enviar.'
+                : 'Captura rápida: envío automático con recorte conservador.');
+            return;
+        }
         if (t.matches('[data-pcam-long]')) { setLong(!long.on); return; }
         if (t.matches('[data-pcam-done]')) {
             if (long.on) { mergeParts(); return; }
@@ -1333,10 +1576,15 @@ export function createReceiptCamera({
         if (t.matches('[data-pcam-fix]')) { applyFix(t); return; }
         if (t.matches('[data-pcam-stack]')) { if (items.length) { trayOpen = !trayOpen; paint(); } return; }
         if (t.matches('[data-pcam-thumb]')) { openPreview(Number(t.dataset.pcamThumb)); return; }
+        if (t.matches('[data-pcam-dot]')) { openPreview(Number(t.dataset.pcamDot)); return; }
         if (t.matches('[data-pcam-prev]')) { openPreview(stepIndex(-1)); return; }
         if (t.matches('[data-pcam-next]')) { openPreview(stepIndex(1)); return; }
-        if (t.matches('[data-pcam-zoom-in]')) { setZoom(Math.floor(view.s) + 1); return; }
-        if (t.matches('[data-pcam-zoom-out]')) { setZoom(Math.ceil(view.s) - 1); return; }
+        if (t.matches('[data-pcam-sheet-toggle]')) {
+            if (t.dataset.pcamSuppressClick === '1') { delete t.dataset.pcamSuppressClick; return; }
+            setSheetCollapsed(!sheetCollapsed); return;
+        }
+        if (t.matches('[data-pcam-zoom-in]')) { setZoom(view.s * 1.5); return; }
+        if (t.matches('[data-pcam-zoom-out]')) { setZoom(view.s / 1.5); return; }
         if (t.matches('[data-pcam-zoom-fit]')) { fitWidth(); return; }
         if (t.matches('[data-pcam-issue]')) { focusIssue(Number(t.dataset.pcamIssue)); return; }
         if (t.matches('[data-pcam-jump]')) { jumpTo(t.dataset.pcamJump); return; }
@@ -1358,13 +1606,14 @@ export function createReceiptCamera({
     }
 
     const onKey = (event) => {
-        if (event.key !== 'Escape' || !root) return;
+        if (event.key !== 'Escape' || !root || confirmEditor) return;
         if (previewIndex >= 0) closePreview(); else close();
     };
 
     async function open() {
         if (root) return;
         try { P = profile() || CAMERA_V2; } catch (_) { P = CAMERA_V2; }
+        try { confirmMode = confirmBeforeSend() === true; } catch (_) { confirmMode = true; }
         if (!mediaDevices?.getUserMedia) {
             notify('Este navegador no permite usar la cámara dentro de la app. Se abrirá la cámara del teléfono.', 'warning');
             fallbackPick();
@@ -1418,6 +1667,11 @@ export function createReceiptCamera({
     }
 
     function close() {
+        if (confirmEditor) {
+            const editor = confirmEditor;
+            confirmEditor = null;
+            try { editor.close?.(); } catch (_) { /* ya cerrado */ }
+        }
         clearInterval(pollTimer); pollTimer = null;
         clearTimeout(receivedTimer); receivedTimer = null;
         clearTimeout(tipTimer); tipTimer = null;
@@ -1443,7 +1697,7 @@ export function createReceiptCamera({
         sessionId += 1; // lo que aún se esté guardando entra a la cola, pero ya no a esta tanda
         items = []; trayOpen = false; previewIndex = -1; busy = false; grabbing = false; saving = 0;
         barSig = ''; traySig = ''; shown = { id: null, sig: '', phase: '' };
-        pointers.clear(); gesture = null;
+        pointers.clear(); gesture = null; sheetCollapsed = false; sheetDrag = null;
         lastFocus?.focus?.();
     }
 
