@@ -440,8 +440,8 @@ export function createReceiptCamera({
         const tsig = items.map(i => `${i.id}:${i.state}`).join('|');
         if (tsig === traySig) return;
         traySig = tsig;
-        tray.innerHTML = `<div class="pcam-tray-head"><b>Esta tanda · ${items.length}</b><span>La más reciente primero</span></div>
-            <div class="pcam-tray-row">${items.map((item, i) => [item, i]).reverse().map(([item, i]) => `
+        tray.innerHTML = `<div class="pcam-tray-head"><b>Esta tanda · ${items.length}</b><span>Más antigua primero</span></div>
+            <div class="pcam-tray-row">${items.map((item, i) => `
                 <button type="button" class="pcam-thumb" data-pcam-thumb="${i}" aria-label="Factura ${i + 1}: ${esc(STATE_UI[item.state]?.label || '')}" style="background-image:url('${esc(item.preview)}')">
                     <span class="pcam-dot pcam-tone-${STATE_UI[item.state]?.tone || 'reading'}"></span>
                 </button>`).join('')}</div>`;
@@ -553,7 +553,15 @@ export function createReceiptCamera({
     const paintDots = () => {
         const dots = q('[data-pcam-dots]');
         if (!dots) return;
-        dots.innerHTML = items.map((it, i) => `<span class="pcam-pip${i === previewIndex ? ' is-on' : ''} pcam-tone-${DONE.has(it.state) ? STATE_UI[it.state].tone : 'reading'}"></span>`).join('');
+        const indices = pending ? pendingIndexes() : items.map((_, i) => i);
+        dots.innerHTML = indices.map((i) => {
+            const it = items[i];
+            if (!it) return '';
+            const active = i === previewIndex;
+            const tone = DONE.has(it.state) ? STATE_UI[it.state].tone : 'reading';
+            const label = `Ir a factura ${i + 1}: ${esc(STATE_UI[it.state]?.label || '')}`;
+            return `<button type="button" class="pcam-pip${active ? ' is-on' : ''} pcam-tone-${tone}" data-pcam-dot="${i}" aria-label="${label}"${active ? ' aria-current="true"' : ''}></button>`;
+        }).join('');
     };
 
     const paintSeal = (state, animate) => {
@@ -793,7 +801,7 @@ export function createReceiptCamera({
             </div>
             <div class="pcam-meta">
                 <span class="pcam-chip" data-pcam-chip role="status"></span>
-                <div class="pcam-dots" data-pcam-dots></div>
+                <div class="pcam-dots" data-pcam-dots role="group" aria-label="Facturas de la tanda"></div>
             </div>
             <section class="pcam-sheet" data-pcam-sheet></section>
         </div>`;
@@ -1501,6 +1509,7 @@ export function createReceiptCamera({
         if (t.matches('[data-pcam-fix]')) { applyFix(t); return; }
         if (t.matches('[data-pcam-stack]')) { if (items.length) { trayOpen = !trayOpen; paint(); } return; }
         if (t.matches('[data-pcam-thumb]')) { openPreview(Number(t.dataset.pcamThumb)); return; }
+        if (t.matches('[data-pcam-dot]')) { openPreview(Number(t.dataset.pcamDot)); return; }
         if (t.matches('[data-pcam-prev]')) { openPreview(stepIndex(-1)); return; }
         if (t.matches('[data-pcam-next]')) { openPreview(stepIndex(1)); return; }
         if (t.matches('[data-pcam-zoom-in]')) { setZoom(Math.floor(view.s) + 1); return; }

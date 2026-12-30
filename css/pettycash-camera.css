@@ -714,14 +714,29 @@ body.pcam-open { overflow: hidden; }
 .pcam-chip.pcam-tone-failed { background: #3f0b0b; color: #fca5a5; }
 .pcam-chip.pcam-tone-reading { background: #1e3a5f; color: #93c5fd; }
 
-.pcam-dots { display: flex; gap: 6px; }
+.pcam-dots { display: flex; align-items: center; gap: 6px; }
 
 .pcam-pip {
+    position: relative;
     width: 8px;
     height: 8px;
+    padding: 0;
+    border: 0;
     border-radius: 4px;
     background: #475569;
+    cursor: pointer;
     transition: width 0.25s, background 0.35s;
+}
+
+.pcam-pip::before {
+    content: '';
+    position: absolute;
+    inset: -14px -5px;
+}
+
+.pcam-pip:focus-visible {
+    outline: 2px solid #38bdf8;
+    outline-offset: 2px;
 }
 
 .pcam-pip.is-on { width: 22px; }
