@@ -134,6 +134,31 @@ function mergeBackupAttendance(memory, records) {
     return mergeAttendanceRecords(memory, Object.fromEntries(entries));
 }
 
+/** A financial change while reading independent stores forces a new backup.
+ * Do not infer missing historic closures merely from an existing orphan payment:
+ * this compares the data before/after, rather than rewriting or rejecting legacy.
+ */
+function financialBackupSignature(state) {
+    const employees = Array.isArray(state?.employees) ? state.employees : [];
+    const financial = employees.map(({ id, loans, advances, bonuses, deductions }) =>
+        ({ id, loans, advances, bonuses, deductions }))
+        .filter(record => [record.loans, record.advances, record.bonuses, record.deductions]
+            .some(value => Array.isArray(value) ? value.length > 0 : value != null));
+    return JSON.stringify(financial.sort((a, b) => String(a.id).localeCompare(String(b.id))));
+}
+
+function closureBackupSignature(closures) {
+    if (!Array.isArray(closures)) throw new Error('Respuesta inválida al verificar los cierres.');
+    return JSON.stringify([...closures].sort((a, b) => String(a?.id).localeCompare(String(b?.id))));
+}
+
+function financialBackupChanged() {
+    return new BackupIncompleteError(
+        [{ store: 'payrollClosures', message: 'Cambios financieros durante el respaldo.' }],
+        'Los préstamos, abonos o cierres cambiaron durante el respaldo. Vuelve a intentarlo.'
+    );
+}
+
 function countAttendance(attendance) {
     if (!attendance || typeof attendance !== 'object' || Array.isArray(attendance)) return 0;
     return Object.keys(attendance).length;
@@ -385,6 +410,8 @@ export async function buildUnifiedBackupSnapshot({
     const warnings = [];
 
     assertCurrent();
+    const verifyFinancial = typeof readMemoryState === 'function';
+    const initialFinancial = verifyFinancial ? financialBackupSignature(readMemoryState()) : null;
     // 1. Cierres de nómina: siempre obligatorios; sin este store no se emite respaldo.
     const payrollClosures = await readPayrollClosures();
     assertCurrent();
@@ -394,6 +421,8 @@ export async function buildUnifiedBackupSnapshot({
             'No se pudieron leer los cierres de nómina para el respaldo.'
         );
     }
+
+    const initialClosures = verifyFinancial ? closureBackupSignature(payrollClosures) : null;
 
     // 2. Caja chica: se lee de la fuente durable; un fallo NUNCA se silencia.
     let pettyCashBackup = null;
@@ -424,6 +453,7 @@ export async function buildUnifiedBackupSnapshot({
     // changing dataset generation. Capture the entire live memory together,
     // not a roster from before the await and attendance from afterwards.
     const memory = readMemoryState?.() || state;
+    if (verifyFinancial && financialBackupSignature(memory) !== initialFinancial) throw financialBackupChanged();
     let attendance = memory?.attendance && typeof memory.attendance === 'object' ? memory.attendance : {};
     if (attendanceRead) {
         try {
@@ -480,6 +510,19 @@ export async function buildUnifiedBackupSnapshot({
             failures.push({ store: 'projectBackup', message: getErrorMessage(error) });
             warnings.push('project-backup-read-failed');
         }
+    }
+
+    // Closures and memory are captured across separate reads. If a concurrent
+    // closure committed between them, never publish a mixed or partial backup.
+    if (verifyFinancial) {
+        let verifiedClosures;
+        try {
+            verifiedClosures = closureBackupSignature(await readPayrollClosures());
+        } catch (_) {
+            throw new BackupIncompleteError([{ store: 'payrollClosures', message: 'No se pudieron verificar los cierres de nómina.' }]);
+        }
+        assertCurrent();
+        if (initialClosures !== verifiedClosures) throw financialBackupChanged();
     }
 
     assertCurrent();
