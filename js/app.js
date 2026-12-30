@@ -3,7 +3,7 @@ import { openFirebaseDiagnostics } from './modules/features/diagnostics/Firebase
 import { downloadFirestoreTracking, firestoreTracker } from './modules/services/diagnostics/FirestoreTracking.js';
 import { startAppUpdates } from './modules/ui/AppUpdates.js';
 import { readPayrollClosuresForBackup, payrollClosureRestoreOptions } from './modules/features/payroll/PayrollClosureBackup.js';
-import { beginFullImportIsolation, endFullImportIsolation, resumeSuspendedSaveOptions, beginLocalDataWipe, isLocalDataWipeInProgress } from './modules/services/PersistenceService.js';
+import { captureBackupDatasetRead, beginFullImportIsolation, endFullImportIsolation, resumeSuspendedSaveOptions, beginLocalDataWipe, isLocalDataWipeInProgress } from './modules/services/PersistenceService.js';
 import { installCrossTabDatasetGuard } from './modules/services/CrossTabDatasetGuard.js';
 import FirebaseService from './modules/services/FirebaseService.js';
 import { saveApplicationData, saveToIndexedDB, loadApplicationData, validateDataIntegrity, prepareDataForNewAccount, createAutoBackup, restoreAutoBackup, sanitizePositions, purgeMergedPositionsFromLocalStore, loadDemoDataIntoDB, drainMainSyncOutboxUntilEmpty, retryFailedCloudSync, ensureAttendanceRange } from './modules/services/PersistenceService.js';
@@ -86,6 +86,7 @@ import { sanitizeExportConfig } from './modules/services/ExportConfigSanitizer.j
 import { buildProjectBackupManifest, diagnoseProjectBackup } from './modules/services/ProjectBackupManifest.js';
 import {
     buildUnifiedBackupSnapshot,
+    registerBackupBlobGuard,
     formatUnifiedBackupFilename,
     createBackupBlob,
     evaluatePettyCashExportWarning,
@@ -6194,8 +6195,11 @@ window.updateInstallPWAButton = function () {
 
 window.downloadBackupNow = async function (options = {}) {
     try {
+        const assertCurrent = captureBackupDatasetRead();
+        assertCurrent();
         const buildSnapshot = () => buildUnifiedBackupSnapshot({
             state,
+            assertCurrent,
             readAttendanceRecords: () => indexedDBService.getAll('attendance'),
             readMemoryAttendance: () => state.attendance,
             readPayrollClosures: () => readPayrollClosuresForBackup(indexedDBService),
@@ -6217,6 +6221,7 @@ window.downloadBackupNow = async function (options = {}) {
                 else Notification.info?.(msg);
             }
         });
+        assertCurrent();
         if (!resolved.ok) return;
 
         const shouldCompress = typeof options?.compress === 'boolean'
@@ -6226,6 +6231,7 @@ window.downloadBackupNow = async function (options = {}) {
             compress: shouldCompress,
             deduplicateFingerprints: prefersDeduplicatedBackup()
         });
+        assertCurrent();
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
 
@@ -6248,7 +6254,7 @@ window.downloadBackupNow = async function (options = {}) {
         debug.log('💾 Backup manual creado');
     } catch (error) {
         debug.error('❌ Error creando backup:', error);
-        const message = error instanceof BackupIncompleteError
+        const message = error instanceof BackupIncompleteError || error?.code === 'BACKUP_DATASET_CHANGED'
             ? `❌ ${error.message}`
             : '❌ Error al crear backup';
         Notification.error(message);
@@ -6649,6 +6655,8 @@ async function resolvePettyCashBeforeBackup(initialSnapshot, buildSnapshot, {
 
 window.exportData = async function (options = {}) {
     try {
+        const assertCurrent = captureBackupDatasetRead();
+        assertCurrent();
         const buildSnapshot = () => buildUnifiedBackupSnapshot({
             // Contrato base: settings: state.settings, pettyCash y delega superficie Multiobra al helper.
             state: {
@@ -6660,6 +6668,7 @@ window.exportData = async function (options = {}) {
                 tempAssignments: state.tempAssignments || [],
                 dayHoursConfig: state.dayHoursConfig || {}
             },
+            assertCurrent,
             readAttendanceRecords: () => indexedDBService.getAll('attendance'),
             readMemoryAttendance: () => state.attendance,
             readPayrollClosures: () => readPayrollClosuresForBackup(indexedDBService),
@@ -6680,6 +6689,7 @@ window.exportData = async function (options = {}) {
             partialLabel: 'Exportar copia parcial',
             notify: showNotification
         });
+        assertCurrent();
         if (!resolved.ok) return;
 
         // Crear blob (.json.gz por defecto, o .json si el switch de compatibilidad está activo)
@@ -6690,6 +6700,7 @@ window.exportData = async function (options = {}) {
             compress: shouldCompress,
             deduplicateFingerprints: prefersDeduplicatedBackup()
         });
+        assertCurrent();
 
         // Generar nombre de archivo
         const filename = formatUnifiedBackupFilename({
@@ -6701,6 +6712,7 @@ window.exportData = async function (options = {}) {
             deduplicated
         });
 
+        registerBackupBlobGuard(blob, assertCurrent);
         // Mostrar menú de exportar
         showExportMenu({
             filename: filename,
@@ -6711,7 +6723,7 @@ window.exportData = async function (options = {}) {
 
     } catch (error) {
         console.error('Error exportando datos:', error);
-        const message = error instanceof BackupIncompleteError
+        const message = error instanceof BackupIncompleteError || error?.code === 'BACKUP_DATASET_CHANGED'
             ? `❌ ${error.message}`
             : '❌ Error al exportar datos';
         showNotification(message, 'error');

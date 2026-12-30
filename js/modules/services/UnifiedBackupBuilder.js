@@ -77,6 +77,15 @@ export function setDeduplicatedBackupPreference(enabled) {
     return value;
 }
 
+// Guard manual backup blobs across the delay between opening the menu and download/share.
+const backupBlobGuards = new WeakMap();
+export function registerBackupBlobGuard(blob, assertCurrent) {
+    backupBlobGuards.set(blob, assertCurrent);
+}
+export function assertBackupBlobCurrent(blob) {
+    backupBlobGuards.get(blob)?.();
+}
+
 export class BackupIncompleteError extends Error {
     /**
      * @param {Array<{store: string, message: string}>} failures
@@ -354,6 +363,7 @@ export async function buildUnifiedBackupSnapshot({
     readPayrollClosures,
     readAttendanceRecords = null,
     readMemoryAttendance = null,
+    assertCurrent = () => {},
     readPettyCash = null,
     sanitizePettyCash = (v) => v,
     attachPettyCashCoverage = null,
@@ -372,8 +382,10 @@ export async function buildUnifiedBackupSnapshot({
     const failures = [];
     const warnings = [];
 
+    assertCurrent();
     // 1. Cierres de nómina: siempre obligatorios; sin este store no se emite respaldo.
     const payrollClosures = await readPayrollClosures();
+    assertCurrent();
     if (!Array.isArray(payrollClosures)) {
         throw new BackupIncompleteError(
             [{ store: 'payrollClosures', message: 'Respuesta inválida al leer los cierres de nómina.' }],
@@ -393,10 +405,12 @@ export async function buildUnifiedBackupSnapshot({
         }
     }
 
+    assertCurrent();
     let attendance = state?.attendance && typeof state.attendance === 'object' ? state.attendance : {};
     if (typeof readAttendanceRecords === 'function') {
         try {
             const records = await readAttendanceRecords();
+            assertCurrent();
             attendance = mergeBackupAttendance(readMemoryAttendance?.() || attendance, records);
         } catch (error) {
             failures.push({ store: 'attendance', message: getErrorMessage(error) });
@@ -404,6 +418,7 @@ export async function buildUnifiedBackupSnapshot({
         }
     }
 
+    assertCurrent();
     const settings = state?.settings && typeof state.settings === 'object' ? state.settings : {};
     const exportData = {
         version: UNIFIED_BACKUP_VERSION,
@@ -445,6 +460,7 @@ export async function buildUnifiedBackupSnapshot({
         }
     }
 
+    assertCurrent();
     const mode = failures.length > 0 ? 'partial' : 'complete';
     if (failures.length > 0 && !allowPartial) {
         throw new BackupIncompleteError(failures);

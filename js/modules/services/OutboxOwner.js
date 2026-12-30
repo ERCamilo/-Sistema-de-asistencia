@@ -18,6 +18,17 @@ export function captureOutboxDataset() {
             && (!readSession() || readSession() === owner)));
 }
 
+/** Read-only backup identity. Stable signed-out datasets remain exportable. */
+export function captureBackupDatasetGeneration() {
+    const generation = datasetGeneration;
+    const owner = datasetUid;
+    const uid = readSession?.() || null;
+    const localOwner = getLocalOwnerUid();
+    return () => generation === datasetGeneration && owner === datasetUid
+        && uid === (readSession?.() || null) && localOwner === getLocalOwnerUid()
+        && (!uid || (uid === localOwner && uid === owner));
+}
+
 export function markExplicitLogout(value) {
     if (value) datasetGeneration++;
     explicitLogout = value;

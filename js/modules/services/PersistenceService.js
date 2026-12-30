@@ -1,4 +1,4 @@
-import { captureOutboxDataset, ownerStamp, canDrainOwner, belongsToDataset, canQueueInterruptedDaily } from './OutboxOwner.js';
+import { captureBackupDatasetGeneration, captureOutboxDataset, ownerStamp, canDrainOwner, belongsToDataset, canQueueInterruptedDaily } from './OutboxOwner.js';
 import { createIntegrityRound } from './diagnostics/IntegrityDiagnostics.js';
 /**
  * 💾 PersistenceService.js - Central de Persistencia
@@ -50,7 +50,7 @@ import { Position } from '../features/employees/Position.js';
 import { Leader } from '../features/employees/Leader.js';
 import { Attendance } from '../features/attendance/Attendance.js';
 import { getDemoSeed, assertSafeToLoadDemoData } from '../data/DemoSeed.js';
-import { announceDatasetReplaced } from './CrossTabDatasetGuard.js';
+import { announceDatasetReplaced, DATASET_REPLACED_LS_KEY } from './CrossTabDatasetGuard.js';
 
 // ⚡ Debounce de guardado: colapsa llamadas rápidas en un solo guardado
 let _saveDebounceTimer = null;
@@ -117,6 +117,26 @@ export function advanceDatasetEpoch() {
 
 function isDatasetMutationIsolationInProgress() {
     return _fullImportIsolationDepth > 0 || _projectRepairIsolationDepth > 0;
+}
+
+let _backupMutationGeneration = 0;
+
+/** Fail closed across account changes, same-owner restores and other-tab replacements. */
+export function captureBackupDatasetRead() {
+    const validOwner = captureBackupDatasetGeneration();
+    const epoch = _datasetEpochRef.value;
+    const generation = _backupMutationGeneration;
+    const readReplacement = () => globalThis.localStorage?.getItem(DATASET_REPLACED_LS_KEY) ?? null;
+    const replacement = readReplacement();
+    return () => {
+        if (!validOwner() || epoch !== _datasetEpochRef.value || generation !== _backupMutationGeneration
+            || replacement !== readReplacement() || isDatasetMutationIsolationInProgress()
+            || isLocalDataWipeInProgress()) {
+            const error = new Error('Los datos locales cambiaron durante el respaldo. Vuelve a intentarlo.');
+            error.code = 'BACKUP_DATASET_CHANGED';
+            throw error;
+        }
+    };
 }
 
 let _attendanceRangeLoaderEpoch = -1;
@@ -827,6 +847,7 @@ let _dataOperationDepth = 0;
 
 /** Bloquea todo guardado implícito (debounce, pagehide) durante un borrado local. */
 export function beginLocalDataWipe() {
+    _backupMutationGeneration += 1;
     clearSaAuditCandidates();
     syncFirebaseMirrorDebounced.discard();
     _localDataWipeInProgress = true;
@@ -844,6 +865,7 @@ export function isLocalDataWipeInProgress() { return _localDataWipeInProgress; }
  * debounced previo para poder reanudarlo si el import termina en rollback.
  */
 export function beginFullImportIsolation() {
+    _backupMutationGeneration += 1;
     const suspended = _saveDebounceTimer ? inheritSaveObservation({ ..._pendingSaveOptions }, _pendingSaveOptions) : null;
     if (_fullImportIsolationDepth === 0) _fullImportDeferredPositionDeleteIds = [];
     if (_saveDebounceTimer) clearTimeout(_saveDebounceTimer);
@@ -875,6 +897,7 @@ export function isFullImportIsolationInProgress() { return _fullImportIsolationD
  * pending cloud mirror or use FULL-specific deferred-position-delete state.
  */
 export function beginProjectRepairIsolation() {
+    _backupMutationGeneration += 1;
     const suspended = _saveDebounceTimer ? inheritSaveObservation({ ..._pendingSaveOptions }, _pendingSaveOptions) : null;
     if (_saveDebounceTimer) clearTimeout(_saveDebounceTimer);
     _saveDebounceTimer = null;
