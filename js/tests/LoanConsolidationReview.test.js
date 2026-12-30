@@ -147,7 +147,14 @@ describe('Pantalla «Consolidaciones»', () => {
         expect(html).toContain('Monto real');
         expect(html).toContain('data-app-fn="lcRepair"');
         expect(html).toContain('abierto otra vez');
+        const prevConfirm = window.showConfirm;
+        delete window.showConfirm;
         lcRepair(emp.id);
+        expect(balance(state.employees[0])).not.toBe(correct);
+        window.showConfirm = o => o.onConfirm();
+        lcRepair(emp.id);
+        if (prevConfirm) window.showConfirm = prevConfirm;
+        else delete window.showConfirm;
         expect(balance(state.employees[0])).toBe(correct);
         const after = ConsolidationReviewPanel(model());
         expect(after).toContain('🔒 Reparada');

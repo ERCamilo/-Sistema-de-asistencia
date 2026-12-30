@@ -39,3 +39,17 @@ registerDelegatedActions('change', {
 registerDelegatedActions('keydown', {
     loanHistoryKey: (element, event) => window.loanHistoryKey(event, element.dataset.uiArg),
 });
+
+if (typeof document !== 'undefined' && !globalThis.__loansRoleButtonKeyBound) {
+    globalThis.__loansRoleButtonKeyBound = true;
+    document.addEventListener('keydown', (event) => {
+        if (event.defaultPrevented || (event.key !== 'Enter' && event.key !== ' ')) return;
+        if (event.target?.closest?.('button, a, input, select, textarea, summary, [contenteditable="true"]')) return;
+        const target = event.target?.closest?.('[role="button"][tabindex="0"]');
+        if (!target) return;
+        if (!target.closest?.('.la, .is-portfolio, .loans-overview, [data-ui-click="closeLoansEmployeePicker"]')) return;
+        event.preventDefault();
+        target.click();
+    });
+}
+

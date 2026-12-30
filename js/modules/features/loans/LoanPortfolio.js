@@ -38,11 +38,15 @@ export function loanDataSignature(employees = []) {
 
 /** Copia de los empleados con consolidaciones deshechas y datos completados (solo para mostrar). */
 export function prepareLoanEmployees(employees = [], payPeriod = null) {
-    const needsUndo = employees.some(emp => findConsolidations(emp).length);
-    const needsFill = planLoanBackfill(employees, payPeriod).total > 0;
-    if (!needsUndo && !needsFill) return { employees: employees.map(readLoanEmployee), virtual: false };
     const key = JSON.stringify([payPeriod, loanDataSignature(employees)]);
     if (_cache.key === key) return _cache.value;
+    const needsUndo = employees.some(emp => findConsolidations(emp).length);
+    const needsFill = planLoanBackfill(employees, payPeriod).total > 0;
+    if (!needsUndo && !needsFill) {
+        const value = { employees: employees.map(readLoanEmployee), virtual: false };
+        _cache = { key, value };
+        return value;
+    }
     const copy = JSON.parse(JSON.stringify(employees));
     for (const emp of copy) for (const c of consolidationUndoOrder(emp)) undoConsolidation(emp, c.loan.id, { at: 0, projectScope: { enabled: false } });
     applyLoanBackfill(copy, payPeriod, { at: 0 });

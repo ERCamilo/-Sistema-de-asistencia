@@ -431,3 +431,71 @@ describe('Alcance de movimientos agrupados', () => {
         expect(JSON.stringify(emp)).toBe(snapshot);
     });
 });
+
+describe('Seguridad, teclado y exportación (revisión Goldfish)', () => {
+    test('Escape no cierra el modal de cuenta si hay un Modal.confirm encima', () => {
+        const emp = { id: 'esc-test', name: 'Persona Escape', number: '901', loans: [] };
+        loan(emp, 1000, '2026-09-01', { number: 1, dueDate: '2026-10-03' });
+        state.employees = [emp];
+        selectLoansEmployee(emp.id);
+        laOpen('pay');
+        expect(state.loansLedger.account.modal).toBeTruthy();
+
+        const overlay = document.createElement('div');
+        overlay.setAttribute('data-modal-overlay', '');
+        document.body.appendChild(overlay);
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        expect(state.loansLedger.account.modal).toBeTruthy();
+
+        overlay.remove();
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        expect(state.loansLedger.account.modal).toBeNull();
+    });
+
+    test('Enter/Espacio en [role=button] activa la fila pero ignora botones/inputs anidados', () => {
+        const wrap = document.createElement('div');
+        wrap.className = 'la';
+        const row = document.createElement('div');
+        row.setAttribute('role', 'button');
+        row.setAttribute('tabindex', '0');
+        const innerBtn = document.createElement('button');
+        row.appendChild(innerBtn);
+        wrap.appendChild(row);
+        document.body.appendChild(wrap);
+
+        const rowClick = jest.fn();
+        row.addEventListener('click', rowClick);
+
+        innerBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        expect(rowClick).not.toHaveBeenCalled();
+
+        row.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        expect(rowClick).toHaveBeenCalledTimes(1);
+
+        row.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+        expect(rowClick).toHaveBeenCalledTimes(2);
+        wrap.remove();
+    });
+
+    test('laUndoAllConsolidations y laApplyBackfill abortan si falta window.showConfirm', () => {
+        const emp = { id: 'guard-test', name: 'Persona Guard', number: '902', loans: [] };
+        const l1 = loan(emp, 1000, '2026-09-01', { dueDate: '2026-10-03' });
+        const l2 = loan(emp, 500, '2026-09-02', { dueDate: '2026-10-03' });
+        consolidateLoans(emp, { loanIds: [l1.id, l2.id], installmentCount: 1, interestRate: 0, startDate: '2026-09-10' });
+        state.employees = [emp];
+        state.loansLedger = { ...(state.loansLedger || {}), selectedEmployeeId: null };
+
+        const prevConfirm = window.showConfirm;
+        delete window.showConfirm;
+        const snapshot = JSON.stringify(emp);
+        laUndoAllConsolidations();
+        expect(JSON.stringify(emp)).toBe(snapshot);
+
+        delete emp.loans[0].number;
+        const snapshot2 = JSON.stringify(emp);
+        laApplyBackfill();
+        expect(JSON.stringify(emp)).toBe(snapshot2);
+        if (prevConfirm) window.showConfirm = prevConfirm;
+    });
+});
+
