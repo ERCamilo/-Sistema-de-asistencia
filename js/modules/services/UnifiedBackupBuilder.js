@@ -160,6 +160,25 @@ function mergeBackupAttendance(memory, records, scope) {
     return mergeAttendanceRecords(Object.fromEntries(local), Object.fromEntries(durable), scope);
 }
 
+/** A full portable file must not contain attendance referencing a worksite
+ * absent from its own catalogue. Preserve the source exactly; do not invent
+ * a worksite or silently reassign historical rows to the default. */
+function assertAttendanceCatalogue(data) {
+    if (!Array.isArray(data.projects)) return;
+    const ids = new Set(data.projects.map(project => String(project?.id ?? '').trim()).filter(Boolean));
+    for (const [key, record] of Object.entries(data.attendance || {})) {
+        const id = String(record?.projectId ?? '').trim();
+        // Legacy unscoped rows are reconciled by the restore preflight.
+        if (id && !ids.has(id)) {
+            throw new BackupIncompleteError(
+                [{ store: 'attendance', message: 'Obra inexistente: ' + id + '; jornada: ' + key }],
+                'La jornada ' + key + ' referencia una obra que no está en el catálogo (' + id
+                    + '). Revisa su relación de obra en Multiobra antes de crear el respaldo.'
+            );
+        }
+    }
+}
+
 function assertAttendanceScope(captured) {
     const current = captureEntityProjectScope();
     if (current.enabled !== captured.enabled || current.defaultProjectId !== captured.defaultProjectId) {
@@ -613,7 +632,10 @@ export async function buildUnifiedBackupSnapshot({
 
     assertCurrent();
     if (verifyPettyCoverage) assertPettyCoverage(readPettyCashCoverage, capturedCoverage, pettyCashBackup);
-    if (attendanceRead) assertAttendanceScope(attendanceScope);
+    if (attendanceRead) {
+        assertAttendanceScope(attendanceScope);
+        assertAttendanceCatalogue(exportData.data);
+    }
     const remoteCashPartial = Boolean(capturedCoverage?.uid && capturedCoverage.mode !== 'verified-complete');
     const mode = failures.length > 0 || remoteCashPartial ? 'partial' : 'complete';
     if (failures.length > 0 && !allowPartial) {

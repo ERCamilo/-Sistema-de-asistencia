@@ -24,6 +24,20 @@
  */
 
 export const LOCAL_OWNER_LS_KEY = 'asistencia_local_owner_uid';
+const LOCAL_OWNER_REVISION_KEY = 'asistencia_local_owner_revision_v1';
+
+// A shared, opaque revision distinguishes an A→B→A transition from a
+// stable owner, including when another tab is offline and misses events.
+export function getLocalOwnerRevision() {
+    try { return localStorage.getItem(LOCAL_OWNER_REVISION_KEY) || null; }
+    catch (_) { return null; }
+}
+
+function advanceLocalOwnerRevision() {
+    localStorage.setItem(LOCAL_OWNER_REVISION_KEY,
+        typeof crypto?.randomUUID === 'function' ? crypto.randomUUID()
+            : Date.now().toString(36) + '-' + Math.random().toString(36).slice(2));
+}
 
 /** uid del dueño registrado de los datos locales, o null. Nunca lanza. */
 export function getLocalOwnerUid() {
@@ -39,6 +53,7 @@ export function getLocalOwnerUid() {
 export function claimLocalOwnership(uid) {
     if (!uid || typeof localStorage === 'undefined') return;
     try {
+        if (getLocalOwnerUid() !== String(uid)) advanceLocalOwnerRevision();
         localStorage.setItem(LOCAL_OWNER_LS_KEY, String(uid));
     } catch (e) {
         console.warn('⚠️ No se pudo registrar el dueño de los datos locales:', e);
@@ -49,6 +64,7 @@ export function claimLocalOwnership(uid) {
 export function clearLocalOwnership() {
     if (typeof localStorage === 'undefined') return;
     try {
+        advanceLocalOwnerRevision();
         localStorage.removeItem(LOCAL_OWNER_LS_KEY);
     } catch (e) {
         console.warn('⚠️ No se pudo limpiar la marca de dueño local:', e);

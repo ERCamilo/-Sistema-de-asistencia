@@ -1,9 +1,10 @@
-import { getLocalOwnerUid } from './LocalDataOwner.js';
+import { getLocalOwnerUid, getLocalOwnerRevision } from './LocalDataOwner.js';
 
 // La identidad de los datos de esta pestaña queda fijada hasta validar otro login.
 // Leer localStorage para reasignarla en cada escritura mezclaría pestañas.
 let readSession;
 let datasetUid = null;
+let datasetOwnerRevision = null;
 let admitted = null;
 let interrupted = null;
 let explicitLogout = false;
@@ -24,9 +25,12 @@ export function captureBackupDatasetGeneration() {
     const owner = datasetUid;
     const uid = readSession?.() || null;
     const localOwner = getLocalOwnerUid();
+    const revision = getLocalOwnerRevision();
     return () => generation === datasetGeneration && owner === datasetUid
         && uid === (readSession?.() || null) && localOwner === getLocalOwnerUid()
-        && (!uid || (uid === localOwner && uid === owner));
+        && owner === localOwner && revision === datasetOwnerRevision
+        && revision === getLocalOwnerRevision()
+        && (!uid || uid === owner);
 }
 
 export function markExplicitLogout(value) {
@@ -45,6 +49,7 @@ export function bindAuthOwner(readUid) {
     datasetGeneration++;
     readSession = readUid;
     datasetUid = getLocalOwnerUid();
+    datasetOwnerRevision = getLocalOwnerRevision();
     admitted = null;
 }
 
@@ -62,6 +67,7 @@ export function resumeForOwner(uid) {
     interrupted = null;
     if (datasetUid !== uid) datasetGeneration++;
     admitted = datasetUid = uid;
+    datasetOwnerRevision = getLocalOwnerRevision();
     return true;
 }
 

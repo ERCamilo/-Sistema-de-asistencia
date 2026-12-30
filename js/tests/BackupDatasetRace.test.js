@@ -53,3 +53,39 @@ describe('real dataset generation protects the file export',()=>{
   expect(()=>assertBackupBlobCurrent(new Blob(['unrelated']))).not.toThrow();
  });
 });
+
+describe('offline backup must retain the actual local dataset owner',()=>{
+ let uid;
+ beforeEach(()=>{localStorage.clear();uid='A';claimLocalOwnership('A');bindAuthOwner(()=>uid);resumeForOwner('A');uid=null;pauseOwner();});
+ afterEach(()=>{clearLocalOwnership();bindAuthOwner(undefined);});
+ test('stable interrupted authenticated dataset remains exportable',()=>{
+  expect(captureBackupDatasetRead()).not.toThrow();
+ });
+ test('stable detached dataset loaded before authentication remains exportable',()=>{
+  bindAuthOwner(()=>null);expect(captureBackupDatasetRead()).not.toThrow();
+ });
+ test.each(['B',null])('already stale owner %s blocks before any backup IO',async next=>{
+  if(next)claimLocalOwnership(next);else clearLocalOwnership();
+  const readPayrollClosures=jest.fn(async()=>[]);
+  await expect(buildUnifiedBackupSnapshot({assertCurrent:captureBackupDatasetRead(),readPayrollClosures})).rejects.toThrow('datos locales cambiaron');
+  expect(readPayrollClosures).not.toHaveBeenCalled();
+ });
+ test('cross-tab owner changes A→B→A before capture do not bless stale memory',()=>{
+  claimLocalOwnership('B');claimLocalOwnership('A');
+  expect(captureBackupDatasetRead()).toThrow('datos locales cambiaron');
+ });
+ test('cross-tab owner changes A→B→A during read invalidate exports and cached menu',async()=>{
+  const assertCurrent=captureBackupDatasetRead(), blob=new Blob(['private']);
+  registerBackupBlobGuard(blob,assertCurrent);
+  await expect(buildUnifiedBackupSnapshot({assertCurrent,readPayrollClosures:async()=>{
+   claimLocalOwnership('B');claimLocalOwnership('A');return [];
+  }})).rejects.toThrow('datos locales cambiaron');
+  expect(()=>assertBackupBlobCurrent(blob)).toThrow('datos locales cambiaron');
+ });
+ test('same owner claim does not prevent legitimate local backup',()=>{
+  claimLocalOwnership('A');expect(captureBackupDatasetRead()).not.toThrow();
+ });
+ test('validated new session can capture the new owner dataset',()=>{
+  claimLocalOwnership('B');uid='B';resumeForOwner('B');expect(captureBackupDatasetRead()).not.toThrow();
+ });
+});
