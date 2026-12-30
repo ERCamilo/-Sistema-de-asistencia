@@ -1,10 +1,12 @@
-import { getLocalOwnerUid, LOCAL_OWNER_LS_KEY } from './LocalDataOwner.js';
-import { DATASET_REPLACED_LS_KEY } from './CrossTabDatasetGuard.js';
+import { getLocalOwnerUid, getLocalOwnerRevision, ensureLocalOwnerRevision, LOCAL_OWNER_LS_KEY } from './LocalDataOwner.js';
+import { readDatasetReplacement, ensureDatasetReplacement, isDatasetReplacementReady, DATASET_REPLACED_LS_KEY } from './CrossTabDatasetGuard.js';
 
 // La identidad de los datos de esta pestaña queda fijada hasta validar otro login.
 // Leer localStorage para reasignarla en cada escritura mezclaría pestañas.
 let readSession;
 let datasetUid = null;
+let datasetOwnerRevision = null;
+let datasetReplacement;
 let admitted = null;
 let interrupted = null;
 let explicitLogout = false;
@@ -29,10 +31,14 @@ export function captureLocalRestoreIdentity() {
     const uid = session?.() ?? null;
     const logout = explicitLogout;
     const token = datasetReplacementToken();
-    // A clean/disconnected device may restore locally. A signed-in tab
-    // awaiting ownership resolution must not overwrite a different owner.
+    // The app binds its dataset at startup. Use the same revision and ready
+    // replacement fence as portable exports, including signed-out tabs.
+    // The unbound service can be used directly for local-only transactions;
+    // it must not run under an active/invalid shared replacement marker.
+    const validDataset = session ? captureBackupDatasetGeneration()
+        : () => token === null || isDatasetReplacementReady(token);
     const ownedSession = uid === null || (uid === owner && uid === localOwner);
-    const isCurrent = () => ownedSession && generation === datasetGeneration && owner === datasetUid
+    const isCurrent = () => ownedSession && validDataset() && generation === datasetGeneration && owner === datasetUid
         && localOwner === getLocalOwnerUid() && session === readSession
         && uid === (readSession?.() ?? null) && logout === explicitLogout
         && token !== undefined && datasetReplacementToken() === token;
@@ -64,6 +70,23 @@ export function captureOutboxDataset() {
             && (!readSession() || readSession() === owner)));
 }
 
+/** Read-only backup identity. Stable signed-out datasets remain exportable. */
+export function captureBackupDatasetGeneration() {
+    const generation = datasetGeneration;
+    const owner = datasetUid;
+    const uid = readSession?.() || null;
+    const localOwner = getLocalOwnerUid();
+    const revision = getLocalOwnerRevision();
+    const replacement = readDatasetReplacement();
+    return () => generation === datasetGeneration && owner === datasetUid
+        && uid === (readSession?.() || null) && localOwner === getLocalOwnerUid()
+        && owner === localOwner && !!revision && revision === datasetOwnerRevision
+        && revision === getLocalOwnerRevision()
+        && isDatasetReplacementReady(replacement) && replacement === datasetReplacement
+        && replacement === readDatasetReplacement()
+        && (!uid || uid === owner);
+}
+
 export function markExplicitLogout(value) {
     if (value) datasetGeneration++;
     explicitLogout = value;
@@ -81,6 +104,8 @@ export function bindAuthOwner(readUid) {
     datasetGeneration++;
     readSession = readUid;
     datasetUid = getLocalOwnerUid();
+    datasetOwnerRevision = ensureLocalOwnerRevision();
+    datasetReplacement = ensureDatasetReplacement();
     admitted = null;
     notifyLocalRestoreIdentity();
 }
@@ -98,10 +123,18 @@ export function resumeForOwner(uid) {
     if (!uid || readSession?.() !== uid || getLocalOwnerUid() !== uid) return false;
     explicitLogout = false;
     interrupted = null;
-    if (datasetUid !== uid) datasetGeneration++;
+    if (datasetUid !== uid) {
+        datasetGeneration++;
+        datasetOwnerRevision = ensureLocalOwnerRevision();
+    }
     admitted = datasetUid = uid;
     notifyLocalRestoreIdentity();
     return true;
+}
+
+// Called only when this tab committed a replacement and published its token.
+export function noteBackupDatasetReplacement(token) {
+    datasetReplacement = token;
 }
 
 export function canDrainOwner() {

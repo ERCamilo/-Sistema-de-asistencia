@@ -22,11 +22,13 @@ import { wipeMainLocalTraces } from './LocalWipeService.js';
 // el grafo estático (endLocalDataWipe); los import() dinámicos que había en
 // purgePending/pauseUpload eran complejidad innecesaria, no evitaban ciclo.
 import {
+    advanceDatasetEpoch,
     beginDataOperation,
     endDataOperation,
     endLocalDataWipe,
     purgeAllPendingCloudWrites
 } from './PersistenceService.js';
+import { announceDatasetReplaced } from './CrossTabDatasetGuard.js';
 import { pauseCloudUpload } from './SyncPauseService.js';
 import FirebaseService from './FirebaseService.js';
 import { EmployeeRepository } from './EmployeeRepository.js';
@@ -129,77 +131,103 @@ async function _replaceLocalWithCloud(deps = {}) {
         return { ok: false, reason: 'fetch-failed', error };
     }
 
-    // ── 2. Wipe local + aplicar + persistir. Desde acá el guard de wipe (U2)
-    //       bloquea todo guardado implícito; si algo falla, endWipe() lo
-    //       libera para que la sesión no quede muda hasta el F5. ─────────────
+    const locks = globalThis.navigator?.locks;
+    if (typeof locks?.request !== 'function') return { ok: false, reason: 'dataset-lock-unavailable' };
     try {
-        const wipeResult = await wipeLocal();
-        if (!wipeResult.ok) {
-            // JD-F10: el outbox tiene DOS vías de purga (la explícita y el
-            // clearAll de IndexedDB, que también vacía mainSyncOutbox). Si
-            // AMBAS fallaron, quedó vivo con entradas pre-descarga: continuar
-            // significaría que el drenado del próximo login pise la nube
-            // recién adoptada. Abortar acá es seguro — el state en memoria
-            // aún no se tocó y endWipe reactiva el guardado normal, que
-            // re-persiste todo en el próximo save.
-            const failedSteps = wipeResult.errors.map(e => e.step);
-            const outboxUnpurged = failedSteps.includes('purge-pending-cloud-writes')
-                && failedSteps.includes('clear-indexeddb');
-            if (outboxUnpurged) {
-                console.error('❌ replaceLocalWithCloud: el outbox no pudo purgarse por ninguna vía — se aborta:', wipeResult.errors);
-                endWipe();
-                return { ok: false, reason: 'wipe-failed', errors: wipeResult.errors };
-            }
-            console.warn('⚠️ replaceLocalWithCloud: wipe parcial (se continúa):', wipeResult.errors);
+        return await locks.request('sa-restore-main-dataset-v1', { mode: 'exclusive', ifAvailable: true }, async lock => {
+            if (!lock) return { ok: false, reason: 'dataset-replacement-busy' };
+            return applyLockedReplacement();
+        });
+    } catch (error) {
+        return { ok: false, reason: 'dataset-lock-unavailable', error };
+    }
+
+    async function applyLockedReplacement() {
+        // Fence the complete replacement before the first destructive await.
+        // A freshly opened tab must also refuse a backup while the stores may
+        // be only partially replaced. If publication fails, nothing was erased.
+        let replacementToken;
+        if (!announceDatasetReplaced('replace-in-progress', { onPublished: token => { replacementToken = token; } })) {
+            return { ok: false, reason: 'dataset-marker-failed' };
         }
 
-        // Aplicar el estado de la nube — campos de datos, sin metadata del doc.
-        const cleanCloud = { ...cloudState };
-        MIRROR_METADATA_FIELDS.forEach(f => delete cleanCloud[f]);
-        delete cleanCloud.employees;
-        delete cleanCloud.positions;
-        delete cleanCloud.leaders;
-        delete cleanCloud.attendance;
-        // H-05 A5: ingress legacy — nube puede traer exportConfig transitorio, sanear antes de aplicar
-        sanitizeExportConfig(cleanCloud);
+        // ── 2. Wipe local + aplicar + persistir. Desde acá el guard de wipe (U2)
+        //       bloquea todo guardado implícito; si algo falla, endWipe() lo
+        //       libera para que la sesión no quede muda hasta el F5. ─────────────
+        try {
+            const wipeResult = await wipeLocal();
+            if (!wipeResult.ok) {
+                // JD-F10: el outbox tiene DOS vías de purga (la explícita y el
+                // clearAll de IndexedDB, que también vacía mainSyncOutbox). Si
+                // AMBAS fallaron, quedó vivo con entradas pre-descarga: continuar
+                // significaría que el drenado del próximo login pise la nube
+                // recién adoptada. Abortar acá es seguro — el state en memoria
+                // aún no se tocó y endWipe reactiva el guardado normal, que
+                // re-persiste todo en el próximo save.
+                const failedSteps = wipeResult.errors.map(e => e.step);
+                const outboxUnpurged = failedSteps.includes('purge-pending-cloud-writes')
+                    && failedSteps.includes('clear-indexeddb');
+                if (outboxUnpurged) {
+                    console.error('❌ replaceLocalWithCloud: el outbox no pudo purgarse por ninguna vía — se aborta:', wipeResult.errors);
+                    // Partial wipe is not a complete dataset; keep file backups
+                    // fenced until a successful explicit replacement.
+                    advanceDatasetEpoch('replace-failed', { expectedReplacementToken: replacementToken });
+                    endWipe();
+                    return { ok: false, reason: 'wipe-failed', errors: wipeResult.errors };
+                }
+                console.warn('⚠️ replaceLocalWithCloud: wipe parcial (se continúa):', wipeResult.errors);
+            }
 
-        // batchSetState: convención del repo para mutaciones múltiples — un
-        // solo render agendado al cerrar, con la coherencia TOTAL (Familia
-        // 6a: invalidateAllStats + rebuild sin argumento) DENTRO del batch,
-        // así ningún repintado puede leer el índice/stats viejos contra la
-        // asistencia nueva en la ventana del await de persistState.
-        stateManager.batchSetState(() => {
-            Object.assign(state, cleanCloud);
-            state.employees = employees.map(e => e instanceof Employee ? e : new Employee(e));
-            state.positions = positions.map(p => p instanceof Position ? p : new Position(p));
-            state.leaders = leaders.map(l => l instanceof Leader ? l : new Leader(l));
-            state.attendance = attendance;
-            invalidateAllStats();
-            buildAttendanceIndex();
-        });
+            // Aplicar el estado de la nube — campos de datos, sin metadata del doc.
+            const cleanCloud = { ...cloudState };
+            MIRROR_METADATA_FIELDS.forEach(f => delete cleanCloud[f]);
+            delete cleanCloud.employees;
+            delete cleanCloud.positions;
+            delete cleanCloud.leaders;
+            delete cleanCloud.attendance;
+            // H-05 A5: ingress legacy — nube puede traer exportConfig transitorio, sanear antes de aplicar
+            sanitizeExportConfig(cleanCloud);
 
-        // Persistencia DIRECTA (no saveApplicationData: está bloqueado por el
-        // guard U2, y es correcto — no hay nada que encolar hacia la nube,
-        // la nube ES la fuente).
-        await persistState(JSON.parse(JSON.stringify({
-            employees: state.employees, positions: state.positions,
-            leaders: state.leaders, attendance: state.attendance,
-            settings: state.settings
-        })));
+            // batchSetState: convención del repo para mutaciones múltiples — un
+            // solo render agendado al cerrar, con la coherencia TOTAL (Familia
+            // 6a: invalidateAllStats + rebuild sin argumento) DENTRO del batch,
+            // así ningún repintado puede leer el índice/stats viejos contra la
+            // asistencia nueva en la ventana del await de persistState.
+            stateManager.batchSetState(() => {
+                Object.assign(state, cleanCloud);
+                state.employees = employees.map(e => e instanceof Employee ? e : new Employee(e));
+                state.positions = positions.map(p => p instanceof Position ? p : new Position(p));
+                state.leaders = leaders.map(l => l instanceof Leader ? l : new Leader(l));
+                state.attendance = attendance;
+                invalidateAllStats();
+                buildAttendanceIndex();
+            });
 
-        reload();
-        return { ok: true };
-    } catch (error) {
-        // JD-F3 (CRÍTICO): en este punto lo local YA está borrado. Quedarse en
-        // la sesión reportando un error (contrato viejo) era la peor opción:
-        // si el usuario cerraba la pestaña, perdía todo. La recarga con local
-        // vacío + sesión activa dispara la re-adopción normal de la nube — la
-        // recarga ES la recuperación. endWipe antes por si reload es no-op
-        // (tests/entornos raros): la sesión no debe quedar muda.
-        console.error('❌ replaceLocalWithCloud: fallo aplicando el reemplazo — se recarga para re-adoptar la nube:', error);
-        endWipe();
-        reload();
-        return { ok: false, reason: 'apply-failed', error };
+            // Persistencia DIRECTA (no saveApplicationData: está bloqueado por el
+            // guard U2, y es correcto — no hay nada que encolar hacia la nube,
+            // la nube ES la fuente).
+            await persistState(JSON.parse(JSON.stringify({
+                employees: state.employees, positions: state.positions,
+                leaders: state.leaders, attendance: state.attendance,
+                settings: state.settings
+            })));
+
+            advanceDatasetEpoch('full-replace', { expectedReplacementToken: replacementToken });
+            reload();
+            return { ok: true };
+        } catch (error) {
+            // JD-F3 (CRÍTICO): en este punto lo local YA está borrado. Quedarse en
+            // la sesión reportando un error (contrato viejo) era la peor opción:
+            // si el usuario cerraba la pestaña, perdía todo. La recarga con local
+            // vacío + sesión activa dispara la re-adopción normal de la nube — la
+            // recarga ES la recuperación. endWipe antes por si reload es no-op
+            // (tests/entornos raros): la sesión no debe quedar muda.
+            console.error('❌ replaceLocalWithCloud: fallo aplicando el reemplazo — se recarga para re-adoptar la nube:', error);
+            advanceDatasetEpoch('replace-failed', { expectedReplacementToken: replacementToken });
+            endWipe();
+            reload();
+            return { ok: false, reason: 'apply-failed', error };
+        }
     }
 }
 

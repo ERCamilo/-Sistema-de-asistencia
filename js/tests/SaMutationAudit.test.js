@@ -10,6 +10,10 @@ const scope = { enabled: true, projectId: 'obra', defaultProjectId: 'obra' };
 const date = '2026-12-20';
 const key = 'EMP1-' + date;
 const base = { key, projectId: 'obra', employeeId: 'EMP1', date, present: true, hoursWorked: 5, overtimeHours: 0, updatedAt: 1 };
+// Deliberate legitimate metadata collision with private numeric fixture values.
+const auditDeviceId = '9bbc816e7c44d1856999a2f554443a500';
+beforeAll(() => localStorage.setItem('asistencia_audit_installation_id', auditDeviceId));
+afterAll(() => localStorage.removeItem('asistencia_audit_installation_id'));
 let user, db;
 const pending = () => db.getAll(SA_AUDIT_STORE);
 beforeEach(async () => {
@@ -62,8 +66,43 @@ test('new employee, edit, and pause snapshots exclude email, phone, loan, payrol
     const next = { ...emp, active: false, updatedAt: 2 };
     stageSaAudit('employees', next);
     await db.batchUpdate('employees', [next]);
-    expect((await pending()).map(e => e.eventType).sort()).toEqual(['employee.create','employee.pause']);
-    expect(JSON.stringify(await pending())).not.toMatch(/secret|ana@example|999|500/);
+    const events = await pending();
+    expect(events.map(e => e.eventType).sort()).toEqual(['employee.create','employee.pause']);
+    const employeeSnapshot = { name: 'Ana', number: '001', position: 'p1', leader: 'l1', paused: false, projectId: 'obra' };
+    const assertPrivateFieldsExcluded = event => {
+        const paused = event.eventType === 'employee.pause';
+        // Compare the complete persisted shape, including both snapshots and
+        // nested metadata. Numeric fragments in opaque IDs/timestamps are
+        // permitted; unexpected fields or changed business values are not.
+        expect(event).toStrictEqual({
+            schemaVersion: 1,
+            eventId: expect.stringMatching(/^(?:[a-f0-9]{32}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/i),
+            source: 'sa',
+            eventType: paused ? 'employee.pause' : 'employee.create',
+            projectId: 'obra',
+            employeeId: 'EMP1',
+            date: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+            occurredAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/),
+            actor: { uid: 'uid-ed', name: 'Pedro' },
+            device: { id: auditDeviceId, alias: null },
+            before: paused ? employeeSnapshot : null,
+            after: { ...employeeSnapshot, paused }
+        });
+    };
+    events.forEach(assertPrivateFieldsExcluded);
+    // Negative controls: the structural check rejects actual leaks in
+    // either employee snapshot, in metadata, and in an otherwise valid field.
+    const paused = events.find(event => event.eventType === 'employee.pause');
+    for (const leaked of [
+        { ...paused, after: { ...paused.after, email: emp.email } },
+        { ...paused, before: { ...paused.before, phone: emp.phone } },
+        { ...paused, after: { ...paused.after, loans: emp.loans } },
+        { ...paused, before: { ...paused.before, positionAssignments: emp.positionAssignments } },
+        { ...paused, after: { ...paused.after, leader: 'secretpayer' } },
+        { ...paused, after: { ...paused.after, hourlyRate: 500 } },
+        { ...paused, actor: { ...paused.actor, email: emp.email } },
+        { ...paused, phone: emp.phone }
+    ]) expect(() => assertPrivateFieldsExcluded(leaked)).toThrow();
 });
 
 test('auth switch, other worksite, and no-op do not create falsely attributed events', async () => {

@@ -157,13 +157,36 @@ describe('guarded postcommit file restore queue', () => {
 
 describe('file restore shared-dataset and atomic queue contract', () => {
     const key = 'asistencia_dataset_replaced_v1';
-    beforeEach(() => localStorage.removeItem(key));
     afterEach(() => localStorage.removeItem(key));
     const replaceFromOtherTab = () => {
-        const token = JSON.stringify({ tab: 'other-tab', nonce: Math.random(), reason: 'full-replace' });
+        const token = JSON.stringify({ tab: 'other-tab', nonce: String(Math.random()), at: Date.now(), reason: 'full-replace' });
         localStorage.setItem(key, token);
         window.dispatchEvent(new StorageEvent('storage', { key, newValue: token }));
     };
+    test('FILE cannot capture stale same-account data after another tab already replaced it', async () => {
+        replaceFromOtherTab();
+        await expect(save(PettyCashStore.prepareLocalRestore(incoming))).rejects.toThrow();
+        await untouched();
+    });
+    test('FILE in a fresh tab cannot replace while cloud adoption is pending', async () => {
+        const token = JSON.stringify({ tab: 'other-tab', nonce: 'pending', at: Date.now(), reason: 'replace-in-progress' });
+        localStorage.setItem(key, token);
+        bindAuthOwner(() => uid); resumeForOwner(uid);
+        await expect(save(PettyCashStore.prepareLocalRestore(incoming))).rejects.toThrow();
+        await untouched();
+    });
+    test('FILE cannot capture detached data after owner replaced by another tab', async () => {
+        uid = null; pauseOwner();
+        claimLocalOwnership('B');
+        await expect(save(PettyCashStore.prepareLocalRestore(incoming))).rejects.toThrow();
+        await untouched();
+    });
+    test('FILE rejects shared owner ABA without auth callbacks', async () => {
+        const restore = PettyCashStore.prepareLocalRestore(incoming);
+        claimLocalOwnership('B'); claimLocalOwnership('A');
+        await expect(save(restore)).rejects.toThrow();
+        await untouched();
+    });
     test('same-account replacement in another tab invalidates a prepared restore', async () => {
         const restore = PettyCashStore.prepareLocalRestore(incoming);
         replaceFromOtherTab();

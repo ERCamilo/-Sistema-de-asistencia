@@ -146,15 +146,27 @@ const exportProjection=d=>projection({...d,attendance:Object.entries(d.attendanc
     const {default:db}=await import('/js/modules/services/IndexedDBService.js');await db.init();
     await db.update('pettyCashMovements',{id:'existing',amount:17});
     const {PettyCashStore}=await import('/js/modules/features/pettycash/PettyCashStore.js');
+    const {bindAuthOwner}=await import('/js/modules/services/OutboxOwner.js');bindAuthOwner(()=>null);
     window.__oldRestore=PettyCashStore.prepareLocalRestore({projects:[],periods:[],movements:[{id:'stale',amount:99}]});
  });
- await tabB.evaluate(()=>localStorage.setItem('asistencia_dataset_replaced_v1',JSON.stringify({tab:'another-real-tab',nonce:'token-B'})));
+ const initiallyCurrent=await tabA.evaluate(()=>window.__oldRestore.isCurrent());
+ check('real two-tab detached restore initially allowed',()=>assert.equal(initiallyCurrent,true));
+ await tabB.evaluate(()=>localStorage.setItem('asistencia_dataset_replaced_v1',JSON.stringify({tab:'another-real-tab',nonce:'token-B',at:Date.now(),reason:'replace-in-progress'})));
  const actualCrossTab=await tabA.evaluate(async()=>{
     const {default:db}=await import('/js/modules/services/IndexedDBService.js');
     let rejected=false;try{await db.saveState({employees:[],positions:[],leaders:[],attendance:{},settings:{}},{clearFirst:true,pettyCashRestore:window.__oldRestore,entityScope:{enabled:false}});}catch(_){rejected=true}
     return {rejected, records:await db.getAll('pettyCashMovements')};
  });
  check('real two-tab shared token rejects stale restore',()=>assert.deepEqual(actualCrossTab,{rejected:true,records:[{id:'existing',amount:17}]}));
+ const newAttempt=await tabA.evaluate(async()=>{
+    const {default:db}=await import('/js/modules/services/IndexedDBService.js');
+    const {PettyCashStore}=await import('/js/modules/features/pettycash/PettyCashStore.js');
+    const {bindAuthOwner}=await import('/js/modules/services/OutboxOwner.js');bindAuthOwner(()=>null);
+    const restore=PettyCashStore.prepareLocalRestore({projects:[],periods:[],movements:[{id:'stale2',amount:99}]});
+    let rejected=false;try{await db.saveState({employees:[],positions:[],leaders:[],attendance:{},settings:{}},{clearFirst:true,pettyCashRestore:restore,entityScope:{enabled:false}});}catch(_){rejected=true}
+    return {rejected, records:await db.getAll('pettyCashMovements')};
+ });
+ check('fresh bound tab cannot restore during cloud replacement',()=>assert.deepEqual(newAttempt,{rejected:true,records:[{id:'existing',amount:17}]}));
  await tabs.close();
  await src.context.close();
  }finally{result.blockedHosts=[...blocked];console.log('SUMMARY',JSON.stringify({passed:result.checks.filter(c=>c.status==='PASS').length,failed:result.checks.filter(c=>c.status==='FAIL').length}));if(result.checks.some(c=>c.status==='FAIL'))process.exitCode=1;if(browser)await browser.close();await new Promise(r=>server.close(r));}
