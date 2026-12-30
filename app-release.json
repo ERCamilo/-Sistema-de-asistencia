@@ -1,6 +1,15 @@
 {
-  "version": "1.7.241",
+  "version": "1.7.243",
   "changelog": [
+    {
+      "version": "1.7.243",
+      "date": "2026-12-30",
+      "title": "Presets y control manual de calidad de fotos en Ajustes",
+      "items": [
+        "Agrega en Configuración → Pruebas → Cámara de facturas la tarjeta «Calidad y recorte de fotos» con 4 presets (Máxima, Buena, Normal y Eco / Low), deslizadores manuales de compresión y margen de recorte, y aviso cuando el margen baja del 2%.",
+        "Incluye estimador en vivo de peso por foto, capacidad en 100 MB y duración aproximada en 1 GB, además del botón «?» con comparativa entre presets."
+      ]
+    },
     {
       "version": "1.7.241",
       "date": "2026-12-27",
@@ -920,16 +929,6 @@
         "Aplica a todos el máximo que permite su sueldo disponible o un cobro recomendado de hasta el 30 %, sin dejar sueldos negativos por estos cobros.",
         "Los cobros respetan la obra y el líder seleccionados, cubren cuotas pendientes y conservan la deuda que no se puede cobrar.",
         "Los avisos con SVG muestran cuántos empleados siguen con deuda y cuántos quedan con el sueldo en cero después del cobro."
-      ]
-    },
-    {
-      "version": "1.7.106",
-      "date": "2026-10-24",
-      "title": "Selector móvil y descuentos sincronizados",
-      "items": [
-        "Selecciona empleados sin filas recortadas y conserva visibles el buscador y los botones, también en pantallas bajas.",
-        "Reconoce con iconos y avisos breves los saldos insuficientes, los pagos pausados y el personal fuera de nómina.",
-        "El monto y el porcentaje se sincronizan al elegir Todo, Solo interés, escribir una cantidad o mover una barra más compacta; el descuento se actualiza al soltarla."
       ]
     }
   ]
