@@ -6203,7 +6203,8 @@ window.downloadBackupNow = async function (options = {}) {
             readAttendanceRecords: () => indexedDBService.getAll('attendance'),
             readMemoryState: () => state,
             readPayrollClosures: () => readPayrollClosuresForBackup(indexedDBService),
-            readPettyCash: () => PettyCashStore.loadLocal(),
+            readPettyCash: () => PettyCashStore.loadLocal({ strict: true }),
+            readPettyCashCoverage: readPettyCashBackupCoverage,
             sanitizePettyCash: sanitizePettyCashForSnapshot,
             attachPettyCashCoverage: attachPettyCashBackupCoverage,
             attachProjectBackup: maybeAttachProjectBackup,
@@ -6551,10 +6552,7 @@ async function maybeAttachProjectBackup(exportData) {
     exportData.data.projectBackup = manifest;
 }
 
-function attachPettyCashBackupCoverage(exportData, pettyCashBackup) {
-    const coverage = typeof window.getPettyCashBackupCoverage === 'function'
-        ? window.getPettyCashBackupCoverage()
-        : null;
+function attachPettyCashBackupCoverage(exportData, pettyCashBackup, coverage) {
     if (!pettyCashBackup || !coverage) return;
     exportData.data.pettyCashCoverage = coverage;
     if (auth?.currentUser && coverage.mode === 'partial-remote') {
@@ -6562,6 +6560,12 @@ function attachPettyCashBackupCoverage(exportData, pettyCashBackup) {
     } else if (auth?.currentUser && coverage.mode !== 'verified-complete') {
         showNotification('⚠️ Respaldo con copia local de Caja Chica (abre Caja Chica para verificar la nube).', 'warning');
     }
+}
+
+function readPettyCashBackupCoverage() {
+    return typeof window.getPettyCashBackupCoverage === 'function'
+        ? window.getPettyCashBackupCoverage()
+        : { mode: 'local-only', uid: auth?.currentUser?.uid || null };
 }
 
 function showPettyCashBackupChoiceModal(warning, { canSync = false } = {}, partialLabel = 'Exportar copia parcial') {
@@ -6664,7 +6668,8 @@ window.exportData = async function (options = {}) {
             readMemoryState: () => state,
             readPayrollClosures: () => readPayrollClosuresForBackup(indexedDBService),
             // 💵 M3: lee la verdad durable de pettyCash desde PettyCashStore (no de state.pettyCash)
-            readPettyCash: () => PettyCashStore.loadLocal(),
+            readPettyCash: () => PettyCashStore.loadLocal({ strict: true }),
+            readPettyCashCoverage: readPettyCashBackupCoverage,
             sanitizePettyCash: sanitizePettyCashForSnapshot,
             attachPettyCashCoverage: attachPettyCashBackupCoverage,
             // F1.9 S1: superficie project-aware aditiva, solo ON (helper retorna sin claves si OFF).

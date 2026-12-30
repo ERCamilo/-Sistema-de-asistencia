@@ -164,15 +164,19 @@ function clearScheduledFlushMirror() {
 export const PettyCashStore = {
 
     /** Carga las 3 colecciones desde IndexedDB. */
-    async loadLocal() {
+    async loadLocal({ strict = false } = {}) {
         try {
             const [projects, periods, movements] = await Promise.all([
                 indexedDBService.getAll(STORE.projects),
                 indexedDBService.getAll(STORE.periods),
                 indexedDBService.getAll(STORE.movements)
             ]);
+            if (strict && ![projects, periods, movements].every(Array.isArray)) {
+                throw new Error('Respuesta inválida al leer la Caja Chica local.');
+            }
             return { projects: projects || [], periods: periods || [], movements: movements || [] };
         } catch (e) {
+            if (strict) throw e;
             console.warn('⚠️ PettyCashStore.loadLocal:', e);
             return { projects: [], periods: [], movements: [] };
         }

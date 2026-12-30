@@ -159,6 +159,39 @@ function financialBackupChanged() {
     );
 }
 
+const sortedIds = values => [...new Set((values || []).map(String))].sort();
+
+function pettyCoverageSignature(coverage) {
+    if (!coverage) return null;
+    const { mode, uid, catalogSynced, remoteSynced, offline, liveActive, missingPeriodCount, isLocalEmpty } = coverage;
+    return JSON.stringify({
+        mode, uid, catalogSynced, remoteSynced, offline, liveActive, missingPeriodCount, isLocalEmpty,
+        covered: sortedIds(coverage.coveredPeriodIds), missing: sortedIds(coverage.missingPeriodIds)
+    });
+}
+
+function pettyCoverageChanged() {
+    return new BackupIncompleteError(
+        [{ store: 'pettyCash', message: 'Cambió la cobertura de Caja Chica durante el respaldo.' }],
+        'La cobertura de Caja Chica cambió durante el respaldo. Vuelve a intentarlo.'
+    );
+}
+
+function capturePettyCoverage(readCoverage) {
+    try {
+        return JSON.parse(JSON.stringify(readCoverage() ?? null));
+    } catch (_) { throw pettyCoverageChanged(); }
+}
+
+function assertPettyCoverage(readCoverage, captured, pettyCash) {
+    if (pettyCoverageSignature(capturePettyCoverage(readCoverage)) !== pettyCoverageSignature(captured)) throw pettyCoverageChanged();
+    if (captured?.mode === 'verified-complete') {
+        const durableIds = sortedIds((pettyCash?.periods || []).map(period => period?.id));
+        if (!Array.isArray(pettyCash?.periods) || JSON.stringify(durableIds) !== JSON.stringify(sortedIds(captured.coveredPeriodIds))
+            || sortedIds(captured.missingPeriodIds).length) throw pettyCoverageChanged();
+    }
+}
+
 function countAttendance(attendance) {
     if (!attendance || typeof attendance !== 'object' || Array.isArray(attendance)) return 0;
     return Object.keys(attendance).length;
@@ -302,6 +335,12 @@ export function evaluatePettyCashExportWarning(pettyCashBackup, coverage, { hasS
  *
  * `promptChoice` debe devolver: `'sync' | 'partial' | 'cancel'`.
  */
+function markPettyCashPartial(exportData) {
+    return exportData?.backupManifest
+        ? { ...exportData, backupManifest: { ...exportData.backupManifest, mode: 'partial' } }
+        : exportData;
+}
+
 export async function resolvePettyCashBackupChoice({
     snapshot,
     hasSession = false,
@@ -332,7 +371,7 @@ export async function resolvePettyCashBackupChoice({
     if (choice === 'partial') {
         return {
             action: 'export',
-            exportData: snapshot.exportData,
+            exportData: markPettyCashPartial(snapshot.exportData),
             mode: 'partial',
             isPartial: true,
             warning
@@ -355,7 +394,7 @@ export async function resolvePettyCashBackupChoice({
         );
         return {
             action: 'export',
-            exportData: rebuilt.exportData,
+            exportData: postWarning ? markPettyCashPartial(rebuilt.exportData) : rebuilt.exportData,
             mode: postWarning ? 'partial' : rebuilt.mode,
             isPartial: Boolean(postWarning),
             warning: postWarning,
@@ -392,6 +431,7 @@ export async function buildUnifiedBackupSnapshot({
     readMemoryState = null,
     assertCurrent = () => {},
     readPettyCash = null,
+    readPettyCashCoverage = null,
     sanitizePettyCash = (v) => v,
     attachPettyCashCoverage = null,
     attachProjectBackup = null,
@@ -426,6 +466,8 @@ export async function buildUnifiedBackupSnapshot({
 
     // 2. Caja chica: se lee de la fuente durable; un fallo NUNCA se silencia.
     let pettyCashBackup = null;
+    const verifyPettyCoverage = typeof readPettyCashCoverage === 'function';
+    const capturedCoverage = verifyPettyCoverage ? capturePettyCoverage(readPettyCashCoverage) : null;
     if (typeof readPettyCash === 'function') {
         try {
             const rawPetty = await readPettyCash();
@@ -435,6 +477,8 @@ export async function buildUnifiedBackupSnapshot({
             warnings.push('petty-cash-read-failed');
         }
     }
+
+    if (verifyPettyCoverage) assertPettyCoverage(readPettyCashCoverage, capturedCoverage, pettyCashBackup);
 
     assertCurrent();
     let records, attendanceRead = false;
@@ -489,9 +533,13 @@ export async function buildUnifiedBackupSnapshot({
         data
     };
 
+    if (verifyPettyCoverage) {
+        assertPettyCoverage(readPettyCashCoverage, capturedCoverage, pettyCashBackup);
+        if (capturedCoverage) exportData.data.pettyCashCoverage = capturedCoverage;
+    }
     if (typeof attachPettyCashCoverage === 'function') {
         try {
-            attachPettyCashCoverage(exportData, pettyCashBackup);
+            attachPettyCashCoverage(exportData, pettyCashBackup, capturedCoverage);
         } catch (error) {
             warnings.push('petty-cash-coverage-unavailable');
         }
@@ -526,7 +574,9 @@ export async function buildUnifiedBackupSnapshot({
     }
 
     assertCurrent();
-    const mode = failures.length > 0 ? 'partial' : 'complete';
+    if (verifyPettyCoverage) assertPettyCoverage(readPettyCashCoverage, capturedCoverage, pettyCashBackup);
+    const remoteCashPartial = Boolean(capturedCoverage?.uid && capturedCoverage.mode !== 'verified-complete');
+    const mode = failures.length > 0 || remoteCashPartial ? 'partial' : 'complete';
     if (failures.length > 0 && !allowPartial) {
         throw new BackupIncompleteError(failures);
     }
