@@ -43,9 +43,7 @@ jest.mock('../modules/services/SaveOutcomeNotifier.js', () => ({
     }
 }));
 
-jest.mock('../modules/services/LocalDataOwner.js', () => ({
-    getLocalOwnerUid: jest.fn(() => 'uid-A')
-}));
+import { claimLocalOwnership, clearLocalOwnership } from '../modules/services/LocalDataOwner.js';
 
 import { auth } from '../modules/data/firebase.js';
 import { state } from '../modules/core/AppState.js';
@@ -65,6 +63,7 @@ describe('PR #418 — independent review regression acceptance', () => {
         jest.clearAllMocks();
         mockDetachedBlocked.mockReturnValue(false);
         auth.currentUser = { uid: 'uid-A', getIdToken: (...a) => mockGetIdToken(...a) };
+        claimLocalOwnership('uid-A');
         await indexedDBService.init();
         await Promise.all([
             indexedDBService.clear('pettyCashProjects'),
@@ -81,6 +80,7 @@ describe('PR #418 — independent review regression acceptance', () => {
 
     afterEach(async () => {
         await window.stopPettyCashSync?.();
+        clearLocalOwnership();
     });
 
     // Independent acceptance cases, intentionally red on 5647ea72.
