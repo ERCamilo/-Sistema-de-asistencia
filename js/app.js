@@ -240,7 +240,7 @@ import {
 } from './modules/features/pettycash/PettyCashUI.js';
 import { initBottomNav, watchMicPermission } from './modules/ui/navigation/BottomNav.js';
 import { renderBottomNav } from './modules/ui/navigation/BottomNav.js';
-import { SidebarNavigation } from './modules/ui/navigation/SidebarNav.js';
+import { createDesktopNav } from './modules/ui/navigation/DesktopNav.js';
 import { shellIcon } from './modules/ui/IconSystem.js';
 import * as SyncUI from './modules/ui/SyncUI.js';
 import { upsertNote, clearNote, openVoiceNoteDraft, NotesCenter, NoteEditorModal, registerLegacyGlobals as registerNotesGlobals } from './modules/features/notes/index.js';
@@ -4376,6 +4376,15 @@ window.toggleSidebarFinancial = () => {
     }
 };
 
+function getDesktopNav() {
+    return getDesktopNav.instance || (getDesktopNav.instance = createDesktopNav({ getState: () => state }));
+}
+
+function SidebarNavigation() {
+    const desktopNav = getDesktopNav();
+    const counters = getScopedSidebarCounters(state, peekEntityScope());
+    return desktopNav.render(state, { ...counters, version: APP_CONFIG.VERSION, build: formatBuild(BUILD).display });
+}
 /**
  * 🧭 ATTENDANCE PAGE TITLE — compact contextual header above the day view.
  *
