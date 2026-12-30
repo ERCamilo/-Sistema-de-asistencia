@@ -43,9 +43,7 @@ jest.mock('../modules/services/SaveOutcomeNotifier.js', () => ({
     }
 }));
 
-jest.mock('../modules/services/LocalDataOwner.js', () => ({
-    getLocalOwnerUid: jest.fn(() => 'uid-A')
-}));
+import { claimLocalOwnership, clearLocalOwnership } from '../modules/services/LocalDataOwner.js';
 
 import { auth } from '../modules/data/firebase.js';
 import { state } from '../modules/core/AppState.js';
@@ -65,6 +63,7 @@ describe('PR #418 — independent review regression acceptance', () => {
         jest.clearAllMocks();
         mockDetachedBlocked.mockReturnValue(false);
         auth.currentUser = { uid: 'uid-A', getIdToken: (...a) => mockGetIdToken(...a) };
+        claimLocalOwnership('uid-A');
         await indexedDBService.init();
         await Promise.all([
             indexedDBService.clear('pettyCashProjects'),
@@ -81,6 +80,7 @@ describe('PR #418 — independent review regression acceptance', () => {
 
     afterEach(async () => {
         await window.stopPettyCashSync?.();
+        clearLocalOwnership();
     });
 
     // Independent acceptance cases, intentionally red on 5647ea72.
@@ -143,21 +143,47 @@ describe('PR #418 — independent review regression acceptance', () => {
                     movements: [{ ...newer, amount: 10, updatedAt: 100 }]
                 }
             };
-            // Execute the actual cash-restore block from app.js with real Store/IDB
-            // and sanitizer, isolated from the main app's unrelated startup effects.
-            // If refactored, replace this harness with a direct import of that function.
-            const start = appSource.indexOf('let pettyCashRestoreWarning = null;', appSource.indexOf('async function applyBackupData('));
-            const end = appSource.indexOf('        showNotification(', start);
-            expect(start).toBeGreaterThan(-1);
-            expect(end).toBeGreaterThan(start);
-            const run = new Function('data', 'pettyCashCloud', 'PettyCashStore', 'preparePettyCashBackupForRestore',
-                'return (async () => {' + appSource.slice(start, end) + '; return pettyCashRestoreWarning; })();');
-            const warning = await run(data, 'none', PettyCashStore, preparePettyCashBackupForRestore);
-            expect(warning || '').not.toMatch(/No se pudo restaurar/);
+            const prepared = preparePettyCashBackupForRestore(data.pettyCash);
+            const pettyCashRestore = PettyCashStore.prepareLocalRestore(prepared.pettyCash, {
+                retainLocal: data.pettyCashCoverage.mode !== 'verified-complete'
+            });
+            await indexedDBService.saveState({ employees: [], positions: [], leaders: [], attendance: {}, settings: {} },
+                { clearFirst: true, pettyCashRestore, entityScope: { enabled: false } });
             const persisted = await indexedDBService.getAll('pettyCashMovements');
             expect(persisted).toEqual(expect.arrayContaining([
                 expect.objectContaining(retained), expect.objectContaining(newer)
             ]));
+        });
+
+        test('local file restore atomically aborts main and cash stores on cash write failure', async () => {
+            const old = { id: 'old-employ', number: '1' };
+            const retained = { id: 'keep-cash', amount: 17 };
+            await indexedDBService.update('employees', old);
+            await indexedDBService.update('pettyCashMovements', retained);
+            const restore = PettyCashStore.prepareLocalRestore({
+                projects: [{ id: 'new-project' }], periods: [{ id: 'new-period' }], movements: [{ id: 'new-cash' }]
+            });
+            const merge = restore.merge;
+            restore.merge = (col, ...args) => {
+                if (col === 'movements') throw new Error('injected cash write failure');
+                return merge(col, ...args);
+            };
+            await expect(indexedDBService.saveState({
+                employees: [{ id: 'new-employ', number: '2' }], positions: [], leaders: [], attendance: {}, settings: {}
+            }, { clearFirst: true, pettyCashRestore: restore, entityScope: { enabled: false } })).rejects.toThrow('injected cash write failure');
+            expect(await indexedDBService.get('employees', old.id)).toEqual(old);
+            expect(await indexedDBService.get('employees', 'new-employ')).toBeUndefined();
+            expect(await indexedDBService.getAll('pettyCashMovements')).toEqual([retained]);
+            expect(await indexedDBService.getAll('pettyCashProjects')).toEqual([]);
+        });
+
+        test('file without cash surface preserves durable cash even with a stale UI cache', async () => {
+            const retained = { id: 'keep-cash', amount: 17 };
+            await indexedDBService.update('pettyCashMovements', retained);
+            await indexedDBService.saveState({
+                employees: [], positions: [], leaders: [], attendance: {}, settings: {}, pettyCash: { projects: [], periods: [], movements: [] }
+            }, { clearFirst: true, pettyCash: null, entityScope: { enabled: false } });
+            expect(await indexedDBService.getAll('pettyCashMovements')).toEqual([retained]);
         });
 
         test('P0 invalidation after put success but before transaction complete aborts stale reconciliation', async () => {

@@ -387,6 +387,55 @@ export class IndexedDBService {
         });
     }
 
+    /** Explicit FILE restore queue: replacement and cloud intent are indivisible.
+     * A stale account/dataset aborts the whole transaction, without changing other restores. */
+    async enqueueRestoredPettyCash(tasks, { isCurrent, subscribe, matchesOwner, replace = false }) {
+        const staleError = () => new Error('Cambió la cuenta o los datos durante la cola de restauración');
+        await this.init();
+        if (!isCurrent()) throw staleError();
+        const names = { projects: 'pettyCashProjects', periods: 'pettyCashPeriods', movements: 'pettyCashMovements' };
+        return new Promise((resolve, reject) => {
+            const tx = this.db.transaction([...Object.values(names), 'pettyCashOutbox'], 'readwrite');
+            const outbox = tx.objectStore('pettyCashOutbox');
+            const result = { queued: 0, skipped: 0 };
+            let failure;
+            const abort = error => {
+                failure = error;
+                try { tx.abort(); } catch (_) { /* already completing */ }
+            };
+            const unsubscribe = subscribe?.(() => abort(staleError())) || (() => {});
+            const assertCurrent = () => { if (!isCurrent()) throw staleError(); };
+            const guard = req => {
+                req.addEventListener('success', () => { if (!isCurrent()) abort(staleError()); }, { once: true });
+                return req;
+            };
+            tx.oncomplete = () => { unsubscribe(); resolve(result); };
+            tx.onabort = () => { unsubscribe(); reject(failure || tx.error || new Error('Cola de restauración abortada')); };
+            tx.onerror = () => { failure = failure || tx.error; };
+            try {
+                assertCurrent();
+                const pending = guard(outbox.getAll());
+                pending.onsuccess = () => {
+                    try {
+                        assertCurrent();
+                        const queued = new Set((pending.result || [])
+                            .filter(entry => ['pending', 'dead'].includes(entry?.status) && matchesOwner(entry))
+                            .map(entry => JSON.stringify([entry.col, String(entry.id)])));
+                        for (const task of tasks) {
+                            assertCurrent();
+                            const key = JSON.stringify([task.col, String(task.id)]);
+                            if (queued.has(key)) { result.skipped++; continue; }
+                            if (replace) guard(tx.objectStore(names[task.col]).put(this._serializeForIDB(task.data)));
+                            guard(outbox.add(this._serializeForIDB(task)));
+                            queued.add(key);
+                            result.queued++;
+                        }
+                    } catch (error) { abort(error); }
+                };
+            } catch (error) { abort(error); }
+        });
+    }
+
     // La baja necesita leer la versión previa dentro del mismo bloqueo de escritura.
     async commitPettyCash(storeName, entry, mirror, valid) {
         const task = this._serializeForIDB(entry);
@@ -1240,7 +1289,11 @@ export class IndexedDBService {
         await this.init();
         const ownStores = ['employees', 'positions', 'leaders', 'attendance', 'settings', 'sync_queue']
             .filter(name => this.db.objectStoreNames.contains(name));
-        const pettyCash = options.pettyCash || state?.pettyCash;
+        const cashRestore = options.pettyCashRestore;
+        const staleRestore = () => Object.assign(new Error('Cambió la cuenta o los datos durante la restauración local'), { code: 'stale-session' });
+        if (cashRestore && !cashRestore.isCurrent()) throw staleRestore();
+        const pettyCash = cashRestore?.data ?? (Object.prototype.hasOwnProperty.call(options, 'pettyCash')
+            ? options.pettyCash : state?.pettyCash);
         const pettyCashStores = ['pettyCashProjects', 'pettyCashPeriods', 'pettyCashMovements'];
         const cashStores = pettyCash && typeof pettyCash === 'object'
             ? pettyCashStores.filter(name => this.db.objectStoreNames.contains(name))
@@ -1256,7 +1309,8 @@ export class IndexedDBService {
         const storesToReplace = [...ownStores, ...cashStores, ...projectStores];
         const { payrollClosures = [] } = payrollClosureRestoreOptions(options);
         // Cierres históricos: unir por identidad, nunca borrar los que faltan en el archivo.
-        const transactionStores = [...storesToReplace, ...(payrollClosures.length ? ['payrollClosures'] : [])];
+        const transactionStores = [...storesToReplace, ...(payrollClosures.length ? ['payrollClosures'] : []),
+            ...(cashRestore ? ['pettyCashOutbox'] : [])];
 
         const empMap = new Map();
         (state.employees || []).forEach(employee => {
@@ -1312,14 +1366,30 @@ export class IndexedDBService {
             const tx = this.db.transaction(transactionStores, 'readwrite');
             let operationError = null;
             let settled = false;
+            const abortStale = () => {
+                operationError = staleRestore();
+                try { tx.abort(); } catch (_) { /* already completing */ }
+            };
+            const unsubscribe = cashRestore?.subscribe(abortStale) || (() => {});
+            const assertCurrent = () => {
+                if (cashRestore && !cashRestore.isCurrent()) throw staleRestore();
+            };
+            const guardRequest = req => {
+                if (cashRestore) req.addEventListener('success', () => {
+                    if (!cashRestore.isCurrent()) abortStale();
+                }, { once: true });
+                return req;
+            };
             const fail = () => {
                 if (settled) return;
                 settled = true;
+                unsubscribe();
                 reject(operationError || tx.error || new Error('Atomic full-state replacement failed'));
             };
             tx.oncomplete = () => {
                 if (settled) return;
                 settled = true;
+                unsubscribe();
                 stats.employees = empMap.size;
                 stats.positions = (state.positions || []).length;
                 stats.leaders = leaderMap.size;
@@ -1340,19 +1410,21 @@ export class IndexedDBService {
             tx.onerror = fail;
             tx.onabort = fail;
             try {
-                storesToReplace.forEach(name => tx.objectStore(name).clear());
+                assertCurrent();
+                storesToReplace.filter(name => !cashRestore || !cashStores.includes(name)).forEach(name => guardRequest(tx.objectStore(name).clear()));
                 const putAll = (storeName, records) => {
                     if (!storesToReplace.includes(storeName)) return;
                     const store = tx.objectStore(storeName);
-                    records.forEach(record => store.put(this._serializeForIDB(record)));
+                    records.forEach(record => guardRequest(store.put(this._serializeForIDB(record))));
                 };
                 for (const closure of payrollClosures) {
                     const store = tx.objectStore('payrollClosures');
-                    const request = store.get(closure.id);
+                    const request = guardRequest(store.get(closure.id));
                     request.onsuccess = () => {
                         try {
+                            assertCurrent();
                             const merged = resolveRestoredPayrollClosure(request.result, closure);
-                            if (merged.write) store.put(this._serializeForIDB(merged.value));
+                            if (merged.write) guardRequest(store.put(this._serializeForIDB(merged.value)));
                         } catch (error) {
                             operationError = error;
                             try { tx.abort(); } catch (_) { fail(); }
@@ -1365,23 +1437,56 @@ export class IndexedDBService {
                 putAll('attendance', attendance);
                 if (attendance.length === 0 && storesToReplace.includes('attendance')) {
                     const store = tx.objectStore('attendance');
-                    store.put({ key: '__full_replace_write_probe__' });
-                    store.delete('__full_replace_write_probe__');
+                    guardRequest(store.put({ key: '__full_replace_write_probe__' }));
+                    guardRequest(store.delete('__full_replace_write_probe__'));
                 }
                 if (storesToReplace.includes('settings')) {
                     const store = tx.objectStore('settings');
-                    if (state.settings) store.put(this._serializeForIDB({ ...state.settings, key: 'app' }));
+                    if (state.settings) guardRequest(store.put(this._serializeForIDB({ ...state.settings, key: 'app' })));
                     if (protectedKeys.size > 0) {
-                        store.put(this._serializeForIDB({
+                        guardRequest(store.put(this._serializeForIDB({
                             key: ATTENDANCE_RECOVERY_PROTECTION_KEY,
                             version: 1,
                             source: 'full-import',
                             createdAt: Number(options.recoveryProtectionCreatedAt) || Date.now(),
                             recordKeys: [...protectedKeys]
-                        }));
+                        })));
                     }
                 }
-                if (pettyCash) {
+                if (cashRestore) {
+                    const queued = guardRequest(tx.objectStore('pettyCashOutbox').getAll());
+                    queued.onsuccess = () => {
+                        try {
+                            assertCurrent();
+                            for (const [index, col] of ['projects', 'periods', 'movements'].entries()) {
+                                const name = pettyCashStores[index];
+                                const store = tx.objectStore(name);
+                                const local = guardRequest(store.getAll());
+                                local.onsuccess = () => {
+                                    try {
+                                        assertCurrent();
+                                        const merged = cashRestore.merge(col, local.result, queued.result);
+                                        const prepared = cashRestore.queueForCollection
+                                            ? cashRestore.queueForCollection(col, merged, queued.result)
+                                            : { records: merged, tasks: [] };
+                                        assertCurrent();
+                                        guardRequest(store.clear());
+                                        putAll(name, prepared.records);
+                                        for (const task of prepared.tasks) {
+                                            guardRequest(tx.objectStore('pettyCashOutbox').add(this._serializeForIDB(task)));
+                                        }
+                                    } catch (error) {
+                                        operationError = error;
+                                        try { tx.abort(); } catch (_) { fail(); }
+                                    }
+                                };
+                            }
+                        } catch (error) {
+                            operationError = error;
+                            try { tx.abort(); } catch (_) { fail(); }
+                        }
+                    };
+                } else if (pettyCash) {
                     putAll('pettyCashProjects', pettyCash.projects || []);
                     putAll('pettyCashPeriods', pettyCash.periods || []);
                     putAll('pettyCashMovements', pettyCash.movements || []);

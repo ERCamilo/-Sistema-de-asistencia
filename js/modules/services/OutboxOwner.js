@@ -1,5 +1,5 @@
-import { getLocalOwnerUid, getLocalOwnerRevision, ensureLocalOwnerRevision } from './LocalDataOwner.js';
-import { readDatasetReplacement, ensureDatasetReplacement, isDatasetReplacementReady } from './CrossTabDatasetGuard.js';
+import { getLocalOwnerUid, getLocalOwnerRevision, ensureLocalOwnerRevision, LOCAL_OWNER_LS_KEY } from './LocalDataOwner.js';
+import { readDatasetReplacement, ensureDatasetReplacement, isDatasetReplacementReady, DATASET_REPLACED_LS_KEY } from './CrossTabDatasetGuard.js';
 
 // La identidad de los datos de esta pestaña queda fijada hasta validar otro login.
 // Leer localStorage para reasignarla en cada escritura mezclaría pestañas.
@@ -11,6 +11,65 @@ let admitted = null;
 let interrupted = null;
 let explicitLogout = false;
 let datasetGeneration = 0;
+
+// A local file restore is explicit and also allowed on a clean detached device.
+const localRestoreWatchers = new Set();
+function notifyLocalRestoreIdentity() {
+    for (const check of localRestoreWatchers) check();
+}
+
+function datasetReplacementToken() {
+    try { return globalThis.localStorage?.getItem(DATASET_REPLACED_LS_KEY); }
+    catch (_) { return undefined; }
+}
+
+export function captureLocalRestoreIdentity() {
+    const generation = datasetGeneration;
+    const owner = datasetUid;
+    const localOwner = getLocalOwnerUid();
+    const session = readSession;
+    const uid = session?.() ?? null;
+    const logout = explicitLogout;
+    const token = datasetReplacementToken();
+    const revision = getLocalOwnerRevision();
+    // The app binds its dataset at startup. Use the same revision and ready
+    // replacement fence as portable exports, including signed-out tabs.
+    // The unbound service can be used directly for local-only transactions;
+    // it must not run under an active/invalid shared replacement marker.
+    const validDataset = session ? captureBackupDatasetGeneration()
+        : () => token === null || isDatasetReplacementReady(token);
+    const ownedSession = uid === null || (uid === owner && uid === localOwner);
+    // Session interruption alone must abort the FILE transaction, but it
+    // does not necessarily replace the local dataset. Separate continuity
+    // of the prior memory from authorization to continue the transaction.
+    const isLocalDatasetCurrent = () => ownedSession && generation === datasetGeneration && owner === datasetUid
+        && localOwner === getLocalOwnerUid() && session === readSession && logout === explicitLogout
+        && revision === getLocalOwnerRevision()
+        && token !== undefined && datasetReplacementToken() === token
+        && (!session || (owner === localOwner && !!revision && revision === datasetOwnerRevision
+            && isDatasetReplacementReady(token) && token === datasetReplacement
+            && (!(readSession?.() ?? null) || readSession() === owner)))
+        && (session || token === null || isDatasetReplacementReady(token));
+    const isCurrent = () => isLocalDatasetCurrent() && validDataset() && uid === (readSession?.() ?? null);
+    return {
+        isCurrent,
+        isLocalDatasetCurrent,
+        subscribe(onStale) {
+            const check = () => { if (!isCurrent()) onStale(); };
+            const storageChanged = event => {
+                if ((event.key === DATASET_REPLACED_LS_KEY && event.newValue !== token)
+                    || (event.key === LOCAL_OWNER_LS_KEY && event.newValue !== localOwner)) onStale();
+                else check();
+            };
+            localRestoreWatchers.add(check);
+            globalThis.addEventListener?.('storage', storageChanged);
+            return () => {
+                localRestoreWatchers.delete(check);
+                globalThis.removeEventListener?.('storage', storageChanged);
+            };
+        }
+    };
+}
 
 // Una reconexión del mismo usuario conserva el vuelo. A → B → A lo invalida.
 export function captureOutboxDataset() {
@@ -41,6 +100,7 @@ export function captureBackupDatasetGeneration() {
 export function markExplicitLogout(value) {
     if (value) datasetGeneration++;
     explicitLogout = value;
+    notifyLocalRestoreIdentity();
 }
 
 export function canQueueInterruptedDaily() {
@@ -57,6 +117,7 @@ export function bindAuthOwner(readUid) {
     datasetOwnerRevision = ensureLocalOwnerRevision();
     datasetReplacement = ensureDatasetReplacement();
     admitted = null;
+    notifyLocalRestoreIdentity();
 }
 
 export function pauseOwner() {
@@ -64,6 +125,7 @@ export function pauseOwner() {
     if (uid && uid !== datasetUid) datasetGeneration++;
     interrupted = uid || explicitLogout ? null : (admitted || interrupted);
     admitted = null;
+    notifyLocalRestoreIdentity();
 }
 
 export function resumeForOwner(uid) {
@@ -76,6 +138,7 @@ export function resumeForOwner(uid) {
         datasetOwnerRevision = ensureLocalOwnerRevision();
     }
     admitted = datasetUid = uid;
+    notifyLocalRestoreIdentity();
     return true;
 }
 

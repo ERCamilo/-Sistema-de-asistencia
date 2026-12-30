@@ -37,7 +37,7 @@ function hasValidReplacementToken(raw) {
         && typeof info.reason === 'string' && Number.isFinite(info.at);
 }
 
-function isFencedReplacement(raw) {
+export function isFencedReplacement(raw) {
     return hasValidReplacementToken(raw) && ['replace-in-progress', 'replace-failed'].includes(parse(raw).reason);
 }
 

@@ -20,7 +20,8 @@ import { PettyCashPersistenceMetrics } from './PettyCashPersistenceMetrics.js';
 import { createCrossTabLock } from '../../services/CrossTabLock.js';
 import { normalizeOfficialProjectId } from './PettyCashOfficialLink.js';
 import { isDetachedRestoreSyncBlocked } from '../../services/DetachedRestoreGuard.js';
-import { captureOutboxDataset, canDrainOwner, financialStamp, ownerStamp } from '../../services/OutboxOwner.js';
+import { captureOutboxDataset, captureLocalRestoreIdentity, canDrainOwner, financialStamp, ownerStamp } from '../../services/OutboxOwner.js';
+import { assertFilePettyCashShape } from '../../services/SnapshotSanitizer.js';
 import { getLocalOwnerUid } from '../../services/LocalDataOwner.js';
 
 const STORE = { projects: 'pettyCashProjects', periods: 'pettyCashPeriods', movements: 'pettyCashMovements' };
@@ -114,6 +115,127 @@ function matchesOwner(entry, uid) {
 
 function cashSessionActive(uid) {
     return !!uid && auth?.currentUser?.uid === uid && canDrainOwner() && !isDetachedRestoreSyncBlocked();
+}
+
+// Restore/remote merge must never move the receipt counter backwards or
+// erase a valid linkage merely because an older payload does not carry it.
+function preserveProjectRegisters(localProject, incomingProject) {
+    let next = incomingProject;
+    const localCounter = Number(localProject.nextRecordNumber) || 0;
+    const incomingCounter = Number(incomingProject.nextRecordNumber) || 0;
+    if (localCounter > incomingCounter) next = { ...next, nextRecordNumber: localCounter };
+    // The active receipt allocator uses lastMovementRecordNumber, not the
+    // legacy nextRecordNumber. Match its positive-integer validity rule.
+    const validCounter = value => Number.isInteger(Number(value)) && Number(value) > 0 ? Number(value) : 0;
+    const localLast = validCounter(localProject.lastMovementRecordNumber);
+    const incomingLast = validCounter(incomingProject.lastMovementRecordNumber);
+    if (localLast > incomingLast) next = { ...next, lastMovementRecordNumber: localLast };
+    const localLink = normalizeOfficialProjectId(localProject?.officialProjectId);
+    const incomingLink = normalizeOfficialProjectId(incomingProject?.officialProjectId);
+    if (localLink && !incomingLink) next = { ...next, officialProjectId: localLink };
+    return next;
+}
+
+function mergeCashSnapshot(col, remote, scope, expectedUid, local, queued) {
+    const localById = new Map((local || []).filter((item) => item?.id).map(
+        (item) => [String(item.id), item]
+    ));
+    const scopedPeriodIds = col === 'movements' && Array.isArray(scope.periodIds)
+        ? new Set(scope.periodIds.map((id) => String(id || '').trim()).filter(Boolean))
+        : null;
+    // P0 (#415): un snapshot marcado fromCache, hasPendingWrites, sin
+    // autoridad explícita o respaldo parcial (retainLocal) nunca debe
+    // interpretarse como borrado remoto de registros locales ausentes.
+    const retainAllLocal = scope.retainLocal === true
+        || scope.fromCache === true
+        || scope.hasPendingWrites === true;
+    const retainedLocal = retainAllLocal
+        ? (local || []).filter((item) => item?.id)
+        : (scopedPeriodIds
+            ? (local || []).filter((item) => !scopedPeriodIds.has(String(item?.periodId || '')))
+            : []);
+    const merged = new Map([
+        ...retainedLocal.map((item) => [String(item.id), item]),
+        ...remote.map((item) => [String(item.id), item])
+    ]);
+
+    // A remote snapshot may arrive late, after a newer local edit was acknowledged.
+    // Only comparable explicit numeric versions can establish that it is older.
+    localById.forEach((item, id) => {
+        const remoteItem = merged.get(id);
+        const localVersion = Number(item.updatedAt);
+        const remoteVersion = Number(remoteItem?.updatedAt);
+        if (remoteItem && Number.isFinite(localVersion) && Number.isFinite(remoteVersion)
+            && localVersion > 0 && remoteVersion > 0 && localVersion > remoteVersion) merged.set(id, item);
+    });
+
+    if (col === 'projects') {
+        localById.forEach((localProject, id) => {
+            const remoteProject = merged.get(id);
+            if (!remoteProject) return;
+            const next = preserveProjectRegisters(localProject, remoteProject);
+            if (next !== remoteProject) merged.set(id, next);
+        });
+    }
+
+    if (col === 'movements') {
+        localById.forEach((item, id) => {
+            if (item.localDraft === true) merged.set(id, item);
+        });
+    }
+
+    const latestQueued = new Map();
+    (queued || [])
+        .filter((entry) => entry?.col === col
+            && ['pending', 'dead'].includes(entry.status)
+            && matchesOwner(entry, expectedUid))
+        .sort((left, right) => (left.key || 0) - (right.key || 0))
+        .forEach((entry) => latestQueued.set(String(entry.id), entry));
+    const remoteById = new Map(remote.map((item) => [String(item.id), item]));
+    latestQueued.forEach((entry, id) => {
+        if (entry.op === 'delete') {
+            merged.delete(id);
+            return;
+        }
+        // Una restauración en modo fusión no pisa una versión igual o más
+        // reciente que ya está en la nube; el flush descartará esa entrada.
+        if (isRestoreMergeEntry(entry) && isNewerRemote(remoteById.get(id), entry.data)) return;
+        const localItem = entry.data || localById.get(id);
+        if (localItem) merged.set(id, localItem);
+    });
+
+    return [...merged.values()];
+}
+
+function restoredCashTasks(pettyCash, ownerUid, replace, now) {
+    const source = replace ? RESTORE_SOURCE.REPLACE : RESTORE_SOURCE.MERGE;
+    return Object.keys(STORE).flatMap(col => (Array.isArray(pettyCash[col]) ? pettyCash[col] : [])
+        .filter(item => String(item?.id || '').trim() && item.localDraft !== true)
+        .map(item => {
+            const data = replace ? { ...item, updatedAt: now } : { ...item };
+            return { op: 'save', col, id: data.id, data, source, ownerUid, ts: now, status: 'pending' };
+        }));
+}
+
+/** Prepare the queue alongside the exact records that will commit locally.
+ * Pending/dead entries and local drafts retain priority; no detached queue. */
+function mergeFileCashQueue(col, current, queued, tasks, ownerUid, replace) {
+    const records = new Map(current.map(item => [String(item.id), item]));
+    const protectedIds = new Set(queued.filter(entry => entry?.col === col
+        && ['pending', 'dead'].includes(entry.status) && matchesOwner(entry, ownerUid))
+        .map(entry => String(entry.id)));
+    const writes = [];
+    for (const task of tasks.filter(entry => entry.col === col)) {
+        const id = String(task.id), merged = records.get(id);
+        if (protectedIds.has(id) || !merged || merged.localDraft === true) continue;
+        const data = replace
+            ? (col === 'projects' ? preserveProjectRegisters(merged, task.data) : task.data)
+            : merged;
+        records.set(id, data);
+        writes.push({ ...task, data });
+        protectedIds.add(id);
+    }
+    return { records: [...records.values()], tasks: writes };
 }
 
 function queueChanged() {
@@ -549,6 +671,35 @@ export const PettyCashStore = {
         }
     },
 
+    /** Explicit local backup restore, never remote authority. Merge runs inside the
+     * same transaction as the main dataset; no session or cloud write is required. */
+    prepareLocalRestore(pettyCash, { retainLocal = false, isDatasetCurrent = () => true, cloudMode = 'none' } = {}) {
+        assertFilePettyCashShape(pettyCash);
+        const expectedUid = ownerStamp().ownerUid ?? null;
+        const identity = captureLocalRestoreIdentity();
+        const queueMode = retainLocal && cloudMode === 'replace' ? 'merge' : cloudMode;
+        const queue = queueMode !== 'none';
+        if (!['none', 'merge', 'replace'].includes(queueMode) || (queue && !cashSessionActive(expectedUid))) {
+            throw new Error('No se puede restaurar y sincronizar Caja Chica sin una cuenta verificada');
+        }
+        const replace = queueMode === 'replace';
+        const tasks = queue ? restoredCashTasks(pettyCash, expectedUid, replace, Date.now()) : [];
+        return {
+            data: pettyCash,
+            isCurrent: () => identity.isCurrent() && isDatasetCurrent() && (!queue || cashSessionActive(expectedUid)),
+            isLocalDatasetCurrent: () => identity.isLocalDatasetCurrent() && isDatasetCurrent(),
+            subscribe: identity.subscribe,
+            canEnqueue: () => identity.isCurrent() && cashSessionActive(expectedUid),
+            queueForCollection: queue ? (col, records, pending) => mergeFileCashQueue(
+                col, records, pending, tasks, expectedUid, replace
+            ) : null,
+            flushCommittedQueue: () => { if (queue && cashSessionActive(expectedUid)) this.flush(); },
+            merge: (col, local, queued) => mergeCashSnapshot(
+                col, pettyCash[col].filter(item => item?.id), { retainLocal }, expectedUid, local, queued
+            )
+        };
+    },
+
     /**
      * Aplica un snapshot remoto sin pisar trabajo local todavía no confirmado.
      *
@@ -565,91 +716,7 @@ export const PettyCashStore = {
             && (typeof scope.isCurrent !== 'function' || scope.isCurrent());
         if (!isCurrent()) return null;
         try {
-            const mergeFn = (local, queued) => {
-                const localById = new Map((local || []).filter((item) => item?.id).map(
-                    (item) => [String(item.id), item]
-                ));
-                const scopedPeriodIds = col === 'movements' && Array.isArray(scope.periodIds)
-                    ? new Set(scope.periodIds.map((id) => String(id || '').trim()).filter(Boolean))
-                    : null;
-                // P0 (#415): un snapshot marcado fromCache, hasPendingWrites, sin
-                // autoridad explícita o respaldo parcial (retainLocal) nunca debe
-                // interpretarse como borrado remoto de registros locales ausentes.
-                const retainAllLocal = scope.retainLocal === true
-                    || scope.fromCache === true
-                    || scope.hasPendingWrites === true;
-                const retainedLocal = retainAllLocal
-                    ? (local || []).filter((item) => item?.id)
-                    : (scopedPeriodIds
-                        ? (local || []).filter((item) => !scopedPeriodIds.has(String(item?.periodId || '')))
-                        : []);
-                const merged = new Map([
-                    ...retainedLocal.map((item) => [String(item.id), item]),
-                    ...remote.map((item) => [String(item.id), item])
-                ]);
-
-                // A remote snapshot may arrive late, after a newer local edit was acknowledged.
-                // Only comparable explicit numeric versions can establish that it is older.
-                localById.forEach((item, id) => {
-                    const remoteItem = merged.get(id);
-                    const localVersion = Number(item.updatedAt);
-                    const remoteVersion = Number(remoteItem?.updatedAt);
-                    if (remoteItem && Number.isFinite(localVersion) && Number.isFinite(remoteVersion)
-                        && localVersion > 0 && remoteVersion > 0 && localVersion > remoteVersion) merged.set(id, item);
-                });
-
-                if (col === 'projects') {
-                    localById.forEach((localProject, id) => {
-                        const remoteProject = merged.get(id);
-                        if (!remoteProject) return;
-                        let next = remoteProject;
-                        const localCounter = Number(localProject.nextRecordNumber) || 0;
-                        const remoteCounter = Number(remoteProject.nextRecordNumber) || 0;
-                        if (localCounter > remoteCounter) {
-                            next = { ...next, nextRecordNumber: localCounter };
-                        }
-                        // F1.7 (DEP-SA-001, narrow additive rule): un remoto legacy sin
-                        // vínculo válido propio jamás borra el vínculo local. Sólo un
-                        // remoto con officialProjectId válido y no-null ejerce la
-                        // autoridad de merge existente. Sin tocar queries, outbox,
-                        // flush, contadores (arriba) ni otros campos.
-                        const localLink = normalizeOfficialProjectId(localProject?.officialProjectId);
-                        const remoteLink = normalizeOfficialProjectId(remoteProject?.officialProjectId);
-                        if (localLink && !remoteLink) {
-                            next = { ...next, officialProjectId: localLink };
-                        }
-                        if (next !== remoteProject) merged.set(id, next);
-                    });
-                }
-
-                if (col === 'movements') {
-                    localById.forEach((item, id) => {
-                        if (item.localDraft === true) merged.set(id, item);
-                    });
-                }
-
-                const latestQueued = new Map();
-                (queued || [])
-                    .filter((entry) => entry?.col === col
-                        && ['pending', 'dead'].includes(entry.status)
-                        && matchesOwner(entry, expectedUid))
-                    .sort((left, right) => (left.key || 0) - (right.key || 0))
-                    .forEach((entry) => latestQueued.set(String(entry.id), entry));
-                const remoteById = new Map(remote.map((item) => [String(item.id), item]));
-                latestQueued.forEach((entry, id) => {
-                    if (entry.op === 'delete') {
-                        merged.delete(id);
-                        return;
-                    }
-                    // Una restauración en modo fusión no pisa una versión igual o más
-                    // reciente que ya está en la nube; el flush descartará esa entrada.
-                    if (isRestoreMergeEntry(entry) && isNewerRemote(remoteById.get(id), entry.data)) return;
-                    const localItem = entry.data || localById.get(id);
-                    if (localItem) merged.set(id, localItem);
-                });
-
-                return [...merged.values()];
-            };
+            const mergeFn = (local, queued) => mergeCashSnapshot(col, remote, scope, expectedUid, local, queued);
             return bound || typeof scope.isCurrent === 'function'
                 ? await indexedDBService.reconcilePettyCashSnapshot(STORE[col], mergeFn, { isCurrent })
                 : await indexedDBService.reconcilePettyCashSnapshot(STORE[col], mergeFn);
@@ -854,11 +921,23 @@ export const PettyCashStore = {
      *
      * @returns {Promise<{queued: number, skipped: number}>}
      */
-    async enqueueRestored(pettyCash, { mode = 'merge', now = Date.now(), awaitFlush = false } = {}) {
+    async enqueueRestored(pettyCash, { mode = 'merge', now = Date.now(), awaitFlush = false, isCurrent = null, subscribe = null } = {}) {
+        const assertCurrent = () => { if (isCurrent && !isCurrent()) throw new Error('Cambió la cuenta durante la restauración de Caja Chica'); };
+        assertCurrent();
         const ownerUid = resolveOwnerUid();
         const result = { queued: 0, skipped: 0 };
         if (!pettyCash || typeof pettyCash !== 'object') return result;
         const replace = mode === 'replace';
+        if (isCurrent) {
+            const guarded = await indexedDBService.enqueueRestoredPettyCash(
+                restoredCashTasks(pettyCash, ownerUid, replace, now),
+                { isCurrent, subscribe, matchesOwner: entry => matchesOwner(entry, ownerUid), replace });
+            if (guarded.queued > 0 && isCurrent()) {
+                const flushing = this.flush();
+                if (awaitFlush) await flushing;
+            }
+            return guarded;
+        }
         const source = replace ? RESTORE_SOURCE.REPLACE : RESTORE_SOURCE.MERGE;
         const outbox = (await indexedDBService.getAll(OUTBOX)) || [];
         const queuedIds = new Set(outbox
