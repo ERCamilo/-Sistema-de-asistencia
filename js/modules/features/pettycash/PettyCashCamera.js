@@ -1153,7 +1153,7 @@ export function createReceiptCamera({
                         return true;
                     },
                     onApply: async (corners) => {
-                        const straight = straightenCanvas(confirmCanvas, corners, { doc, maxSide: P.photo.maxLongSide });
+                        const straight = await straightenCanvas(confirmCanvas, corners, { doc, maxSide: P.photo.maxLongSide });
                         if (!straight) throw new Error('no se pudo recortar la foto');
                         const blob = await encodeImage(straight, P.photo.quality);
                         if (!blob) throw new Error('no se pudo preparar la foto');
