@@ -218,16 +218,20 @@ describe('saldo total del proyecto', () => {
     });
 });
 
-describe('encabezado dentro de la columna de la lista', () => {
-    test('el bloque superior (título, avisos, caja y periodo) va primero dentro de la columna principal', () => {
+describe('encabezado en la barra superior compartida', () => {
+    test('el bloque superior (título, avisos, caja y periodo) va en el deck superior y after sigue al final de la lista', () => {
         render(model({ slots: { top: '<div id="s-top"></div>', after: '<div id="s-after"></div>' } }));
+        const deck = document.querySelector('[data-pcn-deck]');
+        const selectors = deck.querySelector('.pcn-deck-selectors');
         const main = document.querySelector('.pcn-main');
-        expect(main.firstElementChild.id).toBe('s-top');
+        expect(selectors.firstElementChild.id).toBe('s-top');
         expect(main.lastElementChild.id).toBe('s-after');
         expect(document.querySelector('[data-pcn-screen] #s-top')).not.toBeNull();
     });
-    test('sin bloque superior, la tarjeta de saldo sigue primero', () => {
+    test('sin bloque superior, la tarjeta de saldo sigue en el deck superior', () => {
         render(model());
-        expect(document.querySelector('.pcn-main').firstElementChild.hasAttribute('data-pcn-balance')).toBe(true);
+        const deck = document.querySelector('[data-pcn-deck]');
+        expect(deck.querySelector('[data-pcn-balance]')).not.toBeNull();
+        expect(document.querySelector('.pcn-main').firstElementChild.hasAttribute('data-pcn-review-first')).toBe(true);
     });
 });

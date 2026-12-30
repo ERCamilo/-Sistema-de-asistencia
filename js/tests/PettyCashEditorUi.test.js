@@ -91,20 +91,20 @@ describe('fitEditorScreen', () => {
         fitEditorScreen({ doc: document, win: { innerHeight: 900, scrollY: 200, matchMedia: () => ({ matches: true }) } });
         expect(el.style.height).toBe('588px');
     });
-    test('nunca queda más baja de 420 px', () => {
+    test('nunca queda más baja de 460 px', () => {
         const el = setup();
         fitEditorScreen({ doc: document, win: { innerHeight: 500, scrollY: 0, matchMedia: () => ({ matches: true }) } });
-        expect(el.style.height).toBe('420px');
+        expect(el.style.height).toBe('460px');
     });
-    test('en teléfono (hoja inferior) o sin editar, quita la altura fija', () => {
+    test('en teléfono (hoja inferior) quita la altura fija; en pantalla ancha la mantiene incluso sin editar', () => {
         const el = setup();
         el.style.height = '500px';
         expect(fitEditorScreen({ doc: document, win: { innerHeight: 900, scrollY: 0, matchMedia: () => ({ matches: false }) } })).toBe(false);
         expect(el.style.height).toBe('');
         const el2 = setup('false');
         el2.style.height = '500px';
-        fitEditorScreen({ doc: document, win: { innerHeight: 900, scrollY: 0, matchMedia: () => ({ matches: true }) } });
-        expect(el2.style.height).toBe('');
+        expect(fitEditorScreen({ doc: document, win: { innerHeight: 900, scrollY: 0, matchMedia: () => ({ matches: true }) } })).toBe(true);
+        expect(el2.style.height).toBe('588px');
     });
 });
 
