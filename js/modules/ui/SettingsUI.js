@@ -228,9 +228,12 @@ const _SETTINGS_ACTION_MAP = {
     'camera-preset': (presetId) => {
         const preset = CAMERA_PRESETS[presetId];
         if (!preset) return;
-        commitAutoSaveSetting({ key: 'receiptCameraPreset', value: preset.id });
-        commitAutoSaveSetting({ key: 'receiptCameraQuality', value: preset.quality });
-        commitAutoSaveSetting({ key: 'receiptCameraCropMargin', value: preset.paperMargin });
+        commitAutoSaveSettings({
+            receiptCameraPreset: preset.id,
+            receiptCameraQuality: preset.quality,
+            receiptCameraCropMargin: preset.paperMargin,
+            receiptCameraMaxLongSide: preset.maxLongSide
+        });
         window.render?.();
     },
     'camera-quality-help': () => {
@@ -644,20 +647,27 @@ const AUTO_SAVE_OPTION_VALUES = new Map([
     ['settingsVisualTheme', new Set(['m3-dark', 'high-contrast'])]
 ]);
 
-function commitAutoSaveSetting({ key, value, deps = {} } = {}) {
+function commitAutoSaveSettings(values, deps = {}) {
     const {
         state: st = state,
         batchSetState = (cb) => stateManager.batchSetState(cb),
         save = saveApplicationData,
         now = Date.now
     } = deps;
-
+    const entries = Object.entries(values || {});
+    if (!entries.length) return { committed: false };
     batchSetState(() => {
-        st.settings[key] = value;
+        if (!st.settings) st.settings = {};
+        for (const [k, v] of entries) st.settings[k] = v;
         st.settings.updatedAt = now();
         st.settings._isDirty = true;
     });
     save();
+    return { committed: true, keys: entries.map(([k]) => k) };
+}
+
+function commitAutoSaveSetting({ key, value, deps = {} } = {}) {
+    commitAutoSaveSettings({ [key]: value }, deps);
     return { committed: true, key };
 }
 
@@ -806,6 +816,16 @@ function _refreshCameraQualityReadout() {
     }
 }
 
+function _clearCameraPresetButtonsInPlace() {
+    document.querySelectorAll('[data-settings-action="camera-preset"]').forEach((btn) => {
+        btn.setAttribute('aria-pressed', 'false');
+        btn.style.borderColor = '#334155';
+        btn.style.background = '#0f172a';
+        btn.style.color = '#e2e8f0';
+        btn.style.fontWeight = '500';
+    });
+}
+
 function _handleSettingsChange(e) {
     const target = e.target;
     if (target?.matches('select[data-settings-action]')) {
@@ -815,18 +835,26 @@ function _handleSettingsChange(e) {
     if (target?.type === 'radio') _handleSettingsOption(target);
     if (target?.id === 'receiptCameraQuality') {
         const quality = Math.round(Number(target.value)) / 100;
-        commitAutoSaveSetting({ key: 'receiptCameraQuality', value: quality });
-        commitAutoSaveSetting({ key: 'receiptCameraPreset', value: null });
+        const maxLongSide = cameraProfile(state.settings).photo.maxLongSide;
+        commitAutoSaveSettings({
+            receiptCameraQuality: quality,
+            receiptCameraMaxLongSide: maxLongSide,
+            receiptCameraPreset: null
+        });
+        _clearCameraPresetButtonsInPlace();
         _refreshCameraQualityReadout();
-        window.render?.();
         return;
     }
     if (target?.id === 'receiptCameraCropMargin') {
         const margin = Math.round(Number(target.value)) / 100;
-        commitAutoSaveSetting({ key: 'receiptCameraCropMargin', value: margin });
-        commitAutoSaveSetting({ key: 'receiptCameraPreset', value: null });
+        const maxLongSide = cameraProfile(state.settings).photo.maxLongSide;
+        commitAutoSaveSettings({
+            receiptCameraCropMargin: margin,
+            receiptCameraMaxLongSide: maxLongSide,
+            receiptCameraPreset: null
+        });
+        _clearCameraPresetButtonsInPlace();
         _refreshCameraQualityReadout();
-        window.render?.();
         return;
     }
     // Selects del formulario disparan 'change' (no siempre 'input'): refrescar

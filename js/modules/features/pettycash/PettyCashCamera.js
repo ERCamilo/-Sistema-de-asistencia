@@ -187,18 +187,22 @@ function fixLabel(issue, fix) {
 }
 const FIX_PLACEHOLDER = { ncf: 'B0100000000', rnc: 'RNC o cédula', 'rnc-client': 'RNC del cliente', amount: '0.00', date: 'dd/mm/aaaa' };
 
-async function defaultToBitmap(blob, doc, maxWidth = PART_MAX_WIDTH) {
+async function defaultToBitmap(blob, doc, maxWidth = PART_MAX_WIDTH, { byLongSide = false } = {}) {
     if (typeof globalThis.createImageBitmap === 'function') {
         // Las partes se guardan en memoria hasta unirlas: se reducen para no gastar de más.
         const bitmap = await globalThis.createImageBitmap(blob);
-        if (bitmap.width <= maxWidth) return bitmap;
-        const resized = await globalThis.createImageBitmap(bitmap, {
-            resizeWidth: maxWidth,
-            resizeHeight: Math.round(bitmap.height * (maxWidth / bitmap.width)),
-            resizeQuality: 'high'
-        });
-        bitmap.close?.();
-        return resized;
+        const ref = byLongSide ? Math.max(bitmap.width, bitmap.height) : bitmap.width;
+        if (ref <= maxWidth) return bitmap;
+        const scale = maxWidth / ref;
+        try {
+            return await globalThis.createImageBitmap(bitmap, {
+                resizeWidth: Math.max(1, Math.round(bitmap.width * scale)),
+                resizeHeight: Math.max(1, Math.round(bitmap.height * scale)),
+                resizeQuality: 'high'
+            });
+        } finally {
+            try { bitmap.close?.(); } catch (_) { /* ya liberada */ }
+        }
     }
     const url = URL.createObjectURL(blob);
     try {
@@ -301,6 +305,7 @@ export function createReceiptCamera({
     let root = null;
     let P = CAMERA_V2;      // versión de la cámara de esta sesión (se lee al abrir)
     let confirmMode = false; // pausa antes de enviar a OCR con recorte/enderezado manual
+    let confirmEditor = null; // handle del editor de esquinas abierto en modo confirmación
     const withAdvanced = (advanced) => ({ ...videoConstraints(P), advanced: [advanced] });
     let stream = null;
     let track = null;
@@ -1049,7 +1054,7 @@ export function createReceiptCamera({
     };
 
     const shoot = async () => {
-        if (grabbing || !root) return;
+        if (grabbing || confirmEditor || !root) return;
         grabbing = true;
         q('[data-pcam-shutter]')?.setAttribute('aria-busy', 'true');
         // Recién se tocó para enfocar: se espera a que termine, si no la foto sale borrosa.
@@ -1065,15 +1070,19 @@ export function createReceiptCamera({
         let shot;
         const grabStart = clock();
         let grabMs = 0;
+        let grabFailed = false;
         try {
             shot = await grabFrame(q('[data-pcam-video]'), track);
             grabMs = Math.round(clock() - grabStart);
         } catch (error) {
+            grabFailed = true;
             notify(`No se pudo tomar la foto (${error?.message || 'error'}). Inténtalo de nuevo.`, 'warning');
             return;
         } finally {
-            grabbing = false;
-            q('[data-pcam-shutter]')?.removeAttribute('aria-busy');
+            if (grabFailed || long.on || !confirmMode || typeof openConfirmEditor !== 'function') {
+                grabbing = false;
+                q('[data-pcam-shutter]')?.removeAttribute('aria-busy');
+            }
         }
         const origin = shot?.origin || 'other';
         if (long.on) {
@@ -1106,17 +1115,29 @@ export function createReceiptCamera({
         // Modo normal con confirmación: pausa antes de enviar a Gemini para revisar nitidez, recortar/enderezar o retomar.
         if (confirmMode && typeof openConfirmEditor === 'function') {
             let confirmCanvas = null;
+            const releaseGrab = () => {
+                grabbing = false;
+                q('[data-pcam-shutter]')?.removeAttribute('aria-busy');
+            };
             try {
                 if (shot instanceof Blob) {
-                    const bmp = await defaultToBitmap(shot, doc, P.photo.maxLongSide);
-                    const c = doc.createElement('canvas');
-                    c.width = bmp.width; c.height = bmp.height;
-                    c.getContext('2d').drawImage(bmp, 0, 0);
-                    try { bmp.close?.(); } catch (_) { /* ya liberada */ }
-                    confirmCanvas = c;
+                    const bmp = await defaultToBitmap(shot, doc, P.photo.maxLongSide, { byLongSide: true });
+                    try {
+                        if (!root) return;
+                        const w = bmp.naturalWidth || bmp.width;
+                        const h = bmp.naturalHeight || bmp.height;
+                        if (!(w > 0) || !(h > 0)) throw new Error('la imagen no tiene dimensiones válidas');
+                        const c = doc.createElement('canvas');
+                        c.width = w; c.height = h;
+                        c.getContext('2d').drawImage(bmp, 0, 0, w, h);
+                        confirmCanvas = c;
+                    } finally {
+                        try { bmp.close?.(); } catch (_) { /* ya liberada */ }
+                    }
                 } else {
-                    confirmCanvas = renderShot(shot, { doc, maxLongSide: P.photo.maxLongSide });
+                    confirmCanvas = renderShot(shot, { doc, maxLongSide: P.photo.maxLongSide, maxPixels: P.photo.maxPixels });
                 }
+                if (!root) return;
                 const smallImage = () => {
                     const w = Math.min(PAPER_SIZE, confirmCanvas.width);
                     const h = Math.max(1, Math.round(confirmCanvas.height * (w / confirmCanvas.width)));
@@ -1128,13 +1149,17 @@ export function createReceiptCamera({
                 const suggest = () => {
                     let cached = null;
                     const img = () => { cached = cached || smallImage(); return cached; };
-                    const result = startingCorners({ analyze: () => analyzeQuad(img()), detect: () => detectPaper(img(), { margin: P.paperMargin }) });
+                    const result = startingCorners({
+                        analyze: () => analyzeQuad(img(), { margin: P.straightenMargin }),
+                        detect: () => detectPaper(img(), { margin: P.paperMargin })
+                    });
                     return Array.isArray(result) ? result : (result?.corners || [[0, 0], [1, 0], [1, 1], [0, 1]]);
                 };
                 const warnHint = quality?.assessment && !quality.assessment.ok && quality.assessment.hint
                     ? `${quality.assessment.hint} Puedes retomar o ajustar las esquinas.`
                     : 'Ajusta las esquinas si hace falta antes de enviar a escanear.';
-                openConfirmEditor({
+                const clearEditor = () => { confirmEditor = null; };
+                confirmEditor = openConfirmEditor({
                     doc,
                     canvas: confirmCanvas,
                     corners: suggest(),
@@ -1144,32 +1169,47 @@ export function createReceiptCamera({
                     skipLabel: 'Sin recortar',
                     applyLabel: 'Usar y escanear',
                     busyLabel: 'Procesando…',
+                    applyErrorPrefix: 'No se pudo procesar',
                     onAuto: suggest,
-                    onCancel: () => { showTip('Foto descartada. No se envió a escanear.'); },
+                    onCancel: () => {
+                        clearEditor();
+                        showTip('Foto descartada. No se envió a escanear.');
+                    },
                     onSkip: async () => {
                         const blob = await encodeImage(confirmCanvas, P.photo.quality);
                         if (!blob) throw new Error('no se pudo preparar la foto');
+                        clearEditor();
                         enqueueBlob(blob, { confirmed: 'full' });
                         return true;
                     },
                     onApply: async (corners) => {
-                        const straight = await straightenCanvas(confirmCanvas, corners, { doc, maxSide: P.photo.maxLongSide });
+                        const straight = await straightenCanvas(confirmCanvas, corners, { doc, maxSide: P.photo.maxLongSide, maxPixels: P.photo.maxPixels });
                         if (!straight) throw new Error('no se pudo recortar la foto');
                         const blob = await encodeImage(straight, P.photo.quality);
                         if (!blob) throw new Error('no se pudo preparar la foto');
+                        clearEditor();
                         enqueueBlob(blob, { confirmed: 'cropped' });
                         return true;
                     }
                 });
                 return;
             } catch (error) {
+                confirmEditor = null;
                 console.warn('confirm editor failed', error);
                 // Si confirmCanvas ya se creó, renderShot ya liberó shot.source: guardar confirmCanvas directo y nunca reintentar toPhoto(shot).
                 if (confirmCanvas) {
-                    const blob = await encodeImage(confirmCanvas, P.photo.quality);
-                    if (blob) enqueueBlob(blob, { confirmed: 'fallback' });
+                    try {
+                        const blob = await encodeImage(confirmCanvas, P.photo.quality);
+                        if (!blob) throw new Error('encode vacío');
+                        enqueueBlob(blob, { confirmed: 'fallback' });
+                    } catch (encodeError) {
+                        console.warn('confirm fallback encode failed', encodeError);
+                        notify('No se guardó la foto. Puedes tomarla de nuevo.', 'warning');
+                    }
                     return;
                 }
+            } finally {
+                releaseGrab();
             }
         }
         // Enderezar (opcional): recorta al papel y lo dibuja recto. Si no hay nada que enderezar o falla, cae al recorte recto.
@@ -1466,14 +1506,14 @@ export function createReceiptCamera({
     }
 
     const onKey = (event) => {
-        if (event.key !== 'Escape' || !root) return;
+        if (event.key !== 'Escape' || !root || confirmEditor) return;
         if (previewIndex >= 0) closePreview(); else close();
     };
 
     async function open() {
         if (root) return;
         try { P = profile() || CAMERA_V2; } catch (_) { P = CAMERA_V2; }
-        try { confirmMode = confirmBeforeSend() === true; } catch (_) { confirmMode = false; }
+        try { confirmMode = confirmBeforeSend() === true; } catch (_) { confirmMode = true; }
         if (!mediaDevices?.getUserMedia) {
             notify('Este navegador no permite usar la cámara dentro de la app. Se abrirá la cámara del teléfono.', 'warning');
             fallbackPick();
@@ -1527,6 +1567,11 @@ export function createReceiptCamera({
     }
 
     function close() {
+        if (confirmEditor) {
+            const editor = confirmEditor;
+            confirmEditor = null;
+            try { editor.close?.(); } catch (_) { /* ya cerrado */ }
+        }
         clearInterval(pollTimer); pollTimer = null;
         clearTimeout(receivedTimer); receivedTimer = null;
         clearTimeout(tipTimer); tipTimer = null;

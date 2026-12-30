@@ -170,7 +170,8 @@ function receiptCamera21Card(settings = {}) {
 
 // Modo de captura: normal con confirmación (por defecto) o captura rápida.
 function receiptCameraConfirmCard(settings = {}) {
-    const on = settings.receiptCameraConfirm !== false;
+    const s = settings || {};
+    const on = s.receiptCameraConfirm !== false;
     return `
             <section class="stg-card stg-test-card" aria-labelledby="receipt-camera-confirm-title">
                 <h5 id="receipt-camera-confirm-title" class="stg-test-card-heading">Confirmar antes de escanear</h5>
@@ -187,7 +188,8 @@ function receiptCameraConfirmCard(settings = {}) {
 
 // Recorte automático del fondo en la cámara de facturas.
 function receiptAutoCropCard(settings = {}) {
-    const on = settings.receiptAutoCrop === true;
+    const s = settings || {};
+    const on = s.receiptAutoCrop === true;
     return `
             <section class="stg-card stg-test-card" aria-labelledby="receipt-auto-crop-title">
                 <h5 id="receipt-auto-crop-title" class="stg-test-card-heading">Recorte automático</h5>
@@ -204,9 +206,10 @@ function receiptAutoCropCard(settings = {}) {
 
 // Presets y ajuste manual de calidad/recorte de fotos de facturas (PettyCashCameraProfile.js).
 function receiptCameraQualityCard(settings = {}) {
-    const profile = cameraProfile(settings);
-    const activePreset = typeof settings.receiptCameraPreset === 'string' && CAMERA_PRESETS[settings.receiptCameraPreset]
-        ? settings.receiptCameraPreset
+    const s = settings || {};
+    const profile = cameraProfile(s);
+    const activePreset = typeof s.receiptCameraPreset === 'string' && CAMERA_PRESETS[s.receiptCameraPreset]
+        ? s.receiptCameraPreset
         : '';
     const qualityPct = Math.round((profile.photo?.quality ?? 0.86) * 100);
     const marginPct = Math.round((profile.paperMargin ?? 0.04) * 100);
@@ -233,12 +236,12 @@ function receiptCameraQualityCard(settings = {}) {
                 <div style="display:grid;gap:12px;">
                     <label for="receiptCameraQuality" style="display:grid;gap:4px;font-size:.8rem;color:#cbd5e1;">
                         <span style="display:flex;justify-content:space-between;gap:8px;"><span>Calidad de imagen (compresión)</span><strong id="camera-quality-pct" style="color:#38bdf8;font-variant-numeric:tabular-nums;">${qualityPct}%</strong></span>
-                        <input id="receiptCameraQuality" type="range" min="50" max="96" step="1" value="${qualityPct}" data-settings-action="camera-quality-slider" style="width:100%;min-height:36px;accent-color:#06b6d4;">
+                        <input id="receiptCameraQuality" type="range" min="50" max="96" step="1" value="${qualityPct}" data-settings-action="camera-quality-slider" style="width:100%;min-height:44px;accent-color:#06b6d4;">
                         <span style="display:flex;justify-content:space-between;font-size:.7rem;color:#94a3b8;"><span>Más compresión (menos peso)</span><span>Más nitidez</span></span>
                     </label>
                     <label for="receiptCameraCropMargin" style="display:grid;gap:4px;font-size:.8rem;color:#cbd5e1;">
                         <span style="display:flex;justify-content:space-between;gap:8px;"><span>Margen de recorte</span><strong id="camera-crop-pct" style="color:#38bdf8;font-variant-numeric:tabular-nums;">${marginPct}%</strong></span>
-                        <input id="receiptCameraCropMargin" type="range" min="1" max="10" step="1" value="${marginPct}" data-settings-action="camera-crop-slider" style="width:100%;min-height:36px;accent-color:#06b6d4;">
+                        <input id="receiptCameraCropMargin" type="range" min="1" max="10" step="1" value="${marginPct}" data-settings-action="camera-crop-slider" style="width:100%;min-height:44px;accent-color:#06b6d4;">
                         <span style="display:flex;justify-content:space-between;font-size:.7rem;color:#94a3b8;"><span>Más agresivo (menos fondo)</span><span>Más borde seguro</span></span>
                     </label>
                 </div>

@@ -30,6 +30,7 @@ export function openCornerEditor({
     applyLabel = 'Enderezar',
     busyLabel = 'Enderezando…',
     skipLabel = 'Sin recortar',
+    applyErrorPrefix = 'No se pudo enderezar',
     title = 'Ajusta las esquinas',
     hint = 'Arrastra cada punto hasta una esquina de la factura.'
 } = {}) {
@@ -46,9 +47,9 @@ export function openCornerEditor({
     root.setAttribute('data-pcc', '');
     root.setAttribute('role', 'dialog');
     root.setAttribute('aria-modal', 'true');
-    root.setAttribute('aria-label', 'Ajustar las esquinas de la factura');
+    root.setAttribute('aria-label', String(title || 'Ajustar las esquinas de la factura'));
     root.innerHTML = `
-        <div class="pcc-head"><strong>${title}</strong><span>${hint}</span></div>
+        <div class="pcc-head"><strong data-pcc-title></strong><span data-pcc-hint></span></div>
         <div class="pcc-stage">
             <div class="pcc-frame" data-pcc-frame>
                 <svg class="pcc-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
@@ -61,10 +62,10 @@ export function openCornerEditor({
         </div>
         <p class="pcc-error" data-pcc-error role="alert" hidden></p>
         <div class="pcc-actions">
-            <button type="button" class="pcc-btn" data-pcc-cancel>${cancelLabel}</button>
-            ${onSkip ? `<button type="button" class="pcc-btn" data-pcc-skip>${skipLabel}</button>` : ''}
+            <button type="button" class="pcc-btn" data-pcc-cancel></button>
+            ${onSkip ? '<button type="button" class="pcc-btn" data-pcc-skip></button>' : ''}
             ${onAuto ? '<button type="button" class="pcc-btn" data-pcc-auto>Automático</button>' : ''}
-            <button type="button" class="pcc-btn pcc-btn--primary" data-pcc-apply>${applyLabel}</button>
+            <button type="button" class="pcc-btn pcc-btn--primary" data-pcc-apply></button>
         </div>`;
 
     const frame = root.querySelector('[data-pcc-frame]');
@@ -72,11 +73,19 @@ export function openCornerEditor({
     const poly = root.querySelector('[data-pcc-poly]');
     const dim = root.querySelector('[data-pcc-dim]');
     const loupe = root.querySelector('[data-pcc-loupe]');
+    const titleEl = root.querySelector('[data-pcc-title]');
+    const hintEl = root.querySelector('[data-pcc-hint]');
     const applyBtn = root.querySelector('[data-pcc-apply]');
     const cancelBtn = root.querySelector('[data-pcc-cancel]');
     const skipBtn = root.querySelector('[data-pcc-skip]');
     const autoBtn = root.querySelector('[data-pcc-auto]');
     const errorEl = root.querySelector('[data-pcc-error]');
+
+    if (titleEl) titleEl.textContent = String(title ?? '');
+    if (hintEl) hintEl.textContent = String(hint ?? '');
+    if (cancelBtn) cancelBtn.textContent = String(cancelLabel ?? '');
+    if (skipBtn) skipBtn.textContent = String(skipLabel ?? '');
+    if (applyBtn) applyBtn.textContent = String(applyLabel ?? '');
 
     canvas.classList.add('pcc-canvas');
     frame.insertBefore(canvas, frame.firstChild);
@@ -171,11 +180,11 @@ export function openCornerEditor({
         render();
         try {
             const ok = await onApply?.(quad.map((p) => p.slice()));
-            if (ok === false) throw new Error('');
+            if (ok === false) throw new Error('no se pudo completar la acción.');
             close();
             return;
         } catch (error) {
-            if (error?.message) { errorEl.textContent = `No se pudo enderezar: ${error.message}`; errorEl.hidden = false; }
+            if (error?.message) { errorEl.textContent = `${applyErrorPrefix}: ${error.message}`; errorEl.hidden = false; }
         }
         busy = false;
         root.removeAttribute('aria-busy');
@@ -190,7 +199,7 @@ export function openCornerEditor({
         render();
         try {
             const ok = await onSkip();
-            if (ok === false) throw new Error('');
+            if (ok === false) throw new Error('no se pudo continuar.');
             close();
             return;
         } catch (error) {

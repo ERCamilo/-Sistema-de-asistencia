@@ -114,16 +114,19 @@ export function estimateCameraStorage({
     return { kbPerPhoto, photosPer100Mb, photosPer1Gb, monthsInQuota, monthsIn1Gb, photosPerMonth: rate };
 }
 
+const isNumericSetting = (val) => typeof val !== 'boolean' && val !== '' && val != null && Number.isFinite(Number(val));
+
 /** Versión de la cámara según los ajustes: la 2.1 solo con su interruptor de Pruebas. */
 export function cameraProfile(settings) {
     const base = settings?.receiptCamera21 === true ? CAMERA_V21 : CAMERA_V2;
     const presetKey = settings?.receiptCameraPreset;
     const preset = typeof presetKey === 'string' && CAMERA_PRESETS[presetKey] ? CAMERA_PRESETS[presetKey] : null;
-    const hasQuality = Number.isFinite(Number(settings?.receiptCameraQuality)) && settings?.receiptCameraQuality !== '' && settings?.receiptCameraQuality != null;
-    const hasMargin = Number.isFinite(Number(settings?.receiptCameraCropMargin)) && settings?.receiptCameraCropMargin !== '' && settings?.receiptCameraCropMargin != null;
-    if (!preset && !hasQuality && !hasMargin) return base;
+    const hasQuality = isNumericSetting(settings?.receiptCameraQuality);
+    const hasMargin = isNumericSetting(settings?.receiptCameraCropMargin);
+    const hasSide = isNumericSetting(settings?.receiptCameraMaxLongSide);
+    if (!preset && !hasQuality && !hasMargin && !hasSide) return base;
     const quality = hasQuality ? clamp(Number(settings.receiptCameraQuality), 0.50, 0.96) : (preset ? preset.quality : base.photo.quality);
-    const maxLongSide = preset ? preset.maxLongSide : base.photo.maxLongSide;
+    const maxLongSide = hasSide ? Math.round(clamp(Number(settings.receiptCameraMaxLongSide), 1200, 4096)) : (preset ? preset.maxLongSide : base.photo.maxLongSide);
     const paperMargin = hasMargin ? clamp(Number(settings.receiptCameraCropMargin), 0.01, 0.10) : (preset ? preset.paperMargin : base.paperMargin);
     const straightenMargin = hasMargin ? clamp(+(paperMargin * 0.85).toFixed(3), 0.01, 0.08) : (preset ? preset.straightenMargin : base.straightenMargin);
     return freeze({
