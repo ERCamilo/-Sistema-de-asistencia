@@ -608,6 +608,61 @@
     outline: 2px solid var(--accent, #1fb6ff); outline-offset: 2px;
 }
 
+/* Cabecera del listado, marca morada Refinanciado y vista Por día (PR 6) */
+.lp-list-head { display: flex; align-items: center; gap: 12px; padding: 7px 14px; background: var(--lp-app); border-bottom: 1px solid var(--lp-line); color: var(--lp-faint); font-size: .68rem; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; }
+.lp-list-head > span:nth-child(2) { flex: 1; min-width: 0; }
+.lp-list-head .lp-lh-av { width: 34px; text-align: center; flex: none; }
+.lp-list-head .is-r { text-align: right; }
+.lp-list-head--day { display: grid; grid-template-columns: 74px minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.15fr) minmax(0, 1.35fr) 28px; gap: 10px; border: 1px solid var(--lp-line); border-radius: 12px 12px 0 0; }
+.lp-day-chev-sp { width: 28px; }
+
+.lp-refi-badge { display: inline-flex; align-items: center; gap: 3px; padding: 1px 7px; border-radius: 999px; background: rgba(168, 85, 247, .2); border: 1px solid rgba(192, 132, 252, .45); color: #e9d5ff; font-size: .68rem; font-weight: 700; vertical-align: 1px; white-space: nowrap; }
+.lp-emp.is-refinanced { box-shadow: inset 3px 0 0 #a855f7; }
+.lp-emp.is-excluded { background: var(--lp-app); box-shadow: inset 3px 0 0 var(--lp-line-2); }
+.lp-emp.is-excluded .lp-bal b { text-decoration: line-through; color: var(--lp-dim); }
+.lp-excl-tag { display: inline-block; padding: 0 6px; border-radius: 4px; border: 1px solid var(--lp-line-2); color: var(--lp-dim); font-size: .64rem; font-weight: 600; vertical-align: 1px; }
+
+.lp-day-controls { padding-top: 6px; border-top: 1px solid var(--lp-line); }
+.lp-day-btn { min-height: 44px; padding: 6px 12px; border: 1px solid var(--lp-line-2); border-radius: 8px; background: var(--lp-surface-2); color: var(--lp-dim); font: inherit; font-size: .78rem; font-weight: 600; cursor: pointer; }
+.lp-day-btn--refi[aria-pressed="true"] { border-color: #c084fc; background: rgba(168, 85, 247, .2); color: #f3e8ff; }
+
+.lp-days { display: flex; flex-direction: column; gap: 12px; }
+.lp-month-group { display: flex; flex-direction: column; }
+.lp-month-stick { position: sticky; top: var(--header-height, 60px); z-index: 6; margin: 0 0 6px; padding: 7px 12px; border-radius: 8px; background: var(--lp-app); border: 1px solid var(--lp-line-2); color: var(--lp-text); font-size: .82rem; font-weight: 800; letter-spacing: .02em; }
+.lp-day { background: var(--lp-surface); border: 1px solid var(--lp-line); border-top: 0; overflow: hidden; }
+.lp-day:last-child { border-radius: 0 0 12px 12px; }
+.lp-day.is-refinanced { box-shadow: inset 3px 0 0 #a855f7; }
+.lp-day__head { width: 100%; display: grid; grid-template-columns: 74px minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.15fr) minmax(0, 1.35fr) 28px; gap: 10px; align-items: center; padding: 10px 14px; border: 0; background: none; color: var(--lp-text); font: inherit; text-align: left; cursor: pointer; min-height: 58px; }
+.lp-day__head:hover { background: var(--lp-surface-2); }
+.lp-day__date { display: flex; flex-direction: column; align-items: flex-start; line-height: 1.05; }
+.lp-day__date b { font-size: 1.45rem; font-weight: 800; font-variant-numeric: tabular-nums; color: var(--lp-text); }
+.lp-day__date small { font-size: .72rem; color: var(--lp-faint); text-transform: uppercase; letter-spacing: .04em; }
+.lp-day__cell { font-size: .82rem; color: var(--lp-dim); min-width: 0; }
+.lp-day__cell.is-r { text-align: right; font-variant-numeric: tabular-nums; color: var(--lp-text); font-weight: 600; }
+.lp-day__int { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+.lp-day__int b { color: var(--la-int); }
+.lp-day-refi { font-size: .68rem; font-weight: 700; color: #d8b4fe; }
+.lp-day-refi.is-off { color: var(--lp-faint); font-weight: 500; }
+.lp-day__chev { text-align: center; color: var(--lp-faint); font-size: .82rem; }
+.lp-day__body { border-top: 1px solid var(--lp-line); background: var(--lp-surface-2); }
+.lp-day__body .lp-emp { border-top: 1px solid var(--lp-line); }
+.lp-day__body .lp-emp:first-child { border-top: 0; }
+button.lp-emp { width: 100%; border: 0; background: none; font: inherit; text-align: left; }
+
+@media (max-width: 680px) {
+    .lp-list-head--day { display: none; }
+    .lp-month-group > .lp-list-head--day + .lp-day { border-top: 1px solid var(--lp-line); border-radius: 12px 12px 0 0; }
+    .lp-month-group > .lp-list-head--day + .lp-day:last-child { border-radius: 12px; }
+    .lp-day__head { grid-template-columns: 54px minmax(0, 1fr) minmax(0, 1fr) 24px; gap: 6px 10px; }
+    .lp-day__date { grid-row: 1 / 3; align-self: center; }
+    .lp-day__cell { font-size: .78rem; }
+    .lp-day__cell::before { content: attr(data-label) ': '; color: var(--lp-faint); font-weight: 500; }
+    .lp-day__cell.is-r { text-align: left; }
+    .lp-day__int { display: block; }
+    .lp-day__int .lp-day-refi { display: block; margin-top: 2px; }
+    .lp-day__chev { grid-column: 4; grid-row: 1 / 3; align-self: center; }
+}
+
 @media (prefers-reduced-motion: no-preference) {
     .la button, .is-portfolio button, .la-row__head, .lp-emp, .lp-card__s, .la-closex, .la-x {
         transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 120ms ease;

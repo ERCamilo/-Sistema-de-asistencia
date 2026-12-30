@@ -1,0 +1,222 @@
+import {
+    groupLoansByDay,
+    listDates,
+    PortfolioToolbar,
+    PortfolioList,
+    PortfolioDayList
+} from '../modules/features/loans/LoanPortfolioList.js';
+import { lpToggleAllDays, setCurrentDayKeys } from '../modules/features/loans/LoanAccountController.js';
+import { state } from '../modules/core/AppState.js';
+import { getActiveLoanTerms, getInterestAmount, getRefinanceInterest } from '../modules/features/loans/LoansService.js';
+
+function makeItem({ id, empId, name, number, principal, interestRate = 10, startDate, refiAmount = 0, refiDate = null, concept = 'Préstamo' }) {
+    const loan = {
+        id,
+        principal,
+        interestRate,
+        interestIncluded: false,
+        startDate,
+        concept,
+        status: 'active',
+        payments: [],
+        refinancings: refiAmount > 0 ? [{ id: `r-${id}`, date: refiDate || startDate, interestAmount: refiAmount }] : []
+    };
+    return {
+        employeeId: empId,
+        name,
+        number,
+        active: true,
+        concept,
+        status: 'active',
+        loan,
+        loanCount: 1,
+        totalBalance: principal + (principal * interestRate) / 100 + refiAmount,
+        totalDue: principal + (principal * interestRate) / 100 + refiAmount,
+        totalPaid: 0
+    };
+}
+
+describe('PR 6 — Cabecera, marca morada Refinanciado y vista Por día', () => {
+    const items = [
+        makeItem({ id: 'l1', empId: 'e1', name: 'Ana', number: '10', principal: 1000, interestRate: 10, startDate: '2026-12-03' }),
+        makeItem({ id: 'l2', empId: 'e1', name: 'Ana', number: '10', principal: 2000, interestRate: 10, startDate: '2026-12-03', refiAmount: 50, refiDate: '2026-12-10' }),
+        makeItem({ id: 'l3', empId: 'e2', name: 'Luis', number: '12', principal: 500, interestRate: 20, startDate: '2026-11-28' })
+    ];
+
+    test('PortfolioList muestra cabecera y etiqueta morada visible en lugar de .lp-rdot', () => {
+        const html = PortfolioList(items, { displayMode: 'individual' });
+        expect(html).toContain('lp-list-head');
+        expect(html).toContain('lp-refi-badge');
+        expect(html).toContain('Refinanciado');
+        expect(html).not.toContain('lp-rdot');
+        expect(html).toContain('is-refinanced');
+    });
+
+    test('groupLoansByDay agrupa por mes/día y suma empleados, préstamos, monto e interés con refinanciamiento', () => {
+        const months = groupLoansByDay(items, { excludeRefinanced: false });
+        expect(months.map(m => m.label)).toEqual(['Diciembre 2026', 'Noviembre 2026']);
+
+        const dec3 = months[0].days[0];
+        expect(dec3.dayNum).toBe('03');
+        expect(dec3.weekday).toBe('jue');
+        expect(dec3.employeeCount).toBe(1); // Ana tiene 2 préstamos ese día
+        expect(dec3.loanCount).toBe(2);
+        expect(dec3.totalPrincipal).toBe(3000);
+        expect(dec3.totalInterest).toBe(350); // 100 + 200 + 50 refi
+        expect(dec3.refiCount).toBe(1);
+        expect(dec3.refiInterest).toBe(50);
+    });
+
+    test('groupLoansByDay excluye refinanciados de todas las sumas pero conserva el registro marcado como excluded', () => {
+        const months = groupLoansByDay(items, { excludeRefinanced: true });
+        const dec3 = months[0].days[0];
+        expect(dec3.employeeCount).toBe(1);
+        expect(dec3.loanCount).toBe(1);
+        expect(dec3.totalPrincipal).toBe(1000);
+        expect(dec3.totalInterest).toBe(100);
+        expect(dec3.items).toHaveLength(2);
+        expect(dec3.items.filter(x => x.excluded)).toHaveLength(1);
+    });
+
+    test('PortfolioDayList arranca plegado, muestra barra sticky Mes/Año y al desplegar atenúa refinanciados excluidos', () => {
+        const closedHtml = PortfolioDayList(items, { openDays: {}, excludeRefinanced: true });
+        expect(closedHtml).toContain('lp-month-stick');
+        expect(closedHtml).toContain('Diciembre 2026');
+        expect(closedHtml).toContain('aria-expanded="false"');
+        expect(closedHtml).not.toContain('lp-day__body');
+
+        const openHtml = PortfolioDayList(items, { openDays: { '2026-12-03': true }, excludeRefinanced: true });
+        expect(openHtml).toContain('aria-expanded="true"');
+        expect(openHtml).toContain('is-excluded');
+        expect(openHtml).toContain('No suma');
+        expect(openHtml).toContain('1 refinanciado excluido');
+    });
+
+    test('PortfolioToolbar muestra opción Por día, Desplegar/Plegar todo y Excluir refinanciados del total', () => {
+        const base = {
+            ledger: { search: '' },
+            filterView: 'active',
+            displayMode: 'day',
+            sortBy: 'assigned',
+            sortOrder: 'desc',
+            counts: { active: 3, all: 3, 'inactive-emp': 0, settled: 0 },
+            shown: 3,
+            total: 3,
+            amountFilter: 'all',
+            dateFilter: 'all',
+            showFilterMenu: false,
+            activeFilterCount: 0,
+            dayKeys: ['2026-12-03', '2026-11-28'],
+            openDays: {},
+            excludeRefinanced: false
+        };
+        const html = PortfolioToolbar(base);
+        expect(html).toContain('Por día');
+        expect(html).toContain('Desplegar todo');
+        expect(html).toContain('Excluir refinanciados del total');
+
+        const openAllHtml = PortfolioToolbar({ ...base, openDays: { '2026-12-03': true, '2026-11-28': true }, excludeRefinanced: true });
+        expect(openAllHtml).toContain('Plegar todo');
+        expect(openAllHtml).toContain('Refinanciados excluidos del total');
+    });
+});
+
+describe('Endgame Ronda 1 — TDD (Rojo -> Fix -> Verde)', () => {
+    test('[Crítico] lpToggleAllDays(1, ...) expande todos los días cuando _coerceArg pasa número 1', () => {
+        state.loansLedger = { portfolio: { openDays: {} } };
+        lpToggleAllDays(1, '2026-12-03,2026-11-28');
+        expect(state.loansLedger.portfolio.openDays).toEqual({ '2026-12-03': true, '2026-11-28': true });
+        lpToggleAllDays(0, '');
+        expect(state.loansLedger.portfolio.openDays).toEqual({});
+    });
+
+    test('[Muy alto] groupLoansByDay usa getActiveLoanTerms, getInterestAmount y getRefinanceInterest (incluye adjustments y replacementTerms)', () => {
+        const replaced = {
+            id: 'lr',
+            principal: 1000,
+            interestRate: 10,
+            interestIncluded: false,
+            startDate: '2026-12-05',
+            status: 'active',
+            payments: [],
+            refinancings: [
+                {
+                    id: 'r1',
+                    date: '2026-12-06',
+                    interestAmount: 80,
+                    replacementTerms: { principal: 1200, interestRate: 15, interestIncluded: false, startDate: '2026-12-06' }
+                },
+                {
+                    id: 'r2',
+                    date: '2026-12-07',
+                    adjustment: true,
+                    interestAmount: 25
+                }
+            ]
+        };
+        const it = { employeeId: 'e1', name: 'Eva', number: '1', loan: replaced, loanCount: 1, totalBalance: 0, totalDue: 0, totalPaid: 0 };
+        const day = groupLoansByDay([it])[0].days[0];
+        const expectedPrincipal = getActiveLoanTerms(replaced).principal;
+        const expectedInterest = getInterestAmount(replaced) + getRefinanceInterest(replaced);
+        expect(day.totalPrincipal).toBe(expectedPrincipal);
+        expect(day.totalInterest).toBe(expectedInterest);
+        expect(day.refiCount).toBe(1);
+    });
+
+    test('[Medio] fechas imposibles (2026-02-31, 2026-13-45) caen en sin-fecha', () => {
+        const bad1 = makeItem({ id: 'b1', empId: 'e1', name: 'A', number: '1', principal: 100, startDate: '2026-02-31' });
+        const bad2 = makeItem({ id: 'b2', empId: 'e2', name: 'B', number: '2', principal: 200, startDate: '2026-13-45' });
+        const months = groupLoansByDay([bad1, bad2]);
+        expect(months).toHaveLength(1);
+        expect(months[0].monthKey).toBe('sin-fecha');
+        expect(months[0].days[0].dayKey).toBe('sin-fecha');
+    });
+
+    test('[Medio] principal no numérico no contamina totalPrincipal con NaN', () => {
+        const bad = makeItem({ id: 'n1', empId: 'e1', name: 'A', number: '1', principal: 'abc', startDate: '2026-12-01' });
+        const ok = makeItem({ id: 'n2', empId: 'e2', name: 'B', number: '2', principal: 500, startDate: '2026-12-01' });
+        const day = groupLoansByDay([bad, ok])[0].days[0];
+        expect(Number.isFinite(day.totalPrincipal)).toBe(true);
+        expect(day.totalPrincipal).toBe(500);
+    });
+
+    test('[Medio bajo] listDates reporta hasRefi aunque el refinanciamiento no tenga fecha', () => {
+        const d = listDates([{ startDate: '2026-12-01', refinancings: [{ id: 'r1', interestAmount: 20 }] }]);
+        expect(d.hasRefi).toBe(true);
+        expect(d.refi).toBeNull();
+    });
+
+    test('[Tabla 2.2] Desplegar todo no serializa dayKeys en data-arg2 y lpToggleAllDays(1) usa setCurrentDayKeys', () => {
+        const html = PortfolioToolbar({
+            ledger: { search: '' },
+            filterView: 'active',
+            displayMode: 'day',
+            sortBy: 'assigned',
+            sortOrder: 'desc',
+            counts: { active: 2, all: 2, 'inactive-emp': 0, settled: 0 },
+            shown: 2,
+            total: 2,
+            amountFilter: 'all',
+            dateFilter: 'all',
+            showFilterMenu: false,
+            activeFilterCount: 0,
+            dayKeys: ['2026-12-03', '2026-11-28'],
+            openDays: {},
+            excludeRefinanced: false
+        });
+        expect(html).not.toContain('data-arg2="2026-12-03,2026-11-28"');
+
+        state.loansLedger = { portfolio: { openDays: {} } };
+        setCurrentDayKeys(['2026-12-03', '2026-11-28']);
+        lpToggleAllDays(1);
+        expect(state.loansLedger.portfolio.openDays).toEqual({ '2026-12-03': true, '2026-11-28': true });
+    });
+
+    test('[Tabla 2.3] las filas de préstamos dentro de un día usan <button type="button"> nativo', () => {
+        const sample = [makeItem({ id: 'btn1', empId: 'e1', name: 'Ana', number: '10', principal: 1000, startDate: '2026-12-03' })];
+        const openHtml = PortfolioDayList(sample, { openDays: { '2026-12-03': true }, excludeRefinanced: false });
+        expect(openHtml).toMatch(/<button type="button" class="lp-emp/);
+        expect(openHtml).not.toMatch(/<div class="lp-emp[^"]*" role="button"/);
+    });
+});
+

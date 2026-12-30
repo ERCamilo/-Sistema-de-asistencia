@@ -618,6 +618,36 @@ export function lpCard(key, where) {
     });
 }
 
+export function lpToggleDay(dayKey) {
+    const key = String(dayKey || '');
+    if (!key) return;
+    portfolioState(p => {
+        const open = { ...(p.openDays || {}) };
+        if (open[key]) delete open[key];
+        else open[key] = true;
+        p.openDays = open;
+    });
+}
+let _currentDayKeys = [];
+
+export function setCurrentDayKeys(keys = []) {
+    _currentDayKeys = Array.isArray(keys) ? keys.map(String).filter(Boolean) : [];
+}
+
+export function lpToggleAllDays(expand, keysCsv = '') {
+    portfolioState(p => {
+        const shouldOpen = expand === true || expand === 1 || expand === '1' || expand === 'true';
+        if (!shouldOpen) { p.openDays = {}; return; }
+        const keys = keysCsv ? String(keysCsv).split(',').map(s => s.trim()).filter(Boolean) : _currentDayKeys;
+        const open = {};
+        for (const k of keys) open[k] = true;
+        p.openDays = open;
+    });
+}
+export function lpToggleExcludeRefi() {
+    portfolioState(p => { p.excludeRefinanced = !p.excludeRefinanced; });
+}
+
 export function laUndoClosure(loanId) { return act(emp => undoLoanClosure(emp, loanId, options()), 'Cierre deshecho'); }
 export function laCancelAgreement(id) { return act(emp => cancelLoanAgreement(emp, id, options()), 'Acuerdo cancelado'); }
 
@@ -630,7 +660,8 @@ export function registerLoanAccountGlobals() {
         laUseClassicView, laSetTab, laToggleLoan, laToggleShowVoid, laAsk, laCancelAsk, laFixWhy, laClose,
         laOpen, laField, laFieldQuiet, laVoiceChangeEmployee, laToggleSel, laCopySummary, laSave, laVoid, laAdjust, laFix,
         laUndoClosure, laCancelAgreement, laRestoreConsolidation, laUndoAllConsolidations, laApplyBackfill, laReviewPayment,
-        lpToggleAlerts, lpAlertPanel, lpRiskLevel, lpTip, lpCard
+        lpToggleAlerts, lpAlertPanel, lpRiskLevel, lpTip, lpCard,
+        lpToggleDay, lpToggleAllDays, lpToggleExcludeRefi
     });
 }
 
