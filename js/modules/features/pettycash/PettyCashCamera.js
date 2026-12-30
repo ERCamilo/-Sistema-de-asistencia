@@ -48,7 +48,7 @@ export const RESOLVED_ADVANCE_MS = 1700;
 const FLASH_MS = 350;
 const TIP_MS = 5000;
 const MAX_PARTS = 4;
-const MAX_ZOOM = 4;
+const MAX_ZOOM = 10;
 const DOUBLE_TAP_MS = 300;
 const DONE = new Set(['ok', 'review', 'failed']);
 const RESULT_VIBRATION = { ok: 20, review: [15, 60, 15], failed: [40, 40, 40] };
@@ -337,6 +337,8 @@ export function createReceiptCamera({
     let shown = { id: null, sig: '', phase: '' };
     let receivedTimer = null;
     let view = { s: 1, px: 0, py: 0, focus: -1, fit: false };
+    let sheetCollapsed = false;
+    let sheetDrag = null;
     let resizeObserver = null;
     let viewObserver = null;
     const pointers = new Map();
@@ -709,14 +711,29 @@ export function createReceiptCamera({
         zoomToBox(box, { focus: JUMP_FOCUS, jump: key });
     };
 
+    const photoCenter = (el) => {
+        const r = el?.getBoundingClientRect?.() || { left: 0, top: 0, width: 0, height: 0 };
+        return { cx: r.left + r.width / 2, cy: r.top + r.height / 2 };
+    };
     const onPhotoDown = (event) => {
         if (event.target?.closest?.('button')) return;
         pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
-        event.currentTarget?.setPointerCapture?.(event.pointerId);
+        try { event.currentTarget?.setPointerCapture?.(event.pointerId); } catch (_) { /* opcional */ }
         const pts = [...pointers.values()];
         if (pts.length === 2) {
-            gesture = { type: 'pinch', d: Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) || 1, s: view.s };
-        } else {
+            const { cx, cy } = photoCenter(event.currentTarget);
+            const mx = (pts[0].x + pts[1].x) / 2 - cx;
+            const my = (pts[0].y + pts[1].y) / 2 - cy;
+            gesture = {
+                type: 'pinch',
+                d: Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) || 1,
+                s: view.s,
+                px: view.px,
+                py: view.py,
+                mx,
+                my
+            };
+        } else if (pts.length === 1) {
             gesture = { type: 'pan', x: event.clientX, y: event.clientY, px: view.px, py: view.py, t: Date.now(), moved: false };
         }
         q('[data-pcam-zoom]')?.classList.add('is-dragging');
@@ -726,9 +743,15 @@ export function createReceiptCamera({
         pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
         const pts = [...pointers.values()];
         if (gesture.type === 'pinch' && pts.length === 2) {
-            const d = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+            const { cx, cy } = photoCenter(event.currentTarget);
+            const d = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) || 1;
             const s = Math.max(1, Math.min(MAX_ZOOM, gesture.s * (d / gesture.d)));
-            view = { ...view, ...clampView(s, view.px, view.py), fit: false };
+            const ratio = s / (gesture.s || 1);
+            const mx = (pts[0].x + pts[1].x) / 2 - cx;
+            const my = (pts[0].y + pts[1].y) / 2 - cy;
+            const px = mx - (gesture.mx - gesture.px) * ratio;
+            const py = my - (gesture.my - gesture.py) * ratio;
+            view = { ...view, ...clampView(s, s <= 1 ? 0 : px, s <= 1 ? 0 : py), fit: false };
             applyView();
         } else if (gesture.type === 'pan') {
             const dx = event.clientX - gesture.x;
@@ -747,7 +770,12 @@ export function createReceiptCamera({
             const now = Date.now();
             if (now - lastTap < DOUBLE_TAP_MS) { lastTap = 0; lastTouchToggle = now; toggleZoomAt(event.clientX, event.clientY); } else lastTap = now;
         }
-        gesture = pointers.size ? gesture : null;
+        if (pointers.size === 1) {
+            const [rem] = [...pointers.values()];
+            gesture = { type: 'pan', x: rem.x, y: rem.y, px: view.px, py: view.py, t: Date.now(), moved: true };
+        } else if (pointers.size === 0) {
+            gesture = null;
+        }
     };
 
     const layoutPhoto = () => {
@@ -768,6 +796,20 @@ export function createReceiptCamera({
         zoom.style.height = `${Math.round(nh * fit)}px`;
     };
 
+    const setSheetCollapsed = (next) => {
+        sheetCollapsed = !!next;
+        const preview = q('[data-pcam-preview]');
+        preview?.classList.toggle('is-sheet-collapsed', sheetCollapsed);
+        const toggle = q('[data-pcam-sheet-toggle]');
+        if (toggle) {
+            toggle.setAttribute('aria-expanded', String(!sheetCollapsed));
+            toggle.setAttribute('aria-label', sheetCollapsed ? 'Mostrar detalles de la factura' : 'Ocultar detalles para ver más foto');
+        }
+        const label = q('[data-pcam-sheet-label]');
+        if (label) label.textContent = sheetCollapsed ? 'Ver datos' : 'Ocultar panel';
+        layoutPhoto();
+    };
+
     /** Arma la vista previa una sola vez por foto; luego solo se actualiza lo que cambia. */
     const buildPreview = () => {
         const host = q('[data-pcam-preview-host]');
@@ -776,7 +818,7 @@ export function createReceiptCamera({
         if (!item) { resizeObserver?.disconnect(); resizeObserver = null; host.innerHTML = ''; shown = { id: null, sig: '', phase: '' }; return; }
         view = { s: 1, px: 0, py: 0, focus: -1, fit: false };
         resizeObserver?.disconnect(); resizeObserver = null;
-        host.innerHTML = `<div class="pcam-preview" data-pcam-preview role="dialog" aria-modal="true" aria-label="Vista previa de la factura ${previewIndex + 1}">
+        host.innerHTML = `<div class="pcam-preview${sheetCollapsed ? ' is-sheet-collapsed' : ''}" data-pcam-preview role="dialog" aria-modal="true" aria-label="Vista previa de la factura ${previewIndex + 1}">
             <header class="pcam-top">
                 <button type="button" class="pcam-icon" data-pcam-action="back" aria-label="Volver a la cámara">${ico(ICON.back)}</button>
                 <span class="pcam-counter" data-pcam-counter>${counterText()}</span>
@@ -792,7 +834,7 @@ export function createReceiptCamera({
                 <div class="pcam-seal-host" data-pcam-seal-host></div>
                 <button type="button" class="pcam-nav is-prev" data-pcam-prev aria-label="Foto anterior"${stepIndex(-1) < 0 ? ' disabled' : ''}>${ico(ICON.back)}</button>
                 <button type="button" class="pcam-nav is-next" data-pcam-next aria-label="Foto siguiente"${stepIndex(1) < 0 || stepIndex(1) >= items.length ? ' disabled' : ''}>${ico(ICON.next)}</button>
-                <span class="pcam-zoomhint" data-pcam-zoomhint>Toca dos veces para acercar</span>
+                <span class="pcam-zoomhint" data-pcam-zoomhint>Pellizca o toca dos veces para acercar</span>
                 <div class="pcam-zoombar" role="group" aria-label="Zoom de la foto">
                     <button type="button" class="pcam-zb" data-pcam-zoom-in aria-label="Acercar">+</button>
                     <button type="button" class="pcam-zb" data-pcam-zoom-out aria-label="Alejar">−</button>
@@ -803,8 +845,33 @@ export function createReceiptCamera({
                 <span class="pcam-chip" data-pcam-chip role="status"></span>
                 <div class="pcam-dots" data-pcam-dots role="group" aria-label="Facturas de la tanda"></div>
             </div>
-            <section class="pcam-sheet" data-pcam-sheet></section>
+            <div class="pcam-sheet-wrap" data-pcam-sheet-wrap>
+                <button type="button" class="pcam-sheet-handle" data-pcam-sheet-toggle aria-expanded="${!sheetCollapsed}" aria-label="${sheetCollapsed ? 'Mostrar detalles de la factura' : 'Ocultar detalles para ver más foto'}">
+                    <span class="pcam-grab" aria-hidden="true"></span>
+                    <span class="pcam-sheet-toggle-label" data-pcam-sheet-label>${sheetCollapsed ? 'Ver datos' : 'Ocultar panel'}</span>
+                </button>
+                <section class="pcam-sheet" data-pcam-sheet></section>
+            </div>
         </div>`;
+        const handle = q('[data-pcam-sheet-toggle]');
+        if (handle) {
+            handle.addEventListener('pointerdown', (e) => {
+                sheetDrag = { y: e.clientY, id: e.pointerId, moved: false };
+                try { handle.setPointerCapture?.(e.pointerId); } catch (_) { /* opcional */ }
+            });
+            handle.addEventListener('pointermove', (e) => {
+                if (!sheetDrag || e.pointerId !== sheetDrag.id) return;
+                const dy = e.clientY - sheetDrag.y;
+                if (Math.abs(dy) > 10) sheetDrag.moved = true;
+                if (dy > 36 && !sheetCollapsed) { sheetDrag = { ...sheetDrag, triggered: true }; setSheetCollapsed(true); }
+                else if (dy < -36 && sheetCollapsed) { sheetDrag = { ...sheetDrag, triggered: true }; setSheetCollapsed(false); }
+            });
+            handle.addEventListener('pointerup', () => {
+                if (sheetDrag?.triggered) handle.dataset.pcamSuppressClick = '1';
+                sheetDrag = null;
+            });
+            handle.addEventListener('pointercancel', () => { sheetDrag = null; });
+        }
         const photo = q('[data-pcam-photo]');
         photo.addEventListener('pointerdown', onPhotoDown);
         photo.addEventListener('pointermove', onPhotoMove);
@@ -1512,8 +1579,12 @@ export function createReceiptCamera({
         if (t.matches('[data-pcam-dot]')) { openPreview(Number(t.dataset.pcamDot)); return; }
         if (t.matches('[data-pcam-prev]')) { openPreview(stepIndex(-1)); return; }
         if (t.matches('[data-pcam-next]')) { openPreview(stepIndex(1)); return; }
-        if (t.matches('[data-pcam-zoom-in]')) { setZoom(Math.floor(view.s) + 1); return; }
-        if (t.matches('[data-pcam-zoom-out]')) { setZoom(Math.ceil(view.s) - 1); return; }
+        if (t.matches('[data-pcam-sheet-toggle]')) {
+            if (t.dataset.pcamSuppressClick === '1') { delete t.dataset.pcamSuppressClick; return; }
+            setSheetCollapsed(!sheetCollapsed); return;
+        }
+        if (t.matches('[data-pcam-zoom-in]')) { setZoom(view.s * 1.5); return; }
+        if (t.matches('[data-pcam-zoom-out]')) { setZoom(view.s / 1.5); return; }
         if (t.matches('[data-pcam-zoom-fit]')) { fitWidth(); return; }
         if (t.matches('[data-pcam-issue]')) { focusIssue(Number(t.dataset.pcamIssue)); return; }
         if (t.matches('[data-pcam-jump]')) { jumpTo(t.dataset.pcamJump); return; }
@@ -1626,7 +1697,7 @@ export function createReceiptCamera({
         sessionId += 1; // lo que aún se esté guardando entra a la cola, pero ya no a esta tanda
         items = []; trayOpen = false; previewIndex = -1; busy = false; grabbing = false; saving = 0;
         barSig = ''; traySig = ''; shown = { id: null, sig: '', phase: '' };
-        pointers.clear(); gesture = null;
+        pointers.clear(); gesture = null; sheetCollapsed = false; sheetDrag = null;
         lastFocus?.focus?.();
     }
 
