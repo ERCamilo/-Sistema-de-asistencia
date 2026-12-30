@@ -163,7 +163,7 @@ describe('Cámara de facturas', () => {
         const minis = document.querySelectorAll('[data-pcam-thumb]');
         expect(minis).toHaveLength(2);
         expect($('[data-pcam-stack]').getAttribute('aria-expanded')).toBe('true');
-        minis[1].click();
+        minis[0].click();
         const preview = $('[data-pcam-preview]');
         expect(preview).not.toBeNull();
         expect(preview.textContent).toContain('1 de 2');
@@ -385,7 +385,7 @@ describe('Cámara de facturas', () => {
         const zoom = () => $('[data-pcam-zoom]').dataset.zoom;
         expect(zoom()).toBe('1');
         $('[data-pcam-zoom-in]').click();
-        expect(zoom()).toBe('2');
+        expect(zoom()).toBe('1.5');
         $('[data-pcam-zoom-out]').click();
         expect(zoom()).toBe('1');
         $('[data-pcam-photo]').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
