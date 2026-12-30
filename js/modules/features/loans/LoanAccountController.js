@@ -39,7 +39,76 @@ import { registerConsolidationReviewGlobals } from './LoanConsolidationReviewPan
 import { readLoanUiMemory, saveLoanUiMemory } from './LoanUiMemory.js';
 
 let voicePaymentContext = null;
+let lastFocusedBeforeModal = null;
+let modalKeyHandlerBound = false;
 const CLASSIC_KEY = 'loans-account-view';
+
+function focusableInside(container) {
+    if (!container?.querySelectorAll) return [];
+    return [...container.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')]
+        .filter(el => el.offsetParent !== null || el === document.activeElement);
+}
+
+function focusModalSoon() {
+    if (typeof document === 'undefined') return;
+    const run = () => {
+        const dialog = document.querySelector('.la-ov .la-md');
+        if (!dialog) return;
+        const first = focusableInside(dialog)[0] || dialog;
+        if (first && typeof first.focus === 'function') first.focus();
+    };
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
+    else setTimeout(run, 0);
+}
+
+function restoreFocusSoon() {
+    const target = lastFocusedBeforeModal;
+    lastFocusedBeforeModal = null;
+    if (!target || typeof target.focus !== 'function') return;
+    const run = () => {
+        if (target.isConnected !== false) target.focus();
+    };
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
+    else setTimeout(run, 0);
+}
+
+function handleModalKeydown(event) {
+    if (typeof document === 'undefined') return;
+    if (event.defaultPrevented || document.querySelector('[data-modal-overlay]:not([data-modal-closing])')) return;
+    if (event.key === 'Escape') {
+        if (ui().modal) {
+            event.preventDefault();
+            laClose();
+            return;
+        }
+        const picker = document.querySelector('[data-ui-click="closeLoansEmployeePicker"]');
+        if (picker && typeof window !== 'undefined' && typeof window.closeLoansEmployeePicker === 'function') {
+            event.preventDefault();
+            window.closeLoansEmployeePicker();
+        }
+        return;
+    }
+    if (event.key !== 'Tab') return;
+    const dialog = document.querySelector('.la-ov .la-md') || document.querySelector('[data-ui-click="closeLoansEmployeePicker"] [role="dialog"], [data-ui-click="closeLoansEmployeePicker"]');
+    if (!dialog) return;
+    const items = focusableInside(dialog);
+    if (!items.length) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (event.shiftKey && (document.activeElement === first || !dialog.contains(document.activeElement))) {
+        event.preventDefault();
+        last.focus();
+    } else if (!event.shiftKey && (document.activeElement === last || !dialog.contains(document.activeElement))) {
+        event.preventDefault();
+        first.focus();
+    }
+}
+
+function ensureModalKeyHandler() {
+    if (modalKeyHandlerBound || typeof document === 'undefined') return;
+    document.addEventListener('keydown', handleModalKeydown);
+    modalKeyHandlerBound = true;
+}
 
 /** ¿Usar la ficha nueva? Se puede volver a la anterior por dispositivo. */
 export function useAccountView() {
@@ -139,7 +208,10 @@ export function openVoiceAccountPaymentDraft(employeeId, context) {
         target = draft.spokenLoanNumber == null ? 'account' : (emp.loans || []).find(l => String(numbers.get(l.id)) === String(Number(draft.spokenLoanNumber)))?.id || '';
     }
     voicePaymentContext = context;
+    lastFocusedBeforeModal = typeof document !== 'undefined' ? document.activeElement : null;
+    ensureModalKeyHandler();
     update(view => { view.modal = { type: 'pay', ...draft, target, voice: { transcript: context.transcript, issues: context.issues, needsReview: context.needsReview } }; view.ask = null; });
+    focusModalSoon();
 }
 
 // ─── Navegación ──────────────────────────────────────────────────────────────
@@ -157,7 +229,12 @@ export function laVoiceChangeEmployee() {
     catch (error) { alertMsg(error.message); return; }
     laClose(); context.changeEmployee?.();
 }
-export function laClose() { persistVoicePaymentDraft(); voicePaymentContext = null; update(view => { view.modal = null; }); }
+export function laClose() {
+    persistVoicePaymentDraft();
+    voicePaymentContext = null;
+    update(view => { view.modal = null; });
+    restoreFocusSoon();
+}
 
 // ─── Ventanas ────────────────────────────────────────────────────────────────
 
@@ -202,7 +279,12 @@ export function laOpen(type, loanId = null) {
             ? { type, amount: agreement.amount, startPayDate: agreement.startPayDate, interestMode: agreement.interestMode, rate: agreement.rate || 5, onNewLoan: agreement.onNewLoan, note: agreement.note || '' }
             : { type, amount: Math.max(suggestedAgreementMinimum(emp), 100), startPayDate: future[1]?.payDate || future[0]?.payDate || '', interestMode: AGREEMENT_INTEREST.NONE, rate: 5, onNewLoan: AGREEMENT_NEW_LOANS.INCLUDE, note: '' };
     }
-    if (modal) update(view => { view.modal = modal; view.ask = null; });
+    if (modal) {
+        if (!ui().modal) lastFocusedBeforeModal = typeof document !== 'undefined' ? document.activeElement : null;
+        ensureModalKeyHandler();
+        update(view => { view.modal = modal; view.ask = null; });
+        focusModalSoon();
+    }
 }
 
 const NUMERIC = new Set(['amount', 'rate', 'count', 'freq']);
@@ -314,7 +396,10 @@ export function laSave() {
                 if (!validVoiceDate(m.date)) throw Error('Selecciona una fecha válida.');
                 if (!['payroll', 'cash', 'transfer'].includes(m.channel)) throw Error('Selecciona la forma de pago.');
                 if (!m.target) throw Error('Selecciona a qué préstamo aplicar el abono.');
-                if (m.channel === 'payroll' && !periods.some(p => p.payDate === m.period && !closedPeriodEnds().has(p.end))) throw Error('Selecciona un período de nómina abierto.');
+                if (m.channel === 'payroll') {
+                    const closed = closedPeriodEnds();
+                    if (!periods.some(p => p.payDate === m.period && !closed.has(p.end))) throw Error('Selecciona un período de nómina abierto.');
+                }
                 const payments = (state.employees || []).flatMap(e => (e.loans || []).flatMap(l => l.payments || []));
                 if (hasVoiceSource(payments, context)) throw Error('Esta grabación ya se utilizó para guardar un abono.');
             } catch (error) { alertMsg(error.message); return; }
@@ -444,7 +529,7 @@ export function laUndoAllConsolidations() {
         });
         return;
     }
-    run();
+    alertMsg('No se pudo mostrar la confirmación. Recarga la página antes de deshacer consolidaciones.');
 }
 
 function scopedEmployees() {
@@ -470,7 +555,7 @@ export function laApplyBackfill() {
         });
         return;
     }
-    run();
+    alertMsg('No se pudo mostrar la confirmación. Recarga la página antes de completar datos.');
 }
 
 /** Abono revisado: arg = "empId|loanId|paymentId", kind = 'payroll' | 'direct'. */
@@ -538,6 +623,7 @@ export function laCancelAgreement(id) { return act(emp => cancelLoanAgreement(em
 
 export function registerLoanAccountGlobals() {
     if (typeof window === 'undefined') return;
+    ensureModalKeyHandler();
     registerLoanExportGlobals();
     registerConsolidationReviewGlobals();
     Object.assign(window, {

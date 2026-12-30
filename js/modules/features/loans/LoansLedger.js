@@ -500,12 +500,13 @@ function renderLedgerPickerActions(ledger, sortBy, sortOrder) {
                     <div style="display: flex; gap: 10px; flex-wrap: wrap; align-items: center;">
                         <div style="flex: 1; min-width: 200px; position: relative;">
                             <input type="text" autocomplete="off"
+                                    aria-label="Buscar empleado por nombre o número"
                                     placeholder="🔍 Buscar empleado por nombre o número..."
                                     value="${escapeAttr(ledger.search || '')}"
                                     data-ui-input="setLoansSearch"
                                     style="width: 100%; padding: 9px 34px 9px 12px; background: #0f172a; border: 1px solid #334155; border-radius: 8px; color: #f1f5f9; font-size: 0.88rem;">
                             ${ledger.search ? `
-                                <button type="button" data-ui-click="clearLoansSearch" title="Limpiar búsqueda"
+                                <button type="button" data-ui-click="clearLoansSearch" title="Limpiar búsqueda" aria-label="Limpiar búsqueda"
                                         style="position: absolute; right: 8px; top: 50%; transform: translateY(-50%); background: transparent; border: none; color: #94a3b8; font-size: 0.95rem; cursor: pointer; padding: 2px 4px;">
                                     ✕
                                 </button>
@@ -1033,7 +1034,7 @@ function EmployeeLoansDetail(empId) {
     const allTimeInterest = allLoans.reduce((s, l) => s + (getTotalInterestAccrued(l) || 0), 0);
     const totalPrincipal = active.reduce((s, l) => s + (Number(l.principal) || 0), 0);
     const allTimePrincipal = allLoans.reduce((s, l) => s + (Number(l.principal) || 0), 0);
-    const periodSalary = getEmployeePeriodSalary(emp, state);
+    const periodSalary = getEmployeePeriodSalary(emp, null, state);
 
     const cardContext = {
         emp,
@@ -2115,20 +2116,21 @@ function EmployeePickerOverlay() {
 
 function renderLoanEmployeePickerDialog(ledger, filtered, search) {
     return `
-        <div role="dialog" aria-modal="true"
+        <div role="dialog" aria-modal="true" aria-labelledby="loans-picker-title"
              style="position: fixed; inset: 0; background: rgba(0,0,0,0.65); z-index: 9000; display: flex; align-items: center; justify-content: center; padding: 16px;"
              data-ui-click="closeLoansEmployeePicker">
             <div style="background: #1e293b; border: 1px solid #334155; border-radius: 14px; width: 100%; max-width: 520px; max-height: 80vh; display: flex; flex-direction: column; overflow: hidden;">
                 <div style="padding: 16px 18px; border-bottom: 1px solid #334155; display: flex; justify-content: space-between; align-items: center; gap: 12px;">
                     <div>
-                        <div style="color: #f1f5f9; font-weight: 800; font-size: 1rem;">Selecciona un empleado</div>
+                        <div id="loans-picker-title" style="color: #f1f5f9; font-weight: 800; font-size: 1rem;">Selecciona un empleado</div>
                         <div style="color: #94a3b8; font-size: 0.78rem; margin-top: 2px;">Elige a quién registrarás el préstamo</div>
                     </div>
                     <button type="button" data-app-fn="closeLoansEmployeePicker" aria-label="Cerrar"
-                            style="width: 32px; height: 32px; background: transparent; color: #94a3b8; border: 1px solid #334155; border-radius: 8px; cursor: pointer; font-size: 1rem;">✕</button>
+                            style="min-width: 44px; min-height: 44px; background: transparent; color: #94a3b8; border: 1px solid #334155; border-radius: 8px; cursor: pointer; font-size: 1rem;">✕</button>
                 </div>
                 <div style="padding: 12px 16px; border-bottom: 1px solid #334155;">
                     <input type="text" autocomplete="off"
+                           aria-label="Buscar empleado"
                            placeholder="🔍 Buscar empleado..."
                            value="${escapeAttr(ledger.pickerSearch || '')}"
                            data-ui-input="setLoansPickerSearch"
@@ -2136,7 +2138,7 @@ function renderLoanEmployeePickerDialog(ledger, filtered, search) {
                 </div>
                 <div style="overflow-y: auto; padding: 8px;">
                     ${filtered.length === 0 ? `
-                        <div style="text-align: center; padding: 40px 20px; color: #64748b; font-size: 0.9rem;">
+                        <div style="text-align: center; padding: 40px 20px; color: #94a3b8; font-size: 0.9rem;">
                             ${search ? 'No se encontraron empleados' : 'No hay empleados registrados'}
                         </div>
                     ` : filtered.map(emp => `
@@ -2250,7 +2252,7 @@ function renderNewLoanInputs(draft, isInstallments) {
                            style="width: 100%; padding: 8px; background: #0f172a; border: 1px solid #334155; border-radius: 6px; color: #f1f5f9; font-size: 0.9rem;">
                 </div>
                 <div>
-                    <label style="font-size: 0.7rem; color: #94a3b8; display: block; margin-bottom: 4px;">Interés (%) <small style="color:#64748b;">max ${VALIDATION.MAX_INTEREST_PERCENT}</small></label>
+                    <label style="font-size: 0.7rem; color: #94a3b8; display: block; margin-bottom: 4px;">Interés (%) <small style="color:#94a3b8;">max ${VALIDATION.MAX_INTEREST_PERCENT}</small></label>
                     <input type="number" inputmode="decimal" autocomplete="off"
                            value="${draft.interestRate || 0}" min="0" max="${VALIDATION.MAX_INTEREST_PERCENT}" step="0.1"
                            data-ui-input="setLoanDraftField" data-ui-arg="interestRate"

@@ -80,17 +80,18 @@ export function ExportPanel(model) {
     const p = exportPreview(model.employees, range);
     const months = exportMonths(model.employees, today);
     const periods = Number(payPeriod?.periodLength) > 0 ? exportPeriods(model.employees, payPeriod, today) : [];
-    const radio = (key, label, extra) => `<label><input type="radio" name="lx-range" ${x.range === key ? 'checked' : ''} data-ui-change="lxSetRange" data-ui-arg2="${escapeAttr(key)}"> ${label}</label>${x.range === key ? `<div class="lp-xp__sub">${extra}</div>` : ''}`;
-    const monthSel = `<select aria-label="Mes" data-ui-change="lxSet" data-ui-arg="month">${months.map(m => `<option value="${m}" ${m === range.from.slice(0, 7) ? 'selected' : ''}>${MONTHS_LONG[Number(m.slice(5)) - 1]} ${m.slice(0, 4)}</option>`).join('')}</select>`;
+    const dis = x.busy ? 'disabled' : '';
+    const radio = (key, label, extra) => `<label><input type="radio" name="lx-range" ${dis} ${x.range === key ? 'checked' : ''} data-ui-change="lxSetRange" data-ui-arg2="${escapeAttr(key)}"> ${label}</label>${x.range === key ? `<div class="lp-xp__sub">${extra}</div>` : ''}`;
+    const monthSel = `<select ${dis} aria-label="Mes" data-ui-change="lxSet" data-ui-arg="month">${months.map(m => `<option value="${m}" ${m === range.from.slice(0, 7) ? 'selected' : ''}>${MONTHS_LONG[Number(m.slice(5)) - 1]} ${m.slice(0, 4)}</option>`).join('')}</select>`;
     const periodSel = periods.length
-        ? `<select aria-label="Periodo de nómina" data-ui-change="lxSet" data-ui-arg="period">${periods.map(b => `<option value="${escapeAttr(b.key)}" ${b.start === range.from ? 'selected' : ''}>${escapeHTML(b.long.replace('Periodo ', ''))}</option>`).join('')}</select>`
+        ? `<select ${dis} aria-label="Periodo de nómina" data-ui-change="lxSet" data-ui-arg="period">${periods.map(b => `<option value="${escapeAttr(b.key)}" ${b.start === range.from ? 'selected' : ''}>${escapeHTML(b.long.replace('Periodo ', ''))}</option>`).join('')}</select>`
         : '<small>Configura el periodo en Nómina.</small>';
-    const customSel = `<input type="date" aria-label="Desde" value="${escapeAttr(range.from)}" data-ui-change="lxSet" data-ui-arg="from"><input type="date" aria-label="Hasta" value="${escapeAttr(range.to)}" data-ui-change="lxSet" data-ui-arg="to">`;
+    const customSel = `<input type="date" ${dis} aria-label="Desde" value="${escapeAttr(range.from)}" data-ui-change="lxSet" data-ui-arg="from"><input type="date" ${dis} aria-label="Hasta" value="${escapeAttr(range.to)}" data-ui-change="lxSet" data-ui-arg="to">`;
     const M = v => formatCurrency(v);
     const anyPart = EXPORT_PARTS.some(k => x.parts[k]);
-    return `<section class="lp-xp" role="dialog" aria-label="Exportar préstamos">
+    return `<section class="lp-xp" role="region" aria-label="Exportar préstamos" ${x.busy ? 'aria-busy="true"' : ''}>
         <div><h5>Formato</h5>
-            <div class="lp-xp__fmt"><button type="button" data-app-fn="lxSet" data-arg="fmt" data-arg2="excel" aria-pressed="${x.fmt === 'excel'}">Excel</button><button type="button" data-app-fn="lxSet" data-arg="fmt" data-arg2="pdf" aria-pressed="${x.fmt === 'pdf'}">PDF</button><button type="button" data-app-fn="lxSet" data-arg="fmt" data-arg2="ai" aria-pressed="${x.fmt === 'ai'}" title="Markdown sin datos personales para pedirle un análisis a una IA">Para IA</button></div>
+            <div class="lp-xp__fmt"><button type="button" ${dis} data-app-fn="lxSet" data-arg="fmt" data-arg2="excel" aria-pressed="${x.fmt === 'excel'}">Excel</button><button type="button" ${dis} data-app-fn="lxSet" data-arg="fmt" data-arg2="pdf" aria-pressed="${x.fmt === 'pdf'}">PDF</button><button type="button" ${dis} data-app-fn="lxSet" data-arg="fmt" data-arg2="ai" aria-pressed="${x.fmt === 'ai'}" title="Markdown sin datos personales para pedirle un análisis a una IA">Para IA</button></div>
             <h5>Rango</h5>
             ${radio('month', 'Mes', monthSel)}
             ${radio('period', 'Periodo de nómina', periodSel)}
@@ -106,8 +107,8 @@ export function ExportPanel(model) {
             </ul>
             <p class="lp-xp__hint"><b>Sin datos personales:</b> los empleados van solo por su número de empleado; no lleva nombres, notas ni conceptos. Tú sabes quién es cada número; la IA no.</p>
         </div>` : `<div><h5>Qué incluir</h5>
-            ${EXPORT_PARTS.map(k => `<label><input type="checkbox" ${x.parts[k] ? 'checked' : ''} data-ui-change="lxPart" data-ui-arg="${escapeAttr(k)}"> ${escapeHTML(typeof PART_LABEL[k] === 'string' ? PART_LABEL[k] : PART_LABEL[k][x.fmt])}</label>`).join('')}
-            <label class="lp-xp__gap"><input type="checkbox" ${x.voided ? 'checked' : ''} data-ui-change="lxPart" data-ui-arg="voided"> Incluir préstamos anulados en la lista por préstamo</label>
+            ${EXPORT_PARTS.map(k => `<label><input type="checkbox" ${dis} ${x.parts[k] ? 'checked' : ''} data-ui-change="lxPart" data-ui-arg="${escapeAttr(k)}"> ${escapeHTML(typeof PART_LABEL[k] === 'string' ? PART_LABEL[k] : PART_LABEL[k][x.fmt])}</label>`).join('')}
+            <label class="lp-xp__gap"><input type="checkbox" ${dis} ${x.voided ? 'checked' : ''} data-ui-change="lxPart" data-ui-arg="voided"> Incluir préstamos anulados en la lista por préstamo</label>
             <p class="lp-xp__hint">${x.fmt === 'excel' ? 'Un archivo con una hoja por cada parte marcada; los montos van como números para poder sumarlos.' : 'Un documento con el resumen arriba, la gráfica y las tablas; el encabezado lleva la obra, el rango y la fecha de emisión.'}</p>
         </div>`}
         <div><h5>Vista previa · ${escapeHTML(range.label)}</h5><div class="lp-xp__prev">
@@ -286,10 +287,12 @@ async function toPdf(data, parts, { projectName: obra, today }) {
 
 export function lxToggle() { setExport(x => { x.open = !x.open; }); }
 export function lxSet(field, value) {
+    if (exportUi().busy) return;
     if (!['fmt', 'range', 'month', 'period', 'from', 'to'].includes(field)) return;
     setExport(x => { x[field] = value; });
 }
 export function lxPart(key) {
+    if (exportUi().busy) return;
     setExport(x => {
         if (key === 'voided') x.voided = !x.voided;
         else if (EXPORT_PARTS.includes(key)) x.parts = { ...x.parts, [key]: !x.parts[key] };
