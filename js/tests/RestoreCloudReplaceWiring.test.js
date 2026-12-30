@@ -49,10 +49,11 @@ describe('restauración FILE: caja chica y reemplazo de nube', () => {
         expect(body.indexOf('if (!ok) return false;')).toBeLessThan(body.indexOf('await onRestored()'));
     });
 
-    test('applyBackupData encola solo tras aplicar la caja chica en local', () => {
+    test('applyBackupData prepara cola atómica y solo drena tras el commit local', () => {
         const block = SRC.match(/async function applyBackupData[\s\S]*?\n\}/)[0];
         const applied = block.indexOf("durableCommitted = true;");
-        const queued = block.indexOf('PettyCashStore.enqueueRestored(');
+        const queued = block.indexOf('pettyCashRestore.flushCommittedQueue()');
+        expect(block.indexOf('cloudMode: pettyCashCloud')).toBeLessThan(applied);
         expect(applied).toBeGreaterThan(-1);
         expect(queued).toBeGreaterThan(applied);
     });

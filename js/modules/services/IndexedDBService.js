@@ -1466,9 +1466,15 @@ export class IndexedDBService {
                                     try {
                                         assertCurrent();
                                         const merged = cashRestore.merge(col, local.result, queued.result);
+                                        const prepared = cashRestore.queueForCollection
+                                            ? cashRestore.queueForCollection(col, merged, queued.result)
+                                            : { records: merged, tasks: [] };
                                         assertCurrent();
                                         guardRequest(store.clear());
-                                        putAll(name, merged);
+                                        putAll(name, prepared.records);
+                                        for (const task of prepared.tasks) {
+                                            guardRequest(tx.objectStore('pettyCashOutbox').add(this._serializeForIDB(task)));
+                                        }
                                     } catch (error) {
                                         operationError = error;
                                         try { tx.abort(); } catch (_) { fail(); }

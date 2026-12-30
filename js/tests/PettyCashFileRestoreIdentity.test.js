@@ -9,7 +9,7 @@ if (!globalThis.structuredClone) globalThis.structuredClone = value => JSON.pars
 
 const oldEmployee = { id: 'old', number: '1' };
 const oldCash = { id: 'old-cash', amount: 10 };
-const incoming = { projects: [{ id: 'project' }], periods: [{ id: 'period' }], movements: [{ id: 'fresh', amount: 20 }] };
+const incoming = { projects: [{ id: 'project' }], periods: [{ id: 'period' }], movements: [{ id: 'fresh', amount: 20, updatedAt: 100 }] };
 const data = { employees: [{ id: 'new', number: '2' }], positions: [], leaders: [], attendance: {}, settings: {} };
 let uid, db;
 function switchTo(value) {
@@ -151,6 +151,112 @@ describe('guarded postcommit file restore queue', () => {
         expect(await db.get('pettyCashMovements', 'fresh')).toEqual(
             mode === 'replace' ? { id: 'fresh', amount: 20, updatedAt: 500 } : undefined);
         expect(await db.get('pettyCashMovements', 'draft')).toBeUndefined();
+    });
+
+});
+
+describe('file restore shared-dataset and atomic queue contract', () => {
+    const key = 'asistencia_dataset_replaced_v1';
+    beforeEach(() => localStorage.removeItem(key));
+    afterEach(() => localStorage.removeItem(key));
+    const replaceFromOtherTab = () => {
+        const token = JSON.stringify({ tab: 'other-tab', nonce: Math.random(), reason: 'full-replace' });
+        localStorage.setItem(key, token);
+        window.dispatchEvent(new StorageEvent('storage', { key, newValue: token }));
+    };
+    test('same-account replacement in another tab invalidates a prepared restore', async () => {
+        const restore = PettyCashStore.prepareLocalRestore(incoming);
+        replaceFromOtherTab();
+        await expect(save(restore)).rejects.toThrow();
+        await untouched();
+    });
+    test('same-account replacement during last local cash put aborts file transaction', async () => {
+        const restore = PettyCashStore.prepareLocalRestore(incoming);
+        const put = IDBObjectStore.prototype.put;
+        let changed = false;
+        jest.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (record, ...args) {
+            const req = put.call(this, record, ...args);
+            if (this.name === 'pettyCashMovements' && record.id === 'fresh') {
+                req.addEventListener('success', () => { replaceFromOtherTab(); changed = true; }, { once: true });
+            }
+            return req;
+        });
+        await expect(save(restore)).rejects.toThrow();
+        expect(changed).toBe(true);
+        await untouched();
+    });
+    test.each([{}, [], { projects: [], periods: [] }, { projects: [], periods: [], movements: [{}] },
+        { projects: [], periods: [], movements: [{ id: 'dup' }, { id: 'dup' }] }])(
+        'malformed cash surface fails before replacing legitimate local records (%j)', async bad => {
+            await expect(Promise.resolve().then(() => save(PettyCashStore.prepareLocalRestore(bad)))).rejects.toThrow();
+            await untouched();
+        });
+    test('explicit authorized FILE restore atomically persists queue with its local cash', async () => {
+        const { auth } = require('../modules/data/firebase.js');
+        const previous = auth.currentUser;
+        auth.currentUser = { uid: 'A' };
+        try {
+            await save(PettyCashStore.prepareLocalRestore(incoming, { cloudMode: 'merge' }));
+            const queue = await db.getAll('pettyCashOutbox');
+            expect(queue).toHaveLength(3);
+            expect(queue.find(entry => entry.id === 'fresh')).toMatchObject({ ownerUid: 'A', status: 'pending', data: incoming.movements[0] });
+            expect(await db.getAll('pettyCashMovements')).toEqual(incoming.movements);
+        } finally { auth.currentUser = previous; }
+    });
+    test('queue write error aborts authorized FILE restoration including main records', async () => {
+        const { auth } = require('../modules/data/firebase.js');
+        const previous = auth.currentUser;
+        auth.currentUser = { uid: 'A' };
+        const add = IDBObjectStore.prototype.add;
+        jest.spyOn(IDBObjectStore.prototype, 'add').mockImplementation(function (...args) {
+            if (this.name === 'pettyCashOutbox') throw new Error('injected outbox error');
+            return add.apply(this, args);
+        });
+        try {
+            await expect(save(PettyCashStore.prepareLocalRestore(incoming, { cloudMode: 'merge' }))).rejects.toThrow('injected outbox error');
+            await untouched();
+            expect(await db.getAll('pettyCashOutbox')).toEqual([]);
+        } finally { auth.currentUser = previous; }
+    });
+    test('partial FILE replace protects newer local and unlisted records, queues merge only', async () => {
+        const { auth } = require('../modules/data/firebase.js');
+        const previous = auth.currentUser;
+        auth.currentUser = { uid: 'A' };
+        const newer = { id: 'fresh', amount: 77, updatedAt: 500 };
+        await db.update('pettyCashMovements', newer);
+        try {
+            await save(PettyCashStore.prepareLocalRestore(incoming, { retainLocal: true, cloudMode: 'replace' }));
+            expect(await db.getAll('pettyCashMovements')).toEqual(expect.arrayContaining([oldCash, newer]));
+            expect((await db.getAll('pettyCashOutbox')).find(entry => entry.id === 'fresh')).toMatchObject({
+                source: 'backup-restore', data: newer, ownerUid: 'A'
+            });
+        } finally { auth.currentUser = previous; }
+    });
+    test('authorized FILE replace stamps and queues atomically, skips pending and drafts', async () => {
+        const { auth } = require('../modules/data/firebase.js');
+        const previous = auth.currentUser;
+        auth.currentUser = { uid: 'A' };
+        const pending = { id: 'pending', amount: 70, updatedAt: 600 };
+        const draft = { id: 'draft', amount: 50, localDraft: true };
+        await db.update('pettyCashMovements', pending);
+        await db.update('pettyCashMovements', draft);
+        await db.update('pettyCashOutbox', { op: 'save', col: 'movements', id: pending.id, data: pending, ownerUid: 'A', status: 'pending' });
+        const payload = { ...incoming, movements: [...incoming.movements, { ...pending, amount: 1 }, { id: 'draft', amount: 2 }] };
+        try {
+            await save(PettyCashStore.prepareLocalRestore(payload, { cloudMode: 'replace' }));
+            const persisted = await db.getAll('pettyCashMovements');
+            expect(persisted).toEqual(expect.arrayContaining([pending, draft, expect.objectContaining({ id: 'fresh', amount: 20, updatedAt: expect.any(Number) })]));
+            const queue = await db.getAll('pettyCashOutbox');
+            expect(queue.filter(entry => entry.id === 'pending')).toHaveLength(1);
+            expect(queue.some(entry => entry.id === 'draft')).toBe(false);
+            expect(queue.find(entry => entry.id === 'fresh')).toMatchObject({ source: 'backup-replace', data: persisted.find(item => item.id === 'fresh') });
+        } finally { auth.currentUser = previous; }
+    });
+    test('detached FILE must reject a requested cloud queue, not silently enqueue', async () => {
+        uid = null; clearLocalOwnership(); bindAuthOwner(() => uid);
+        await expect(Promise.resolve().then(() => save(PettyCashStore.prepareLocalRestore(incoming, { cloudMode: 'merge' })))).rejects.toThrow();
+        await untouched();
+        expect(await db.getAll('pettyCashOutbox')).toEqual([]);
     });
 
 });

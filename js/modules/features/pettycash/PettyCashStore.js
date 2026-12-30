@@ -21,6 +21,7 @@ import { createCrossTabLock } from '../../services/CrossTabLock.js';
 import { normalizeOfficialProjectId } from './PettyCashOfficialLink.js';
 import { isDetachedRestoreSyncBlocked } from '../../services/DetachedRestoreGuard.js';
 import { captureOutboxDataset, captureLocalRestoreIdentity, canDrainOwner, financialStamp, ownerStamp } from '../../services/OutboxOwner.js';
+import { assertFilePettyCashShape } from '../../services/SnapshotSanitizer.js';
 import { getLocalOwnerUid } from '../../services/LocalDataOwner.js';
 
 const STORE = { projects: 'pettyCashProjects', periods: 'pettyCashPeriods', movements: 'pettyCashMovements' };
@@ -210,6 +211,25 @@ function restoredCashTasks(pettyCash, ownerUid, replace, now) {
             const data = replace ? { ...item, updatedAt: now } : { ...item };
             return { op: 'save', col, id: data.id, data, source, ownerUid, ts: now, status: 'pending' };
         }));
+}
+
+/** Prepare the queue alongside the exact records that will commit locally.
+ * Pending/dead entries and local drafts retain priority; no detached queue. */
+function mergeFileCashQueue(col, current, queued, tasks, ownerUid, replace) {
+    const records = new Map(current.map(item => [String(item.id), item]));
+    const protectedIds = new Set(queued.filter(entry => entry?.col === col
+        && ['pending', 'dead'].includes(entry.status) && matchesOwner(entry, ownerUid))
+        .map(entry => String(entry.id)));
+    const writes = [];
+    for (const task of tasks.filter(entry => entry.col === col)) {
+        const id = String(task.id), merged = records.get(id);
+        if (protectedIds.has(id) || !merged || merged.localDraft === true) continue;
+        const data = replace ? task.data : merged;
+        records.set(id, data);
+        writes.push({ ...task, data });
+        protectedIds.add(id);
+    }
+    return { records: [...records.values()], tasks: writes };
 }
 
 function queueChanged() {
@@ -643,14 +663,26 @@ export const PettyCashStore = {
 
     /** Explicit local backup restore, never remote authority. Merge runs inside the
      * same transaction as the main dataset; no session or cloud write is required. */
-    prepareLocalRestore(pettyCash, { retainLocal = false, isDatasetCurrent = () => true } = {}) {
+    prepareLocalRestore(pettyCash, { retainLocal = false, isDatasetCurrent = () => true, cloudMode = 'none' } = {}) {
+        assertFilePettyCashShape(pettyCash);
         const expectedUid = ownerStamp().ownerUid ?? null;
         const identity = captureLocalRestoreIdentity();
+        const queueMode = retainLocal && cloudMode === 'replace' ? 'merge' : cloudMode;
+        const queue = queueMode !== 'none';
+        if (!['none', 'merge', 'replace'].includes(queueMode) || (queue && !cashSessionActive(expectedUid))) {
+            throw new Error('No se puede restaurar y sincronizar Caja Chica sin una cuenta verificada');
+        }
+        const replace = queueMode === 'replace';
+        const tasks = queue ? restoredCashTasks(pettyCash, expectedUid, replace, Date.now()) : [];
         return {
             data: pettyCash,
-            isCurrent: () => identity.isCurrent() && isDatasetCurrent(),
+            isCurrent: () => identity.isCurrent() && isDatasetCurrent() && (!queue || cashSessionActive(expectedUid)),
             subscribe: identity.subscribe,
             canEnqueue: () => identity.isCurrent() && cashSessionActive(expectedUid),
+            queueForCollection: queue ? (col, records, pending) => mergeFileCashQueue(
+                col, records, pending, tasks, expectedUid, replace
+            ) : null,
+            flushCommittedQueue: () => { if (queue && cashSessionActive(expectedUid)) this.flush(); },
             merge: (col, local, queued) => mergeCashSnapshot(
                 col, pettyCash[col].filter(item => item?.id), { retainLocal }, expectedUid, local, queued
             )

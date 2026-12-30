@@ -81,7 +81,7 @@ import { openVoiceAccountPaymentDraft, registerNewAccountLoan, laUseClassicView,
 import { getAccountPayPeriods } from './modules/features/loans/LoanAccountView.js';
 import { previousVoiceInterest } from './modules/features/voice/VoiceLoanDraft.js';
 import { _payrollClosureRepositoryInternals } from './modules/features/payroll/PayrollClosureRepository.js';
-import { sanitizePettyCashForSnapshot, preparePettyCashBackupForRestore } from './modules/services/SnapshotSanitizer.js';
+import { sanitizePettyCashForSnapshot, preparePettyCashBackupForRestore, assertFilePettyCashShape } from './modules/services/SnapshotSanitizer.js';
 import { sanitizeExportConfig } from './modules/services/ExportConfigSanitizer.js';
 import { buildProjectBackupManifest, diagnoseProjectBackup } from './modules/services/ProjectBackupManifest.js';
 import {
@@ -6736,15 +6736,17 @@ async function applyBackupData(importedData, { pettyCashCloud = 'none', onProjec
     try {
         const data = importedData.data;
         const closureOptions = payrollClosureRestoreOptions(data);
-        const preparedPettyCash = data.pettyCash && typeof data.pettyCash === 'object'
-            ? preparePettyCashBackupForRestore(data.pettyCash) : null;
+        const hasPettyCash = Object.prototype.hasOwnProperty.call(data, 'pettyCash');
+        if (hasPettyCash) assertFilePettyCashShape(data.pettyCash);
+        const preparedPettyCash = hasPettyCash ? preparePettyCashBackupForRestore(data.pettyCash) : null;
         const coverageMode = data.pettyCashCoverage?.mode || null;
         const partialCoverage = Boolean(coverageMode && coverageMode !== 'verified-complete');
         const restoreEpoch = stampDatasetEpochOptions({});
         pettyCashRestore = preparedPettyCash
             ? PettyCashStore.prepareLocalRestore(preparedPettyCash.pettyCash, {
                 retainLocal: partialCoverage,
-                isDatasetCurrent: () => restoreEpoch.__datasetEpochRef.value === restoreEpoch.__datasetEpoch
+                cloudMode: pettyCashCloud,
+                isDatasetCurrent: () => !isLocalDataWipeInProgress() && restoreEpoch.__datasetEpochRef.value === restoreEpoch.__datasetEpoch
             }) : null;
         const assertRestoreCurrent = () => {
             if (pettyCashRestore && !pettyCashRestore.isCurrent()) {
@@ -6817,21 +6819,10 @@ async function applyBackupData(importedData, { pettyCashCloud = 'none', onProjec
         let pettyCashRestoreWarning = null;
         if (preparedPettyCash) {
             try {
-                // The local cash data committed with the main backup above.
-                // Sin cola, el primer snapshot de la nube borraba lo restaurado que
-                // la nube no tenía. 'merge' conserva lo más reciente de la nube;
-                // 'replace' hace ganar al respaldo. 'none' = solo este dispositivo.
-                const effectivePettyCashCloud = (pettyCashCloud === 'replace' && partialCoverage)
-                    ? 'merge'
-                    : pettyCashCloud;
-                if (effectivePettyCashCloud === 'merge' || effectivePettyCashCloud === 'replace') {
-                    // Our durable commit advances the epoch exactly once. An
-                    // intervening replacement or auth transition forbids queuing.
-                    const isCurrent = () => pettyCashRestore.canEnqueue()
-                        && restoreEpoch.__datasetEpochRef.value === restoreEpoch.__datasetEpoch + 1;
-                    if (!isCurrent()) throw new Error('La sesión cambió antes de sincronizar Caja Chica');
-                    await PettyCashStore.enqueueRestored(preparedPettyCash.pettyCash, { mode: effectivePettyCashCloud, isCurrent, subscribe: pettyCashRestore.subscribe });
-                }
+                // FILE local cash and requested verified-owner queue committed
+                // together. Detached mode never queues. Only drain after commit;
+                // a failed network attempt leaves the real durable queue intact.
+                await pettyCashRestore.flushCommittedQueue();
                 if (pettyCashCloud === 'replace' && partialCoverage) {
                     pettyCashRestoreWarning = 'Respaldo parcial de Caja Chica: se aplicó en modo fusión para proteger periodos no incluidos.';
                 } else if (preparedPettyCash.unrecoverableReceiptCount > 0) {
@@ -6840,7 +6831,7 @@ async function applyBackupData(importedData, { pettyCashCloud = 'none', onProjec
                 console.log('💵 Caja chica restaurada desde el backup');
             } catch (e) {
                 console.warn('⚠️ No se pudo restaurar la caja chica del backup:', e);
-                pettyCashRestoreWarning = 'Caja Chica restaurada localmente; su sincronización quedó pendiente.';
+                pettyCashRestoreWarning = 'Caja Chica y su cola se guardaron localmente; no pudo iniciarse la sincronización.';
             }
         }
 

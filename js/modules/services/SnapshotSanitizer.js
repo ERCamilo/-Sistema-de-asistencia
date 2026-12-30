@@ -48,6 +48,25 @@ export function sanitizePettyCashForSnapshot(pettyCash) {
     };
 }
 
+/** A present cash surface in a FILE backup must be complete structurally.
+ * A legacy file without the property is handled separately, never as empty cash. */
+export function assertFilePettyCashShape(pettyCash) {
+    if (!pettyCash || typeof pettyCash !== 'object' || Array.isArray(pettyCash)) {
+        throw new Error('Caja Chica inválida en el respaldo');
+    }
+    for (const col of ['projects', 'periods', 'movements']) {
+        if (!Array.isArray(pettyCash[col])) throw new Error('Caja Chica incompleta en el respaldo: ' + col);
+        const seen = new Set();
+        for (const item of pettyCash[col]) {
+            if (!item || typeof item !== 'object' || Array.isArray(item)
+                || typeof item.id !== 'string' || !item.id.trim() || seen.has(item.id.trim())) {
+                throw new Error('Registro inválido o duplicado de Caja Chica: ' + col);
+            }
+            seen.add(item.id.trim());
+        }
+    }
+}
+
 /** Prepares imported metadata without pretending that an absent local blob exists. */
 export function preparePettyCashBackupForRestore(pettyCash) {
     const clean = sanitizePettyCashForSnapshot(pettyCash) || { projects: [], periods: [], movements: [] };

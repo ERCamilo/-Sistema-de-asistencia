@@ -1,4 +1,5 @@
-import { getLocalOwnerUid } from './LocalDataOwner.js';
+import { getLocalOwnerUid, LOCAL_OWNER_LS_KEY } from './LocalDataOwner.js';
+import { DATASET_REPLACED_LS_KEY } from './CrossTabDatasetGuard.js';
 
 // La identidad de los datos de esta pestaña queda fijada hasta validar otro login.
 // Leer localStorage para reasignarla en cada escritura mezclaría pestañas.
@@ -15,6 +16,11 @@ function notifyLocalRestoreIdentity() {
     for (const check of localRestoreWatchers) check();
 }
 
+function datasetReplacementToken() {
+    try { return globalThis.localStorage?.getItem(DATASET_REPLACED_LS_KEY); }
+    catch (_) { return undefined; }
+}
+
 export function captureLocalRestoreIdentity() {
     const generation = datasetGeneration;
     const owner = datasetUid;
@@ -22,18 +28,25 @@ export function captureLocalRestoreIdentity() {
     const session = readSession;
     const uid = session?.() ?? null;
     const logout = explicitLogout;
+    const token = datasetReplacementToken();
     const isCurrent = () => generation === datasetGeneration && owner === datasetUid
         && localOwner === getLocalOwnerUid() && session === readSession
-        && uid === (readSession?.() ?? null) && logout === explicitLogout;
+        && uid === (readSession?.() ?? null) && logout === explicitLogout
+        && token !== undefined && datasetReplacementToken() === token;
     return {
         isCurrent,
         subscribe(onStale) {
             const check = () => { if (!isCurrent()) onStale(); };
+            const storageChanged = event => {
+                if ((event.key === DATASET_REPLACED_LS_KEY && event.newValue !== token)
+                    || (event.key === LOCAL_OWNER_LS_KEY && event.newValue !== localOwner)) onStale();
+                else check();
+            };
             localRestoreWatchers.add(check);
-            globalThis.addEventListener?.('storage', check);
+            globalThis.addEventListener?.('storage', storageChanged);
             return () => {
                 localRestoreWatchers.delete(check);
-                globalThis.removeEventListener?.('storage', check);
+                globalThis.removeEventListener?.('storage', storageChanged);
             };
         }
     };
