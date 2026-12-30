@@ -2,7 +2,12 @@
  * SettingsTestsTab.js - Pestaña Pruebas del sistema y funciones experimentales
  * Arquitectura: Hub agrupado estilo Android (Material 3) + subpantallas enfocadas.
  */
-import { receiptCameraEnabled } from '../../features/pettycash/PettyCashCameraProfile.js';
+import {
+    CAMERA_PRESETS,
+    cameraProfile,
+    estimateCameraStorage,
+    receiptCameraEnabled
+} from '../../features/pettycash/PettyCashCameraProfile.js';
 import icons from '../IconSystem.js';
 import { createCameraDiagnostics } from '../../features/pettycash/PettyCashCameraDiagnostics.js';
 import { allowsRevisionesCrossProject } from './DeveloperMode.js';
