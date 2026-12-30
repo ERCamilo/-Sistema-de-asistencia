@@ -59,12 +59,12 @@ import { renderLoanHistoryPanel } from './LoanHistoryPanel.js';
 import { renderLoanDuplicateReview } from './LoanDuplicateReview.js';
 import { LoanAccountDetail } from './LoanAccountView.js';
 import { buildPortfolioModel, PortfolioMonthLine, PortfolioAlerts, PortfolioSummary } from './LoanPortfolioView.js';
-import { PortfolioToolbar, PortfolioList, PortfolioSettled } from './LoanPortfolioList.js';
+import { PortfolioToolbar, PortfolioList, PortfolioDayList, PortfolioSettled, groupLoansByDay } from './LoanPortfolioList.js';
 import { readLoanUiMemory } from './LoanUiMemory.js';
 import { findConsolidations } from './LoanConsolidationUndo.js';
 import { planLoanBackfill, listPaymentsToReview } from './LoanDataBackfill.js';
 import { getActivePayrollSettings } from '../payroll/ActivePayrollSettings.js';
-import { useAccountView } from './LoanAccountController.js';
+import { useAccountView, setCurrentDayKeys } from './LoanAccountController.js';
 import { isPendingUpload } from '../../services/EntitiesSyncStamp.js';
 import { entityInScope, peekEntityScope } from '../projects/ProjectContext.js';
 import {
@@ -226,7 +226,7 @@ function renderLedgerOverview() {
 function selectLedgerBaseList({ displayMode, filterView, data, scopedState, allWithDebt, allInactive, inactiveWithDebt }) {
     // Seleccionar lista según displayMode y filterView
     let baseList = [];
-    if (displayMode === 'individual') {
+    if (displayMode === 'individual' || displayMode === 'day') {
         if (!data.individual.has(filterView)) data.individual.set(filterView, getIndividualLoanRecords(scopedState, filterView));
         baseList = data.individual.get(filterView);
     } else {
@@ -256,6 +256,15 @@ function renderLedgerMainContent({
     activeFilterCount, sorted, baseList, activeLoanCount, totalLoanCount, inactiveEmpLoanCount,
     settledLoanCount, allInactive, search, hasActiveFilters, filteredInactive
 }) {
+    const pUi = ledger.portfolio || {};
+    const openDays = pUi.openDays || {};
+    const excludeRefinanced = Boolean(pUi.excludeRefinanced);
+    const isDay = displayMode === 'day';
+    const dayMonths = portfolio && isDay ? groupLoansByDay(sorted, { excludeRefinanced }) : [];
+    const dayKeys = portfolio && isDay ? dayMonths.flatMap(m => m.days.map(d => d.dayKey)) : [];
+    if (portfolio && isDay) setCurrentDayKeys(dayKeys);
+    const isIndividualLike = displayMode === 'individual' || isDay;
+    const classicDisplayMode = !portfolio && isDay ? 'individual' : displayMode;
     return `
         <div class="loans-overview${portfolio ? ' is-portfolio' : ''}">
             <main class="loans-overview__main">
@@ -275,22 +284,25 @@ function renderLedgerMainContent({
                 ${PortfolioToolbar({
                     ledger, filterView, displayMode, sortBy, sortOrder, amountFilter, dateFilter, showFilterMenu, activeFilterCount,
                     shown: sorted.length, total: baseList.length,
-                    counts: displayMode === 'individual'
+                    dayKeys, openDays, excludeRefinanced,
+                    counts: isIndividualLike
                         ? { active: activeLoanCount, all: totalLoanCount, 'inactive-emp': inactiveEmpLoanCount, settled: settledLoanCount }
                         : { active: allWithDebt.length, all: allWithDebt.length + allInactive.length, 'inactive-emp': inactiveWithDebt.length, settled: allInactive.length }
                 })}
-                ${PortfolioList(sorted, { employees: scopedState.employees || [], filterView, search, hasFilters: hasActiveFilters })}
+                ${isDay
+                    ? PortfolioDayList(sorted, { months: dayMonths, search, hasFilters: hasActiveFilters, openDays, excludeRefinanced })
+                    : PortfolioList(sorted, { employees: scopedState.employees || [], filterView, displayMode, search, hasFilters: hasActiveFilters })}
                 ${filterView === 'active' ? PortfolioSettled({ total: allInactive.length, items: filteredInactive }, { open: Boolean(ledger.showInactiveHistory), employees: scopedState.employees || [] }) : ''}
                 ` : (renderLedgerToolbar({
-                    filterView, displayMode, activeLoanCount, allWithDebt, totalLoanCount, allInactive,
+                    filterView, displayMode: classicDisplayMode, activeLoanCount, allWithDebt, totalLoanCount, allInactive,
                     inactiveEmpLoanCount, inactiveWithDebt, settledLoanCount
                 }) +
                     renderLedgerPickerActions(ledger, sortBy, sortOrder) +
                     renderLedgerAdvancedFilters({
-                        hasActiveFilters, showFilterMenu, activeFilterCount, sorted, baseList, displayMode,
+                        hasActiveFilters, showFilterMenu, activeFilterCount, sorted, baseList, displayMode: classicDisplayMode,
                         amountFilter, dateFilter
                     }) +
-                    renderLedgerResults(sorted, search, hasActiveFilters, sortBy, displayMode) +
+                    renderLedgerResults(sorted, search, hasActiveFilters, sortBy, classicDisplayMode) +
                     renderLedgerInactiveAccounts(filterView, allInactive, ledger, filteredInactive))}
             </main>
 

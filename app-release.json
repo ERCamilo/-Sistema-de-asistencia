@@ -1,6 +1,33 @@
 {
-  "version": "1.7.247",
+  "version": "1.7.250",
   "changelog": [
+    {
+      "version": "1.7.250",
+      "date": "2026-12-30",
+      "title": "Botones de ayuda (i) compactos en Préstamos",
+      "items": [
+        "Ajusta los círculos de información (i) a un tamaño visual discreto (18–20 px) manteniendo el área táctil invisible de 44×44 px para celular y resaltándolos al pasar el cursor o abrirlos."
+      ]
+    },
+    {
+      "version": "1.7.249",
+      "date": "2026-12-30",
+      "title": "Total del mes, día fijo al bajar y resalte amarillo en vista Por día",
+      "items": [
+        "Muestra el total del mes (capital e interés proyectado, respetando el filtro de refinanciados) en la parte derecha de la barra fija de mes y año.",
+        "Mantiene fijo el encabezado del día desplegado justo debajo de la barra del mes para saber siempre qué día estás viendo al hacer scroll.",
+        "Resalta el día abierto con una raya amarilla a la derecha y en amarillo el número del día y el conteo de empleados (conservando la raya morada a la izquierda cuando tiene refinanciamiento)."
+      ]
+    },
+    {
+      "version": "1.7.248",
+      "date": "2026-12-30",
+      "title": "Cabecera del listado, marca morada Refinanciado y vista Por día en Préstamos",
+      "items": [
+        "Agrega cabecera descriptiva arriba del listado de préstamos y reemplaza el punto pequeño de refinanciamiento por una etiqueta morada visible «↻ Refinanciado» con borde izquierdo morado sutil.",
+        "Incorpora la nueva vista «Por día» con barra fija de mes y año, tarjetas plegables (número de día grande, día de la semana, empleados, préstamos, monto total e interés proyectado total), botón «Desplegar todo / Plegar todo» y filtro «Excluir refinanciados del total» que mantiene los refinanciados visibles pero atenuados y sin sumar."
+      ]
+    },
     {
       "version": "1.7.247",
       "date": "2026-12-30",
@@ -893,36 +920,6 @@
         "Consulta el estado y el error de cada envío desde Voz → Grabaciones, y reintenta uno o todos los pendientes.",
         "Los envíos solicitados sin conexión se retoman en la misma cuenta y obra; los resultados conservan tus ediciones para revisión.",
         "Los reintentos conservan el identificador de la grabación y evitan envíos simultáneos, también entre pestañas."
-      ]
-    },
-    {
-      "version": "1.7.115",
-      "date": "2026-10-27",
-      "title": "Voz reconoce la posición como pista",
-      "items": [
-        "Las posiciones mencionadas ayudan a ordenar empleados con nombres parecidos, incluyendo posiciones secundarias.",
-        "Los conflictos entre nombre, número y posición requieren selección; puedes ignorar una pista equivocada.",
-        "Cambiar de empleado conserva el monto, la tasa, las fechas y la nota del préstamo."
-      ]
-    },
-    {
-      "version": "1.7.114",
-      "date": "2026-10-27",
-      "title": "Actualiza cuando estés listo",
-      "items": [
-        "La nueva versión se prepara en segundo plano y espera tu confirmación para guardar y reiniciar.",
-        "Si la descarga se interrumpe, puedes reintentar o recargar sin quedar esperando indefinidamente.",
-        "Reparar interfaz renueva los archivos de la aplicación y conserva tus datos, fotos y comprobantes."
-      ]
-    },
-    {
-      "version": "1.7.111",
-      "date": "2026-10-27",
-      "title": "Tu audio, sin perder el hilo",
-      "items": [
-        "Voz avisa cuando detecta silencio o volumen muy bajo y permite escuchar, repetir o enviar de todos modos.",
-        "Vuelve a Voz con Atrás después de abrir préstamos o registrar un gasto, conservando el estado de la operación.",
-        "Al regresar, las operaciones completadas se muestran como registradas y no vuelven a enviarse."
       ]
     }
   ]
