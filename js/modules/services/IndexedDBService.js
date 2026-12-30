@@ -387,6 +387,55 @@ export class IndexedDBService {
         });
     }
 
+    /** Explicit FILE restore queue: replacement and cloud intent are indivisible.
+     * A stale account/dataset aborts the whole transaction, without changing other restores. */
+    async enqueueRestoredPettyCash(tasks, { isCurrent, subscribe, matchesOwner, replace = false }) {
+        const staleError = () => new Error('Cambió la cuenta o los datos durante la cola de restauración');
+        await this.init();
+        if (!isCurrent()) throw staleError();
+        const names = { projects: 'pettyCashProjects', periods: 'pettyCashPeriods', movements: 'pettyCashMovements' };
+        return new Promise((resolve, reject) => {
+            const tx = this.db.transaction([...Object.values(names), 'pettyCashOutbox'], 'readwrite');
+            const outbox = tx.objectStore('pettyCashOutbox');
+            const result = { queued: 0, skipped: 0 };
+            let failure;
+            const abort = error => {
+                failure = error;
+                try { tx.abort(); } catch (_) { /* already completing */ }
+            };
+            const unsubscribe = subscribe?.(() => abort(staleError())) || (() => {});
+            const assertCurrent = () => { if (!isCurrent()) throw staleError(); };
+            const guard = req => {
+                req.addEventListener('success', () => { if (!isCurrent()) abort(staleError()); }, { once: true });
+                return req;
+            };
+            tx.oncomplete = () => { unsubscribe(); resolve(result); };
+            tx.onabort = () => { unsubscribe(); reject(failure || tx.error || new Error('Cola de restauración abortada')); };
+            tx.onerror = () => { failure = failure || tx.error; };
+            try {
+                assertCurrent();
+                const pending = guard(outbox.getAll());
+                pending.onsuccess = () => {
+                    try {
+                        assertCurrent();
+                        const queued = new Set((pending.result || [])
+                            .filter(entry => ['pending', 'dead'].includes(entry?.status) && matchesOwner(entry))
+                            .map(entry => JSON.stringify([entry.col, String(entry.id)])));
+                        for (const task of tasks) {
+                            assertCurrent();
+                            const key = JSON.stringify([task.col, String(task.id)]);
+                            if (queued.has(key)) { result.skipped++; continue; }
+                            if (replace) guard(tx.objectStore(names[task.col]).put(this._serializeForIDB(task.data)));
+                            guard(outbox.add(this._serializeForIDB(task)));
+                            queued.add(key);
+                            result.queued++;
+                        }
+                    } catch (error) { abort(error); }
+                };
+            } catch (error) { abort(error); }
+        });
+    }
+
     // La baja necesita leer la versión previa dentro del mismo bloqueo de escritura.
     async commitPettyCash(storeName, entry, mirror, valid) {
         const task = this._serializeForIDB(entry);

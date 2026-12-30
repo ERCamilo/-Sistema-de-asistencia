@@ -6830,7 +6830,7 @@ async function applyBackupData(importedData, { pettyCashCloud = 'none', onProjec
                     const isCurrent = () => pettyCashRestore.canEnqueue()
                         && restoreEpoch.__datasetEpochRef.value === restoreEpoch.__datasetEpoch + 1;
                     if (!isCurrent()) throw new Error('La sesión cambió antes de sincronizar Caja Chica');
-                    await PettyCashStore.enqueueRestored(preparedPettyCash.pettyCash, { mode: effectivePettyCashCloud, isCurrent });
+                    await PettyCashStore.enqueueRestored(preparedPettyCash.pettyCash, { mode: effectivePettyCashCloud, isCurrent, subscribe: pettyCashRestore.subscribe });
                 }
                 if (pettyCashCloud === 'replace' && partialCoverage) {
                     pettyCashRestoreWarning = 'Respaldo parcial de Caja Chica: se aplicó en modo fusión para proteger periodos no incluidos.';

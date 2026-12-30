@@ -202,6 +202,16 @@ function mergeCashSnapshot(col, remote, scope, expectedUid, local, queued) {
     return [...merged.values()];
 }
 
+function restoredCashTasks(pettyCash, ownerUid, replace, now) {
+    const source = replace ? RESTORE_SOURCE.REPLACE : RESTORE_SOURCE.MERGE;
+    return Object.keys(STORE).flatMap(col => (Array.isArray(pettyCash[col]) ? pettyCash[col] : [])
+        .filter(item => String(item?.id || '').trim() && item.localDraft !== true)
+        .map(item => {
+            const data = replace ? { ...item, updatedAt: now } : { ...item };
+            return { op: 'save', col, id: data.id, data, source, ownerUid, ts: now, status: 'pending' };
+        }));
+}
+
 function queueChanged() {
     if (typeof window !== 'undefined') window.dispatchEvent(new Event('sa:outbox-change'));
 }
@@ -868,16 +878,25 @@ export const PettyCashStore = {
      *
      * @returns {Promise<{queued: number, skipped: number}>}
      */
-    async enqueueRestored(pettyCash, { mode = 'merge', now = Date.now(), awaitFlush = false, isCurrent = null } = {}) {
+    async enqueueRestored(pettyCash, { mode = 'merge', now = Date.now(), awaitFlush = false, isCurrent = null, subscribe = null } = {}) {
         const assertCurrent = () => { if (isCurrent && !isCurrent()) throw new Error('Cambió la cuenta durante la restauración de Caja Chica'); };
         assertCurrent();
         const ownerUid = resolveOwnerUid();
         const result = { queued: 0, skipped: 0 };
         if (!pettyCash || typeof pettyCash !== 'object') return result;
         const replace = mode === 'replace';
+        if (isCurrent) {
+            const guarded = await indexedDBService.enqueueRestoredPettyCash(
+                restoredCashTasks(pettyCash, ownerUid, replace, now),
+                { isCurrent, subscribe, matchesOwner: entry => matchesOwner(entry, ownerUid), replace });
+            if (guarded.queued > 0 && isCurrent()) {
+                const flushing = this.flush();
+                if (awaitFlush) await flushing;
+            }
+            return guarded;
+        }
         const source = replace ? RESTORE_SOURCE.REPLACE : RESTORE_SOURCE.MERGE;
         const outbox = (await indexedDBService.getAll(OUTBOX)) || [];
-        assertCurrent();
         const queuedIds = new Set(outbox
             .filter((entry) => ['pending', 'dead'].includes(entry?.status) && matchesOwner(entry, ownerUid))
             .map((entry) => `${entry.col}\u0000${entry.id}`));
@@ -891,9 +910,7 @@ export const PettyCashStore = {
                     continue;
                 }
                 const item = replace ? { ...original, updatedAt: now } : { ...original };
-                assertCurrent();
                 if (replace) await indexedDBService.update(STORE[col], item);
-                assertCurrent();
                 await indexedDBService.update(OUTBOX, {
                     op: 'save', col, id: item.id, data: item, source,
                     ownerUid,

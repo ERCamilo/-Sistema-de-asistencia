@@ -1,5 +1,6 @@
 import 'fake-indexeddb/auto';
 import { IndexedDBService } from 'actual/services/IndexedDBService.js';
+import mockedDB from '../modules/services/IndexedDBService.js';
 import { PettyCashStore } from '../modules/features/pettycash/PettyCashStore.js';
 import { bindAuthOwner, pauseOwner, resumeForOwner } from '../modules/services/OutboxOwner.js';
 import { claimLocalOwnership, clearLocalOwnership } from '../modules/services/LocalDataOwner.js';
@@ -75,4 +76,81 @@ test('a stale restore cannot enqueue a restored record under a different account
     switchTo('B');
     await expect(PettyCashStore.enqueueRestored(incoming, { isCurrent: restore.canEnqueue })).rejects.toThrow();
     expect(await db.getAll('pettyCashOutbox')).toEqual([]);
+});
+
+describe('guarded postcommit file restore queue', () => {
+    const payload = { projects: [], periods: [], movements: [{ id: 'fresh', amount: 20, updatedAt: 100 }] };
+    beforeEach(() => {
+        mockedDB.getAll.mockImplementation((...args) => db.getAll(...args));
+        mockedDB.update.mockImplementation((...args) => db.update(...args));
+        mockedDB.enqueueRestoredPettyCash.mockImplementation((...args) => db.enqueueRestoredPettyCash(...args));
+    });
+    afterEach(() => {
+        mockedDB.getAll.mockReset().mockResolvedValue([]);
+        mockedDB.update.mockReset().mockResolvedValue(1);
+        mockedDB.enqueueRestoredPettyCash.mockReset().mockResolvedValue({ queued: 0, skipped: 0 });
+    });
+    const enqueue = mode => {
+        const guard = PettyCashStore.prepareLocalRestore(payload);
+        return PettyCashStore.enqueueRestored(payload, { mode, isCurrent: guard.isCurrent, subscribe: guard.subscribe });
+    };
+    test('replace mode never writes old-account cash after identity changes within init', async () => {
+        const init = db.init.bind(db);
+        let changed = false;
+        // The outbox read is a real readonly transaction on the already-open
+        // DB, so init below always gates the first writable transaction.
+        mockedDB.getAll.mockImplementation(store => new Promise((resolve, reject) => {
+            const req = db.db.transaction([store], 'readonly').objectStore(store).getAll();
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => reject(req.error);
+        }));
+        jest.spyOn(db, 'init').mockImplementation(async () => {
+            const result = await init();
+            if (!changed) { switchTo('B'); changed = true; }
+            return result;
+        });
+        await expect(enqueue('replace')).rejects.toThrow();
+        expect(changed).toBe(true);
+        await untouched();
+        expect(await db.getAll('pettyCashOutbox')).toEqual([]);
+    });
+    test.each(['merge', 'replace'])('%s mode aborts all queued writes if account changes during outbox put', async mode => {
+        const put = IDBObjectStore.prototype.put;
+        const add = IDBObjectStore.prototype.add;
+        let changed = false;
+        const switchDuringWrite = fn => function (record, ...args) {
+            const req = fn.call(this, record, ...args);
+            if (this.name === 'pettyCashOutbox' && record.id === 'fresh') {
+                req.addEventListener('success', () => { switchTo('B'); changed = true; }, { once: true });
+            }
+            return req;
+        };
+        jest.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(switchDuringWrite(put));
+        jest.spyOn(IDBObjectStore.prototype, 'add').mockImplementation(switchDuringWrite(add));
+        await expect(enqueue(mode)).rejects.toThrow();
+        expect(changed).toBe(true);
+        await untouched();
+        expect(await db.getAll('pettyCashOutbox')).toEqual([]);
+    });
+    test.each(['merge', 'replace'])('%s mode stable session queues only new ids, retains pending writes', async mode => {
+        const guard = PettyCashStore.prepareLocalRestore(payload);
+        const existing = { id: 'pending', amount: 95, updatedAt: 200 };
+        const pendingTask = { op: 'save', col: 'movements', id: existing.id, data: existing, ownerUid: 'A', status: 'pending' };
+        await db.update('pettyCashMovements', existing);
+        await db.update('pettyCashOutbox', pendingTask);
+        const proposed = { ...payload, movements: [...payload.movements, { ...existing, amount: 5 }, { id: 'draft', localDraft: true }] };
+        const result = await PettyCashStore.enqueueRestored(proposed, { mode, now: 500, isCurrent: guard.isCurrent, subscribe: guard.subscribe });
+        expect(result).toEqual({ queued: 1, skipped: 1 });
+        expect(await db.get('pettyCashMovements', 'pending')).toEqual(existing);
+        const queue = await db.getAll('pettyCashOutbox');
+        expect(queue).toHaveLength(2);
+        expect(queue.find(entry => entry.id === 'fresh')).toMatchObject({
+            ownerUid: 'A', op: 'save', status: 'pending',
+            data: { id: 'fresh', amount: 20, updatedAt: mode === 'replace' ? 500 : 100 }
+        });
+        expect(await db.get('pettyCashMovements', 'fresh')).toEqual(
+            mode === 'replace' ? { id: 'fresh', amount: 20, updatedAt: 500 } : undefined);
+        expect(await db.get('pettyCashMovements', 'draft')).toBeUndefined();
+    });
+
 });
