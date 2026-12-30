@@ -88,6 +88,8 @@ export const CAMERA_PRESETS = freeze({
     }
 });
 
+const isFiniteNum = (val) => typeof val !== 'boolean' && (typeof val === 'number' || (typeof val === 'string' && val.trim() !== '')) && Number.isFinite(Number(val));
+
 /**
  * Estima el peso aproximado por foto (WebP), cuántas caben en 100 MB y cuántos meses
  * durarían a un ritmo dado (por defecto 55 fotos/mes).
@@ -99,28 +101,31 @@ export function estimateCameraStorage({
     photosPerMonth = 55,
     quotaMb = 100
 } = {}) {
-    const q = clamp(Number(quality) || 0.86, 0.5, 0.96);
-    const side = clamp(Number(maxLongSide) || 2600, 1200, 4096);
-    const margin = clamp(Number(paperMargin) || 0.04, 0.01, 0.10);
-    const rate = Math.max(1, Number(photosPerMonth) || 55);
+    const q = clamp(isFiniteNum(quality) ? Number(quality) : 0.86, 0.5, 0.96);
+    const side = clamp(isFiniteNum(maxLongSide) ? Number(maxLongSide) : 2600, 1200, 4096);
+    const margin = clamp(isFiniteNum(paperMargin) ? Number(paperMargin) : 0.04, 0.01, 0.10);
+    const rateRaw = isFiniteNum(photosPerMonth) ? Number(photosPerMonth) : 55;
+    const rate = rateRaw > 0 ? rateRaw : 55;
+    const quotaRaw = isFiniteNum(quotaMb) ? Number(quotaMb) : 100;
+    const quota = quotaRaw > 0 ? quotaRaw : 100;
     const qFactor = Math.pow(q / 0.90, 1.9);
     const sFactor = Math.pow(Math.min(side, 3200) / 3000, 1.15);
     const mFactor = 0.78 + (margin / 0.06) * 0.22;
     const kbPerPhoto = Math.max(80, Math.round(850 * qFactor * sFactor * mFactor));
     const photosPer100Mb = Math.max(1, Math.floor((100 * 1024) / kbPerPhoto));
     const photosPer1Gb = Math.max(1, Math.floor((1024 * 1024) / kbPerPhoto));
-    const monthsInQuota = Math.round((((quotaMb * 1024) / kbPerPhoto) / rate) * 10) / 10;
+    const monthsInQuota = Math.round((((quota * 1024) / kbPerPhoto) / rate) * 10) / 10;
     const monthsIn1Gb = Math.round((photosPer1Gb / rate) * 10) / 10;
     return { kbPerPhoto, photosPer100Mb, photosPer1Gb, monthsInQuota, monthsIn1Gb, photosPerMonth: rate };
 }
 
-const isNumericSetting = (val) => typeof val !== 'boolean' && val !== '' && val != null && Number.isFinite(Number(val));
+const isNumericSetting = isFiniteNum;
 
 /** Versión de la cámara según los ajustes: la 2.1 solo con su interruptor de Pruebas. */
 export function cameraProfile(settings) {
     const base = settings?.receiptCamera21 === true ? CAMERA_V21 : CAMERA_V2;
     const presetKey = settings?.receiptCameraPreset;
-    const preset = typeof presetKey === 'string' && CAMERA_PRESETS[presetKey] ? CAMERA_PRESETS[presetKey] : null;
+    const preset = typeof presetKey === 'string' && Object.hasOwn(CAMERA_PRESETS, presetKey) ? CAMERA_PRESETS[presetKey] : null;
     const hasQuality = isNumericSetting(settings?.receiptCameraQuality);
     const hasMargin = isNumericSetting(settings?.receiptCameraCropMargin);
     const hasSide = isNumericSetting(settings?.receiptCameraMaxLongSide);

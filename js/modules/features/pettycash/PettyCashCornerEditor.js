@@ -35,7 +35,9 @@ export function openCornerEditor({
     hint = 'Arrastra cada punto hasta una esquina de la factura.'
 } = {}) {
     current?.close();
-    let quad = corners.map((p) => p.slice());
+    const safeCorners = Array.isArray(corners) && corners.length === 4 ? corners : [[0.06, 0.06], [0.94, 0.06], [0.94, 0.94], [0.06, 0.94]];
+    const safeTitle = String(title || 'Ajustar las esquinas de la factura');
+    let quad = safeCorners.map((p) => p.slice());
     let busy = false;
     let drag = null;
     let closed = false;
@@ -47,7 +49,7 @@ export function openCornerEditor({
     root.setAttribute('data-pcc', '');
     root.setAttribute('role', 'dialog');
     root.setAttribute('aria-modal', 'true');
-    root.setAttribute('aria-label', String(title || 'Ajustar las esquinas de la factura'));
+    root.setAttribute('aria-label', safeTitle);
     root.innerHTML = `
         <div class="pcc-head"><strong data-pcc-title></strong><span data-pcc-hint></span></div>
         <div class="pcc-stage">
@@ -81,7 +83,7 @@ export function openCornerEditor({
     const autoBtn = root.querySelector('[data-pcc-auto]');
     const errorEl = root.querySelector('[data-pcc-error]');
 
-    if (titleEl) titleEl.textContent = String(title ?? '');
+    if (titleEl) titleEl.textContent = safeTitle;
     if (hintEl) hintEl.textContent = String(hint ?? '');
     if (cancelBtn) cancelBtn.textContent = String(cancelLabel ?? '');
     if (skipBtn) skipBtn.textContent = String(skipLabel ?? '');
@@ -219,6 +221,7 @@ export function openCornerEditor({
     skipBtn?.addEventListener('click', skip);
     applyBtn.addEventListener('click', apply);
     autoBtn?.addEventListener('click', () => {
+        if (busy) return;
         const next = onAuto?.();
         if (Array.isArray(next) && isValidQuad(next)) { quad = next.map((p) => p.slice()); render(); }
     });

@@ -208,7 +208,7 @@ function receiptAutoCropCard(settings = {}) {
 function receiptCameraQualityCard(settings = {}) {
     const s = settings || {};
     const profile = cameraProfile(s);
-    const activePreset = typeof s.receiptCameraPreset === 'string' && CAMERA_PRESETS[s.receiptCameraPreset]
+    const activePreset = typeof s.receiptCameraPreset === 'string' && Object.hasOwn(CAMERA_PRESETS, s.receiptCameraPreset)
         ? s.receiptCameraPreset
         : '';
     const qualityPct = Math.round((profile.photo?.quality ?? 0.86) * 100);
@@ -220,7 +220,7 @@ function receiptCameraQualityCard(settings = {}) {
     });
     const presetButtons = Object.values(CAMERA_PRESETS).map((p) => {
         const active = activePreset === p.id;
-        return `<button type="button" data-settings-action="camera-preset" data-value="${p.id}" aria-pressed="${active}"
+        return `<button type="button" data-settings-action="camera-preset" data-value="${escapeAttr(p.id)}" aria-pressed="${active}"
             style="min-height:44px;padding:0 12px;border-radius:10px;border:1px solid ${active ? '#06b6d4' : '#334155'};background:${active ? '#06b6d4' : '#0f172a'};color:${active ? '#06202a' : '#e2e8f0'};font-size:.8rem;font-weight:${active ? '700' : '500'};cursor:pointer;">${escapeHTML(p.label)}</button>`;
     }).join('');
     return `

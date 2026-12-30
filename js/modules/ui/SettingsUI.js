@@ -226,8 +226,8 @@ function requestInterfaceRepair() {
 
 const _SETTINGS_ACTION_MAP = {
     'camera-preset': (presetId) => {
+        if (typeof presetId !== 'string' || !Object.hasOwn(CAMERA_PRESETS, presetId)) return;
         const preset = CAMERA_PRESETS[presetId];
-        if (!preset) return;
         commitAutoSaveSettings({
             receiptCameraPreset: preset.id,
             receiptCameraQuality: preset.quality,
@@ -834,25 +834,27 @@ function _handleSettingsChange(e) {
     if (target?.type === 'checkbox') _handleSettingsSwitch(target);
     if (target?.type === 'radio') _handleSettingsOption(target);
     if (target?.id === 'receiptCameraQuality') {
-        const quality = Math.round(Number(target.value)) / 100;
-        const maxLongSide = cameraProfile(state.settings).photo.maxLongSide;
-        commitAutoSaveSettings({
-            receiptCameraQuality: quality,
-            receiptCameraMaxLongSide: maxLongSide,
-            receiptCameraPreset: null
-        });
+        const rawQ = Number(target.value);
+        if (!Number.isFinite(rawQ) || String(target.value).trim() === '') return;
+        const quality = Math.min(0.96, Math.max(0.5, Math.round(rawQ) / 100));
+        const patch = { receiptCameraQuality: quality, receiptCameraPreset: null };
+        if (state.settings?.receiptCameraPreset || state.settings?.receiptCameraMaxLongSide != null) {
+            patch.receiptCameraMaxLongSide = cameraProfile(state.settings).photo.maxLongSide;
+        }
+        commitAutoSaveSettings(patch);
         _clearCameraPresetButtonsInPlace();
         _refreshCameraQualityReadout();
         return;
     }
     if (target?.id === 'receiptCameraCropMargin') {
-        const margin = Math.round(Number(target.value)) / 100;
-        const maxLongSide = cameraProfile(state.settings).photo.maxLongSide;
-        commitAutoSaveSettings({
-            receiptCameraCropMargin: margin,
-            receiptCameraMaxLongSide: maxLongSide,
-            receiptCameraPreset: null
-        });
+        const rawM = Number(target.value);
+        if (!Number.isFinite(rawM) || String(target.value).trim() === '') return;
+        const margin = Math.min(0.1, Math.max(0.01, Math.round(rawM) / 100));
+        const patch = { receiptCameraCropMargin: margin, receiptCameraPreset: null };
+        if (state.settings?.receiptCameraPreset || state.settings?.receiptCameraMaxLongSide != null) {
+            patch.receiptCameraMaxLongSide = cameraProfile(state.settings).photo.maxLongSide;
+        }
+        commitAutoSaveSettings(patch);
         _clearCameraPresetButtonsInPlace();
         _refreshCameraQualityReadout();
         return;

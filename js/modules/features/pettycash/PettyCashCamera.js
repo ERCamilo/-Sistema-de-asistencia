@@ -209,7 +209,16 @@ async function defaultToBitmap(blob, doc, maxWidth = PART_MAX_WIDTH, { byLongSid
         const img = doc.createElement('img');
         img.src = url;
         await img.decode();
-        return img;
+        const iw = img.naturalWidth || img.width;
+        const ih = img.naturalHeight || img.height;
+        const ref = byLongSide ? Math.max(iw, ih) : iw;
+        if (!(iw > 0) || !(ih > 0) || ref <= maxWidth) return img;
+        const scale = maxWidth / ref;
+        const canvas = doc.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(iw * scale));
+        canvas.height = Math.max(1, Math.round(ih * scale));
+        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+        return canvas;
     } finally {
         URL.revokeObjectURL(url);
     }
@@ -1043,10 +1052,11 @@ export function createReceiptCamera({
      * el botón queda libre enseguida; recortar, codificar y guardar va después,
      * en orden, sin hacer esperar la siguiente foto.
      */
-    const runSaving = (task) => {
-        const session = sessionId;
-        saving += 1;
-        paintBar();
+    const runSaving = (task, session = sessionId) => {
+        if (session === sessionId) {
+            saving += 1;
+            paintBar();
+        }
         saveChain = saveChain
             .then(() => task(session))
             .catch((error) => { if (session === sessionId) notify(`No se guardó la foto (${error?.message || 'error'}). Puedes tomarla de nuevo.`, 'warning'); })
@@ -1096,6 +1106,7 @@ export function createReceiptCamera({
         // La nitidez y la luz se miden ANTES de procesar la toma: guardarla consume la imagen.
         let quality = null;
         try { quality = assessShot(shot); } catch (_) { quality = null; }
+        const capturedSession = sessionId;
         const enqueueBlob = (blob, extra = {}) => runSaving(async (session) => {
             const saveStart = clock();
             const type = blob.type || 'image/jpeg';
@@ -1111,10 +1122,11 @@ export function createReceiptCamera({
                 addItem(saved, file);
                 if (quality && quality.assessment && !quality.assessment.ok && quality.assessment.hint) notify(quality.assessment.hint, 'warning');
             }
-        });
+        }, capturedSession);
         // Modo normal con confirmación: pausa antes de enviar a Gemini para revisar nitidez, recortar/enderezar o retomar.
         if (confirmMode && typeof openConfirmEditor === 'function') {
             let confirmCanvas = null;
+            let editorHandle = null;
             const releaseGrab = () => {
                 grabbing = false;
                 q('[data-pcam-shutter]')?.removeAttribute('aria-busy');
@@ -1123,7 +1135,7 @@ export function createReceiptCamera({
                 if (shot instanceof Blob) {
                     const bmp = await defaultToBitmap(shot, doc, P.photo.maxLongSide, { byLongSide: true });
                     try {
-                        if (!root) return;
+                        if (!root || capturedSession !== sessionId) return;
                         const w = bmp.naturalWidth || bmp.width;
                         const h = bmp.naturalHeight || bmp.height;
                         if (!(w > 0) || !(h > 0)) throw new Error('la imagen no tiene dimensiones válidas');
@@ -1137,7 +1149,7 @@ export function createReceiptCamera({
                 } else {
                     confirmCanvas = renderShot(shot, { doc, maxLongSide: P.photo.maxLongSide, maxPixels: P.photo.maxPixels });
                 }
-                if (!root) return;
+                if (!root || capturedSession !== sessionId) return;
                 const smallImage = () => {
                     const w = Math.min(PAPER_SIZE, confirmCanvas.width);
                     const h = Math.max(1, Math.round(confirmCanvas.height * (w / confirmCanvas.width)));
@@ -1151,15 +1163,16 @@ export function createReceiptCamera({
                     const img = () => { cached = cached || smallImage(); return cached; };
                     const result = startingCorners({
                         analyze: () => analyzeQuad(img(), { margin: P.straightenMargin }),
-                        detect: () => detectPaper(img(), { margin: P.paperMargin })
+                        detect: () => detectPaper(img(), { margin: P.paperMargin }),
+                        margin: P.straightenMargin
                     });
                     return Array.isArray(result) ? result : (result?.corners || [[0, 0], [1, 0], [1, 1], [0, 1]]);
                 };
                 const warnHint = quality?.assessment && !quality.assessment.ok && quality.assessment.hint
                     ? `${quality.assessment.hint} Puedes retomar o ajustar las esquinas.`
                     : 'Ajusta las esquinas si hace falta antes de enviar a escanear.';
-                const clearEditor = () => { confirmEditor = null; };
-                confirmEditor = openConfirmEditor({
+                const clearEditor = () => { if (confirmEditor === editorHandle) confirmEditor = null; };
+                editorHandle = openConfirmEditor({
                     doc,
                     canvas: confirmCanvas,
                     corners: suggest(),
@@ -1173,7 +1186,7 @@ export function createReceiptCamera({
                     onAuto: suggest,
                     onCancel: () => {
                         clearEditor();
-                        showTip('Foto descartada. No se envió a escanear.');
+                        if (capturedSession === sessionId) showTip('Foto descartada. No se envió a escanear.');
                     },
                     onSkip: async () => {
                         const blob = await encodeImage(confirmCanvas, P.photo.quality);
@@ -1192,9 +1205,10 @@ export function createReceiptCamera({
                         return true;
                     }
                 });
+                if (capturedSession === sessionId) confirmEditor = editorHandle;
                 return;
             } catch (error) {
-                confirmEditor = null;
+                if (confirmEditor === editorHandle) confirmEditor = null;
                 console.warn('confirm editor failed', error);
                 // Si confirmCanvas ya se creó, renderShot ya liberó shot.source: guardar confirmCanvas directo y nunca reintentar toPhoto(shot).
                 if (confirmCanvas) {
@@ -1204,7 +1218,7 @@ export function createReceiptCamera({
                         enqueueBlob(blob, { confirmed: 'fallback' });
                     } catch (encodeError) {
                         console.warn('confirm fallback encode failed', encodeError);
-                        notify('No se guardó la foto. Puedes tomarla de nuevo.', 'warning');
+                        if (capturedSession === sessionId) notify('No se guardó la foto. Puedes tomarla de nuevo.', 'warning');
                     }
                     return;
                 }
