@@ -486,6 +486,20 @@ function ConfirmBox(m, key) {
 
 // ─── Ventanas ────────────────────────────────────────────────────────────────
 
+/** Redibuja solo el modal de cuenta activo sin recalcular el resto de la pantalla. */
+export function renderAccountModal(emp, modal) {
+    if (!emp || !modal) return '';
+    return withReplayCache(() => {
+        const readEmp = readLoanEmployee(emp);
+        const today = getDateKey(new Date());
+        const periods = getAccountPayPeriods(today);
+        const summary = getAccountSummary(readEmp);
+        const agreement = getActiveLoanAgreement(readEmp);
+        const salary = getEmployeePeriodSalary(readEmp, null, state);
+        return AccountModal(readEmp, modal, { periods, today, summary, salary, agreement });
+    });
+}
+
 function AccountModal(emp, modal, ctx) {
     const body = modal.type === 'pay' ? PayModal(emp, modal, ctx)
         : modal.type === 'refi' ? RefiModal(emp, modal, ctx)

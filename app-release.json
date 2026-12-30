@@ -1,6 +1,24 @@
 {
-  "version": "1.7.250",
+  "version": "1.7.252",
   "changelog": [
+    {
+      "version": "1.7.252",
+      "date": "2026-12-30",
+      "title": "Endurecimiento de escritura rápida y caché de gráficas en Préstamos",
+      "items": [
+        "Evita el parpadeo y rebote al escribir montos en las ventanas de préstamos actualizando solo su contenido interno, conserva el foco en botones de opción rápida y espera a terminar palabras en teclados predictivos.",
+        "Corrige la caché del historial por periodo de nómina al cambiar la fecha de inicio, evita saltos en la barra de desplazamiento con listas largas y asegura el punto del día seleccionado en gráficas extensas."
+      ]
+    },
+    {
+      "version": "1.7.251",
+      "date": "2026-12-30",
+      "title": "Escritura fluida y resúmenes más rápidos en Préstamos",
+      "items": [
+        "Al escribir montos dentro de una ventana de préstamos, ahora solo se actualiza esa ventana (conservando el foco, el cursor y el scroll) en vez de redibujar toda la pantalla.",
+        "Reduce recorridos repetidos al contar préstamos en el resumen general, recuerda los cálculos de la gráfica «Por mes / Por periodo» mientras no cambien los datos, y optimiza historiales largos y listas extensas."
+      ]
+    },
     {
       "version": "1.7.250",
       "date": "2026-12-30",
@@ -900,26 +918,6 @@
       "items": [
         "Activa y prueba la asociación de tarjetas desde Pruebas sin iniciar sesión en Google.",
         "El webhook recibe los datos del empleado y la tarjeta sin token ni UID de cuenta Firebase; la configuración queda en este navegador."
-      ]
-    },
-    {
-      "version": "1.7.117",
-      "date": "2026-10-28",
-      "title": "Asociación de tarjetas NFC en prueba",
-      "items": [
-        "Activa la asociación NFC desde Pruebas y abre el lector en el editor de cada empleado.",
-        "Elige el webhook de Test, Producción o uno personalizado para consultar y registrar tarjetas.",
-        "Revisa empleado, UID y destino antes de guardar; los registros requieren confirmación del webhook y conservan la solicitud al reintentar."
-      ]
-    },
-    {
-      "version": "1.7.116",
-      "date": "2026-10-27",
-      "title": "Retoma tus audios pendientes",
-      "items": [
-        "Consulta el estado y el error de cada envío desde Voz → Grabaciones, y reintenta uno o todos los pendientes.",
-        "Los envíos solicitados sin conexión se retoman en la misma cuenta y obra; los resultados conservan tus ediciones para revisión.",
-        "Los reintentos conservan el identificador de la grabación y evitan envíos simultáneos, también entre pestañas."
       ]
     }
   ]
