@@ -121,7 +121,7 @@ function viewerHTML(mov, { cerrada, ui, source, sourceError = null, rescan = {} 
     if (source === undefined) stage = '<p class="pcn-msg">Cargando comprobante…</p>';
     else if (!source) {
         const msg = sourceError === 'no-session'
-            ? 'Inicia sesión para cargar el comprobante desde la nube.'
+            ? 'Comprobante no disponible: inicia sesión para cargarlo desde la nube.'
             : sourceError === 'unauthorized'
                 ? 'Tu sesión expiró. Vuelve a iniciar sesión para ver el comprobante.'
                 : sourceError === 'not-found'

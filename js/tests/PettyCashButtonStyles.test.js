@@ -11,7 +11,7 @@ const css = fs.readFileSync(path.join(__dirname, '../../css/pettycash-screen.css
 /** Declaraciones de la primera regla que empieza exactamente con `selector {`. */
 const rule = (selector) => {
     const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const match = css.match(new RegExp(`(?:^|\\n)${escaped}\\s*\\{([^}]*)\\}`));
+    const match = css.match(new RegExp(`(?:^|\\n)${escaped}(?:\\s*,[^\\{]*)?\\s*\\{([^}]*)\\}`));
     return match ? match[1] : null;
 };
 const has = (decls, prop) => new RegExp(`(?:^|;|\\s)${prop}\\s*:`).test(decls || '');
