@@ -1,3 +1,23 @@
+@layer reset {
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+    font-family: var(--font-sans);
+    -webkit-tap-highlight-color: transparent;
+}
+}
+
+@layer utilities {
+/* Hover utilities from design.md */
+.hv-bg:hover       { background: var(--hover) !important; }
+.hv-bright:hover   { filter: brightness(1.08); }
+.hv-text:hover     { color: var(--text) !important; }
+.hv-bdim:hover     { border-color: var(--text-dim) !important; }
+.hv-bgtext:hover   { background: var(--hover) !important; color: var(--text) !important; }
+.hv-danger:hover   { color: var(--bad) !important; border-color: var(--bad) !important; }
+}
+
 /* 📡 Ángulo animable del anillo de sync de asistencia (efecto "líquido en el
    tubo"). @property debe registrarse a nivel raíz para que la animación del
    conic-gradient interpole en vez de saltar. */
@@ -7,42 +27,7 @@
     inherits: false;
 }
 
-/* ==========================================================================
-   🎨 DESIGN SYSTEM TOKENS (design.md / Onboarding-funcional.html)
-   ========================================================================== */
-:root {
-    /* ================= Superficies y Fondos ================= */
-    --bg:          oklch(0.185 0.012 245);  /* Fondo exterior / overlay (#0b1320) */
-    --panel:       oklch(0.228 0.013 245);  /* Contenedor principal modal (#131d2e) */
-    --panel-2:     oklch(0.268 0.014 245);  /* Superficies secundarias, inputs, cards (#1b273d) */
-    --hover:       oklch(0.310 0.015 245);  /* Hover táctil / interactivo (#24334e) */
-    --border:      oklch(0.330 0.014 245);  /* Bordes de división limpios (#2a3a56) */
-
-    /* ================= Tipografía y Jerarquía ================= */
-    --text:        oklch(0.960 0.004 245);  /* Texto principal (#f4f6fa) */
-    --text-dim:    oklch(0.740 0.010 245);  /* Texto secundario / descripciones (#a4b1c7) */
-    --text-faint:  oklch(0.560 0.012 245);  /* Metadatos, hints, códigos apagados (#6d7d99) */
-
-    /* ================= Acento de Marca (Cian Eléctrico) ================= */
-    --accent:      oklch(0.760 0.110 205);  /* Cian principal (#06b6d4 / oklch) */
-    --on-accent:   oklch(0.160 0.020 240);  /* Texto/icono sobre fondo acento (#081a24) */
-
-    /* ================= Semántica de Estado ================= */
-    --good:        oklch(0.740 0.120 158);  /* Éxito / Presente / Listo (#10b981) */
-    --warn:        oklch(0.820 0.110  78);  /* Advertencia / Atención / Feriado (#f59e0b) */
-    --bad:         oklch(0.680 0.160  25);  /* Error / Ausente / Peligro (#ef4444) */
-
-    /* ================= Elevación y Sombras ================= */
-    --shadow:      0 1px 2px rgba(0, 0, 0, 0.35), 0 24px 60px -24px rgba(0, 0, 0, 0.8);
-}
-
-/* Hover utilities from design.md */
-.hv-bg:hover       { background: var(--hover) !important; }
-.hv-bright:hover   { filter: brightness(1.08); }
-.hv-text:hover     { color: var(--text) !important; }
-.hv-bdim:hover     { border-color: var(--text-dim) !important; }
-.hv-bgtext:hover   { background: var(--hover) !important; color: var(--text) !important; }
-.hv-danger:hover   { color: var(--bad) !important; border-color: var(--bad) !important; }
+@layer base {
 
 /* ==========================================================================
    🎬 DESIGN SYSTEM KEYFRAMES (design.md Section 4.2)
@@ -142,8 +127,9 @@
     .responsive-table-wrapper table {
         font-size: 0.8rem;
     }
-    .responsive-table-wrapper th,
-    .responsive-table-wrapper td {
+    /* Payroll review uses tighter mobile spacing in the features layer. */
+    .responsive-table-wrapper th:not(:where(.payroll-review-table th)),
+    .responsive-table-wrapper td:not(:where(.payroll-review-table__row > td)) {
         padding: 8px !important;
     }
 }
@@ -236,13 +222,7 @@
     50% { opacity: 1; }
 }
 
-* {
-    margin: 0;
-    padding: 0;
-    box-sizing: border-box;
-    font-family: 'Inter', sans-serif;
-    -webkit-tap-highlight-color: transparent;
-}
+
 
 
         body {
@@ -291,7 +271,7 @@
             border-radius: 8px;
             font-weight: 600;
             cursor: pointer;
-            transition: all 0.2s;
+            transition: background-color 0.2s, border-color 0.2s, color 0.2s, box-shadow 0.2s, transform 0.2s, opacity 0.2s;
             display: flex;
             align-items: center;
             justify-content: center;
@@ -384,7 +364,7 @@
             border-radius: 1px;
             transform: translateY(-50%);
             box-shadow: 0 0 2px rgba(0, 0, 0, 0.8);
-            transition: all 0.2s ease;
+            transition: opacity 0.2s ease, transform 0.2s ease;
         }
 
         .scrollbar-indicator-container:hover .scroll-indicator {
@@ -493,6 +473,28 @@
             overflow: visible !important;
         }
 
+        /* Attendance desktop: constrain the employee list to the usable viewport.
+           Keep page scrolling available for the summary and filters. */
+        @media (min-width: 1024px) and (min-height: 600px) {
+            #day-view-list.employee-list.sticky-table-container {
+                max-height: calc(100dvh - var(--header-height, 60px) - 24px) !important;
+                overflow-x: hidden !important;
+                overflow-y: auto !important;
+            }
+
+            #day-view-list-parent .scrollbar-indicator-container.mode-fixed {
+                position: absolute;
+                z-index: 5;
+                left: calc(100% + 2px);
+                right: auto;
+            }
+        }
+
+        #day-view-list:focus-visible {
+            outline: 2px solid var(--accent, #06b6d4);
+            outline-offset: 2px;
+        }
+
         /* --- GLOBAL BUTTONS --- */
         .btn {
             padding: 10px 20px;
@@ -500,7 +502,7 @@
             font-weight: 700;
             font-size: 0.95rem;
             cursor: pointer;
-            transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+            transition: background-color 0.2s cubic-bezier(0.4, 0, 0.2, 1), border-color 0.2s cubic-bezier(0.4, 0, 0.2, 1), color 0.2s cubic-bezier(0.4, 0, 0.2, 1), box-shadow 0.2s cubic-bezier(0.4, 0, 0.2, 1), transform 0.2s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.2s cubic-bezier(0.4, 0, 0.2, 1);
             border: none;
             font-family: inherit;
             display: inline-flex;
@@ -530,6 +532,12 @@
             background: #334155;
         }
 
+        .lazy-module-retry {
+            min-inline-size: 44px;
+            min-block-size: 44px;
+            margin-block-start: 8px;
+        }
+
         /* --- GLOBAL NAVIGATION TABS --- */
         .nav-tabs {
             display: flex;
@@ -555,7 +563,7 @@
             white-space: nowrap;
             flex-shrink: 0;
             cursor: pointer;
-            transition: all 0.2s;
+            transition: background-color 0.2s, border-color 0.2s, color 0.2s, box-shadow 0.2s, transform 0.2s, opacity 0.2s;
             display: flex;
             align-items: center;
             gap: 8px;
@@ -615,7 +623,7 @@
             border-radius: 10px;
             font-size: 0.95rem;
             outline: none;
-            transition: all 0.2s;
+            transition: background-color 0.2s, border-color 0.2s, color 0.2s, box-shadow 0.2s;
             font-weight: 500;
         }
 
@@ -675,7 +683,7 @@
             border: 1px solid #334155;
             border-radius: 10px;
             cursor: pointer;
-            transition: all 0.2s ease;
+            transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease, opacity 0.2s ease;
             text-align: left;
             width: 100%;
             color: inherit;
@@ -823,7 +831,7 @@
             font-size: 0.85rem;
             font-weight: 600;
             cursor: pointer;
-            transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+            transition: background-color 0.2s cubic-bezier(0.4, 0, 0.2, 1), border-color 0.2s cubic-bezier(0.4, 0, 0.2, 1), color 0.2s cubic-bezier(0.4, 0, 0.2, 1), box-shadow 0.2s cubic-bezier(0.4, 0, 0.2, 1), transform 0.2s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.2s cubic-bezier(0.4, 0, 0.2, 1);
             box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06);
             height: 44px;
             /* Igual altura que .holiday-control y .stepper-container */
@@ -865,7 +873,7 @@
             font-weight: 600;
             border-radius: 8px;
             cursor: pointer;
-            transition: all 200ms ease;
+            transition: background-color 200ms ease, border-color 200ms ease, color 200ms ease, box-shadow 200ms ease, transform 200ms ease, opacity 200ms ease;
             white-space: nowrap;
         }
 
@@ -885,7 +893,7 @@
             font-size: 0.875rem;
             font-weight: 600;
             cursor: pointer;
-            transition: all 200ms ease;
+            transition: background-color 200ms ease, border-color 200ms ease, color 200ms ease, box-shadow 200ms ease, transform 200ms ease, opacity 200ms ease;
             white-space: nowrap;
             display: flex;
             align-items: center;
@@ -916,7 +924,7 @@
             border: 1px solid #334155;
             cursor: pointer;
             user-select: none;
-            transition: all 200ms cubic-bezier(0.4, 0, 0.2, 1);
+            transition: background-color 200ms cubic-bezier(0.4, 0, 0.2, 1), border-color 200ms cubic-bezier(0.4, 0, 0.2, 1), color 200ms cubic-bezier(0.4, 0, 0.2, 1), box-shadow 200ms cubic-bezier(0.4, 0, 0.2, 1);
             min-height: 44px;
             flex: 1;
             justify-content: space-between;
@@ -938,7 +946,7 @@
             background: #0f172a;
             border-radius: 20px;
             position: relative;
-            transition: all 300ms cubic-bezier(0.4, 0, 0.2, 1);
+            transition: background-color 300ms cubic-bezier(0.4, 0, 0.2, 1), box-shadow 300ms cubic-bezier(0.4, 0, 0.2, 1), border-color 300ms cubic-bezier(0.4, 0, 0.2, 1);
             border: 1.5px solid #334155;
         }
 
@@ -955,7 +963,7 @@
             position: absolute;
             top: 1.5px;
             left: 2px;
-            transition: all 300ms cubic-bezier(0.4, 0, 0.2, 1);
+            transition: transform 300ms cubic-bezier(0.4, 0, 0.2, 1), background-color 300ms cubic-bezier(0.4, 0, 0.2, 1), box-shadow 300ms cubic-bezier(0.4, 0, 0.2, 1);
             box-shadow: 0 2px 4px rgba(0, 0, 0, 0.3);
         }
 
@@ -995,7 +1003,7 @@
             gap: 8px;
             opacity: 0;
             pointer-events: none;
-            transition: all 0.5s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+            transition: none;
         }
 
         .attendance-floating-date {
@@ -1042,7 +1050,7 @@
             background: rgba(15, 23, 42, 0.9);
             border-color: rgba(6, 182, 212, 0.6);
             box-shadow: 0 -12px 48px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(6, 182, 212, 0.2);
-            transition: all 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275), bottom 0.3s ease;
+            transition: opacity 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275), transform 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275), width 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275), max-width 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275), padding 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275), bottom 0.3s ease;
         }
 
         /* 🆕 Barra Fija Inferior (Modo Semanal Legacy) */
@@ -1129,7 +1137,7 @@
             z-index: 1000;
             opacity: 0;
             pointer-events: none;
-            transition: all 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+            transition: opacity 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275), transform 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275), background-color 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275), box-shadow 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275), bottom 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275);
             box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5), inset 0 1px 1px rgba(255, 255, 255, 0.05);
         }
 
@@ -1251,7 +1259,7 @@
             font-size: 0.875rem;
             cursor: pointer;
             border: 1px solid #334155;
-            transition: all 0.2s;
+            transition: background-color 0.2s, border-color 0.2s, color 0.2s, box-shadow 0.2s, transform 0.2s, opacity 0.2s;
         }
 
         .date-picker-day:hover:not(.disabled):not(.other-month) {
@@ -1380,7 +1388,7 @@
             border-radius: 8px;
             background: #1e293b;
             cursor: pointer;
-            transition: all 0.2s;
+            transition: background-color 0.2s, border-color 0.2s, color 0.2s, box-shadow 0.2s, transform 0.2s, opacity 0.2s;
             border: 2px solid transparent;
             min-width: 0;
             /* Permite que se comprima */
@@ -1483,7 +1491,7 @@
         }
 
         .employee-number {
-            font-family: monospace;
+            font-family: var(--font-mono);
             font-size: 0.7rem;
             color: #06b6d4;
             font-weight: 700;
@@ -1550,7 +1558,7 @@
             font-weight: 600;
             color: #94a3b8;
             cursor: pointer;
-            transition: all 0.2s;
+            transition: background-color 0.2s, border-color 0.2s, color 0.2s, box-shadow 0.2s, transform 0.2s, opacity 0.2s;
             display: inline-flex;
             align-items: center;
             gap: 4px;
@@ -1602,7 +1610,7 @@
             height: 56px;
             flex-shrink: 0;
             cursor: pointer;
-            transition: all 0.2s;
+            transition: background-color 0.2s, border-color 0.2s, color 0.2s, box-shadow 0.2s, transform 0.2s, opacity 0.2s;
             display: flex;
             align-items: center;
             justify-content: center;
@@ -1636,7 +1644,7 @@
             align-items: center;
             justify-content: center;
             font-size: 2rem;
-            transition: all 0.2s;
+            transition: background-color 0.2s, border-color 0.2s, color 0.2s, box-shadow 0.2s, transform 0.2s, opacity 0.2s;
             /* ⚡ FIX: Remover transform que causaba desplazamiento */
         }
 
@@ -1740,7 +1748,7 @@
             border-radius: 8px;
             background: #1e293b;
             border: 2px solid #334155;
-            transition: all 0.2s;
+            transition: background-color 0.2s, border-color 0.2s, color 0.2s, box-shadow 0.2s, transform 0.2s, opacity 0.2s;
             cursor: pointer;
         }
 
@@ -1781,7 +1789,7 @@
             font-weight: 700;
             padding: 2px 6px;
             border-radius: 4px;
-            font-family: monospace;
+            font-family: var(--font-mono);
         }
 
         /* Floating Employee Detail Card */
@@ -2237,7 +2245,7 @@
             flex-shrink: 0;
             color: #06b6d4;
             font-size: 1.25rem;
-            transition: all 0.2s;
+            transition: background-color 0.2s, border-color 0.2s, color 0.2s, box-shadow 0.2s, transform 0.2s, opacity 0.2s;
         }
 
         .calendar-nav-btn:hover {
@@ -2277,7 +2285,7 @@
             border: 2px solid #334155;
             font-size: 0.75rem;
             position: relative;
-            transition: all 0.2s;
+            transition: background-color 0.2s, border-color 0.2s, color 0.2s, box-shadow 0.2s, transform 0.2s, opacity 0.2s;
         }
 
         /* 💰 Refuerzo para Período de Pago en Card Flotante */
@@ -2350,7 +2358,7 @@
             padding: 10px 8px;
             border-radius: 12px;
             text-align: center;
-            transition: all 0.2s;
+            transition: background-color 0.2s, border-color 0.2s, color 0.2s, box-shadow 0.2s, transform 0.2s, opacity 0.2s;
         }
 
         .stat-mini:hover {
@@ -2603,7 +2611,7 @@
             align-items: center;
             justify-content: center;
             font-size: 1.1rem;
-            transition: all 0.2s;
+            transition: background-color 0.2s, border-color 0.2s, color 0.2s, box-shadow 0.2s, transform 0.2s, opacity 0.2s;
         }
 
         .week-position-toggles {
@@ -2620,7 +2628,7 @@
             font-size: 0.6rem;
             color: #94a3b8;
             cursor: pointer;
-            transition: all 0.2s;
+            transition: background-color 0.2s, border-color 0.2s, color 0.2s, box-shadow 0.2s, transform 0.2s, opacity 0.2s;
         }
 
         .week-position-toggle:hover {
@@ -2669,7 +2677,7 @@
             color: #f1f5f9;
             font-size: 0.95rem;
             cursor: pointer;
-            transition: all 0.2s;
+            transition: background-color 0.2s, border-color 0.2s, color 0.2s, box-shadow 0.2s, transform 0.2s, opacity 0.2s;
         }
 
         .context-menu-item:last-child {
@@ -2797,7 +2805,7 @@
 
         .info-value {
             color: #06b6d4;
-            font-family: monospace;
+            font-family: var(--font-mono);
             font-weight: 700;
         }
 
@@ -2872,7 +2880,7 @@
             font-weight: 600;
             cursor: pointer;
             border: none;
-            transition: all 0.2s;
+            transition: background-color 0.2s, border-color 0.2s, color 0.2s, box-shadow 0.2s, transform 0.2s, opacity 0.2s;
         }
 
         .btn-secondary {
@@ -3023,7 +3031,7 @@
             border-radius: 8px;
             font-weight: 600;
             cursor: pointer;
-            transition: all 0.2s;
+            transition: background-color 0.2s, border-color 0.2s, color 0.2s, box-shadow 0.2s, transform 0.2s, opacity 0.2s;
             font-size: 0.875rem;
         }
 
@@ -3200,7 +3208,7 @@
             pointer-events: all;
             margin-bottom: 0;
             position: absolute;
-            transition: all 0.5s cubic-bezier(0.34, 1.56, 0.64, 1);
+            transition: opacity 0.5s cubic-bezier(0.34, 1.56, 0.64, 1), transform 0.5s cubic-bezier(0.34, 1.56, 0.64, 1), max-height 0.5s cubic-bezier(0.34, 1.56, 0.64, 1), margin 0.5s cubic-bezier(0.34, 1.56, 0.64, 1);
             will-change: transform, opacity;
             /* Simplificado will-change */
             contain: content;
@@ -3332,7 +3340,7 @@
             justify-content: center;
             border-radius: 50%;
             cursor: pointer;
-            transition: all 0.2s;
+            transition: background-color 0.2s, border-color 0.2s, color 0.2s, box-shadow 0.2s, transform 0.2s, opacity 0.2s;
             flex-shrink: 0;
         }
 
@@ -3364,7 +3372,7 @@
             border-radius: 999px;
             cursor: pointer;
             white-space: nowrap;
-            transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+            transition: background-color 0.25s cubic-bezier(0.4, 0, 0.2, 1), border-color 0.25s cubic-bezier(0.4, 0, 0.2, 1), color 0.25s cubic-bezier(0.4, 0, 0.2, 1), box-shadow 0.25s cubic-bezier(0.4, 0, 0.2, 1), transform 0.25s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.25s cubic-bezier(0.4, 0, 0.2, 1);
             flex-shrink: 0;
             outline: none;
         }
@@ -3973,7 +3981,7 @@
             align-items: center;
             justify-content: center;
             border-radius: 8px;
-            transition: all 0.2s;
+            transition: background-color 0.2s, border-color 0.2s, color 0.2s, box-shadow 0.2s, transform 0.2s, opacity 0.2s;
             line-height: 1;
         }
 
@@ -4022,7 +4030,7 @@
             font-size: 0.875rem;
             font-weight: 600;
             cursor: pointer;
-            transition: all 0.2s;
+            transition: background-color 0.2s, border-color 0.2s, color 0.2s, box-shadow 0.2s, transform 0.2s, opacity 0.2s;
             font-family: inherit;
         }
 
@@ -4080,13 +4088,13 @@
         .modal-visible {
             opacity: 1;
             transform: scale(1) translateY(0);
-            transition: all 0.6s cubic-bezier(0.34, 1.56, 0.64, 1);
+            transition: opacity 0.6s cubic-bezier(0.34, 1.56, 0.64, 1), transform 0.6s cubic-bezier(0.34, 1.56, 0.64, 1);
         }
 
         .modal-exit {
             opacity: 0;
             transform: scale(0.9) translateY(20px);
-            transition: all 0.6s ease-out;
+            transition: opacity 0.6s ease-out, transform 0.6s ease-out;
         }
 
         /* ============================================ */
@@ -4095,64 +4103,58 @@
 
         .modal-drawer {
             position: absolute;
-            top: 0;
-            bottom: 0;
-            height: 100vh;
+            inset-block: 0;
+            min-height: 0;
+            max-height: none;
             border-radius: 0;
+            z-index: 1;
             box-shadow: -10px 0 30px rgba(0, 0, 0, 0.5);
-            max-height: 100vh;
+            transition: transform 280ms cubic-bezier(.22, .61, .36, 1);
         }
 
         .modal-drawer-right {
             right: 0;
             width: 450px;
-            max-width: 100vw;
+            max-width: 100%;
             border-left: 1px solid rgba(255, 255, 255, 0.1);
         }
 
         .drawer-overlay {
-            background: rgba(15, 23, 42, 0.4);
-            backdrop-filter: blur(8px);
-            -webkit-backdrop-filter: blur(8px);
+            overflow: clip;
+            background: transparent;
+            backdrop-filter: none;
             justify-content: flex-end;
-            /* Alinear container a la derecha */
             padding: 0;
-            /* Sin padding para que el drawer pegue al borde */
         }
 
-        /* Animaciones para Drawer (Slide de Derecha) */
-        .drawer-enter {
-            transform: translateX(100%);
-            opacity: 1;
+        .drawer-overlay.modal-backdrop::before {
+            content: "";
+            position: absolute;
+            inset: 0;
+            background: rgba(3, 8, 20, .62);
+            opacity: 0;
+            pointer-events: none;
+            transition: opacity 200ms ease-out;
         }
 
-        .drawer-visible {
-            transform: translateX(0);
-            opacity: 1;
-            transition: transform 0.4s cubic-bezier(0.16, 1, 0.3, 1);
-        }
+        .drawer-overlay:has(.drawer-visible)::before { opacity: 1; }
+        .drawer-enter, .drawer-exit { transform: translate3d(100%, 0, 0); }
+        .drawer-visible { transform: translate3d(0, 0, 0); }
+        .modal-drawer.drawer-exit { transition-duration: 210ms; }
 
-        .drawer-exit {
-            transform: translateX(100%);
-            opacity: 1;
-            transition: transform 0.3s ease-in;
-        }
-
-        /* Estilo Interno del Drawer */
-        .modal-drawer .modal-header {
-            background: rgba(30, 41, 59, 0.5);
-            backdrop-filter: blur(4px);
-            position: sticky;
-            top: 0;
-            z-index: 10;
-        }
-
+        .modal-drawer .modal-header,
         .modal-drawer .modal-footer {
-            background: rgba(30, 41, 59, 0.5);
-            backdrop-filter: blur(4px);
-            position: sticky;
-            bottom: 0;
-            z-index: 10;
+            flex-shrink: 0;
+            background: #192436;
+        }
+
+        .modal-drawer .modal-body {
+            min-height: 0;
+            overscroll-behavior: contain;
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+            .modal-drawer, .drawer-overlay.modal-backdrop::before { transition: none; }
         }
 
         /* Responsive para Drawer */
@@ -4259,7 +4261,7 @@
             border-radius: 8px;
             color: #f1f5f9;
             font-size: 0.875rem;
-            transition: all 0.2s;
+            transition: background-color 0.2s, border-color 0.2s, color 0.2s, box-shadow 0.2s;
         }
 
         .form-input:focus {
@@ -4362,7 +4364,7 @@
             display: flex;
             align-items: center;
             justify-content: center;
-            transition: all 0.2s;
+            transition: background-color 0.2s, border-color 0.2s, color 0.2s, box-shadow 0.2s, transform 0.2s, opacity 0.2s;
         }
         
         .calendar-nav:hover {
@@ -4401,7 +4403,7 @@
             cursor: pointer;
             color: #f1f5f9;
             font-weight: 500;
-            transition: all 0.2s;
+            transition: background-color 0.2s, border-color 0.2s, color 0.2s, box-shadow 0.2s, transform 0.2s, opacity 0.2s;
             border: 1px solid transparent;
         }
 
@@ -4439,7 +4441,7 @@
             display: flex;
             align-items: center;
             gap: 16px;
-            transition: all 0.2s;
+            transition: background-color 0.2s, border-color 0.2s, color 0.2s, box-shadow 0.2s, transform 0.2s, opacity 0.2s;
         }
 
         .stat-card:hover {
@@ -4512,7 +4514,7 @@
             border-radius: 8px;
             color: #f1f5f9;
             font-size: 0.875rem;
-            transition: all 0.2s;
+            transition: background-color 0.2s, border-color 0.2s, color 0.2s, box-shadow 0.2s;
         }
 
         .search-input:focus {
@@ -5239,7 +5241,7 @@
             cursor: pointer;
             font-family: inherit;
             letter-spacing: 0.5px;
-            transition: all 0.15s;
+            transition: background-color 0.15s, border-color 0.15s, color 0.15s, box-shadow 0.15s, transform 0.15s, opacity 0.15s;
             flex-shrink: 0;
         }
 
@@ -5264,7 +5266,7 @@
             display: flex;
             align-items: center;
             justify-content: center;
-            transition: all 0.15s;
+            transition: background-color 0.15s, border-color 0.15s, color 0.15s, box-shadow 0.15s, transform 0.15s, opacity 0.15s;
             flex-shrink: 0;
         }
 
@@ -5346,7 +5348,7 @@
             cursor: pointer;
             padding: 4px 12px;
             border-radius: 8px;
-            transition: all 0.2s;
+            transition: background-color 0.2s, border-color 0.2s, color 0.2s, box-shadow 0.2s, transform 0.2s, opacity 0.2s;
             text-transform: capitalize;
         }
 
@@ -5366,7 +5368,7 @@
             align-items: center;
             justify-content: center;
             cursor: pointer;
-            transition: all 0.2s;
+            transition: background-color 0.2s, border-color 0.2s, color 0.2s, box-shadow 0.2s, transform 0.2s, opacity 0.2s;
         }
 
         .calendar-nav:hover {
@@ -5412,7 +5414,7 @@
             color: #f1f5f9;
             border-radius: 8px;
             cursor: pointer;
-            transition: all 0.2s;
+            transition: background-color 0.2s, border-color 0.2s, color 0.2s, box-shadow 0.2s, transform 0.2s, opacity 0.2s;
             position: relative;
             border: 1px solid transparent;
         }
@@ -5431,7 +5433,7 @@
 
         .calendar-day-today {
             background: #10b981 !important;
-            color: #ffffff !important;
+            color: #0f172a !important;
             border-color: #10b981 !important;
             font-weight: 800;
         }
@@ -5488,7 +5490,7 @@
             font-size: 0.75rem;
             font-weight: 700;
             cursor: pointer;
-            transition: all 0.2s;
+            transition: background-color 0.2s, border-color 0.2s, color 0.2s, box-shadow 0.2s, transform 0.2s, opacity 0.2s;
         }
 
         .btn-today:hover {
@@ -5515,7 +5517,7 @@
             font-weight: 600;
             color: #f1f5f9;
             cursor: pointer;
-            transition: all 0.2s;
+            transition: background-color 0.2s, border-color 0.2s, color 0.2s, box-shadow 0.2s, transform 0.2s, opacity 0.2s;
         }
 
         .jumper-item:hover {
@@ -5576,7 +5578,7 @@
             align-items: center;
             justify-content: center;
             position: relative;
-            transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+            transition: background-color 0.2s cubic-bezier(0.4, 0, 0.2, 1), border-color 0.2s cubic-bezier(0.4, 0, 0.2, 1), color 0.2s cubic-bezier(0.4, 0, 0.2, 1), box-shadow 0.2s cubic-bezier(0.4, 0, 0.2, 1), transform 0.2s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.2s cubic-bezier(0.4, 0, 0.2, 1);
             cursor: pointer;
         }
 
@@ -5770,7 +5772,7 @@
 
         /* 💡 Botón de ayuda contextual (HelpTooltip) */
         .help-tooltip-btn {
-            transition: all 0.15s ease;
+            transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease, opacity 0.15s ease;
         }
         .help-tooltip-btn:hover {
             background: rgba(6, 182, 212, 0.2) !important;
@@ -5990,7 +5992,7 @@
     font-weight: 600;
     font-size: 0.825rem;
     font-family: inherit;
-    transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+    transition: background-color 0.2s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.2s cubic-bezier(0.16, 1, 0.3, 1), color 0.2s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.2s cubic-bezier(0.16, 1, 0.3, 1), transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.2s cubic-bezier(0.16, 1, 0.3, 1);
     box-shadow: 0 2px 8px rgba(16, 185, 129, 0.14);
     white-space: nowrap;
     flex-shrink: 0;
@@ -6079,7 +6081,7 @@
     border: 1px solid var(--border);
     color: var(--text-dim);
     cursor: pointer;
-    transition: all 0.16s ease;
+    transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease, opacity 0.16s ease;
     white-space: nowrap;
     text-decoration: none;
     box-sizing: border-box;
@@ -6259,10 +6261,10 @@
     border: 1px solid var(--border);
     color: var(--text-dim);
     font-size: 0.74rem;
-    font-family: 'IBM Plex Mono', monospace;
+    font-family: var(--font-mono);
     font-weight: 600;
     animation: popIn 0.35s cubic-bezier(0.16, 1, 0.3, 1) both;
-    transition: all 0.2s ease;
+    transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease, opacity 0.2s ease;
 }
 
 .report-section-chevron {
@@ -6323,7 +6325,7 @@
 
 .report-kpi-value {
     color: var(--text);
-    font-family: 'IBM Plex Mono', monospace;
+    font-family: var(--font-mono);
     font-weight: 700;
     font-size: 0.82rem;
 }
@@ -6379,7 +6381,7 @@
 .report-dashboard-kpi-num {
     font-size: 1.6rem;
     font-weight: 700;
-    font-family: 'IBM Plex Mono', monospace;
+    font-family: var(--font-mono);
     color: var(--text);
     line-height: 1.1;
 }
@@ -6409,4 +6411,96 @@
     }
 }
 
+/* REQ-R2B-01: interaction formerly declared on the markup. */
+.hover-dark-overlay:hover {
+    background: rgba(0,0,0,0.4) !important;
+}
 
+/* REQ-R2B-01: interaction formerly declared on the markup. */
+.hover-danger-fill:hover {
+    background: #ef4444 !important;
+    color: #fff !important;
+}
+
+/* REQ-R2B-01: interaction formerly declared on the markup. */
+.hover-accent-panel:hover {
+    border-color: #06b6d4 !important;
+    background: rgba(6, 182, 212, 0.1) !important;
+}
+
+/* REQ-R2B-01: interaction formerly declared on the markup. */
+.hover-scale-up:hover {
+    transform: scale(1.05) !important;
+}
+
+/* REQ-R2B-01: interaction formerly declared on the markup. */
+.hover-amber-lift:hover {
+    transform: translateY(-2px) !important;
+    box-shadow: 0 4px 12px rgba(245, 158, 11, 0.3) !important;
+}
+
+/* REQ-R2B-01: interaction formerly declared on the markup. */
+.hover-danger-solid:hover {
+    background: #dc2626 !important;
+}
+
+/* REQ-R2B-02: interaction formerly declared on the markup. */
+.hover-loan-picker:hover {
+    background: #0f172a !important;
+}
+
+/* REQ-R2B-02: interaction formerly declared on the markup. */
+.hover-loan-highlight:hover {
+    border-color: rgb(16, 185, 115) !important;
+    opacity: 1 !important;
+}
+
+/* REQ-R2B-02: interaction formerly declared on the markup. */
+.hover-muted-border:hover {
+    border-color: #94a3b8 !important;
+}
+
+/* REQ-R2B-01: interaction formerly declared on the markup. */
+.hover-accent-border:hover {
+    border-color: #06b6d4 !important;
+}
+
+/* REQ-R2B-01: interaction formerly declared on the markup. */
+.hover-export-dismiss:hover {
+    background: #334155 !important;
+    color: #f1f5f9 !important;
+}
+
+/* REQ-R2B-01: interaction formerly declared on the markup. */
+.hover-slate-panel:hover {
+    background: #334155 !important;
+}
+
+/* REQ-R2B-01: interaction formerly declared on the markup. */
+.hover-success-border:hover {
+    border-color: #10b981 !important;
+}
+
+/* REQ-R2C-03: interaction formerly declared on the markup. */
+.hover-calendar-day:hover {
+    transform: scale(1.05) !important;
+    box-shadow: 0 4px 12px rgba(0,0,0,0.3) !important;
+}
+
+/* REQ-R2C-03: interaction formerly declared on the markup. */
+.hover-holiday-panel:hover {
+    border-color: #06b6d4 !important;
+    background: #334155 !important;
+}
+
+/* REQ-R2C-03: interaction formerly declared on the markup. */
+.hover-profile-action:hover {
+    background: rgba(6,182,212,0.15) !important;
+    border-color: rgba(6,182,212,0.3) !important;
+}
+
+/* REQ-R2C-03: interaction formerly declared on the markup. */
+.hover-profile-card:hover {
+    background: #1a2332 !important;
+}
+}

@@ -1,0 +1,81 @@
+import { getLocalOwnerUid } from './LocalDataOwner.js';
+
+// La identidad de los datos de esta pestaña queda fijada hasta validar otro login.
+// Leer localStorage para reasignarla en cada escritura mezclaría pestañas.
+let readSession;
+let datasetUid = null;
+let admitted = null;
+let interrupted = null;
+let explicitLogout = false;
+let datasetGeneration = 0;
+
+// Una reconexión del mismo usuario conserva el vuelo. A → B → A lo invalida.
+export function captureOutboxDataset() {
+    const generation = datasetGeneration;
+    const owner = datasetUid;
+    return () => generation === datasetGeneration && owner === datasetUid
+        && (!readSession || (!!owner && owner === getLocalOwnerUid() && !explicitLogout
+            && (!readSession() || readSession() === owner)));
+}
+
+export function markExplicitLogout(value) {
+    if (value) datasetGeneration++;
+    explicitLogout = value;
+}
+
+export function canQueueInterruptedDaily() {
+    return !!interrupted && !explicitLogout && !readSession?.()
+        && interrupted === datasetUid && interrupted === getLocalOwnerUid();
+}
+
+export function bindAuthOwner(readUid) {
+    interrupted = null;
+    explicitLogout = false;
+    datasetGeneration++;
+    readSession = readUid;
+    datasetUid = getLocalOwnerUid();
+    admitted = null;
+}
+
+export function pauseOwner() {
+    const uid = readSession?.();
+    if (uid && uid !== datasetUid) datasetGeneration++;
+    interrupted = uid || explicitLogout ? null : (admitted || interrupted);
+    admitted = null;
+}
+
+export function resumeForOwner(uid) {
+    admitted = null;
+    if (!uid || readSession?.() !== uid || getLocalOwnerUid() !== uid) return false;
+    explicitLogout = false;
+    interrupted = null;
+    if (datasetUid !== uid) datasetGeneration++;
+    admitted = datasetUid = uid;
+    return true;
+}
+
+export function canDrainOwner() {
+    if (!readSession) return true;
+    return !!admitted && admitted === readSession() && admitted === getLocalOwnerUid();
+}
+
+export function ownerStamp() {
+    return readSession ? { ownerUid: datasetUid } : {};
+}
+
+export function belongsToDataset(entry, stamp = ownerStamp()) {
+    if (!readSession) return !entry?.ownerUid;
+    return !!stamp.ownerUid && entry?.ownerUid === stamp.ownerUid;
+}
+
+export function payrollQueueKey(id, stamp) {
+    return readSession ? JSON.stringify(['payroll', stamp.ownerUid, id]) : 'payroll:' + id;
+}
+
+
+// Una operación financiera sin sesión solo puede atribuirse tras una
+// interrupción de una sesión ya verificada en esta pestaña.
+export function financialStamp() {
+    if (!readSession) return {};
+    return {ownerUid: canDrainOwner() || canQueueInterruptedDaily() ? datasetUid : null};
+}

@@ -51,13 +51,14 @@ describe('Voice MVP: extraction contract and local matching', () => {
 });
 
 describe('Voice transport', () => {
-    test('public configuration uses HTTPS and retains the scoped local HTTP exception', () => {
+    test('REQ-R2A-01: public configuration uses HTTPS and CSP excludes the local HTTP endpoint', () => {
         const root = path.resolve(__dirname, '../..');
         const config = fs.readFileSync(path.join(root, 'js/modules/config/Config.js'), 'utf8');
         const headers = fs.readFileSync(path.join(root, '_headers'), 'utf8');
         expect(config).toContain(`VOICE_WEBHOOK_URL: "${VOICE_ENDPOINT}"`);
         expect(isVoiceEndpointAllowed(VOICE_ENDPOINT, 'https://test-sa-voice-mvp.sistema-de-asistencia.pages.dev')).toBe(true);
-        expect(headers).toContain(`connect-src 'self' ${VOICE_DEV_ENDPOINT}`);
+        expect(headers).toMatch(/connect-src[^;]*https:\/\/n8n\.erlin\.do/);
+        expect(headers).not.toContain(VOICE_DEV_ENDPOINT);
     });
     test.each([
         [VOICE_DEV_ENDPOINT, VOICE_DEV_ORIGIN, true],

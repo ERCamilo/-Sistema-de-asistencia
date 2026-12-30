@@ -33,7 +33,6 @@ const FIXED_NOW = 1_750_000_000_000;
 function makeHarness(settingsOverrides = {}) {
     const st = {
         settings: {
-            legacyNavigation: false,
             hideDuplicateAlerts: false,
             weatherEnabled: false,
             scrollTopButton: false,
@@ -56,7 +55,7 @@ function makeHarness(settingsOverrides = {}) {
 testRunner.addSuite("SettingsUI — commitAutoSaveSwitch (auto-save de switches)", {
 
     "cada switch conocido comete su valor en state.settings y dispara el save"() {
-        for (const id of ['legacyNavigation', 'hideDuplicateAlerts', 'weatherEnabled', 'attendancePositionWatermarks', 'voiceMvpEnabled', 'voiceUsePreviousInterest', 'voiceKeepLoanAudio', 'newBottomNav', 'voiceFeedback', 'newReceiptCamera', 'scrollTopButton']) {
+        for (const id of ['hideDuplicateAlerts', 'weatherEnabled', 'attendancePositionWatermarks', 'voiceMvpEnabled', 'voiceUsePreviousInterest', 'voiceKeepLoanAudio', 'voiceFeedback', 'newReceiptCamera', 'scrollTopButton']) {
             const { st, calls, deps } = makeHarness();
             const result = commitAutoSaveSwitch({ id, checked: true, deps });
 
@@ -67,11 +66,11 @@ testRunner.addSuite("SettingsUI — commitAutoSaveSwitch (auto-save de switches)
     },
 
     "también comete el valor false (apagar un switch persiste igual que encenderlo)"() {
-        const { st, calls, deps } = makeHarness({ legacyNavigation: true });
-        const result = commitAutoSaveSwitch({ id: 'legacyNavigation', checked: false, deps });
+        const { st, calls, deps } = makeHarness({ weatherEnabled: true });
+        const result = commitAutoSaveSwitch({ id: 'weatherEnabled', checked: false, deps });
 
         testRunner.assert(result.committed === true, 'apagar debe reportar committed=true');
-        testRunner.assertEquals(st.settings.legacyNavigation, false, 'debe escribir false, no ignorarlo por falsy');
+        testRunner.assertEquals(st.settings.weatherEnabled, false, 'debe escribir false, no ignorarlo por falsy');
         testRunner.assertEquals(calls.save, 1, 'apagar también dispara el save');
     },
 

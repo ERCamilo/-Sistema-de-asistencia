@@ -81,10 +81,10 @@ testRunner.addSuite('BuildVersion — cableado del footer (contrato de fuente)',
             'el footer debe renderizar las dos entradas, sin valores fijos');
     },
 
-    'app.js importa BUILD y formatBuild'() {
-        testRunner.assert(/from '\.\/modules\/config\/BuildInfo\.js'/.test(APP_SRC),
+    'SidebarNav importa BUILD y formatBuild'() {
+        testRunner.assert(/from '\.\.\/\.\.\/config\/BuildInfo\.js'/.test(APP_SRC),
             'debe importar el BUILD generado');
-        testRunner.assert(/from '\.\/modules\/utils\/BuildVersion\.js'/.test(APP_SRC),
+        testRunner.assert(/from '\.\.\/\.\.\/utils\/BuildVersion\.js'/.test(APP_SRC),
             'debe importar el formateador');
     },
 

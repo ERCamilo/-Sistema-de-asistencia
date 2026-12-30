@@ -1,8 +1,14 @@
+import { ensureCss } from './modules/utils/LazyCss.js';
+import { escapeAttr } from './modules/utils/Sanitize.js';
+import './modules/ui/AppDomActions.js';
+import './modules/utils/DelegatedEvents.js'; // REQ-R2A-03
 import { APP_VERSION } from './modules/config/AppVersion.js';
-import { openFirebaseDiagnostics } from './modules/features/diagnostics/FirebaseDiagnosticsPanel.js';
+import { createLazyModule, openLazyModule } from './modules/utils/LazyModule.js';
 import { downloadFirestoreTracking, firestoreTracker } from './modules/services/diagnostics/FirestoreTracking.js';
-import { startAppUpdates } from './modules/ui/AppUpdates.js';
+import { connectHeaderNotices, refreshLoanNotices, refreshNotices } from './modules/ui/HeaderMenus.js';
+import { startAppUpdates, availableReleaseVersion, openAvailableRelease } from './modules/ui/AppUpdates.js';
 import { readPayrollClosuresForBackup, payrollClosureRestoreOptions } from './modules/features/payroll/PayrollClosureBackup.js';
+import { readAttendanceForBackup } from './modules/services/AttendanceBackup.js';
 import { beginFullImportIsolation, endFullImportIsolation, resumeSuspendedSaveOptions, beginLocalDataWipe, isLocalDataWipeInProgress } from './modules/services/PersistenceService.js';
 import { installCrossTabDatasetGuard } from './modules/services/CrossTabDatasetGuard.js';
 import FirebaseService from './modules/services/FirebaseService.js';
@@ -10,8 +16,10 @@ import { saveApplicationData, saveToIndexedDB, loadApplicationData, validateData
 import { hydrateApplicationAndInitializeWeather } from './modules/core/StartupOrchestrator.js';
 import { attendanceSyncTracker } from './modules/services/AttendanceSyncTracker.js';
 import { BatchedSaver, shouldReleaseApplyingFlag } from './modules/utils/BatchedSaver.js';
+import { accountShortcuts } from './modules/ui/HeaderMenus.js';
 import { Header } from './modules/ui/Header.js';
-import { syncBackToTop } from './modules/ui/BackToTop.js';
+import { syncBackToTop, getAttendanceScrollOffset, scrollAttendanceToTop } from './modules/ui/BackToTop.js';
+import { DOMDiff } from './modules/utils/DOMDiff.js';
 import { debug } from './modules/utils/Debug.js';
 
 // debug está disponible globalmente (window.debug) — usar `debug.enable()` desde
@@ -24,15 +32,14 @@ import {
 } from './modules/core/AppState.js';
 
 import {
-    DayView, WeekView, StatsGrid, Legend, PositionFilters, SearchBar,
-    EmployeeRow, EmployeeRowCompact, WeekRow, WeekViewTotalsRow, renderSkeleton,
-    DateControls, DateControlsCompact, getDayHours, getCheckColor, getFilteredEmployeesForDay,
-    shouldShowCompactDayControls,
-    getEffectiveAttendanceDetailEmployeeId, usesAttendanceDetailPanel, AttendanceDetailAvatar, getPeriodViewDates
+    DayView, WeekView, StatsGrid, Legend, PositionFilters, SearchBar, AttendanceBulkActions,
+    WeekViewTotalsRow, updateWeekCell, updateDayCheckControl, renderSkeleton,
+    DateControls, DateControlsCompact, getDayHours, getFilteredEmployeesForDay,
+    shouldShowCompactDayControls, revealVirtualAttendanceEmployee,
+    usesAttendanceDetailPanel, getPeriodViewDates
 } from './modules/ui/AttendanceUI.js';
 import { CalendarView } from './modules/ui/components/CalendarView.js';
 import {
-    AttendanceDetailCalendar,
     normalizeAttendanceDetailCalendarView
 } from './modules/ui/components/AttendanceDetailCalendar.js';
 import { RestoreUI } from './modules/ui/RestoreUI.js';
@@ -51,34 +58,49 @@ import { PettyCashStore } from './modules/features/pettycash/PettyCashStore.js';
 import { initProjectsInfrastructure } from './modules/features/projects/ProjectsBoot.js';
 import { stopProjectCatalogLiveSync } from './modules/features/projects/ProjectCatalogSync.js';
 import { getActivePayrollSettings, getActiveDayHours } from './modules/features/payroll/ActivePayrollSettings.js';
-import { computeAttendanceDetailEarnings, resolveAttendanceDetailRange } from './modules/features/attendance/AttendanceDetailEarnings.js';
+import { resolveAttendanceDetailRange } from './modules/features/attendance/AttendanceDetailEarnings.js';
 import { absorbIncomingMergeMarkers, persistDuplicateResolution } from './modules/features/employees/EmployeeDuplicateService.js';
 import { resetEntityScope, getScopedSidebarCounters } from './modules/features/projects/EntityProjectScope.js';
+import { canDrainOwner } from './modules/services/OutboxOwner.js';
+import { reviewLegacy, recoverDay } from './modules/services/LegacyAttendanceRecovery.js';
+import { legacySession } from './modules/services/LegacyAttendanceSession.js';
+import { retryFeedback } from './modules/services/SaveOutcomeNotifier.js';
+import { refreshQueueView } from './modules/services/SyncQueueView.js';
 import { MainSyncStore } from './modules/services/MainSyncStore.js';
 import { PayrollClosureLiveSync } from './modules/features/payroll/PayrollClosureLiveSync.js';
 import { startPayrollLiveSyncAfterOutboxDrain } from './modules/features/payroll/PayrollClosureLiveSyncStartup.js';
 import { createAuthStartupGuard, runAuthStartupAfterDrain } from './modules/services/AuthStartupGuard.js';
 import { projectContext, peekEntityScope } from './modules/features/projects/ProjectContext.js';
 import { projectStore } from './modules/features/projects/ProjectStore.js';
-import { auth, onAuthStateChanged as subscribeVoiceSession } from './modules/data/firebase.js';
+import { auth, onAuthStateChanged as subscribeAuthSession } from './modules/data/firebase.js';
 import { installSaProductionTurn } from './modules/features/p2p/SaProductionTurn.js';
-import { VoiceNameEnrollmentUI } from './modules/features/voice/VoiceNameEnrollmentUI.js';
+import { createVoiceBridge } from './modules/features/voice/VoiceBootBridge.js';
 import { NfcIntegration } from './modules/features/nfc/NfcIntegration.js';
-import { VoiceMvpUI } from './modules/features/voice/VoiceUI.js';
-import { VoiceSettingsUI } from './modules/features/voice/VoiceSettingsUI.js';
 import { captureVoiceRetentionUpgradeContext, createVoiceRetentionUpgradePrompt, defaultCanShowVoiceRetentionPrompt } from './modules/features/voice/VoiceRetentionUpgradePrompt.js';
-import { isDeveloperMode } from './modules/ui/settings/DeveloperMode.js';
+import { allowsRevisionesCrossProject, isDeveloperMode } from './modules/ui/settings/DeveloperMode.js';
 import { openVoiceAttendanceEmployee } from './modules/features/voice/VoiceAttendanceNavigation.js';
 import { getTotalDue as voiceLoanTotal, generateInstallmentSchedule as voiceLoanSchedule, validateLoanInput as validateVoiceLoan, round2 as roundVoiceMoney } from './modules/features/loans/LoansService.js';
 import { getAccountSummary as voiceAccountSummary } from './modules/features/loans/LoanAccount.js';
-import { selectLoansEmployee as selectVoiceLoansEmployee } from './modules/features/loans/LoansController.js';
-import { openVoiceAccountPaymentDraft, registerNewAccountLoan, laUseClassicView, laSetTab } from './modules/features/loans/LoanAccountController.js';
+import { selectLoansEmployee as selectVoiceLoansEmployee } from './modules/features/loans/LoansSelection.js';
+import { openPortfolioNotice, openVoiceAccountPaymentDraft, registerNewAccountLoan, laUseClassicView, laSetTab } from './modules/features/loans/LoanAccountController.js';
 import { getAccountPayPeriods } from './modules/features/loans/LoanAccountView.js';
 import { previousVoiceInterest } from './modules/features/voice/VoiceLoanDraft.js';
 import { _payrollClosureRepositoryInternals } from './modules/features/payroll/PayrollClosureRepository.js';
 import { sanitizePettyCashForSnapshot, preparePettyCashBackupForRestore } from './modules/services/SnapshotSanitizer.js';
 import { sanitizeExportConfig } from './modules/services/ExportConfigSanitizer.js';
 import { buildProjectBackupManifest, diagnoseProjectBackup } from './modules/services/ProjectBackupManifest.js';
+import {
+    buildUnifiedBackupSnapshot,
+    formatUnifiedBackupFilename,
+    createBackupBlob,
+    evaluatePettyCashExportWarning,
+    resolvePettyCashBackupChoice,
+    prefersUncompressedBackup,
+    prefersDeduplicatedBackup,
+    BackupIncompleteError
+} from './modules/services/UnifiedBackupBuilder.js';
+import { decodeBackupFileBytes } from './modules/services/SnapshotCodec.js';
+import { parsePortableBackup } from './modules/services/PortableBackupCodec.js';
 import { EmployeesLiveSync } from './modules/services/EmployeesLiveSync.js';
 import { handleRemoteSettings } from './modules/services/SettingsLiveSync.js';
 import { mergeIncomingEmployees } from './modules/services/EmployeesIncomingMerge.js';
@@ -121,7 +143,7 @@ import { debounce, renderInChunks, perfMonitor } from './modules/utils/Performan
 // ============================================
 import { Notification, NotificationSystem } from './modules/components/Notification.js';
 import { Modal } from './modules/components/Modal.js';
-import { MiniAttendanceImportModal } from './modules/ui/modals/MiniAttendanceImportModal.js';
+import { assertRevisionesWriteScope, assertRevisionesForcePayrollOpen, revisionesForceMatches } from './modules/features/attendance/RevisionesExcelImport.js';
 import {
     buildDefaultMiniAttendanceAliasScope,
     miniAttendanceAliasStore
@@ -133,7 +155,8 @@ import { Employee } from './modules/features/employees/Employee.js';
 import { Position } from './modules/features/employees/Position.js';
 import { Leader } from './modules/features/employees/Leader.js';
 import { Attendance } from './modules/features/attendance/Attendance.js';
-import { stampAttendanceWrite as stampBaseAttendanceWrite, attendanceNoteFields, tombstoneAttendanceWrite } from './modules/features/attendance/AttendanceRecordWriter.js';
+import { stampAttendanceWrite as stampBaseAttendanceWrite, attendanceNoteFields, tombstoneAttendanceWrite as tombstoneBaseAttendanceWrite, restoreAttendanceWrite } from './modules/features/attendance/AttendanceRecordWriter.js';
+import { configureSaAuditIdentity, stageSaAudit, clearSaAuditCandidates } from './modules/features/audit/SaMutationAudit.js';
 import {
     buildBulkUndoPlan,
     buildClearVisibleAttendancePlan,
@@ -143,12 +166,17 @@ import { mergeAttendanceRecords } from './modules/features/attendance/Attendance
 import { entityInScope, getEntityScope } from './modules/features/projects/ProjectContext.js';
 import { isProjectsEnabled } from './modules/config/FeatureFlags.js';
 import { assertTandaBBlockedWhenScoped } from './modules/config/TandaBGate.js';
+import {
+    captureAttendanceUndo, invalidateAttendanceUndoSession, restoreAttendanceSnapshot, snapshotAttendance
+} from './modules/features/attendance/AttendanceUndoContext.js';
 import { UndoManager } from './modules/utils/UndoManager.js';
 import { DateUtils, parseDate, getDateKey, isDayHoliday, formatDate, formatDateShort, formatMonthYear, formatDateRangeWithMonth, wasEmployeeActiveOnDate, wasEmployeeActiveInRange, getWeekRangeText as pillWeekRange } from './modules/utils/DateUtils.js';
 import { normalizeRegularHoursPerDay, resolveDailyTargetHours } from './modules/utils/AttendanceHours.js';
 import { escapeHTML as _escapeHTML_split } from './modules/utils/Sanitize.js';
+import { html as _safeHtmlTag } from './modules/utils/SafeHtml.js';
 // Local alias so the detail panel can use escapeHTML(...) without colliding
 // with any other escapeHTML helper defined later in this file.
+MainSyncStore.bindAuthOwner(() => auth.currentUser?.uid ?? null);
 const escapeHTML = _escapeHTML_split;
 import { formatCurrency } from './modules/utils/Formatters.js';
 
@@ -167,7 +195,7 @@ import { AttendanceService } from './modules/features/attendance/AttendanceServi
 import { HolidayService } from './modules/features/attendance/HolidayService.js';
 import { PayrollService } from './modules/features/payroll/PayrollService.js';
 import { ProjectPayrollUIRuntime } from './modules/features/payroll/ProjectPayrollUIRuntime.js';
-import { getBalance, getPayrollDeductionOptions } from './modules/features/loans/LoansService.js';
+import { AttendanceDetailPanel } from './modules/ui/AttendanceDetailPanel.js';
 import { ChartService } from './modules/features/analytics/ChartService.js';
 // Importación de datos demo eliminada (ahora se usa DemoSeed.js mediante PersistenceService)
 import { commitAutoSaveOption, commitAutoSaveSwitch, initSettingsUI, reconcileSettingsDraftBeforeSave, refreshDeviceSettingsDiagnostics, SettingsTab as SettingsTabUI, SyncCard as SyncCardUI } from './modules/ui/SettingsUI.js';
@@ -186,7 +214,7 @@ import { BadgeComponent } from './modules/components/BadgeComponent.js';
 import { TooltipComponent } from './modules/components/TooltipComponent.js';
 import { COLOR_PALETTE } from './modules/utils/Constants.js';
 import icons from './modules/ui/IconSystem.js';
-import { DOMDiff } from './modules/utils/DOMDiff.js';
+import { runCounters, readCounters } from './modules/ui/AttendanceCounters.js';
 import {
     DateRangeManager,
     DashboardDateManager,
@@ -200,21 +228,20 @@ import lazyLoader from './modules/utils/LazyLoader.js';
 import offlineManager from './modules/services/OfflineManager.js';
 import workerPool from './modules/utils/WebWorkerPool.js';
 
-import { firebaseConfig, APP_CONFIG } from './modules/config/Config.js';
+import { firebaseConfig, APP_CONFIG, getPersistentDeviceId, buildOriginInfo } from './modules/config/Config.js';
 import { BUILD } from './modules/config/BuildInfo.js';
 import { formatBuild } from './modules/utils/BuildVersion.js';
-import * as AnalyticsUI from './modules/features/analytics/AnalyticsUI.js';
-import * as PayrollUI from './modules/features/payroll/PayrollUI.js';
+import { AnalyticsUI, PayrollUI } from './modules/features/ApplicationTabs.js';
 import {
     PettyCashTab, registerPettyCashGlobals, canCapturePettyCashReceipt,
     openReceiptCamera, pettyCashVoiceContext, prepareReceiptCapture,
     scanPettyCashDraftReceipt, savePettyCashMovementDraft,
-    openPettyCashVoiceMovement, discardPettyCashVoiceDraft
+    openPettyCashVoiceMovement, discardPettyCashVoiceDraft, uploadPendingReceipts, drainPendingReceiptDeletes
 } from './modules/features/pettycash/PettyCashUI.js';
-import { VoicePettyCashUI } from './modules/features/voice/VoicePettyCashUI.js';
 import { initBottomNav, watchMicPermission } from './modules/ui/navigation/BottomNav.js';
-import { chooseBottomNav } from './modules/ui/navigation/LegacyBottomNav.js';
+import { renderBottomNav } from './modules/ui/navigation/BottomNav.js';
 import { createDesktopNav } from './modules/ui/navigation/DesktopNav.js';
+import { shellIcon } from './modules/ui/IconSystem.js';
 import * as SyncUI from './modules/ui/SyncUI.js';
 import { upsertNote, clearNote, openVoiceNoteDraft, NotesCenter, NoteEditorModal, registerLegacyGlobals as registerNotesGlobals } from './modules/features/notes/index.js';
 import { ExportMenu, ImportFullModal, registerLegacyGlobals as registerExportGlobals } from './modules/features/export/index.js';
@@ -224,11 +251,12 @@ import {
     commitRestoredProjectSurface,
     handleRestoreProjectChoiceRequired
 } from './modules/features/export/ExportController.js';
-import { registerP2PRosterGlobals } from './modules/features/p2p/P2PRosterUI.js';
+import { registerP2PRosterGlobals } from './modules/features/p2p/P2PRosterBoot.js';
 import { registerProjectSetupGlobals } from './modules/features/projects/ProjectsUI.js';
-import { registerProjectReconciliationGlobals, renderProjectReconciliationBanner, refreshProjectReconciliationSnapshot, getProjectReconciliationSnapshot } from './modules/features/projects/ProjectReconciliationUI.js';
+import { registerProjectReconciliationGlobals, refreshProjectReconciliationSnapshot, getProjectReconciliationSnapshot } from './modules/features/projects/ProjectReconciliationStatus.js';
 import { EmployeeProfileModal, syncProfileToMaster, registerLegacyGlobals as registerProfileGlobals } from './modules/features/profile/index.js';
-import { migrateAllAdvances, registerLegacyGlobals as registerLoansGlobals } from './modules/features/loans/index.js';
+import { migrateAllAdvances } from './modules/features/loans/LoanAdvanceMigration.js';
+import { registerLoansGlobals } from './modules/features/loans/LoansRuntime.js';
 import {
     WeatherChip,
     WeatherChipWithPanel,
@@ -246,16 +274,15 @@ import { ensureJsPDFLoaded, ensureHtml2CanvasLoaded } from './modules/utils/Lazy
 import { eventBus } from './modules/core/Events.js';
 import { launchOnboardingV2 } from './modules/ui/onboarding/OnboardingPreview.js';
 import { ModalManager } from './modules/ui/ModalManager.js';
-import { VirtualScrollComponent } from './modules/components/VirtualScroll.js';
+// REQ-R1D-03: componente de lista legacy retirado (#425)
 import { ExportService } from './modules/services/ExportService.js';
-import { MaintenanceUI } from './modules/ui/MaintenanceUI.js';
+// REQ-R1D-02: módulo legacy e instancia global retirados (#425)
 import { SystemAlertsManager } from './modules/components/SystemAlertsManager.js';
 
 installSaProductionTurn(window, auth);
 
 // Inicializar SystemAlertsManager globalmente
 window._systemAlerts = new SystemAlertsManager();
-window._maintenanceUI = new MaintenanceUI();
 
 // 💾 BatchedSaver compartido para escrituras de IndexedDB desde Firebase
 // Acumula dateKeys que llegan en ráfaga y los persiste con una sola escritura
@@ -297,11 +324,15 @@ window.armApplyingFlagWatchdog = armApplyingFlagWatchdog;
 
 import { captureAttendancePositionAssignments } from './modules/features/employees/EmployeePositionAssignments.js';
 import { notifyPayRateChange, payRateChanged } from './modules/features/payroll/PayRateChangeNotice.js';
+configureSaAuditIdentity(() => auth.currentUser);
+function tombstoneAttendanceWrite(record, now = Date.now()) {
+    return stageSaAudit('attendance', tombstoneBaseAttendanceWrite(record, now));
+}
 function stampAttendanceWrite(record, now = Date.now()) {
-    return stampBaseAttendanceWrite(captureAttendancePositionAssignments(record, {
+    return stageSaAudit('attendance', stampBaseAttendanceWrite(captureAttendancePositionAssignments(record, {
         employees: state.employees, positions: state.positions, leaders: state.leaders, attendance: state.attendance,
         settings: getActivePayrollSettings(state)
-    }, now), now);
+    }, now), now));
 }
 
 // ============================================
@@ -405,8 +436,12 @@ document.addEventListener('keydown', _handleAppKeydown);
 import { EmployeeStatsService } from './modules/features/stats/EmployeeStatsService.js';
 import { EmployeeFloatingCard } from './modules/ui/components/EmployeeFloatingCard.js';
 import { InstallPromptManager } from './modules/services/InstallPromptManager.js';
-import './modules/ui/MaintenanceUI.js';
-import './modules/ui/DuplicatesScreenBoot.js';
+// REQ-R1D-02: import duplicado legacy retirado (#425)
+// REQ-R4B-02: keep the opening entry points available at boot.
+const duplicatesScreen = createLazyModule(() => import('./modules/ui/DuplicatesScreenBoot.js'));
+const miniImport = createLazyModule(() => import('./modules/ui/modals/MiniAttendanceImportModal.js'));
+const firebaseDiagnostics = createLazyModule(() => import('./modules/features/diagnostics/FirebaseDiagnosticsPanel.js'));
+window.startMaintenanceWizard = () => openLazyModule(duplicatesScreen, module => module.openDuplicatesScreen(), 'Duplicados de Personal');
 
 
 const ICON_SET_STORAGE_KEY = 'icon-set';
@@ -445,6 +480,10 @@ globalThis.renderZone = renderManager.renderZone.bind(renderManager);
 // la parchea EN EL LUGAR (patchSelf). Sin este registro renderZone es un no-op y el
 // refresco de stats se apoya en el render completo del proxy.
 renderManager.registerZone('day-stats', () => StatsGrid());
+renderManager.registerZone('week-totals-row', () => WeekViewTotalsRow());
+renderManager.registerZone('day-bulk-controls', employees => AttendanceBulkActions(employees));
+renderManager.registerZone('scroll-mini-map', employees => window.ScrollService.getIndicatorDots(employees, getDateKey(state.selectedDate)));
+renderManager.registerZone('attendance-detail-panel', () => AttendanceDetailPanel(payrollService));
 globalThis.Notification = Notification;
 globalThis.Modal = Modal;
 globalThis.eventBus = eventBus;
@@ -497,9 +536,14 @@ function showNotification(message, type = 'info', duration) {
 // 🔄 SISTEMA UNDO — Botón "Deshacer"
 // ============================================
 // Movido a js/modules/utils/UndoManager.js
+function attendanceUndoOptions(saveOptions, key, employeeId) {
+    return { saveOptions, isCurrent: captureAttendanceUndo(state, [{ key, employeeId }]) };
+}
+
 // Inicialización diferida para asegurar dependencias
 document.addEventListener('DOMContentLoaded', async () => {
     try {
+        subscribeAuthSession(auth, invalidateAttendanceUndoSession);
         UndoManager.init({
             saveFn: saveApplicationData,
             renderFn: render,
@@ -546,7 +590,7 @@ const attendanceDateManager = new AttendanceDateManager(state, saveApplicationDa
 // PUENTES GLOBALES PARA ASISTENCIA
 window.toggleDatePicker = (target, force) => attendanceDateManager.togglePicker(target, force);
 window.changeDate = (delta) => attendanceDateManager.changeDate(delta);
-window.selectAttendanceDate = (date) => attendanceDateManager.selectDate(date);
+window.selectAttendanceDate = (date) => navigateAttendanceDate(getDateKey(date), { closePicker: true });
 window.goToToday = () => attendanceDateManager.setToday();
 
 window.DatePicker = (target) => {
@@ -605,6 +649,13 @@ window.App.Sync = {
             return;
         }
         try {
+            const expectedUid = window.currentUser.uid;
+            const verifyOwner = () => {
+                if (!canDrainOwner() || auth.currentUser?.uid !== expectedUid) {
+                    throw new Error('La cuenta cambió durante la sincronización');
+                }
+            };
+            verifyOwner();
             SyncStatus.markSyncing();   // spinner del badge (dos flechas girando)
             state.syncStatus = 'syncing';
             render();
@@ -623,6 +674,7 @@ window.App.Sync = {
                 mergeAttendance: mergeAttendanceRecords
             });
 
+            verifyOwner();
             if (mergeResult.ok && mergeResult.merged) {
                 stateManager.batchSetState(() => {
                     state.employees = mergeResult.merged.employees.map(e => e instanceof Employee ? e : new Employee(e));
@@ -636,11 +688,23 @@ window.App.Sync = {
             }
 
             // 2. PUSH: Subir el estado combinado resultante a Firebase
+            verifyOwner();
             await FirebaseService.saveFullState(state);
+            verifyOwner();
             if (state.settingsActiveTab === 'data') {
                 state.snapshots = await FirebaseService.listSnapshots();
             }
 
+            const totals = await MainSyncStore.summary();
+            if (totals.pending || totals.failed || totals.unassigned) {
+                stateManager.batchSetState(() => {
+                    state.syncStatus = 'idle';
+                });
+                SyncStatus.clearError();
+                showNotification('Quedan cambios locales sin enviar. Revisa Sincronización.', 'warning');
+                render();
+                return;
+            }
             state.syncStatus = 'synced';
             SyncStatus.markSynced();    // apaga el spinner → ✓ al día
             showNotification('✅ Sincronización completa (datos combinados y actualizados)', 'success');
@@ -705,18 +769,25 @@ window.App.Sync = {
         // cambio que aún no llegó a la nube se perdería con la descarga (caso
         // #004 Wilmer, 2026-09-29).
         let pendingUploads = 0;
+        let uploading;
         try {
-            pendingUploads = await MainSyncStore.pendingCount();
-            if (pendingUploads > 0) {
-                const uploading = showNotification(`☁️ Subiendo ${pendingUploads} cambio(s) pendiente(s) antes de descargar...`, 'loading');
-                await drainMainSyncOutboxUntilEmpty().catch(() => {});
-                pendingUploads = await MainSyncStore.pendingCount();
-                uploading.update({
-                    message: pendingUploads ? `⚠️ ${pendingUploads} cambio(s) no se pudieron subir.` : '✅ Cambios pendientes subidos.',
-                    type: pendingUploads ? 'warning' : 'success', closable: true, duration: 5000
-                });
+            const before = await MainSyncStore.summary({forReplacement:true});
+            if (before.pending) {
+                uploading = showNotification('Subiendo cambios antes de descargar…', 'loading');
+                await drainMainSyncOutboxUntilEmpty();
             }
-        } catch (_) { /* sin outbox legible: se avisa igual con el texto general */ }
+            const after = await MainSyncStore.summary({forReplacement:true});
+            pendingUploads = after.pending + after.failed + after.unassigned;
+            uploading?.update({
+                message: pendingUploads ? 'Quedan cambios sin enviar.' : 'Cambios pendientes subidos.',
+                type: pendingUploads ? 'warning' : 'success', closable: true, duration: 5000
+            });
+        } catch {
+            const message = 'No se pudo comprobar la cola local. Se canceló el reemplazo para proteger tus cambios.';
+            if (uploading) uploading.update({message, type:'error', closable:true});
+            else showNotification(message, 'error');
+            return;
+        }
         const confirmed = await confirmDataOperation({
             title: '⚠️ Descargar y Reemplazar',
             flow: 'cloud-to-device',
@@ -1129,16 +1200,7 @@ window.setLeaderFilter = function (leaderId) {
 
 // Abrir modal de distribución de horas multi-posición
 window.openMultiPositionModal = function (employeeId) {
-    const emp = state.employees.find(e => e.id === employeeId);
-    if (!emp) return;
-
-    state.selectedEmployee = emp;
-    state.modalType = 'multi-position';
-    state.showModal = true;
-    render();
-
-    // Inicializar totales después de render
-    setTimeout(updateTotalsDisplay, 100);
+    modalManager.openAdvanced(employeeId, true);
 };
 
 // Abrir modal multi-posición desde menú contextual (para vista semana)
@@ -1257,7 +1319,6 @@ new NfcIntegration({
 }).mount();
 // Device-local voice MVP. Transports audio only; confirmed loans use the
 // same registration path as the current account form.
-let voicePettyCash;
 let voiceReturnEpoch = 0, voiceReturnScope = '';
 function invalidateVoiceReturns() {
     const key = JSON.stringify([auth.currentUser?.uid || null, peekEntityScope()]);
@@ -1266,24 +1327,23 @@ function invalidateVoiceReturns() {
 function reserveVoiceReturn(kind, summary = {}, restore = null) {
     invalidateVoiceReturns(); const epoch = voiceReturnEpoch;
     const uid = auth.currentUser?.uid, scope = JSON.stringify(peekEntityScope());
+    const liveVoice = voiceMvp.current()?.main;
     const valid = () => epoch === voiceReturnEpoch && !!uid && auth.currentUser?.uid === uid && JSON.stringify(peekEntityScope()) === scope
-        && !voiceMvp.wiped && !voiceMvp.recording && state.settings?.voiceMvpEnabled === true
-        && (restore || !voiceMvp.record?.audio || voiceMvp.record.completedLoanId || voiceMvp.record.requestId === summary.requestId);
+        && !!liveVoice && !liveVoice.wiped && !liveVoice.recording && state.settings?.voiceMvpEnabled === true
+        && (restore || !liveVoice.record?.audio || liveVoice.record.completedLoanId || liveVoice.record.requestId === summary.requestId);
     return window.appHistory?.beginReturn({
         view: kind === 'cash' ? { tab: 'pettycash', sub: null } : { tab: 'export', sub: 'ledger' },
         isValid: valid,
         restore: async () => {
             if (!valid()) return;
-            try { if (restore) await restore(); else voiceMvp.openReturnMenu({ ...summary, kind }); }
+            try { if (restore) await restore(); else liveVoice.openReturnMenu({ ...summary, kind }); }
             catch (error) { if (valid()) window.showNotification?.(error.message, 'warning'); }
         }
     });
 }
 let voiceRetentionUpgradePrompt = null;
-const voiceMvp = new VoiceMvpUI({
+const voiceAdapter = {
     beginReturn: reserveVoiceReturn,
-    onSettings: initial => window.openVoiceSettings(initial),
-    onPettyCash: (record, bridge) => { window.activatePettyCashSync?.(); return voicePettyCash.open(record, bridge); },
     getUser: () => auth.currentUser,
     isEnabled: () => state.settings?.voiceMvpEnabled === true,
     subscribeEnabled: callback => eventBus.on('render:complete', callback),
@@ -1299,7 +1359,7 @@ const voiceMvp = new VoiceMvpUI({
     },
     notify: (message, type) => window.showNotification?.(message, type),
     getLoanDefaults: employee => ({ periods: getAccountPayPeriods(), previousRate: previousVoiceInterest({ loans: (employee?.loans || []).filter(loan => entityInScope(loan, peekEntityScope())) }), usePrevious: state.settings?.voiceUsePreviousInterest === true }),
-    subscribeSession: callback => subscribeVoiceSession(auth, () => { invalidateVoiceReturns(); callback(); }),
+    subscribeSession: callback => subscribeAuthSession(auth, () => { invalidateVoiceReturns(); callback(); }),
     subscribeScope: callback => projectContext.subscribe(() => { invalidateVoiceReturns(); callback(); }),
     validateLoan: validateVoiceLoan,
     previewLoan: (employee, draft) => {
@@ -1320,6 +1380,7 @@ const voiceMvp = new VoiceMvpUI({
             isAllowed: employee => !!uid && auth.currentUser?.uid === uid && JSON.stringify(peekEntityScope()) === project && entityInScope(employee),
             isListed: employee => getFilteredEmployeesForDay().some(item => item.id === employee.id),
             openDetail: id => window.viewAttendanceEmployee(id),
+            reveal: revealVirtualAttendanceEmployee,
             reducedMotion: window.matchMedia('(prefers-reduced-motion: reduce)').matches,
             notify: (message, type) => window.showNotification?.(message, type)
         });
@@ -1346,65 +1407,47 @@ const voiceMvp = new VoiceMvpUI({
         }
         return loan;
     }
-}).mount();
-const voiceNameEnrollment = new VoiceNameEnrollmentUI({ ...voiceMvp.adapter, getEndpoint: () => voiceMvp.endpoint() }, { store: voiceMvp.store }).mount();
-const voiceSettings = new VoiceSettingsUI({
-    ...voiceMvp.adapter,
-    getProjectName: () => getHeaderActiveProjectName() || 'Obra actual',
-    isDeveloper: () => isDeveloperMode(),
-    setPreference: (key, value) => {
-        const result = typeof value === 'boolean' ? commitAutoSaveSwitch({ id: key, checked: value }) : commitAutoSaveOption({ name: key, value });
-        if (!result.committed) throw Error('La opción de voz no es válida.');
+};
+const voiceMvp = createVoiceBridge({
+    adapter: voiceAdapter,
+    settingsOptions: {
+        getProjectName: () => getHeaderActiveProjectName() || 'Obra actual',
+        isDeveloper: () => isDeveloperMode(),
+        setPreference: (key, value) => {
+            const result = typeof value === 'boolean' ? commitAutoSaveSwitch({ id: key, checked: value }) : commitAutoSaveOption({ name: key, value });
+            if (!result.committed) throw Error('La opción de voz no es válida.');
+        },
     },
-    onTeachName: employeeId => voiceNameEnrollment.open(employeeId),
-    onLocalDataChanged: () => voiceMvp.refreshStorageStatus({ force: true }),
-    isProcessing: () => !!voiceMvp.processingFlight || !!voiceMvp.queueFlight,
-    onResumePending: () => voiceMvp.resumePending(),
-    onProcessRecording: async requestId => {
-        const identity = voiceMvp.identity();
-        const record = await voiceMvp.store.get(identity.uid, requestId);
-        voiceMvp.guard(record);
-        await voiceMvp.process({ record, background: true });
+    pettyCashOptions: {
+        getContext: pettyCashVoiceContext,
+        preparePhoto: prepareReceiptCapture,
+        scan: scanPettyCashDraftReceipt,
+        discard: discardPettyCashVoiceDraft,
+        save: (draft, context) => savePettyCashMovementDraft(draft, {
+            amount: draft.amount, date: draft.date,
+            description: [draft.concept, draft.note ? `Nota: ${draft.note}` : ''].filter(Boolean).join('\n'),
+            paidTo: draft.paidTo, category: draft.category, hasReceipt: draft.hasReceipt
+        }, { periodId: draft.periodId, voiceRequestId: context.requestId, canProceed: context.guard }),
+        onSaved: openPettyCashVoiceMovement,
+        onClose: () => { if (state.activeTab !== 'pettycash') window.schedulePettyCashIdleStop?.(); }
     },
-    onReviewRecording: requestId => { voiceSettings.close(); return voiceMvp.openSaved(requestId); },
-    onOpenLoan: employeeId => guardSettingsDraftOnLeave({
-        showConfirm: options => voiceSettings.confirm(options.title, options.message, async generation => {
-            voiceSettings.guard(generation); options.onConfirm();
-        }, options.confirmText),
-        onProceed: () => {
-            const snapshot = { recordId: voiceSettings.recordId, recordFilter: voiceSettings.recordFilter };
-            const navigation = reserveVoiceReturn('loans', {}, () => voiceSettings.resumeNavigation(snapshot));
-            try { voiceSettings.close(); voiceMvp.adapter.onLoans(employeeId); navigation?.commit(); }
-            catch (error) { navigation?.cancel(); throw error; }
-        }
-    })
-}, { store: voiceMvp.store }).mount();
-voiceNameEnrollment.dialog.addEventListener('close', () => { if (voiceSettings.dialog.open) voiceSettings.run(() => voiceSettings.refresh()); });
-voicePettyCash = new VoicePettyCashUI({
-    ...voiceMvp.adapter,
-    getContext: pettyCashVoiceContext,
-    preparePhoto: prepareReceiptCapture,
-    scan: scanPettyCashDraftReceipt,
-    discard: discardPettyCashVoiceDraft,
-    save: (draft, context) => savePettyCashMovementDraft(draft, {
-        amount: draft.amount, date: draft.date,
-        description: [draft.concept, draft.note ? `Nota: ${draft.note}` : ''].filter(Boolean).join('\n'),
-        paidTo: draft.paidTo, category: draft.category, hasReceipt: draft.hasReceipt
-    }, { periodId: draft.periodId, voiceRequestId: context.requestId, canProceed: context.guard }),
-    onSaved: openPettyCashVoiceMovement,
-    onClose: () => { if (state.activeTab !== 'pettycash') window.schedulePettyCashIdleStop?.(); }
-}).mount();
-
-window.playVoiceLoanAudio = (employeeId, requestId) => voiceMvp.run(() => voiceMvp.playLoanAudio(employeeId, requestId));
-window.openVoiceSettings = (initial = 'home') => voiceSettings.run(() => voiceSettings.open(typeof initial === 'string' ? initial : 'home'));
-window.openVoiceAudioStorage = () => voiceSettings.run(() => voiceSettings.open('recordings'));
+    reserveVoiceReturn, guardSettingsDraftOnLeave
+});
+window.playVoiceLoanAudio = voiceMvp.playLoanAudio;
+window.openVoiceSettings = voiceMvp.openSettings;
+window.openVoiceAudioStorage = voiceMvp.openAudioStorage;
+eventBus.on('render:complete', voiceMvp.preloadIfEnabled);
+document.addEventListener('click', event => {
+    const button = event.target.closest?.('[data-voice-name-employee]');
+    if (button && !button.disabled) voiceMvp.openNameEnrollment(button.dataset.voiceNameEmployee);
+});
 
 // Barra inferior de 5 posiciones (prueba): su botón central dicta con la misma Voz
 // (mantener pulsado) y abre la captura rápida (foto de factura, buscar).
 // Solo con la barra nueva activa (prueba en Configuración → Tests) un cambio
 // de conexión o de permiso de micrófono cambia lo que se dibuja.
-const renderIfNewBottomNav = () => { if (state.settings?.newBottomNav === true) render(); };
-const isMicDenied = watchMicPermission({ onChange: renderIfNewBottomNav });
+const refreshBottomNav = () => render();
+const isMicDenied = watchMicPermission({ onChange: refreshBottomNav });
 initBottomNav({
     getState: () => state,
     voice: voiceMvp,
@@ -1416,7 +1459,7 @@ initBottomNav({
         openCamera: openReceiptCamera
     },
     notify: (message, type) => window.showNotification?.(message, type),
-    refresh: renderIfNewBottomNav
+    refresh: refreshBottomNav
 });
 
 
@@ -1458,8 +1501,7 @@ window.setPositionSortBy = EmployeesUI.setPositionSortBy;
 window.openPositionForm = EmployeesUI.openPositionForm;
 window.savePosition = EmployeesUI.savePosition;
 window.togglePositionStatus = EmployeesUI.togglePositionStatus;
-window.deletePosition = EmployeesUI.deletePosition;
-window.deletePosition = EmployeesUI.deletePosition;
+window.deletePosition = EmployeesUI.deletePosition; // REQ-R1D-04: asignación duplicada eliminada
 window.openEmployeeProfile = EmployeesUI.openEmployeeProfile;
 
 // ============================================
@@ -1508,15 +1550,14 @@ const employeeReportDateManager = new EmployeeReportDateManager(state, saveAppli
 
 
 
-// ============================================
-// 📜 VIRTUALSCROLLCOMPONENT (Importado)
-// ============================================
-// Clase manejada por el módulo js/modules/components/VirtualScroll.js
+// REQ-R1D-03: bloque de lista legacy retirado en Slice 1D (#425)
 
 // ============================================
 // 📱 INSTALLPROMPTMANAGER (Inyectado)
 // ============================================
 const installPrompt = new InstallPromptManager(eventBus, NotificationSystem, debug, render);
+eventBus.on('install:available', () => window.updateInstallPWAButton?.());
+eventBus.on('install:completed', () => window.updateInstallPWAButton?.());
 
 // ============================================
 // 📤 EXPORTSERVICE (Inyectado)
@@ -1603,103 +1644,48 @@ window.updateTotalsDisplay = function () {
 };
 
 // Guardar distribución multi-posición
+function readLegacyMultiPosition(emp, previous, dateKey) {
+    const positionHours = previous?.positionHours || [];
+    const sum = field => positionHours.reduce((total, row) => total + (parseFloat(row[field]) || 0), 0);
+    const input = id => parseFloat(document.getElementById(id)?.value) || 0;
+    return {
+        employeeId: emp.id,
+        date: dateKey,
+        ...previous,
+        present: true,
+        notes: document.getElementById('attendanceNotes')?.value.trim() ?? previous?.notes ?? '',
+        positionHours,
+        multiPosition: positionHours.length > 1,
+        selectedPosition: positionHours[0]?.positionId ?? emp.positions?.[0] ?? null,
+        hoursWorked: positionHours.length ? sum('hours') : input('simpleHours'),
+        overtimeHours: positionHours.length ? sum('overtimeHours') : input('simpleOvertimeHours')
+    };
+}
+
 window.saveMultiPosition = function () {
     const emp = state.selectedEmployee;
     if (!emp) return;
-
     const dateKey = getDateKey(state.selectedDate);
-
-    // ─── SNAPSHOT antes de mutar (para undo) ───
-    const mpKey = `${emp.id}-${getDateKey(state.selectedDate)}`;
-    const previousMpAtt = state.attendance[mpKey]
-        ? { ...state.attendance[mpKey], positionHours: [...(state.attendance[mpKey].positionHours || [])] }
-        : null;
-
-    const key = `${emp.id}-${getDateKey(state.selectedDate)}`;
-    let att = state.attendance[key] || {
-        employeeId: emp.id,
-        date: getDateKey(state.selectedDate),
-        present: true,
-        multiPosition: false,
-        positionHours: []
-    };
-
-    // Guardar notas
-    att.notes = notesInput ? notesInput.value.trim() : '';
-
-    // Si usa distribución multi-posición
-    if (att.positionHours && att.positionHours.length > 0) {
-        // Calcular totales
-        const totalHours = att.positionHours.reduce((sum, ph) => sum + (parseFloat(ph.hours) || 0), 0);
-        const totalOvertime = att.positionHours.reduce((sum, ph) => sum + (parseFloat(ph.overtimeHours) || 0), 0);
-
-        if (totalHours === 0) {
-            Notification.error('Debes asignar al menos 1 hora');
-            return;
-        }
-
-        // Actualizar registro
-        att.multiPosition = att.positionHours.length > 1;
-        att.hoursWorked = totalHours;
-        att.overtimeHours = totalOvertime;
-        att.present = true; // ✅ Garantizar marcado como presente
-
-        // Si solo hay una posición, usar selectedPosition
-        if (att.positionHours.length === 1) {
-            att.selectedPosition = att.positionHours[0].positionId;
-            att.multiPosition = false;
-        }
-    } else {
-        // Modo simple (sin distribución)
-        const hours = parseFloat(simpleHoursInput?.value) || 0;
-        const overtime = parseFloat(simpleOvertimeInput?.value) || 0;
-
-        if (hours === 0) {
-            Notification.error('Debes asignar al menos 1 hora');
-            return;
-        }
-
-        att.hoursWorked = hours;
-        att.overtimeHours = overtime;
-        att.present = true; // ✅ FIX: Garantizar que esté presente en modo simple para que cuente en estadísticas
-        att.multiPosition = false;
-        att.selectedPosition = emp.positions?.[0] || null;
-        att.positionHours = [];
+    const key = `${emp.id}-${dateKey}`;
+    const saveOptions = { dateKey, attendanceScope: peekEntityScope() };
+    const previous = snapshotAttendance(state.attendance[key]);
+    const record = readLegacyMultiPosition(emp, previous, dateKey);
+    if (record.hoursWorked <= 0) {
+        Notification.error('Debes asignar al menos 1 hora');
+        return;
     }
-
-    // Guardar en state
-    att.updatedAt = Date.now();
-    // Spread {...att} → referencia nueva. Antes esto alcanzaba para que el Proxy
-    // reconstruyera el índice; tras Paso 4 la coherencia es explícita (abajo).
-    // NO se batchea a propósito (a diferencia de los otros handlers de Paso 5): este no
-    // llama render() explícito → el set-trap del proxy ya colapsa a 1 repintado por dedup,
-    // y la coherencia corre síncrona acá, antes del render diferido (rAF) → statsCache fresco.
-    state.attendance[key] = stampAttendanceWrite(att); // U1b: choke point
+    state.attendance[key] = stampAttendanceWrite(record);
     invalidateEmployeeStats(emp.id);
     buildAttendanceIndex(dateKey);
-
-    // ─── Registrar Undo: restaurar estado previo de multi-posición ───
-    UndoManager.push(
-        previousMpAtt,
-        `Multi-posición de ${emp.name}`,
-        () => {
-            if (previousMpAtt) {
-                state.attendance[mpKey] = stampAttendanceWrite(previousMpAtt); // U1b: el undo es una mutación de ahora
-            } else {
-                state.attendance[mpKey] = tombstoneAttendanceWrite(state.attendance[mpKey]);
-            }
-            invalidateEmployeeStats(emp.id);
-            buildAttendanceIndex(dateKey);
-        }
-    );
-
-    // ✅ Sincronizar con la base de datos (Zonal Sync)
-    saveApplicationData({ dateKey: getDateKey(state.selectedDate) });
-
+    UndoManager.push(previous, `Multi-posición de ${emp.name}`, () => {
+        state.attendance[key] = restoreAttendanceSnapshot(previous, state.attendance[key], saveOptions.attendanceScope);
+        invalidateEmployeeStats(emp.id);
+        buildAttendanceIndex(dateKey);
+    }, attendanceUndoOptions(saveOptions, key, emp.id));
+    saveApplicationData(saveOptions);
     closeModal();
 };
 
-// Eliminar asistencia actual
 window.deleteCurrentAttendance = function () {
     const emp = state.selectedEmployee;
     if (!emp) return;
@@ -1708,11 +1694,11 @@ window.deleteCurrentAttendance = function () {
     // navega a otra fecha antes de deshacer, debe reconstruirse ESTE día, no el actual).
     const dateKey = getDateKey(state.selectedDate);
     const key = `${emp.id}-${dateKey}`;
+    const saveOptions = { dateKey, attendanceScope: peekEntityScope() };
+    if (!state.attendance[key]) return;
 
     // ─── SNAPSHOT antes de eliminar ───
-    const previousAtt = state.attendance[key]
-        ? { ...state.attendance[key], positionHours: [...(state.attendance[key].positionHours || [])] }
-        : null;
+    const previousAtt = snapshotAttendance(state.attendance[key]);
 
     // Eliminar directamente — sin confirm(). El botón Deshacer es el safety net.
     // ⚡ Fase 4 Paso 5: el delete + la coherencia van en un batch → 1 repintado (antes:
@@ -1729,15 +1715,16 @@ window.deleteCurrentAttendance = function () {
         previousAtt,
         `Eliminación de ${emp.name}`,
         () => {
-            if (previousAtt) state.attendance[key] = stampAttendanceWrite(previousAtt); // U1b
+            if (previousAtt) state.attendance[key] = restoreAttendanceWrite(previousAtt, saveOptions.attendanceScope); // U1b
             invalidateEmployeeStats(emp.id);
             buildAttendanceIndex(dateKey);
-        }
+        },
+        attendanceUndoOptions(saveOptions, key, emp.id)
     );
 
     // El repintado lo agenda batchSetState al cerrar; se elimina la llamada manual
     // que duplicaba el repintado (concern de render, no de datos).
-    saveApplicationData({ dateKey });
+    saveApplicationData(saveOptions);
     closeModal();
 };
 
@@ -1976,26 +1963,12 @@ function validateDataIntegrity() {
 // window.loadFromLocalStorage = loadApplicationData;
 
 
-function exportDataToJSON() {
-    const dataStr = JSON.stringify(state, null, 2);
-    const blob = new Blob([dataStr], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `asistencia-backup-${getDateKey(new Date())}.json`;
-    link.click();
-
-    debug.log('📥 Datos exportados');
-}
-
 function clearAllData() {
     // Usar el nuevo sistema robusto de DataService
     dataService.reset();
 }
 
 // Funciones globales de utilidad
-window.exportData = exportDataToJSON;
 window.clearData = clearAllData;
 
 
@@ -2113,6 +2086,7 @@ function _doChangeTab(tab) {
 window.changeSettingsTab = async (tab) => {
     state.settingsActiveTab = tab;
     render();
+    window.updateInstallPWAButton?.();
 
     // Fase 4: Si entramos en la pestaña de datos, cargar snapshots de la nube
     if (tab === 'data' && window.currentUser) {
@@ -2307,96 +2281,149 @@ window.restoreSnapshot = async (snapshotId) => {
 };
 
 
-async function _ensureSelectedAttendanceRange() {
-    const selected = getDateKey(state.selectedDate);
+function selectedAttendanceRange(date) {
+    const selected = getDateKey(date);
     const days = state.viewMode === 'week' ? getPeriodViewDates(selected).dates : [selected];
     const detailStart = usesAttendanceDetailPanel(window.innerWidth)
         ? resolveAttendanceDetailRange(getActivePayrollSettings(state).payPeriod, selected).periodStart
         : selected;
     const startDate = days[0] < detailStart ? days[0] : detailStart;
     const endDate = days[days.length - 1];
+    return { startDate, endDate };
+}
+
+function isSelectedAttendanceRangeCached({ startDate, endDate }) {
     const [cachedStart, cachedEnd] = String(state._currentSubRange || '').split('_');
-    if (cachedStart && startDate >= cachedStart && endDate <= cachedEnd) return true;
+    return cachedStart && startDate >= cachedStart && endDate <= cachedEnd;
+}
+
+async function _ensureSelectedAttendanceRange(date = state.selectedDate) {
+    const range = selectedAttendanceRange(date);
+    if (isSelectedAttendanceRangeCached(range)) return true;
+    const { startDate, endDate } = range;
 
     try {
         await ensureAttendanceRange(startDate, endDate);
         return true;
     } catch (error) {
         console.warn('No se pudo cargar el rango histórico solicitado:', error);
-        showNotification('No se pudo cargar el período completo. Se muestran los datos disponibles en este dispositivo.', 'error');
+        showNotification('No se pudo cargar el período completo. Se conserva la fecha y los datos disponibles.', 'error');
         return false;
     }
 }
 
-window.changeDate = async (days) => {
-    window.showLoader?.(true);
-
-    // Delay de 50ms para asegurar que el navegador pinte el loader antes del bloqueo de JS
-    setTimeout(async () => {
-        let nextDate;
-        // Si estamos en vista semanal/período, avanzar por el bloque correspondiente
-        if (state.viewMode === 'week') {
-            const periodInfo = typeof window.getPeriodViewDates === 'function' ? window.getPeriodViewDates(state.selectedDate) : null;
-            if (periodInfo?.isPeriodSubdivision) {
-                const currentIdx = periodInfo.subdivisionIndex || 0;
-                const targetIdx = currentIdx + days;
-                if (targetIdx >= 0 && targetIdx < periodInfo.totalSubdivisions) {
-                    // Dentro del mismo período: saltar al inicio de la subdivisión destino
-                    nextDate = DateUtils.addDays(periodInfo.cycleStart, targetIdx * 7);
-                } else if (days > 0) {
-                    // Fin del período: avanzar a la primera subdivisión del siguiente ciclo de nómina
-                    nextDate = DateUtils.addDays(periodInfo.cycleStart, periodInfo.totalPeriodDays);
-                } else {
-                    // Inicio del período: retroceder a la última subdivisión del período anterior
-                    const prevCycleLastDay = DateUtils.addDays(periodInfo.cycleStart, -1);
-                    const prevInfo = typeof window.getPeriodViewDates === 'function' ? window.getPeriodViewDates(prevCycleLastDay) : null;
-                    nextDate = prevInfo?.periodStart || prevCycleLastDay;
-                }
+function resolveNextAttendanceDate(days) {
+    let nextDate;
+    // Si estamos en vista semanal/período, avanzar por el bloque correspondiente
+    if (state.viewMode === 'week') {
+        const periodInfo = typeof window.getPeriodViewDates === 'function' ? window.getPeriodViewDates(state.selectedDate) : null;
+        if (periodInfo?.isPeriodSubdivision) {
+            const currentIdx = periodInfo.subdivisionIndex || 0;
+            const targetIdx = currentIdx + days;
+            if (targetIdx >= 0 && targetIdx < periodInfo.totalSubdivisions) {
+                // Dentro del mismo período: saltar al inicio de la subdivisión destino
+                nextDate = DateUtils.addDays(periodInfo.cycleStart, targetIdx * 7);
+            } else if (days > 0) {
+                // Fin del período: avanzar a la primera subdivisión del siguiente ciclo de nómina
+                nextDate = DateUtils.addDays(periodInfo.cycleStart, periodInfo.totalPeriodDays);
             } else {
-                const stepDays = periodInfo?.hasPagination ? 21 : (periodInfo?.dates?.length || 7);
-                nextDate = DateUtils.addDays(state.selectedDate, days * stepDays);
+                // Inicio del período: retroceder a la última subdivisión del período anterior
+                const prevCycleLastDay = DateUtils.addDays(periodInfo.cycleStart, -1);
+                const prevInfo = typeof window.getPeriodViewDates === 'function' ? window.getPeriodViewDates(prevCycleLastDay) : null;
+                nextDate = prevInfo?.periodStart || prevCycleLastDay;
             }
         } else {
-            nextDate = DateUtils.addDays(state.selectedDate, days);
+            const stepDays = periodInfo?.hasPagination ? 21 : (periodInfo?.dates?.length || 7);
+            nextDate = DateUtils.addDays(state.selectedDate, days * stepDays);
         }
+    } else {
+        nextDate = DateUtils.addDays(state.selectedDate, days);
+    }
 
+    return nextDate;
+}
+
+let attendanceDatePending = false;
+let attendanceDateLoading = false;
+
+function setAttendanceDateBusy(busy, showStatus = busy) {
+    const split = document.querySelector('.attendance-split');
+    const previous = document.getElementById('attendance-date-status');
+    if (!split) { previous?.remove(); return; }
+    split.inert = busy;
+    split.setAttribute('aria-busy', String(busy));
+    if (!busy || !showStatus) { previous?.remove(); return; }
+    if (previous) return;
+    const status = document.createElement('div');
+    status.id = 'attendance-date-status';
+    status.className = 'attendance-date-status';
+    status.setAttribute('role', 'status');
+    const logo = document.querySelector('#app-loader .loader-dots');
+    if (logo) status.append(logo.cloneNode(true));
+    const label = document.createElement('span');
+    label.className = 'att-loading-label';
+    label.textContent = 'Cargando fecha…';
+    status.append(label);
+    split.before(status);
+}
+
+function renderAttendanceDate() {
+    return new Promise(resolve => {
+        eventBus.once('render:complete', resolve);
+        render();
+    });
+}
+
+async function navigateAttendanceDate(nextDate, { closePicker = false, today = false, detail = false } = {}) {
+    if (attendanceDatePending) return;
+    const context = JSON.stringify([auth.currentUser?.uid, peekEntityScope(), state.activeTab, state.viewMode, state.selectedDate]);
+    const needsRange = !isSelectedAttendanceRangeCached(selectedAttendanceRange(nextDate));
+    const focused = document.activeElement;
+    attendanceDatePending = true;
+    attendanceDateLoading = needsRange;
+    let locked = needsRange;
+    try {
+        if (needsRange) setAttendanceDateBusy(true);
+        const ok = await _ensureSelectedAttendanceRange(nextDate);
+        if (!ok || context !== JSON.stringify([auth.currentUser?.uid, peekEntityScope(), state.activeTab, state.viewMode, state.selectedDate])) return;
+        locked = true;
+        setAttendanceDateBusy(true, needsRange);
         stateManager.batchSetState(() => {
             state.selectedDate = nextDate;
+            if (today) state.today = nextDate;
+            if (detail) {
+                state.attendanceDetailCalendarMonth = new Date(nextDate.getFullYear(), nextDate.getMonth(), 1);
+                state.attendanceDetailPanelTab = 'hours';
+            }
+            if (closePicker) {
+                state.showDatePicker = false;
+                state.datePickerTarget = null;
+            }
         });
-
-        // ✅ Guardar cambios
-        saveApplicationData();
-
-        await _ensureSelectedAttendanceRange();
-        // ⚡ OPTIMIZACIÓN ZONAL: Actualizar suscripción por rango
+        // IndexedDB no guarda selectedDate. Navegar no modifica registros ni
+        // debe iniciar una escritura completa o marcar cambios para la nube.
+        // El formato antiguo de localStorage sí conserva la fecha elegida.
+        if (!state.useIndexedDB) saveApplicationData();
         window.updateAttendanceSubscription?.();
+        attendanceDateLoading = false;
+        await renderAttendanceDate();
+    } finally {
+        attendanceDatePending = false;
+        attendanceDateLoading = false;
+        if (locked) {
+            setAttendanceDateBusy(false);
+            if (focused?.isConnected && state.activeTab === 'attendance' && document.activeElement === document.body) {
+                focused.focus({ preventScroll: true });
+            }
+        }
+    }
+}
 
-        render();
-        
-        // Liberar bloqueo tras el renderizado
-        window._isNavigating = false;
-        window.hideLoader?.();
-    });
-};
+window.changeDate = async (days) => navigateAttendanceDate(resolveNextAttendanceDate(days));
 
 window.changePeriodPage = async (delta) => {
-    window.showLoader?.(true);
-
-    setTimeout(async () => {
-        const isMobile = typeof window !== 'undefined' && typeof window.innerWidth === 'number' && window.innerWidth < 1024;
-        const jumpDays = (parseInt(delta, 10) || 0) * (isMobile ? 7 : 21);
-        stateManager.batchSetState(() => {
-            state.selectedDate = DateUtils.addDays(state.selectedDate, jumpDays);
-        });
-
-        saveApplicationData();
-        await _ensureSelectedAttendanceRange();
-        window.updateAttendanceSubscription?.();
-
-        render();
-        window._isNavigating = false;
-        window.hideLoader?.();
-    });
+    const jumpDays = (parseInt(delta, 10) || 0) * (window.innerWidth < 1024 ? 7 : 21);
+    return navigateAttendanceDate(DateUtils.addDays(state.selectedDate, jumpDays));
 };
 
 window.changeAttendanceWeekSpan = async (val) => {
@@ -2414,27 +2441,7 @@ window.changeAttendanceWeekSpan = async (val) => {
     });
 };
 
-window.goToToday = () => {
-    window.showLoader?.(true);
-
-    setTimeout(async () => {
-        state.selectedDate = DateUtils.today();
-        state.today = DateUtils.today(); // Actualizar today también
-
-        // ✅ Guardar cambios
-        saveApplicationData();
-
-        await _ensureSelectedAttendanceRange();
-        // ⚡ OPTIMIZACIÓN ZONAL: Actualizar suscripción por rango
-        window.updateAttendanceSubscription?.();
-
-        render();
-        
-        // Liberar bloqueo tras el renderizado
-        window._isNavigating = false;
-        window.hideLoader?.();
-    });
-};
+window.goToToday = () => navigateAttendanceDate(DateUtils.today(), { today: true });
 
 window.changeViewMode = (mode) => {
     window.showLoader?.(true);
@@ -2482,24 +2489,7 @@ window.changeDatePickerMonth = (delta) => {
     render();
 };
 
-window.selectDate = async (isoDate) => {
-    // Convertir ISO string a YYYY-MM-DD
-    const dateStr = isoDate.split('T')[0];
-    state.selectedDate = dateStr;
-    state.showDatePicker = false;
-    state.datePickerTarget = null;
-
-    // ✅ Guardar cambios
-    saveApplicationData();
-
-    await _ensureSelectedAttendanceRange();
-    // ⚡ OPTIMIZACIÓN ZONAL: Actualizar suscripción por rango
-    window.updateAttendanceSubscription?.();
-
-    // Si estamos en vista semanal, mantener en esa vista
-    // La fecha seleccionada se usará para mostrar su semana
-    render();
-};
+window.selectDate = async (isoDate) => navigateAttendanceDate(isoDate.split('T')[0], { closePicker: true });
 
 // ⚡ NUEVO: Funciones para date picker de fecha de contratación
 window.changeHireDatePickerMonth = (delta) => {
@@ -2518,7 +2508,6 @@ window.selectHireDate = (dateKey) => {
 };
 
 window.handleCheckboxClick = (event, empId) => {
-    event.preventDefault();
     event.stopPropagation();
 
     const key = `${empId}-${getDateKey(state.selectedDate)}`;
@@ -2529,6 +2518,7 @@ window.handleCheckboxClick = (event, empId) => {
         // Primera vez: activar el check con la posición seleccionada
         toggleAttendance(empId);
     } else {
+        event.preventDefault();
         // Ya está checado: mostrar menú contextual
         const rect = event.target.closest('.check-container').getBoundingClientRect();
         state.contextMenu = {
@@ -2542,213 +2532,138 @@ window.handleCheckboxClick = (event, empId) => {
     }
 };
 
-// ⚡ OPTIMIZACIÓN: Render selectivo en toggleAttendance
+// REQ-5C: la mutación y el encolado son sincrónicos; el guardado comienza tras paint.
 window.toggleAttendance = (empId, date = state.selectedDate) => {
-    perfMonitor.start('toggleAttendance');
-
-    const key = `${empId}-${getDateKey(date)}`;
+    const dateKey = getDateKey(date);
+    const key = `${empId}-${dateKey}`;
     const att = state.attendance[key];
-    const emp = state.employees.find(e => e.id === empId);
+    const emp = state.employees.find(person => person.id === empId);
+    if (!emp || (att?.present && state.viewMode === 'week')) return;
 
-    // ─── SNAPSHOT antes de mutar (para undo) ───
-    const previousAtt = att
-        ? { ...att, positionHours: att.positionHours ? [...att.positionHours] : [] }
-        : null;
+    const previousAtt = att ? { ...att, positionHours: [...(att.positionHours || [])] } : null;
+    const record = att?.present ? att : buildAttendanceCheck(emp, dateKey, att, false);
 
-    if (att && att.present) {
-        if (state.viewMode === 'week') return;
-        state.attendance[key] = tombstoneAttendanceWrite(att);
-        // Limpiar selección temporal
-        if (state.tempPositionSelection) {
-            delete state.tempPositionSelection[key];
-        }
-
-        // ─── Registrar Undo: restaurar el registro eliminado ───
-        UndoManager.push(
-            previousAtt,
-            `Asistencia de ${emp.name}`,
-            () => {
-                state.attendance[key] = stampAttendanceWrite(previousAtt); // U1b
-                invalidateEmployeeStats(empId);
-                buildAttendanceIndex(getDateKey(date));
-            }
-        );
-
-    } else {
-        // Usar horas configuradas para este día específico
-        const dayHours = getDayHours(date);
-
-        // Obtener posición seleccionada temporalmente o usar la primera
-        const selectedPos = state.tempPositionSelection?.[key] || emp.positions?.[0] || null;
-
-        // Fase 1 (U1b): estampado por el choke point.
-        state.attendance[key] = stampAttendanceWrite({
-            employeeId: empId,
-            date: getDateKey(date),
-            present: true,
-            hoursWorked: dayHours,
-            overtimeHours: 0,
-            isHoliday: isDayHoliday(date, getActivePayrollSettings(state).holidays),
-            selectedPosition: selectedPos,
-            multiPosition: false,
-            positionHours: [],
-            ...attendanceNoteFields(att)
-        });
-
-        // Limpiar selección temporal después de usarla
-        if (state.tempPositionSelection) {
-            delete state.tempPositionSelection[key];
-        }
-
-        // ─── Registrar Undo: eliminar el registro que se acaba de agregar ───
-        UndoManager.push(
-            null,
-            `Asistencia de ${emp.name}`,
-            () => {
-                stateManager.batchSetState(() => {
-                    if (previousAtt) {
-                        state.attendance[key] = stampAttendanceWrite(previousAtt);
-                    } else {
-                        state.attendance[key] = tombstoneAttendanceWrite(state.attendance[key]);
-                    }
-                    invalidateEmployeeStats(empId);
-                    buildAttendanceIndex(getDateKey(date));
-                });
-            }
-        );
-    }
-
-    // Coherencia explícita tras la mutación (load-bearing tras Paso 4): cubre
-    // ambas ramas (alta y baja). empId/date están en scope; granular por día.
-    // NO se batchea a propósito: toggleAttendance tiene DOS caminos de render (día = tail
-    // ultra-selectivo updateCheckboxOnly+renderZone; semana = render() completo) que no
-    // colapsan limpio en un solo batch. La coherencia corre síncrona acá, antes del render
-    // diferido (rAF), así que statsCache queda fresco igual.
-    invalidateEmployeeStats(empId);
-    buildAttendanceIndex(getDateKey(date));
-
-    // ✅ Guardar cambios con dateKey para sync granular
-    saveApplicationData({ dateKey: getDateKey(date) });
-
-    // 📡 Feedback por ítem (patrón WhatsApp): anillo girando en el check
-    // mientras el cambio sube a la nube; el espejo confirma por eventBus y
-    // el tracker muestra UN solo contador ("N asistencias guardadas en la
-    // nube"). Solo aplica con sesión — sin nube no hay nada que esperar.
-    if (window.currentUser) {
-        attendanceSyncTracker.markPending(empId);
-    }
-
-    // ⚡⚡⚡ ULTRA-SELECTIVO: Solo actualizar el checkbox, NO toda la fila
-    if (state.viewMode === 'day') {
-        // 1. Actualizar solo el checkbox
-        updateCheckboxOnly(empId);
-
-        // 2. Actualizar estadísticas (son independientes) — zona registrada en el boot,
-        // renderZone usa el generador registrado y parchea #day-stats en el lugar.
-        // Si la zona no existe (o no está registrada), devuelve false y el render
-        // completo del proxy (ya agendado por la escritura) queda como red de seguridad.
-        const statsElement = document.getElementById('day-stats');
-        if (statsElement) {
-            renderZone('day-stats');
-        }
-
-        perfMonitor.end('toggleAttendance');
-        debug.log('⚡⚡⚡ Ultra-selective render: checkbox only');
-    } else {
-        // Fallback: Render completo (vista semana)
-        perfMonitor.end('toggleAttendance');
-        render();
-    }
+    commitAttendanceCheck(emp, dateKey, key, record, previousAtt);
 };
 
-// ⚡⚡⚡ FUNCIÓN NUEVA: Actualizar solo el checkbox sin tocar el resto
-function updateCheckboxOnly(empId) {
-    const key = `${empId}-${getDateKey(state.selectedDate)}`;
-    const att = state.attendance[key];
-    const emp = state.employees.find(e => e.id === empId);
-    const isChecked = att && att.present;
-    const checkColor = getCheckColor(att, state.selectedDate);
-    const isMultiPosition = att?.multiPosition || false;
-    const hasMultiplePositions = emp.positions.length > 1;
+function buildAttendanceCheck(emp, dateKey, previous, weekly) {
+    const settings = getActivePayrollSettings(state);
+    const date = parseDate(dateKey);
+    const hours = weekly
+        ? resolveDailyTargetHours(dateKey, getActiveDayHours(state), settings.regularHoursPerDay)
+        : getDayHours(date);
+    const positionId = emp.positions?.[0] || emp.positionId || null;
+    return {
+        employeeId: emp.id,
+        date: dateKey,
+        present: true,
+        hoursWorked: hours,
+        overtimeHours: 0,
+        isHoliday: isDayHoliday(date, settings.holidays),
+        ...(weekly ? { useTempPosition: false } : {}),
+        ...attendanceNoteFields(previous),
+        selectedPosition: (weekly ? null : state.tempPositionSelection?.[`${emp.id}-${dateKey}`]) || positionId,
+        multiPosition: weekly && (emp.positions?.length || 0) > 1,
+        positionHours: weekly && positionId ? [{ positionId, hours }] : []
+    };
+}
 
-    // Encontrar el checkbox específico
-    const checkboxContainer = document.querySelector(`#emp-row-${empId} .check-container`);
-    if (!checkboxContainer) {
-        console.warn('Checkbox container not found, fallback to full render');
+function commitAttendanceCheck(emp, dateKey, key, record, previousAtt) {
+    const saveOptions = { dateKey, afterPaint: true, attendanceScope: peekEntityScope() };
+    stateManager.batchSetState(() => {
+        if (previousAtt?.present) {
+            state.attendance[key] = tombstoneAttendanceWrite(record);
+        } else {
+            state.attendance[key] = stampAttendanceWrite(record);
+        }
+        if (state.tempPositionSelection) delete state.tempPositionSelection[key];
+        invalidateEmployeeStats(emp.id);
+        buildAttendanceIndex(dateKey);
+        saveApplicationData(saveOptions);
+    }, { render: false });
+
+    UndoManager.push(previousAtt, `Asistencia de ${emp.name} (${dateKey})`, () => {
+        stateManager.batchSetState(() => {
+            if (previousAtt) {
+                state.attendance[key] = restoreAttendanceWrite(previousAtt, saveOptions.attendanceScope);
+            } else {
+                state.attendance[key] = tombstoneAttendanceWrite(state.attendance[key], Date.now(), saveOptions.attendanceScope);
+            }
+            invalidateEmployeeStats(emp.id);
+            buildAttendanceIndex(dateKey);
+        });
+    }, attendanceUndoOptions(saveOptions, key, emp.id));
+
+    refreshAttendanceCheck(emp, dateKey);
+    if (window.currentUser && state.viewMode === 'day') attendanceSyncTracker.markPending(emp.id);
+}
+
+function refreshAttendanceCheck(emp, dateKey) {
+    if (state.activeTab !== 'attendance') return;
+    // Una marca puede sostener la visibilidad histórica de una ficha inactiva.
+    if (emp.active !== true && !state.attendance[emp.id + '-' + dateKey]?.present) {
         render();
         return;
     }
-
-    // Actualizar el input checked
-    const checkInput = checkboxContainer.querySelector('.check-input');
-    if (checkInput) {
-        checkInput.checked = isChecked;
+    if (state.viewMode === 'week') {
+        if (!getPeriodViewDates().dates.includes(dateKey)) return;
+        if (!updateWeekCell(emp.id, dateKey)) {
+            render();
+            return;
+        }
+        queueWeeklyAttendanceSummary();
+        return;
     }
-
-    // Actualizar el check-box (visual)
-    const checkBox = checkboxContainer.querySelector('.check-box');
-    if (checkBox) {
-        // Actualizar clase de color
-        checkBox.className = `check-box ${checkColor}`;
-        // Actualizar checkmark
-        checkBox.textContent = isChecked ? '✓' : '';
+    if (dateKey !== getDateKey(state.selectedDate)) return;
+    if (state.employeeFilter || !updateDayCheckControl(emp.id, dateKey)) {
+        render();
+        return;
     }
+    queueDailyAttendanceSummary(dateKey, emp.id);
+}
 
-    // Actualizar/agregar/quitar hours-badge
-    let hoursBadge = checkboxContainer.querySelector('.hours-badge');
+let weeklySummaryFrame = null;
+function queueWeeklyAttendanceSummary() {
+    if (weeklySummaryFrame !== null) return;
+    weeklySummaryFrame = requestAnimationFrame(() => {
+        weeklySummaryFrame = null;
+        if (state.activeTab !== 'attendance' || state.viewMode !== 'week') return;
+        const before = readCounters('week-totals-row');
+        if (renderZone('week-totals-row')) runCounters('week-totals-row', before);
+    });
+}
 
-    if (isChecked) {
-        if (!hoursBadge) {
-            // Crear badge si no existe
-            hoursBadge = document.createElement('div');
-            hoursBadge.className = 'hours-badge';
-            checkboxContainer.appendChild(hoursBadge);
-        }
+let dailySummaryFrame = null;
+const changedDailyEmployees = new Set();
+function queueDailyAttendanceSummary(dateKey, employeeId) {
+    changedDailyEmployees.add(employeeId);
+    if (dailySummaryFrame !== null) cancelAnimationFrame(dailySummaryFrame);
+    dailySummaryFrame = requestAnimationFrame(() => {
+        dailySummaryFrame = null;
+        const detail = document.getElementById('attendance-detail-panel');
+        const refreshDetail = changedDailyEmployees.has(detail?.dataset.empId);
+        const changed = [...changedDailyEmployees];
+        changedDailyEmployees.clear();
+        if (state.activeTab !== 'attendance' || state.viewMode !== 'day'
+            || dateKey !== getDateKey(state.selectedDate)) return;
 
-        // Actualizar contenido del badge
-        let badgeContent = `${att.hoursWorked}h${isMultiPosition ? ' 🔄' : ''}`;
-        if (att.notes && att.notes.trim()) {
-            badgeContent += `<span style="margin-left: 4px; display: inline-flex; vertical-align: middle;" aria-label="Tiene nota" title="${att.notes.replace(/"/g, '&quot;')}">${icons.get('file', { size: 12 })}</span>`;
+        changed.forEach(employeeId => window.updateEmployeeRow(employeeId));
+        const before = readCounters('day-stats');
+        if (renderZone('day-stats')) runCounters('day-stats', before);
+        const visible = getFilteredEmployeesForDay();
+        renderZone('day-bulk-controls', visible);
+        const miniMap = document.getElementById('scroll-mini-map');
+        if (miniMap && window.ScrollService) {
+            renderManager.renderZone('scroll-mini-map', visible);
         }
-        hoursBadge.innerHTML = badgeContent;
-    } else {
-        // Quitar badge si existe
-        if (hoursBadge) {
-            hoursBadge.remove();
-        }
-    }
-
-    // Actualizar botón [+] si es necesario
-    const buttonContainer = checkboxContainer.parentElement;
-    let addButton = buttonContainer.querySelector('button');
-    let spacer = buttonContainer.querySelector('div[style*="width: 40px"]');
-
-    if (isChecked && hasMultiplePositions) {
-        // Debe mostrar botón [+]
-        if (!addButton && spacer) {
-            // Reemplazar spacer con botón
-            spacer.outerHTML = `
-                        <button type="button" data-app-fn="openAdvancedAttendance" data-arg="${empId}" data-app-stop="1"
-                                style="width: 40px; height: 40px; border-radius: 8px; background: #1e293b; border: 2px solid #334155; color: #06b6d4; font-size: 1.25rem; font-weight: 700; cursor: pointer; transition: all 0.2s; display: flex; align-items: center; justify-content: center;"
-                                onmouseover="this.style.borderColor='#06b6d4'; this.style.background='rgba(6, 182, 212, 0.1)'"
-                                onmouseout="this.style.borderColor='#334155'; this.style.background='#1e293b'"
-                                aria-label="Agregar otra posición o modificar horas">
-                            +
-                        </button>
-                    `;
-        }
-    } else {
-        // Debe mostrar spacer
-        if (addButton && !spacer) {
-            // Reemplazar botón con spacer
-            addButton.outerHTML = `<div style="width: 40px; height: 40px;"></div>`;
-        }
-    }
+        if (refreshDetail) renderZone('attendance-detail-panel');
+    });
 }
 
 function commitBulkAttendancePlan(changes, label, dateKey) {
     if (changes.length === 0) return 0;
 
+    const saveOptions = { dateKey, attendanceScope: peekEntityScope() };
     stateManager.batchSetState(() => {
         changes.forEach(change => {
             state.attendance[change.key] = stampAttendanceWrite(change.next);
@@ -2761,10 +2676,10 @@ function commitBulkAttendancePlan(changes, label, dateKey) {
         changes,
         label,
         () => {
-            const undoChanges = buildBulkUndoPlan(changes, state.attendance);
+            const undoChanges = buildBulkUndoPlan(changes, state.attendance, Date.now(), saveOptions.attendanceScope);
             stateManager.batchSetState(() => {
                 undoChanges.forEach(change => {
-                    state.attendance[change.key] = stampAttendanceWrite(change.next);
+                    state.attendance[change.key] = change.next;
                     invalidateEmployeeStats(change.employeeId);
                 });
                 buildAttendanceIndex(dateKey);
@@ -2773,10 +2688,11 @@ function commitBulkAttendancePlan(changes, label, dateKey) {
             if (window.currentUser) {
                 undoChanges.forEach(change => attendanceSyncTracker.markPending(change.employeeId));
             }
-        }
+        },
+        { saveOptions, isCurrent: captureAttendanceUndo(state, changes) }
     );
 
-    saveApplicationData({ dateKey });
+    saveApplicationData(saveOptions);
 
     if (window.currentUser) {
         changes.forEach(change => attendanceSyncTracker.markPending(change.employeeId));
@@ -2827,6 +2743,8 @@ window.clearVisibleAttendance = async () => {
         return;
     }
 
+    const isCurrent = captureAttendanceUndo(state, currentPlan);
+    const originalScope = peekEntityScope();
     const confirmed = await Modal.confirm({
         title: 'Limpiar asistencias del día',
         message: `Se quitarán ${currentPlan.length} asistencia${currentPlan.length === 1 ? '' : 's'} del ${formatDateShort(selectedDate)}. Los filtros actuales definen el alcance.`,
@@ -2835,6 +2753,14 @@ window.clearVisibleAttendance = async () => {
         type: 'danger'
     });
     if (!confirmed) return;
+    const activeScope = peekEntityScope();
+    if (!isCurrent() || activeScope.enabled !== originalScope.enabled
+        || activeScope.projectId !== originalScope.projectId
+        || activeScope.defaultProjectId !== originalScope.defaultProjectId) {
+        showNotification('Cambió el contexto de asistencia. Vuelve a seleccionar los registros.', 'warning');
+        return;
+    }
+
 
     const employeesAtConfirmation = state.employees.filter(employee => visibleEmployeeIdSet.has(employee.id));
     const changes = buildClearVisibleAttendancePlan({
@@ -3214,13 +3140,26 @@ function generateDeductionsHTML(payroll) {
                     </div>
                     <button type="button" data-app-fn="addDeduction" 
                             style="background: linear-gradient(135deg, #10b981, #059669); color: white; border: none; padding: 6px 14px; border-radius: 6px; font-size: 1.25rem; font-weight: 700; cursor: pointer; transition: all 0.2s;"
-                            onmouseover="this.style.transform='scale(1.05)'"
-                            onmouseout="this.style.transform='scale(1)'">
+                            class="hover-scale-up">
                         +
                     </button>
                 </div>
                 
-                ${payroll.deductionBreakdown && payroll.deductionBreakdown.length > 0 ? payroll.deductionBreakdown.map((ded, index) => `
+                ${payroll.deductionBreakdown && payroll.deductionBreakdown.length > 0 ? payroll.deductionBreakdown.map((ded, index) => (renderDeductionInputs(index, ded) +
+                    renderDeductionPreview(ded))).join('') : '<div style="text-align: center; color: #64748b; padding: 20px;">No hay deducciones</div>'}
+
+                <!-- Total de deducciones -->
+                <div style="background: #0f172a; padding: 12px; border-radius: 8px; border: 1px solid #334155; margin-top: 12px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center;">
+                        <span style="font-size: 0.875rem; color: #94a3b8;">Total deducciones:</span>
+                        <span style="font-size: 1.125rem; font-weight: 700; color: #ec4899;">-${formatCurrency(payroll.deductions)}</span>
+                    </div>
+                </div>
+            `;
+}
+
+function renderDeductionInputs(index, ded) {
+    return `
                     <div style="background: #0f172a; padding: 12px; border-radius: 8px; border: 1px solid #334155; margin-bottom: 12px;">
                         <div style="display: flex; gap: 12px; align-items: start;">
                             <!-- Radio buttons de tipo -->
@@ -3230,7 +3169,7 @@ function generateDeductionsHTML(payroll) {
                                            name="deductionType_${index}" 
                                            value="fixed" 
                                            ${ded.type === 'fixed' ? 'checked' : ''} 
-                                           onchange="updateDeductionType(${index}, 'fixed')" 
+                                           data-ui-change="updateDeductionType" data-ui-index="${index}" data-ui-arg="fixed"
                                            style="accent-color: #06b6d4;">
                                     <span style="color: #f1f5f9;">Monto</span>
                                 </label>
@@ -3239,7 +3178,7 @@ function generateDeductionsHTML(payroll) {
                                            name="deductionType_${index}" 
                                            value="percentage" 
                                            ${ded.type === 'percentage' ? 'checked' : ''} 
-                                           onchange="updateDeductionType(${index}, 'percentage')" 
+                                           data-ui-change="updateDeductionType" data-ui-index="${index}" data-ui-arg="percentage"
                                            style="accent-color: #06b6d4;">
                                     <span style="color: #f1f5f9;">Porcentaje%</span>
                                 </label>
@@ -3250,7 +3189,7 @@ function generateDeductionsHTML(payroll) {
                                 <input type="number" inputmode="decimal" autocomplete="off" 
                                        class="form-input" 
                                        value="${ded.value.toFixed(2)}" 
-                                       onchange="updateDeductionValue(${index}, this.value)"
+                                       data-ui-change="updateDeductionValue" data-ui-index="${index}"
                                        placeholder="0.00"
                                        min="0"
                                        step="${ded.type === 'fixed' ? '0.01' : '0.1'}"
@@ -3260,13 +3199,16 @@ function generateDeductionsHTML(payroll) {
                             <!-- Botón eliminar (siempre visible ahora) -->
                             <button type="button" data-app-fn="removeDeduction" data-arg="${index}" aria-label="Eliminar deducción"
                                     style="background: #ef4444; color: white; border: none; padding: 8px 12px; border-radius: 6px; cursor: pointer; font-size: 0.75rem; transition: all 0.2s;"
-                                    onmouseover="this.style.background='#dc2626'"
-                                    onmouseout="this.style.background='#ef4444'">
+                                    class="hover-danger-solid">
                                 🗑️
                             </button>
                         </div>
                         
-                        <!-- Preview de esta deducción -->
+`;
+}
+
+function renderDeductionPreview(ded) {
+    return `                        <!-- Preview de esta deducción -->
                         <div style="margin-top: 8px; padding-top: 8px; border-top: 1px solid #334155; font-size: 0.75rem; color: #94a3b8;">
                             Descuento: <span style="color: #ec4899; font-weight: 600;">
                                 ${ded.type === 'fixed'
@@ -3278,16 +3220,7 @@ function generateDeductionsHTML(payroll) {
                             Restante: <span style="color: #10b981; font-weight: 600;">${formatCurrency(ded.appliedTo - ded.amount)}</span>
                         </div>
                     </div>
-                `).join('') : '<div style="text-align: center; color: #64748b; padding: 20px;">No hay deducciones</div>'}
-                
-                <!-- Total de deducciones -->
-                <div style="background: #0f172a; padding: 12px; border-radius: 8px; border: 1px solid #334155; margin-top: 12px;">
-                    <div style="display: flex; justify-content: space-between; align-items: center;">
-                        <span style="font-size: 0.875rem; color: #94a3b8;">Total deducciones:</span>
-                        <span style="font-size: 1.125rem; font-weight: 700; color: #ec4899;">-${formatCurrency(payroll.deductions)}</span>
-                    </div>
-                </div>
-            `;
+                `;
 }
 
 // 🎁 SISTEMA DE BONIFICACIONES / PAGOS (AUX)
@@ -3299,8 +3232,7 @@ function generateBonusesHTML(payroll) {
                     </div>
                     <button type="button" data-app-fn="addBonus"
                             style="background: linear-gradient(135deg, #10b981, #059669); color: white; border: none; padding: 6px 14px; border-radius: 6px; font-size: 1.25rem; font-weight: 700; cursor: pointer; transition: all 0.2s;"
-                            onmouseover="this.style.transform='scale(1.05)'"
-                            onmouseout="this.style.transform='scale(1)'">
+                            class="hover-scale-up">
                         +
                     </button>
                 </div>
@@ -3310,16 +3242,16 @@ function generateBonusesHTML(payroll) {
                         <div style="display: flex; gap: 12px; align-items: start;">
                             <div style="flex: 0 0 auto; display: flex; flex-direction: column; gap: 8px;">
                                 <label style="display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 0.75rem;">
-                                    <input type="radio" name="bonusType_${index}" value="fixed" ${bon.type === 'fixed' ? 'checked' : ''} onchange="updateBonusType(${index}, 'fixed')" style="accent-color: #10b981;">
+                                    <input type="radio" name="bonusType_${index}" value="fixed" ${bon.type === 'fixed' ? 'checked' : ''} data-ui-change="updateBonusType" data-ui-index="${index}" data-ui-arg="fixed" style="accent-color: #10b981;">
                                     <span style="color: #f1f5f9;">Monto</span>
                                 </label>
                                 <label style="display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 0.75rem;">
-                                    <input type="radio" name="bonusType_${index}" value="percentage" ${bon.type === 'percentage' ? 'checked' : ''} onchange="updateBonusType(${index}, 'percentage')" style="accent-color: #10b981;">
+                                    <input type="radio" name="bonusType_${index}" value="percentage" ${bon.type === 'percentage' ? 'checked' : ''} data-ui-change="updateBonusType" data-ui-index="${index}" data-ui-arg="percentage" style="accent-color: #10b981;">
                                     <span style="color: #f1f5f9;">%</span>
                                 </label>
                             </div>
                             <div style="flex: 1;">
-                                <input type="number" inputmode="decimal" autocomplete="off" class="form-input" value="${parseFloat(bon.value).toFixed(2)}" onchange="updateBonusValue(${index}, this.value)" style="width: 100%; font-size: 0.875rem; padding: 8px;">
+                                <input type="number" inputmode="decimal" autocomplete="off" class="form-input" value="${parseFloat(bon.value).toFixed(2)}" data-ui-change="updateBonusValue" data-ui-index="${index}" style="width: 100%; font-size: 0.875rem; padding: 8px;">
                             </div>
                             <button type="button" data-app-fn="removeBonus" data-arg="${index}" aria-label="Eliminar bono" style="background: #ef4444; color: white; border: none; padding: 8px 12px; border-radius: 6px; cursor: pointer;">${icons.get('delete', { size: 14 })}</button>
                         </div>
@@ -3355,6 +3287,12 @@ function _legacyGenerateAdvancesHTML_REMOVED(payroll) {
         return sum + (amount + (amount * interest / 100));
     }, 0);
 
+    return (renderLegacyAdvancesHeader(advances) +
+        renderLegacyAdvanceCards(advances) +
+        renderLegacyAdvancesSummary(totalAdvancesAccumulated));
+}
+
+function renderLegacyAdvancesHeader(advances) {
     return `
         <div class="advances-section-wrapper" style="background: #1e293b; padding: 24px; border-radius: 16px; border: 1px solid #334155;">
             <!-- Header Refinado -->
@@ -3373,15 +3311,18 @@ function _legacyGenerateAdvancesHTML_REMOVED(payroll) {
                     </div>
                 </div>
                 <button type="button" data-app-fn="addAdvance"
-                        class="btn-add-advance"
+                        class="hover-amber-lift btn-add-advance"
                         style="background: #f59e0b; color: #0f172a; border: none; padding: 10px 18px; border-radius: 10px; font-weight: 900; font-size: 0.85rem; cursor: pointer; display: flex; align-items: center; gap: 8px; transition: all 0.2s;"
-                        onmouseover="this.style.transform='translateY(-2px)'; this.style.boxShadow='0 4px 12px rgba(245, 158, 11, 0.3)'"
-                        onmouseout="this.style.transform='translateY(0)'; this.style.boxShadow='none'">
+                        >
                     ${icons.get('add', { size: 16 })} Nuevo Registro
                 </button>
             </div>
             
-            <div class="advances-container">
+`;
+}
+
+function renderLegacyAdvanceCards(advances) {
+    return `            <div class="advances-container">
                 ${advances.length > 0 ? advances.map((adv, index) => {
                     const isEditing = state.employeeProfile.editingAdvances && state.employeeProfile.editingAdvances[index];
                     const amount = parseFloat(adv.amount) || 0;
@@ -3422,26 +3363,58 @@ function _legacyGenerateAdvancesHTML_REMOVED(payroll) {
                         `;
                     }
                     
-                    return `
+                    return (renderLegacyAdvanceControls({
+                        adv, index, amount, interestAmount, interest, total
+                    }) +
+                        renderLegacyAdvanceCardEnd())}).join('') : `
+                    <div style="text-align: center; padding: 40px 20px; background: rgba(15, 23, 42, 0.3); border: 1px dashed #334155; border-radius: 14px;">
+                        <div style="font-size: 2rem; margin-bottom: 12px; opacity: 0.5;">🏦</div>
+                        <div style="color: #64748b; font-size: 0.9rem; font-weight: 500;">No hay adelantos o préstamos registrados</div>
+                        <div style="color: #475569; font-size: 0.75rem; margin-top: 4px;">Usa el botón superior para crear uno nuevo</div>
+                    </div>
+                `}
+            </div>
+
+`;
+}
+
+function renderLegacyAdvancesSummary(totalAdvancesAccumulated) {
+    return `            <!-- Resumen de Sección -->
+            <div style="margin-top: 24px; padding-top: 20px; border-top: 2px solid #334155; display: flex; justify-content: space-between; align-items: center;">
+                <span style="font-size: 0.85rem; color: #94a3b8; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em;">
+                    Total Acumulado
+                </span>
+                <span style="font-size: 1.4rem; font-weight: 950; color: #f59e0b;">
+                    ${formatCurrency(totalAdvancesAccumulated)}
+                </span>
+            </div>
+        </div>
+    `;
+}
+
+function renderLegacyAdvanceControls({
+    adv, index, amount, interestAmount, interest, total
+}) {
+    return `
                     <div class="advance-card">
                         <!-- Fila 1: Inputs Principales -->
                         <div class="advance-row-inputs">
                             <div class="advance-input-group">
                                 <label>Monto Capital</label>
                                 <input type="number" inputmode="decimal" autocomplete="off" value="${adv.amount}" 
-                                       onchange="updateAdvanceValue(${index}, this.value)" 
+                                       data-ui-change="updateAdvanceValue" data-ui-index="${index}"
                                        placeholder="0.00">
                             </div>
                             <div class="advance-input-group">
                                 <label>Interés (%)</label>
                                 <input type="number" inputmode="decimal" autocomplete="off" value="${adv.interest || 0}" 
-                                       onchange="updateAdvanceInterest(${index}, this.value)" 
+                                       data-ui-change="updateAdvanceInterest" data-ui-index="${index}"
                                        placeholder="0%">
                             </div>
                             <div class="advance-input-group">
                                 <label>Fecha</label>
                                 <input type="date" value="${adv.date}" 
-                                       onchange="updateAdvanceDate(${index}, this.value)">
+                                       data-ui-change="updateAdvanceDate" data-ui-index="${index}">
                             </div>
                         </div>
 
@@ -3449,7 +3422,7 @@ function _legacyGenerateAdvancesHTML_REMOVED(payroll) {
                         <div class="advance-row-note">
                             <input type="text" value="${adv.note || ''}" 
                                    placeholder="Añadir una nota o concepto del préstamo..." 
-                                   onchange="updateAdvanceNote(${index}, this.value)">
+                                   data-ui-change="updateAdvanceNote" data-ui-index="${index}">
                         </div>
 
                         <!-- Fila 3: Matemática Visual y Acción -->
@@ -3474,27 +3447,12 @@ function _legacyGenerateAdvancesHTML_REMOVED(payroll) {
                                 </button>
                             </div>
                         </div>
-                    </div>
-                `}).join('') : `
-                    <div style="text-align: center; padding: 40px 20px; background: rgba(15, 23, 42, 0.3); border: 1px dashed #334155; border-radius: 14px;">
-                        <div style="font-size: 2rem; margin-bottom: 12px; opacity: 0.5;">🏦</div>
-                        <div style="color: #64748b; font-size: 0.9rem; font-weight: 500;">No hay adelantos o préstamos registrados</div>
-                        <div style="color: #475569; font-size: 0.75rem; margin-top: 4px;">Usa el botón superior para crear uno nuevo</div>
-                    </div>
-                `}
-            </div>
+`;
+}
 
-            <!-- Resumen de Sección -->
-            <div style="margin-top: 24px; padding-top: 20px; border-top: 2px solid #334155; display: flex; justify-content: space-between; align-items: center;">
-                <span style="font-size: 0.85rem; color: #94a3b8; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em;">
-                    Total Acumulado
-                </span>
-                <span style="font-size: 1.4rem; font-weight: 950; color: #f59e0b;">
-                    ${formatCurrency(totalAdvancesAccumulated)}
-                </span>
-            </div>
-        </div>
-    `;
+function renderLegacyAdvanceCardEnd() {
+    return `                    </div>
+                `;
 }
 
 // ⚠️ DEPRECATED: Mantener para compatibilidad
@@ -3596,8 +3554,7 @@ function updateExportDeductionsSection() {
                     </h3>
                     <button type="button" data-app-fn="addExportDeduction"
                             style="background: linear-gradient(135deg, #10b981, #059669); color: white; border: none; padding: 6px 14px; border-radius: 6px; font-size: 1.25rem; font-weight: 700; cursor: pointer; transition: all 0.2s;"
-                            onmouseover="this.style.transform='scale(1.05)'"
-                            onmouseout="this.style.transform='scale(1)'">
+                            class="hover-scale-up">
                         +
                     </button>
                 </div>
@@ -3652,7 +3609,7 @@ window.openAdvancedAttendance = (empId) => {
     modalManager.openAdvanced(empId, false);
 };
 
-window.openMiniAttendanceImport = async () => {
+async function miniAttendanceContext() {
     const actorUid = window.currentUser?.uid || getLocalOwnerUid() || 'local-device';
     const aliasScope = buildDefaultMiniAttendanceAliasScope(actorUid);
     let aliases = [];
@@ -3671,7 +3628,21 @@ window.openMiniAttendanceImport = async () => {
         console.warn('⚠️ No se pudieron listar los Minis vinculados:', error);
     }
 
+    return { actorUid, aliasScope, aliases, entityScope, saProjectId, linkedMinis };
+}
+
+window.openMiniAttendanceImport = async () => {
+    ensureCss('mini-import');
+    const [module, context] = await Promise.all([
+        openLazyModule(miniImport, value => value, 'Importar asistencia desde Mini'),
+        miniAttendanceContext()
+    ]);
+    if (!module) return null;
+    const { MiniAttendanceImportModal } = module;
+    const { actorUid, aliasScope, aliases, entityScope, saProjectId, linkedMinis } = context;
     const inboxStore = new AttendanceSubmissionInboxStore({ db: indexedDBService });
+    const excelAuthUid = auth.currentUser?.uid || null;
+    const excelOwnerUid = getLocalOwnerUid() || null;
 
     return new MiniAttendanceImportModal({
         employees: state.employees,
@@ -3689,6 +3660,56 @@ window.openMiniAttendanceImport = async () => {
         inboxStore,
         consolidationStore: miniAttendanceConsolidationStore,
         connectedReviewMode: state.settings?.miniConnectedReviewMode,
+        getRevisionesAttendance: () => state.attendance,
+        allowsRevisionesCrossProject,
+        guardRevisionesExcel: entityScope?.enabled && saProjectId ? async ({ dates, load, plan, forceCandidate }) => {
+            const check = async () => {
+                const scope = await getEntityScope();
+                if (!scope?.enabled || scope.projectId !== saProjectId || scope.defaultProjectId !== entityScope.defaultProjectId ||
+                    (auth.currentUser?.uid || null) !== excelAuthUid || !state.isDataLoaded || getDetachedRestore() ||
+                    (getLocalOwnerUid() || null) !== excelOwnerUid || (excelAuthUid && excelOwnerUid !== excelAuthUid)) {
+                    throw new Error('La obra o la cuenta cambió. Vuelve a abrir el importador.');
+                }
+                return scope;
+            };
+            await check();
+            if (load) await ensureAttendanceRange(dates[0], dates.at(-1));
+            const closures = await indexedDBService.getAll('payrollClosures');
+            const scope = await check();
+            if (!Array.isArray(closures)) throw new Error('No se pudieron comprobar los cierres de nómina.');
+            const closedDates = new Set();
+            for (const closure of closures.filter(c => c.status === 'closed' && !c.deletedAt && entityInScope(c, scope))) {
+                const from = closure.periodStart || closure.period_start, to = closure.periodEnd || closure.period_end;
+                if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from > to) {
+                    throw new Error('Hay un cierre de nómina que no se pudo comprobar.');
+                }
+                const affected = dates.filter(date => date >= from && date <= to);
+                if (affected.length && !load) {
+                    throw new Error('El Excel incluye jornadas de un período de nómina cerrado. No se aplicaron horas de ese período.');
+                }
+                affected.forEach(date => closedDates.add(date));
+            }
+            const employees = state.employees.filter(employee => !employee.deletedAt && entityInScope(employee, scope));
+            const positions = state.positions.filter(position => !position.deletedAt && entityInScope(position, scope));
+            if (forceCandidate) {
+                if (!revisionesForceMatches(forceCandidate, state.attendance[forceCandidate.key], scope, forceCandidate.key) ||
+                    !employees.some(employee => employee.id === forceCandidate.employeeId && employee.active !== false)) {
+                    throw new Error('La jornada o la ficha cambió. Vuelve a abrir el Excel.');
+                }
+                assertRevisionesForcePayrollOpen(forceCandidate, closures, scope);
+            }
+            for (const write of plan?.writes || []) {
+                if (write.revisionesForce) {
+                    assertRevisionesForcePayrollOpen(write.revisionesForce, closures, scope);
+                    if (write.record.positionHours.some(part => !positions.some(position => position.id === part.positionId) ||
+                        !employees.find(employee => employee.id === write.record.employeeId)?.positions?.includes(part.positionId))) {
+                        throw new Error('El cargo seleccionado ya no pertenece al empleado y la obra abierta.');
+                    }
+                }
+            }
+            assertRevisionesWriteScope(plan, { employees: state.employees, attendance: state.attendance, scope });
+            return { employees, positions, closedDates: [...closedDates] };
+        } : null,
         onRequestSubmissions: async ({ miniId, targetMiniIds, date, rangeStart, rangeEnd, groupingMode, onProgress, signal }) => {
             const currentProjectId = await projectContext.getActiveProjectId();
             if (!currentProjectId) {
@@ -3713,6 +3734,43 @@ window.openMiniAttendanceImport = async () => {
     }).open();
 };
 
+async function openWorksiteConnection(screen) {
+    try {
+        const [{ activeConnection }, { SaPublicationModal }] = await Promise.all([
+            import('./modules/services/SaActiveConnection.js'),
+            import('./modules/ui/modals/SaPublicationModal.js'),
+            ensureCss('settings')
+        ]);
+        const context = await activeConnection({ state, detached: getDetachedRestore, needDestination: screen !== 'connect' });
+        const notify = (message, type) => showNotification(message, type);
+        if (screen === 'connect' || context.problem) return new SaPublicationModal({ ...context, notify }).open();
+        if (screen === 'attendance') {
+            const { RevisionesImportModal } = await import('./modules/ui/modals/RevisionesImportModal.js');
+            context.assertCurrent();
+            return new RevisionesImportModal({
+                ...context, selectedDate: getDateKey(state.selectedDate), notify,
+                onApplied: () => { if (typeof renderApp === 'function') renderApp(); }
+            }).open();
+        }
+        const { MiniOperatorsModal } = await import('./modules/ui/modals/MiniOperatorsModal.js');
+        context.assertCurrent();
+        return new MiniOperatorsModal({
+            saProjectId: context.destination.sa_project_id,
+            projectName: context.destination.nombre,
+            observe: context.observe,
+            currentUserUid: auth.currentUser.uid,
+            currentUserName: auth.currentUser.displayName,
+            notify
+        }).open();
+    } catch (error) {
+        showNotification(error?.message || 'No se pudieron comprobar la obra y sus cierres.', 'warning');
+    }
+}
+
+window.openRevisionesAttendanceImport = async () => openWorksiteConnection('attendance');
+window.openSupabasePublicationModal = async () => openWorksiteConnection('connect');
+window.openMiniOperatorsModal = async () => openWorksiteConnection('mini');
+
 window.openAdvancedAttendanceForFraction = (empId) => {
     modalManager.openAdvanced(empId, true); // Forzar modo fraccionado
 };
@@ -3734,135 +3792,36 @@ window.closeModal = () => {
 // NUEVA FUNCIÓN: handleWeekCheck (Vista Semanal)
 // ============================================
 window.handleWeekCheck = (empId, dateStr, event, element) => {
-    // Prevenir clicks múltiples rápidos
-    if (state.isProcessingClick) return;
-
-    state.isProcessingClick = true;
-    saveScrollPosition();
+    const emp = state.employees.find(person => person.id === empId);
+    if (!emp) return;
 
     const key = `${empId}-${dateStr}`;
-    const att = state.attendance[key];
-    const isPresent = att && att.present;
-
-    if (isPresent) {
-        // Ya está marcado -> SOLO abrir menú contextual (NO desmarcar)
-        // ⚡ Fase 4 Paso 5: batchear los writes de UI (contextMenu + isProcessingClick) y
-        // soltar el repintado manual → 1 repintado. Rama UI: sin asistencia ni coherencia.
-        stateManager.batchSetState(() => {
-            // Si ya hay un menú abierto para este mismo checkbox, cerrarlo
-            if (state.contextMenu &&
-                state.contextMenu.employeeId === empId &&
-                state.contextMenu.date === dateStr) {
-                state.contextMenu = null;
-            } else {
-                // Abrir menú nuevo - Posición calculada directamente anclada al check clickeado
-                const rect = element?.getBoundingClientRect() || event?.target?.closest('.week-check-wrapper')?.getBoundingClientRect();
-                let menuX, menuY;
-
-                if (rect) {
-                    menuX = Math.max(10, Math.min(rect.left, window.innerWidth - 220));
-                    menuY = Math.max(10, Math.min(rect.bottom + 6, window.innerHeight - 140));
-                } else {
-                    menuX = Math.max(20, Math.min(window.innerWidth - 240, window.innerWidth / 2 - 110));
-                    menuY = Math.max(20, window.innerHeight / 2 - 70);
-                }
-
-                state.contextMenu = {
-                    type: 'week',
-                    employeeId: empId,
-                    date: dateStr,
-                    x: menuX,
-                    y: menuY
-                };
-            }
-
-            state.isProcessingClick = false;
-        });
-
-    } else {
-        // No está marcado -> Marcar asistencia
-        // ✅ FIX: Crear fecha correctamente sin problemas de zona horaria
-        const date = parseDate(dateStr);
-
-        const emp = state.employees.find(e => e.id === empId);
-
-        if (!emp) {
-            state.isProcessingClick = false;
-            return;
-        }
-
-        debug.log('📝 Creando asistencia:', {
-            dateStr,
-            dateObject: date,
-            isHoliday: isDayHoliday(date, getActivePayrollSettings(state).holidays)
-        });
-
-        // 🔥 Unificación: respetar incluso un override diario explícito de cero.
-        const hours = resolveDailyTargetHours(
-            dateStr,
-            getActiveDayHours(state),
-            getActivePayrollSettings(state).regularHoursPerDay
-        );
-
-        // Crear registro de asistencia
-        const newAttendance = {
-            employeeId: empId,
-            date: dateStr,
-            present: true,
-            hoursWorked: hours,
-            overtimeHours: 0,
-            isHoliday: isDayHoliday(date, getActivePayrollSettings(state).holidays),
-            useTempPosition: false,
-            ...attendanceNoteFields(state.attendance[key]),
-            multiPosition: emp.positions?.length > 1,
-            positionHours: emp.positions?.length > 0 ?
-                [{ positionId: emp.positions[0], hours: hours }] :
-                [],
-            selectedPosition: emp.positions?.[0] || null,
-            updatedAt: Date.now()
-        };
-
-        debug.log('⚡ Asistencia creada con', hours, 'horas (vista semanal)');
-
-        // ─── SNAPSHOT antes de mutar (para undo) ───
-        const prevWeekAtt = state.attendance[key]
-            ? { ...state.attendance[key], positionHours: [...(state.attendance[key].positionHours || [])] }
-            : null;
-
-        // ⚡ Fase 4 Paso 5: batchear el alta + la coherencia → 1 repintado. FINANCIERO:
-        // hoursWorked/present alimentan stats, la coherencia va DENTRO del batch.
-        stateManager.batchSetState(() => {
-            state.attendance[key] = stampAttendanceWrite(newAttendance); // U1b: choke point
-            invalidateEmployeeStats(empId);
-            buildAttendanceIndex(dateStr);
-        });
-
-        // ─── Registrar Undo (ambas ramas re-mutan asistencia → coherencia adentro) ───
-        UndoManager.push(
-            prevWeekAtt,
-            `Asistencia de ${emp.name} (${dateStr})`,
-            () => {
-                if (prevWeekAtt) {
-                    state.attendance[key] = stampAttendanceWrite(prevWeekAtt); // U1b
-                } else {
-                    state.attendance[key] = stampAttendanceWrite({
-                        employeeId: empId,
-                        date: dateStr,
-                        present: false,
-                        _isDirty: true
-                    });
-                }
-                invalidateEmployeeStats(empId);
-                buildAttendanceIndex(dateStr);
-            }
-        );
-
-        saveApplicationData({ dateKey: dateStr });
-
-        // El repintado lo agenda batchSetState al cerrar; se elimina la llamada manual.
-        state.isProcessingClick = false;
+    const previous = state.attendance[key];
+    if (previous?.present) {
+        toggleWeekContextMenu(empId, dateStr, element ?? event?.target?.closest('.week-check-wrapper'));
+        return;
     }
+    const snapshot = previous ? { ...previous, positionHours: [...(previous.positionHours || [])] } : null;
+    const record = buildAttendanceCheck(emp, dateStr, previous, true);
+    commitAttendanceCheck(emp, dateStr, key, record, snapshot);
 };
+
+function toggleWeekContextMenu(empId, dateStr, element) {
+    saveScrollPosition();
+    const rect = element?.getBoundingClientRect();
+    const x = rect
+        ? Math.max(10, Math.min(rect.left, window.innerWidth - 220))
+        : Math.max(20, Math.min(window.innerWidth - 240, window.innerWidth / 2 - 110));
+    const y = rect
+        ? Math.max(10, Math.min(rect.bottom + 6, window.innerHeight - 140))
+        : Math.max(20, window.innerHeight / 2 - 70);
+    stateManager.batchSetState(() => {
+        const current = state.contextMenu;
+        state.contextMenu = current?.employeeId === empId && current.date === dateStr
+            ? null
+            : { type: 'week', employeeId: empId, date: dateStr, x, y };
+    });
+}
 
 // Mantener función antigua por compatibilidad (redirige a nueva)
 window.handleWeekCheckClick = (empId, dateStr) => {
@@ -3871,6 +3830,7 @@ window.handleWeekCheckClick = (empId, dateStr) => {
 
 window.removeAttendance = (empId, dateStr) => {
     const key = `${empId}-${dateStr}`;
+    const saveOptions = { dateKey: dateStr, afterPaint: true, attendanceScope: peekEntityScope() };
     const emp = state.employees.find(e => e.id === empId);
 
     // ─── SNAPSHOT antes de eliminar ───
@@ -3878,19 +3838,8 @@ window.removeAttendance = (empId, dateStr) => {
         ? { ...state.attendance[key], positionHours: [...(state.attendance[key].positionHours || [])] }
         : null;
 
-    // ⚡ Fase 4 Paso 5: batchear la baja in-place + la coherencia + el cierre
-    // del contextMenu → 1 repintado (antes: uno por cada campo + el manual del final). La
-    // coherencia (financiera: present:false cambia las stats) va DENTRO del
-    // batch para que el repintado del cierre lea statsCache ya fresco.
-    // Judgment Day Fase 1 R1: antes esto era una mutación in-place sin tombstone
-    // (deletedAt nunca se seteaba) — mismo intento del usuario que toggleAttendance
-    // (uncheck) y deleteCurrentAttendance, que SÍ tombstonean. Sin deletedAt, las
-    // notas seguían visibles (NotesCenter/detalle del día filtran por deletedAt, no
-    // por .present — U2c) y el registro nunca entraba a la compactación de 60 días
-    // (U2d, que sólo mira deletedAt != null). tombstoneAttendanceWrite no zerea
-    // hoursWorked/overtimeHours/positionHours a propósito — un registro tombstoneado
-    // (present:false + deletedAt) ya se filtra como ausente en todos lados, igual
-    // que el patrón existente en toggleAttendance (línea ~1932).
+    // Agrupar baja, coherencia y cierre del menú. El tombstone conserva las
+    // horas y notas históricas, pero las excluye de los cálculos/listados activos.
     stateManager.batchSetState(() => {
         if (state.attendance[key]) {
             state.attendance[key] = tombstoneAttendanceWrite(state.attendance[key]);
@@ -3898,21 +3847,23 @@ window.removeAttendance = (empId, dateStr) => {
         invalidateEmployeeStats(empId);
         buildAttendanceIndex(dateStr);
         state.contextMenu = null;
-    });
+        saveApplicationData(saveOptions);
+    }, { render: false });
 
     // ─── Registrar Undo (la restauración también mantiene coherencia) ───
     UndoManager.push(
         prevRemoveAtt,
         `Eliminación de ${emp?.name || empId} (${dateStr})`,
         () => {
-            if (prevRemoveAtt) state.attendance[key] = stampAttendanceWrite(prevRemoveAtt); // U1b
+            if (prevRemoveAtt) state.attendance[key] = restoreAttendanceWrite(prevRemoveAtt, saveOptions.attendanceScope); // U1b
             invalidateEmployeeStats(empId);
             buildAttendanceIndex(dateStr);
-        }
+        },
+        attendanceUndoOptions(saveOptions, key, empId)
     );
 
-    // El repintado lo agenda batchSetState al cerrar; se elimina la llamada manual.
-    saveApplicationData({ dateKey: dateStr });
+    document.querySelector('#root > .context-menu')?.remove();
+    if (emp) refreshAttendanceCheck(emp, dateStr);
 };
 // Redefinición de markDayAsHoliday eliminada
 
@@ -4079,6 +4030,48 @@ registerNotesGlobals();
 registerExportGlobals();
 registerProjectSetupGlobals();
 registerProjectReconciliationGlobals();
+window.openAvailableRelease = openAvailableRelease;
+connectHeaderNotices({
+    scope: () => JSON.stringify([window.currentUser?.uid, peekEntityScope()]),
+    reconciliation: getProjectReconciliationSnapshot,
+    version: availableReleaseVersion,
+    async loans() {
+        const scope = peekEntityScope();
+        const employees = (state.employees || []).filter(emp => entityInScope(emp, scope));
+        if (!employees.some(emp => emp.loans?.length)) return [];
+        const { buildPortfolioModel, portfolioNotices } = await import('./modules/features/loans/LoanPortfolioView.js');
+        return portfolioNotices(buildPortfolioModel(employees));
+    },
+    openLoan(key) {
+        const ledger = state.loansLedger;
+        if (ledger?.showAddForm || ledger?.account?.modal || ledger?.showPaymentFormForLoan || ledger?.showSettingsModal) {
+            NotificationSystem.info('Cierra el formulario de préstamos antes de abrir la revisión.');
+            return;
+        }
+        const scope = JSON.stringify([window.currentUser?.uid, peekEntityScope()]);
+        const go = () => {
+            if (scope !== JSON.stringify([window.currentUser?.uid, peekEntityScope()])) return;
+            openPortfolioNotice(key);
+            const observer = new MutationObserver(() => {
+                const section = document.querySelector('.loans-overview .lp-alerts');
+                if (!section) return;
+                observer.disconnect();
+                const target = [...section.querySelectorAll('[data-arg]')].find(el => el.dataset.arg === key)
+                    || section.querySelector('.lp-alerts__head');
+                target?.focus({preventScroll:true});
+                (target || section).scrollIntoView({block:'center'});
+            });
+            observer.observe(document.body, {childList:true, subtree:true});
+            setTimeout(() => observer.disconnect(), 5000);
+            window.openCuentasPorCobrar();
+        };
+        if (state.activeTab === 'settings') guardSettingsDraftOnLeave({onProceed:go});
+        else go();
+    }
+});
+eventBus.on('project-reconciliation:snapshot', refreshNotices);
+eventBus.on('render:complete', refreshLoanNotices);
+window.addEventListener('sa:release-state', refreshNotices);
 registerP2PRosterGlobals();
 registerProfileGlobals();
 registerLoansGlobals();
@@ -4182,8 +4175,7 @@ function SyncIndicator() {
 
 
 function BottomNavigation() {
-    return chooseBottomNav(state, {
-        icons,
+    return renderBottomNav(state, {
         voiceAvailable: voiceMvp.isAvailable(),
         online: typeof navigator === 'undefined' || navigator.onLine !== false,
         micDenied: isMicDenied()
@@ -4222,11 +4214,28 @@ window.openCuentasPorCobrar = () => {
 //   ❌ rojo   = error.
 //   🔌 rojo   = sin conexión a Internet.
 //   👤 gris   = sin sesión.
+let badgeQueue;
+let queueRequest = 0;
+function readBadgeQueue() {
+    return badgeQueue?.uid === window.currentUser?.uid && canDrainOwner()
+        ? badgeQueue?.summary || {unknown:true} : {unknown:true};
+}
+async function updateBadgeQueue() {
+    const request = ++queueRequest;
+    const uid = window.currentUser?.uid;
+    badgeQueue = null;
+    if (!uid) return;
+    const summary = await MainSyncStore.summary().catch(() => null);
+    if (request !== queueRequest || uid !== window.currentUser?.uid) return;
+    badgeQueue = {uid,summary};
+    SyncStatus.refresh();
+}
 window.renderSyncStatusBadgeForHeader = () => {
     // Sin sesión el badge DESAPARECE: no hay nada que sincronizar y el login
     // se hace desde el botón "Iniciar sesión" (avatar). Ver AuthHeaderTests.
     if (!window.currentUser) return '';
     const badge = renderSyncStatusBadge({
+        ...readBadgeQueue(),
         lastSyncedAt: SyncStatus.getLastSyncedAt(),
         hasError:     SyncStatus.hasError(),
         isSyncing:    SyncStatus.isSyncing(),
@@ -4259,6 +4268,7 @@ if (typeof window !== 'undefined') {
     // al que se entra por el avatar. Esto elimina el doble comportamiento
     // (abrir modal Y ejecutar acción en el mismo clic) que confundía.
     attachLiveBadge({
+        getQueue: readBadgeQueue,
         getAuth:          () => !!window.currentUser,
         getOnline:        () => typeof navigator !== 'undefined' ? navigator.onLine !== false : true,
         getUploadPaused:  () => SYNC_PAUSE_ENABLED && isSyncPaused(),
@@ -4344,7 +4354,7 @@ window.toggleSidebarPersonal = () => {
         window.openEmpleadosPersonal();
     } else {
         stateManager.batchSetState(() => {
-            state.sidebarPersonalOpen = !state.sidebarPersonalOpen;
+            state.sidebarPersonalOpen = !(state.sidebarPersonalOpen ?? true);
         });
         if (typeof render === 'function') render();
     }
@@ -4360,7 +4370,7 @@ window.toggleSidebarFinancial = () => {
         window.openNomina();
     } else {
         stateManager.batchSetState(() => {
-            state.sidebarFinancialOpen = !state.sidebarFinancialOpen;
+            state.sidebarFinancialOpen = !(state.sidebarFinancialOpen ?? true);
         });
         if (typeof render === 'function') render();
     }
@@ -4375,7 +4385,6 @@ function SidebarNavigation() {
     const counters = getScopedSidebarCounters(state, peekEntityScope());
     return desktopNav.render(state, { ...counters, version: APP_CONFIG.VERSION, build: formatBuild(BUILD).display });
 }
-
 /**
  * 🧭 ATTENDANCE PAGE TITLE — compact contextual header above the day view.
  *
@@ -4404,423 +4413,6 @@ function AttendancePageTitle() {
             </div>`;
 }
 
-/**
- * 🪟 ATTENDANCE DETAIL PANEL (right column of the desktop split view)
- *
- * Phase-2 of the desktop redesign: renders a sticky right-side panel
- * with the currently-selected employee's at-a-glance info. Hidden on
- * <1024px via CSS. Used only on the Asistencia screen.
- *
- * Selection state lives in `state.selectedDetailEmployeeId`. If null
- * (first render), defaults to the first ACTIVE employee.
- */
-function AttendanceDetailPanel() {
-    try { return _AttendanceDetailPanelInner(); }
-    catch (err) {
-        // Defensive: if the detail panel throws, return an empty aside instead of
-        // taking down the entire Asistencia render. The error is still logged so
-        // the team can see it.
-        console.error('❌ AttendanceDetailPanel falló:', err);
-        return `<aside class="attendance-detail" data-error="1"></aside>`;
-    }
-}
-
-function _AttendanceDetailPanelInner() {
-    if (!state.employees || state.employees.length === 0) {
-        return `<aside class="attendance-detail empty">
-            <div class="detail-empty-state">
-                <div class="detail-empty-icon">👥</div>
-                <div class="detail-empty-title">Aún no hay empleados</div>
-                <div class="detail-empty-sub">Crea uno desde la pestaña Personal para ver su detalle aquí.</div>
-            </div>
-        </aside>`;
-    }
-
-    // F1 R02: selects/fallbacks only in active scope, without destructive
-    // global filtering (state.employees stays untouched for other views).
-    // Flag OFF ⇒ entityInScope identidad (paridad legacy exacta).
-    const scopedDetailEmployees = state.employees.filter(emp => entityInScope(emp));
-    if (scopedDetailEmployees.length === 0) {
-        return `<aside class="attendance-detail empty">
-            <div class="detail-empty-state">
-                <div class="detail-empty-icon">👥</div>
-                <div class="detail-empty-title">Sin empleados en esta obra</div>
-                <div class="detail-empty-sub">Crea uno desde la pestaña Personal para ver su detalle aquí.</div>
-            </div>
-        </aside>`;
-    }
-
-    // Resolve the selected employee — fall back to first active, then first (scoped only).
-    const selId = getEffectiveAttendanceDetailEmployeeId();
-    let emp = selId ? scopedDetailEmployees.find(e => e.id === selId) : null;
-    if (!emp) emp = scopedDetailEmployees.find(e => e.active !== false) || scopedDetailEmployees[0];
-
-    // Normalise positions array (older records may only have positionId)
-    if (!emp.positions) emp.positions = emp.positionId ? [emp.positionId] : [];
-
-    // F1 R02: posiciones del detalle limitadas a la obra activa
-    // (OFF ⇒ entityInScope identidad ⇒ paridad legacy exacta).
-    const scopedDetailPositions = (state.positions || []).filter(p => entityInScope(p));
-
-    // ----- Build position chips -----
-    const positionChips = (emp.positions || []).map(pid => {
-        const pos = scopedDetailPositions.find(p => p.id === pid);
-        if (!pos) return '';
-        const color = pos.color || '#64748b';
-        return `<span class="detail-pos-chip" style="color:${color};border-color:${color};">
-            <span class="detail-pos-dot" style="background:${color};"></span>${escapeHTML(pos.name || 'Posición')}
-        </span>`;
-    }).join('');
-
-    const today = parseDate(getDateKey(state.selectedDate));
-    const { periodStart, periodEnd, cutoff, mode: rangeMode } = resolveAttendanceDetailRange(
-        getActivePayrollSettings(state).payPeriod, today
-    );
-    const rangeStart = parseDate(periodStart);
-    const rangeEnd = parseDate(periodEnd);
-    const iterEnd = parseDate(cutoff);
-
-    let periodHours = 0;
-    let periodDays = 0;
-    let overtimeHours = 0;
-    const regularHours = normalizeRegularHoursPerDay(getActivePayrollSettings(state).regularHoursPerDay);
-    try {
-        for (let d = new Date(rangeStart); d <= iterEnd; d.setDate(d.getDate() + 1)) {
-            const dk = getDateKey(new Date(d));
-            // F1 R02: registro de asistencia fuera de la obra activa ⇒ vacío
-            // (Flag OFF ⇒ entityInScope identidad ⇒ paridad legacy exacta).
-            const attRaw = state.attendance[`${emp.id}-${dk}`];
-            const att = (attRaw && entityInScope(attRaw)) ? attRaw : null;
-            if (att?.present && att.deletedAt == null) {
-                const workedHours = Number(att.hoursWorked) || 0;
-                const dailyTargetHours = resolveDailyTargetHours(dk, getActiveDayHours(state), regularHours);
-                periodDays++;
-                periodHours += workedHours;
-                if (workedHours > dailyTargetHours) overtimeHours += (workedHours - dailyTargetHours);
-            }
-        }
-    } catch (e) { /* defensive */ }
-
-    // ----- Visual summary cards: current week + period hours progress -----
-    const holidays = getActivePayrollSettings(state).holidays || [];
-    const firstWorkPosId = emp.positions?.[0];
-    const firstWorkPos = scopedDetailPositions.find(p => p.id === firstWorkPosId);
-    const employeeWorkingDays = (
-        emp.customWorkingDays?.[firstWorkPosId]
-        || firstWorkPos?.workingDays
-        || [1, 2, 3, 4, 5, 6]
-    );
-    const worksOnDay = (date) => {
-        if (!Array.isArray(employeeWorkingDays) || employeeWorkingDays.length === 0) return true;
-        return employeeWorkingDays.includes(date.getDay());
-    };
-    const weekStart = new Date(today);
-    weekStart.setDate(today.getDate() - ((today.getDay() + 6) % 7)); // Monday
-    let weekPresentDays = 0;
-    let weekWorkDays = 0;
-    const weekLabels = ['L', 'M', 'M', 'J', 'V', 'S', 'D'];
-    const weekDots = [];
-    for (let i = 0; i < 7; i++) {
-        const day = new Date(weekStart);
-        day.setDate(weekStart.getDate() + i);
-        const dk = getDateKey(day);
-        const isWorkDay = worksOnDay(day) && !holidays.includes(dk);
-        // F1 R02: registro fuera de la obra activa ⇒ día sin asistencia.
-        const attRaw = state.attendance[`${emp.id}-${dk}`];
-        const att = (attRaw && entityInScope(attRaw)) ? attRaw : null;
-        const checkColor = getCheckColor(att, day);
-        if (isWorkDay) weekWorkDays++;
-        if (isWorkDay && att?.present) weekPresentDays++;
-        weekDots.push(`
-            <div class="detail-week-day ${att?.present ? `present ${checkColor}` : ''} ${!isWorkDay ? 'rest' : ''}">
-                <span>${weekLabels[i]}</span>
-                <i aria-hidden="true"></i>
-            </div>
-        `);
-    }
-    const weekAttendancePct = weekWorkDays > 0 ? Math.round((weekPresentDays / weekWorkDays) * 100) : 0;
-
-    let periodTargetHours = 0;
-    for (let d = new Date(rangeStart); d <= rangeEnd; d.setDate(d.getDate() + 1)) {
-        const dk = getDateKey(new Date(d));
-        if (worksOnDay(d) && !holidays.includes(dk)) {
-            periodTargetHours += resolveDailyTargetHours(dk, getActiveDayHours(state), regularHours);
-        }
-    }
-    const periodHoursPct = periodTargetHours > 0
-        ? Math.min(100, Math.round((periodHours / periodTargetHours) * 100))
-        : 0;
-
-    // Sueldo del período con el mismo cálculo de Nómina (sueldo propio por
-    // posición, por hora o por día, extra, feriados y días libres), hasta el
-    // día seleccionado.
-    const earnings = computeAttendanceDetailEarnings(state, emp.id, periodStart, cutoff);
-    const salaryPositions = earnings.breakdown.filter(item => Number(item.subtotal) > 0);
-    const salaryNote = !earnings.available
-        ? 'No disponible'
-        : salaryPositions.length > 1
-            ? salaryPositions.map(item => `${item.positionName || 'Posición'} ${(Number(item.subtotal) || 0).toLocaleString('es-DO', { maximumFractionDigits: 0 })}`).join(' · ')
-            : 'Bruto según Nómina';
-
-    // Pending loan balance — use the canonical active refinance contract.
-    let pendingLoanBalance = 0;
-    let activeLoanCount = 0;
-    let nextLoanDueDate = null;
-    try {
-        (emp.loans || []).forEach(loan => {
-            if (loan.status !== 'active') return;
-            activeLoanCount++;
-            pendingLoanBalance += getBalance(loan);
-            const nextCharge = getPayrollDeductionOptions(loan)[0];
-            if (nextCharge?.dueDate && (!nextLoanDueDate || nextCharge.dueDate < nextLoanDueDate)) {
-                nextLoanDueDate = nextCharge.dueDate;
-            }
-        });
-        pendingLoanBalance = Math.round(pendingLoanBalance * 100) / 100;
-    } catch (_) { pendingLoanBalance = 0; }
-    const nextLoanDueLabel = nextLoanDueDate
-        ? parseDate(nextLoanDueDate).toLocaleDateString('es', { day: 'numeric', month: 'short', year: 'numeric' })
-        : 'Sin cuota programada';
-
-    // Format the range for display (e.g. "1 may – 21 may 2026")
-    const rangeLabel = (() => {
-        const optsShort = { day: 'numeric', month: 'short' };
-        const optsFull = { day: 'numeric', month: 'short', year: 'numeric' };
-        const sameYear = rangeStart.getFullYear() === rangeEnd.getFullYear();
-        return `${rangeStart.toLocaleDateString('es', sameYear ? optsShort : optsFull)} – ${rangeEnd.toLocaleDateString('es', optsFull)}`;
-    })();
-    const rangeNote = rangeMode === 'period'
-        ? `Período · ${escapeHTML(rangeLabel)} · acumulado al ${escapeHTML(formatDateShort(today))}`
-        : `Mes consultado · ${escapeHTML(rangeLabel)} · acumulado al ${escapeHTML(formatDateShort(today))} <span style="color:#f59e0b;font-weight:600;">(configura el período en Ajustes → Calendario)</span>`;
-
-    const detailInteractivePanel = renderAttendanceDetailWorkPanel(emp, today);
-
-    // ----- Status pill -----
-    const isActive = emp.active !== false;
-    const statusPill = isActive
-        ? `<span class="detail-status-pill ok"><span class="detail-status-dot"></span>Activo</span>`
-        : `<span class="detail-status-pill off"><span class="detail-status-dot"></span>Inactivo</span>`;
-
-    // ----- Format money -----
-    const money = (n) => '$' + (Number(n) || 0).toLocaleString('es-DO', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-
-    return `<aside class="attendance-detail" data-emp-id="${emp.id}">
-        <div class="detail-card">
-            <div class="detail-head">
-                ${AttendanceDetailAvatar(emp)}
-                <div class="detail-head-meta">
-                    <div class="detail-name">${escapeHTML(emp.name || 'Sin nombre')}</div>
-                    <div class="detail-sub">#${escapeHTML(String(emp.number || '—'))}${positionChips ? ' · ' + positionChips : ''}</div>
-                </div>
-                ${statusPill}
-            </div>
-
-            <div class="detail-stat-grid">
-                <div class="detail-stat detail-week-stat">
-                    <div class="detail-progress-title">Asistencia esta semana</div>
-                    <div class="detail-week-days">
-                        ${weekDots.join('')}
-                    </div>
-                    <div class="detail-progress-footer">
-                        <span><strong>${weekPresentDays}</strong> / ${weekWorkDays} días asistidos</span>
-                        <strong>${weekAttendancePct}%</strong>
-                    </div>
-                </div>
-                <div class="detail-stat detail-hours-progress-stat">
-                    <div class="detail-progress-head">
-                        <div class="detail-progress-title">Horas del período</div>
-                        <strong>${periodHoursPct}%</strong>
-                    </div>
-                    <div class="detail-hours-value">
-                        <strong>${periodHours}h</strong>
-                        <span>/ ${periodTargetHours}h</span>
-                    </div>
-                    <div class="detail-progress-track" aria-hidden="true">
-                        <span style="width:${periodHoursPct}%;"></span>
-                    </div>
-                    <div class="detail-progress-note">Meta del período: ${periodTargetHours}h</div>
-                </div>
-                <div class="detail-stat detail-finance-stat salary">
-                    <div class="detail-finance-icon salary" aria-hidden="true">$</div>
-                    <div class="detail-finance-copy">
-                    <div class="detail-stat-label">Salario (período)</div>
-                    <div class="detail-stat-value ${earnings.available ? 'ok' : 'muted'}">${earnings.available ? money(earnings.gross) : '—'}</div>
-                    <div class="detail-stat-sub">${escapeHTML(salaryNote)}</div>
-                    </div>
-                </div>
-                <div class="detail-stat detail-finance-stat loan">
-                    <div class="detail-finance-icon loan" aria-hidden="true"><span></span></div>
-                    <div class="detail-finance-copy">
-                    <div class="detail-stat-label">Préstamo pendiente${activeLoanCount > 1 ? ` (${activeLoanCount})` : ''}</div>
-                    <div class="detail-stat-value ${pendingLoanBalance > 0 ? 'warn' : 'muted'}">${money(pendingLoanBalance)}</div>
-                    <div class="detail-stat-sub">Próx. cuota: ${escapeHTML(nextLoanDueLabel)}</div>
-                    </div>
-                </div>
-            </div>
-            <div class="detail-range-note">${rangeNote}${overtimeHours > 0 ? ` · <span style="color:#f59e0b;">⚡ ${overtimeHours}h extras</span>` : ''}</div>
-
-            ${detailInteractivePanel}
-
-            <div class="detail-actions">
-                <button class="detail-btn loan-shortcut" type="button" data-app-fn="openAttendanceEmployeeLoans" data-arg="${emp.id}">Préstamos</button>
-                <button class="detail-btn ghost" type="button" data-app-fn="openEmployeeProfile" data-arg="${emp.id}">
-                    📋 Ver perfil completo
-                </button>
-            </div>
-        </div>
-    </aside>`;
-}
-
-function getAttendanceDetailPositionHours(emp, att, positionIdsOverride) {
-    // F1 R02: positionIdsOverride permite al detalle limitar las posiciones a
-    // la obra activa (OFF ⇒ identidad ⇒ paridad legacy exacta).
-    const positionIds = positionIdsOverride || ((emp.positions && emp.positions.length > 0)
-        ? emp.positions
-        : (emp.positionId ? [emp.positionId] : []));
-
-    if (att?.positionHours?.length) {
-        return positionIds.map(pid => {
-            const ph = att.positionHours.find(item => item.positionId === pid);
-            return {
-                positionId: pid,
-                hours: Number(ph?.hours || 0),
-                overtimeHours: Number(ph?.overtimeHours || 0)
-            };
-        });
-    }
-
-    return positionIds.map((pid, idx) => ({
-        positionId: pid,
-        hours: idx === 0 ? Number(att?.hoursWorked || 0) : 0,
-        overtimeHours: idx === 0 ? Number(att?.overtimeHours || 0) : 0
-    }));
-}
-
-function renderAttendanceDetailWorkPanel(emp, selectedDate) {
-    const activeTab = state.attendanceDetailPanelTab || 'calendar';
-    const selectedDateKey = getDateKey(selectedDate);
-    const calendarMonth = state.attendanceDetailCalendarMonth instanceof Date
-        ? state.attendanceDetailCalendarMonth
-        : new Date(selectedDate.getFullYear(), selectedDate.getMonth(), 1);
-    // F1 R02: registro fuera de la obra activa ⇒ panel del día se ve vacío
-    // (Flag OFF ⇒ entityInScope identidad ⇒ paridad legacy exacta).
-    const attRaw = state.attendance[`${emp.id}-${selectedDateKey}`];
-    const att = (attRaw && entityInScope(attRaw)) ? attRaw : {};
-    // F1 R02: posiciones del panel del día limitadas a la obra activa
-    // (mismo fallback legacy positions→positionId, luego filtro scoped).
-    const scopedDetailPosIds = new Set((state.positions || []).filter(p => entityInScope(p)).map(p => p.id));
-    const baseDetailPositionIds = (emp.positions && emp.positions.length > 0)
-        ? emp.positions
-        : (emp.positionId ? [emp.positionId] : []);
-    const scopedDetailPositionIds = baseDetailPositionIds.filter(pid => scopedDetailPosIds.has(pid));
-    const positionHours = getAttendanceDetailPositionHours(emp, att, scopedDetailPositionIds);
-    const totalHours = positionHours.reduce((sum, ph) => sum + Number(ph.hours || 0), 0);
-    const totalOvertime = positionHours.reduce((sum, ph) => sum + Number(ph.overtimeHours || 0), 0);
-    const selectedLabel = selectedDate.toLocaleDateString('es', { weekday: 'short', day: 'numeric', month: 'short' });
-
-    const tabButton = (tab, label) => `
-        <button type="button"
-                class="detail-panel-tab ${activeTab === tab ? 'active' : ''}"
-                data-app-fn="setAttendanceDetailPanelTab"
-                data-arg="${tab}">
-            ${label}
-        </button>
-    `;
-
-    const calendarContent = AttendanceDetailCalendar({
-        employee: emp,
-        selectedDate,
-        calendarMonth,
-        activeView: state.attendanceDetailCalendarView,
-        payPeriod: getActivePayrollSettings(state).payPeriod
-    });
-
-    const hoursContent = `
-        <div class="detail-hours-editor" data-emp-id="${emp.id}">
-            <div class="detail-hours-editor-head">
-                <div>
-                    <span>Fecha activa</span>
-                    <strong>${escapeHTML(selectedLabel)}</strong>
-                </div>
-                <span class="detail-hours-state ${att.present ? 'present' : 'absent'}">
-                    ${att.present ? 'Con asistencia' : 'Sin asistencia'}
-                </span>
-            </div>
-
-            <div class="detail-position-hours-list">
-                ${positionHours.length ? positionHours.map(ph => {
-                    // F1 R02: posiciones del editor limitadas a la obra activa.
-                    const pos = (state.positions || []).find(p => p.id === ph.positionId && entityInScope(p));
-                    const color = pos?.color || '#06b6d4';
-                    const positionSalary = pos?.salaryConfig?.amount ?? pos?.baseSalary ?? 0;
-                    const config = pos?.salaryConfig || { amount: positionSalary, period: 'month', workDays: [] };
-                    const display = payrollService.formatSalaryDisplay(config);
-                    return `
-                        <div class="detail-position-hours-card" style="--pos-color:${color};">
-                            <div class="detail-position-hours-title">
-                                <span class="detail-position-hours-dot"></span>
-                                <strong>${escapeHTML(pos?.name || 'Posición')}</strong>
-                                <small>${escapeHTML(display.full || '')}</small>
-                            </div>
-                            <div class="detail-position-hours-fields">
-                                <label>
-                                    <span>Horas</span>
-                                    <input type="number" inputmode="decimal" min="0" max="24" step="0.5"
-                                           data-detail-hours-input="hours"
-                                           data-position-id="${ph.positionId}"
-                                           value="${Number(ph.hours || 0)}"
-                                           oninput="updateAttendanceDetailHoursTotal('${emp.id}')">
-                                </label>
-                                <label>
-                                    <span>Extras</span>
-                                    <input type="number" inputmode="decimal" min="0" max="12" step="0.5"
-                                           data-detail-hours-input="overtime"
-                                           data-position-id="${ph.positionId}"
-                                           value="${Number(ph.overtimeHours || 0)}"
-                                           oninput="updateAttendanceDetailHoursTotal('${emp.id}')">
-                                </label>
-                            </div>
-                        </div>
-                    `;
-                }).join('') : `
-                    <div class="detail-hours-empty">
-                        Este empleado no tiene posiciones asignadas.
-                    </div>
-                `}
-            </div>
-
-            <div class="detail-hours-total-card">
-                <div>
-                    <span>Total de horas</span>
-                    <strong id="detail-hours-total-${emp.id}">${totalHours.toFixed(1)}h</strong>
-                </div>
-                <div>
-                    <span>Extras</span>
-                    <strong id="detail-hours-overtime-${emp.id}">${totalOvertime.toFixed(1)}h</strong>
-                </div>
-            </div>
-
-            <button class="detail-btn primary detail-hours-save" type="button"
-                    data-app-fn="saveAttendanceDetailHours"
-                    data-arg="${emp.id}">
-                Guardar horas del día
-            </button>
-        </div>
-    `;
-
-    return `
-        <div class="detail-tabbed-panel">
-            <div class="detail-panel-tabs" role="tablist" aria-label="Detalle de asistencia">
-                ${tabButton('calendar', 'Calendario')}
-                ${tabButton('hours', 'Horas del día')}
-            </div>
-            <div class="detail-panel-body ${activeTab === 'calendar' ? 'is-calendar' : 'is-hours'}">
-                ${activeTab === 'calendar' ? calendarContent : hoursContent}
-            </div>
-        </div>
-    `;
-}
-
 window.setAttendanceDetailPanelTab = (tab) => {
     state.attendanceDetailPanelTab = tab === 'hours' ? 'hours' : 'calendar';
     if (typeof window.render === 'function') window.render();
@@ -4842,12 +4434,7 @@ window.changeAttendanceDetailMonth = (delta) => {
 
 window.selectAttendanceDetailDate = async (dateKey) => {
     if (!dateKey) return;
-    const selected = parseDate(dateKey);
-    state.selectedDate = selected;
-    state.attendanceDetailCalendarMonth = new Date(selected.getFullYear(), selected.getMonth(), 1);
-    state.attendanceDetailPanelTab = 'hours';
-    await _ensureSelectedAttendanceRange();
-    if (typeof window.render === 'function') window.render();
+    return navigateAttendanceDate(parseDate(dateKey), { detail: true });
 };
 
 window.updateAttendanceDetailHoursTotal = (empId) => {
@@ -5023,88 +4610,6 @@ if (!window._detailSelectionDelegationAttached) {
  */
 // ⚡ WeekRow movido a AttendanceUI.js
 
-/**
- * ⚡ OPTIMIZACIÓN ZONAL: Actualizar solo una fila de empleado en DayView
- */
-window.updateEmployeeRow = function (employeeId) {
-    const rowEl = document.getElementById(`emp-row-${employeeId}`);
-    if (!rowEl) return;
-
-    const emp = state.employees.find(e => e.id === employeeId);
-    if (!emp) return;
-
-    // Generar el HTML de la fila (respetando el modo de visualización)
-    const newHTML = state.listDisplayMode === 'compact' ? EmployeeRowCompact(emp) : EmployeeRow(emp);
-
-    // Usar DOMDiff para actualizar solo lo necesario del DOM real
-    if (DOMDiff && typeof DOMDiff.patchSelf === 'function') {
-        DOMDiff.patchSelf(rowEl, newHTML);
-    } else {
-        rowEl.outerHTML = newHTML;
-    }
-};
-
-/**
- * ⚡ OPTIMIZACIÓN ZONAL: Actualizar solo una fila de empleado en WeekView
- */
-window.updateWeekRow = function (employeeId) {
-    const rowEl = document.getElementById(`week-row-${employeeId}`);
-    if (!rowEl) return;
-
-    const emp = state.employees.find(e => e.id === employeeId);
-    if (!emp) return;
-
-    const week = getWeekDates(new Date(state.selectedDate));
-    const newHTML = WeekRow(emp, week);
-
-    if (DOMDiff && typeof DOMDiff.patchSelf === 'function') {
-        DOMDiff.patchSelf(rowEl, newHTML);
-    } else {
-        rowEl.outerHTML = newHTML;
-    }
-
-    // También actualizar totales si es necesario
-    window.updateWeekTotals?.();
-};
-
-/**
- * ⚡ OPTIMIZACIÓN ZONAL: Actualizar fila de totales en WeekView
- */
-window.updateWeekTotals = function () {
-    const totalsEl = document.getElementById('week-totals-row');
-    if (!totalsEl) return;
-
-    const week = getWeekDates(new Date(state.selectedDate));
-    const newHTML = `
-        <tr id="week-totals-row" style="background: linear-gradient(135deg, rgba(6, 182, 212, 0.1), rgba(16, 185, 129, 0.1)); border-top: 2px solid #06b6d4;">
-            <td style="padding: 12px 16px;">
-                <div style="font-weight: 700; color: #06b6d4; font-size: 0.875rem;">TOTALES</div>
-            </td>
-            ${week.map(date => {
-        const dKey = getDateKey(date);
-        // ⚡ P3-OPT: Lookup O(1) en lugar de filter O(N)
-        // F1.5: los totales zonales cuentan sólo registros del proyecto efectivo
-        // (misma regla que WeekViewTotalsRow; paridad legacy con flag OFF).
-        const dayAttendance = (state.attendanceByDate[dKey] || []).filter(a => a.present && entityInScope(a));
-        const totalH = dayAttendance.reduce((sum, a) => sum + (a.hoursWorked || 0), 0);
-        const count = dayAttendance.length;
-
-        return `
-                    <td style="text-align: center; padding: 12px 8px;">
-                        <div style="color: #06b6d4; font-weight: 700; font-size: 1rem; margin-bottom: 4px;">${count}</div>
-                        <div style="font-size: 0.7rem; color: #94a3b8;">${totalH.toFixed(1)}h</div>
-                    </td>
-                `;
-    }).join('')}
-        </tr>
-    `;
-
-    if (DOMDiff && typeof DOMDiff.patchSelf === 'function') {
-        DOMDiff.patchSelf(totalsEl, newHTML);
-    } else {
-        totalsEl.outerHTML = newHTML;
-    }
-};
 window.setSearchFilter = debounce((value) => {
     state.filters.search = value.trim().toLowerCase();
 
@@ -5161,7 +4666,7 @@ function buildLoginModalHTML() {
             <div class="sync-center-modal" role="dialog" aria-modal="true" aria-labelledby="login-modal-title">
                 <div class="sync-center-header">
                     <div>
-                        <h2 id="login-modal-title">Iniciar sesión</h2>
+                        <h2 id="login-modal-title">Cuenta</h2>
                         <p>Conectá tu cuenta para respaldar y sincronizar tus datos.</p>
                     </div>
                     <button type="button" class="sync-center-close" data-app-fn="close-modal" aria-label="Cerrar">×</button>
@@ -5185,6 +4690,7 @@ function buildLoginModalHTML() {
                     <span class="google-signin-text">Iniciar sesión con Google</span>
                 </button>
 
+                ${accountShortcuts()}
                 <p class="login-local-note">Se abre una ventana segura de Google. Sin cuenta, la app sigue funcionando y guardando en este dispositivo.</p>
             </div>
         </div>
@@ -5279,7 +4785,21 @@ window.syncCenterOpenBackups = () => {
     window.openDatosAjustes?.();
 };
 
-window.syncCenterOpenFirebaseDiagnostics = () => openFirebaseDiagnostics({ readReport: () => firestoreTracker.report(), exportReport: downloadFirestoreTracking, version: APP_VERSION });
+window.syncCenterOpenFirebaseDiagnostics = () => {
+    ensureCss('diagnostics');
+    return openLazyModule(firebaseDiagnostics, ({ openFirebaseDiagnostics }) => openFirebaseDiagnostics({
+        readReport: () => firestoreTracker.report(),
+        readAccountReport: async () => {
+            const token = firestoreTracker.captureAccountContext(auth?.currentUser?.uid ?? null);
+            if (!token) return { authenticated: false };
+            const result = await firestoreTracker.accountReport();
+            return firestoreTracker.sameAccountContext(token, firestoreTracker.captureAccountContext(auth?.currentUser?.uid ?? null))
+                ? result : { authenticated: false };
+        },
+        subscribeAccountContext: callback => firestoreTracker.subscribeAccountContext(callback),
+        exportReport: downloadFirestoreTracking, version: APP_VERSION
+    }), 'Diagnóstico Firebase');
+};
 
 window.syncCenterExportFirebaseTracking = async () => {
     try { await downloadFirestoreTracking(); }
@@ -5379,26 +4899,107 @@ function AttendanceLayoutModal() {
     `;
 }
 
+let reviewingLegacy = false;
+window.syncCenterReviewLegacy = async () => {
+    if (reviewingLegacy) return;
+    reviewingLegacy = true;
+    try {
+        const api = legacySession(({day,count,projectId,account,voiceCount,verifyCount}) => confirmDataOperation({
+            title:'Confirmar asistencia del '+day,
+            flow:'device-to-cloud',
+            bullets:[
+                'Cuenta de destino: '+account+' · Obra: '+projectId,
+                'La cola antigua no identifica al dueño. Confirma que estos '+count+' registros pertenecen a esta cuenta y obra.',
+                ...(voiceCount ? ['Registros con notas dictadas: '+voiceCount+'. Si faltan, se enviarán el texto y sus referencias de voz. El audio queda fuera del envío.'] : []),
+                ...(verifyCount ? ['Notas sin autor verificable: '+verifyCount+'. Deben existir idénticas en la nube para continuar.'] : []),
+                'Se comprobarán los empleados y el día en la nube. Solo se agregarán registros ausentes. Una diferencia detiene el día completo.'
+            ],
+            requireTyping:voiceCount ? 'RECUPERAR CON NOTAS' : 'RECUPERAR',
+            confirmText:'Comprobar y recuperar'
+        }), () => SyncStatus.isSyncing());
+        const {days} = await reviewLegacy(api);
+        if (!days.length) {
+            showNotification('Sin días aptos en la obra activa. Solo se revisa asistencia antigua con copia local idéntica y hasta 50 registros por día. Los pendientes se conservan.', 'warning');
+            return;
+        }
+        const choice = await confirmDataOperation({
+            title:'Revisar asistencia antigua',
+            flow:'device-to-cloud',
+            bullets:['Selecciona un solo día. Esta revisión local aún no envía datos.'],
+            checkboxes:days.map((day,i)=>({id:'day'+i,label:day,checked:days.length === 1})),
+            confirmText:'Continuar'
+        });
+        if (!choice) return;
+        const selected = days.filter((_,i)=>choice['day'+i]);
+        if (selected.length !== 1) return showNotification('Selecciona un solo día.', 'warning');
+        const result = await recoverDay(api,selected[0]);
+        if (result === 'cancelled') return;
+        const messages = {
+            unverified:'Una nota sin autor verificable falta en la nube. Se conserva el día completo en este dispositivo.',
+            matched:'La nube ya tenía la misma asistencia. Se verificó el día sin volver a subirlo.',
+            recovered:'Se completó la asistencia faltante del '+selected[0]+'.',
+            conflict:'Hay diferencias en la nube. Se conserva el pendiente sin sobrescribir datos.',
+            blocked:'No se pudo validar la cuenta, la obra o los registros. Se conserva el pendiente.',
+            stale:'La sesión o los datos cambiaron. Vuelve a revisar el día para verificar su estado.'
+        };
+        showNotification(messages[result], ['matched','recovered'].includes(result) ? 'success' : 'warning');
+    } catch {
+        showNotification('No se pudo confirmar la recuperación. Revisa el día de nuevo al recuperar la conexión.', 'warning');
+    } finally {
+        reviewingLegacy = false;
+        await updateQueueView();
+    }
+};
+
+function updateQueueView() {
+    return refreshQueueView(MainSyncStore, () => ({
+        online: navigator.onLine !== false,
+        signedIn: !!window.currentUser,
+        verified: canDrainOwner(),
+        paused: SYNC_PAUSE_ENABLED && isSyncPaused(),
+        syncing: SyncStatus.isSyncing()
+    }));
+}
+for (const event of ['sa:outbox-change', 'online', 'offline', 'focus']) {
+    window.addEventListener(event, updateQueueView);
+    window.addEventListener(event, updateBadgeQueue);
+}
+// Entre pestañas solo circula una invalidación, nunca datos de las cuentas.
+if (typeof BroadcastChannel !== 'undefined') {
+    const changes = new BroadcastChannel('sa-outbox-v1');
+    window.addEventListener('sa:outbox-change', () => changes.postMessage('refresh'));
+    changes.onmessage = () => { updateBadgeQueue(); updateQueueView(); };
+}
+updateBadgeQueue();
+window.syncCenterRetryFailed = async () => {
+    if (!canDrainOwner() || !window.currentUser || navigator.onLine === false || isSyncPaused()) return;
+    const button = document.querySelector('[data-sync-outbox] button');
+    if (!button || button.disabled) return;
+    button.disabled = true;
+    try {
+        const session = MainSyncStore.captureSession();
+        const channels = {...await PettyCashStore.retryAll(),receipts:0};
+        if (!session()) return;
+        const [,deletes] = await Promise.all([uploadPendingReceipts(channels),drainPendingReceiptDeletes()]);
+        channels.receipts += deletes?.done || 0;
+        if (!session()) return;
+        const report = await retryFailedCloudSync();
+        if (!session()) return;
+        const {complete,message} = retryFeedback({...report,channels});
+        showNotification(message, complete ? 'success' : 'warning');
+    }
+    catch { showNotification('No se pudo reintentar el envío. Revisa la conexión.', 'warning'); }
+    finally { button.disabled = false; await updateQueueView(); await updateBadgeQueue(); }
+};
+
 function SyncCenterModal() {
     const lastSyncedAt = SyncStatus.getLastSyncedAt();
-    const isOnline = typeof navigator !== 'undefined' ? navigator.onLine !== false : true;
     const hasUser = !!window.currentUser;
     const userLabel = window.currentUser?.displayName || window.currentUser?.email || 'Sin sesión';
     const lastSyncLabel = lastSyncedAt
         ? new Date(lastSyncedAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
         : 'Aún no sincronizado';
-    const stateLabel = !isOnline
-        ? 'Sin conexión'
-        : !hasUser
-            ? 'Sin sesión'
-            : state.syncStatus === 'syncing'
-                ? 'Sincronizando'
-                : state.syncStatus === 'error'
-                    ? 'Error'
-                    : lastSyncedAt
-                        ? 'Sincronizado'
-                        : 'Pendiente';
-
+    requestAnimationFrame(updateQueueView);
     const isPaused = SYNC_PAUSE_ENABLED && isSyncPaused();
     const isDownloadPausedNow = isDownloadPaused();
     const notesIcon = `
@@ -5425,17 +5026,24 @@ function SyncCenterModal() {
             <div class="sync-center-modal" role="dialog" aria-modal="true" aria-labelledby="sync-center-title">
                 <div class="sync-center-header">
                     <div>
-                        <h2 id="sync-center-title">Sincronización</h2>
+                        <h2 id="sync-center-title">Cuenta y sincronización</h2>
                         <p>Controla la nube, respaldos y conflictos desde un solo lugar.</p>
                     </div>
                     <button type="button" class="sync-center-close" data-app-fn="close-modal" aria-label="Cerrar">×</button>
                 </div>
 
-                <div class="sync-center-status-line">
-                    <strong>${escapeHTML(stateLabel)}</strong>
-                    <span>${escapeHTML(lastSyncLabel)} · ${escapeHTML(userLabel)}</span>
+                <div class="sync-center-status-line" data-sync-outbox aria-live="polite">
+                    <strong>Revisando envíos…</strong>
+                    <span>${escapeHTML(userLabel)} · ${escapeHTML(lastSyncLabel)}</span>
+                    <span data-counts></span>
+                    <button type="button" hidden data-app-fn="syncCenterRetryFailed">Reintentar envíos fallidos</button>
+                    <button type="button" hidden data-app-fn="syncCenterReviewLegacy">Revisar asistencia antigua</button>
                 </div>
 
+                <div class="sync-center-actions sa-sync-now">
+                    ${action('syncCenterSyncNow', '↻', 'Sincronizar ahora', 'Guarda y refresca los datos con la nube.')}
+                </div>
+                ${accountShortcuts()}
                 <div class="sync-pause-switches compact">
                     <button type="button"
                             class="sync-pause-row ${isPaused ? 'is-paused' : ''}"
@@ -5473,7 +5081,6 @@ function SyncCenterModal() {
                 </div>
 
                 <div class="sync-center-actions primary">
-                    ${action('syncCenterSyncNow', '↻', 'Sincronizar ahora', 'Guarda y refresca los datos con la nube.')}
                     ${action('syncCenterOpenBackups', '◷', 'Respaldos y restauración', 'Crear copias y recuperar versiones anteriores.', 'secondary')}
                     ${action('syncCenterOpenNotes', notesIcon, 'Notas', 'Consulta y administra las notas del personal.', 'secondary')}
                     ${action('syncCenterOpenFirebaseDiagnostics', '<svg viewBox="0 0 24 24"><path d="M4 19V5m0 14h16M8 15v-4m5 4V7m5 8v-6"/></svg>', 'Diagnóstico Firebase', 'Gráficas y actividad de este navegador; exportar informe local.', 'secondary')}
@@ -5788,42 +5395,43 @@ window.updateIndexedDBStats = async function () {
 window.handleInstallPWA = async function () {
     const button = document.getElementById('install-pwa-button');
     const status = document.getElementById('install-pwa-status');
+    const manual = document.getElementById('settings-install-manual');
+    const isStandalone = window.matchMedia?.('(display-mode: standalone)')?.matches || window.navigator?.standalone === true;
 
     if (!installPrompt.canInstall()) {
-        // Verificar si ya está instalada
-        if (window.matchMedia('(display-mode: standalone)').matches) {
-            status.innerHTML = `
-                        <div style="padding: 12px; background: #10b981; color: white; border-radius: 8px; margin-bottom: 12px; text-align: center;">
-                            ✅ La app ya está instalada
-                        </div>
-                    `;
-            button.style.display = 'none';
+        if (isStandalone) {
+            if (status) {
+                status.innerHTML = '<div class="stg-pwa-notice is-installed">App instalada en este dispositivo</div>';
+            }
+            if (button) button.hidden = true;
+            if (manual) manual.hidden = true;
         } else {
-            status.innerHTML = `
-                        <div style="padding: 12px; background: #f59e0b; color: white; border-radius: 8px; margin-bottom: 12px; font-size: 0.875rem;">
-                            ℹ️ Instalación no disponible en este momento<br>
-                            <span style="font-size: 0.75rem; opacity: 0.9;">
-                                Usa las instrucciones manuales abajo ↓
-                            </span>
-                        </div>
-                    `;
-            button.disabled = true;
-            button.style.opacity = '0.5';
-            button.style.cursor = 'not-allowed';
+            if (status) {
+                status.innerHTML = '<div class="stg-pwa-notice is-manual">Instalación automática no disponible en este navegador. Sigue los pasos manuales de abajo.</div>';
+            }
+            if (button) {
+                button.hidden = false;
+                button.disabled = false;
+            }
+            if (manual) {
+                manual.hidden = false;
+                manual.open = true;
+                manual.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
+            }
         }
         return;
     }
 
-    // Instalar
     const installed = await installPrompt.install();
 
     if (installed) {
-        status.innerHTML = `
-                    <div style="padding: 12px; background: #10b981; color: white; border-radius: 8px; margin-bottom: 12px; text-align: center;">
-                        ✅ ¡App instalada correctamente!
-                    </div>
-                `;
-        button.style.display = 'none';
+        if (status) {
+            status.innerHTML = '<div class="stg-pwa-notice is-installed">App instalada correctamente</div>';
+        }
+        if (button) button.hidden = true;
+        if (manual) manual.hidden = true;
+    } else {
+        window.updateInstallPWAButton?.();
     }
 };
 
@@ -5831,72 +5439,79 @@ window.handleInstallPWA = async function () {
 window.updateInstallPWAButton = function () {
     const button = document.getElementById('install-pwa-button');
     const status = document.getElementById('install-pwa-status');
+    const manual = document.getElementById('settings-install-manual');
 
     if (!button || !status) return;
 
-    // Verificar si ya está instalada
-    if (window.matchMedia('(display-mode: standalone)').matches) {
-        status.innerHTML = `
-                    <div style="padding: 12px; background: #10b981; color: white; border-radius: 8px; margin-bottom: 12px; text-align: center;">
-                        ✅ App instalada - Estás usando la versión instalada
-                    </div>
-                `;
-        button.style.display = 'none';
+    const isStandalone = window.matchMedia?.('(display-mode: standalone)')?.matches || window.navigator?.standalone === true;
+    if (isStandalone) {
+        status.innerHTML = '<div class="stg-pwa-notice is-installed">App instalada en este dispositivo</div>';
+        button.hidden = true;
+        if (manual) manual.hidden = true;
         return;
     }
 
-    // Verificar si puede instalar
-    if (!installPrompt.canInstall()) {
-        status.innerHTML = `
-                    <div style="padding: 12px; background: #f59e0b; color: white; border-radius: 8px; margin-bottom: 12px; font-size: 0.875rem;">
-                        ℹ️ Instalación automática no disponible<br>
-                        <span style="font-size: 0.75rem; opacity: 0.9;">
-                            Usa las instrucciones manuales abajo ↓
-                        </span>
-                    </div>
-                `;
-        button.disabled = true;
-        button.style.opacity = '0.5';
-        button.style.cursor = 'not-allowed';
-    } else {
-        status.innerHTML = `
-                    <div style="padding: 12px; background: #0891b2; color: white; border-radius: 8px; margin-bottom: 12px; text-align: center;">
-                        ✨ ¡Instalación disponible!
-                    </div>
-                `;
+    if (installPrompt.canInstall()) {
+        status.innerHTML = '<div class="stg-pwa-notice is-available">Instalación directa disponible en este dispositivo</div>';
+        button.hidden = false;
         button.disabled = false;
-        button.style.opacity = '1';
-        button.style.cursor = 'pointer';
+        if (manual) manual.hidden = false;
+        return;
     }
+
+    if (!status.querySelector('.is-manual')) status.innerHTML = '';
+    button.hidden = false;
+    button.disabled = false;
+    if (manual) manual.hidden = false;
 };
 
 // ============================================
 // FUNCIONES DE BACKUP MANUAL (CANVAS DE CLAUDE)
 // ============================================
 
-window.downloadBackupNow = async function () {
+window.downloadBackupNow = async function (options = {}) {
     try {
-        const payrollClosures = await readPayrollClosuresForBackup(indexedDBService);
-        const backupData = {
-            version: '1.0.0',
-            timestamp: new Date().toISOString(),
-            appName: state.settings.companyName,
-            data: {
-                payrollClosures,
-                employees: state.employees,
-                positions: state.positions,
-                leaders: state.leaders,
-                attendance: state.attendance,
-                settings: state.settings
+        const buildSnapshot = () => buildUnifiedBackupSnapshot({
+            state,
+            readPayrollClosures: () => readPayrollClosuresForBackup(indexedDBService),
+            readPettyCash: () => (deliver ? PettyCashStore.loadLocal({ strict: true }) : PettyCashStore.loadLocal()),
+            sanitizePettyCash: sanitizePettyCashForSnapshot,
+            attachPettyCashCoverage: attachPettyCashBackupCoverage,
+            attachProjectBackup: maybeAttachProjectBackup,
+            allowPartial: false,
+            source: 'downloadBackupNow',
+            deviceId: getPersistentDeviceId(),
+            appVersion: APP_VERSION,
+            exportedBy: buildOriginInfo({ user: auth?.currentUser || null })
+        });
+        const resolved = await resolvePettyCashBeforeBackup(await buildSnapshot(), buildSnapshot, {
+            skipCoverageConfirm: Boolean(options?.skipCoverageConfirm),
+            partialLabel: 'Descargar copia parcial',
+            notify: (msg, type) => {
+                if (type === 'error') Notification.error?.(msg);
+                else Notification.info?.(msg);
             }
-        };
+        });
+        if (!resolved.ok) return;
 
-        const json = JSON.stringify(backupData, null, 2);
-        const blob = new Blob([json], { type: 'application/json' });
+        const shouldCompress = typeof options?.compress === 'boolean'
+            ? options.compress
+            : !prefersUncompressedBackup();
+        const { blob, compressed, deduplicated } = await createBackupBlob(resolved.exportData, {
+            compress: shouldCompress,
+            deduplicateFingerprints: prefersDeduplicatedBackup()
+        });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
 
-        const filename = `asistencia-backup-${new Date().toISOString().split('T')[0]}.json`;
+        const filename = formatUnifiedBackupFilename({
+            companyName: state.settings.companyName,
+            exportedAt: resolved.exportData.exportDate,
+            mode: resolved.mode,
+            prefix: 'asistencia-backup',
+            compressed,
+            deduplicated
+        });
         a.href = url;
         a.download = filename;
         document.body.appendChild(a);
@@ -5908,7 +5523,10 @@ window.downloadBackupNow = async function () {
         debug.log('💾 Backup manual creado');
     } catch (error) {
         debug.error('❌ Error creando backup:', error);
-        Notification.error('❌ Error al crear backup');
+        const message = error instanceof BackupIncompleteError
+            ? `❌ ${error.message}`
+            : '❌ Error al crear backup';
+        Notification.error(message);
     }
 };
 
@@ -6170,12 +5788,22 @@ window.saveSettings = function () {
  * llamadas a APIs de proyecto). ON lee via IndexedDB existente + helper
  * puro; nunca incluye cierres. No muta `state`, solo el objeto export.
  */
-async function maybeAttachProjectBackup(exportData) {
+async function maybeAttachProjectBackup(exportData, strict = false) {
     if (!isProjectsEnabled()) return;
+    const fallback = error => {
+        if (strict) throw error;
+        return [];
+    };
     const [projectsForBackup, configsForBackup] = await Promise.all([
-        indexedDBService.getAll('projects').catch(() => []),
-        indexedDBService.getAll('projectPayrollConfigs').catch(() => [])
+        indexedDBService.getAll('projects').catch(fallback),
+        indexedDBService.getAll('projectPayrollConfigs').catch(fallback)
     ]);
+    if (!Array.isArray(projectsForBackup)) {
+        throw new Error('No se pudo leer el catálogo de obras (projects).');
+    }
+    if (!Array.isArray(configsForBackup)) {
+        throw new Error('No se pudo leer la configuración de nómina por obra (projectPayrollConfigs).');
+    }
     let defaultId = null;
     let activeId = null;
     try { defaultId = localStorage.getItem('asistencia_default_project_id'); } catch (_) { /* stay null */ }
@@ -6185,22 +5813,21 @@ async function maybeAttachProjectBackup(exportData) {
         positions: state.positions,
         leaders: state.leaders,
         attendance: state.attendance,
-        projects: projectsForBackup || [],
-        projectPayrollConfigs: configsForBackup || [],
+        projects: projectsForBackup,
+        projectPayrollConfigs: configsForBackup,
         defaultProjectId: defaultId,
         activeProjectId: activeId,
         exportedAt: exportData.exportDate
     });
-    exportData.data.projects = Array.isArray(projectsForBackup) ? projectsForBackup : [];
-    exportData.data.projectPayrollConfigs = Array.isArray(configsForBackup) ? configsForBackup : [];
+    exportData.data.projects = projectsForBackup;
+    exportData.data.projectPayrollConfigs = configsForBackup;
     exportData.data.projectBackup = manifest;
 }
 
 function attachPettyCashBackupCoverage(exportData, pettyCashBackup) {
-    const coverage = typeof window.getPettyCashBackupCoverage === 'function'
-        ? window.getPettyCashBackupCoverage()
-        : null;
-    if (!pettyCashBackup || !coverage) return;
+    if (!pettyCashBackup) return;
+    // En una sesión que aún no abrió Caja Chica solo consta el contenido local.
+    const coverage = window.getPettyCashBackupCoverage?.() || { mode: 'local-only' };
     exportData.data.pettyCashCoverage = coverage;
     if (auth?.currentUser && coverage.mode === 'partial-remote') {
         showNotification(`⚠️ Respaldo parcial de Caja Chica: faltan movimientos de ${coverage.missingPeriodCount} periodo(s) no abiertos.`, 'warning');
@@ -6209,54 +5836,155 @@ function attachPettyCashBackupCoverage(exportData, pettyCashBackup) {
     }
 }
 
-window.exportData = async function () {
-    try {
-        const payrollClosures = await readPayrollClosuresForBackup(indexedDBService);
-        // 💵 M3: incluir la caja chica en el backup. Se lee de PettyCashStore
-        // (IndexedDB, la verdad durable) y NO de state.pettyCash, que puede
-        // no estar cargado si nunca se abrió la pestaña en esta sesión.
-        // sanitize garantiza que solo van datos (sin form/fotos/estado UI).
-        let pettyCashBackup = null;
-        try {
-            pettyCashBackup = sanitizePettyCashForSnapshot(await PettyCashStore.loadLocal());
-        } catch (e) {
-            console.warn('⚠️ exportData: no se pudo leer caja chica (se exporta sin ella):', e);
-        }
+function showPettyCashBackupChoiceModal(warning, { canSync = false } = {}, partialLabel = 'Exportar copia parcial') {
+    if (!canSync) {
+        if (typeof Modal?.confirm !== 'function') return Promise.resolve('partial');
+        return Modal.confirm({
+            title: warning.title,
+            message: warning.message,
+            confirmText: partialLabel,
+            cancelText: 'Cancelar'
+        }).then((ok) => (ok ? 'partial' : 'cancel'));
+    }
+    if (typeof document === 'undefined') return Promise.resolve('cancel');
 
-        // Crear objeto con todos los datos
-        const exportData = {
-            version: '1.0.0',
-            exportDate: new Date().toISOString(),
-            companyName: state.settings.companyName,
-            data: {
-                payrollClosures,
+    return new Promise((resolve) => {
+        const overlay = document.createElement('div');
+        overlay.className = 'modal-overlay';
+        overlay.setAttribute('role', 'dialog');
+        overlay.setAttribute('aria-modal', 'true');
+        overlay.setAttribute('aria-labelledby', 'pc-backup-choice-title');
+        overlay.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.65);display:flex;align-items:center;justify-content:center;padding:16px;z-index:10050;';
+
+        const card = document.createElement('div');
+        card.style.cssText = 'background:var(--bg-card,#1e293b);color:var(--text,#f8fafc);border:1px solid var(--border,rgba(148,163,184,.25));border-radius:14px;max-width:440px;width:100%;padding:20px;box-shadow:0 20px 50px rgba(0,0,0,.4);';
+        card.innerHTML = `
+            <h3 id="pc-backup-choice-title" style="margin:0 0 8px;font-size:1.05rem;">${escapeHTML(warning.title)}</h3>
+            <p style="margin:0 0 18px;font-size:.9rem;line-height:1.45;color:var(--text-dim,#cbd5e1);">${escapeHTML(warning.message)}</p>
+            <div style="display:flex;flex-direction:column;gap:8px;">
+                <button type="button" data-choice="sync" class="btn-primary" style="width:100%;justify-content:center;padding:10px 14px;border-radius:8px;">Cargar faltantes y respaldar</button>
+                <button type="button" data-choice="partial" class="btn-secondary" style="width:100%;justify-content:center;padding:10px 14px;border-radius:8px;">${escapeHTML(partialLabel)}</button>
+                <button type="button" data-choice="cancel" class="btn-secondary" style="width:100%;justify-content:center;padding:10px 14px;border-radius:8px;opacity:.85;">Cancelar</button>
+            </div>
+        `;
+
+        const cleanup = (choice) => {
+            document.removeEventListener('keydown', onKeyDown);
+            overlay.remove();
+            resolve(choice);
+        };
+        const onKeyDown = (e) => {
+            if (e.key === 'Escape') cleanup('cancel');
+        };
+        overlay.addEventListener('click', (e) => {
+            if (e.target === overlay) cleanup('cancel');
+        });
+        card.querySelectorAll('button[data-choice]').forEach((btn) => {
+            btn.addEventListener('click', () => cleanup(btn.getAttribute('data-choice')));
+        });
+        document.addEventListener('keydown', onKeyDown);
+        overlay.appendChild(card);
+        document.body.appendChild(overlay);
+        card.querySelector('button[data-choice="sync"]')?.focus();
+    });
+}
+
+async function resolvePettyCashBeforeBackup(initialSnapshot, buildSnapshot, {
+    skipCoverageConfirm = false,
+    partialLabel = 'Exportar copia parcial',
+    notify = showNotification
+} = {}) {
+    if (skipCoverageConfirm) {
+        return { ok: true, exportData: initialSnapshot.exportData, mode: initialSnapshot.mode };
+    }
+    const decision = await resolvePettyCashBackupChoice({
+        snapshot: initialSnapshot,
+        hasSession: Boolean(auth?.currentUser),
+        canSync: typeof window.syncAllPettyCashForBackup === 'function' && navigator.onLine !== false,
+        promptChoice: (warning, ctx) => showPettyCashBackupChoiceModal(warning, ctx, partialLabel),
+        syncMissing: () => {
+            notify?.('Cargando periodos faltantes de Caja Chica...', 'info');
+            return window.syncAllPettyCashForBackup({
+                onProgress: ({ current, total }) => {
+                    notify?.(`Cargando Caja Chica (${current}/${total})...`, 'info');
+                }
+            });
+        },
+        rebuildSnapshot: buildSnapshot
+    });
+    if (decision.action === 'cancel') return { ok: false };
+    if (decision.action === 'sync-failed') {
+        const msg = decision.syncResult?.reason === 'offline'
+            ? 'Sin conexión: no se pudieron cargar los periodos faltantes de Caja Chica.'
+            : decision.syncResult?.reason === 'detached-restore-blocked'
+                ? 'Hay una restauración pendiente: decide qué hacer antes de sincronizar Caja Chica.'
+                : 'No se pudieron verificar todos los periodos de Caja Chica. Intenta nuevamente o descarga una copia parcial.';
+        notify?.(`❌ ${msg}`, 'error');
+        return { ok: false };
+    }
+    return { ok: true, exportData: decision.exportData, mode: decision.mode };
+}
+
+window.exportData = async function (options = {}) {
+    const destination = options;
+    const deliver = typeof destination?.saveFile === 'function';
+    try {
+        const account = auth?.currentUser, owner = getLocalOwnerUid();
+        const attendance = await readAttendanceForBackup(indexedDBService, state);
+        const buildSnapshot = () => buildUnifiedBackupSnapshot({
+            // Contrato base: settings: state.settings, pettyCash y delega superficie Multiobra al helper.
+            state: {
                 settings: state.settings,
                 positions: state.positions,
                 employees: state.employees,
                 leaders: state.leaders,
-                attendance: state.attendance,
+                attendance,
                 tempAssignments: state.tempAssignments || [],
-                dayHoursConfig: state.dayHoursConfig || {},
-                ...(pettyCashBackup ? { pettyCash: pettyCashBackup } : {})
-            }
-        };
-        attachPettyCashBackupCoverage(exportData, pettyCashBackup);
+                dayHoursConfig: state.dayHoursConfig || {}
+            },
+            readPayrollClosures: () => readPayrollClosuresForBackup(indexedDBService),
+            // 💵 M3: lee la verdad durable de pettyCash desde PettyCashStore (no de state.pettyCash)
+            readPettyCash: () => PettyCashStore.loadLocal(),
+            sanitizePettyCash: sanitizePettyCashForSnapshot,
+            attachPettyCashCoverage: attachPettyCashBackupCoverage,
+            // F1.9 S1: superficie project-aware aditiva, solo ON (helper retorna sin claves si OFF).
+            attachProjectBackup: maybeAttachProjectBackup,
+            allowPartial: false,
+            source: 'exportData',
+            deviceId: getPersistentDeviceId(),
+            appVersion: APP_VERSION,
+            exportedBy: buildOriginInfo({ user: auth?.currentUser || null })
+        });
+        const resolved = await resolvePettyCashBeforeBackup(await buildSnapshot(), buildSnapshot, {
+            skipCoverageConfirm: Boolean(options?.skipCoverageConfirm),
+            partialLabel: 'Exportar copia parcial',
+            notify: showNotification
+        });
+        if (!resolved.ok) return;
 
-        // F1.9 S1: superficie project-aware aditiva, solo ON.
-        // OFF queda byte-idéntica (helper retorna sin claves ni lecturas).
-        try {
-            await maybeAttachProjectBackup(exportData);
-        } catch (e) {
-            console.warn('⚠️ exportData: no se pudo adjuntar manifiesto de proyecto (se exporta sin él):', e);
+        // Crear blob (.json.gz por defecto, o .json si el switch de compatibilidad está activo)
+        const shouldCompress = typeof options?.compress === 'boolean'
+            ? options.compress
+            : !prefersUncompressedBackup();
+        const { blob, compressed, deduplicated } = await createBackupBlob(resolved.exportData, {
+            compress: shouldCompress,
+            deduplicateFingerprints: prefersDeduplicatedBackup()
+        });
+
+        if (account !== auth?.currentUser || owner !== getLocalOwnerUid()) {
+            throw new Error('La cuenta cambió. Vuelve a preparar la copia.');
         }
-
         // Generar nombre de archivo
-        const dateStr = new Date().toISOString().split('T')[0];
-        const filename = `backup-${state.settings.companyName.replace(/\s+/g, '-')}-${dateStr}.json`;
+        const filename = formatUnifiedBackupFilename({
+            companyName: state.settings.companyName,
+            exportedAt: resolved.exportData.exportDate,
+            mode: resolved.mode,
+            prefix: 'backup',
+            compressed,
+            deduplicated
+        });
 
-        // Crear blob
-        const blob = new Blob([JSON.stringify(exportData, null, 2)], { type: 'application/json' });
-
+        if (deliver) return destination.saveFile({ filename, blob, coverage: resolved.exportData.data.pettyCashCoverage });
         // Mostrar menú de exportar
         showExportMenu({
             filename: filename,
@@ -6266,18 +5994,25 @@ window.exportData = async function () {
         });
 
     } catch (error) {
+        if (deliver) throw error;
         console.error('Error exportando datos:', error);
-        showNotification('❌ Error al exportar datos', 'error');
+        const message = error instanceof BackupIncompleteError
+            ? `❌ ${error.message}`
+            : '❌ Error al exportar datos';
+        showNotification(message, 'error');
     }
 };
 
 /**
  * 📸 Creador de Snapshots accesible globalmente para RestoreUI
  */
-window.createFirebaseSnapshot = async function (type = 'auto', reason = null) {
-    if (!window.currentUser) return null;
+window.createFirebaseSnapshot = async function (type = 'auto', reason = null, employeesOverride = null) {
+    if (!window.currentUser || (Array.isArray(employeesOverride) && auth.currentUser?.uid !== window.currentUser.uid)) return null;
     try {
-        const id = await FirebaseService.createSnapshot(state, type, reason);
+        const snapshotState = Array.isArray(employeesOverride)
+            ? { ...state, employees: employeesOverride }
+            : state;
+        const id = await FirebaseService.createSnapshot(snapshotState, type, reason);
         return id;
     } catch (error) {
         console.error('Error creando snapshot:', error);
@@ -6493,6 +6228,24 @@ if (typeof window !== 'undefined') {
     });
 }
 
+async function prepareOutboxSession(uid, isCurrent) {
+    const unassigned = await MainSyncStore.unassignedCount().catch(() => null);
+    if (!isCurrent()) return false;
+    if (unassigned === null || !MainSyncStore.resumeForOwner(uid)) {
+        MainSyncStore.pauseForAuthChange();
+        state.syncStatus = 'error';
+        showNotification(unassigned === null
+            ? 'No se pudo leer la cola local. Sincronización en pausa.'
+            : 'No se pudo verificar la cuenta local. Sincronización en pausa.', 'error');
+        return false;
+    }
+    updateBadgeQueue();
+    if (unassigned) showNotification(
+        'Hay cambios locales sin cuenta verificada. Se conservarán sin enviar hasta revisarlos.', 'warning'
+    );
+    return true;
+}
+
 async function passDetachedRestoreGate(user, isCurrent) {
     const marker = getDetachedRestore();
     if (!marker) return { proceed: true, prepared: false };
@@ -6515,6 +6268,7 @@ async function passDetachedRestoreGate(user, isCurrent) {
             try { await initProjectsInfrastructure({ uid: user.uid }); } catch (_) { /* igual que el login */ }
             prepared = true;
             if (!isCurrent()) return { ok: false };
+            if (!MainSyncStore.resumeForOwner(user.uid)) return { ok: false };
             return uploadDetachedRestoreToAccount();
         },
         useCloud: () => replaceLocalWithCloud(),
@@ -6551,7 +6305,8 @@ window.loadBackupFromFile = function (file, hooks = {}) {
     const reader = new FileReader();
     reader.onload = async (e) => {
         try {
-            let importedData = JSON.parse(e.target.result);
+            const { text: backupText } = await decodeBackupFileBytes(e.target.result);
+            let importedData = parsePortableBackup(backupText);
 
             // F1.9 S1: preserve project surface across LegacyMigrator (which only
             // knows legacy tables). Re-attach verbatim if the migrator drops it —
@@ -6706,7 +6461,28 @@ window.loadBackupFromFile = function (file, hooks = {}) {
             if (onError) onError(err);
         }
     };
-    reader.readAsText(file);
+    reader.readAsArrayBuffer(file);
+};
+
+window.openPrivateBackups = async function () {
+    const user = auth.currentUser;
+    if (!user?.uid || user.isAnonymous) return showNotification('Inicia sesión con Google para abrir tus copias.', 'warning');
+    try {
+        const [{ openBackupLibrary }, { createBackupStore }] = await Promise.all([
+            import('./modules/ui/BackupLibrary.js'), import('./modules/services/SupabaseBackupStore.js')
+        ]);
+        const current = () => auth.currentUser === user && window.currentUser?.uid === user.uid;
+        const owner = () => current() && state.isDataLoaded && !getDetachedRestore() && getLocalOwnerUid() === user.uid;
+        if (!current()) return;
+        openBackupLibrary({
+            store: createBackupStore({ user, current }), account: user.email || user.displayName,
+            current, owner, observe: callback => subscribeAuthSession(auth, callback),
+            prepare: () => window.exportData({ saveFile: file => file }),
+            restore: file => window.loadBackupFromFile(file)
+        });
+    } catch {
+        showNotification('No se pudo abrir la biblioteca. Puedes descargar el archivo localmente.', 'error');
+    }
 };
 
 window.deleteAllData = function () {
@@ -6738,8 +6514,7 @@ window.purgeOrphanAttendanceHandler = function () {
     if (!window.showConfirm) return;
     window.showConfirm({
         title: '🧹 Eliminar historial de empleados borrados',
-        message: `Se eliminarán <strong>${orphanCount}</strong> registro(s) de asistencia que pertenecían a empleados ya borrados.<br><br>` +
-            `No afecta a ningún empleado actual. El borrado se propaga a tus otros dispositivos. ¿Continuar?`,
+        message: _safeHtmlTag`Se eliminarán <strong>${orphanCount}</strong> registro(s) de asistencia que pertenecían a empleados ya borrados.<br><br>No afecta a ningún empleado actual. El borrado se propaga a tus otros dispositivos. ¿Continuar?`,
         confirmText: 'Sí, eliminar',
         cancelText: 'Cancelar',
         type: 'danger',
@@ -6814,6 +6589,11 @@ function MultiPositionModal() {
     const usedPositions = att.positionHours.map(ph => ph.positionId);
     const availablePositions = emp.positions.filter(pid => !usedPositions.includes(pid));
 
+    return (renderMultiPositionHeader(emp, att, availablePositions) +
+        renderMultiPositionTotals(totalHours, totalOvertime, att));
+}
+
+function renderMultiPositionHeader(emp, att, availablePositions) {
     return `<div class="modal-overlay" data-app-close-on-self="close-modal">
                 <div class="modal-content" style="max-width: 600px;">
                     <div class="modal-header">
@@ -6834,63 +6614,8 @@ function MultiPositionModal() {
                         </div>
                         
                         <!-- Distribución de horas por posición -->
-                        ${emp.positions.length > 1 ? `
-                            <div style="margin-bottom: 20px;">
-                                <div style="font-size: 0.875rem; font-weight: 600; color: #f1f5f9; margin-bottom: 12px; display: flex; align-items: center; gap: 8px;">
-                                    <span>🔄 Distribución por Posición</span>
-                                    <span style="font-size: 0.75rem; color: #64748b; font-weight: 400;">(Opcional para empleados con múltiples posiciones)</span>
-                                </div>
-                                
-                                <div style="display: flex; flex-direction: column; gap: 12px;">
-                                    ${att.positionHours.length === 0 ? `
-                                        <div style="text-align: center; padding: 30px 20px; background: #1e293b; border-radius: 8px; border: 2px dashed #334155;">
-                                            <div style="font-size: 2rem; margin-bottom: 8px; opacity: 0.3;">🎯</div>
-                                            <div style="font-size: 0.875rem; color: #94a3b8;">Sin distribución específica</div>
-                                            <div style="font-size: 0.75rem; color: #64748b; margin-top: 4px;">Las horas se registrarán en la posición principal</div>
-                                        </div>
-                                    ` : att.positionHours.map((ph, idx) => {
-        const pos = state.positions.find(p => p.id === ph.positionId);
-        return `
-                                            <div style="background: #1e293b; padding: 12px; border-radius: 8px; border: 2px solid ${pos?.color || '#334155'};">
-                                                <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 12px;">
-                                                    <div style="width: 16px; height: 16px; border-radius: 50%; background: ${pos?.color || '#64748b'};"></div>
-                                                    <div style="flex: 1; font-weight: 600; color: #f1f5f9;">${pos?.name || 'Posición desconocida'}</div>
-                                                    <button type="button" data-app-fn="removePositionHours" data-arg="${idx}" aria-label="Quitar posición"
-                                                            style="background: transparent; border: 1px solid #ef4444; color: #ef4444; padding: 4px 8px; border-radius: 6px; font-size: 0.75rem; cursor: pointer; transition: all 0.2s;"
-                                                            onmouseover="this.style.background='#ef4444'; this.style.color='#fff'"
-                                                            onmouseout="this.style.background='transparent'; this.style.color='#ef4444'">
-                                                        🗑️
-                                                    </button>
-                                                </div>
-                                                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
-                                                    <div>
-                                                        <label style="font-size: 0.75rem; color: #94a3b8; display: block; margin-bottom: 4px;">⏱️ Horas Regulares</label>
-                                                        <input type="number" inputmode="decimal" autocomplete="off" value="${ph.hours}" min="0" max="24" step="0.5"
-                                                               oninput="updatePositionHours(${idx}, 'hours', this.value)"
-                                                               style="width: 100%; background: #0f172a; border: 1px solid #334155; color: #f1f5f9; padding: 8px; border-radius: 6px; font-size: 1rem;">
-                                                    </div>
-                                                    <div>
-                                                        <label style="font-size: 0.75rem; color: #94a3b8; display: block; margin-bottom: 4px;">⚡ Horas Extras</label>
-                                                        <input type="number" inputmode="decimal" autocomplete="off" value="${ph.overtimeHours}" min="0" max="12" step="0.5"
-                                                               oninput="updatePositionHours(${idx}, 'overtimeHours', this.value)"
-                                                               style="width: 100%; background: #0f172a; border: 1px solid #334155; color: #f1f5f9; padding: 8px; border-radius: 6px; font-size: 1rem;">
-                                                    </div>
-                                                </div>
-                                            </div>
-                                        `;
-    }).join('')}
-                                </div>
-                                
-                                ${availablePositions.length > 0 ? `
-                                    <button type="button" data-app-fn="addPositionHours"
-                                            style="width: 100%; background: #1e293b; border: 2px dashed #334155; color: #06b6d4; padding: 12px; border-radius: 8px; font-weight: 600; cursor: pointer; transition: all 0.2s;"
-                                            onmouseover="this.style.borderColor='#06b6d4'; this.style.background='rgba(6, 182, 212, 0.1)'" 
-                                            onmouseout="this.style.borderColor='#334155'; this.style.background='#1e293b'">
-                                        ➕ Agregar Otra Posición
-                                    </button>
-                                ` : ''}
-                            </div>
-                        ` : ''}
+                        ${emp.positions.length > 1 ? (renderPositionHoursRows(att) +
+                            renderPositionHoursEmptyActions(availablePositions)) : ''}
                         
                         <!-- Campos de horas (si no usa distribución) -->
                         ${att.positionHours.length === 0 ? `
@@ -6912,7 +6637,11 @@ function MultiPositionModal() {
                             </div>
                         ` : ''}
                         
-                        <!-- Resumen de totales -->
+`;
+}
+
+function renderMultiPositionTotals(totalHours, totalOvertime, att) {
+    return `                        <!-- Resumen de totales -->
                         <div style="background: linear-gradient(135deg, #0f172a, #1e293b); padding: 16px; border-radius: 8px; border: 1px solid #334155; margin-bottom: 20px;">
                             <div style="font-size: 0.875rem; color: #94a3b8; margin-bottom: 12px;">📊 Total del Día:</div>
                             <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px;">
@@ -6942,14 +6671,75 @@ function MultiPositionModal() {
                         <button type="button" class="btn btn-secondary" data-app-fn="close-modal">Cancelar</button>
                         <button type="button" data-app-fn="deleteCurrentAttendance"
                                 style="background: transparent; border: 2px solid #ef4444; color: #ef4444; padding: 10px 20px; border-radius: 8px; font-weight: 600; cursor: pointer; transition: all 0.2s;"
-                                onmouseover="this.style.background='#ef4444'; this.style.color='#fff'"
-                                onmouseout="this.style.background='transparent'; this.style.color='#ef4444'">
+                                class="hover-danger-fill">
                             🗑️ Eliminar Asistencia
                         </button>
                         <button type="button" class="btn btn-primary" data-app-fn="saveMultiPosition">${icons.get('save', { size: 14 }) || ''} Guardar</button>
                     </div>
                 </div>
             </div>`;
+}
+
+function renderPositionHoursRows(att) {
+    return `
+                            <div style="margin-bottom: 20px;">
+                                <div style="font-size: 0.875rem; font-weight: 600; color: #f1f5f9; margin-bottom: 12px; display: flex; align-items: center; gap: 8px;">
+                                    <span>🔄 Distribución por Posición</span>
+                                    <span style="font-size: 0.75rem; color: #64748b; font-weight: 400;">(Opcional para empleados con múltiples posiciones)</span>
+                                </div>
+
+                                <div style="display: flex; flex-direction: column; gap: 12px;">
+                                    ${att.positionHours.length === 0 ? `
+                                        <div style="text-align: center; padding: 30px 20px; background: #1e293b; border-radius: 8px; border: 2px dashed #334155;">
+                                            <div style="font-size: 2rem; margin-bottom: 8px; opacity: 0.3;">🎯</div>
+                                            <div style="font-size: 0.875rem; color: #94a3b8;">Sin distribución específica</div>
+                                            <div style="font-size: 0.75rem; color: #64748b; margin-top: 4px;">Las horas se registrarán en la posición principal</div>
+                                        </div>
+                                    ` : att.positionHours.map((ph, idx) => {
+        const pos = state.positions.find(p => p.id === ph.positionId);
+        return `
+                                            <div style="background: #1e293b; padding: 12px; border-radius: 8px; border: 2px solid ${pos?.color || '#334155'};">
+                                                <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 12px;">
+                                                    <div style="width: 16px; height: 16px; border-radius: 50%; background: ${pos?.color || '#64748b'};"></div>
+                                                    <div style="flex: 1; font-weight: 600; color: #f1f5f9;">${pos?.name || 'Posición desconocida'}</div>
+                                                    <button type="button" data-app-fn="removePositionHours" data-arg="${idx}" aria-label="Quitar posición"
+                                                            style="background: transparent; border: 1px solid #ef4444; color: #ef4444; padding: 4px 8px; border-radius: 6px; font-size: 0.75rem; cursor: pointer; transition: all 0.2s;"
+                                                            class="hover-danger-fill">
+                                                        🗑️
+                                                    </button>
+                                                </div>
+                                                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+                                                    <div>
+                                                        <label style="font-size: 0.75rem; color: #94a3b8; display: block; margin-bottom: 4px;">⏱️ Horas Regulares</label>
+                                                        <input type="number" inputmode="decimal" autocomplete="off" value="${ph.hours}" min="0" max="24" step="0.5"
+                                                               data-ui-input="updatePositionHours" data-ui-index="${idx}" data-ui-arg="hours"
+                                                               style="width: 100%; background: #0f172a; border: 1px solid #334155; color: #f1f5f9; padding: 8px; border-radius: 6px; font-size: 1rem;">
+                                                    </div>
+                                                    <div>
+                                                        <label style="font-size: 0.75rem; color: #94a3b8; display: block; margin-bottom: 4px;">⚡ Horas Extras</label>
+                                                        <input type="number" inputmode="decimal" autocomplete="off" value="${ph.overtimeHours}" min="0" max="12" step="0.5"
+                                                               data-ui-input="updatePositionHours" data-ui-index="${idx}" data-ui-arg="overtimeHours"
+                                                               style="width: 100%; background: #0f172a; border: 1px solid #334155; color: #f1f5f9; padding: 8px; border-radius: 6px; font-size: 1rem;">
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        `;
+    }).join('')}
+                                </div>
+
+`;
+}
+
+function renderPositionHoursEmptyActions(availablePositions) {
+    return `                                ${availablePositions.length > 0 ? `
+                                    <button type="button" data-app-fn="addPositionHours"
+                                            style="width: 100%; background: #1e293b; border: 2px dashed #334155; color: #06b6d4; padding: 12px; border-radius: 8px; font-weight: 600; cursor: pointer; transition: all 0.2s;"
+                                            class="hover-accent-panel">
+                                        ➕ Agregar Otra Posición
+                                    </button>
+                                ` : ''}
+                            </div>
+                        `;
 }
 
 function ContextMenu() {
@@ -7495,48 +7285,22 @@ try {
     });
 } catch (_) {}
 
+// REQ-R3C-01: global overlays rendered alongside the active tab.
+function withFeatureCss(feature, markup) {
+    if (markup) ensureCss(feature);
+    return markup;
+}
+
 function App() {
     // Banner de modo demo si está activo
     const demoBanner = state.usingDemoData ? `
-                <div style="background: linear-gradient(90deg, #f59e0b, #fbbf24); color: #000; padding: 12px 20px; text-align: center; font-weight: 700; font-size: 0.875rem; position: sticky; top: 0; z-index: 999; display: flex; align-items: center; justify-content: center; gap: 12px; box-shadow: 0 4px 6px rgba(0,0,0,0.1);">
-                    <span>⚠️ MODO DEMO ACTIVO</span>
-                    <span style="opacity: 0.8;">Los cambios NO se guardarán</span>
-                    <button type="button" data-app-fn="demo-reset" style="background: rgba(0,0,0,0.2); border: none; padding: 6px 16px; border-radius: 6px; color: white; cursor: pointer; font-weight: 700; transition: all 0.2s;" onmouseover="this.style.background='rgba(0,0,0,0.4)'" onmouseout="this.style.background='rgba(0,0,0,0.2)'">
-                        🔄 Reiniciar
-                    </button>
-                </div>
-            ` : '';
+        <div class="app-demo-banner">
+            <strong>Modo demo activo</strong>
+            <span>Los cambios se descartan al salir</span>
+            <button type="button" data-app-fn="demo-reset" class="hover-dark-overlay">Reiniciar</button>
+        </div>` : '';
 
-    // ⚡ OPTIMIZACIÓN: Lazy loading con mapeo de tabs
-    // ⚡ OPTIMIZACIÓN: Lazy loading con mapeo de tabs
-    const tabMap = {
-        'attendance': () => {
-            // Split view (day view only — week view already uses full width).
-            // CSS in sidebar-shell.css makes this a 6fr/4fr grid at ≥1024px
-            // and stacks vertically (with the detail panel hidden) below.
-            const pageHeader = AttendancePageTitle();
-            if (state.viewMode === 'week') return `${pageHeader}${AttendanceTab()}`;
-            return `${pageHeader}<div class="attendance-split"><div class="attendance-main">${AttendanceTab()}</div>${usesAttendanceDetailPanel(window.innerWidth) ? AttendanceDetailPanel() : ''}</div>`;
-        },
-        'employees': () => EmployeesUI.EmployeesTab(),
-        'positions': () => {
-            state.employeeViewMode = 'positions';
-            return EmployeesUI.EmployeesTab();
-        },
-        'employee-report': () => AnalyticsUI.ReportsTab(),
-        'dashboard': () => {
-            state.reportViewMode = 'dashboard';
-            return AnalyticsUI.ReportsTab();
-        },
-        'export': () => PayrollUI.PayrollTab(),  // ⚡ NUEVO
-        'pettycash': () => PettyCashTab(),
-        'settings': () => SettingsTab()
-    };
-
-    // ✅ Solo renderiza el tab activo
-    const content = tabMap[state.activeTab]
-        ? tabMap[state.activeTab]()
-        : '<div style="text-align:center;padding:60px 20px;color:#64748b;"><div style="font-size:4rem;margin-bottom:16px;opacity:0.3;">🚧</div><div style="font-size:1.125rem;">En desarrollo</div></div>';
+    const content = renderActiveTab();
 
     // ⚡ OPTIMIZACIÓN: Lazy loading de modales (Vía DOM, no inyectados en HTML)
     const modalMap = {
@@ -7557,13 +7321,48 @@ function App() {
     return `${demoBanner}${Header({
         companyName: state.settings.companyName,
         activeProjectName: getHeaderActiveProjectName(),
-        SyncIndicator: SyncUI.SyncIndicator,
-        openNotesCenter: () => window.openNotesCenter(),
-        exportData: () => window.exportExcel(),
-        activeTab: state.activeTab,
-        changeTab: (tab) => window.changeTab(tab),
-        legacyNavigation: state.settings.legacyNavigation
-    })}${state.settings.legacyNavigation ? '' : SidebarNavigation()}<main class="main-content" ${state.settings.legacyNavigation ? 'style="padding-bottom: 24px;"' : ''}>${renderProjectReconciliationBanner()}<div class="container">${content}</div></main>${state.settings.legacyNavigation ? '' : BottomNavigation()}${!state.settings.legacyNavigation ? '<button type="button" class="landscape-toggle-btn" data-app-fn="toggleBottomNav" aria-label="Mostrar/Ocultar Menú">☰</button>' : ''}${employeeFloatingCard.render()}${EmployeeProfileModal()}${modal}${ContextMenu()}${ExportMenu()}${ImportFullModal()}${NotesCenter()}${NoteEditorModal()}`;
+        activeTab: state.activeTab
+    })}
+        ${SidebarNavigation(state, peekEntityScope())}
+        <main class="main-content"><div class="container">${content}</div></main>
+        ${BottomNavigation()}
+        <button type="button" class="landscape-toggle-btn" data-app-fn="toggleBottomNav"
+                aria-label="Mostrar u ocultar menú">${shellIcon('menu')}</button>
+        ${employeeFloatingCard.render()}${withFeatureCss('profile', EmployeeProfileModal())}
+        ${modal}${ContextMenu()}${ExportMenu()}${ImportFullModal()}
+        ${withFeatureCss('voice-notes', NotesCenter() + NoteEditorModal())}`;
+}
+
+function renderActiveTab() {
+    // ⚡ OPTIMIZACIÓN: Lazy loading con mapeo de tabs
+    const tabMap = {
+        'attendance': () => {
+            // Split view (day view only — week view already uses full width).
+            // CSS in sidebar-shell.css makes this a 6fr/4fr grid at ≥1024px
+            // and stacks vertically (with the detail panel hidden) below.
+            const pageHeader = AttendancePageTitle();
+            if (state.viewMode === 'week') return `${pageHeader}${AttendanceTab()}`;
+            return `${pageHeader}<div class="attendance-split"><div class="attendance-main">${AttendanceTab()}</div>${usesAttendanceDetailPanel(window.innerWidth) ? AttendanceDetailPanel(payrollService) : ''}</div>`;
+        },
+        'employees': () => EmployeesUI.EmployeesTab(),
+        'positions': () => {
+            state.employeeViewMode = 'positions';
+            return EmployeesUI.EmployeesTab();
+        },
+        'employee-report': () => AnalyticsUI.ReportsTab(),
+        'dashboard': () => {
+            state.reportViewMode = 'dashboard';
+            return AnalyticsUI.ReportsTab();
+        },
+        'export': () => PayrollUI.PayrollTab(),  // ⚡ NUEVO
+        'pettycash': () => withFeatureCss('pettycash', PettyCashTab()),
+        'settings': () => withFeatureCss('settings', SettingsTab())
+    };
+
+    // ✅ Solo renderiza el tab activo
+    return tabMap[state.activeTab]
+        ? tabMap[state.activeTab]()
+        : '<div style="text-align:center;padding:60px 20px;color:#64748b;"><div style="font-size:4rem;margin-bottom:16px;opacity:0.3;">🚧</div><div style="font-size:1.125rem;">En desarrollo</div></div>';
 }
 
 // 🎯 Registrar el componente raíz para el motor modular
@@ -7659,65 +7458,48 @@ document.addEventListener('click', function (e) {
 // directly via ResizeObserver). Removed the unthrottled duplicate that used
 // to live here.
 
-// ⚡ NUEVO: Listener de scroll para controles flotantes
-let lastScrollTime = 0;
-window.addEventListener('scroll', () => {
-    const scrollY = window.scrollY;
-    const passedScrollThreshold = scrollY > 200;
+// REQ-5C: los controles flotantes cambian su visibilidad sin repintar la lista.
+let compactScrollFrame = null;
+
+function updateCompactControlsOnScroll() {
+    compactScrollFrame = null;
+    const compact = document.querySelector('.date-controls-compact');
     const onAttendance = state.activeTab === 'attendance';
-    let shouldShowCompactControls = passedScrollThreshold;
-
+    let show = window.scrollY > 200;
     if (onAttendance && state.viewMode === 'day') {
-        const compactControls = document.querySelector('.date-controls-compact');
-        const protectedElements = [
-            document.querySelector('.attendance-bulk-bar'),
-            document.querySelector('#day-view-list .employee-row')
-        ].filter(Boolean);
-        const protectedBottom = protectedElements.length
-            ? Math.max(...protectedElements.map(element => element.getBoundingClientRect().bottom))
-            : Number.NEGATIVE_INFINITY;
-        const safeTop = compactControls
-            ? parseFloat(getComputedStyle(compactControls).top) || 0
-            : 0;
-
-        shouldShowCompactControls = shouldShowCompactDayControls({
-            scrollY,
-            activationScrollY: 200,
-            safeTop,
-            protectedBottom
+        const stepper = document.querySelector('.attendance-toolbar .stepper-container');
+        show = shouldShowCompactDayControls({
+            stepperBottom: stepper?.getBoundingClientRect().bottom,
+            headerBottom: document.querySelector('.header')?.getBoundingClientRect().bottom ?? 0
         });
     }
+    stateManager.getState().isScrolled = show;
+    compact?.classList.toggle('visible', show && onAttendance);
+    syncBackToTopForCurrentScroll();
+}
 
-    // 🚀 Control del botón "Ir Arriba"
+function scheduleCompactControls() {
+    if (compactScrollFrame === null) compactScrollFrame = requestAnimationFrame(updateCompactControlsOnScroll);
+}
+
+function syncBackToTopForCurrentScroll() {
+    const scrollY = Math.max(window.scrollY, getAttendanceScrollOffset(document));
     syncBackToTop(document, { enabled: state.settings?.scrollTopButton === true, scrollY });
+}
 
-    if (shouldShowCompactControls !== state.isScrolled) {
-        const now = Date.now();
-        if (now - lastScrollTime > 50) { // Throttle de 50ms
-            // state.isScrolled solo lo consume la vista de Asistencia (sus
-            // controles compactos). Escribirlo vía el proxy dispara un render,
-            // y ese render restaura el scroll (window.scrollTo) peleando con el
-            // dedo del usuario en pantallas táctiles → la pantalla "rebota"
-            // hacia arriba (bug visible en Préstamos al hacer scroll). Por eso:
-            //   - en Asistencia: escritura por proxy (necesita re-render);
-            //   - en el resto: escritura en crudo (valor correcto, sin render).
-            if (onAttendance) {
-                state.isScrolled = shouldShowCompactControls;
-            } else {
-                stateManager.getState().isScrolled = shouldShowCompactControls;
-            }
-            const compactControls = document.querySelector('.date-controls-compact');
-            if (compactControls) {
-                if (shouldShowCompactControls && onAttendance) {
-                    compactControls.classList.add('visible');
-                } else {
-                    compactControls.classList.remove('visible');
-                }
-            }
-            lastScrollTime = now;
-        }
-    }
+// Al tabular, un filtro o una fila pueden quedar detrás de la barra superpuesta.
+document.addEventListener('focusin', event => {
+    const target = event.target;
+    if (!target.closest?.('.attendance-main') || target.closest('.date-controls-compact')) return;
+    const hours = document.querySelector('.date-controls-compact.visible .attendance-floating-hours');
+    if (!hours || !target.matches(':focus-visible')) return;
+    const clearance = hours.getBoundingClientRect().bottom + 8;
+    const top = target.getBoundingClientRect().top;
+    if (top < clearance) window.scrollBy({ top: top - clearance, behavior: 'instant' });
 });
+
+window.addEventListener('scroll', scheduleCompactControls, { passive: true });
+window.addEventListener('resize', scheduleCompactControls, { passive: true });
 
 // [LEGACY ONBOARDING REMOVED — v2 live: ver modules/ui/onboarding/OnboardingPreview.js]
 
@@ -7748,10 +7530,7 @@ async function _checkSanitizationCloudSyncPrompt() {
 
     const confirmed = await Modal.confirm({
         title: '🛡️ Saneamiento de datos completado',
-        message:
-            `Al cargar, se encontraron y corrigieron <strong>${count}</strong> elemento(s) en ` +
-            `tus datos locales (IDs faltantes, referencias huérfanas).<br><br>` +
-            `¿Deseas subir estas correcciones a la nube ahora?`,
+        message: _safeHtmlTag`Al cargar, se encontraron y corrigieron <strong>${count}</strong> elemento(s) en tus datos locales (IDs faltantes, referencias huérfanas).<br><br>¿Deseas subir estas correcciones a la nube ahora?`,
         confirmText: '☁️ Subir a la nube',
         cancelText: 'Solo mantener local'
     });
@@ -8036,13 +7815,7 @@ function _initOutgoingConflictGuard() {
             console.warn('🔐 Datos locales pertenecen a otra cuenta. Sincronización bloqueada hasta resolver.');
             const wipeAndContinue = await Modal.confirm({
                 title: '🔐 Este dispositivo tiene datos de otra cuenta',
-                message:
-                    `Iniciaste sesión como <b>${escapeHTML(user.email || user.uid)}</b>, pero los datos guardados ` +
-                    `en este dispositivo pertenecen a otra cuenta.<br><br>` +
-                    `Para proteger ambos lados, la sincronización está pausada.<br><br>` +
-                    `<b>Borrar datos locales:</b> se eliminan los datos del dispositivo y se cargan ` +
-                    `los de tu cuenta desde la nube (los datos de la otra cuenta NO se tocan en su nube).<br>` +
-                    `<b>Cerrar sesión:</b> todo queda como estaba.`,
+                message: _safeHtmlTag`Iniciaste sesión como <b>${user.email || user.uid}</b>, pero los datos guardados en este dispositivo pertenecen a otra cuenta.<br><br>Para proteger ambos lados, la sincronización está pausada.<br><br><b>Borrar datos locales:</b> se eliminan los datos del dispositivo y se cargan los de tu cuenta desde la nube (los datos de la otra cuenta NO se tocan en su nube).<br><b>Cerrar sesión:</b> todo queda como estaba.`,
                 confirmText: 'Borrar datos locales y continuar',
                 cancelText: 'Cerrar sesión',
                 type: 'danger'
@@ -8079,6 +7852,7 @@ function _initOutgoingConflictGuard() {
 
         // 4. Inicializar Auth y Sincronización (Tiempo Real)
         FirebaseService.onAuthStateChanged(async (user) => {
+            MainSyncStore.pauseForAuthChange();
             const _authCallback = _authStartupGuard.begin(user);
             const _isCurrentAuthCallback = _authCallback.isCurrent;
 
@@ -8095,9 +7869,9 @@ function _initOutgoingConflictGuard() {
                     state.modalType = null;
                 });
             }
-            // A0.5 G2–G5: aislamiento por uid — limpiar scope/colas/listeners al cambiar de cuenta o cerrar sesión
-            { const _prevUid=_lastAuthUid; const _nextUid=user?String(user.uid):null; const _isSwitch=!!(_prevUid&&_nextUid&&_prevUid!==_nextUid); const _isLogout=!!(_prevUid&&!_nextUid); if(_isSwitch||_isLogout){ try{PayrollClosureLiveSync.stop()}catch(_){} try{resetEntityScope()}catch(_){} try{await MainSyncStore.clearAll()}catch(_){} if(!_isCurrentAuthCallback())return; try{if(typeof _mirrorUnsub==='function')_mirrorUnsub()}catch(_){} try{if(typeof _settingsUnsub==='function')_settingsUnsub()}catch(_){} try{if(typeof window._attendanceUnsubscribe==='function')window._attendanceUnsubscribe()}catch(_){} try{if(typeof EmployeesLiveSync.stop==='function')EmployeesLiveSync.stop()}catch(_){} try{if(typeof PositionsLiveSync.stop==='function')PositionsLiveSync.stop()}catch(_){} try{if(typeof LeadersLiveSync.stop==='function')LeadersLiveSync.stop()}catch(_){} try{stopProjectCatalogLiveSync()}catch(_){} try{await window.stopPettyCashSync?.()}catch(_){} if(!_isCurrentAuthCallback())return; _mirrorUnsub=null;_settingsUnsub=null; if(typeof window._attendanceUnsubscribe!=='undefined')window._attendanceUnsubscribe=null; if(typeof window._currentSubRange!=='undefined')window._currentSubRange=null; if(_isSwitch){ try{localStorage.removeItem('asistencia_default_project_id')}catch(_){} try{localStorage.removeItem('asistencia_active_project_id')}catch(_){} try{localStorage.removeItem('migration.projectAdoption.v1')}catch(_){} } } _lastAuthUid=_nextUid; if(!user) try{PayrollClosureLiveSync.stop()}catch(_){} }
-            state.syncStatus = user ? 'synced' : 'idle';
+            // A0.5 G2–G5: aislamiento por uid — detener envíos y limpiar scope/listeners al cambiar de cuenta o cerrar sesión
+            { const _prevUid=_lastAuthUid; const _nextUid=user?String(user.uid):null; const _isSwitch=!!(_prevUid&&_nextUid&&_prevUid!==_nextUid); const _isLogout=!!(_prevUid&&!_nextUid); if(_isSwitch||_isLogout){ clearSaAuditCandidates(); try{PayrollClosureLiveSync.stop()}catch(_){} try{resetEntityScope()}catch(_){}  if(!_isCurrentAuthCallback())return; try{if(typeof _mirrorUnsub==='function')_mirrorUnsub()}catch(_){} try{if(typeof _settingsUnsub==='function')_settingsUnsub()}catch(_){} try{if(typeof window._attendanceUnsubscribe==='function')window._attendanceUnsubscribe()}catch(_){} try{if(typeof EmployeesLiveSync.stop==='function')EmployeesLiveSync.stop()}catch(_){} try{if(typeof PositionsLiveSync.stop==='function')PositionsLiveSync.stop()}catch(_){} try{if(typeof LeadersLiveSync.stop==='function')LeadersLiveSync.stop()}catch(_){} try{stopProjectCatalogLiveSync()}catch(_){} try{await window.stopPettyCashSync?.()}catch(_){} if(!_isCurrentAuthCallback())return; _mirrorUnsub=null;_settingsUnsub=null; if(typeof window._attendanceUnsubscribe!=='undefined')window._attendanceUnsubscribe=null; if(typeof window._currentSubRange!=='undefined')window._currentSubRange=null; if(_isSwitch){ try{localStorage.removeItem('asistencia_default_project_id')}catch(_){} try{localStorage.removeItem('asistencia_active_project_id')}catch(_){} try{localStorage.removeItem('migration.projectAdoption.v1')}catch(_){} } } _lastAuthUid=_nextUid; if(!user) try{PayrollClosureLiveSync.stop()}catch(_){} }
+            state.syncStatus = 'idle';
             render(); // Actualización inmediata de UI (Perfil/SyncStatus)
 
             if (user) {
@@ -8143,9 +7917,8 @@ function _initOutgoingConflictGuard() {
                 if (!_restoreGate.proceed) return;
                 if (!_restoreGate.prepared) { claimLocalOwnership(user.uid);try{await initProjectsInfrastructure({uid:user.uid})}catch(_){} }
                 if (!_isCurrentAuthCallback()) return;
-                // 🚚 U8: reanudar subidas a la nube que quedaron pendientes de una
-                // sesión anterior (pestaña cerrada a medio subir). No espera a que
-                // el usuario haga otro cambio cualquiera para disparar la sync.
+                // Verificar dueño y drenar antes de iniciar LiveSync.
+                if (!await prepareOutboxSession(user.uid, _isCurrentAuthCallback)) return;
                 await runAuthStartupAfterDrain({
                     isCurrent: _isCurrentAuthCallback,
                     startAfterDrain: () => startPayrollLiveSyncAfterOutboxDrain({
@@ -8588,11 +8361,9 @@ function _initOutgoingConflictGuard() {
                 });
 
                 // ⚡ OPTIMIZACIÓN ZONAL & FASE 3: Suscripción Dinámica por Rango
+                let subscribedRange = null;
                 window.updateAttendanceSubscription = function () {
                     if (!_isCurrentAuthCallback()) return;
-                    if (window._attendanceUnsubscribe) {
-                        window._attendanceUnsubscribe();
-                    }
 
                     // Calcular rango: Mes actual +- 1 mes para suavidad
                     const date = new Date(state.selectedDate);
@@ -8603,8 +8374,9 @@ function _initOutgoingConflictGuard() {
                     const endDate = getDateKey(endOfMonth);
 
                     // Evitar suscripciones redundantes si el rango no ha cambiado significativamente
-                    if (state._currentSubRange === `${startDate}_${endDate}`) return;
-                    state._currentSubRange = `${startDate}_${endDate}`;
+                    const rangeKey = `${startDate}_${endDate}`;
+                    if (subscribedRange === rangeKey && window._attendanceUnsubscribe) return;
+                    window._attendanceUnsubscribe?.();
 
                     window._attendanceUnsubscribe = FirebaseService.subscribeToAttendanceZonal({
                         startDate,
@@ -8743,6 +8515,8 @@ function _initOutgoingConflictGuard() {
                             }
                         }
                     });
+                    subscribedRange = rangeKey;
+                    state._currentSubRange = rangeKey;
                 };
 
                 // Iniciar primera suscripción
@@ -8875,13 +8649,24 @@ function _initOutgoingConflictGuard() {
 function initBackToTop() {
     if (document.getElementById('backToTop')) return;
 
-    const btn = document.createElement('div');
+    const btn = document.createElement('button');
+    btn.type = 'button';
     btn.className = 'back-to-top';
     btn.id = 'backToTop';
-    btn.innerHTML = icons.get('chevron-up', { size: 22 });
+    DOMDiff.apply(btn, icons.get('chevron-up', { size: 22 }));
+    btn.setAttribute('aria-label', 'Ir arriba');
     btn.title = 'Ir arriba';
-    btn.onclick = () => window.scrollTo({ top: 0, behavior: 'smooth' });
+    btn.onclick = event => {
+        if (event.detail === 0) document.getElementById('day-view-list')?.focus({ preventScroll: true });
+        scrollAttendanceToTop(document, window,
+            window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth');
+    };
     document.body.appendChild(btn);
     // Oculto salvo que el ajuste `scrollTopButton` esté activo.
-    syncBackToTop(document, { enabled: state.settings?.scrollTopButton === true, scrollY: window.scrollY });
+    document.addEventListener('scroll', event => {
+        if (event.target.id === 'day-view-list') scheduleCompactControls();
+    }, { capture: true, passive: true });
+    eventBus.on('render:complete', scheduleCompactControls);
+    eventBus.on('render:complete', () => { if (attendanceDateLoading) setAttendanceDateBusy(true); });
+    syncBackToTopForCurrentScroll();
 }

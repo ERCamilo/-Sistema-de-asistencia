@@ -60,10 +60,11 @@ const server = http.createServer((req, res) => {
             const visibleForm = '.payroll-guide-panel:not([hidden]) .payroll-adjustment-form';
             for (const step of ['deductions', 'bonuses']) {
                 await page.evaluate(id => window.step(id), step);
-                // The scope change can replace the picker button during a render.
-                // A locator reacquires detached nodes and waits for a stable click target.
+                await page.$eval(visibleForm + ' label:has(> input[name="scope"][value="employee"])', el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+                // The scoped payroll preview can replace the form while it finishes loading.
                 await page.locator(visibleForm + ' label:has(> input[name="scope"][value="employee"])').click();
                 await page.waitForFunction(selector => !!document.querySelector(selector + ' input[name="scope"][value="employee"]:checked'), {}, visibleForm);
+                await page.$eval(visibleForm + ' [data-payroll-action="open-adjustment-employee-picker"]', el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
                 await page.locator(visibleForm + ' [data-payroll-action="open-adjustment-employee-picker"]').click();
                 await page.waitForSelector('.payroll-adjustment-picker-modal');
                 await page.waitForFunction(() => getComputedStyle(document.querySelector('.payroll-adjustment-picker-modal')).opacity === '1');

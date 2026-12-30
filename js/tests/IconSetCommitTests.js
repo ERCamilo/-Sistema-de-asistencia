@@ -1,3 +1,4 @@
+import { SettingsGeneralTab } from '../modules/ui/settings/SettingsGeneralTab.js';
 /**
  * 🧪 IconSetCommitTests (Ajustes: iconSet pasa a la familia auto-commit)
  *
@@ -55,8 +56,24 @@ testRunner.addSuite("IconSet — auto-commit (familia 1 de la convención)", {
     },
 
     "el select de iconos delega en commitIconSet (previewIconSet murió)"() {
-        testRunner.assert(/onchange="commitIconSet\(this\.value\)"/.test(GENERAL_TAB_SRC),
-            'el onchange del select debe llamar a commitIconSet');
+        const host = document.createElement('div');
+        document.body.append(host);
+        const commit = window.commitIconSet;
+        window.commitIconSet = jest.fn();
+        try {
+            host.innerHTML = SettingsGeneralTab({
+                state: { settings: { iconSet: 'unicode' } },
+                icons: { get: () => '', getAvailableSets: () => ['unicode', 'svg'] },
+            });
+            const select = host.querySelector('#iconSet');
+            testRunner.assert(!select.hasAttribute('onchange'), 'no instala código inline');
+            select.value = 'svg';
+            select.dispatchEvent(new Event('change', { bubbles: true }));
+            expect(window.commitIconSet).toHaveBeenCalledWith('svg');
+        } finally {
+            window.commitIconSet = commit;
+            host.remove();
+        }
         testRunner.assert(!/previewIconSet/.test(APP_SRC) && !/previewIconSet/.test(GENERAL_TAB_SRC),
             'previewIconSet no debe quedar: su nombre mentía (cometía, no previsualizaba)');
     },

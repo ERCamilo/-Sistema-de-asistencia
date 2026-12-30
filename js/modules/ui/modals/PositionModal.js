@@ -13,7 +13,8 @@ import { resolveRestDayFactor } from '../../features/payroll/PayrollFactors.js';
 import { notifyPayRateChange, payRateChanged } from '../../features/payroll/PayRateChangeNotice.js';
 import { askLeaderChangeStart, leaderChangeDateRange } from '../../features/employees/LeaderChangeDateDialog.js';
 import { countLeaderChangeDays, planPositionLeaderChange } from '../../features/employees/LeaderChangeFromDate.js';
-import { stateManager, buildAttendanceIndex } from '../../core/AppState.js';
+import { stateManager, buildAttendanceIndex, toFiniteNumber } from '../../core/AppState.js';
+import { escapeHTML, escapeAttr } from '../../utils/Sanitize.js';
 
 // Texto de ayuda según el modo de carga del salario.
 const salaryHintFor = (mode, hours) => mode === 'daily'
@@ -57,15 +58,18 @@ export class PositionModal {
             ? Math.round(fromStoredHourly(pos.hourlyRate, savedMode, regularHours) * 100) / 100
             : '';
         const overtimeFactor = state.settings.overtimeFactor || 1.5;
-        const holidayFactor = state.settings.holidayFactor || 2;
+        const holidayFactor = toFiniteNumber(state.settings?.holidayFactor, 2, true);
         const selectedLeader = pos?.leaderId ? state.leaders.find(l => l.id === pos.leaderId) : null;
         const positionProjectId = pos?.projectId || (scope.enabled ? scope.projectId : null);
         const projectContextCopy = isEdit
             ? 'Este puesto pertenece a esta obra. Para proteger su historial, la obra no se cambia desde este formulario.'
             : 'El nuevo puesto se guardará en esta obra.';
-        const inheritedPlaceholder = selectedLeader?.restDayFactor != null && Number(selectedLeader.restDayFactor) > 0
-            ? `Manda el líder (${selectedLeader.name}): ${selectedLeader.restDayFactor}x`
-            : `Hereda Global: ${state.settings?.restDayFactor || 1.5}x`;
+        const ldrRest = toFiniteNumber(selectedLeader?.restDayFactor, 0, true);
+        const globalRest = toFiniteNumber(state.settings?.restDayFactor, 1.5, true);
+        const inheritedPlaceholder = ldrRest > 0
+            ? `Manda el líder (${selectedLeader.name}): ${ldrRest}x`
+            : `Hereda Global: ${globalRest}x`;
+        const ownRestFactor = toFiniteNumber(pos?.restDayFactor, '', true);
 
         const contentHTML = `
             <div style="max-height: 70vh; overflow-y: auto; padding-right: 8px;">
@@ -85,7 +89,7 @@ export class PositionModal {
                 ` : ''}
                 <div class="form-group">
                     <label class="form-label" for="posName">📝 Nombre de la Posición *</label>
-                    <input type="text" id="posName" class="form-input" value="${pos?.name || ''}" placeholder="Ej: Albañil" required>
+                    <input type="text" id="posName" class="form-input" value="${escapeAttr(pos?.name || '')}" placeholder="Ej: Albañil" required>
                 </div>
                 
                 <!-- ⚡ SISTEMA SIMPLE: SOLO TARIFA POR HORA -->
@@ -100,7 +104,7 @@ export class PositionModal {
                             ${HelpTooltip.render('position.hourlyRate')}
                         </label>
                         <!-- Toggle hora/día: define cómo se interpreta el monto. Siempre se guarda por hora. -->
-                        <input type="hidden" id="posSalaryMode" value="${savedMode}">
+                        <input type="hidden" id="posSalaryMode" value="${escapeAttr(savedMode)}">
                         <div id="posSalaryModeToggle" role="group" aria-label="Modo de carga del salario" style="display:inline-flex; gap:4px; background:#0f172a; border:1px solid #334155; border-radius:8px; padding:4px; margin-bottom:8px;">
                             <button type="button" data-mode="hourly" class="salary-mode-btn" aria-pressed="${savedMode === 'hourly'}" style="padding:6px 14px; border:none; border-radius:6px; cursor:pointer; font-size:0.8rem; background:${savedMode === 'hourly' ? '#06b6d4' : 'transparent'}; color:${savedMode === 'hourly' ? '#04181d' : '#94a3b8'}; font-weight:${savedMode === 'hourly' ? '700' : '500'};">Por hora</button>
                             <button type="button" data-mode="daily" class="salary-mode-btn" aria-pressed="${savedMode === 'daily'}" style="padding:6px 14px; border:none; border-radius:6px; cursor:pointer; font-size:0.8rem; background:${savedMode === 'daily' ? '#06b6d4' : 'transparent'}; color:${savedMode === 'daily' ? '#04181d' : '#94a3b8'}; font-weight:${savedMode === 'daily' ? '700' : '500'};">Por día</button>
@@ -108,7 +112,7 @@ export class PositionModal {
                         <input type="number" inputmode="decimal"
                                id="posHourlyRate"
                                class="form-input"
-                               value="${displayRate}"
+                               value="${escapeAttr(displayRate)}"
                                placeholder="150"
                                min="0"
                                step="any"
@@ -157,8 +161,8 @@ export class PositionModal {
                         </label>
                         <div style="display: flex; align-items: center; gap: 12px;">
                             <input type="number" inputmode="decimal" id="posRestDayFactor" class="form-input"
-                                   value="${pos?.restDayFactor != null ? pos.restDayFactor : ''}"
-                                   placeholder="${inheritedPlaceholder}"
+                                   value="${escapeAttr(ownRestFactor)}"
+                                   placeholder="${escapeAttr(inheritedPlaceholder)}"
                                    min="1" max="5" step="0.25" style="flex: 1;">
                             <span style="color: #94a3b8; font-size: 0.875rem;">x</span>
                         </div>
@@ -173,8 +177,8 @@ export class PositionModal {
                     <select id="posLeader" class="form-select">
                         <option value="">Sin líder asignado</option>
                         ${activeLeaders.map(ldr => `
-                            <option value="${ldr.id}" ${pos?.leaderId === ldr.id ? 'selected' : ''}>
-                                ${ldr.number} - ${ldr.name}
+                            <option value="${escapeAttr(ldr.id)}" ${pos?.leaderId === ldr.id ? 'selected' : ''}>
+                                ${escapeHTML(ldr.number)} - ${escapeHTML(ldr.name)}
                             </option>
                         `).join('')}
                     </select>
@@ -186,8 +190,8 @@ export class PositionModal {
                         <p class="position-picker-help">El color se usa como acento, no como fondo completo.</p>
                         <div class="position-color-picker" id="posColorContainer" role="radiogroup" aria-labelledby="posColorGroupLabel">
                         ${COLOR_PALETTE.map(color => `
-                            <label class="position-color-option" title="${colorName(color)}">
-                                <input type="radio" name="posColor" value="${color}" aria-label="${colorName(color)}" ${selectedColor === color ? 'checked' : ''}>
+                            <label class="position-color-option" title="${escapeAttr(colorName(color))}">
+                                <input type="radio" name="posColor" value="${escapeAttr(color)}" aria-label="${escapeAttr(colorName(color))}" ${selectedColor === color ? 'checked' : ''}>
                                 <span style="--swatch-color: ${color};"></span>
                             </label>
                         `).join('')}
@@ -307,9 +311,11 @@ export class PositionModal {
             const selectedLdrId = leaderSelect?.value;
             const ldr = selectedLdrId ? state.leaders.find(l => l.id === selectedLdrId) : null;
             if (restDayInput) {
-                restDayInput.placeholder = ldr?.restDayFactor != null && Number(ldr.restDayFactor) > 0
-                    ? `Manda el líder (${ldr.name}): ${ldr.restDayFactor}x`
-                    : `Hereda Global: ${state.settings?.restDayFactor || 1.5}x`;
+                const ldrRest = toFiniteNumber(ldr?.restDayFactor, 0, true);
+                const globalRest = toFiniteNumber(state.settings?.restDayFactor, 1.5, true);
+                restDayInput.placeholder = ldrRest > 0
+                    ? `Manda el líder (${ldr.name}): ${ldrRest}x`
+                    : `Hereda Global: ${globalRest}x`;
             }
         };
 
@@ -349,9 +355,9 @@ export class PositionModal {
         const regularHours = normalizeRegularHoursPerDay(getActivePayrollSettings(state).regularHoursPerDay);
         const mode = modalEl.querySelector('#posSalaryMode')?.value || 'hourly';
         // El input puede estar en modo día; el preview siempre razona en por-hora.
-        const hourlyRate = toStoredHourly(Number.parseFloat(hourlyRateInput.value) || 0, mode, regularHours);
-        const overtimeFactor = state.settings.overtimeFactor || 1.5;
-        const holidayFactor = state.settings.holidayFactor || 2;
+        const hourlyRate = toStoredHourly(toFiniteNumber(hourlyRateInput.value), mode, regularHours);
+        const overtimeFactor = toFiniteNumber(state.settings?.overtimeFactor, 1.5, true);
+        const holidayFactor = toFiniteNumber(state.settings?.holidayFactor, 2, true);
         const currentLeaderId = modalEl.querySelector('#posLeader')?.value;
         const currentLeader = currentLeaderId ? state.leaders.find(l => l.id === currentLeaderId) : null;
         const rawRestDayFactor = parseFloat(modalEl.querySelector('#posRestDayFactor')?.value);

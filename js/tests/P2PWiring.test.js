@@ -195,7 +195,7 @@ test('P2P home follows compact linking UI contract',()=>{
   const ui=read('js/modules/features/p2p/P2PRosterUI.js');
   const css=read('css/p2p-transfer.css');
   const html=read('index.html');
-  const sw=read('sw.js');
+  const precache=read('sw-precache-manifest.js');
   expect(ui).toContain('sa-p2p-capabilities');
   for (const label of ['Personal','Proyecto','Asistencia','Archivos']) expect(ui).toContain(label);
   expect(ui).toContain('sa-p2p-peer-row');
@@ -214,5 +214,5 @@ test('P2P home follows compact linking UI contract',()=>{
   expect(css).toMatch(/\.sa-p2p-back \{[^}]*min-height:44px;/);
   expect(css).toMatch(/grid-template-columns:\s*repeat\(4,\s*minmax\(0,\s*1fr\)\)/);
   expect(html).toContain('css/p2p-transfer.css');
-  expect(sw).toContain("'./css/p2p-transfer.css'");
+  expect(precache).toContain('"./css/p2p-transfer.css"');
 });

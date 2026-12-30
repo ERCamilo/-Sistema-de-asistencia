@@ -180,7 +180,7 @@ export function lcRepair(employeeId) {
             const by = (typeof window !== 'undefined' && window.currentUser?.email) || null;
             const result = repairEmployeeConsolidations(emp, { by, projectScope: captureEntityProjectScope() });
             cache = { key: null, value: null };
-            saveApplicationData({ immediate: true, announce: `Consolidaciones reparadas (#${emp.number ?? ''}): saldo ${result.before.toFixed(2)} → ${result.after.toFixed(2)}, igual al monto real` });
+            saveApplicationData({ immediate: true, loanEmployeeIds:[emp.id], announce: `Consolidaciones reparadas (#${emp.number ?? ''}): saldo ${result.before.toFixed(2)} → ${result.after.toFixed(2)}, igual al monto real` });
             render();
         } catch (error) {
             notify(`❌ ${error.message}`, 'error');

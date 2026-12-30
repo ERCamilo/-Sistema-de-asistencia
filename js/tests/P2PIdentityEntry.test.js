@@ -10,6 +10,7 @@ const {
   getNewPairingProjectGate,
   ensureSaSelfMatchesProject
 } = require('../modules/features/p2p/P2PRosterUI.js');
+const { accountShortcuts } = require('../modules/ui/HeaderMenus.js');
 const { Header } = require('../modules/ui/Header.js');
 
 function readyProjectState(name = 'Obra Central') {
@@ -134,10 +135,11 @@ describe('Block B item 9 — Transferencias as first-class header action', () =>
       expect(html).toContain('mini-app-icon.svg');
       expect(html).toContain('header-p2p-ring');
       // Export/backup semantics stay intact and distinct.
-      expect(html).toContain('data-header-action="export-data"');
-      expect(html).toContain('aria-label="Exportar Backup"');
+      expect(html).not.toContain('data-header-action="export-data"');
+      expect(accountShortcuts()).toContain('Exportar respaldo');
+      expect(accountShortcuts()).toContain('data-header-action="open-p2p-transfer"');
       const transferIdx = html.indexOf('data-header-action="open-p2p-transfer"');
-      const exportIdx = html.indexOf('data-header-action="export-data"');
+      const exportIdx = accountShortcuts().indexOf('data-header-action="export-data"');
       const pillIdx = html.indexOf('openSyncCenterModal');
       expect(transferIdx).toBeGreaterThan(-1);
       expect(exportIdx).toBeGreaterThan(-1);
@@ -168,7 +170,10 @@ describe('Block B item 9 — Transferencias as first-class header action', () =>
     expect(src).toContain("'open-p2p-transfer': () => window.openP2PRosterTransfer?.()");
     const ui = read('js/modules/features/p2p/P2PRosterUI.js');
     expect(ui).toContain('export async function openP2PRosterTransfer()');
-    expect(ui).toContain('window.openP2PRosterTransfer = openP2PRosterTransfer');
+    const boot = read('js/modules/features/p2p/P2PRosterBoot.js');
+    expect(boot).toContain("import('./P2PRosterUI.js')");
+    expect(boot).toMatch(/window\.openP2PRosterTransfer = .*ui\.openP2PRosterTransfer\(\)/);
+    expect(boot).toContain('window.refreshSaP2PHeaderIndicator = refreshSaP2PHeaderIndicator');
   });
 });
 

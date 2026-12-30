@@ -1,3 +1,4 @@
+import { markExplicitLogout } from './OutboxOwner.js';
 import { 
     auth, googleProvider, db, storage,
     signInWithPopup, signOut, onAuthStateChanged,
@@ -13,6 +14,7 @@ import { SNAPSHOT_REASONS, defaultReasonForType } from './SnapshotReasons.js';
 import { notifySnapshotCreated } from './SnapshotNotifier.js';
 import { runMigrationIfNeeded } from './SchemaMigrationRunner.js';
 import { EmployeeRepository } from './EmployeeRepository.js';
+import { isPackingProtected } from './EmployeeFingerprintCodec.js';
 import { mergeAttendanceRecords } from '../features/attendance/AttendanceMerge.js';
 import { entityInScope, peekEntityScope } from '../features/projects/ProjectContext.js';
 import { PositionRepository } from './PositionRepository.js';
@@ -99,10 +101,12 @@ class FirebaseService {
         } catch (_) { /* sessionStorage no disponible: nada que limpiar */ }
 
         try {
+            markExplicitLogout(true);
             await signOut(auth);
             this.user = null;
             console.log('Sesión cerrada correctamente');
         } catch (error) {
+            markExplicitLogout(false);
             console.error('Error al cerrar sesión:', error);
             throw error;
         }
@@ -278,13 +282,24 @@ class FirebaseService {
         const isMigratedEmployees = typeof schemaVersion === 'number' && schemaVersion >= 2;
         const isMigratedGranular = typeof schemaVersion === 'number' && schemaVersion >= 3;
 
+        // Conservar el crédito de las versiones confirmadas aunque otra
+        // entidad del lote haya fallado. El siguiente intento filtra las ya subidas.
+        let incomplete = false;
+        const confirmedVersions = (requested, result) => {
+            const saved = result?.saved || [];
+            const versions = new Map(saved.map(item => [item.id, item.updatedAt]));
+            const confirmed = requested.filter(item => versions.has(item.id) &&
+                versions.get(item.id) === item.updatedAt);
+            if (confirmed.length !== requested.length) incomplete = true;
+            return confirmed;
+        };
         if (isMigratedEmployees) {
             if (!_isCapturedAuthCurrent(_captured)) return;
             const emps = _employeeUploadTracker.filterChanged(Array.isArray(employees) ? employees : []);
             if (emps.length > 0) {
                 const res = await EmployeeRepository.saveMany(emps, { mergeRemote: true });
-                _employeeUploadTracker.markUploaded(res.saved);
                 if (!_isCapturedAuthCurrent(_captured)) return;
+                _employeeUploadTracker.markUploaded(confirmedVersions(emps, res));
             }
         }
 
@@ -293,17 +308,18 @@ class FirebaseService {
             const pos = _positionUploadTracker.filterChanged(Array.isArray(positions) ? positions : []);
             if (pos.length > 0) {
                 const res = await PositionRepository.saveMany(pos, { mergeRemote: true });
-                _positionUploadTracker.markUploaded(res.saved);
                 if (!_isCapturedAuthCurrent(_captured)) return;
+                _positionUploadTracker.markUploaded(confirmedVersions(pos, res));
             }
             if (!_isCapturedAuthCurrent(_captured)) return;
             const leads = _leaderUploadTracker.filterChanged(Array.isArray(leaders) ? leaders : []);
             if (leads.length > 0) {
                 const res = await LeaderRepository.saveMany(leads, { mergeRemote: true });
-                _leaderUploadTracker.markUploaded(res.saved);
                 if (!_isCapturedAuthCurrent(_captured)) return;
+                _leaderUploadTracker.markUploaded(confirmedVersions(leads, res));
             }
         }
+        if (incomplete) throw new Error('Quedan entidades sin confirmar en la nube.');
     }
 
     /**
@@ -564,7 +580,11 @@ class FirebaseService {
      *   con comentario libre del usuario.
      */
     async createSnapshot(state, type = 'auto', reasonOrOpts = null) {
-        if (!auth.currentUser) return;
+        const snapshotUid = auth.currentUser?.uid;
+        if (!snapshotUid) return;
+        const assertSnapshotAccount = () => {
+            if (auth.currentUser?.uid !== snapshotUid) throw new Error('La cuenta cambió durante el respaldo.');
+        };
 
         // Permitir tanto string (reason) como objeto { reason, userNote }
         let reason = null;
@@ -597,7 +617,7 @@ class FirebaseService {
             const cleanState = JSON.parse(JSON.stringify(snapshotContext));
 
             const timestamp = Date.now();
-            const docRef = doc(db, 'users', auth.currentUser.uid, 'snapshots', `snapshot_${timestamp}`);
+            const docRef = doc(db, 'users', snapshotUid, 'snapshots', `snapshot_${timestamp}`);
             
             const stateString = JSON.stringify(cleanState);
             const FIRESTORE_SAFE_BYTES = 800000; // margen bajo el límite de ~1MB por doc
@@ -626,7 +646,8 @@ class FirebaseService {
                     const parts = splitIntoChunks(b64, FIRESTORE_SAFE_BYTES);
                     // Trozos PRIMERO: si el doc principal existe, sus trozos también.
                     for (let i = 0; i < parts.length; i++) {
-                        const chunkRef = doc(db, 'users', auth.currentUser.uid, 'snapshots', chunkDocId(docRef.id, i));
+                        const chunkRef = doc(db, 'users', snapshotUid, 'snapshots', chunkDocId(docRef.id, i));
+                        assertSnapshotAccount();
                         await setDoc(chunkRef, { snapshotId: docRef.id, index: i, data: parts[i] });
                     }
                     chunkCount = parts.length;
@@ -635,6 +656,7 @@ class FirebaseService {
                 }
             }
 
+            assertSnapshotAccount();
             await setDoc(docRef, {
                 state: tooBigInline ? null : cleanState,
                 compressedState: compressedState,
@@ -656,6 +678,7 @@ class FirebaseService {
                     lastChangedBy: getDeviceId()
                 }
             });
+            assertSnapshotAccount();
             console.log(`📸 Snapshot (${type}/${resolvedReason}) creado en Firebase${chunkCount ? ` (${chunkCount} trozos)` : ''}`);
 
             // 📣 Notificar al usuario (solo snapshots automáticos/del sistema;
@@ -675,6 +698,7 @@ class FirebaseService {
                     console.warn('⚠️ Retención de snapshots no crítica falló:', e));
             }
 
+            assertSnapshotAccount();
             return docRef.id;
         } catch (error) {
             console.error('❌ Error creando snapshot:', error);
@@ -803,7 +827,7 @@ class FirebaseService {
         try {
             const snapshotsRef = collection(db, 'users', auth.currentUser.uid, 'snapshots');
             const q = query(snapshotsRef, orderBy('metadata.createdAt', 'desc'), limit(limitCount));
-            const querySnapshot = await getDocs(q);
+            const querySnapshot = await (typeof getDocs.withPurpose==='function'?getDocs.withPurpose('snapshot-catalog',q):getDocs(q));
             
             return querySnapshot.docs.map(doc => ({
                 id: doc.id,
@@ -1061,23 +1085,13 @@ class FirebaseService {
             // setDoc({merge:true}) pisaba clave-a-clave la edición del primero
             // (lost update, ver F15MicroClosure.test.js). La transacción
             // re-lee el doc LATEST dentro del tx y Firestore reintenta sola
-            // ante conflicto. Sólo la vía CONECTADA con flag ON lo usa:
-            // offline/enqueue/local quedan igual y flag OFF conserva la ruta
-            // legacy byte-exacta (paridad).
-            if (isProjectsEnabled()) {
+            // ante conflicto. La cola durable puede reintentar si falla la lectura.
+            const identity = _captureAuthIdentity();
+            if (isProjectsEnabled() || opts.requireTransaction) {
                 await runTransaction(db, async (tx) => {
-                    let latestRecords = {};
-                    try {
-                        const snap = await tx.get(docRef);
-                        if (snap && typeof snap.exists === 'function' && snap.exists()) {
-                            const remoteData = typeof snap.data === 'function' ? snap.data() : null;
-                            latestRecords = (remoteData && remoteData.records) || {};
-                        }
-                    } catch (e) {
-                        // Read transaccional falló (offline/permisos): igual
-                        // que el fallback histórico, se escribe sin merge.
-                        console.warn(`⚠️ saveDailyAttendance(${dateKey}): lectura transaccional falló, escribiendo sin merge:`, e);
-                    }
+                    const snap = await tx.get(docRef);
+                    if (!_isCapturedAuthCurrent(identity)) throw new Error('Cambió la sesión de asistencia');
+                    const latestRecords = snap?.exists?.() ? snap.data()?.records || {} : {};
                     tx.set(docRef, buildScopedPayload(latestRecords), { merge: true });
                 });
             } else {
@@ -1093,6 +1107,7 @@ class FirebaseService {
                     // Mejor un save sin merge que perder el save del usuario.
                     console.warn(`⚠️ saveDailyAttendance(${dateKey}): read remoto falló, escribiendo sin merge:`, e);
                 }
+                if (!_isCapturedAuthCurrent(identity)) throw new Error('Cambió la sesión de asistencia');
                 await setDoc(docRef, buildScopedPayload(latestRecords), { merge: true });
             }
             
@@ -1124,6 +1139,7 @@ class FirebaseService {
             throw new TypeError('saveDailyAttendanceBatch: fechas repetidas en el mismo lote');
         }
         const uid = auth.currentUser.uid;
+        const identity = _captureAuthIdentity();
         const prepared = list.map(item => {
             const scope = item.scope || peekEntityScope();
             const own = {};
@@ -1141,6 +1157,7 @@ class FirebaseService {
         await runTransaction(db, async (tx) => {
             // Firestore exige todas las lecturas antes de la primera escritura.
             const snaps = await Promise.all(prepared.map(item => tx.get(item.ref)));
+            if (!_isCapturedAuthCurrent(identity)) throw new Error('Cambió la sesión de asistencia');
             prepared.forEach((item, index) => {
                 const snap = snaps[index];
                 const remote = snap && typeof snap.exists === 'function' && snap.exists()
@@ -1174,6 +1191,10 @@ class FirebaseService {
         // F1.5 (ADR-008): el historial masivo también es payload saliente —
         // sólo sube registros del alcance efectivo actual. Flag OFF ⇒ sin
         // filtrado (paridad legacy exacta).
+        const identity = _captureAuthIdentity();
+        const assertCurrent = () => {
+            if (!_isCapturedAuthCurrent(identity)) throw new Error('Cambió la sesión durante el envío del historial');
+        };
         const _scope = peekEntityScope();
         const entries = Object.entries(allAttendance);
         const daysToSync = {};
@@ -1192,7 +1213,7 @@ class FirebaseService {
 
         // 2. Preparar el Batch (Límax 500 operaciones por batch en Firestore)
         for (const [dateKey, dayRecords] of Object.entries(daysToSync)) {
-            const docRef = doc(db, 'users', auth.currentUser.uid, 'attendance', dateKey);
+            const docRef = doc(db, 'users', identity.expectedUid, 'attendance', dateKey);
             const cleanAttendance = JSON.parse(JSON.stringify(dayRecords));
             
             batch.set(docRef, {
@@ -1207,6 +1228,7 @@ class FirebaseService {
             if (operationsCount === 500) {
                 console.log('Enviando lote de 500 días a Firestore...');
                 await batch.commit();
+                assertCurrent();
                 batch = writeBatch(db);
                 operationsCount = 0;
             }
@@ -1216,6 +1238,7 @@ class FirebaseService {
         if (operationsCount > 0) {
             console.log(`Enviando lote final de ${operationsCount} días a Firestore...`);
             await batch.commit();
+            assertCurrent();
         }
 
         console.log('✅ Sincronización masiva (Batch) completada');
@@ -1232,7 +1255,7 @@ class FirebaseService {
             if (startDate) constraints.push(where(documentId(), '>=', startDate));
             if (endDate) constraints.push(where(documentId(), '<=', endDate));
             if (constraints.length > 0) attendanceRef = query(attendanceRef, ...constraints);
-            const querySnapshot = await getDocs(attendanceRef);
+            const querySnapshot = await (typeof getDocs.withPurpose==='function'?getDocs.withPurpose('attendance-range',attendanceRef):getDocs(attendanceRef));
 
             const allAttendance = {};
             querySnapshot.forEach(doc => {
@@ -1313,6 +1336,12 @@ class FirebaseService {
                 let batch = writeBatch(db);
                 let ops = 0;
                 for (const docSnap of snap.docs) {
+                    if (colName === 'employees' && isPackingProtected(docSnap.data?.())) {
+                        if (auth.currentUser?.uid !== uid) throw new Error('Cambió la cuenta durante el borrado');
+                        await EmployeeRepository.deleteOne(docSnap.id);
+                        deleted++;
+                        continue;
+                    }
                     batch.delete(docSnap.ref);
                     ops++;
                     deleted++;

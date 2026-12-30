@@ -13,7 +13,16 @@ const originalManifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'app-release
 const styles = [...fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8').matchAll(/<link rel="stylesheet" href="((?:\.\/)?css\/[^"]+)"/g)].map(m => `<link rel="stylesheet" href="/${m[1]}">`).join('');
 assert.match(styles,/app-updates\.css/);
 const fixture = `<!doctype html><html lang="es"><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Actualizaciones de prueba</title>${styles}</head><body><main><h1>Prueba de novedades</h1><span id="visible-version"></span><button id="news">Novedades</button><button id="check">Buscar actualizaciones</button><button id="repair">Reparar interfaz</button><p id="app-update-status" role="status"></p></main><script type="module">
-import {startAppUpdates,openWhatsNew,checkAppUpdates,openInterfaceRepair} from '/js/modules/ui/AppUpdates.js';
+import {startAppUpdates,openWhatsNew,checkAppUpdates,openInterfaceRepair,availableReleaseVersion,openAvailableRelease} from '/js/modules/ui/AppUpdates.js';
+import {connectHeaderNotices,refreshNotices,openNotices} from '/js/modules/ui/HeaderMenus.js';
+document.body.insertAdjacentHTML('afterbegin','<header class="sa-obra"><button class="sa-bell">Avisos <span></span></button></header>');
+const bell=document.querySelector('.sa-bell');
+bell.onclick=event=>openNotices(event,bell);
+connectHeaderNotices({version:availableReleaseVersion});
+window.addEventListener('sa:release-state',refreshNotices);
+document.addEventListener('click',event=>{
+    if(event.target.closest('[data-app-fn="openAvailableRelease"]')) openAvailableRelease();
+});
 import {APP_VERSION} from '/js/modules/config/AppVersion.js';
 import {APP_CONFIG} from '/js/modules/config/Config.js';
 document.getElementById('visible-version').textContent='v'+APP_CONFIG.VERSION;
@@ -34,11 +43,11 @@ const server=http.createServer((req,res)=>{
   if(rel==='index.html') content=fixture;
   else if(rel==='js/modules/services/PersistenceService.js') content=`export async function saveApplicationData(options){window.saveOptions=options;if(window.saveMode==='fail')throw Error('disk failed');if(window.saveMode==='pending'){window.saving=true;await new Promise(resolve=>window.finishSave=resolve);}return {localOk:true};}`;
   else if(rel==='js/modules/ui/settings/SettingsDraftBar.js') content='export const isSettingsDraftDirty=()=>window.dirty===true;';
-  else if(rel==='app-release.json') content=JSON.stringify(invalid?{}:{version:published?next:current,changelog:published?[entry,...originalManifest.changelog]:originalManifest.changelog});
+  else if(rel==='app-release.json') content=JSON.stringify(invalid?{}:{version:published?next:current,changelog:published?[entry,...originalManifest.changelog].slice(0,100):originalManifest.changelog});
   else { const file=path.resolve(ROOT,rel);if(!file.startsWith(ROOT+path.sep)){res.writeHead(403).end();return;}try{content=fs.readFileSync(file);}catch{res.writeHead(404).end();return;} }
   if(rel==='sw.js')content=content.toString().replace(/const CACHE_VERSION = '[^']*'/,`const CACHE_VERSION = 'update-test-${published?2:1}'`);
-  if(published&&rel==='js/modules/config/AppVersion.js')content=content.toString().replace(`const APP_VERSION = '${current}'`,`const APP_VERSION = '${next}'`).replace('const CHANGELOG = [','const CHANGELOG = ['+JSON.stringify(entry)+',');
-  res.setHeader('Content-Type',{'.html':'text/html','.js':'text/javascript','.css':'text/css','.json':'application/json','.svg':'image/svg+xml','.png':'image/png'}[path.extname(rel)]||'application/octet-stream');res.setHeader('Cache-Control','no-store');if(slowAssets&&rel==='js/modules/config/AppVersion.js'&&!url.search) setTimeout(()=>res.end(content),5000);else res.end(content);
+  if(published&&rel==='js/modules/config/AppVersion.js')content=content.toString().replace(`const APP_VERSION = '${current}'`,`const APP_VERSION = '${next}'`).replace('const FULL_CHANGELOG = [','const FULL_CHANGELOG = ['+JSON.stringify(entry)+',');
+  res.setHeader('Content-Type',{'.html':'text/html','.js':'text/javascript','.css':'text/css','.woff2':'font/woff2','.json':'application/json','.svg':'image/svg+xml','.png':'image/png'}[path.extname(rel)]||'application/octet-stream');res.setHeader('Cache-Control','no-store');if(slowAssets&&rel==='js/modules/config/AppVersion.js'&&!url.search) setTimeout(()=>res.end(content),5000);else res.end(content);
 });
 server.on('connection',socket=>{sockets.add(socket);socket.once('close',()=>sockets.delete(socket));});
 (async()=>{
@@ -53,7 +62,14 @@ server.on('connection',socket=>{sockets.add(socket);socket.once('close',()=>sock
     await page.waitForFunction(()=>history.state.saNav.depth===1);
     await page.goBack();await page.waitForSelector('#whats-new-modal',{hidden:true});
     assert.equal(await page.evaluate(()=>history.state.saNav.view.tab),'settings');
-    published=true;await page.evaluate(async()=>{const reg=await navigator.serviceWorker.getRegistration();await reg.update();});await page.waitForSelector('#update-modal');
+    published=true;await page.evaluate(async()=>{const reg=await navigator.serviceWorker.getRegistration();await reg.update();});
+    await page.waitForFunction(()=>document.querySelector('.sa-bell span').textContent==='1');
+    assert.equal(await page.$('#update-modal'),null,'background updates stay in the bell');
+    await page.click('.sa-bell');
+    const notice='.sa-notifications[open] [data-app-fn="openAvailableRelease"]';
+    assert.ok((await page.$eval(notice,el=>el.textContent)).includes(next));
+    await page.click(notice);
+    await page.waitForSelector('#update-modal');
     assert.ok((await page.$eval('#update-modal',el=>el.textContent)).includes(next));
     assert.equal(await page.$('#update-modal img'),null);
     assert.equal(await page.evaluate(()=>window.loadedVersion),current);
@@ -61,6 +77,7 @@ server.on('connection',socket=>{sockets.add(socket);socket.once('close',()=>sock
     await page.click('#update-modal .btn-secondary');await page.waitForSelector('#update-modal',{hidden:true});
     await page.evaluate(async()=>{const reg=await navigator.serviceWorker.getRegistration();await reg.update();});
     await page.click('#check');await page.waitForSelector('#update-modal');
+    await page.waitForFunction(()=>window.releaseManager.getState().phase==='ready');
     await page.evaluate(()=>window.saveMode='fail');await page.click('#update-modal .btn-primary');
     await page.waitForFunction(()=>document.querySelector('#update-modal [data-release-status]').textContent.includes('No se pudo actualizar'));
     assert.equal(await page.evaluate(()=>window.loadedVersion),current);

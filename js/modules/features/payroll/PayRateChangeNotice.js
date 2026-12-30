@@ -9,6 +9,7 @@
  */
 import { Modal } from '../../components/Modal.js';
 import { escapeHTML } from '../../utils/Sanitize.js';
+import { unsafeHtml } from '../../utils/SafeHtml.js';
 import { getActivePayrollSettings } from './ActivePayrollSettings.js';
 import { resolvePayrollPeriod } from './PayrollPeriod.js';
 
@@ -35,5 +36,9 @@ export function describePayRateChange(state, { subject = 'Pago', today = new Dat
 
 export function notifyPayRateChange(state, options = {}) {
     const notice = describePayRateChange(state, options);
-    return Modal.alert({ title: notice.title, message: notice.message, buttonText: 'Entendido' });
+    return Modal.alert({
+        title: notice.title,
+        message: unsafeHtml(notice.message, 'describePayRateChange escapes subject'),
+        buttonText: 'Entendido'
+    });
 }

@@ -19,6 +19,7 @@ import { entityInScope, peekEntityScope } from '../projects/ProjectContext.js';
 import { captureEntityProjectScope } from '../projects/EntityProjectScope.js';
 import { formatCurrency } from '../../utils/Formatters.js';
 import { escapeHTML, escapeAttr } from '../../utils/Sanitize.js';
+import { html } from '../../utils/SafeHtml.js';
 import icons from '../../ui/IconSystem.js';
 import { voidPayment, voidRefinancing, round2 } from './LoansService.js';
 import { resolveDuplicateByDeleting } from './LoanDuplicateResolver.js';
@@ -257,7 +258,7 @@ export function dismissLoanDuplicateGroup(employeeId, key) {
             const selected = selections.get(item.loanId);
             group?.copies.forEach(copy => selected?.delete(copy.id));
         }
-        saveApplicationData({ immediate: true, announce: pair ? 'Se conservan ambos préstamos' : 'Marcado como registro real' });
+        saveApplicationData({ immediate: true, loanEmployeeIds:[emp.id], announce: pair ? 'Se conservan ambos préstamos' : 'Marcado como registro real' });
         rerender();
     } catch (error) {
         alertMsg(`❌ ${error.message}`);
@@ -303,7 +304,7 @@ export function voidSelectedLoanDuplicates() {
             alertMsg(`❌ ${error.message}`);
         }
         if (done > 0) {
-            saveApplicationData({ immediate: true, announce: `${done} registro${done === 1 ? '' : 's'} repetido${done === 1 ? '' : 's'} anulado${done === 1 ? '' : 's'}` });
+            saveApplicationData({ immediate: true, loanEmployeeIds:work.map(item=>item.employeeId), announce: `${done} registro${done === 1 ? '' : 's'} repetido${done === 1 ? '' : 's'} anulado${done === 1 ? '' : 's'}` });
         }
         rerender();
     };
@@ -334,9 +335,7 @@ export function deleteDuplicateLoanFromReview(employeeId, loanId) {
     const payments = (loan.payments || []).filter(item => !item.voided).length;
     window.showConfirm({
         title: 'Eliminar préstamo repetido',
-        message: `Se eliminará el préstamo de ${escapeHTML(formatCurrency(loan.principal))} del ${escapeHTML(day(loan.startDate))}` +
-            (payments ? `, junto con sus ${payments} abono${payments === 1 ? '' : 's'}` : '') +
-            '. El otro préstamo queda intacto. Esta acción se propaga a los demás dispositivos y no se puede deshacer. ¿Continuar?',
+        message: html`Se eliminará el préstamo de ${formatCurrency(loan.principal)} del ${day(loan.startDate)}${payments ? `, junto con sus ${payments} abono${payments === 1 ? '' : 's'}` : ''}. El otro préstamo queda intacto. Esta acción se propaga a los demás dispositivos y no se puede deshacer. ¿Continuar?`,
         confirmText: 'Sí, eliminar este',
         cancelText: 'Cancelar',
         type: 'danger',
@@ -345,7 +344,7 @@ export function deleteDuplicateLoanFromReview(employeeId, loanId) {
                 const current = findEmployee(employeeId);
                 if (!current) return;
                 resolveDuplicateByDeleting(current, loanId);
-                saveApplicationData({ immediate: true, announce: 'Préstamo repetido eliminado' });
+                saveApplicationData({ immediate: true, loanEmployeeIds:[emp.id], announce: 'Préstamo repetido eliminado' });
                 rerender();
             } catch (error) {
                 alertMsg(`❌ ${error.message}`);

@@ -167,10 +167,10 @@ test('unexpected IDB close recovers on next flush',async()=>{
     expect(r.sessions.at(-1).counters['attendance|getDocs|server|direct'].documents).toBe(8);
 });
 
-test('wipe does not create unused storage and reports an unverifiable prior database honestly',async()=>{
+test('wipe leaves both diagnostic metadata barriers and reports unverifiable storage honestly',async()=>{
     const idb=new IDBFactory(),t=createFirestoreTracker({storage:()=>idb,schedule:()=>{},session:'unused'});
     expect(await t.clear()).toBe(true);
-    expect(await idb.databases()).toHaveLength(0);
+    expect((await idb.databases()).map(db=>db.name).sort()).toEqual(['sa-firebase360-account-observations-v1','sa-firebase360-diagnostics-v1']);
     const blocked=createFirestoreTracker({storage:()=>({open(){throw Error('blocked');}}),schedule:()=>{},session:'blocked'});
     expect(await blocked.clear()).toBe(false);
 });

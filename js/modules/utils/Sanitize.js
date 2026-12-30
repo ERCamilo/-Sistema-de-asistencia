@@ -19,25 +19,25 @@
  *   safeText('<script>') → '&lt;script&gt;'
  */
 
-const ENTITY_MAP = {
-    '&': '&amp;',
-    '<': '&lt;',
-    '>': '&gt;',
-    '"': '&quot;',
-    "'": '&#39;'
+import {
+    escapeHTML,
+    html,
+    unsafeHtml,
+    safeUrl,
+    isSafeHtml,
+    safeJoin,
+    toSafeHtmlString
+} from './SafeHtml.js';
+
+export {
+    escapeHTML,
+    html,
+    unsafeHtml,
+    safeUrl,
+    isSafeHtml,
+    safeJoin,
+    toSafeHtmlString
 };
-
-const HTML_ESCAPE_RE = /[&<>"']/g;
-
-/**
- * Escapa caracteres HTML peligrosos para uso seguro en contenido de texto.
- * @param {any} input - El valor a escapar (se convierte a string)
- * @returns {string} Cadena segura para interpolar en HTML
- */
-export function escapeHTML(input) {
-    if (input === null || input === undefined) return '';
-    return String(input).replace(HTML_ESCAPE_RE, (ch) => ENTITY_MAP[ch]);
-}
 
 /**
  * Alias específico para atributos (mismo comportamiento, intención semántica).

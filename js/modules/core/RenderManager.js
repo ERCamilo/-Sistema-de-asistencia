@@ -8,6 +8,7 @@ import { perfMonitor } from './Performance.js';
 import { eventBus } from './Events.js';
 import { captureSettingsDraft, restoreSettingsDraft } from '../ui/settings/SettingsDraftBar.js';
 import { createScreenTracker } from './ScreenScroll.js';
+import { isSafeHtml, toSafeHtmlString } from '../utils/SafeHtml.js';
 
 // Pantalla visible en el render anterior: al cambiar, se empieza desde arriba.
 const screenTracker = createScreenTracker();
@@ -88,9 +89,9 @@ export function setupHeaderHeightObserver() {
  * caso hay que parchear el nodo en el lugar (patchSelf) en vez de sus hijos (apply).
  */
 function rootIdEquals(html, zoneId) {
-    if (typeof html !== 'string') return !!html && html.id === zoneId;
+    if (typeof html !== 'string' && !isSafeHtml(html)) return !!html && html.id === zoneId;
     const template = document.createElement('template');
-    template.innerHTML = html.trim();
+    template.innerHTML = toSafeHtmlString(html).trim();
     return template.content.firstElementChild?.id === zoneId;
 }
 
@@ -158,50 +159,7 @@ export function render() {
     renderOptimizer.scheduleRender(renderFrame);
 }
 
-function renderFrame() {
-    perfMonitor.start('render');
-
-    // Preservar foco
-    const activeEl = document.activeElement;
-    const isSearchActive = activeEl && activeEl.classList?.contains('employee-search-input');
-    const searchTab = state.activeTab;
-    const isPettyCashSearch = isSearchActive && activeEl.classList.contains('petty-cash-search-input');
-    const searchCursorPos = isSearchActive ? activeEl.selectionStart : null;
-    const searchValue = isSearchActive ? activeEl.value : null;
-
-    saveScrollPosition();
-    const screenChanged = screenTracker.changed(state);
-
-    // Actualizar clases del body según el estado
-    document.body.classList.toggle('sidebar-collapsed', !!state.settings.sidebarCollapsed);
-    document.body.classList.toggle('has-sidebar', !state.settings.legacyNavigation);
-    document.body.classList.toggle('bottom-nav-hidden', !!state.bottomNavHidden);
-    if (state.settings.legacyNavigation) {
-        document.body.classList.remove('sidebar-collapsed');
-    }
-
-    // 🛡️ HEALTH CHECK: Evaluar estado del sistema antes de inyectar HTML de la UI
-    if (window._systemAlerts) {
-        window._systemAlerts.checkHealth();
-    }
-
-    // Aplicar cambios al DOM
-    const root = document.getElementById('root');
-    if (root) {
-        const settingsDraft = captureSettingsDraft(document);
-        const newHTML = rootComponent ? rootComponent() : '<div class="empty-state">⚠️ Error: Componente raíz no cargado</div>';
-        DOMDiff.apply(root, newHTML);
-        restoreSettingsDraft(settingsDraft, document);
-    }
-
-    if (typeof window.clarifyDefaultHoursControl === 'function') {
-        window.clarifyDefaultHoursControl();
-    }
-    // ⚡ updateHeaderOffset() removed from the render path — it was forcing
-    // a synchronous layout (~1.9s during initial load per Sprint 5 profile).
-    // The header offset is now seeded once on boot and re-read on window
-    // resize via setupHeaderHeightObserver().
-
+function restoreSearchFocus({ activeEl, isSearchActive, searchTab, isPettyCashSearch, searchCursorPos, searchValue }) {
     // Restaurar foco del buscador
     if (isSearchActive) {
         requestAnimationFrame(() => {
@@ -223,6 +181,56 @@ function renderFrame() {
             }
         });
     }
+
+}
+
+function patchApplicationRoot() {
+    // 🛡️ HEALTH CHECK: Evaluar estado del sistema antes de inyectar HTML de la UI
+    if (window._systemAlerts) {
+        window._systemAlerts.checkHealth();
+    }
+
+    // Aplicar cambios al DOM
+    const root = document.getElementById('root');
+    if (root) {
+        const settingsDraft = captureSettingsDraft(document);
+        const newHTML = rootComponent ? rootComponent() : '<div class="empty-state">⚠️ Error: Componente raíz no cargado</div>';
+        DOMDiff.apply(root, newHTML);
+        restoreSettingsDraft(settingsDraft, document);
+    }
+
+}
+
+function renderFrame() {
+    perfMonitor.start('render');
+
+    // Preservar foco
+    const activeEl = document.activeElement;
+    const isSearchActive = activeEl && activeEl.classList?.contains('employee-search-input');
+    const searchTab = state.activeTab;
+    const isPettyCashSearch = isSearchActive && activeEl.classList.contains('petty-cash-search-input');
+    const searchCursorPos = isSearchActive ? activeEl.selectionStart : null;
+    const searchValue = isSearchActive ? activeEl.value : null;
+
+    saveScrollPosition();
+    const screenChanged = screenTracker.changed(state);
+
+    // Actualizar clases del body según el estado
+    document.body.classList.toggle('sidebar-collapsed', !!state.settings.sidebarCollapsed);
+    document.body.classList.add('has-sidebar');
+    document.body.classList.toggle('bottom-nav-hidden', !!state.bottomNavHidden);
+
+    patchApplicationRoot();
+
+    if (typeof window.clarifyDefaultHoursControl === 'function') {
+        window.clarifyDefaultHoursControl();
+    }
+    // ⚡ updateHeaderOffset() removed from the render path — it was forcing
+    // a synchronous layout (~1.9s during initial load per Sprint 5 profile).
+    // The header offset is now seeded once on boot and re-read on window
+    // resize via setupHeaderHeightObserver().
+
+    restoreSearchFocus({ activeEl, isSearchActive, searchTab, isPettyCashSearch, searchCursorPos, searchValue });
 
     if (screenChanged) resetScrollForNewScreen();
     else restoreScrollPosition();
@@ -427,7 +435,7 @@ export function restoreScrollPosition() {
                 if (id === '__weekTable') {
                     el = document.querySelector('.week-table-container');
                 } else {
-                    el = document.querySelector(`[data-preserve-scroll="${id}"]`);
+                    el = Array.from(document.querySelectorAll('[data-preserve-scroll]')).find((n) => n.dataset?.preserveScroll === id);
                 }
                 if (!el) return;
 

@@ -9,6 +9,7 @@ export class Attendance {
         this.selectedPosition = data.selectedPosition || null;
         this.multiPosition = data.multiPosition || false;
         this.positionHours = data.positionHours || [];
+        if (typeof data.positionReviewKey === 'string') this.positionReviewKey = data.positionReviewKey;
         if (data.positionAssignments) this.positionAssignments = data.positionAssignments;
         this.notes = data.notes || '';
         if (Number.isFinite(data.noteUpdatedAt)) this.noteUpdatedAt = data.noteUpdatedAt;
@@ -80,6 +81,7 @@ export class Attendance {
             selectedPosition: this.selectedPosition,
             multiPosition: this.multiPosition,
             positionHours: this.positionHours,
+            ...(this.positionReviewKey ? { positionReviewKey: this.positionReviewKey } : {}),
             ...(this.positionAssignments ? { positionAssignments: this.positionAssignments } : {}),
             notes: this.notes,
             ...(Number.isFinite(this.noteUpdatedAt) ? { noteUpdatedAt: this.noteUpdatedAt } : {}),

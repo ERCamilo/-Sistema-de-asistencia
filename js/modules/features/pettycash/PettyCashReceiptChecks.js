@@ -306,6 +306,38 @@ export function fixesFor(issue) {
     }
 }
 
+/**
+ * Parseo estricto de montos en RD$: soporta "15,50", "1.500,50", "1,500.00" y "1,500".
+ * Rechaza vacíos, negativos, texto residual y separadores ambiguos.
+ */
+export function parseMoneyInput(raw, { allowZero = false } = {}) {
+    const text = String(raw ?? '').trim();
+    if (!text) return null;
+    if (text.startsWith('-')) return null;
+    const clean = text.replace(/^(?:RD\$|\$)\s*/i, '').replace(/\s+/g, '');
+    if (!/^[\d.,]+$/.test(clean)) return null;
+    let normalized = clean;
+    const hasComma = clean.includes(',');
+    const hasDot = clean.includes('.');
+    if (hasComma && hasDot) {
+        if (clean.lastIndexOf(',') > clean.lastIndexOf('.')) {
+            normalized = clean.replace(/\./g, '').replace(',', '.');
+        } else {
+            normalized = clean.replace(/,/g, '');
+        }
+    } else if (hasComma) {
+        if (/^\d+,\d{1,2}$/.test(clean)) normalized = clean.replace(',', '.');
+        else if (/^\d{1,3}(,\d{3})+$/.test(clean)) normalized = clean.replace(/,/g, '');
+        else return null;
+    } else if (hasDot) {
+        if ((clean.match(/\./g) || []).length > 1) return null;
+    }
+    const n = Number(normalized);
+    if (!Number.isFinite(n)) return null;
+    if (allowZero ? n < 0 : n <= 0) return null;
+    return Math.round(n * 100) / 100;
+}
+
 /** Valida lo que se escribió para resolver un aviso y devuelve el cambio a guardar. */
 export function validateFixInput(validate, raw) {
     const text = String(raw ?? '').trim();
@@ -320,8 +352,8 @@ export function validateFixInput(validate, raw) {
         return isValidRnc(text) ? { ok: true, patch: { rncCliente: digits(text) } } : { ok: false };
     }
     if (validate === 'amount') {
-        const n = Number(text.replace(/[^\d.]/g, ''));
-        return Number.isFinite(n) && n > 0 ? { ok: true, patch: { total: n, amount: n } } : { ok: false };
+        const n = parseMoneyInput(text);
+        return n !== null ? { ok: true, patch: { total: n, amount: n } } : { ok: false };
     }
     if (validate === 'date') {
         const iso = parseReceiptDate(text);

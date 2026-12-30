@@ -16,6 +16,7 @@ import { Modal } from './Modal.js';
 import { HELP_TEXTS } from './helpTexts.js';
 import { HelpController } from './HelpController.js';
 import { state } from '../core/AppState.js';
+import { html, safeJoin } from '../utils/SafeHtml.js';
 
 // ─────────────────────────────────────────────────────────────
 // Singleton del controller (inicializado al cargar el módulo)
@@ -72,12 +73,8 @@ export const HelpTooltip = {
 
         controller.markSeen(key);
 
-        // Convertir saltos de línea del body a <br> para renderizado
-        const safeBody = String(help.body)
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;')
-            .replace(/\n/g, '<br>');
+        // Convertir saltos de línea del body a <br> seguros con SafeHtml
+        const safeBody = safeJoin(String(help.body).split('\n'), html`<br>`);
 
         Modal.alert({
             title: help.title,

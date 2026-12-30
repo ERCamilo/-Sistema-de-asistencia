@@ -23,11 +23,11 @@ beforeEach(()=>{
     closeNoteModal();state.showNotesCenter=false;laClose();saveApplicationData.mockReset().mockResolvedValue({localOk:true});
 });
 afterEach(()=>{closeNoteModal();laClose();});
-test('repayment prefill never writes; original save uses the existing interest/capital allocation once',()=>{
+test('repayment prefill never writes; original save uses the existing interest/capital allocation once',async()=>{
     const loan=addLoan();const ctx=context({amount:500,date:'2026-11-16',note:'anticipo',channel:'cash',period:'',spokenLoanNumber:null});
     saveApplicationData.mockReset().mockResolvedValue({localOk:true});openVoiceAccountPaymentDraft('a',ctx);
     expect(savedLoan(loan).payments).toHaveLength(0);expect(saveApplicationData).not.toHaveBeenCalled();
-    laSave();expect(savedLoan(loan).payments).toHaveLength(1);expect(savedLoan(loan).payments[0]).toMatchObject({amount:500,note:'anticipo',channel:'cash',voiceRequestId:'r1',voiceActorUid:'u',allocation:{interest:200,capital:300}});
+    await laSave();expect(savedLoan(loan).payments).toHaveLength(1);expect(savedLoan(loan).payments[0]).toMatchObject({amount:500,note:'anticipo',channel:'cash',voiceRequestId:'r1',voiceActorUid:'u',allocation:{interest:200,capital:300}});
     expect(getBalance(savedLoan(loan))).toBe(700);expect(ctx.onSaved).toHaveBeenCalledTimes(1);
     openVoiceAccountPaymentDraft('a',ctx);laSave();expect(savedLoan(loan).payments).toHaveLength(1);expect(window.showAlert).toHaveBeenLastCalledWith(expect.stringContaining('ya se utilizó'),'error');
 });
@@ -90,4 +90,23 @@ test('employee change retains editable note and transcript is rendered as litera
     const ctx=context({text:'</textarea><img src=x onerror=alert(1)>',date:'2026-11-16'});openVoiceNoteDraft('a',ctx);
     const el=document.createElement('div');el.innerHTML=NoteEditorModal();expect(el.querySelector('img')).toBeNull();expect(el.querySelector('textarea').value).toBe(ctx.draft.text);
     setNoteModalText('manual');changeVoiceNoteEmployee();expect(ctx.onChange).toHaveBeenLastCalledWith({text:'manual',date:'2026-11-16'});expect(ctx.changeEmployee).toHaveBeenCalled();expect(Object.keys(state.attendance)).toHaveLength(0);
+});
+
+test('una nota local sin envío asegurado conserva el borrador de voz y el texto',async()=>{
+    const ctx=context({text:'trajo herramientas',date:'2026-11-16'});
+    openVoiceNoteDraft('a',ctx);
+    saveApplicationData.mockResolvedValueOnce({localOk:true,queuedOffline:false});
+    await saveNoteModal();
+    expect(ctx.onSaved).not.toHaveBeenCalled();
+    expect(state.attendance['a-2026-11-16'].notes).toBe('trajo herramientas');
+    expect(window.showNotification).toHaveBeenCalledWith(expect.stringContaining('borrador'),'error');
+});
+test.each([{localOk:false},{localOk:true,queuedOffline:false}])('conserva el borrador del abono ante %p',async outcome=>{
+    addLoan();
+    const ctx=context({amount:250,date:'2026-11-16',note:'anticipo',channel:'cash',period:'',spokenLoanNumber:null});
+    openVoiceAccountPaymentDraft('a',ctx);
+    saveApplicationData.mockResolvedValueOnce(outcome);
+    await laSave();
+    expect(ctx.onSaved).not.toHaveBeenCalled();
+    expect(window.showAlert).toHaveBeenCalledWith(expect.stringContaining('borrador'),'error');
 });

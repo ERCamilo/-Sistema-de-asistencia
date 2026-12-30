@@ -72,6 +72,14 @@ export function showSettingsFieldError(id, message, doc = document) {
     if (!field) return showSettingsFormError(message, doc);
     errors.set(id, { message, value: value(field), scope: scope(doc) });
     refreshSettingsFormErrors(doc);
+    const panel = field.closest?.('[data-settings-panel][hidden]');
+    if (panel) {
+        const EventCtor = doc.defaultView?.CustomEvent || CustomEvent;
+        doc.dispatchEvent(new EventCtor('sa:settings-reveal-panel', {
+            bubbles: true,
+            detail: { panel: panel.dataset.settingsPanel, fieldId: id }
+        }));
+    }
     field.focus();
     field.scrollIntoView?.({ block: 'center', behavior: 'auto' });
 }

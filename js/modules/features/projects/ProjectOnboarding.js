@@ -1,3 +1,4 @@
+import { ensureCss } from '../../utils/LazyCss.js';
 import { projectSetupService } from './ProjectSetupService.js';
 import { peekEntityScope } from './EntityProjectScope.js';
 import { getState } from '../employees/EmployeesUI.js';
@@ -655,7 +656,7 @@ export function handleProjectOnboardingAction(action, targetEl, state) {
     return state;
 }
 
-export function mountProjectOnboarding(container, {
+function mountProjectOnboarding(container, {
     setupService = projectSetupService,
     persistenceService = defaultPersistenceService,
     onSuccess = null,
@@ -953,6 +954,16 @@ export function mountProjectOnboarding(container, {
     };
 }
 
+function mountStyledProjectOnboarding(container, options) {
+    if (container) {
+        ensureCss('projects-p2p');
+        ensureCss('onboarding');
+    }
+    return mountProjectOnboarding(container, options);
+}
+
+export { mountStyledProjectOnboarding as mountProjectOnboarding };
+
 export function closeProjectOnboardingModal() {
     detachProjectOnboardingA11y?.();
     detachProjectOnboardingA11y = null;
@@ -994,7 +1005,7 @@ export async function openProjectOnboardingModal({
     });
 
     const slot = modalEl.querySelector('[data-project-create-modal-slot]');
-    const handle = mountProjectOnboarding(slot, {
+    const handle = mountStyledProjectOnboarding(slot, {
         setupService,
         persistenceService,
         onSuccess: (project, nextState) => {
@@ -1017,7 +1028,7 @@ export const ProjectOnboardingUI = {
     executeProjectOnboarding,
     executeFirstProjectOnboarding,
     handleProjectOnboardingAction,
-    mountProjectOnboarding,
+    mountProjectOnboarding: mountStyledProjectOnboarding,
     openProjectOnboardingModal,
     closeProjectOnboardingModal
 };

@@ -91,6 +91,7 @@ const ACTIONS = {
     stale: ['Actualiza la revisión después de los cambios del borrador.', 'refresh_review',
         'Actualizar revisión', false],
     inactive: ['Empleado inactivo. Elige si reactivarlo para aplicar su asistencia o ignorarlo.', 'reactivate_employee', 'Reactivar empleado', false],
+    worksite: ['La clave pertenece a otra obra. Revisa la ficha de destino o deja pendiente esta jornada.', 'select_employee', 'Revisar ficha de otra obra', false],
     identity: ['Selecciona o confirma el empleado.', 'select_employee', 'Revisar empleado', false],
     duplicate: ['Confirma que las apariciones duplicadas corresponden a la misma persona.',
         'review_duplicate', 'Revisar duplicado', false],
@@ -126,6 +127,7 @@ function resolveIssue({ blockers, globalBlockers, probableDuplicate, reviewed, a
         return 'date';
     }
     if (stale) return 'stale';
+    if (blockers.includes('attendance_other_worksite')) return 'worksite';
     if (blockers.includes('inactive_employee') || hasAny(blockers, ISSUE_GROUPS.inactive)) {
         return 'inactive';
     }
@@ -191,7 +193,7 @@ function hasValidExistingPosition(row) {
         row.employeePositionIds.includes(allocation.positionId)
     );
 }
-function isSafeBulkItem({ row, draftRows, probableDuplicate, stale, employee, confirmed }) {
+function isSafeBulkItem({ row, draftRows, probableDuplicate, stale, employee, confirmed, preserveHourSplit }) {
     if (confirmed || stale || probableDuplicate || !employee || row.sourceIndexes.length !== 1) {
         return false;
     }
@@ -207,7 +209,9 @@ function isSafeBulkItem({ row, draftRows, probableDuplicate, stale, employee, co
     if (!Number.isFinite(miniHours) || miniHours <= 0 || miniHours > 24) return false;
     const saHours = existingTotal(row);
     if (row.existing && saHours > 0) {
-        return hoursAreEqual(miniHours, saHours) && hasValidExistingPosition(row);
+        return hoursAreEqual(miniHours, saHours) && hasValidExistingPosition(row) &&
+            (!preserveHourSplit || (hoursAreEqual(row.imported.normalHours, Number(row.existing?.record?.hoursWorked) || 0) &&
+                hoursAreEqual(row.imported.overtimeHours, Number(row.existing?.record?.overtimeHours) || 0)));
     }
     return hasValidImportedPosition(row);
 }
@@ -231,6 +235,9 @@ function buildProblems({
     if (stale) {
         addProblem(problems, 'stale', 'critical', 'La revisión quedó desactualizada.');
     }
+    if (blockers.includes('attendance_other_worksite')) {
+        addProblem(problems, 'worksite', 'critical', 'La jornada existente corresponde a otra obra. No es asistencia de la obra abierta.');
+    }
     if (blockers.includes('inactive_employee') || hasAny(blockers, ISSUE_GROUPS.inactive)) {
         addProblem(problems, 'inactive', 'critical', 'El empleado se encuentra inactivo en SA.');
     }
@@ -242,7 +249,7 @@ function buildProblems({
     }
     if (employee && (!row.existing ||
         !hoursAreEqual(importedTotal(row), existingTotal(row))) &&
-        !hasValidImportedPosition(row)) {
+        importedTotal(row) > 0 && !hasValidImportedPosition(row)) {
         addProblem(problems, 'position', 'warning', 'Falta asignar una posición válida.');
     }
     if (employee && row.existing && existingTotal(row) > 0 &&
@@ -334,7 +341,7 @@ export function buildMiniAttendanceReviewViewModel({
             overtimeHours: summary.overtimeHours + allocation.overtimeHours
         }), { normalHours: 0, overtimeHours: 0 });
         const safeBulk = isSafeBulkItem({
-            row, draftRows, probableDuplicate, stale, employee: employeeById.get(row.employeeId), confirmed
+            row, draftRows, probableDuplicate, stale, employee: employeeById.get(row.employeeId), confirmed, preserveHourSplit: draft.preserveHourSplit
         });
         const problems = buildProblems({
             row,
@@ -368,13 +375,23 @@ export function buildMiniAttendanceReviewViewModel({
             targetPositionOptions: (row.employeePositionIds || [])
                 .map(positionId => positionView(positionById.get(positionId)))
                 .filter(Boolean),
-            existingBreakdown: (row.existing?.breakdown || []).map(entry => ({
+            existingBreakdown: ((draft.preserveHourSplit && importedTotal(row) === 0 && row.existing &&
+                !row.existing.breakdown.length && existingTotal(row) > 0)
+                // Legacy aggregate without a cargo: comparison only, never an allocation.
+                ? [{positionId:null, hours:row.existing.record.hoursWorked ?? 0,
+                    overtimeHours:row.existing.record.overtimeHours ?? 0}]
+                : (row.existing?.breakdown || [])).map(entry => ({
                 positionId: entry.positionId,
                 position: positionView(positionById.get(entry.positionId)),
                 hours: entry.hours ?? 0,
                 overtimeHours: entry.overtimeHours ?? 0
             })),
             decision: row.decision ? { ...row.decision } : null,
+            ...(draftRows.some(draftRow => draftRow.sourceRow.sourceBlank) ? {sourceBlank:true} : {}),
+            ...(row.foreignExisting ? { foreignWorksite: true } : {}),
+            ...(row.autoNormalizedEqualTotal ? {autoNormalizedEqualTotal:true,normalizationMode:row.normalizationMode} : {}),
+            ...(row.keptIdentical ? {keptIdentical:true} : {}),
+            ...(row.normalizationReviewReason ? { normalizationReviewReason: row.normalizationReviewReason } : {}),
             targetPositionId: row.targetPositionId || null,
             rememberedMatch: matchStatuses.includes('remembered_match'),
             canRememberMatch: matchStatuses.some(status =>

@@ -1,9 +1,10 @@
+import { ensureCss } from '../../utils/LazyCss.js';
 // Device-only compatibility probe. No employee, persistence, webhook or tag writes.
 import { nfcIcon } from '../../features/nfc/NfcIcon.js';
 const closeIcon = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>';
 
 export function SettingsNfcReadTestCard(settings = '') {
-    return `<section class="stg-card nfc-test-entry" aria-labelledby="nfc-read-test-title"><h3 id="nfc-read-test-title">Tarjetas NFC</h3>${settings}<p>Comprueba si este teléfono puede leer el UID de tus tarjetas.</p><button type="button" class="btn btn-primary" data-settings-action="test-nfc-read">${nfcIcon} Probar lectura NFC</button><small>Solo lectura: no asocia empleados ni envía información.</small></section>`;
+    return `<div class="stg-card nfc-test-entry"><h5 id="nfc-read-test-title" class="stg-test-card-heading">Tarjetas NFC</h5>${settings}<p>Comprueba si este teléfono puede leer el UID de tus tarjetas.</p><button type="button" class="btn btn-primary" data-settings-action="test-nfc-read">${nfcIcon} Probar lectura NFC</button><small>Solo lectura: no asocia empleados ni envía información.</small></div>`;
 }
 
 export function nfcTestSupport(env = globalThis) {
@@ -77,6 +78,7 @@ export class NfcReadTest {
     }
     node(name) { return this.dialog.querySelector(`[data-nfc-test="${name}"]`); }
     open(options = {}) {
+        ensureCss('settings');
         this.endMode();
         this.onResult = options.onResult; this.onScan = options.onScan; this.onClose = options.onClose;
         this.onAction = options.onAction; this.onSuspend = options.onSuspend;
@@ -194,4 +196,6 @@ export function getNfcReadTest() {
     if (!test?.dialog.isConnected) test = new NfcReadTest().mount();
     return test;
 }
-export function openNfcReadTest() { getNfcReadTest().open(); }
+export function openNfcReadTest() {
+    getNfcReadTest().open();
+}

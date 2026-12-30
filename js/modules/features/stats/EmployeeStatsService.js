@@ -6,6 +6,7 @@
 import { getActivePayrollSettings } from '../payroll/ActivePayrollSettings.js';
 import { getDateKey, parseDate } from '../../utils/DateUtils.js';
 import { isProjectsEnabled } from '../../config/FeatureFlags.js';
+import { toFiniteNumber } from '../../core/AppState.js';
 
 export class EmployeeStatsService {
     constructor(state, payrollService, chartService) {
@@ -25,7 +26,7 @@ export class EmployeeStatsService {
         for (let d = new Date(startDate); d <= endDate; d.setDate(d.getDate() + 1)) {
             const key = `${empId}-${getDateKey(new Date(d))}`;
             const att = this.state.attendance[key];
-            if (att && att.present) total += (att.hoursWorked || 0);
+            if (att && att.present) total += toFiniteNumber(att.hoursWorked); // REQ-R1B-05
         }
         return total;
     }

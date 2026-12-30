@@ -1,3 +1,4 @@
+import './PettyCashDomActions.js';
 /**
  * Editor de factura de la pantalla nueva de Caja chica (HTML puro).
  *
@@ -94,12 +95,12 @@ const closeButtonHTML = () => `<button type="button" class="pcn-icon-btn" data-a
 function fileInputs(disabled) {
     if (disabled) return '';
     return `<label class="pcn-tool"><span>Cámara</span>
-            <input type="file" accept="image/*" capture="environment" onchange="window.pcPhotoEdit(this)" style="display:none;"></label>
+            <input class="pcn-sr-only" type="file" accept="image/*" capture="environment" data-ui-change="pcPhotoEdit"></label>
         <label class="pcn-tool"><span>Imagen o PDF</span>
-            <input type="file" accept="image/*,application/pdf" onchange="window.pcPhotoEdit(this)" style="display:none;"></label>`;
+            <input class="pcn-sr-only" type="file" accept="image/*,application/pdf" data-ui-change="pcPhotoEdit"></label>`;
 }
 
-function viewerHTML(mov, { cerrada, ui, source, rescan = {} }) {
+function viewerHTML(mov, { cerrada, ui, source, sourceError = null, rescan = {} }) {
     const hasPhoto = !!(mov.hasReceipt || mov.receiptStatus);
     if (!hasPhoto) {
         return `<div class="pcn-view" data-pcn-view>
@@ -118,8 +119,16 @@ function viewerHTML(mov, { cerrada, ui, source, rescan = {} }) {
     const label = LABELS[field] || field;
     let stage;
     if (source === undefined) stage = '<p class="pcn-msg">Cargando comprobante…</p>';
-    else if (!source) stage = '<p class="pcn-msg">Comprobante no disponible en este momento. Verifica la conexión.</p>';
-    else {
+    else if (!source) {
+        const msg = sourceError === 'no-session'
+            ? 'Comprobante no disponible: inicia sesión para cargarlo desde la nube.'
+            : sourceError === 'unauthorized'
+                ? 'Tu sesión expiró. Vuelve a iniciar sesión para ver el comprobante.'
+                : sourceError === 'not-found'
+                    ? 'No se encontró el comprobante en la nube para esta cuenta.'
+                    : 'Comprobante no disponible en este momento. Verifica la conexión.';
+        stage = `<div class="pcn-msg" style="display:flex;flex-direction:column;align-items:center;gap:10px;"><p style="margin:0;">${msg}</p><button type="button" class="pcn-tool" data-app-fn="pcRetryEditorPhoto">Reintentar</button></div>`;
+    } else {
         const src = isPdf ? (source.preview || '') : source.url;
         const [y0, x0, y1, x1] = showBox ? found.box : [0, 0, 0, 0];
         const edit = markOn ? (showBox ? 'adjust' : 'draw') : '';
@@ -220,9 +229,9 @@ function fieldHTML(id, label, mov, { cerrada, span = '', type = null, mode = 'te
     // La fecha de la factura es la de emisión; `date` solo es el respaldo (PettyCashDates).
     const value = id === 'pce-date' ? receiptDate(mov) : (mov[def.key] == null ? '' : mov[def.key]);
     const kind = type || (def.type === 'number' ? 'number' : def.type === 'date' ? 'date' : 'text');
-    const extra = def.type === 'number' ? ' step="0.01" inputmode="decimal"' : (mode === 'numeric' ? ' inputmode="numeric"' : '');
+    const extra = def.type === 'number' ? ' min="0" step="0.01" inputmode="decimal"' : (mode === 'numeric' ? ' inputmode="numeric"' : '');
     return `<div class="pcn-field ${span}">
-        <label class="pcn-label" for="${id}">${label}${low ? ' <span class="pcn-low" data-pcn-low title="El lector no está seguro de este dato"></span>' : ''}</label>
+        <label class="pcn-label" for="${id}">${label}${low ? ' <span class="pcn-low" data-pcn-low aria-hidden="true"></span> <span class="pcn-hint" style="display:inline;margin:0;font-weight:600;">Verificar</span>' : ''}</label>
         <input id="${id}" class="pcn-input${warn ? ' is-warn' : ''}" type="${kind}"${extra} ${cerrada ? 'disabled' : ''} value="${esc(value)}">
     </div>`;
 }
@@ -323,7 +332,7 @@ export function editorViewState(movement, { context = {}, ui = {}, showConfidenc
  *   queue: registros que piden atención; con más de uno se ofrece ir al anterior/siguiente
  *   source: undefined = cargando, null = no disponible, {url, mime, preview} = lista
  */
-export function receiptEditorHTML(movement, { cerrada = false, context = {}, ui = {}, source, showConfidence = false, queue = null, rescan = {} } = {}) {
+export function receiptEditorHTML(movement, { cerrada = false, context = {}, ui = {}, source, sourceError = null, showConfidence = false, queue = null, rescan = {} } = {}) {
     const view = { field: 'total', view: null, viewKey: null, split: null, more: null, itemsOpen: false, secOpen: null, draft: {}, ...ui };
     const mov = mergeDraft(movement, view.draft);
     if (mov.type !== 'gasto') return reposicionHTML(mov, cerrada);
@@ -357,6 +366,17 @@ export function receiptEditorHTML(movement, { cerrada = false, context = {}, ui 
     const extraCount = ['descuento', 'propina', 'exento'].filter((k) => num(mov[k]) > 0).length
         + (mov.itbisIncluido === true ? 1 : 0) + (mov.notas ? 1 : 0) + (mov.rncCliente ? 1 : 0);
 
+    return (renderReceiptEditorMainFields({
+        mov, state, review, backup, queue, view, cerrada, source, sourceError, rescan, movement, notes, hasPhoto, f,
+        amountDiff, catOptions, moreOpen, extraCount, warn
+    }) +
+        renderReceiptEditorDetailsAndActions(mov, view, showConfidence, cerrada));
+}
+
+function renderReceiptEditorMainFields({
+    mov, state, review, backup, queue, view, cerrada, source, sourceError = null, rescan, movement, notes, hasPhoto, f,
+    amountDiff, catOptions, moreOpen, extraCount, warn
+}) {
     return `<section class="pcn-editor" data-pcn-editor>
         <header class="pcn-head">
             <div class="pcn-head-main">
@@ -367,8 +387,8 @@ export function receiptEditorHTML(movement, { cerrada = false, context = {}, ui 
             ${queueNavHTML(queue)}
             ${closeButtonHTML()}
         </header>
-        <div class="pcn-body"${Number.isFinite(Number(view.split)) && view.split ? ` style="--pcn-split:${pct(view.split)}%"` : ''} onchange="window.pcEditorTouch?.()" onfocusin="window.pcEditorFocusIn?.(event)">
-            ${viewerHTML(mov, { cerrada, ui: view, source, rescan })}
+        <div class="pcn-body"${Number.isFinite(Number(view.split)) && view.split ? ` style="--pcn-split:${pct(view.split)}%"` : ''} data-ui-change="pcEditorTouch" data-ui-focusin="pcEditorFocusIn">
+            ${viewerHTML(mov, { cerrada, ui: view, source, sourceError, rescan })}
             <div class="pcn-form">
                 ${datesNoticeHTML(movement, view.draft, cerrada)}
                 ${review.issues.map((i) => issueCardHTML(i, cerrada)).join('')}
@@ -409,7 +429,11 @@ export function receiptEditorHTML(movement, { cerrada = false, context = {}, ui 
                             <label class="pcn-label" for="pce-notas">Notas</label>
                             <textarea id="pce-notas" class="pcn-input" rows="2" ${cerrada ? 'disabled' : ''}>${esc(mov.notas || '')}</textarea>
                         </div>
-                    </div>
+`;
+}
+
+function renderReceiptEditorDetailsAndActions(mov, view, showConfidence, cerrada) {
+    return `                    </div>
                 </section>
                 ${itemsHTML(mov, view)}${showConfidence ? confidenceHTML(mov, view) : ''}
                 ${footerHTML(mov, cerrada)}

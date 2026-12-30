@@ -1,3 +1,4 @@
+import './NotesDomActions.js';
 import { escapeHTML, escapeAttr } from '../../utils/Sanitize.js';
 import { voiceFormHeader, voiceFormEmployee, voiceFormSource, voiceFormFooter } from '../voice/VoiceFormLayout.js';
 
@@ -7,8 +8,8 @@ export function VoiceNoteModal(employee, state) {
             ${voiceFormHeader('Nueva nota', 'note-modal-title', 'closeNoteModal')}
             <div class="voice-form-body">
                 ${voiceFormEmployee(employee, state.positions || [], 'changeVoiceNoteEmployee')}
-                <label class="voice-form-field" for="note-modal-date">Fecha<input id="note-modal-date" type="date" value="${escapeAttr(state.noteModalDate)}" onchange="setNoteModalDate(this.value)"></label>
-                <label class="voice-form-field voice-form-note" for="note-modal-text">Nota<textarea id="note-modal-text" rows="4" placeholder="Escribe la nota…" oninput="setNoteModalText(this.value)">${escapeHTML(state.noteModalText || '')}</textarea></label>
+                <label class="voice-form-field" for="note-modal-date">Fecha<input id="note-modal-date" type="date" value="${escapeAttr(state.noteModalDate)}" data-ui-change="setNoteModalDate"></label>
+                <label class="voice-form-field voice-form-note" for="note-modal-text">Nota<textarea id="note-modal-text" rows="4" placeholder="Escribe la nota…" data-ui-input="setNoteModalText">${escapeHTML(state.noteModalText || '')}</textarea></label>
                 <p class="voice-form-caption">Se añade a las notas de ese día.</p>
                 ${voiceFormSource(state.noteModalVoice)}
             </div>

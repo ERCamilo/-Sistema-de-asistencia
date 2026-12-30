@@ -217,7 +217,6 @@ export class CalendarPickerComponent extends ComponentBase {
     }
 
     renderDays() {
-        const { selectedDate, onDateSelect, holidays = [], indicators = {} } = this.props;
         const { viewDate } = this.state;
 
         const year = viewDate.getFullYear();
@@ -238,6 +237,25 @@ export class CalendarPickerComponent extends ComponentBase {
             daysHTML += `<div class="calendar-day calendar-day-other">${dayNum}</div>`;
         }
 
+        daysHTML += this.renderMonthDays(year, month, daysInMonth);
+
+        // Rellenar hasta completar 42 celdas (6 semanas)
+        const totalCells = 42;
+        const currentCellCount = firstDayOfMonth + daysInMonth;
+        for (let i = 1; i <= totalCells - currentCellCount; i++) {
+            daysHTML += `<div class="calendar-day calendar-day-other">${i}</div>`;
+        }
+
+        return `
+            <div class="calendar-weekdays">${weekDaysHTML}</div>
+            <div class="calendar-days">${daysHTML}</div>
+        `;
+    }
+
+    renderMonthDays(year, month, daysInMonth) {
+        const { selectedDate, holidays = [], indicators = {} } = this.props;
+        const label = new Intl.DateTimeFormat('es-DO', { dateStyle: 'long' });
+        let daysHTML = '';
         const selectedDateKey = selectedDate ? (typeof selectedDate === 'string' ? selectedDate : getDateKey(selectedDate)) : null;
         const todayKey = getDateKey(new Date());
 
@@ -245,7 +263,8 @@ export class CalendarPickerComponent extends ComponentBase {
         const payPeriod = getActivePayrollSettings(window.state).payPeriod;
 
         for (let day = 1; day <= daysInMonth; day++) {
-            const dateKey = getDateKey(new Date(year, month, day));
+            const date = new Date(year, month, day);
+            const dateKey = getDateKey(date);
             const isSelected = selectedDateKey === dateKey;
             const isToday = todayKey === dateKey;
             const isHoliday = holidays.includes(dateKey);
@@ -273,7 +292,8 @@ export class CalendarPickerComponent extends ComponentBase {
             const paydayIconHTML = isWorkPayday ? `<span class="payday-icon" title="Día de Pago">💰</span>` : '';
 
             daysHTML += `
-                <div role="button" tabindex="0" class="${classes}" data-cal-action="handle-date-click" data-value="${dateKey}" aria-label="${dateKey}">
+                <div role="button" tabindex="0" class="${classes}" data-cal-action="handle-date-click" data-value="${dateKey}"
+                     aria-label="${label.format(date)}" aria-pressed="${isSelected}" aria-current="${isToday ? 'date' : 'false'}">
                     ${day}
                     ${paydayIconHTML}
                     ${indicatorsHTML}
@@ -281,17 +301,7 @@ export class CalendarPickerComponent extends ComponentBase {
             `;
         }
 
-        // Rellenar hasta completar 42 celdas (6 semanas)
-        const totalCells = 42;
-        const currentCellCount = firstDayOfMonth + daysInMonth;
-        for (let i = 1; i <= totalCells - currentCellCount; i++) {
-            daysHTML += `<div class="calendar-day calendar-day-other">${i}</div>`;
-        }
-
-        return `
-            <div class="calendar-weekdays">${weekDaysHTML}</div>
-            <div class="calendar-days">${daysHTML}</div>
-        `;
+        return daysHTML;
     }
 
     handleDateClick(dateKey) {

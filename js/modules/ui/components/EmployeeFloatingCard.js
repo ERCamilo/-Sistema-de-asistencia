@@ -3,7 +3,7 @@
  * Renderiza la tarjeta flotante con estadísticas y calendario.
  */
 
-import { state } from '../../core/AppState.js';
+import { state, toFiniteNumber } from '../../core/AppState.js';
 import { eventBus } from '../../core/Events.js';
 import { getDateKey } from '../../utils/DateUtils.js';
 import { CalendarView } from './CalendarView.js';
@@ -13,6 +13,7 @@ import {
     registerEmployeePhotoAcquisitionEvents
 } from './EmployeePhotoAcquisition.js';
 import { registerEmployeePhotoViewerEvents } from './EmployeePhotoViewer.js';
+import { escapeHTML, escapeAttr } from '../../utils/Sanitize.js'; // REQ-R1B-05
 
 // ============================================
 // 🎯 EVENT DELEGATION (data-fc-action)
@@ -29,8 +30,8 @@ function _handleFcClick(e) {
     const target = e.target.closest('[data-fc-action]');
     if (!target) return;
     const action = target.dataset.fcAction;
+    if (!Object.hasOwn(_FC_ACTION_MAP, action)) return;
     const handler = _FC_ACTION_MAP[action];
-    if (!handler) return;
     const arg = target.dataset.id ?? target.dataset.value ?? null;
     handler(arg, target, e);
 }
@@ -80,11 +81,11 @@ export class EmployeeFloatingCard {
         // 🟢 NUEVO: Caching de botones o estilos para mayor limpieza
         const btnPerfilHTML = `
             <div class="floating-card-actions">
-                <button class="floating-card-loans" type="button" data-fc-action="open-employee-loans" data-id="${emp.id}">
+                <button class="floating-card-loans" type="button" data-fc-action="open-employee-loans" data-id="${escapeAttr(emp.id)}">
                     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="15" rx="3"/><path d="M3 9h18m-6 5h6"/></svg>
                     Préstamos
                 </button>
-                <button type="button" data-fc-action="open-employee-profile" data-id="${emp.id}"
+                <button type="button" data-fc-action="open-employee-profile" data-id="${escapeAttr(emp.id)}"
                         style="width: 100%; padding: 12px; background: linear-gradient(135deg, #06b6d4, #10b981); border: none; border-radius: 8px; color: #000; font-weight: 700; cursor: pointer; font-size: 0.875rem; transition: all 0.2s;">
                     👤 Ver Perfil Completo
                 </button>
@@ -92,10 +93,10 @@ export class EmployeeFloatingCard {
 
         const notesHTML = emp.notes && emp.notes.trim() ? `
             <div style="padding: 12px 16px; border-top: 1px solid #1e293b; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: rgba(15, 23, 42, 0.5);" 
-                 title="${emp.notes.replace(/"/g, '&quot;')}">
+                 title="${escapeAttr(emp.notes)}">
                 <div style="color: #94a3b8; font-size: 0.8rem; display: flex; align-items: center; gap: 8px;">
                     <span>📝</span>
-                    <span style="overflow: hidden; text-overflow: ellipsis;">${emp.notes}</span>
+                    <span style="overflow: hidden; text-overflow: ellipsis;">${escapeHTML(emp.notes)}</span>
                 </div>
             </div>` : '';
 
@@ -108,7 +109,7 @@ export class EmployeeFloatingCard {
                             avatarHtml: EmployeeAvatar(emp, { variant: 'compact' })
                         })}
                         <div class="floating-card-heading">
-                        <div class="floating-card-title">${emp.name}</div>
+                        <div class="floating-card-title">${escapeHTML(emp.name)}</div>
                         ${(() => {
                             if (!emp.positions || emp.positions.length <= 1) return '';
                             
@@ -123,11 +124,11 @@ export class EmployeeFloatingCard {
                                         if (!pos) return '';
                                         const isActive = att.selectedPosition === pid || (!att.selectedPosition && emp.positions[0] === pid);
                                         return `
-                                            <span role="button" tabindex="0" data-fc-action="toggle-position" data-pos-id="${pid}" data-emp-id="${emp.id}"
+                                            <span role="button" tabindex="0" data-fc-action="toggle-position" data-pos-id="${escapeAttr(pid)}" data-emp-id="${escapeAttr(emp.id)}"
                                                   style="font-size: 0.7rem; padding: 2px 8px; border-radius: 12px; cursor: pointer; border: 1px solid ${isActive ? '#ec4899' : '#334155'}; 
                                                          background: ${isActive ? 'rgba(236, 72, 153, 0.2)' : 'transparent'}; 
                                                          color: ${isActive ? '#f472b6' : '#94a3b8'}; transition: all 0.2s;">
-                                                ${pos.name}
+                                                ${escapeHTML(pos.name)}
                                             </span>
                                         `;
                                     }).join('')}
@@ -142,19 +143,19 @@ export class EmployeeFloatingCard {
                 <div class="stats-compact-grid">
                     <div class="stat-mini">
                         <div class="stat-mini-label">7 Días</div>
-                        <div class="stat-mini-value">${h7}h</div>
+                        <div class="stat-mini-value">${toFiniteNumber(h7)}h</div>
                     </div>
                     <div class="stat-mini">
                         <div class="stat-mini-label">Semana</div>
-                        <div class="stat-mini-value">${hw}h</div>
+                        <div class="stat-mini-value">${toFiniteNumber(hw)}h</div>
                     </div>
                     <div class="stat-mini">
                         <div class="stat-mini-label">Mes</div>
-                        <div class="stat-mini-value">${hm}h</div>
+                        <div class="stat-mini-value">${toFiniteNumber(hm)}h</div>
                     </div>
                     <div class="stat-mini">
                         <div class="stat-mini-label">Periodo</div>
-                        <div class="stat-mini-value">${hp}h</div>
+                        <div class="stat-mini-value">${toFiniteNumber(hp)}h</div>
                     </div>
                 </div>
 

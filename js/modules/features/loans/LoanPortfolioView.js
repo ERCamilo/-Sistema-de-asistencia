@@ -180,8 +180,7 @@ function countText(counts) {
     ].filter(Boolean).join(', ');
 }
 
-export function PortfolioAlerts(model) {
-    const ui = portfolioUi();
+export function portfolioNotices(model) {
     const items = [];
     const unexplained = model.summary.unexplainedClosures || [];
     if (unexplained.length) items.push({ key: 'closures', dot: '#fb923c', title: `${unexplained.length} cierre(s) con saldo por aclarar`, sub: 'No son pagos registrados ni deuda activa', hint: 'Revisa si faltó un pago, sobró un cargo o se perdonó el saldo antes de corregir datos.', label: 'Revisar' });
@@ -192,6 +191,12 @@ export function PortfolioAlerts(model) {
     if (model.consolidations) items.push({ key: 'cons', dot: '#a855f7', title: `${model.consolidations} consolidación${model.consolidations === 1 ? '' : 'es'} por deshacer`, sub: 'Juntaban préstamos y convertían el interés en capital', hint: 'Los préstamos vuelven a ser separados; lo que deben no cambia.', label: 'Deshacer todas', fn: 'laUndoAllConsolidations' });
     if (model.backfill.total) items.push({ key: 'fill', dot: '#1fb6ff', title: 'Datos de préstamos por completar', sub: [model.backfill.numbers ? `${model.backfill.numbers} sin número` : '', model.backfill.dueDates ? `${model.backfill.dueDates} sin nómina de cobro` : '', model.backfill.payrollPayments + model.backfill.directPayments + model.backfill.reviewPayments ? `${model.backfill.payrollPayments + model.backfill.directPayments + model.backfill.reviewPayments} abonos sin origen` : ''].filter(Boolean).join(' · '), hint: 'Solo rellena lo que falta; no cambia montos. Mientras tanto, esta pantalla ya los lee completados.', label: 'Completar', fn: 'laApplyBackfill' });
     if (model.review.length) items.push({ key: 'review', dot: '#fb923c', title: `${model.review.length} abono${model.review.length === 1 ? '' : 's'} por revisar`, sub: 'Cayeron fuera de los días de pago', hint: '¿Fueron descuento de nómina o directos? Márcalo en cada uno.', label: 'Revisar' });
+    return items;
+}
+
+export function PortfolioAlerts(model) {
+    const ui = portfolioUi();
+    const items = portfolioNotices(model);
     if (!items.length) return `<div class="lp-alerts lp-alerts--empty">✓ Sin avisos pendientes</div>`;
     // Plegado por defecto; si el usuario lo dejó abierto, se recuerda en este dispositivo.
     const open = ui.alertsOpen ?? readLoanUiMemory().alertsOpen ?? false;

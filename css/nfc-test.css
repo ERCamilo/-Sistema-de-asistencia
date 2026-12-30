@@ -1,3 +1,4 @@
+@layer features {
 .nfc-test-entry > p { color: var(--stg-text-secondary); line-height: 1.5; }
 .nfc-test-entry > small { display: block; margin-top: 10px; color: var(--stg-text-secondary); }
 .nfc-test-entry button { min-height: 44px; gap: 8px; white-space: normal; }
@@ -28,7 +29,7 @@
 .nfc-test-body small { display: block; margin-top: 16px; font-size: 12px; line-height: 1.5; }
 .nfc-test-result { display: grid; gap: 8px; padding: 16px; margin-bottom: 16px; border-radius: 12px; background: var(--nfc-surface); }
 .nfc-test-result span { color: var(--nfc-dim); font-size: 12px; }
-.nfc-test-result output { font-family: 'IBM Plex Mono', monospace; font-size: clamp(16px, 5vw, 23px); overflow-wrap: anywhere; user-select: text; }
+.nfc-test-result output { font-family: var(--font-mono); font-size: clamp(16px, 5vw, 23px); overflow-wrap: anywhere; user-select: text; }
 .nfc-test-dialog [role="alert"] { background: #57262c; color: #ffe3e5; padding: 12px; border-radius: 12px; }
 .nfc-test-dialog summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; }
 .nfc-test-dialog pre { padding: 12px; border-radius: 12px; background: var(--nfc-surface); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; user-select: text; }
@@ -53,7 +54,7 @@
 .nfc-mode { display: inline-block; background: var(--nfc-surface); padding: 5px 10px; border-radius: 8px; font-size: 12px; font-weight: 700; }
 .nfc-test-body [data-nfc-test="enrollment"] { margin-bottom: 18px; }
 .nfc-test-body [data-nfc-test="enrollment"] small { margin: 10px 0; }
-.nfc-enrollment-status { margin-top: 14px !important; }
+.nfc-enrollment-status { margin-top: 14px; }
 .nfc-enrollment-error { background: #57262c; color: #ffe3e5; border-radius: 12px; padding: 12px; }
 .nfc-test-dialog[data-nfc-mode="enrollment"] .nfc-test-body > p:first-of-type,
 .nfc-test-dialog[data-nfc-mode="enrollment"][data-nfc-available="true"] [data-nfc-test="support"],
@@ -79,3 +80,4 @@
 /* Shared regular NFC icon: fixed-size, decorative and independent of icon fonts. */
 .nfc-symbol { display:inline-block; width:24px; height:24px; flex:0 0 24px; vertical-align:middle; }
 .employee-nfc-entry .nfc-symbol { width:22px; height:22px; flex-basis:22px; }
+}

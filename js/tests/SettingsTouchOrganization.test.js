@@ -9,7 +9,7 @@ afterEach(() => { localStorage.removeItem('sa.devMode.v1'); discardSettingsDraft
 test('las funciones experimentales quedan visibles y las herramientas se agrupan sin duplicar controles', () => {
     document.body.innerHTML = SettingsTestsTab(context);
     expect(document.getElementById('settings-experiments-title').textContent).toBe('Funciones en prueba');
-    for (const id of ['newBottomNav', 'newReceiptCamera']) {
+    for (const id of ['new-bottom-nav-test-title', 'newReceiptCamera']) {
         expect(document.getElementById(id).closest('details')).toBeNull();
         expect(document.querySelectorAll(`#${id}`)).toHaveLength(1);
     }

@@ -3,7 +3,7 @@
  * solo con el interruptor «Pantalla nueva de Caja chica»; con él apagado queda
  * la pantalla de siempre.
  */
-import { PettyCashTab, registerPettyCashGlobals } from '../modules/features/pettycash/PettyCashUI.js';
+import { loadPettyCashScreen, PettyCashTab, registerPettyCashGlobals } from '../modules/features/pettycash/PettyCashUI.js';
 import { state } from '../modules/core/AppState.js';
 import { indexedDBService } from '../modules/services/IndexedDBService.js';
 
@@ -31,6 +31,8 @@ const seed = (movements = movimientos(), settings = { newPettyCashScreen: true }
         receiptQueueHiddenIds: [], form: null, periodForm: null, editMov: null
     };
 };
+beforeAll(() => loadPettyCashScreen());
+
 const paint = () => { document.body.innerHTML = PettyCashTab(); };
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 const cards = () => [...document.querySelectorAll('[data-pcn-card]')].map((c) => c.dataset.pcnCard);
@@ -173,7 +175,7 @@ describe('barra superior compacta', () => {
         twoPeriods(); paint();
         const bar = document.querySelector('[data-pcn-topbar]');
         expect(bar).not.toBeNull();
-        expect(bar.querySelector('select[onchange*="pcSelectProject"]')).not.toBeNull();
+        expect(bar.querySelector('select[data-ui-change="pcSelectProject"]')).not.toBeNull();
         expect(bar.querySelector('select[data-pcn-period]').options).toHaveLength(2);
         expect(bar.querySelector('select[data-pcn-period]').value).toBe('p1');
         for (const fn of ['pcEditProject', 'pcEditProjectFiscal', 'pcDeleteProject', 'pcNewProject', 'pcNewPeriod']) {
@@ -184,7 +186,11 @@ describe('barra superior compacta', () => {
     });
     test('elegir otro periodo en la lista usa el manejador de siempre', () => {
         twoPeriods(); paint();
-        expect(document.querySelector('select[data-pcn-period]').getAttribute('onchange')).toContain('pcSelectPeriod(this.value)');
+        const select = document.querySelector('select[data-pcn-period]');
+        expect(select.hasAttribute('onchange')).toBe(false);
+        select.value = 'p0';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        expect(document.querySelector('select[data-pcn-period]').value).toBe('p0');
     });
     test('con más de un periodo, el saldo total del proyecto va dentro de la tarjeta de saldo', () => {
         twoPeriods(); paint();

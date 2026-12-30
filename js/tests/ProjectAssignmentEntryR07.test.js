@@ -1,8 +1,8 @@
 import { openProjectSetupModal, closeProjectSetupModal } from '../modules/features/projects/ProjectsUI.js';
 import { projectSetupService } from '../modules/features/projects/ProjectSetupService.js';
-import { openProjectReconciliation } from '../modules/features/projects/ProjectReconciliationUI.js';
+import { openProjectReconciliation } from '../modules/features/projects/ProjectReconciliationStatus.js';
 
-jest.mock('../modules/features/projects/ProjectReconciliationUI.js', () => ({
+jest.mock('../modules/features/projects/ProjectReconciliationStatus.js', () => ({
     openProjectReconciliation: jest.fn().mockResolvedValue({ isOpen: true })
 }));
 jest.mock('../modules/features/projects/ProjectListUI.js', () => ({

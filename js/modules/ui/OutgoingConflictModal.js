@@ -2,6 +2,8 @@
  * Clear decision UI for choosing between this device and the cloud.
  * The host receives an action only after the second confirmation.
  */
+import { escapeHTML, escapeAttr } from '../utils/Sanitize.js';
+
 const MODAL_CLASS = 'outgoing-conflict-modal';
 
 const CHOICES = {
@@ -40,17 +42,13 @@ const CHOICES = {
     }
 };
 
-function escape(value) {
-    return String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
-}
-
 function selectorMarkup(detail) {
     return `
         <h2 id="outgoing-conflict-title" style="margin:0;font-size:1.2rem;">⚠️ Este dispositivo y la nube tienen datos distintos</h2>
         <p style="margin:8px 0 16px;color:#cbd5e1;line-height:1.5;">${detail}</p>
         <p style="margin:0 0 12px;color:#94a3b8;font-size:.84rem;">Elige qué datos quieres conservar. No se hará ningún cambio hasta que lo confirmes.</p>
         <div style="display:grid;gap:9px;">
-            ${Object.entries(CHOICES).map(([id, choice]) => `<button type="button" data-conflict-choice="${id}" style="text-align:left;padding:12px;border:1px solid #334155;border-radius:10px;background:#0f172a;color:#f1f5f9;cursor:pointer;"><strong>${choice.label}</strong><span style="display:block;margin-top:3px;color:#94a3b8;font-size:.8rem;">${choice.summary}</span></button>`).join('')}
+            ${Object.entries(CHOICES).map(([id, choice]) => `<button type="button" data-conflict-choice="${escapeAttr(id)}" style="text-align:left;padding:12px;border:1px solid #334155;border-radius:10px;background:#0f172a;color:#f1f5f9;cursor:pointer;"><strong>${escapeHTML(choice.label)}</strong><span style="display:block;margin-top:3px;color:#94a3b8;font-size:.8rem;">${escapeHTML(choice.summary)}</span></button>`).join('')}
         </div>
         <p style="margin:14px 0 0;color:#94a3b8;font-size:.8rem;line-height:1.45;">Si cancelas, cierras esta ventana o presionas Escape, no se harán cambios. La sincronización con la nube quedará pausada. Pulsa el botón de tu cuenta, arriba a la derecha, para reanudarla.</p>
         <button type="button" data-conflict-action="cancel" style="width:100%;margin-top:10px;padding:10px;border:0;background:transparent;color:#94a3b8;cursor:pointer;">Cancelar sin cambios</button>`;
@@ -58,13 +56,13 @@ function selectorMarkup(detail) {
 
 function confirmationMarkup(choice) {
     return `
-        <h2 id="outgoing-conflict-title" style="margin:0;font-size:1.2rem;">${choice.title}</h2>
-        <p style="margin:8px 0 16px;color:#cbd5e1;line-height:1.5;">${choice.summary}</p>
+        <h2 id="outgoing-conflict-title" style="margin:0;font-size:1.2rem;">${escapeHTML(choice.title)}</h2>
+        <p style="margin:8px 0 16px;color:#cbd5e1;line-height:1.5;">${escapeHTML(choice.summary)}</p>
         <div style="display:grid;gap:9px;max-height:42vh;overflow:auto;padding-right:3px;">
-            ${choice.sections.map(([title, text]) => `<section style="border-left:3px solid #38bdf8;padding:8px 10px;background:#0f172a;border-radius:6px;"><strong>${title}</strong><div style="margin-top:3px;color:#cbd5e1;font-size:.84rem;line-height:1.45;">${text}</div></section>`).join('')}
+            ${choice.sections.map(([title, text]) => `<section style="border-left:3px solid #38bdf8;padding:8px 10px;background:#0f172a;border-radius:6px;"><strong>${escapeHTML(title)}</strong><div style="margin-top:3px;color:#cbd5e1;font-size:.84rem;line-height:1.45;">${escapeHTML(text)}</div></section>`).join('')}
         </div>
         <div style="display:grid;grid-template-columns:1fr;gap:8px;margin-top:16px;">
-            <button type="button" data-conflict-action="confirm" style="padding:11px;border:0;border-radius:9px;background:#0891b2;color:white;font-weight:700;cursor:pointer;">${choice.confirm}</button>
+            <button type="button" data-conflict-action="confirm" style="padding:11px;border:0;border-radius:9px;background:#0891b2;color:white;font-weight:700;cursor:pointer;">${escapeHTML(choice.confirm)}</button>
             <button type="button" data-conflict-action="back" style="padding:10px;border:1px solid #475569;border-radius:9px;background:transparent;color:#cbd5e1;cursor:pointer;">← Volver a las opciones</button>
             <button type="button" data-conflict-action="cancel" style="padding:8px;border:0;background:transparent;color:#94a3b8;cursor:pointer;">Cancelar sin cambios</button>
         </div>`;
@@ -92,7 +90,7 @@ export const OutgoingConflictModal = {
         const modalClass = options.preview ? `${MODAL_CLASS}--preview` : MODAL_CLASS;
         if (document.querySelector(`.${modalClass}`)) return null;
         const pausedByFlow = options.preview ? { upload: false, download: false } : pauseForReview(options.syncControls);
-        const detail = escape(options.detail || 'La nube tiene datos más nuevos que este dispositivo.');
+        const detail = escapeHTML(options.detail || 'La nube tiene datos más nuevos que este dispositivo.');
         const root = document.createElement('div');
         root.className = modalClass;
         root.setAttribute('role', 'dialog');
@@ -116,6 +114,7 @@ export const OutgoingConflictModal = {
             panel.querySelector('[data-conflict-choice]')?.focus();
         };
         const renderConfirmation = (id) => {
+            if (!Object.hasOwn(CHOICES, id)) return;
             selected = CHOICES[id];
             panel.innerHTML = confirmationMarkup(selected);
             panel.querySelector('[data-conflict-action="confirm"]')?.focus();

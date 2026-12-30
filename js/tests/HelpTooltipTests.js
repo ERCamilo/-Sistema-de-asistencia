@@ -201,6 +201,14 @@ testRunner.addSuite("HelpTooltip — Integración", {
             text.includes(HELP_TEXTS['position.hourlyRate'].title),
             "El modal debe contener el title del helpText"
         );
+        testRunner.assert(!text.includes('<br>'), 'No debe renderizar etiquetas <br> literales');
+        testRunner.assert(!text.includes('&amp;'), 'No debe doble-escapar entidades HTML (&amp;)');
+        if (String(HELP_TEXTS['position.hourlyRate'].body).includes('\n')) {
+            testRunner.assert(
+                overlay.querySelector('.modal-body br') !== null,
+                'Debe renderizar nodos <br> reales para los saltos de línea'
+            );
+        }
 
         // Cleanup
         const okBtn = Array.from(overlay.querySelectorAll('button'))

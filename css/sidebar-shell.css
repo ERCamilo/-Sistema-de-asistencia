@@ -1,9 +1,10 @@
+@layer layout {
 /* =================================================================
    🏠 SIDEBAR SHELL (Desktop ≥1024px)
    -----------------------------------------------------------------
    - Renders a left-side navigation column at ≥1024px when the
      <body> has the `.has-sidebar` class (set by RenderManager
-     when `legacyNavigation` is OFF — the default).
+     on layouts that support it).
    - Below 1024px the sidebar is hidden and the existing bottom-nav
      stays in place, but the body now also receives the
      `padding-bottom` it needed (fixes audit finding C1: the
@@ -163,6 +164,7 @@ body.has-sidebar {
     body.has-sidebar,body.has-sidebar .app-sidebar,.sidebar-item,.sidebar-toggle,.sidebar-secondary,.sidebar-pin { transition:none; }
     .sidebar-panel { animation:none; }
     .sidebar-item:active,.sidebar-toggle:active { transform:none; }
+}
 }
 
 /* =================================================================
@@ -789,7 +791,7 @@ body.has-sidebar {
     border-radius: 7px;
     background: transparent;
     color: #94a3b8;
-    min-height: 34px;
+    min-height: 44px;
     padding: 8px 10px;
     font-size: 12px;
     font-weight: 800;
@@ -802,13 +804,17 @@ body.has-sidebar {
 .detail-panel-tab:focus-visible {
     color: #e2e8f0;
     background: rgba(148, 163, 184, 0.08);
-    outline: none;
 }
 
 .detail-panel-tab.active {
     color: #07111f;
     background: #06b6d4;
     box-shadow: 0 8px 18px rgba(6, 182, 212, 0.2);
+}
+
+.detail-panel-tab:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
 }
 
 .detail-panel-body {
@@ -1288,11 +1294,6 @@ body.has-sidebar {
     margin-top: 1px;
 }
 
-.header-icon-emoji {
-    font-size: 18px;
-    line-height: 1;
-}
-
 .header-user-pill {
     display: inline-flex;
     align-items: center;
@@ -1412,7 +1413,7 @@ body.has-sidebar {
     border: 1px solid #747775;
     border-radius: 8px;
     color: #1f1f1f;
-    font-family: 'Roboto', 'Inter', sans-serif;
+    font-family: var(--font-sans);
     font-size: 14px;
     font-weight: 600;
     letter-spacing: 0.15px;
@@ -1458,37 +1459,14 @@ body.has-sidebar {
     text-align: center;
 }
 .header-user-pill .header-user-avatar {
-    position: relative;
     width: 36px;
     height: 36px;
-    border-radius: 50%;
     background: #475569;
     color: #fff;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    font-weight: 700;
     font-size: 12px;
-    flex: none;
-    overflow: hidden;
     box-shadow: inset 0 0 0 1px rgba(125, 211, 252, 0.2);
 }
 
-.header-user-initials {
-    line-height: 1;
-}
-
-.header-user-pill .header-user-avatar-img {
-    position: absolute;
-    inset: 0;
-    display: block;
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-    object-position: center;
-    border-radius: inherit;
-    background: #475569;
-}
 .header-user-name {
     font-size: 13px;
     font-weight: 600;
@@ -1496,7 +1474,7 @@ body.has-sidebar {
     white-space: nowrap;
 }
 
-/* Hide the user pill on small screens to save header room */
+/* Compact the account button on small screens. */
 @media (max-width: 640px) {
     .header-user-pill .header-user-name { display: none; }
     .header-user-pill {
@@ -1534,4 +1512,77 @@ body.has-sidebar {
 .attendance-detail.empty .detail-empty-sub {
     font-size: 12px;
     margin-top: 4px;
+}
+}
+
+/* REQ-5A */
+.sidebar-chevron svg {
+    display: block;
+    width: 13px;
+    height: 13px;
+}
+
+.header-login-icon {
+    display: inline-flex;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .app-sidebar,
+    .app-sidebar *,
+    .app-sidebar *::before,
+    .app-sidebar *::after {
+        animation: none;
+        transition: none;
+    }
+}
+
+.detail-range-warning { color: var(--warn); font-weight: 600; }
+.detail-progress-track progress {
+    display: block;
+    appearance: none;
+    width: 100%;
+    height: 100%;
+    border: 0;
+    border-radius: inherit;
+    background: transparent;
+}
+.detail-progress-track progress::-webkit-progress-bar { background: transparent; }
+.detail-progress-track progress::-webkit-progress-value { border-radius: 999px; background: var(--accent); }
+.detail-progress-track progress::-moz-progress-bar { border-radius: 999px; background: var(--accent); }
+
+.app-sidebar .sidebar-section,
+.app-sidebar .sidebar-foot-sub {
+    color: var(--text-dim);
+}
+
+.app-demo-banner {
+    position: sticky;
+    top: 0;
+    z-index: 999;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    padding: 0.75rem;
+    color: oklch(0.18 0.025 78);
+    background: var(--warn);
+    font-size: 0.875rem;
+}
+.app-demo-banner button {
+    min-height: 44px;
+    padding: 0.4rem 0.8rem;
+    border: 0;
+    border-radius: 0.4rem;
+    background: color-mix(in oklch, var(--warn) 75%, black);
+    color: inherit;
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.attendance-detail .detail-range-note,
+.attendance-detail .detail-hours-editor-head > div > span,
+.attendance-detail .detail-position-hours-title small,
+.attendance-detail .detail-position-hours-fields label > span {
+    color: var(--text-dim);
 }

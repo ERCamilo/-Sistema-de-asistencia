@@ -3,7 +3,7 @@ import { getActivePayrollSettings } from '../payroll/ActivePayrollSettings.js';
 import icons from '../../ui/IconSystem.js';
 import { getDateKey, isDayHoliday } from '../../utils/DateUtils.js';
 import { getDeviceId } from '../../config/Config.js';
-import { invalidateEmployeeStats, buildAttendanceIndex } from '../../core/AppState.js';
+import { invalidateEmployeeStats, buildAttendanceIndex, stateManager } from '../../core/AppState.js';
 import { stampBirthProject } from './AttendanceRecordWriter.js';
 
 export class AttendanceService {
@@ -80,9 +80,16 @@ export class AttendanceService {
      */
     touchRecord(employeeId, dateKey) {
         const key = `${employeeId}-${dateKey}`;
-        if (this.state.attendance[key]) {
-            this.state.attendance[key].lastAccessed = Date.now();
-        }
+        const record = this.state.attendance[key];
+        if (!record) return;
+        // LRU is metadata, not a visual or business-data change. Render paths
+        // also call this method; a reactive write here schedules another
+        // render and can keep the entire app rendering forever.
+        // Keep the real access timestamp and existing retention semantics,
+        // but suppress only this synchronous metadata write.
+        stateManager.batchSetState(() => {
+            record.lastAccessed = Date.now();
+        }, { render: false });
     }
 
     // Eliminar registro

@@ -18,9 +18,30 @@ const LOUPE_VIEW = 0.1;            // la lupa muestra este tramo (fracción de l
 const pct = (v) => +(v * 100).toFixed(2);
 let current = null;
 
-export function openCornerEditor({ doc = document, canvas, corners, onApply, onCancel, onAuto = null, title = 'Ajusta las esquinas', hint = 'Arrastra cada punto hasta una esquina de la factura.' } = {}) {
+export function openCornerEditor({
+    doc = document,
+    canvas,
+    corners,
+    onApply,
+    onCancel,
+    onAuto = null,
+    onSkip = null,
+    cancelLabel = 'Cancelar',
+    applyLabel = 'Enderezar',
+    busyLabel = 'Enderezando…',
+    skipLabel = 'Sin recortar',
+    applyErrorPrefix = 'No se pudo enderezar',
+    title = 'Ajusta las esquinas',
+    hint = 'Arrastra cada punto hasta una esquina de la factura.'
+} = {}) {
     current?.close();
-    let quad = corners.map((p) => p.slice());
+    const safeCorners = Array.isArray(corners)
+        && corners.length === 4
+        && corners.every((p) => Array.isArray(p) && p.length >= 2 && Number.isFinite(p[0]) && Number.isFinite(p[1]))
+        ? corners
+        : [[0.06, 0.06], [0.94, 0.06], [0.94, 0.94], [0.06, 0.94]];
+    const safeTitle = String(title || 'Ajustar las esquinas de la factura');
+    let quad = safeCorners.map((p) => p.slice());
     let busy = false;
     let drag = null;
     let closed = false;
@@ -32,9 +53,9 @@ export function openCornerEditor({ doc = document, canvas, corners, onApply, onC
     root.setAttribute('data-pcc', '');
     root.setAttribute('role', 'dialog');
     root.setAttribute('aria-modal', 'true');
-    root.setAttribute('aria-label', 'Ajustar las esquinas de la factura');
+    root.setAttribute('aria-label', safeTitle);
     root.innerHTML = `
-        <div class="pcc-head"><strong>${title}</strong><span>${hint}</span></div>
+        <div class="pcc-head"><strong data-pcc-title></strong><span data-pcc-hint></span></div>
         <div class="pcc-stage">
             <div class="pcc-frame" data-pcc-frame>
                 <svg class="pcc-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
@@ -47,9 +68,10 @@ export function openCornerEditor({ doc = document, canvas, corners, onApply, onC
         </div>
         <p class="pcc-error" data-pcc-error role="alert" hidden></p>
         <div class="pcc-actions">
-            <button type="button" class="pcc-btn" data-pcc-cancel>Cancelar</button>
+            <button type="button" class="pcc-btn" data-pcc-cancel></button>
+            ${onSkip ? '<button type="button" class="pcc-btn" data-pcc-skip></button>' : ''}
             ${onAuto ? '<button type="button" class="pcc-btn" data-pcc-auto>Automático</button>' : ''}
-            <button type="button" class="pcc-btn pcc-btn--primary" data-pcc-apply>Enderezar</button>
+            <button type="button" class="pcc-btn pcc-btn--primary" data-pcc-apply></button>
         </div>`;
 
     const frame = root.querySelector('[data-pcc-frame]');
@@ -57,10 +79,19 @@ export function openCornerEditor({ doc = document, canvas, corners, onApply, onC
     const poly = root.querySelector('[data-pcc-poly]');
     const dim = root.querySelector('[data-pcc-dim]');
     const loupe = root.querySelector('[data-pcc-loupe]');
+    const titleEl = root.querySelector('[data-pcc-title]');
+    const hintEl = root.querySelector('[data-pcc-hint]');
     const applyBtn = root.querySelector('[data-pcc-apply]');
     const cancelBtn = root.querySelector('[data-pcc-cancel]');
+    const skipBtn = root.querySelector('[data-pcc-skip]');
     const autoBtn = root.querySelector('[data-pcc-auto]');
     const errorEl = root.querySelector('[data-pcc-error]');
+
+    if (titleEl) titleEl.textContent = safeTitle;
+    if (hintEl) hintEl.textContent = String(hint ?? '');
+    if (cancelBtn) cancelBtn.textContent = String(cancelLabel ?? '');
+    if (skipBtn) skipBtn.textContent = String(skipLabel ?? '');
+    if (applyBtn) applyBtn.textContent = String(applyLabel ?? '');
 
     canvas.classList.add('pcc-canvas');
     frame.insertBefore(canvas, frame.firstChild);
@@ -75,6 +106,7 @@ export function openCornerEditor({ doc = document, canvas, corners, onApply, onC
         root.setAttribute('data-invalid', String(!ok));
         applyBtn.disabled = busy || !ok;
         cancelBtn.disabled = busy;
+        if (skipBtn) skipBtn.disabled = busy;
         if (autoBtn) autoBtn.disabled = busy;
     };
 
@@ -149,20 +181,38 @@ export function openCornerEditor({ doc = document, canvas, corners, onApply, onC
         if (busy || !valid()) return;
         busy = true;
         root.setAttribute('aria-busy', 'true');
-        applyBtn.textContent = 'Enderezando…';
+        applyBtn.textContent = busyLabel;
         errorEl.hidden = true;
         render();
         try {
             const ok = await onApply?.(quad.map((p) => p.slice()));
-            if (ok === false) throw new Error('');
+            if (ok === false) throw new Error('no se pudo completar la acción.');
             close();
             return;
         } catch (error) {
-            if (error?.message) { errorEl.textContent = `No se pudo enderezar: ${error.message}`; errorEl.hidden = false; }
+            if (error?.message) { errorEl.textContent = `${applyErrorPrefix}: ${error.message}`; errorEl.hidden = false; }
         }
         busy = false;
         root.removeAttribute('aria-busy');
-        applyBtn.textContent = 'Enderezar';
+        applyBtn.textContent = applyLabel;
+        render();
+    };
+    const skip = async () => {
+        if (busy || !onSkip) return;
+        busy = true;
+        root.setAttribute('aria-busy', 'true');
+        errorEl.hidden = true;
+        render();
+        try {
+            const ok = await onSkip();
+            if (ok === false) throw new Error('no se pudo continuar.');
+            close();
+            return;
+        } catch (error) {
+            if (error?.message) { errorEl.textContent = `No se pudo continuar: ${error.message}`; errorEl.hidden = false; }
+        }
+        busy = false;
+        root.removeAttribute('aria-busy');
         render();
     };
 
@@ -172,8 +222,10 @@ export function openCornerEditor({ doc = document, canvas, corners, onApply, onC
     root.addEventListener('pointercancel', (e) => { touches.delete(e.pointerId); endDrag(true); });
     root.addEventListener('keydown', onKey);
     cancelBtn.addEventListener('click', cancel);
+    skipBtn?.addEventListener('click', skip);
     applyBtn.addEventListener('click', apply);
     autoBtn?.addEventListener('click', () => {
+        if (busy) return;
         const next = onAuto?.();
         if (Array.isArray(next) && isValidQuad(next)) { quad = next.map((p) => p.slice()); render(); }
     });

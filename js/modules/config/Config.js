@@ -33,7 +33,17 @@ export const APP_CONFIG = {
     // 🖼️ Imágenes privadas genéricas — la app envía coordenadas lógicas, nunca rutas.
     APP_IMAGES_URL: "https://n8n.erlin.do/webhook/app-images",
     // 🪞 Espejo privado de movimientos. Firebase conserva la fuente de verdad.
-    PETTY_CASH_MIRROR_URL: "https://odokvayemjbrjgkhbtqj.supabase.co/functions/v1/petty-cash-movement"
+    PETTY_CASH_MIRROR_URL: "https://odokvayemjbrjgkhbtqj.supabase.co/functions/v1/petty-cash-movement",
+    // 🔄 Puente SA ↔ Supabase (Revisiones, NFC y gestión de Mini).
+    BACKUP_STORAGE_URL: 'https://odokvayemjbrjgkhbtqj.supabase.co/functions/v1/sa-backups',
+    SA_API_URL: "https://odokvayemjbrjgkhbtqj.supabase.co/functions/v1/sa-api",
+    REVISION_API_URL: "https://odokvayemjbrjgkhbtqj.supabase.co/functions/v1/revision-api",
+    // ☁️ Publicación de respaldo SA → Supabase (alimenta Revisiones, Mini y NFC).
+    SA_PUBLICATION_URL: "https://odokvayemjbrjgkhbtqj.supabase.co/functions/v1/sa-publicacion-api",
+    // 🔗 Invitaciones y solicitudes de acceso (Revisiones, Mi Asistencia y Mini).
+    ACCESO_API_URL: "https://odokvayemjbrjgkhbtqj.supabase.co/functions/v1/acceso-api",
+    // 📱 URL pública de Mini para enlaces de invitación.
+    MINI_APP_URL: "https://miniasist.erlin.do"
 };
 
 // Cache en memoria del id de ESTA pestaña (contexto de página). Garantiza un
@@ -94,4 +104,53 @@ export const getDeviceId = () => {
 
     _tabDeviceId = deviceId;
     return deviceId;
+};
+
+const PERSISTENT_DEVICE_ID_KEY = 'asistencia_persistent_device_id_v1';
+let _memoryPersistentDeviceId = null;
+
+/**
+ * ID estable por navegador/dispositivo (persistido en localStorage).
+ * Funciona incluso sin login y no contiene datos personales.
+ */
+export const getPersistentDeviceId = () => {
+    if (_memoryPersistentDeviceId) return _memoryPersistentDeviceId;
+    try {
+        if (typeof localStorage !== 'undefined') {
+            const existing = localStorage.getItem(PERSISTENT_DEVICE_ID_KEY);
+            if (existing && existing.trim()) {
+                _memoryPersistentDeviceId = existing.trim();
+                return _memoryPersistentDeviceId;
+            }
+            const created = `dev-${randomToken()}`;
+            localStorage.setItem(PERSISTENT_DEVICE_ID_KEY, created);
+            _memoryPersistentDeviceId = created;
+            return created;
+        }
+    } catch (_) {
+        /* localStorage bloqueado o entorno sin DOM */
+    }
+    _memoryPersistentDeviceId = `dev-${randomToken()}`;
+    return _memoryPersistentDeviceId;
+};
+
+/**
+ * Construye metadatos ligeros de origen para obras (`createdBy`) y respaldos (`exportedBy`).
+ */
+export const buildOriginInfo = ({ user = null, deviceId = null } = {}) => {
+    const resolvedDeviceId = deviceId || getPersistentDeviceId();
+    if (user && user.uid) {
+        return {
+            uid: String(user.uid),
+            name: user.displayName ? String(user.displayName) : null,
+            email: user.email ? String(user.email) : null,
+            deviceId: resolvedDeviceId
+        };
+    }
+    return {
+        uid: null,
+        name: 'Sin sesión (local)',
+        email: null,
+        deviceId: resolvedDeviceId
+    };
 };

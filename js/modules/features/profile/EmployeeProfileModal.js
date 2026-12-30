@@ -7,6 +7,7 @@
  */
 
 import { state } from '../../core/AppState.js';
+import { escapeHTML, escapeAttr } from '../../utils/Sanitize.js'; // REQ-R1B-05
 import {
     ProfileTabResumen,
     ProfileTabNomina,
@@ -30,9 +31,9 @@ export function EmployeeProfileModal() {
                 <button type="button" data-app-fn="close-employee-profile" aria-label="Cerrar" style="background: transparent; border: none; color: #94a3b8; cursor: pointer; font-size: 1.25rem; padding: 4px 8px;">
                     ← Volver
                 </button>
-                <h2 class="modal-title" style="font-size: 1.25rem;">👤 ${emp.name}</h2>
+                <h2 class="modal-title" style="font-size: 1.25rem;">👤 ${escapeHTML(emp.name)}</h2>
                 <div style="display: flex; gap: 8px;">
-                    <button type="button" data-app-fn="openEmployeeForm" data-arg="${emp.id}" aria-label="Editar empleado" style="width: 32px; height: 32px; background: #1e293b; border: 1px solid #334155; border-radius: 6px; display: flex; align-items: center; justify-content: center; cursor: pointer; color: #06b6d4;">
+                    <button type="button" data-app-fn="openEmployeeForm" data-arg="${escapeAttr(emp.id)}" aria-label="Editar empleado" style="width: 32px; height: 32px; background: #1e293b; border: 1px solid #334155; border-radius: 6px; display: flex; align-items: center; justify-content: center; cursor: pointer; color: #06b6d4;">
                         ✏️
                     </button>
                     <button type="button" class="modal-close" data-app-fn="close-employee-profile" aria-label="Cerrar">✕</button>

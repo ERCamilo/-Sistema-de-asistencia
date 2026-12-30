@@ -3,12 +3,14 @@
  * de entrada: Ajustes → Datos, el aviso del encabezado y el centro de
  * sincronización llaman a window.startMaintenanceWizard().
  */
+import { ensureCss } from '../utils/LazyCss.js';
 import { state } from '../core/AppState.js';
 import { DuplicatesScreen } from './DuplicatesScreen.js';
 import { EmployeeRepository } from '../services/EmployeeRepository.js';
 import { peekEntityScope } from '../features/projects/ProjectContext.js';
 import { projectStore } from '../features/projects/ProjectStore.js';
 import { isMergedAway } from '../features/employees/EmployeeMergeRegistry.js';
+import { openCloudReconcileModal } from './CloudReconcileModal.js'; // REQ-R1D-01
 import {
     applyDuplicateGroupPlan, persistDuplicateResolution
 } from '../features/employees/EmployeeDuplicateService.js';
@@ -16,6 +18,7 @@ import {
 let openScreen = null;
 
 export async function openDuplicatesScreen() {
+    ensureCss('projects-p2p');
     if (openScreen?.overlay) return openScreen;
     openScreen = new DuplicatesScreen({
         peekScope: () => peekEntityScope(),
@@ -29,10 +32,7 @@ export async function openDuplicatesScreen() {
         },
         applyPlan: applyDuplicateGroupPlan,
         persist: () => persistDuplicateResolution({ skipValidation: false, clearAttendance: true }),
-        cloudReconcile: async () => {
-            const { MaintenanceUI } = await import('./MaintenanceUI.js');
-            await new MaintenanceUI().handleCloudReconcile();
-        }
+        cloudReconcile: () => openCloudReconcileModal() // REQ-R1D-01
     });
     return openScreen.open();
 }

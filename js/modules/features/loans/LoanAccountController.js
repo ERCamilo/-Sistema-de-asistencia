@@ -1,6 +1,7 @@
 import { assertVoiceFormContext, hasVoiceSource, validVoiceDate } from '../voice/VoiceActionDrafts.js';
 import { getLoanNumbers } from './LoanAccount.js';
 import { loanDataKey } from './LoanDataKey.js';
+import { clearLoansEmployee } from './LoansSelection.js';
 /**
  * 🧾 LoanAccountController — acciones de la ficha «cuenta de préstamos».
  *
@@ -17,6 +18,7 @@ import { render } from '../../core/RenderManager.js';
 import { saveApplicationData } from '../../services/PersistenceService.js';
 import { getDateKey } from '../../utils/DateUtils.js';
 import { escapeHTML } from '../../utils/Sanitize.js';
+import { html } from '../../utils/SafeHtml.js';
 import { entityInScope, peekEntityScope } from '../projects/ProjectContext.js';
 import { captureEntityProjectScope } from '../projects/EntityProjectScope.js';
 import { createLoan, validateLoanInput, LOAN_STATUS, INSTALLMENT_MODE, round2 } from './LoansService.js';
@@ -84,18 +86,33 @@ function options(extra = {}) {
     return { projectScope: captureEntityProjectScope(), by: (typeof window !== 'undefined' && window.currentUser?.email) || null, ...extra };
 }
 
-function commit(announce) {
-    saveApplicationData({ immediate: true, announce });
+function commit(announce, loanEmployeeIds, voice) {
+    return saveApplicationData({ immediate: true, announce, loanEmployeeIds,
+        ...(voice ? {requireLocalSuccess:true} : {}) });
 }
 
 /** Ejecuta una acción sobre el empleado elegido; si falla, muestra el error. */
-function act(fn, announce, after = view => { view.modal = null; view.ask = null; view.fixWhy = ''; }) {
+function act(fn, announce, after = view => { view.modal = null; view.ask = null; view.fixWhy = ''; }, voice = null) {
     const emp = selectedEmployee();
     if (!emp) { alertMsg('Empleado no disponible en el proyecto activo'); return null; }
     try {
         const result = fn(emp);
-        commit(typeof announce === 'function' ? announce(result) : announce);
+        const saved = commit(typeof announce === 'function' ? announce(result) : announce, [emp.id], voice);
         update(after);
+        if (voice) {
+            return Promise.resolve(saved).then(outcome => {
+                if (!outcome?.localOk || outcome.queuedOffline === false) {
+                    alertMsg('No se pudo asegurar el guardado del abono. Se conserva el borrador. Revisa el saldo antes de reintentar.');
+                    return null;
+                }
+                if (voicePaymentContext === voice) voicePaymentContext = null;
+                voice.onSaved?.();
+                return result;
+            }, () => {
+                alertMsg('No se confirmó el abono. Revisa el saldo antes de reutilizar el borrador.');
+                return null;
+            });
+        }
         return result;
     } catch (error) {
         alertMsg(`❌ ${error.message}`);
@@ -264,7 +281,7 @@ export async function registerNewAccountLoan(employeeId, draft, { period = null,
         const message = `Este empleado ya tiene un préstamo por el mismo monto con fecha cercana (${similar.concept || 'Préstamo'}, ${similar.startDate}). ¿Registrar de todas formas?`;
         if (confirmDuplicate) { if (!await confirmDuplicate(message)) return null; }
         else if (typeof window.showConfirm === 'function') {
-            const accepted = await new Promise(resolve => window.showConfirm({ title: 'Préstamo parecido ya registrado', message: escapeHTML(message), confirmText: 'Sí, registrar igual', cancelText: 'Cancelar', type: 'warning', onConfirm: () => resolve(true), onCancel: () => resolve(false) }));
+            const accepted = await new Promise(resolve => window.showConfirm({ title: 'Préstamo parecido ya registrado', message: html`${message}`, confirmText: 'Sí, registrar igual', cancelText: 'Cancelar', type: 'warning', onConfirm: () => resolve(true), onCancel: () => resolve(false) }));
             if (!accepted) return null;
         }
     }
@@ -277,7 +294,7 @@ export async function registerNewAccountLoan(employeeId, draft, { period = null,
     if (number) loan.number = number;
     if (snapshot.installmentMode === INSTALLMENT_MODE.LUMP && /^\d{4}-\d{2}-\d{2}$/.test(String(period || ''))) { loan.dueDate = period; loan.dueDateSetAt = Date.now(); }
     if (voiceRequestId) loan.voiceRequestId = voiceRequestId;
-    commit(`Préstamo registrado: ${escapeHTML(loan.concept)}`);
+    commit(`Préstamo registrado: ${escapeHTML(loan.concept)}`, [emp.id]);
     update(view => { view.modal = null; view.tab = 'loans'; });
     return loan;
 }
@@ -308,9 +325,8 @@ export function laSave() {
             ...(context ? { voiceRequestId: context.requestId, voiceActorUid: context.uid } : {}),
             payrollPeriodStart: period?.start, payrollPeriodEnd: period?.end
         };
-        const result = act(emp => m.target === 'account' ? recordAccountPayment(emp, params, options()) : recordDirectPayment(emp, m.target, params, options()),
-            r => `Abono registrado: ${money(m.amount).toFixed(2)}${r?.payments ? ` en ${r.payments.length} préstamo(s)` : ''}`);
-        if (result && context) { voicePaymentContext = null; context.onSaved?.(); }
+        return act(emp => m.target === 'account' ? recordAccountPayment(emp, params, options()) : recordDirectPayment(emp, m.target, params, options()),
+            r => `Abono registrado: ${money(m.amount).toFixed(2)}${r?.payments ? ` en ${r.payments.length} préstamo(s)` : ''}`, undefined, context);
     } else if (m.type === 'refi') {
         const failed = periods.find(p => p.payDate === m.period);
         const next = followingPayPeriod(periods, m.period);
@@ -416,7 +432,7 @@ export function laUndoAllConsolidations() {
             try { undoConsolidation(emp, id, { by: options().by, projectScope: captureEntityProjectScope() }); done++; } catch (error) { errors.push(error.message); }
         }
         const after = total(employees);
-        commit(`Consolidaciones deshechas: ${done} de ${work.length}. Por cobrar ${before.toFixed(2)} → ${after.toFixed(2)}`);
+        commit(`Consolidaciones deshechas: ${done} de ${work.length}. Por cobrar ${before.toFixed(2)} → ${after.toFixed(2)}`, work.map(item => item.emp.id));
         if (errors.length) alertMsg(`No se pudieron deshacer ${errors.length}: ${errors.join(' · ')}`);
         render();
     };
@@ -443,13 +459,13 @@ export function laApplyBackfill() {
     if (!plan.total) return;
     const run = () => {
         const counts = applyLoanBackfill(employees, payPeriod);
-        commit(`Datos completados: ${counts.numbers} números, ${counts.dueDates} nóminas de cobro, ${counts.payrollPayments + counts.directPayments + counts.reviewPayments} orígenes (${counts.reviewPayments} por revisar)`);
+        commit(`Datos completados: ${counts.numbers} números, ${counts.dueDates} nóminas de cobro, ${counts.payrollPayments + counts.directPayments + counts.reviewPayments} orígenes (${counts.reviewPayments} por revisar)`, employees.map(emp => emp.id));
         render();
     };
     if (typeof window !== 'undefined' && typeof window.showConfirm === 'function') {
         window.showConfirm({
             title: 'Completar datos de préstamos',
-            message: `Solo se rellenan datos que faltan; no cambian montos ni saldos.<br>· ${plan.numbers} préstamos reciben su número fijo<br>· ${plan.dueDates} préstamos reciben su nómina de cobro (la del periodo en que se entregaron) y ${plan.refinancings} refinanciamientos la nómina siguiente<br>· ${plan.payrollPayments} abonos quedan como descuento de nómina (caen junto al día de pago)${plan.directPayments ? `<br>· ${plan.directPayments} abonos anulados quedan como directos` : ''}<br>· ${plan.reviewPayments} abonos fuera de los días de pago quedan para revisar uno por uno`,
+            message: html`Solo se rellenan datos que faltan; no cambian montos ni saldos.<br>· ${plan.numbers} préstamos reciben su número fijo<br>· ${plan.dueDates} préstamos reciben su nómina de cobro (la del periodo en que se entregaron) y ${plan.refinancings} refinanciamientos la nómina siguiente<br>· ${plan.payrollPayments} abonos quedan como descuento de nómina (caen junto al día de pago)${plan.directPayments ? html`<br>· ${plan.directPayments} abonos anulados quedan como directos` : ''}<br>· ${plan.reviewPayments} abonos fuera de los días de pago quedan para revisar uno por uno`,
             confirmText: 'Completar', cancelText: 'Cancelar', type: 'info', onConfirm: run
         });
         return;
@@ -464,7 +480,7 @@ export function laReviewPayment(ref, kind) {
     if (!emp) return;
     try {
         resolvePaymentReview(emp, loanId, paymentId, kind === 'payroll' ? 'payroll' : 'direct', getActivePayrollSettings(state).payPeriod);
-        commit(kind === 'payroll' ? 'Abono marcado como descuento de nómina' : 'Abono marcado como directo');
+        commit(kind === 'payroll' ? 'Abono marcado como descuento de nómina' : 'Abono marcado como directo', [emp.id]);
         render();
     } catch (error) { alertMsg(`❌ ${error.message}`); }
 }
@@ -480,10 +496,22 @@ function portfolioState(fn) {
     });
     render();
 }
+export function openPortfolioNotice(key) {
+    clearLoansEmployee();
+    stateManager.batchSetState(() => {
+        const ledger = state.loansLedger;
+        if (!ledger.portfolio) ledger.portfolio = { riskLevel: 0 };
+        const p = ledger.portfolio;
+        p.alertsOpen = true;
+        p.alertPanel = ['dup','risk','closures','inactive','review'].includes(key) ? key : null;
+        p.fromHeader = true;
+    });
+}
 export function lpToggleAlerts() {
     portfolioState(p => {
         const open = !(p.alertsOpen ?? readLoanUiMemory().alertsOpen ?? false);
         p.alertsOpen = open;
+        if (!open) p.fromHeader = false;
         saveLoanUiMemory({ alertsOpen: open });
     });
 }
