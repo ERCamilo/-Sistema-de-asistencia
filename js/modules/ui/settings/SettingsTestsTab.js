@@ -180,6 +180,53 @@ function receiptAutoCropCard(settings = {}) {
             </section>`;
 }
 
+// Presets y ajuste manual de calidad/recorte de fotos de facturas (PettyCashCameraProfile.js).
+function receiptCameraQualityCard(settings = {}) {
+    const profile = cameraProfile(settings);
+    const activePreset = typeof settings.receiptCameraPreset === 'string' && CAMERA_PRESETS[settings.receiptCameraPreset]
+        ? settings.receiptCameraPreset
+        : '';
+    const qualityPct = Math.round((profile.photo?.quality ?? 0.86) * 100);
+    const marginPct = Math.round((profile.paperMargin ?? 0.04) * 100);
+    const est = estimateCameraStorage({
+        quality: profile.photo?.quality ?? 0.86,
+        maxLongSide: profile.photo?.maxLongSide ?? 2600,
+        paperMargin: profile.paperMargin ?? 0.04
+    });
+    const presetButtons = Object.values(CAMERA_PRESETS).map((p) => {
+        const active = activePreset === p.id;
+        return `<button type="button" data-settings-action="camera-preset" data-value="${p.id}" aria-pressed="${active}"
+            style="min-height:44px;padding:0 12px;border-radius:10px;border:1px solid ${active ? '#06b6d4' : '#334155'};background:${active ? '#06b6d4' : '#0f172a'};color:${active ? '#06202a' : '#e2e8f0'};font-size:.8rem;font-weight:${active ? '700' : '500'};cursor:pointer;">${escapeHTML(p.label)}</button>`;
+    }).join('');
+    return `
+            <section class="stg-card stg-test-card" aria-labelledby="receipt-camera-quality-title">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+                    <h5 id="receipt-camera-quality-title" class="stg-test-card-heading" style="margin:0;">Calidad y recorte de fotos</h5>
+                    <button type="button" data-settings-action="camera-quality-help" aria-label="Ver comparativa de calidades y espacio" title="Ver comparativa de calidades y espacio"
+                        style="min-width:44px;min-height:44px;border-radius:999px;border:1px solid #334155;background:#0f172a;color:#38bdf8;font-size:.95rem;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;">?</button>
+                </div>
+                <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:12px;" role="group" aria-label="Presets de calidad de foto">
+                    ${presetButtons}
+                </div>
+                <div style="display:grid;gap:12px;">
+                    <label for="receiptCameraQuality" style="display:grid;gap:4px;font-size:.8rem;color:#cbd5e1;">
+                        <span style="display:flex;justify-content:space-between;gap:8px;"><span>Calidad de imagen (compresión)</span><strong id="camera-quality-pct" style="color:#38bdf8;font-variant-numeric:tabular-nums;">${qualityPct}%</strong></span>
+                        <input id="receiptCameraQuality" type="range" min="50" max="96" step="1" value="${qualityPct}" data-settings-action="camera-quality-slider" style="width:100%;min-height:36px;accent-color:#06b6d4;">
+                        <span style="display:flex;justify-content:space-between;font-size:.7rem;color:#94a3b8;"><span>Más compresión (menos peso)</span><span>Más nitidez</span></span>
+                    </label>
+                    <label for="receiptCameraCropMargin" style="display:grid;gap:4px;font-size:.8rem;color:#cbd5e1;">
+                        <span style="display:flex;justify-content:space-between;gap:8px;"><span>Margen de recorte</span><strong id="camera-crop-pct" style="color:#38bdf8;font-variant-numeric:tabular-nums;">${marginPct}%</strong></span>
+                        <input id="receiptCameraCropMargin" type="range" min="1" max="10" step="1" value="${marginPct}" data-settings-action="camera-crop-slider" style="width:100%;min-height:36px;accent-color:#06b6d4;">
+                        <span style="display:flex;justify-content:space-between;font-size:.7rem;color:#94a3b8;"><span>Más agresivo (menos fondo)</span><span>Más borde seguro</span></span>
+                    </label>
+                </div>
+                <div id="camera-quality-estimate" role="status" aria-live="polite" style="margin-top:12px;padding:10px 12px;border-radius:10px;border:1px solid #2a3a56;background:#0b1320;font-size:.76rem;color:#cbd5e1;line-height:1.45;font-variant-numeric:tabular-nums;">
+                    Estimado: <b>~${est.kbPerPhoto} KB/foto</b> · <b>~${est.photosPer100Mb} fotos</b> en 100 MB · <b>~${est.monthsInQuota} meses</b> en 100 MB (a ${est.photosPerMonth}/mes) · <b>~${est.monthsIn1Gb} meses</b> en 1 GB.
+                    ${marginPct < 2 ? '<div style="color:#fbbf24;margin-top:4px;font-weight:600;">Aviso: con menos de 2% de margen puedes recortar dígitos del NCF/RNC.</div>' : ''}
+                </div>
+            </section>`;
+}
+
 // Enderezar la factura (giro y perspectiva) en la cámara de facturas.
 function receiptStraightenCard(settings = {}) {
     const on = settings.receiptStraighten === true;
@@ -423,6 +470,7 @@ export function SettingsTestsTab(context) {
         ${newReceiptCameraCard(state.settings)}
         ${receiptCamera21Card(state.settings)}
         ${receiptAutoCropCard(state.settings)}
+        ${receiptCameraQualityCard(state.settings)}
         ${receiptStraightenCard(state.settings)}
     `);
 

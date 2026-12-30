@@ -27,6 +27,9 @@ import { createVersionTapper, isDeveloperMode, setDeveloperMode, setRevisionesCr
 import './onboarding/OnboardingPreview.js';
 import { openSafeModalPreview } from './ModalPreviewGallery.js';
 import { openSafeNotificationPreview } from './NotificationPreviewGallery.js';
+import { Modal } from '../components/Modal.js';
+import { html } from '../utils/SafeHtml.js';
+import { CAMERA_PRESETS, cameraProfile, estimateCameraStorage } from '../features/pettycash/PettyCashCameraProfile.js';
 import { translateError } from '../services/ErrorTranslator.js';
 import { logError } from '../services/ErrorLog.js';
 import {
@@ -222,6 +225,43 @@ function requestInterfaceRepair() {
 }
 
 const _SETTINGS_ACTION_MAP = {
+    'camera-preset': (presetId) => {
+        const preset = CAMERA_PRESETS[presetId];
+        if (!preset) return;
+        commitAutoSaveSetting({ key: 'receiptCameraPreset', value: preset.id });
+        commitAutoSaveSetting({ key: 'receiptCameraQuality', value: preset.quality });
+        commitAutoSaveSetting({ key: 'receiptCameraCropMargin', value: preset.paperMargin });
+        window.render?.();
+    },
+    'camera-quality-help': () => {
+        const rows = Object.values(CAMERA_PRESETS).map((p) => {
+            const est = estimateCameraStorage({ quality: p.quality, maxLongSide: p.maxLongSide, paperMargin: p.paperMargin });
+            return html`<tr>
+                <td style="padding:7px 6px;border-bottom:1px solid #2a3a56;"><b>${p.label}</b><div style="font-size:.7rem;color:#94a3b8;">${p.desc}</div></td>
+                <td style="padding:7px 6px;border-bottom:1px solid #2a3a56;text-align:right;white-space:nowrap;">~${est.kbPerPhoto} KB</td>
+                <td style="padding:7px 6px;border-bottom:1px solid #2a3a56;text-align:right;white-space:nowrap;">~${est.photosPer100Mb}</td>
+                <td style="padding:7px 6px;border-bottom:1px solid #2a3a56;text-align:right;white-space:nowrap;">~${est.monthsIn1Gb} m</td>
+            </tr>`;
+        });
+        Modal.alert({
+            title: 'Calidad y espacio de fotos',
+            message: html`<div style="display:grid;gap:10px;text-align:left;font-size:.78rem;">
+                <p style="margin:0;color:#cbd5e1;">Estimación aproximada en WebP tomando tu ritmo actual (~55 fotos/mes):</p>
+                <div style="overflow-x:auto;">
+                    <table style="width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;">
+                        <thead><tr style="color:#94a3b8;font-size:.7rem;">
+                            <th style="text-align:left;padding:4px 6px;border-bottom:1px solid #334155;">Preset</th>
+                            <th style="text-align:right;padding:4px 6px;border-bottom:1px solid #334155;">Peso/foto</th>
+                            <th style="text-align:right;padding:4px 6px;border-bottom:1px solid #334155;">En 100 MB</th>
+                            <th style="text-align:right;padding:4px 6px;border-bottom:1px solid #334155;">En 1 GB</th>
+                        </tr></thead>
+                        <tbody>${rows}</tbody>
+                    </table>
+                </div>
+                <p style="margin:0;font-size:.72rem;color:#94a3b8;">El recorte elimina el fondo innecesario (mesa/piso). Mantén un margen ≥ 2% para no cortar dígitos del NCF o RNC.</p>
+            </div>`
+        });
+    },
     'test-nfc-read': () => openNfcReadTest(),
     'whats-new': () => openWhatsNew(),
     'check-app-updates': () => checkAppUpdates(),
@@ -740,10 +780,51 @@ function _handleSettingsOption(target) {
     }
 }
 
+function _refreshCameraQualityReadout() {
+    const qEl = document.getElementById('receiptCameraQuality');
+    const mEl = document.getElementById('receiptCameraCropMargin');
+    if (!qEl && !mEl) return;
+    const profile = cameraProfile(state.settings);
+    const qualityPct = qEl ? Number(qEl.value) : Math.round((profile.photo?.quality ?? 0.86) * 100);
+    const marginPct = mEl ? Number(mEl.value) : Math.round((profile.paperMargin ?? 0.04) * 100);
+    const qLabel = document.getElementById('camera-quality-pct');
+    const mLabel = document.getElementById('camera-crop-pct');
+    if (qLabel) qLabel.textContent = `${qualityPct}%`;
+    if (mLabel) mLabel.textContent = `${marginPct}%`;
+    const estBox = document.getElementById('camera-quality-estimate');
+    if (estBox) {
+        const est = estimateCameraStorage({
+            quality: qualityPct / 100,
+            maxLongSide: profile.photo?.maxLongSide ?? 2600,
+            paperMargin: marginPct / 100
+        });
+        const warn = marginPct < 2
+            ? '<div style="color:#fbbf24;margin-top:4px;font-weight:600;">Aviso: con menos de 2% de margen puedes recortar dígitos del NCF/RNC.</div>'
+            : '';
+        estBox.innerHTML = `Estimado: <b>~${est.kbPerPhoto} KB/foto</b> · <b>~${est.photosPer100Mb} fotos</b> en 100 MB · <b>~${est.monthsInQuota} meses</b> en 100 MB (a ${est.photosPerMonth}/mes) · <b>~${est.monthsIn1Gb} meses</b> en 1 GB.${warn}`;
+    }
+}
+
 function _handleSettingsChange(e) {
     const target = e.target;
     if (target?.matches('select[data-settings-action]')) {
         _SETTINGS_ACTION_MAP[target.dataset.settingsAction]?.(null, target, e);
+    }
+    if (target?.id === 'receiptCameraQuality') {
+        const quality = Math.round(Number(target.value)) / 100;
+        commitAutoSaveSetting({ key: 'receiptCameraQuality', value: quality });
+        commitAutoSaveSetting({ key: 'receiptCameraPreset', value: null });
+        _refreshCameraQualityReadout();
+        window.render?.();
+        return;
+    }
+    if (target?.id === 'receiptCameraCropMargin') {
+        const margin = Math.round(Number(target.value)) / 100;
+        commitAutoSaveSetting({ key: 'receiptCameraCropMargin', value: margin });
+        commitAutoSaveSetting({ key: 'receiptCameraPreset', value: null });
+        _refreshCameraQualityReadout();
+        window.render?.();
+        return;
     }
     if (target?.type === 'checkbox') _handleSettingsSwitch(target);
     if (target?.type === 'radio') _handleSettingsOption(target);
@@ -755,6 +836,10 @@ function _handleSettingsChange(e) {
 // Detección de draft sucio: cualquier tipeo en un campo borrador del
 // formulario de Ajustes recalcula y muestra/oculta la barra pegajosa.
 function _handleSettingsInput(e) {
+    if (e.target?.id === 'receiptCameraQuality' || e.target?.id === 'receiptCameraCropMargin') {
+        _refreshCameraQualityReadout();
+        return;
+    }
     if (_isDraftField(e.target)) refreshSettingsDraftBar(document);
     if (e.target?.id === 'settingsSearchInput') {
         _nav.searchQuery = e.target.value;
