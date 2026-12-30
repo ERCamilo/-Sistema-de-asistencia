@@ -1,6 +1,15 @@
 {
-  "version": "1.7.252",
+  "version": "1.7.254",
   "changelog": [
+    {
+      "version": "1.7.254",
+      "date": "2026-12-29",
+      "title": "Consistencia de lotes con origen contradictorio",
+      "items": [
+        "La consulta, reentrega y anulación de un lote incluyen todos los registros que reclaman pertenecer a él, aunque su origen no sea de nómina.",
+        "Las contradicciones bloquean el lote sin modificar abonos ni certificar una nómina anulada; los abonos manuales independientes conservan su tratamiento normal."
+      ]
+    },
     {
       "version": "1.7.252",
       "date": "2026-12-29",
@@ -914,16 +923,6 @@
         "La nueva versión se prepara en segundo plano y espera tu confirmación para guardar y reiniciar.",
         "Si la descarga se interrumpe, puedes reintentar o recargar sin quedar esperando indefinidamente.",
         "Reparar interfaz renueva los archivos de la aplicación y conserva tus datos, fotos y comprobantes."
-      ]
-    },
-    {
-      "version": "1.7.111",
-      "date": "2026-10-27",
-      "title": "Tu audio, sin perder el hilo",
-      "items": [
-        "Voz avisa cuando detecta silencio o volumen muy bajo y permite escuchar, repetir o enviar de todos modos.",
-        "Vuelve a Voz con Atrás después de abrir préstamos o registrar un gasto, conservando el estado de la operación.",
-        "Al regresar, las operaciones completadas se muestran como registradas y no vuelven a enviarse."
       ]
     }
   ]

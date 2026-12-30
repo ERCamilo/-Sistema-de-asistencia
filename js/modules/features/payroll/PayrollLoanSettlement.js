@@ -384,6 +384,27 @@ export function activatePayrollLoanSettlementBatch(batch, activatedAt = Date.now
     };
 }
 
+// A persisted batch claim is evidence even when its source is contradictory.
+// Use exactly the same membership rules for replay and historical inspection.
+// References without a primary batch ID are not roots: they are retained as
+// conflicting evidence, never accepted as substitutes for the missing ID.
+function groupPayrollBatchEntries(entries, batchId = null) {
+    const grouped = new Map();
+    for (const entry of entries) {
+        const payment = entry.payment;
+        const primary = text(payment.payrollBatchId);
+        const claims = primary ? [primary] : [...new Set([
+            payment.payrollPreviewFingerprintRef, payment.payrollBatchSnapshot?.id
+        ].filter(value => typeof value === 'string' && value.trim()))];
+        for (const id of claims) {
+            if (batchId != null && text(batchId) !== id) continue;
+            if (!grouped.has(id)) grouped.set(id, []);
+            grouped.get(id).push(entry);
+        }
+    }
+    return grouped;
+}
+
 function preflightPayrollBatch(employees, batch) {
     if (!batch?.id || !Array.isArray(batch.items) || batch.items.length === 0) {
         throw new Error('El lote de préstamos no es válido');
@@ -398,7 +419,7 @@ function preflightPayrollBatch(employees, batch) {
     const employeeById = new Map(filteredEmployees.map(employee => [text(employee.id), employee]));
     const batchHeaderFingerprints = buildBatchFingerprintMap(filteredEmployees);
     const existingEntries = paymentEntries(filteredEmployees);
-    const linked = existingEntries.filter(({payment}) => text(payment.payrollBatchId) === text(batch.id));
+    const linked = groupPayrollBatchEntries(existingEntries, batch.id).get(text(batch.id)) || [];
     const expected = new Set(batch.items.map(item => JSON.stringify([item.employeeId,item.loanId,item.paymentId].map(text))));
     if (linked.some(({employee,loan,payment})=>!expected.has(JSON.stringify([employee.id,loan.id,payment.id].map(text))))) {
         throw new Error('Lote de Nómina incompleto o contradictorio: abono adicional fuera de las referencias');
@@ -804,6 +825,8 @@ function inspectBatchEvidence(id, linked, lineage, incoming = null) {
     let actualTotal = 0;
     for (const entry of linked) {
         const p = entry.payment;
+        if (p.source !== 'payroll') fail('origen del abono');
+        if (!validId(p.payrollBatchId) || text(p.payrollBatchId) !== id) fail('identificador de lote faltante o contradictorio');
         const k = refKey(entryRef(entry));
         if (byKey.has(k)) fail('identidad repetida');
         byKey.set(k,entry);
@@ -833,7 +856,7 @@ function inspectBatchEvidence(id, linked, lineage, incoming = null) {
     if (fingerprints.size > 1) fail('huellas de cabeceras contradictorias');
     // The writer skips zero-deduction rows and unselected details. The same
     // selection semantics must be used for the historical evidence, but the
-    // advertised deduction must still exactly equal the selected charges.
+    // advertised deduction must still equal the sum of actual selected deductions.
     const collectSelected = (rows, totalField, employeeField, detailsField, label) => {
         const amounts = new Map();
         for (const row of rows) {
@@ -955,19 +978,15 @@ export function listPayrollLoanSettlementBatches(employees, {
     const entries = paymentEntries(employees);
     const batchHeaderFingerprints = buildBatchFingerprintMap(employees);
     const lineage = buildLoanPaymentLineage(entries);
-    const grouped = new Map();
-    for (const entry of entries) {
-        if (entry.payment.source !== 'payroll' || !entry.payment.payrollBatchId) continue;
-        const key = text(entry.payment.payrollBatchId);
-        if (batchId && text(batchId) !== key) continue;
-        if (!grouped.has(key)) grouped.set(key, []);
-        grouped.get(key).push(entry);
-    }
+    const grouped = groupPayrollBatchEntries(entries, batchId);
 
     const candidates = [...grouped.entries()].map(([id, linked]) => {
-        const snapshotEntry = linked.find(({ payment }) => payment.payrollBatchSnapshot);
+        // Contradictory records invalidate the evidence, but cannot replace a
+        // genuine payroll header or hide it by changing its displayed period.
+        const roots = linked.filter(({payment}) => payment.source === 'payroll' && text(payment.payrollBatchId) === id);
+        const snapshotEntry = roots.find(({payment}) => payment.payrollBatchSnapshot);
         const header = snapshotEntry?.payment.payrollBatchSnapshot;
-        const metadata = linked[0].payment;
+        const metadata = (snapshotEntry || roots[0] || linked[0]).payment;
         const fingerprintConflict = linked.some(({ payment }) => hasPayrollFingerprintConflict(payment, batchHeaderFingerprints))
             ? 'La huella de Nómina del lote es contradictoria' : null;
         const snapshot = header ? clone(header) : {
