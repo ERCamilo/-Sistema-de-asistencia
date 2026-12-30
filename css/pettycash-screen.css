@@ -232,47 +232,66 @@ textarea.pcn-input { padding: 10px 12px; resize: vertical; }
 
 /* PC estilo Gmail (>= 960px): barra y KPIs arriba, lista | detalle debajo sin doble scroll. */
 @media (min-width: 960px) {
-    .pcn-screen {
-        display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 10px;
-        height: calc(100dvh - 80px); min-height: 460px; overflow: hidden;
+    .pc-wrap:has([data-pcn-screen]) {
+        max-width: none !important;
+        padding: 8px 14px 10px !important;
     }
-    .pcn-deck { gap: 8px; }
+    .pcn-screen {
+        display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 8px;
+        height: calc(100dvh - 64px); min-height: 460px; overflow: hidden;
+    }
+    .pcn-deck { gap: 6px; }
     .pcn-deck-top {
         flex-direction: row; align-items: center; justify-content: space-between;
-        gap: 12px; flex-wrap: nowrap;
+        gap: 10px; flex-wrap: nowrap;
     }
-    .pcn-deck-selectors { flex: 1 1 auto; min-width: 0; }
-    .pcn-deck-selectors .pcn-topbar { margin-bottom: 0; flex-wrap: nowrap; gap: 8px; }
-    .pcn-deck-selectors .pcn-page-title { flex: 0 0 auto; font-size: 1rem; white-space: nowrap; }
-    .pcn-deck-selectors .pcn-select { flex: 1 1 170px; max-width: 260px; }
-    .pcn-deck-selectors .pcn-select--period { flex: 0 1 160px; max-width: 190px; }
+    .pcn-deck-selectors {
+        flex: 1 1 auto; min-width: 0;
+        flex-direction: row; align-items: center; gap: 10px; flex-wrap: nowrap;
+        overflow-x: auto; scrollbar-width: none;
+    }
+    .pcn-deck-selectors::-webkit-scrollbar { display: none; }
+    .pcn-deck-selectors .pcn-page-title {
+        flex: 0 0 auto; font-size: .98rem; white-space: nowrap; gap: 6px;
+    }
+    .pcn-deck-selectors .pcn-topbar {
+        flex: 1 1 auto; min-width: 0; margin-bottom: 0;
+        flex-wrap: nowrap; gap: 4px; align-items: center;
+    }
+    .pcn-deck-selectors .pcn-select { flex: 0 1 180px; min-width: 120px; max-width: 240px; }
+    .pcn-deck-selectors .pcn-select--period { flex: 0 0 auto; min-width: 152px; max-width: 190px; }
+    .pcn-deck-selectors .pcn-link {
+        flex: 0 0 auto; white-space: nowrap; font-size: .78rem; padding: 0 6px;
+    }
+    .pcn-deck-selectors .pcn-icon-btn--sm { flex: 0 0 auto; width: 40px; height: 40px; }
+    .pcn-deck-selectors .pcn-period-head,
     .pcn-deck-selectors .r07-recon-hint,
-    .pcn-deck-selectors .r07-recon-section-head { display: none; }
+    .pcn-deck-selectors .r07-recon-section-head { display: none !important; }
     .pcn-deck-actions {
-        flex: 0 0 auto; flex-direction: row; align-items: center; gap: 8px;
+        flex: 0 0 auto; flex-direction: row; align-items: center; gap: 6px;
     }
     .pcn-deck-actions .pcn-cta {
-        width: auto; min-height: 44px; padding: 0 16px; border-radius: 12px;
-        font-size: .88rem; white-space: nowrap; box-shadow: none;
+        width: auto; min-height: 44px; padding: 0 14px; border-radius: 12px;
+        font-size: .85rem; white-space: nowrap; box-shadow: none;
     }
     .pcn-deck-actions .pcn-actions { flex-wrap: nowrap; gap: 6px; }
     .pcn-deck-actions .pcn-ghost {
-        flex: 0 0 auto; min-height: 44px; padding: 0 12px; border-radius: 10px;
-        font-size: .82rem; white-space: nowrap;
+        flex: 0 0 auto; min-height: 44px; padding: 0 11px; border-radius: 10px;
+        font-size: .8rem; white-space: nowrap;
     }
     /* Franja compacta de KPIs en 1 sola línea */
     .pcn-deck .pcn-balance {
-        display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px;
-        padding: 8px 14px; border-radius: 12px;
+        display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px;
+        padding: 6px 12px; border-radius: 10px;
     }
     .pcn-deck .pcn-balance-label { font-size: .72rem; white-space: nowrap; }
-    .pcn-deck .pcn-balance-value { font-size: 1.15rem; margin-top: 0; white-space: nowrap; font-variant-numeric: tabular-nums; }
-    .pcn-deck .pcn-track { flex: 1 1 110px; max-width: 180px; margin: 0; height: 6px; }
-    .pcn-deck .pcn-balance-foot { display: inline-flex; gap: 12px; white-space: nowrap; font-size: .78rem; }
-    .pcn-deck .pcn-balance-refund { margin-top: 0; font-size: .78rem; white-space: nowrap; }
+    .pcn-deck .pcn-balance-value { font-size: 1.05rem; margin-top: 0; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .pcn-deck .pcn-track { flex: 1 1 90px; max-width: 160px; margin: 0; height: 6px; }
+    .pcn-deck .pcn-balance-foot { display: inline-flex; gap: 12px; white-space: nowrap; font-size: .76rem; }
+    .pcn-deck .pcn-balance-refund { margin-top: 0; font-size: .76rem; white-space: nowrap; }
     .pcn-deck .pcn-balance-project {
-        margin-top: 0; margin-left: auto; padding-top: 0; padding-left: 14px;
-        border-top: 0; border-left: 1px solid var(--pcn-line); white-space: nowrap;
+        margin-top: 0; margin-left: auto; padding-top: 0; padding-left: 12px;
+        border-top: 0; border-left: 1px solid var(--pcn-line); white-space: nowrap; font-size: .76rem;
     }
 
     .pcn-work {
