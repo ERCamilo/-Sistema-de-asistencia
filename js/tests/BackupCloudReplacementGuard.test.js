@@ -1,3 +1,4 @@
+import './helpers/installDataOpsWebLocks.js';
 import 'fake-indexeddb/auto';
 import { IndexedDBService } from 'actual/services/IndexedDBService.js';
 import { replaceLocalWithCloud } from '../modules/services/DataOps.js';

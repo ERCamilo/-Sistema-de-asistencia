@@ -1,3 +1,4 @@
+import './helpers/installDataOpsWebLocks.js';
 /**
  * 🧪 DataOpsReplaceLocalTests (Fase 0.5, U4)
  *
