@@ -23,12 +23,32 @@ export function currentTabId() {
     return tabId;
 }
 
-/** Anuncia a las otras pestañas que el dataset local fue reemplazado. Nunca lanza. */
 export function readDatasetReplacement() {
     try { return globalThis.localStorage?.getItem(DATASET_REPLACED_LS_KEY) ?? null; }
     catch (_) { return undefined; }
 }
 
+/** A marker must be established at dataset load; absence is never proof of
+ * continuity. A pending replacement blocks even newly loaded tabs. */
+function hasValidReplacementToken(raw) {
+    const info = parse(raw);
+    return !!info && typeof info.tab === 'string' && !!info.tab
+        && typeof info.nonce === 'string' && !!info.nonce
+        && typeof info.reason === 'string' && Number.isFinite(info.at);
+}
+
+export function isDatasetReplacementReady(raw) {
+    return hasValidReplacementToken(raw) && !['replace-in-progress', 'replace-failed'].includes(parse(raw).reason);
+}
+
+export function ensureDatasetReplacement() {
+    const raw = readDatasetReplacement();
+    if (hasValidReplacementToken(raw)) return raw;
+    announceDatasetReplaced('initialize');
+    return readDatasetReplacement();
+}
+
+/** Anuncia a las otras pestañas que el dataset local fue reemplazado. Nunca lanza. */
 export function announceDatasetReplaced(reason = 'replace', { storage = globalThis.localStorage, now = Date.now(), onPublished } = {}) {
     if (!storage) return false;
     try {
@@ -42,6 +62,9 @@ export function announceDatasetReplaced(reason = 'replace', { storage = globalTh
         onPublished?.(token);
         return true;
     } catch (_) {
+        // Quota may forbid the new token. Remove the old evidence instead
+        // of letting another tab certify a replacement using a stale token.
+        try { storage.removeItem(DATASET_REPLACED_LS_KEY); } catch (_) {}
         return false;
     }
 }
@@ -58,22 +81,33 @@ function parse(raw) {
 /**
  * Escucha los anuncios de otras pestañas.
  * @param {{ win?: Window, onReplaced: (info) => void,
- *           detachedKey?: string, isDetachedDecisionPending?: () => boolean,
+ *           onReplacing?: (info) => void, detachedKey?: string, isDetachedDecisionPending?: () => boolean,
  *           onDetachedDecidedElsewhere?: () => void }} options
  * @returns {() => void} desuscribir
  */
 export function installCrossTabDatasetGuard({
     win = globalThis.window,
     onReplaced,
+    onReplacing = onReplaced,
     detachedKey = null,
     isDetachedDecisionPending = () => false,
     onDetachedDecidedElsewhere = null
 } = {}) {
     if (!win || typeof win.addEventListener !== 'function') return () => {};
     const listener = (event) => {
-        if (event?.key === DATASET_REPLACED_LS_KEY && event.newValue) {
+        if (event?.key === DATASET_REPLACED_LS_KEY) {
             const info = parse(event.newValue);
-            if (info && info.tab !== tabId && typeof onReplaced === 'function') onReplaced(info);
+            if (info && info.tab !== tabId) {
+                if (['replace-in-progress', 'replace-failed'].includes(info.reason)) {
+                    if (typeof onReplacing === 'function') onReplacing(info);
+                } else if (typeof onReplaced === 'function') onReplaced(info);
+            }
+            // Removal of an established token means the new generation could
+            // not be published. The browser only delivers this to other tabs.
+            if (!event.newValue && hasValidReplacementToken(event.oldValue)
+                && typeof onReplaced === 'function') {
+                onReplaced({ reason: 'replacement-marker-invalidated' });
+            }
             return;
         }
         if (detachedKey && event?.key === detachedKey && !event.newValue

@@ -107,11 +107,17 @@ export function stampDatasetEpochOptions(options = {}) {
     return options;
 }
 
-export function advanceDatasetEpoch() {
+export function advanceDatasetEpoch(reason = 'full-replace') {
     _datasetEpochRef.value += 1;
     // M2: la época es por pestaña; las demás conservan en memoria el dataset
     // anterior y deben recargar antes de volver a guardarlo.
-    announceDatasetReplaced('full-replace', { onPublished: noteBackupDatasetReplacement });
+    if (!announceDatasetReplaced(reason, { onPublished: noteBackupDatasetReplacement })) {
+        // The durable commit has already happened. Do not report it as failed.
+        // Its old marker was invalidated; ask the user to reload other tabs.
+        try {
+            NotificationSystem.warning('Datos guardados. No se pudo avisar a las otras pestañas; ciérralas y recarga antes de crear otro respaldo.');
+        } catch (_) {}
+    }
     return _datasetEpochRef.value;
 }
 

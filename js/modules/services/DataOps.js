@@ -22,11 +22,13 @@ import { wipeMainLocalTraces } from './LocalWipeService.js';
 // el grafo estático (endLocalDataWipe); los import() dinámicos que había en
 // purgePending/pauseUpload eran complejidad innecesaria, no evitaban ciclo.
 import {
+    advanceDatasetEpoch,
     beginDataOperation,
     endDataOperation,
     endLocalDataWipe,
     purgeAllPendingCloudWrites
 } from './PersistenceService.js';
+import { announceDatasetReplaced } from './CrossTabDatasetGuard.js';
 import { pauseCloudUpload } from './SyncPauseService.js';
 import FirebaseService from './FirebaseService.js';
 import { EmployeeRepository } from './EmployeeRepository.js';
@@ -129,6 +131,13 @@ async function _replaceLocalWithCloud(deps = {}) {
         return { ok: false, reason: 'fetch-failed', error };
     }
 
+    // Fence the complete replacement before the first destructive await.
+    // A freshly opened tab must also refuse a backup while the stores may
+    // be only partially replaced. If publication fails, nothing was erased.
+    if (!announceDatasetReplaced('replace-in-progress')) {
+        return { ok: false, reason: 'dataset-marker-failed' };
+    }
+
     // ── 2. Wipe local + aplicar + persistir. Desde acá el guard de wipe (U2)
     //       bloquea todo guardado implícito; si algo falla, endWipe() lo
     //       libera para que la sesión no quede muda hasta el F5. ─────────────
@@ -147,6 +156,9 @@ async function _replaceLocalWithCloud(deps = {}) {
                 && failedSteps.includes('clear-indexeddb');
             if (outboxUnpurged) {
                 console.error('❌ replaceLocalWithCloud: el outbox no pudo purgarse por ninguna vía — se aborta:', wipeResult.errors);
+                // Partial wipe is not a complete dataset; keep file backups
+                // fenced until a successful explicit replacement.
+                advanceDatasetEpoch('replace-failed');
                 endWipe();
                 return { ok: false, reason: 'wipe-failed', errors: wipeResult.errors };
             }
@@ -187,6 +199,7 @@ async function _replaceLocalWithCloud(deps = {}) {
             settings: state.settings
         })));
 
+        advanceDatasetEpoch();
         reload();
         return { ok: true };
     } catch (error) {
@@ -197,6 +210,7 @@ async function _replaceLocalWithCloud(deps = {}) {
         // recarga ES la recuperación. endWipe antes por si reload es no-op
         // (tests/entornos raros): la sesión no debe quedar muda.
         console.error('❌ replaceLocalWithCloud: fallo aplicando el reemplazo — se recarga para re-adoptar la nube:', error);
+        advanceDatasetEpoch('replace-failed');
         endWipe();
         reload();
         return { ok: false, reason: 'apply-failed', error };

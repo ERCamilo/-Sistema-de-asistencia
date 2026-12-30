@@ -796,11 +796,12 @@ window.App.Sync = {
         // ese caso; si corre (reload bloqueado), el mensaje debe ser honesto.
         const msgByReason = {
             'no-cloud-data': 'ℹ️ No se encontraron datos en la nube',
-            'apply-failed': '⚠️ Los datos locales se borraron pero el reemplazo no terminó. Recarga la página para descargar la nube.',
+            'dataset-marker-failed': 'No se pudo asegurar el reemplazo entre pestañas. Libera espacio o cierra otras pestañas y vuelve a intentarlo; no se borró nada.',
+            'apply-failed': '⚠️ Los datos locales se borraron pero el reemplazo no terminó. Recarga la página y reintenta Descargar y Reemplazar antes de crear un respaldo.',
             // R2-2: en wipe-failed el borrado parcial YA corrió (la clave
             // principal de localStorage puede estar borrada), pero el state en
             // memoria sigue intacto y el guardado quedó reactivado.
-            'wipe-failed': '⚠️ No se pudo preparar el dispositivo — no se aplicó nada de la nube. Tus datos siguen cargados y se re-guardan ahora.'
+            'wipe-failed': '⚠️ No se pudo preparar el dispositivo — no se aplicó nada de la nube. Tus datos siguen cargados y se re-guardan ahora. Reintenta Descargar y Reemplazar antes de crear un respaldo.'
         };
         const msg = msgByReason[result.reason]
             || '❌ No se pudo descargar de la nube. Tus datos locales quedaron intactos.';
@@ -6942,6 +6943,12 @@ function reloadStaleTab(message) {
 if (typeof window !== 'undefined') {
     installCrossTabDatasetGuard({
         onReplaced: () => reloadStaleTab('Los datos se restauraron en otra pestaña. Recargando esta…'),
+        onReplacing: () => {
+            // Do not reload into a partially wiped dataset; the completion
+            // marker will reload this tab once the durable writes finish.
+            beginLocalDataWipe();
+            showNotification('Se están reemplazando los datos en otra pestaña. Espera a que termine o reintenta allí si falló.', 'info');
+        },
         detachedKey: DETACHED_RESTORE_LS_KEY,
         isDetachedDecisionPending: () => _detachedDecisionPending,
         onDetachedDecidedElsewhere: () => reloadStaleTab('La restauración ya se resolvió en otra pestaña. Recargando esta…')

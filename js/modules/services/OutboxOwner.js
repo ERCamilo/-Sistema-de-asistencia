@@ -1,5 +1,5 @@
 import { getLocalOwnerUid, getLocalOwnerRevision, ensureLocalOwnerRevision } from './LocalDataOwner.js';
-import { readDatasetReplacement } from './CrossTabDatasetGuard.js';
+import { readDatasetReplacement, ensureDatasetReplacement, isDatasetReplacementReady } from './CrossTabDatasetGuard.js';
 
 // La identidad de los datos de esta pestaña queda fijada hasta validar otro login.
 // Leer localStorage para reasignarla en cada escritura mezclaría pestañas.
@@ -33,7 +33,7 @@ export function captureBackupDatasetGeneration() {
         && uid === (readSession?.() || null) && localOwner === getLocalOwnerUid()
         && owner === localOwner && !!revision && revision === datasetOwnerRevision
         && revision === getLocalOwnerRevision()
-        && replacement !== undefined && replacement === datasetReplacement
+        && isDatasetReplacementReady(replacement) && replacement === datasetReplacement
         && replacement === readDatasetReplacement()
         && (!uid || uid === owner);
 }
@@ -55,7 +55,7 @@ export function bindAuthOwner(readUid) {
     readSession = readUid;
     datasetUid = getLocalOwnerUid();
     datasetOwnerRevision = ensureLocalOwnerRevision();
-    datasetReplacement = readDatasetReplacement();
+    datasetReplacement = ensureDatasetReplacement();
     admitted = null;
 }
 

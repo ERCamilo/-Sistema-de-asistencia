@@ -154,3 +154,77 @@ describe('same-owner dataset replacement must not be blessed when backup begins 
   expect(captureBackupDatasetRead()).not.toThrow();
  });
 });
+
+describe('quota on cross-tab replacement marker cannot certify stale backups',()=>{
+ const key='asistencia_dataset_replaced_v1';
+ let spy;
+ afterEach(()=>{spy?.mockRestore();localStorage.clear();bindAuthOwner(undefined);});
+ function independentTab(uid){
+  let tab; jest.isolateModules(()=>{
+   const owner=require('../modules/services/OutboxOwner.js');
+   const marker=require('../modules/services/CrossTabDatasetGuard.js');
+   owner.bindAuthOwner(()=>uid);
+   if(uid)owner.resumeForOwner(uid);
+   tab={owner,marker};
+  });return tab;
+ }
+ function failMarker(){
+  const native=Storage.prototype.setItem;
+  spy=jest.spyOn(Storage.prototype,'setItem').mockImplementation(function(k,value){
+   if(k===key)throw new DOMException('quota reached','QuotaExceededError');
+   return native.call(this,k,value);
+  });
+ }
+ test('independent tabs A and B sharing one account reject in-flight and new backups when replacement publication fails',()=>{
+  localStorage.clear();claimLocalOwnership('A');
+  const a=independentTab('A'), b=independentTab('A');
+  const old=a.owner.captureBackupDatasetGeneration();
+  expect(old()).toBe(true);
+  failMarker();
+  expect(b.marker.announceDatasetReplaced('full-replace')).toBe(false);
+  expect(localStorage.getItem(key)).toBeNull();
+  expect(old()).toBe(false);
+  expect(a.owner.captureBackupDatasetGeneration()()).toBe(false);
+  expect(b.owner.captureBackupDatasetGeneration()()).toBe(false);
+ });
+ test('missing marker cannot authorize backup if storage quota prevents initialization',()=>{
+  localStorage.clear();failMarker();
+  const a=independentTab(null);
+  expect(a.owner.captureBackupDatasetGeneration()()).toBe(false);
+ });
+ test('normal anonymous and detached startup establish marker and can export',()=>{
+  localStorage.clear();
+  const a=independentTab(null);
+  expect(a.owner.captureBackupDatasetGeneration()()).toBe(true);
+  expect(localStorage.getItem(key)).toBeTruthy();
+  localStorage.clear();claimLocalOwnership('A');
+  const b=independentTab(null);
+  expect(b.owner.captureBackupDatasetGeneration()()).toBe(true);
+  expect(localStorage.getItem(key)).toBeTruthy();
+ });
+ test('own successful replacement invalidates old assertion while next one is valid',()=>{
+  localStorage.clear();bindAuthOwner(()=>null);
+  const old=captureBackupDatasetRead();advanceDatasetEpoch();
+  expect(old).toThrow();expect(captureBackupDatasetRead()).not.toThrow();
+ });
+ test('removal of known marker triggers stale-tab reload callback',()=>{
+  localStorage.clear();const a=independentTab(null);
+  const win=new EventTarget(), onReplaced=jest.fn();const off=a.marker.installCrossTabDatasetGuard({win,onReplaced});
+  const old=JSON.stringify({at:1,tab:'other',reason:'full-replace',nonce:'old'});
+  try{
+   win.dispatchEvent(Object.assign(new Event('storage'),{key,newValue:null,oldValue:old}));
+   expect(onReplaced).toHaveBeenCalledTimes(1);
+  }finally{off();}
+ });
+});
+
+test('pending replacement pauses old tab without reloading until durable completion',()=>{
+ const {installCrossTabDatasetGuard,DATASET_REPLACED_LS_KEY}=require('../modules/services/CrossTabDatasetGuard.js');
+ const win=new EventTarget(), onReplacing=jest.fn(), onReplaced=jest.fn();
+ const off=installCrossTabDatasetGuard({win,onReplacing,onReplaced});
+ const signal=reason=>win.dispatchEvent(Object.assign(new Event('storage'),{key:DATASET_REPLACED_LS_KEY,newValue:JSON.stringify({at:1,tab:'other-tab',nonce:'n',reason})}));
+ try{
+  signal('replace-in-progress');expect(onReplacing).toHaveBeenCalledTimes(1);expect(onReplaced).not.toHaveBeenCalled();
+  signal('full-replace');expect(onReplaced).toHaveBeenCalledTimes(1);
+ }finally{off();}
+});
