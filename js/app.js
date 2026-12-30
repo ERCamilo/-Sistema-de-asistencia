@@ -4,7 +4,7 @@ import { downloadFirestoreTracking, firestoreTracker } from './modules/services/
 import { startAppUpdates } from './modules/ui/AppUpdates.js';
 import { readPayrollClosuresForBackup, payrollClosureRestoreOptions } from './modules/features/payroll/PayrollClosureBackup.js';
 import { captureBackupDatasetRead, beginFullImportIsolation, endFullImportIsolation, resumeSuspendedSaveOptions, beginLocalDataWipe, isLocalDataWipeInProgress, stampDatasetEpochOptions } from './modules/services/PersistenceService.js';
-import { installCrossTabDatasetGuard } from './modules/services/CrossTabDatasetGuard.js';
+import { installCrossTabDatasetGuard, readDatasetReplacement, isFencedReplacement } from './modules/services/CrossTabDatasetGuard.js';
 import FirebaseService from './modules/services/FirebaseService.js';
 import { saveApplicationData, saveToIndexedDB, loadApplicationData, validateDataIntegrity, prepareDataForNewAccount, createAutoBackup, restoreAutoBackup, sanitizePositions, purgeMergedPositionsFromLocalStore, loadDemoDataIntoDB, drainMainSyncOutboxUntilEmpty, retryFailedCloudSync, ensureAttendanceRange } from './modules/services/PersistenceService.js';
 import { hydrateApplicationAndInitializeWeather } from './modules/core/StartupOrchestrator.js';
@@ -6953,20 +6953,43 @@ let _detachedDecisionPending = false;
 // M2 (dos pestañas): si otra pestaña reemplazó el dataset o ya resolvió la
 // restauración desconectada, esta pestaña tiene en memoria datos anteriores.
 // Se bloquean los guardados implícitos (también el pagehide) y se recarga.
+let _staleTabReloadTimer = null;
+let _staleTabReloading = false;
 function reloadStaleTab(message) {
     beginLocalDataWipe();
+    // Storage events are asynchronous; the shared fence can already exist
+    // before onReplacing arrives, or change after this timer was scheduled.
+    const replacementBlocksReload = () => {
+        const raw = readDatasetReplacement();
+        return raw === undefined || isFencedReplacement(raw);
+    };
+    const waitForReplacement = () => {
+        if (_staleTabReloadTimer !== null) clearTimeout(_staleTabReloadTimer);
+        _staleTabReloadTimer = null;
+        try { showNotification('Se están reemplazando los datos en otra pestaña. Espera a que termine o reintenta allí si falló.', 'info'); } catch (_) { /* noop */ }
+    };
+    if (replacementBlocksReload()) {
+        waitForReplacement();
+        return;
+    }
+    if (_staleTabReloadTimer !== null || _staleTabReloading) return;
     try { showNotification(message, 'info'); } catch (_) { /* noop */ }
-    setTimeout(() => location.reload(), 50);
+    _staleTabReloadTimer = setTimeout(() => {
+        _staleTabReloadTimer = null;
+        if (replacementBlocksReload()) {
+            waitForReplacement();
+            return;
+        }
+        _staleTabReloading = true;
+        location.reload();
+    }, 50);
 }
 if (typeof window !== 'undefined') {
     installCrossTabDatasetGuard({
         onReplaced: () => reloadStaleTab('Los datos se restauraron en otra pestaña. Recargando esta…'),
-        onReplacing: () => {
-            // Do not reload into a partially wiped dataset; the completion
-            // marker will reload this tab once the durable writes finish.
-            beginLocalDataWipe();
-            showNotification('Se están reemplazando los datos en otra pestaña. Espera a que termine o reintenta allí si falló.', 'info');
-        },
+        // The callback may itself be late: re-read the current marker and
+        // cancel any scheduled reload while shared replacement is fenced.
+        onReplacing: () => reloadStaleTab('Los datos se restauraron en otra pestaña. Recargando esta…'),
         detachedKey: DETACHED_RESTORE_LS_KEY,
         isDetachedDecisionPending: () => _detachedDecisionPending,
         onDetachedDecidedElsewhere: () => reloadStaleTab('La restauración ya se resolvió en otra pestaña. Recargando esta…')
