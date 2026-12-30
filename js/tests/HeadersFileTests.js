@@ -153,6 +153,8 @@ testRunner.addSuite("Security headers — Content-Security-Policy", {
 
     "permite el espejo de caja chica en Supabase y el beacon de analytics"() {
         const csp = readEnforcingCsp();
+        testRunner.assert(/img-src[^;]*https:\/\/\*\.supabase\.co/i.test(csp),
+            'img-src debe permitir las previsualizaciones firmadas de comprobantes (*.supabase.co)');
         testRunner.assert(/connect-src[^;]*supabase\.co/i.test(csp),
             'connect-src debe permitir el mirror de caja chica (*.supabase.co)');
         testRunner.assert(/script-src[^;]*static\.cloudflareinsights\.com/i.test(csp),
