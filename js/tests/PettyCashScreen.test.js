@@ -147,8 +147,9 @@ describe('movementCardHTML', () => {
     const card = (it, opts = {}) => { document.body.innerHTML = movementCardHTML(it, { cerrada: false, selected: false, ...opts }); return document.querySelector('[data-pcn-card]'); };
     test('comercio, fecha dd-mm-aaaa, categoría, monto y estado', () => {
         const c = card(item(gasto(), 'leida'));
-        expect(c.dataset.appFn).toBe('pcOpenMovement');
-        expect(c.dataset.arg).toBe('g1');
+        const openBtn = c.querySelector('[data-app-fn="pcOpenMovement"]');
+        expect(openBtn).not.toBeNull();
+        expect(openBtn.dataset.arg).toBe('g1');
         expect(c.textContent).toContain('Ferretería El Maestro');
         expect(c.textContent).toContain('12-10-2026');
         expect(c.textContent).toContain('Materiales');
@@ -156,8 +157,8 @@ describe('movementCardHTML', () => {
         expect(c.querySelector('[data-pcn-state]').textContent).toContain('Leída');
     });
     test('sin subir a la nube: aviso en ámbar', () => {
-        expect(card(item(gasto({ receiptStatus: 'pending-upload' }))).textContent).toContain('Sin subir');
-        expect(card(item(gasto())).textContent).not.toContain('Sin subir');
+        expect(card(item(gasto({ receiptStatus: 'pending-upload' }))).textContent).toContain('Por subir');
+        expect(card(item(gasto())).textContent).not.toContain('Por subir');
     });
     test('la reposición suma y no lleva estado', () => {
         const c = card(item({ id: 'r1', type: 'reposicion', recordNumber: 2, amount: 5000, date: '2026-10-05' }, 'reposicion'));
