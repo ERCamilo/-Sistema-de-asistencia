@@ -62,9 +62,9 @@ export function fitEditorScreen({ doc = document, win = window } = {}) {
     const el = doc.querySelector('[data-pcn-screen]');
     if (!el) return false;
     const wide = typeof win.matchMedia === 'function' && win.matchMedia('(min-width: 960px)').matches;
-    if (!wide || el.dataset.editing !== 'true') { el.style.height = ''; return false; }
+    if (!wide) { el.style.height = ''; return false; }
     // Distancia al borde superior de la ventana cuando la página está arriba del todo.
     const top = el.getBoundingClientRect().top + (win.scrollY || 0);
-    el.style.height = `${Math.max(420, Math.round(win.innerHeight - top - 12))}px`;
+    el.style.height = `${Math.max(460, Math.round(win.innerHeight - top - 12))}px`;
     return true;
 }
