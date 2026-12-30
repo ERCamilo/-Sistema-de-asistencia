@@ -1,6 +1,14 @@
 {
-  "version": "1.7.241",
+  "version": "1.7.256",
   "changelog": [
+    {
+      "version": "1.7.256",
+      "date": "2026-12-30",
+      "title": "Respaldo completo de asistencia histórica",
+      "items": [
+        "Los respaldos manuales y el menú Exportar datos incluyen las jornadas antiguas que siguen guardadas localmente aunque no estén cargadas en pantalla. Conservan las ediciones más recientes, las marcas eliminadas, las obras y los conteos reales; si no se puede leer la asistencia completa no se descarga un respaldo presentado como completo."
+      ]
+    },
     {
       "version": "1.7.241",
       "date": "2026-12-27",
@@ -920,16 +928,6 @@
         "Aplica a todos el máximo que permite su sueldo disponible o un cobro recomendado de hasta el 30 %, sin dejar sueldos negativos por estos cobros.",
         "Los cobros respetan la obra y el líder seleccionados, cubren cuotas pendientes y conservan la deuda que no se puede cobrar.",
         "Los avisos con SVG muestran cuántos empleados siguen con deuda y cuántos quedan con el sueldo en cero después del cobro."
-      ]
-    },
-    {
-      "version": "1.7.106",
-      "date": "2026-10-24",
-      "title": "Selector móvil y descuentos sincronizados",
-      "items": [
-        "Selecciona empleados sin filas recortadas y conserva visibles el buscador y los botones, también en pantallas bajas.",
-        "Reconoce con iconos y avisos breves los saldos insuficientes, los pagos pausados y el personal fuera de nómina.",
-        "El monto y el porcentaje se sincronizan al elegir Todo, Solo interés, escribir una cantidad o mover una barra más compacta; el descuento se actualiza al soltarla."
       ]
     }
   ]

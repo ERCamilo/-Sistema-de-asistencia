@@ -6196,6 +6196,8 @@ window.downloadBackupNow = async function (options = {}) {
     try {
         const buildSnapshot = () => buildUnifiedBackupSnapshot({
             state,
+            readAttendanceRecords: () => indexedDBService.getAll('attendance'),
+            readMemoryAttendance: () => state.attendance,
             readPayrollClosures: () => readPayrollClosuresForBackup(indexedDBService),
             readPettyCash: () => PettyCashStore.loadLocal(),
             sanitizePettyCash: sanitizePettyCashForSnapshot,
@@ -6531,7 +6533,7 @@ async function maybeAttachProjectBackup(exportData) {
         employees: state.employees,
         positions: state.positions,
         leaders: state.leaders,
-        attendance: state.attendance,
+        attendance: exportData.data.attendance,
         projects: projectsForBackup,
         projectPayrollConfigs: configsForBackup,
         defaultProjectId: defaultId,
@@ -6658,6 +6660,8 @@ window.exportData = async function (options = {}) {
                 tempAssignments: state.tempAssignments || [],
                 dayHoursConfig: state.dayHoursConfig || {}
             },
+            readAttendanceRecords: () => indexedDBService.getAll('attendance'),
+            readMemoryAttendance: () => state.attendance,
             readPayrollClosures: () => readPayrollClosuresForBackup(indexedDBService),
             // 💵 M3: lee la verdad durable de pettyCash desde PettyCashStore (no de state.pettyCash)
             readPettyCash: () => PettyCashStore.loadLocal(),

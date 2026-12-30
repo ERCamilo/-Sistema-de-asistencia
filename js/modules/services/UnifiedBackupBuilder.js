@@ -19,6 +19,7 @@
  */
 
 import { gzipBytes, supportsGzipCodec } from './SnapshotCodec.js';
+import { mergeAttendanceRecords } from '../features/attendance/AttendanceMerge.js';
 import { encodePortableBackup } from './PortableBackupCodec.js';
 
 export const UNIFIED_BACKUP_VERSION = '1.0.0';
@@ -98,6 +99,30 @@ function getErrorMessage(error) {
     if (!error) return 'Error desconocido';
     if (typeof error === 'string') return error;
     return error.message || String(error);
+}
+
+/** Combine durable history with current edits without reloading the UI.
+ * Both stores use one identity (employee/date) per record. Conflicting explicit
+ * project owners cannot be represented safely in a single portable key.
+ */
+function mergeBackupAttendance(memory, records) {
+    if (!Array.isArray(records)) throw new Error('Respuesta inválida al leer la asistencia local.');
+    const entries = new Map();
+    for (const record of records) {
+        if (!record || typeof record !== 'object' || typeof record.key !== 'string'
+            || !record.key.trim() || Object.hasOwn(Object.prototype, record.key) || entries.has(record.key)) {
+            throw new Error('Identidad inválida o duplicada en la asistencia local.');
+        }
+        const { key, recoveryProtected, lastAccessed, ...data } = record;
+        const current = memory[key];
+        if (current?.projectId && data.projectId && current.projectId !== data.projectId) {
+            throw new Error('Una jornada local tiene relaciones de obra contradictorias: ' + key);
+        }
+        entries.set(key, data);
+    }
+    // Same merge as attendance sync: timestamps resolve edits/tombstones and
+    // equal timestamps keep the memory record. Notes keep their own revision.
+    return mergeAttendanceRecords(memory, Object.fromEntries(entries));
 }
 
 function countAttendance(attendance) {
@@ -312,6 +337,8 @@ export async function resolvePettyCashBackupChoice({
  *
  * @param {object} options
  * @param {object} options.state - Estado en memoria (`settings`, `positions`, `employees`, `leaders`, `attendance`, `tempAssignments`, `dayHoursConfig`).
+ * @param {() => Promise<Array>} [options.readAttendanceRecords] - Lector durable completo de attendance (sin filtro de fecha/obra).
+ * @param {() => object} [options.readMemoryAttendance] - Asistencia viva tras las lecturas asíncronas.
  * @param {() => Promise<Array>} options.readPayrollClosures - Lector durable de cierres de nómina.
  * @param {() => Promise<object|null>} [options.readPettyCash] - Lector durable de caja chica.
  * @param {(snapshot: object) => object|null} [options.sanitizePettyCash] - Saneador opcional de caja chica.
@@ -325,6 +352,8 @@ export async function resolvePettyCashBackupChoice({
 export async function buildUnifiedBackupSnapshot({
     state = {},
     readPayrollClosures,
+    readAttendanceRecords = null,
+    readMemoryAttendance = null,
     readPettyCash = null,
     sanitizePettyCash = (v) => v,
     attachPettyCashCoverage = null,
@@ -364,6 +393,17 @@ export async function buildUnifiedBackupSnapshot({
         }
     }
 
+    let attendance = state?.attendance && typeof state.attendance === 'object' ? state.attendance : {};
+    if (typeof readAttendanceRecords === 'function') {
+        try {
+            const records = await readAttendanceRecords();
+            attendance = mergeBackupAttendance(readMemoryAttendance?.() || attendance, records);
+        } catch (error) {
+            failures.push({ store: 'attendance', message: getErrorMessage(error) });
+            warnings.push('attendance-read-failed');
+        }
+    }
+
     const settings = state?.settings && typeof state.settings === 'object' ? state.settings : {};
     const exportData = {
         version: UNIFIED_BACKUP_VERSION,
@@ -375,7 +415,7 @@ export async function buildUnifiedBackupSnapshot({
             positions: Array.isArray(state?.positions) ? state.positions : [],
             employees: Array.isArray(state?.employees) ? state.employees : [],
             leaders: Array.isArray(state?.leaders) ? state.leaders : [],
-            attendance: state?.attendance && typeof state.attendance === 'object' ? state.attendance : {},
+            attendance,
             tempAssignments: Array.isArray(state?.tempAssignments) ? state.tempAssignments : [],
             dayHoursConfig: state?.dayHoursConfig && typeof state.dayHoursConfig === 'object' ? state.dayHoursConfig : {},
             ...(pettyCashBackup ? { pettyCash: pettyCashBackup } : {})
