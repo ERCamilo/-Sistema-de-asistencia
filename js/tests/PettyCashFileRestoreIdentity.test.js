@@ -1,6 +1,7 @@
 import 'fake-indexeddb/auto';
 import { IndexedDBService } from 'actual/services/IndexedDBService.js';
 import mockedDB from '../modules/services/IndexedDBService.js';
+import { allocatePettyCashRecordNumber } from '../modules/features/pettycash/PettyCashRecordNumber.js';
 import { PettyCashStore } from '../modules/features/pettycash/PettyCashStore.js';
 import { bindAuthOwner, pauseOwner, resumeForOwner } from '../modules/services/OutboxOwner.js';
 import { claimLocalOwnership, clearLocalOwnership } from '../modules/services/LocalDataOwner.js';
@@ -310,5 +311,34 @@ describe('final review: stable ownership and protected project registers', () =>
             const queue = await db.getAll('pettyCashOutbox');
             expect(queue.find(entry => entry.col === 'projects')).toMatchObject({ ownerUid: 'A', source: 'backup-replace', data: record });
         } finally { auth.currentUser = previous; }
+    });
+});
+
+describe('FILE preserves actual receipt sequence', () => {
+    test.each(['none', 'merge', 'replace'])('%s keeps the high-water mark in durable project and queue', async mode => {
+        const { auth } = require('../modules/data/firebase.js');
+        const previous = auth.currentUser;
+        auth.currentUser = { uid: 'A' };
+        try {
+            await db.update('pettyCashProjects', { id: 'project', name: 'Local', lastMovementRecordNumber: 82, nextRecordNumber: 90, officialProjectId: 'PRJ-real', updatedAt: 100 });
+            const payload = { ...incoming, projects: [{ id: 'project', name: 'Backup', lastMovementRecordNumber: 5, nextRecordNumber: 3, updatedAt: 200 }] };
+            await save(PettyCashStore.prepareLocalRestore(payload, { cloudMode: mode }));
+            const record = await db.get('pettyCashProjects', 'project');
+            expect(record).toMatchObject({ lastMovementRecordNumber: 82, nextRecordNumber: 90, officialProjectId: 'PRJ-real' });
+            const queue = await db.getAll('pettyCashOutbox');
+            if (mode === 'none') expect(queue).toEqual([]);
+            else expect(queue.find(entry => entry.col === 'projects').data).toEqual(record);
+            expect(allocatePettyCashRecordNumber(record, [])).toBe(83);
+        } finally { auth.currentUser = previous; }
+    });
+    test.each([undefined, -1, 1.5, 'invalid', 0])('invalid incoming counter %s cannot lower valid mark', async counter => {
+        await db.update('pettyCashProjects', { id: 'project', lastMovementRecordNumber: 82, updatedAt: 100 });
+        await save(PettyCashStore.prepareLocalRestore({ ...incoming, projects: [{ id: 'project', lastMovementRecordNumber: counter, updatedAt: 200 }] }));
+        expect((await db.get('pettyCashProjects', 'project')).lastMovementRecordNumber).toBe(82);
+    });
+    test('newer valid counter survives the older local mark', async () => {
+        await db.update('pettyCashProjects', { id: 'project', lastMovementRecordNumber: 82, updatedAt: 100 });
+        await save(PettyCashStore.prepareLocalRestore({ ...incoming, projects: [{ id: 'project', lastMovementRecordNumber: 100, updatedAt: 200 }] }));
+        expect((await db.get('pettyCashProjects', 'project')).lastMovementRecordNumber).toBe(100);
     });
 });

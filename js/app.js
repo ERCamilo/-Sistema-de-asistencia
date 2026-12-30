@@ -6858,7 +6858,14 @@ async function applyBackupData(importedData, { pettyCashCloud = 'none', onProjec
 
         return true;
     } catch (error) {
-        const stillCurrent = !pettyCashRestore || pettyCashRestore.isCurrent();
+        const stillCurrent = !pettyCashRestore || pettyCashRestore.isLocalDatasetCurrent();
+        if (!durableCommitted && previous && !stillCurrent) {
+            // The prior memory may belong to a different dataset now.
+            // Block implicit saves before releasing the isolation, including
+            // the pagehide flush during reload. An already-active wipe or
+            // inter-tab replacement owns its own reload/completion.
+            if (!isLocalDataWipeInProgress()) reloadStaleTab('Los datos o la cuenta cambiaron durante la restauración. Recargando los datos guardados…');
+        }
         if (!durableCommitted && previous && stillCurrent) {
             stateManager.batchSetState(() => Object.assign(stateManager.getState(), previous));
             invalidateAllStats();

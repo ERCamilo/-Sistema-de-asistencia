@@ -31,6 +31,7 @@ export function captureLocalRestoreIdentity() {
     const uid = session?.() ?? null;
     const logout = explicitLogout;
     const token = datasetReplacementToken();
+    const revision = getLocalOwnerRevision();
     // The app binds its dataset at startup. Use the same revision and ready
     // replacement fence as portable exports, including signed-out tabs.
     // The unbound service can be used directly for local-only transactions;
@@ -38,12 +39,21 @@ export function captureLocalRestoreIdentity() {
     const validDataset = session ? captureBackupDatasetGeneration()
         : () => token === null || isDatasetReplacementReady(token);
     const ownedSession = uid === null || (uid === owner && uid === localOwner);
-    const isCurrent = () => ownedSession && validDataset() && generation === datasetGeneration && owner === datasetUid
-        && localOwner === getLocalOwnerUid() && session === readSession
-        && uid === (readSession?.() ?? null) && logout === explicitLogout
-        && token !== undefined && datasetReplacementToken() === token;
+    // Session interruption alone must abort the FILE transaction, but it
+    // does not necessarily replace the local dataset. Separate continuity
+    // of the prior memory from authorization to continue the transaction.
+    const isLocalDatasetCurrent = () => ownedSession && generation === datasetGeneration && owner === datasetUid
+        && localOwner === getLocalOwnerUid() && session === readSession && logout === explicitLogout
+        && revision === getLocalOwnerRevision()
+        && token !== undefined && datasetReplacementToken() === token
+        && (!session || (owner === localOwner && !!revision && revision === datasetOwnerRevision
+            && isDatasetReplacementReady(token) && token === datasetReplacement
+            && (!(readSession?.() ?? null) || readSession() === owner)))
+        && (session || token === null || isDatasetReplacementReady(token));
+    const isCurrent = () => isLocalDatasetCurrent() && validDataset() && uid === (readSession?.() ?? null);
     return {
         isCurrent,
+        isLocalDatasetCurrent,
         subscribe(onStale) {
             const check = () => { if (!isCurrent()) onStale(); };
             const storageChanged = event => {

@@ -124,6 +124,12 @@ function preserveProjectRegisters(localProject, incomingProject) {
     const localCounter = Number(localProject.nextRecordNumber) || 0;
     const incomingCounter = Number(incomingProject.nextRecordNumber) || 0;
     if (localCounter > incomingCounter) next = { ...next, nextRecordNumber: localCounter };
+    // The active receipt allocator uses lastMovementRecordNumber, not the
+    // legacy nextRecordNumber. Match its positive-integer validity rule.
+    const validCounter = value => Number.isInteger(Number(value)) && Number(value) > 0 ? Number(value) : 0;
+    const localLast = validCounter(localProject.lastMovementRecordNumber);
+    const incomingLast = validCounter(incomingProject.lastMovementRecordNumber);
+    if (localLast > incomingLast) next = { ...next, lastMovementRecordNumber: localLast };
     const localLink = normalizeOfficialProjectId(localProject?.officialProjectId);
     const incomingLink = normalizeOfficialProjectId(incomingProject?.officialProjectId);
     if (localLink && !incomingLink) next = { ...next, officialProjectId: localLink };
@@ -681,6 +687,7 @@ export const PettyCashStore = {
         return {
             data: pettyCash,
             isCurrent: () => identity.isCurrent() && isDatasetCurrent() && (!queue || cashSessionActive(expectedUid)),
+            isLocalDatasetCurrent: () => identity.isLocalDatasetCurrent() && isDatasetCurrent(),
             subscribe: identity.subscribe,
             canEnqueue: () => identity.isCurrent() && cashSessionActive(expectedUid),
             queueForCollection: queue ? (col, records, pending) => mergeFileCashQueue(
