@@ -3,7 +3,7 @@ import { openFirebaseDiagnostics } from './modules/features/diagnostics/Firebase
 import { downloadFirestoreTracking, firestoreTracker } from './modules/services/diagnostics/FirestoreTracking.js';
 import { startAppUpdates } from './modules/ui/AppUpdates.js';
 import { readPayrollClosuresForBackup, payrollClosureRestoreOptions } from './modules/features/payroll/PayrollClosureBackup.js';
-import { beginFullImportIsolation, endFullImportIsolation, resumeSuspendedSaveOptions, beginLocalDataWipe, isLocalDataWipeInProgress } from './modules/services/PersistenceService.js';
+import { captureBackupDatasetRead, beginFullImportIsolation, endFullImportIsolation, resumeSuspendedSaveOptions, beginLocalDataWipe, isLocalDataWipeInProgress } from './modules/services/PersistenceService.js';
 import { installCrossTabDatasetGuard } from './modules/services/CrossTabDatasetGuard.js';
 import FirebaseService from './modules/services/FirebaseService.js';
 import { saveApplicationData, saveToIndexedDB, loadApplicationData, validateDataIntegrity, prepareDataForNewAccount, createAutoBackup, restoreAutoBackup, sanitizePositions, purgeMergedPositionsFromLocalStore, loadDemoDataIntoDB, drainMainSyncOutboxUntilEmpty, retryFailedCloudSync, ensureAttendanceRange } from './modules/services/PersistenceService.js';
@@ -86,6 +86,7 @@ import { sanitizeExportConfig } from './modules/services/ExportConfigSanitizer.j
 import { buildProjectBackupManifest, diagnoseProjectBackup } from './modules/services/ProjectBackupManifest.js';
 import {
     buildUnifiedBackupSnapshot,
+    registerBackupBlobGuard,
     formatUnifiedBackupFilename,
     createBackupBlob,
     evaluatePettyCashExportWarning,
@@ -795,11 +796,14 @@ window.App.Sync = {
         // ese caso; si corre (reload bloqueado), el mensaje debe ser honesto.
         const msgByReason = {
             'no-cloud-data': 'ℹ️ No se encontraron datos en la nube',
-            'apply-failed': '⚠️ Los datos locales se borraron pero el reemplazo no terminó. Recarga la página para descargar la nube.',
+            'dataset-lock-unavailable': 'Este navegador no pudo asegurar el reemplazo entre pestañas. Actualízalo o usa otro navegador; no se borró nada.',
+            'dataset-replacement-busy': 'Otra pestaña está reemplazando los datos. Espera a que termine y vuelve a intentarlo; no se borró nada.',
+            'dataset-marker-failed': 'No se pudo asegurar el reemplazo entre pestañas. Libera espacio o cierra otras pestañas y vuelve a intentarlo; no se borró nada.',
+            'apply-failed': '⚠️ Los datos locales se borraron pero el reemplazo no terminó. Recarga la página y reintenta Descargar y Reemplazar antes de crear un respaldo.',
             // R2-2: en wipe-failed el borrado parcial YA corrió (la clave
             // principal de localStorage puede estar borrada), pero el state en
             // memoria sigue intacto y el guardado quedó reactivado.
-            'wipe-failed': '⚠️ No se pudo preparar el dispositivo — no se aplicó nada de la nube. Tus datos siguen cargados y se re-guardan ahora.'
+            'wipe-failed': '⚠️ No se pudo preparar el dispositivo — no se aplicó nada de la nube. Tus datos siguen cargados y se re-guardan ahora. Reintenta Descargar y Reemplazar antes de crear un respaldo.'
         };
         const msg = msgByReason[result.reason]
             || '❌ No se pudo descargar de la nube. Tus datos locales quedaron intactos.';
@@ -6194,10 +6198,16 @@ window.updateInstallPWAButton = function () {
 
 window.downloadBackupNow = async function (options = {}) {
     try {
+        const assertCurrent = captureBackupDatasetRead();
+        assertCurrent();
         const buildSnapshot = () => buildUnifiedBackupSnapshot({
             state,
+            assertCurrent,
+            readAttendanceRecords: () => indexedDBService.getAll('attendance'),
+            readMemoryState: () => state,
             readPayrollClosures: () => readPayrollClosuresForBackup(indexedDBService),
-            readPettyCash: () => PettyCashStore.loadLocal(),
+            readPettyCash: () => PettyCashStore.loadLocal({ strict: true }),
+            readPettyCashCoverage: readPettyCashBackupCoverage,
             sanitizePettyCash: sanitizePettyCashForSnapshot,
             attachPettyCashCoverage: attachPettyCashBackupCoverage,
             attachProjectBackup: maybeAttachProjectBackup,
@@ -6215,6 +6225,7 @@ window.downloadBackupNow = async function (options = {}) {
                 else Notification.info?.(msg);
             }
         });
+        assertCurrent();
         if (!resolved.ok) return;
 
         const shouldCompress = typeof options?.compress === 'boolean'
@@ -6224,6 +6235,7 @@ window.downloadBackupNow = async function (options = {}) {
             compress: shouldCompress,
             deduplicateFingerprints: prefersDeduplicatedBackup()
         });
+        assertCurrent();
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
 
@@ -6246,7 +6258,7 @@ window.downloadBackupNow = async function (options = {}) {
         debug.log('💾 Backup manual creado');
     } catch (error) {
         debug.error('❌ Error creando backup:', error);
-        const message = error instanceof BackupIncompleteError
+        const message = error instanceof BackupIncompleteError || error?.code === 'BACKUP_DATASET_CHANGED'
             ? `❌ ${error.message}`
             : '❌ Error al crear backup';
         Notification.error(message);
@@ -6528,10 +6540,10 @@ async function maybeAttachProjectBackup(exportData) {
     try { defaultId = localStorage.getItem('asistencia_default_project_id'); } catch (_) { /* stay null */ }
     try { activeId = localStorage.getItem('asistencia_active_project_id'); } catch (_) { /* stay null */ }
     const manifest = buildProjectBackupManifest({
-        employees: state.employees,
-        positions: state.positions,
-        leaders: state.leaders,
-        attendance: state.attendance,
+        employees: exportData.data.employees,
+        positions: exportData.data.positions,
+        leaders: exportData.data.leaders,
+        attendance: exportData.data.attendance,
         projects: projectsForBackup,
         projectPayrollConfigs: configsForBackup,
         defaultProjectId: defaultId,
@@ -6543,10 +6555,7 @@ async function maybeAttachProjectBackup(exportData) {
     exportData.data.projectBackup = manifest;
 }
 
-function attachPettyCashBackupCoverage(exportData, pettyCashBackup) {
-    const coverage = typeof window.getPettyCashBackupCoverage === 'function'
-        ? window.getPettyCashBackupCoverage()
-        : null;
+function attachPettyCashBackupCoverage(exportData, pettyCashBackup, coverage) {
     if (!pettyCashBackup || !coverage) return;
     exportData.data.pettyCashCoverage = coverage;
     if (auth?.currentUser && coverage.mode === 'partial-remote') {
@@ -6554,6 +6563,12 @@ function attachPettyCashBackupCoverage(exportData, pettyCashBackup) {
     } else if (auth?.currentUser && coverage.mode !== 'verified-complete') {
         showNotification('⚠️ Respaldo con copia local de Caja Chica (abre Caja Chica para verificar la nube).', 'warning');
     }
+}
+
+function readPettyCashBackupCoverage() {
+    return typeof window.getPettyCashBackupCoverage === 'function'
+        ? window.getPettyCashBackupCoverage()
+        : { mode: 'local-only', uid: auth?.currentUser?.uid || null };
 }
 
 function showPettyCashBackupChoiceModal(warning, { canSync = false } = {}, partialLabel = 'Exportar copia parcial') {
@@ -6647,20 +6662,17 @@ async function resolvePettyCashBeforeBackup(initialSnapshot, buildSnapshot, {
 
 window.exportData = async function (options = {}) {
     try {
+        const assertCurrent = captureBackupDatasetRead();
+        assertCurrent();
         const buildSnapshot = () => buildUnifiedBackupSnapshot({
             // Contrato base: settings: state.settings, pettyCash y delega superficie Multiobra al helper.
-            state: {
-                settings: state.settings,
-                positions: state.positions,
-                employees: state.employees,
-                leaders: state.leaders,
-                attendance: state.attendance,
-                tempAssignments: state.tempAssignments || [],
-                dayHoursConfig: state.dayHoursConfig || {}
-            },
+            assertCurrent,
+            readAttendanceRecords: () => indexedDBService.getAll('attendance'),
+            readMemoryState: () => state,
             readPayrollClosures: () => readPayrollClosuresForBackup(indexedDBService),
             // 💵 M3: lee la verdad durable de pettyCash desde PettyCashStore (no de state.pettyCash)
-            readPettyCash: () => PettyCashStore.loadLocal(),
+            readPettyCash: () => PettyCashStore.loadLocal({ strict: true }),
+            readPettyCashCoverage: readPettyCashBackupCoverage,
             sanitizePettyCash: sanitizePettyCashForSnapshot,
             attachPettyCashCoverage: attachPettyCashBackupCoverage,
             // F1.9 S1: superficie project-aware aditiva, solo ON (helper retorna sin claves si OFF).
@@ -6676,6 +6688,7 @@ window.exportData = async function (options = {}) {
             partialLabel: 'Exportar copia parcial',
             notify: showNotification
         });
+        assertCurrent();
         if (!resolved.ok) return;
 
         // Crear blob (.json.gz por defecto, o .json si el switch de compatibilidad está activo)
@@ -6686,6 +6699,7 @@ window.exportData = async function (options = {}) {
             compress: shouldCompress,
             deduplicateFingerprints: prefersDeduplicatedBackup()
         });
+        assertCurrent();
 
         // Generar nombre de archivo
         const filename = formatUnifiedBackupFilename({
@@ -6697,6 +6711,7 @@ window.exportData = async function (options = {}) {
             deduplicated
         });
 
+        registerBackupBlobGuard(blob, assertCurrent);
         // Mostrar menú de exportar
         showExportMenu({
             filename: filename,
@@ -6707,7 +6722,7 @@ window.exportData = async function (options = {}) {
 
     } catch (error) {
         console.error('Error exportando datos:', error);
-        const message = error instanceof BackupIncompleteError
+        const message = error instanceof BackupIncompleteError || error?.code === 'BACKUP_DATASET_CHANGED'
             ? `❌ ${error.message}`
             : '❌ Error al exportar datos';
         showNotification(message, 'error');
@@ -6930,6 +6945,12 @@ function reloadStaleTab(message) {
 if (typeof window !== 'undefined') {
     installCrossTabDatasetGuard({
         onReplaced: () => reloadStaleTab('Los datos se restauraron en otra pestaña. Recargando esta…'),
+        onReplacing: () => {
+            // Do not reload into a partially wiped dataset; the completion
+            // marker will reload this tab once the durable writes finish.
+            beginLocalDataWipe();
+            showNotification('Se están reemplazando los datos en otra pestaña. Espera a que termine o reintenta allí si falló.', 'info');
+        },
         detachedKey: DETACHED_RESTORE_LS_KEY,
         isDetachedDecisionPending: () => _detachedDecisionPending,
         onDetachedDecidedElsewhere: () => reloadStaleTab('La restauración ya se resolvió en otra pestaña. Recargando esta…')

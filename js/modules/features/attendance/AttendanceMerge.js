@@ -30,9 +30,8 @@ import { effectiveProjectId, peekEntityScope } from '../projects/EntityProjectSc
 import { readNoteCard } from '../notes/NoteCardState.js';
 import { NOTES_CARD_BACKGROUND_ENABLED } from '../notes/NotesCenterRollout.js';
 
-export function mergeAttendanceRecords(local, incoming) {
+export function mergeAttendanceRecords(local, incoming, scope = peekEntityScope()) {
     const merged = { ...(local || {}) };
-    const scope = peekEntityScope();
 
     for (const [key, incomingRecord] of Object.entries(incoming || {})) {
         const localRecord = merged[key];

@@ -1,9 +1,12 @@
-import { getLocalOwnerUid } from './LocalDataOwner.js';
+import { getLocalOwnerUid, getLocalOwnerRevision, ensureLocalOwnerRevision } from './LocalDataOwner.js';
+import { readDatasetReplacement, ensureDatasetReplacement, isDatasetReplacementReady } from './CrossTabDatasetGuard.js';
 
 // La identidad de los datos de esta pestaña queda fijada hasta validar otro login.
 // Leer localStorage para reasignarla en cada escritura mezclaría pestañas.
 let readSession;
 let datasetUid = null;
+let datasetOwnerRevision = null;
+let datasetReplacement;
 let admitted = null;
 let interrupted = null;
 let explicitLogout = false;
@@ -16,6 +19,23 @@ export function captureOutboxDataset() {
     return () => generation === datasetGeneration && owner === datasetUid
         && (!readSession || (!!owner && owner === getLocalOwnerUid() && !explicitLogout
             && (!readSession() || readSession() === owner)));
+}
+
+/** Read-only backup identity. Stable signed-out datasets remain exportable. */
+export function captureBackupDatasetGeneration() {
+    const generation = datasetGeneration;
+    const owner = datasetUid;
+    const uid = readSession?.() || null;
+    const localOwner = getLocalOwnerUid();
+    const revision = getLocalOwnerRevision();
+    const replacement = readDatasetReplacement();
+    return () => generation === datasetGeneration && owner === datasetUid
+        && uid === (readSession?.() || null) && localOwner === getLocalOwnerUid()
+        && owner === localOwner && !!revision && revision === datasetOwnerRevision
+        && revision === getLocalOwnerRevision()
+        && isDatasetReplacementReady(replacement) && replacement === datasetReplacement
+        && replacement === readDatasetReplacement()
+        && (!uid || uid === owner);
 }
 
 export function markExplicitLogout(value) {
@@ -34,6 +54,8 @@ export function bindAuthOwner(readUid) {
     datasetGeneration++;
     readSession = readUid;
     datasetUid = getLocalOwnerUid();
+    datasetOwnerRevision = ensureLocalOwnerRevision();
+    datasetReplacement = ensureDatasetReplacement();
     admitted = null;
 }
 
@@ -49,9 +71,17 @@ export function resumeForOwner(uid) {
     if (!uid || readSession?.() !== uid || getLocalOwnerUid() !== uid) return false;
     explicitLogout = false;
     interrupted = null;
-    if (datasetUid !== uid) datasetGeneration++;
+    if (datasetUid !== uid) {
+        datasetGeneration++;
+        datasetOwnerRevision = ensureLocalOwnerRevision();
+    }
     admitted = datasetUid = uid;
     return true;
+}
+
+// Called only when this tab committed a replacement and published its token.
+export function noteBackupDatasetReplacement(token) {
+    datasetReplacement = token;
 }
 
 export function canDrainOwner() {
