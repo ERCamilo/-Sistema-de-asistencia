@@ -35,7 +35,11 @@ export function openCornerEditor({
     hint = 'Arrastra cada punto hasta una esquina de la factura.'
 } = {}) {
     current?.close();
-    const safeCorners = Array.isArray(corners) && corners.length === 4 ? corners : [[0.06, 0.06], [0.94, 0.06], [0.94, 0.94], [0.06, 0.94]];
+    const safeCorners = Array.isArray(corners)
+        && corners.length === 4
+        && corners.every((p) => Array.isArray(p) && p.length >= 2 && Number.isFinite(p[0]) && Number.isFinite(p[1]))
+        ? corners
+        : [[0.06, 0.06], [0.94, 0.06], [0.94, 0.94], [0.06, 0.94]];
     const safeTitle = String(title || 'Ajustar las esquinas de la factura');
     let quad = safeCorners.map((p) => p.slice());
     let busy = false;

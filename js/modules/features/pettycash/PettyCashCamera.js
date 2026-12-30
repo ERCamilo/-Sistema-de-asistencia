@@ -1065,12 +1065,16 @@ export function createReceiptCamera({
 
     const shoot = async () => {
         if (grabbing || confirmEditor || !root) return;
+        const capturedSession = sessionId;
         grabbing = true;
         q('[data-pcam-shutter]')?.setAttribute('aria-busy', 'true');
         // Recién se tocó para enfocar: se espera a que termine, si no la foto sale borrosa.
         const settle = P.focusAtPoint ? focusSettleLeft() : 0;
         if (settle > 0) await new Promise((resolve) => setTimeout(resolve, settle));
-        if (!root) { grabbing = false; return; }
+        if (!root || capturedSession !== sessionId) {
+            if (capturedSession === sessionId) { grabbing = false; q('[data-pcam-shutter]')?.removeAttribute('aria-busy'); }
+            return;
+        }
         vibrate(12);
         flash();
         // Factura larga: la franja para alinear en vivo sale del mismo video que
@@ -1086,27 +1090,27 @@ export function createReceiptCamera({
             grabMs = Math.round(clock() - grabStart);
         } catch (error) {
             grabFailed = true;
-            notify(`No se pudo tomar la foto (${error?.message || 'error'}). Inténtalo de nuevo.`, 'warning');
+            if (capturedSession === sessionId) notify(`No se pudo tomar la foto (${error?.message || 'error'}). Inténtalo de nuevo.`, 'warning');
             return;
         } finally {
-            if (grabFailed || long.on || !confirmMode || typeof openConfirmEditor !== 'function') {
+            if (capturedSession === sessionId && (grabFailed || long.on || !confirmMode || typeof openConfirmEditor !== 'function')) {
                 grabbing = false;
                 q('[data-pcam-shutter]')?.removeAttribute('aria-busy');
             }
         }
+        if (!root || capturedSession !== sessionId) return;
         const origin = shot?.origin || 'other';
         if (long.on) {
             notePart();
             const seen = (long.status === 'ok' || long.status === 'below') && Number.isFinite(long.yFrac);
             const hint = seen ? long.yFrac : null;
-            runSaving(async (session) => { if (session === sessionId) await shootPart(shot, videoBand, hint); });
+            runSaving(async (session) => { if (session === sessionId) await shootPart(shot, videoBand, hint); }, capturedSession);
             note('shot', { origin, grabMs, saveMs: 0, kb: 0, mime: null, long: true });
             return;
         }
         // La nitidez y la luz se miden ANTES de procesar la toma: guardarla consume la imagen.
         let quality = null;
         try { quality = assessShot(shot); } catch (_) { quality = null; }
-        const capturedSession = sessionId;
         const enqueueBlob = (blob, extra = {}) => runSaving(async (session) => {
             const saveStart = clock();
             const type = blob.type || 'image/jpeg';
@@ -1128,8 +1132,10 @@ export function createReceiptCamera({
             let confirmCanvas = null;
             let editorHandle = null;
             const releaseGrab = () => {
-                grabbing = false;
-                q('[data-pcam-shutter]')?.removeAttribute('aria-busy');
+                if (capturedSession === sessionId) {
+                    grabbing = false;
+                    q('[data-pcam-shutter]')?.removeAttribute('aria-busy');
+                }
             };
             try {
                 if (shot instanceof Blob) {

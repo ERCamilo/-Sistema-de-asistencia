@@ -796,8 +796,14 @@ function _refreshCameraQualityReadout() {
     const mEl = document.getElementById('receiptCameraCropMargin');
     if (!qEl && !mEl) return;
     const profile = cameraProfile(state.settings);
-    const qualityPct = qEl ? Number(qEl.value) : Math.round((profile.photo?.quality ?? 0.86) * 100);
-    const marginPct = mEl ? Number(mEl.value) : Math.round((profile.paperMargin ?? 0.04) * 100);
+    const rawQ = qEl ? Number(qEl.value) : NaN;
+    const rawM = mEl ? Number(mEl.value) : NaN;
+    const qualityPct = qEl && String(qEl.value).trim() !== '' && Number.isFinite(rawQ)
+        ? Math.min(96, Math.max(50, Math.round(rawQ)))
+        : Math.round((profile.photo?.quality ?? 0.86) * 100);
+    const marginPct = mEl && String(mEl.value).trim() !== '' && Number.isFinite(rawM)
+        ? Math.min(10, Math.max(1, Math.round(rawM)))
+        : Math.round((profile.paperMargin ?? 0.04) * 100);
     const qLabel = document.getElementById('camera-quality-pct');
     const mLabel = document.getElementById('camera-crop-pct');
     if (qLabel) qLabel.textContent = `${qualityPct}%`;
@@ -826,6 +832,12 @@ function _clearCameraPresetButtonsInPlace() {
     });
 }
 
+function _hasActivePresetOrSideCap() {
+    const presetKey = state.settings?.receiptCameraPreset;
+    return (typeof presetKey === 'string' && Object.hasOwn(CAMERA_PRESETS, state.settings.receiptCameraPreset))
+        || state.settings?.receiptCameraMaxLongSide != null;
+}
+
 function _handleSettingsChange(e) {
     const target = e.target;
     if (target?.matches('select[data-settings-action]')) {
@@ -838,7 +850,7 @@ function _handleSettingsChange(e) {
         if (!Number.isFinite(rawQ) || String(target.value).trim() === '') return;
         const quality = Math.min(0.96, Math.max(0.5, Math.round(rawQ) / 100));
         const patch = { receiptCameraQuality: quality, receiptCameraPreset: null };
-        if (state.settings?.receiptCameraPreset || state.settings?.receiptCameraMaxLongSide != null) {
+        if (_hasActivePresetOrSideCap()) {
             patch.receiptCameraMaxLongSide = cameraProfile(state.settings).photo.maxLongSide;
         }
         commitAutoSaveSettings(patch);
@@ -851,7 +863,7 @@ function _handleSettingsChange(e) {
         if (!Number.isFinite(rawM) || String(target.value).trim() === '') return;
         const margin = Math.min(0.1, Math.max(0.01, Math.round(rawM) / 100));
         const patch = { receiptCameraCropMargin: margin, receiptCameraPreset: null };
-        if (state.settings?.receiptCameraPreset || state.settings?.receiptCameraMaxLongSide != null) {
+        if (_hasActivePresetOrSideCap()) {
             patch.receiptCameraMaxLongSide = cameraProfile(state.settings).photo.maxLongSide;
         }
         commitAutoSaveSettings(patch);
