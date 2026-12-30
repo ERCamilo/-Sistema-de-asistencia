@@ -168,6 +168,23 @@ function receiptCamera21Card(settings = {}) {
             </div>`;
 }
 
+// Modo de captura: normal con confirmación (por defecto) o captura rápida.
+function receiptCameraConfirmCard(settings = {}) {
+    const on = settings.receiptCameraConfirm !== false;
+    return `
+            <section class="stg-card stg-test-card" aria-labelledby="receipt-camera-confirm-title">
+                <h5 id="receipt-camera-confirm-title" class="stg-test-card-heading">Confirmar antes de escanear</h5>
+                <label class="stg-switch-row ${on ? 'is-active' : ''}">
+                    <input type="checkbox" role="switch" id="receiptCameraConfirm" ${on ? 'checked' : ''}>
+                    <span class="stg-switch-copy">
+                        <strong>Pausar para revisar y recortar antes de enviar</strong>
+                        <small>Al tomar una foto, muestra las esquinas sugeridas para recortar/enderezar manualmente o retomar si quedó ilegible antes de consumir cuota de lectura. Desactívalo para usar Captura rápida (envío inmediato con recorte automático). También puedes cambiarlo directo desde la cámara.</small>
+                    </span>
+                    <span class="stg-switch-track" aria-hidden="true"><span class="stg-switch-handle"></span></span>
+                </label>
+            </section>`;
+}
+
 // Recorte automático del fondo en la cámara de facturas.
 function receiptAutoCropCard(settings = {}) {
     const on = settings.receiptAutoCrop === true;
@@ -474,6 +491,7 @@ export function SettingsTestsTab(context) {
     const cameraPanel = page('camera', `
         ${newReceiptCameraCard(state.settings)}
         ${receiptCamera21Card(state.settings)}
+        ${receiptCameraConfirmCard(state.settings)}
         ${receiptAutoCropCard(state.settings)}
         ${receiptCameraQualityCard(state.settings)}
         ${receiptStraightenCard(state.settings)}

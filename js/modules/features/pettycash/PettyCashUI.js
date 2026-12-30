@@ -16,7 +16,8 @@ import { getProjectReconciliationSnapshot } from '../projects/ProjectReconciliat
  * La migración a stores propios de IndexedDB (opción A) queda para después.
  */
 
-import { state } from '../../core/AppState.js';
+import { state, stateManager } from '../../core/AppState.js';
+import { saveApplicationData } from '../../services/PersistenceService.js';
 import icons from '../../ui/IconSystem.js';
 import { Modal } from '../../components/Modal.js';
 import { html } from '../../utils/SafeHtml.js';
@@ -31,7 +32,7 @@ import {
 } from './PettyCashCalc.js';
 import { PettyCashRepository } from '../../services/PettyCashRepository.js';
 import { cameraItemData } from './PettyCashCameraData.js';
-import { cameraProfile, receiptCameraEnabled } from './PettyCashCameraProfile.js';
+import { cameraProfile, receiptCameraEnabled, receiptCameraConfirmEnabled } from './PettyCashCameraProfile.js';
 import { PettyCashLiveSyncCoordinator, createPettyCashLiveSyncCoordinator } from '../../services/PettyCashLiveSyncCoordinator.js';
 import { createPettyCashLiveSync } from '../../services/PettyCashLiveSync.js';
 import { indexedDBService } from '../../services/IndexedDBService.js';
@@ -721,6 +722,20 @@ function receiptCamera(createReceiptCamera) {
         profile: () => cameraProfile(state.settings),
         autoCrop: () => state.settings?.receiptAutoCrop === true,
         straighten: () => state.settings?.receiptStraighten === true,
+        confirmBeforeSend: () => receiptCameraConfirmEnabled(state.settings),
+        onConfirmChange: (next) => {
+            try {
+                stateManager.batchSetState(() => {
+                    if (!state.settings) state.settings = {};
+                    state.settings.receiptCameraConfirm = !!next;
+                    state.settings.updatedAt = Date.now();
+                    state.settings._isDirty = true;
+                });
+                Promise.resolve(saveApplicationData?.()).catch((error) => console.warn('camera confirm save', error));
+            } catch (error) {
+                console.warn('camera confirm change', error);
+            }
+        },
         onFix: (id, fix) => applyReceiptFix(id, fix),
         onRescan: (id) => rereadReceipt(id),
         diag: cameraDiagnostics(),

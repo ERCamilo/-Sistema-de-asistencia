@@ -4,10 +4,10 @@
     {
       "version": "1.7.243",
       "date": "2026-12-30",
-      "title": "Presets y control manual de calidad de fotos en Ajustes",
+      "title": "Presets de calidad y confirmación antes de escanear facturas",
       "items": [
-        "Agrega en Configuración → Pruebas → Cámara de facturas la tarjeta «Calidad y recorte de fotos» con 4 presets (Máxima, Buena, Normal y Eco / Low), deslizadores manuales de compresión y margen de recorte, y aviso cuando el margen baja del 2%.",
-        "Incluye estimador en vivo de peso por foto, capacidad en 100 MB y duración aproximada en 1 GB, además del botón «?» con comparativa entre presets."
+        "Agrega en Configuración → Pruebas → Cámara de facturas la tarjeta «Calidad y recorte de fotos» con 4 presets (Máxima, Buena, Normal y Eco / Low), deslizadores manuales de compresión y margen de recorte, aviso cuando el margen baja del 2%, estimador en vivo de espacio y comparativa en «?».",
+        "Activa por defecto el modo normal «Con confirmación» antes de enviar a escanear (con cambio rápido a «Captura rápida» en la cámara y en Ajustes): permite ajustar las esquinas sugeridas, enviar sin recortar o retomar fotos ilegibles sin gastar cuota de lectura."
       ]
     },
     {

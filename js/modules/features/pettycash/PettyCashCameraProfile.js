@@ -138,3 +138,8 @@ export function cameraProfile(settings) {
 export function receiptCameraEnabled(settings) {
     return settings?.newReceiptCamera !== false;
 }
+
+/** Modo normal con confirmación antes de enviar a escanear (activo por defecto para cuidar cuota y recorte). */
+export function receiptCameraConfirmEnabled(settings) {
+    return settings?.receiptCameraConfirm !== false;
+}

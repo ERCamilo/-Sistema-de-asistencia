@@ -623,6 +623,7 @@ const AUTO_SAVE_SWITCH_IDS = new Set([
     'voiceReviewBeforeSend',
     'newReceiptCamera',
     'receiptCamera21',
+    'receiptCameraConfirm',
     'receiptAutoCrop',
     'receiptStraighten',
     'newPettyCashScreen',
