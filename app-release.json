@@ -11,6 +11,15 @@
       ]
     },
     {
+      "version": "1.7.242",
+      "date": "2026-12-30",
+      "title": "Mejoras de UX, accesibilidad y prevención de errores en Caja chica",
+      "items": [
+        "Refuerza protecciones Poka-Yoke en montos, cierre de periodo, borrado y editor de comprobantes con cambios sin guardar, además de cierre con Escape y mensajes claros con botón Reintentar si falla la carga de una foto.",
+        "Mejora accesibilidad, contraste y áreas táctiles (≥ 44px), iconos SVG, estado vacío con CTA, pista de OCR y permiso CSP en img-src para previsualizaciones de Supabase."
+      ]
+    },
+    {
       "version": "1.7.241",
       "date": "2026-12-27",
       "title": "Sincronización de main (v1.7.240) en pre-producción",
@@ -919,16 +928,6 @@
         "El cambio se guarda para la fecha editada y actualiza los cálculos de asistencia y nómina.",
         "Marca «Solo empleados seleccionados» para consultar y exportar el sueldo de una o varias personas con los filtros de líder y puestos.",
         "Para corregir un día guardado con un desglose anterior, vuelve a elegir su puesto y actualiza la vista previa de Nómina."
-      ]
-    },
-    {
-      "version": "1.7.107",
-      "date": "2026-10-24",
-      "title": "Cobros rápidos de préstamos en Nómina",
-      "items": [
-        "Aplica a todos el máximo que permite su sueldo disponible o un cobro recomendado de hasta el 30 %, sin dejar sueldos negativos por estos cobros.",
-        "Los cobros respetan la obra y el líder seleccionados, cubren cuotas pendientes y conservan la deuda que no se puede cobrar.",
-        "Los avisos con SVG muestran cuántos empleados siguen con deuda y cuántos quedan con el sueldo en cero después del cobro."
       ]
     }
   ]
