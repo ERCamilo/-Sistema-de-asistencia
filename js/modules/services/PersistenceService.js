@@ -107,11 +107,11 @@ export function stampDatasetEpochOptions(options = {}) {
     return options;
 }
 
-export function advanceDatasetEpoch(reason = 'full-replace') {
+export function advanceDatasetEpoch(reason = 'full-replace', { expectedReplacementToken } = {}) {
     _datasetEpochRef.value += 1;
     // M2: la época es por pestaña; las demás conservan en memoria el dataset
     // anterior y deben recargar antes de volver a guardarlo.
-    if (!announceDatasetReplaced(reason, { onPublished: noteBackupDatasetReplacement })) {
+    if (!announceDatasetReplaced(reason, { onPublished: noteBackupDatasetReplacement, expectedReplacementToken })) {
         // The durable commit has already happened. Do not report it as failed.
         // Its old marker was invalidated; ask the user to reload other tabs.
         try {

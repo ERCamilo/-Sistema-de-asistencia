@@ -37,8 +37,12 @@ function hasValidReplacementToken(raw) {
         && typeof info.reason === 'string' && Number.isFinite(info.at);
 }
 
+function isFencedReplacement(raw) {
+    return hasValidReplacementToken(raw) && ['replace-in-progress', 'replace-failed'].includes(parse(raw).reason);
+}
+
 export function isDatasetReplacementReady(raw) {
-    return hasValidReplacementToken(raw) && !['replace-in-progress', 'replace-failed'].includes(parse(raw).reason);
+    return hasValidReplacementToken(raw) && !isFencedReplacement(raw);
 }
 
 export function ensureDatasetReplacement() {
@@ -49,9 +53,16 @@ export function ensureDatasetReplacement() {
 }
 
 /** Anuncia a las otras pestañas que el dataset local fue reemplazado. Nunca lanza. */
-export function announceDatasetReplaced(reason = 'replace', { storage = globalThis.localStorage, now = Date.now(), onPublished } = {}) {
+export function announceDatasetReplaced(reason = 'replace', { storage = globalThis.localStorage, now = Date.now(), onPublished, expectedReplacementToken } = {}) {
     if (!storage) return false;
+    let previous;
     try {
+        previous = storage.getItem(DATASET_REPLACED_LS_KEY);
+        // Only the operation holding the particular fence may finalize it.
+        // A new explicitly locked replacement can recover a failed fence.
+        if (expectedReplacementToken !== undefined && previous !== expectedReplacementToken) return false;
+        if (isFencedReplacement(previous) && reason !== 'replace-in-progress'
+            && expectedReplacementToken !== previous) return false;
         const token = JSON.stringify({
             at: now,
             tab: tabId,
@@ -64,7 +75,11 @@ export function announceDatasetReplaced(reason = 'replace', { storage = globalTh
     } catch (_) {
         // Quota may forbid the new token. Remove the old evidence instead
         // of letting another tab certify a replacement using a stale token.
-        try { storage.removeItem(DATASET_REPLACED_LS_KEY); } catch (_) {}
+        // Never remove the active/failed fence: after a destructive failure
+        // a fresh tab must still see it even if quota prevents final publication.
+        if (!isFencedReplacement(previous)) {
+            try { storage.removeItem(DATASET_REPLACED_LS_KEY); } catch (_) {}
+        }
         return false;
     }
 }

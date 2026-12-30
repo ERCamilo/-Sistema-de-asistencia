@@ -63,3 +63,66 @@ test('a destructive persistence failure retains the failed replacement fence on 
  expect(d.reload).toHaveBeenCalledTimes(1);
  expect(independentOwner().captureBackupDatasetGeneration()()).toBe(false);
 });
+
+describe('replacement fence ownership and recovery across tabs',()=>{
+ let spy, originalLocks;
+ const base=()=>({fetchFullState:async()=>({settings:{schemaVersion:0}}),fetchAllAttendance:async()=>({}),
+  wipeLocal:jest.fn(async()=>({ok:true,errors:[]})),persistState:jest.fn(async()=>{}),endWipe:jest.fn(),reload:jest.fn()});
+ beforeEach(()=>{
+  localStorage.clear();claimLocalOwnership('A');bindAuthOwner(()=> 'A');resumeForOwner('A');
+  originalLocks=Object.getOwnPropertyDescriptor(navigator,'locks');
+  let locked=false;
+  Object.defineProperty(navigator,'locks',{configurable:true,value:{request:async(name,opts,fn)=>{
+   if(locked)return fn(null);
+   locked=true;try{return await fn({name,mode:'exclusive'});}finally{locked=false;}
+  }}});
+ });
+ afterEach(()=>{
+  spy?.mockRestore();spy=null;
+  if(originalLocks)Object.defineProperty(navigator,'locks',originalLocks);else delete navigator.locks;
+  clearLocalOwnership();bindAuthOwner(undefined);
+ });
+ test('failed destructive replacement with quota cannot be blessed by reload; successful retry releases fence',async()=>{
+  const d=base(), native=Storage.prototype.setItem;
+  d.persistState=async()=>{
+   spy=jest.spyOn(Storage.prototype,'setItem').mockImplementation(function(k,v){
+    if(k===DATASET_REPLACED_LS_KEY)throw new DOMException('quota reached','QuotaExceededError');return native.call(this,k,v);
+   });
+   throw Error('IDB failure');
+  };
+  expect(await replaceLocalWithCloud(d)).toMatchObject({ok:false,reason:'apply-failed'});
+  expect(d.reload).toHaveBeenCalledTimes(1);
+  // Quota later resolves, but a reload must not initialize a ready marker.
+  spy.mockRestore();spy=null;
+  expect(independentOwner().captureBackupDatasetGeneration()()).toBe(false);
+  expect(await replaceLocalWithCloud(base())).toMatchObject({ok:true});
+  expect(independentOwner().captureBackupDatasetGeneration()()).toBe(true);
+ });
+ test('concurrent destructive replacement is rejected before wipe, including when first is awaiting persistence',async()=>{
+  let proceed,entered;const gate=new Promise(r=>proceed=r);const atPersist=new Promise(r=>entered=r);
+  const one=base();one.persistState=async()=>{entered();await gate;};
+  const first=replaceLocalWithCloud(one);await atPersist;
+  const second=base();const result=await replaceLocalWithCloud(second);
+  try{
+   expect(result).toMatchObject({ok:false,reason:'dataset-replacement-busy'});
+   expect(second.wipeLocal).not.toHaveBeenCalled();
+   expect(independentOwner().captureBackupDatasetGeneration()()).toBe(false);
+  }finally{proceed();await first;}
+  expect(independentOwner().captureBackupDatasetGeneration()()).toBe(true);
+ });
+ test('generic dataset announce may not release a pending replacement owned by another operation',async()=>{
+  const {announceDatasetReplaced}=require('../modules/services/CrossTabDatasetGuard.js');
+  const d=base();
+  d.persistState=async()=>{
+   expect(announceDatasetReplaced('full-replace')).toBe(false);
+   expect(independentOwner().captureBackupDatasetGeneration()()).toBe(false);
+  };
+  expect(await replaceLocalWithCloud(d)).toMatchObject({ok:true});
+ });
+ test('browser without cross-tab exclusive lock aborts without destructive action',async()=>{
+  Object.defineProperty(navigator,'locks',{configurable:true,value:undefined});
+  const d=base();
+  expect(await replaceLocalWithCloud(d)).toMatchObject({ok:false,reason:'dataset-lock-unavailable'});
+  expect(d.wipeLocal).not.toHaveBeenCalled();
+ });
+});

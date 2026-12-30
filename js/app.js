@@ -796,6 +796,8 @@ window.App.Sync = {
         // ese caso; si corre (reload bloqueado), el mensaje debe ser honesto.
         const msgByReason = {
             'no-cloud-data': 'ℹ️ No se encontraron datos en la nube',
+            'dataset-lock-unavailable': 'Este navegador no pudo asegurar el reemplazo entre pestañas. Actualízalo o usa otro navegador; no se borró nada.',
+            'dataset-replacement-busy': 'Otra pestaña está reemplazando los datos. Espera a que termine y vuelve a intentarlo; no se borró nada.',
             'dataset-marker-failed': 'No se pudo asegurar el reemplazo entre pestañas. Libera espacio o cierra otras pestañas y vuelve a intentarlo; no se borró nada.',
             'apply-failed': '⚠️ Los datos locales se borraron pero el reemplazo no terminó. Recarga la página y reintenta Descargar y Reemplazar antes de crear un respaldo.',
             // R2-2: en wipe-failed el borrado parcial YA corrió (la clave
