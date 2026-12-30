@@ -811,6 +811,8 @@ function _handleSettingsChange(e) {
     if (target?.matches('select[data-settings-action]')) {
         _SETTINGS_ACTION_MAP[target.dataset.settingsAction]?.(null, target, e);
     }
+    if (target?.type === 'checkbox') _handleSettingsSwitch(target);
+    if (target?.type === 'radio') _handleSettingsOption(target);
     if (target?.id === 'receiptCameraQuality') {
         const quality = Math.round(Number(target.value)) / 100;
         commitAutoSaveSetting({ key: 'receiptCameraQuality', value: quality });
@@ -827,8 +829,6 @@ function _handleSettingsChange(e) {
         window.render?.();
         return;
     }
-    if (target?.type === 'checkbox') _handleSettingsSwitch(target);
-    if (target?.type === 'radio') _handleSettingsOption(target);
     // Selects del formulario disparan 'change' (no siempre 'input'): refrescar
     // la barra de draft si el control editado es un campo borrador.
     if (_isDraftField(target)) refreshSettingsDraftBar(document);
