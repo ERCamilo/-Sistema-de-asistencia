@@ -795,7 +795,7 @@ export async function saveToIndexedDB(options = {}) {
             };
         }
         _stampDatasetEpoch(options);
-        if (options.clearFirst && rawState?.pettyCash && !options.pettyCash) {
+        if (options.clearFirst && rawState?.pettyCash && !Object.prototype.hasOwnProperty.call(options, 'pettyCash') && !options.pettyCashRestore) {
             options = { ...options, pettyCash: rawState.pettyCash };
         }
         _notifyOrphanWritesSkipped(await indexedDBService.saveState(rawState, options));

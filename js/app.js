@@ -6736,6 +6736,12 @@ async function applyBackupData(importedData, { pettyCashCloud = 'none', onProjec
     try {
         const data = importedData.data;
         const closureOptions = payrollClosureRestoreOptions(data);
+        const preparedPettyCash = data.pettyCash && typeof data.pettyCash === 'object'
+            ? preparePettyCashBackupForRestore(data.pettyCash) : null;
+        const coverageMode = data.pettyCashCoverage?.mode || null;
+        const partialCoverage = Boolean(coverageMode && coverageMode !== 'verified-complete');
+        const pettyCashRestore = preparedPettyCash
+            ? PettyCashStore.prepareLocalRestore(preparedPettyCash.pettyCash, { retainLocal: partialCoverage }) : null;
         // Obras: mismo preflight que FULL, antes de tocar nada. Adopta el
         // catálogo y la config de nómina del respaldo y asigna los datos sin
         // obra; sin esto la config se perdía y los projectId del respaldo
@@ -6784,7 +6790,8 @@ async function applyBackupData(importedData, { pettyCashCloud = 'none', onProjec
         const saveOptions = projects
             ? { clearFirst: true, ...closureOptions, projectSurface: projects, entityScope: projects.incomingScope }
             : { clearFirst: true, ...closureOptions };
-        if (!await saveToIndexedDB(saveOptions)) {
+        // Explicitly exclude any stale UI cache when the backup has no cash surface.
+        if (!await saveToIndexedDB({ ...saveOptions, pettyCash: null, pettyCashRestore })) {
             throw new Error('No se pudo restaurar el respaldo; se conservaron los datos anteriores.');
         }
         durableCommitted = true;
@@ -6797,15 +6804,9 @@ async function applyBackupData(importedData, { pettyCashCloud = 'none', onProjec
         // (clearFirst ya no los toca) — no se destruye lo que el archivo no
         // puede restaurar.
         let pettyCashRestoreWarning = null;
-        if (data.pettyCash && typeof data.pettyCash === 'object') {
+        if (preparedPettyCash) {
             try {
-                const preparedPettyCash = preparePettyCashBackupForRestore(data.pettyCash);
-                const coverageMode = data.pettyCashCoverage?.mode || null;
-                const partialCoverage = Boolean(coverageMode && coverageMode !== 'verified-complete');
-                const localRestoreScope = partialCoverage ? { retainLocal: true } : {};
-                await PettyCashStore.applyRemote('projects', preparedPettyCash.pettyCash.projects, localRestoreScope);
-                await PettyCashStore.applyRemote('periods', preparedPettyCash.pettyCash.periods, localRestoreScope);
-                await PettyCashStore.applyRemote('movements', preparedPettyCash.pettyCash.movements, localRestoreScope);
+                // The local cash data committed with the main backup above.
                 // Sin cola, el primer snapshot de la nube borraba lo restaurado que
                 // la nube no tenía. 'merge' conserva lo más reciente de la nube;
                 // 'replace' hace ganar al respaldo. 'none' = solo este dispositivo.
@@ -6823,7 +6824,7 @@ async function applyBackupData(importedData, { pettyCashCloud = 'none', onProjec
                 console.log('💵 Caja chica restaurada desde el backup');
             } catch (e) {
                 console.warn('⚠️ No se pudo restaurar la caja chica del backup:', e);
-                pettyCashRestoreWarning = 'No se pudo restaurar Caja Chica; los datos principales sí fueron restaurados.';
+                pettyCashRestoreWarning = 'Caja Chica restaurada localmente; su sincronización quedó pendiente.';
             }
         }
 

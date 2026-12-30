@@ -51,7 +51,7 @@ describe('restauración FILE: caja chica y reemplazo de nube', () => {
 
     test('applyBackupData encola solo tras aplicar la caja chica en local', () => {
         const block = SRC.match(/async function applyBackupData[\s\S]*?\n\}/)[0];
-        const applied = block.indexOf("applyRemote('movements'");
+        const applied = block.indexOf("durableCommitted = true;");
         const queued = block.indexOf('PettyCashStore.enqueueRestored(');
         expect(applied).toBeGreaterThan(-1);
         expect(queued).toBeGreaterThan(applied);

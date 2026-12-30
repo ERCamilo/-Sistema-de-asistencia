@@ -117,9 +117,9 @@ async function local(device, collection) {
 
 // Ruta FILE (app.js applyBackupData): aplicar en local y encolar según la opción.
 async function restoreFile(device, backup, mode) {
-    await device.store.applyRemote('projects', backup.projects);
-    await device.store.applyRemote('periods', backup.periods);
-    await device.store.applyRemote('movements', backup.movements);
+    const pettyCashRestore = device.store.prepareLocalRestore(backup);
+    await device.db.saveState({ employees: [], positions: [], leaders: [], attendance: {}, settings: null },
+        { clearFirst: true, pettyCashRestore, entityScope: { enabled: false } });
     if (mode !== 'none') await device.store.enqueueRestored(backup, { mode, awaitFlush:true });
 }
 

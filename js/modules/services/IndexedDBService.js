@@ -1240,7 +1240,9 @@ export class IndexedDBService {
         await this.init();
         const ownStores = ['employees', 'positions', 'leaders', 'attendance', 'settings', 'sync_queue']
             .filter(name => this.db.objectStoreNames.contains(name));
-        const pettyCash = options.pettyCash || state?.pettyCash;
+        const cashRestore = options.pettyCashRestore;
+        const pettyCash = cashRestore?.data ?? (Object.prototype.hasOwnProperty.call(options, 'pettyCash')
+            ? options.pettyCash : state?.pettyCash);
         const pettyCashStores = ['pettyCashProjects', 'pettyCashPeriods', 'pettyCashMovements'];
         const cashStores = pettyCash && typeof pettyCash === 'object'
             ? pettyCashStores.filter(name => this.db.objectStoreNames.contains(name))
@@ -1256,7 +1258,8 @@ export class IndexedDBService {
         const storesToReplace = [...ownStores, ...cashStores, ...projectStores];
         const { payrollClosures = [] } = payrollClosureRestoreOptions(options);
         // Cierres históricos: unir por identidad, nunca borrar los que faltan en el archivo.
-        const transactionStores = [...storesToReplace, ...(payrollClosures.length ? ['payrollClosures'] : [])];
+        const transactionStores = [...storesToReplace, ...(payrollClosures.length ? ['payrollClosures'] : []),
+            ...(cashRestore ? ['pettyCashOutbox'] : [])];
 
         const empMap = new Map();
         (state.employees || []).forEach(employee => {
@@ -1340,7 +1343,7 @@ export class IndexedDBService {
             tx.onerror = fail;
             tx.onabort = fail;
             try {
-                storesToReplace.forEach(name => tx.objectStore(name).clear());
+                storesToReplace.filter(name => !cashRestore || !cashStores.includes(name)).forEach(name => tx.objectStore(name).clear());
                 const putAll = (storeName, records) => {
                     if (!storesToReplace.includes(storeName)) return;
                     const store = tx.objectStore(storeName);
@@ -1381,7 +1384,31 @@ export class IndexedDBService {
                         }));
                     }
                 }
-                if (pettyCash) {
+                if (cashRestore) {
+                    const queued = tx.objectStore('pettyCashOutbox').getAll();
+                    queued.onsuccess = () => {
+                        try {
+                            for (const [index, col] of ['projects', 'periods', 'movements'].entries()) {
+                                const name = pettyCashStores[index];
+                                const store = tx.objectStore(name);
+                                const local = store.getAll();
+                                local.onsuccess = () => {
+                                    try {
+                                        const merged = cashRestore.merge(col, local.result, queued.result);
+                                        store.clear();
+                                        putAll(name, merged);
+                                    } catch (error) {
+                                        operationError = error;
+                                        try { tx.abort(); } catch (_) { fail(); }
+                                    }
+                                };
+                            }
+                        } catch (error) {
+                            operationError = error;
+                            try { tx.abort(); } catch (_) { fail(); }
+                        }
+                    };
+                } else if (pettyCash) {
                     putAll('pettyCashProjects', pettyCash.projects || []);
                     putAll('pettyCashPeriods', pettyCash.periods || []);
                     putAll('pettyCashMovements', pettyCash.movements || []);
