@@ -62,6 +62,9 @@ const ICONS = {
     check: 'M5 12.5l4.5 4.5L19 7.5'
 };
 
+/** Iconografía común de la navegación móvil y de escritorio. */
+export function navIcon(id) { return ICONS[id] ? svg(ICONS[id]) : ''; }
+
 /** Secciones en el orden de la barra. `slot` = posición (0–4; el 2 es el botón central). */
 export const NAV_SECTIONS = Object.freeze([
     { id: 'asistencia', label: 'Asistencia', slot: 0, items: [

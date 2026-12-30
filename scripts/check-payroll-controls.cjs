@@ -63,6 +63,7 @@ const server = http.createServer((req, res) => {
                 await page.$eval(visibleForm + ' label:has(> input[name="scope"][value="employee"])', el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
                 // The scoped payroll preview can replace the form while it finishes loading.
                 await page.locator(visibleForm + ' label:has(> input[name="scope"][value="employee"])').click();
+                await page.waitForFunction(selector => !!document.querySelector(selector + ' input[name="scope"][value="employee"]:checked'), {}, visibleForm);
                 await page.$eval(visibleForm + ' [data-payroll-action="open-adjustment-employee-picker"]', el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
                 await page.locator(visibleForm + ' [data-payroll-action="open-adjustment-employee-picker"]').click();
                 await page.waitForSelector('.payroll-adjustment-picker-modal');
