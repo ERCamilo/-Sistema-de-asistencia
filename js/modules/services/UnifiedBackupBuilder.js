@@ -111,29 +111,37 @@ function getErrorMessage(error) {
     return error.message || String(error);
 }
 
-/** Match the restore's employee/date identity, including known legacy underscore keys. */
-function canonicalAttendanceKey(key, record) {
-    const employeeId = record?.employeeId;
-    const date = record?.date;
+/** Match the restore's employee/date identity, including known legacy underscore keys.
+ * Some UI-created and legacy rows lack redundant identity fields. Only fill
+ * absent fields from the fixed date suffix; never replace an explicit value. */
+function normalizeAttendanceIdentity(key, record) {
+    const matched = typeof key === 'string' && /^(.+)[_-](\d{4}-\d{2}-\d{2})$/.exec(key);
+    if (!matched || !record || typeof record !== 'object' || Array.isArray(record)) {
+        throw new Error('Identidad inválida en la asistencia local.');
+    }
+    const employeeId = record.employeeId ?? matched[1];
+    const date = record.date ?? matched[2];
     if ((typeof employeeId !== 'string' && !Number.isFinite(employeeId)) || !String(employeeId).trim()
         || typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
         throw new Error('Identidad inválida en la asistencia local.');
     }
     const canonical = `${employeeId}-${date}`;
-    if (typeof key !== 'string' || (key !== canonical && key !== `${employeeId}_${date}`)) {
+    if (key !== canonical && key !== `${employeeId}_${date}`) {
         throw new Error('Clave de asistencia incompatible con su empleado y fecha: ' + key);
     }
-    return canonical;
+    return [canonical, record.employeeId == null || record.date == null
+        ? { ...record, employeeId, date }
+        : record];
 }
 
 function normalizeAttendanceEntries(entries) {
     const normalized = new Map();
     for (const [key, record] of entries) {
-        const canonical = canonicalAttendanceKey(key, record);
+        const [canonical, data] = normalizeAttendanceIdentity(key, record);
         if (normalized.has(canonical)) {
             throw new Error('Identidad duplicada de asistencia local: ' + canonical);
         }
-        normalized.set(canonical, record);
+        normalized.set(canonical, data);
     }
     return normalized;
 }

@@ -34,9 +34,22 @@ export function getLocalOwnerRevision() {
 }
 
 function advanceLocalOwnerRevision() {
-    localStorage.setItem(LOCAL_OWNER_REVISION_KEY,
-        typeof crypto?.randomUUID === 'function' ? crypto.randomUUID()
-            : Date.now().toString(36) + '-' + Math.random().toString(36).slice(2));
+    try {
+        localStorage.setItem(LOCAL_OWNER_REVISION_KEY,
+            typeof globalThis.crypto?.randomUUID === 'function' ? globalThis.crypto.randomUUID()
+                : Date.now().toString(36) + '-' + Math.random().toString(36).slice(2));
+    } catch (_) {
+        // An exhausted quota must never prevent the existing owner claim/wipe.
+        // Removing an old revision invalidates other tabs (even an ABA).
+        // Missing revisions cannot authorize a portable backup.
+        try { localStorage.removeItem(LOCAL_OWNER_REVISION_KEY); } catch (_) {}
+    }
+}
+
+/** Only at dataset binding, never on demand by the backup reader. */
+export function ensureLocalOwnerRevision() {
+    if (!getLocalOwnerRevision()) advanceLocalOwnerRevision();
+    return getLocalOwnerRevision();
 }
 
 /** uid del dueño registrado de los datos locales, o null. Nunca lanza. */

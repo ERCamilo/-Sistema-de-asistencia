@@ -24,15 +24,22 @@ export function currentTabId() {
 }
 
 /** Anuncia a las otras pestañas que el dataset local fue reemplazado. Nunca lanza. */
-export function announceDatasetReplaced(reason = 'replace', { storage = globalThis.localStorage, now = Date.now() } = {}) {
+export function readDatasetReplacement() {
+    try { return globalThis.localStorage?.getItem(DATASET_REPLACED_LS_KEY) ?? null; }
+    catch (_) { return undefined; }
+}
+
+export function announceDatasetReplaced(reason = 'replace', { storage = globalThis.localStorage, now = Date.now(), onPublished } = {}) {
     if (!storage) return false;
     try {
-        storage.setItem(DATASET_REPLACED_LS_KEY, JSON.stringify({
+        const token = JSON.stringify({
             at: now,
             tab: tabId,
             reason: String(reason || 'replace'),
             nonce: Math.random().toString(36).slice(2)
-        }));
+        });
+        storage.setItem(DATASET_REPLACED_LS_KEY, token);
+        onPublished?.(token);
         return true;
     } catch (_) {
         return false;

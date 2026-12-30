@@ -43,3 +43,35 @@ describe('portable backup identity matches real restore employee/date dedup',()=
   await expect(build({[canonical]:legacy()},[],{readPayrollClosures:async()=>{replaceEntityScope({enabled:true,projectId:'B',defaultProjectId:'B'});return [];}})).rejects.toMatchObject({code:'BACKUP_INCOMPLETE'});
  });
 });
+
+describe('legacy and UI-created attendance without redundant identity fields',()=>{
+ beforeEach(()=>{localStorage.clear();setProjectsEnabled(true);replaceEntityScope({enabled:true,projectId:'A',defaultProjectId:'A'});});
+ afterEach(()=>{resetEntityScope();setProjectsEnabled(false);localStorage.clear();});
+ test('multi-position save without explicit identity round-trips in real IndexedDB',async()=>{
+  const db=new IndexedDBService('backup-multiposition-'+Math.random());await db.init();
+  const row={positionHours:[{positionId:'p1',hours:5.5,overtimeHours:1.5}],hoursWorked:5.5,overtimeHours:1.5,present:true,updatedAt:20,notes:'Nota'};
+  try{
+   const r=await build({[canonical]:row},[]);
+   expect(row.employeeId).toBeUndefined();expect(row.date).toBeUndefined();
+   await db.saveState({...r.exportData.data,employees:[],positions:[],leaders:[]},{clearFirst:true,entityScope:{enabled:false}});
+   expect((await db.getAll('attendance'))[0]).toMatchObject({...row,employeeId:id,date:d});
+  }finally{db.db.close();}
+ });
+ test.each(['employeeId','date'])('partial identity missing %s may safely derive from underscore key',async field=>{
+  const row=legacy();delete row[field];
+  const r=await build({},[{key:alias,...row}]);
+  expect(r.exportData.data.attendance[canonical]).toMatchObject({employeeId:id,date:d,hoursWorked:8});
+  expect(row[field]).toBeUndefined();
+ });
+ test('newer aliased tombstone without redundant fields defeats earlier memory record',async()=>{
+  const row={...tombstone};delete row.employeeId;delete row.date;
+  const r=await build({[canonical]:a()},[{key:alias,...row}]);
+  expect(r.exportData.data.attendance[canonical]).toMatchObject(tombstone);
+ });
+ test.each([{employeeId:'other'},{date:'2026-01-02'},{employeeId:''},{date:''}])('explicit conflicting identity is never inferred: %j',async change=>{
+  await expect(build({},[{key:canonical,...a(change)}])).rejects.toMatchObject({code:'BACKUP_INCOMPLETE'});
+ });
+ test('missing identity plus ambiguous key is rejected',async()=>{
+  await expect(build({},[{key:'bad-key',hoursWorked:8}])).rejects.toMatchObject({code:'BACKUP_INCOMPLETE'});
+ });
+});

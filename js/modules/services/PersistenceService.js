@@ -1,4 +1,4 @@
-import { captureBackupDatasetGeneration, captureOutboxDataset, ownerStamp, canDrainOwner, belongsToDataset, canQueueInterruptedDaily } from './OutboxOwner.js';
+import { captureBackupDatasetGeneration, noteBackupDatasetReplacement, captureOutboxDataset, ownerStamp, canDrainOwner, belongsToDataset, canQueueInterruptedDaily } from './OutboxOwner.js';
 import { createIntegrityRound } from './diagnostics/IntegrityDiagnostics.js';
 /**
  * 💾 PersistenceService.js - Central de Persistencia
@@ -111,7 +111,7 @@ export function advanceDatasetEpoch() {
     _datasetEpochRef.value += 1;
     // M2: la época es por pestaña; las demás conservan en memoria el dataset
     // anterior y deben recargar antes de volver a guardarlo.
-    announceDatasetReplaced('full-replace');
+    announceDatasetReplaced('full-replace', { onPublished: noteBackupDatasetReplacement });
     return _datasetEpochRef.value;
 }
 

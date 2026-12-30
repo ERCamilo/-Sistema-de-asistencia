@@ -89,3 +89,68 @@ describe('offline backup must retain the actual local dataset owner',()=>{
   claimLocalOwnership('B');uid='B';resumeForOwner('B');expect(captureBackupDatasetRead()).not.toThrow();
  });
 });
+
+describe('owner revision must not block original claim or wipe under quota pressure',()=>{
+ let uid, spy;
+ const ownerKey='asistencia_local_owner_uid';
+ const revisionKey='asistencia_local_owner_revision_v1';
+ beforeEach(()=>{localStorage.clear();uid='A';claimLocalOwnership('A');bindAuthOwner(()=>uid);resumeForOwner('A');uid=null;pauseOwner();});
+ afterEach(()=>{spy?.mockRestore();clearLocalOwnership();bindAuthOwner(undefined);});
+ const failRevision=()=>{
+  const native=Storage.prototype.setItem;
+  spy=jest.spyOn(Storage.prototype,'setItem').mockImplementation(function(key,value){
+   if(key===revisionKey)throw new DOMException('quota reached','QuotaExceededError');
+   return native.call(this,key,value);
+  });
+ };
+ test('quota on backup revision does not prevent changing the owner',()=>{
+  failRevision();claimLocalOwnership('B');
+  expect(localStorage.getItem(ownerKey)).toBe('B');
+  expect(captureBackupDatasetRead()).toThrow('datos locales cambiaron');
+ });
+ test('quota on backup revision does not prevent clearing the owner during wipe',()=>{
+  failRevision();clearLocalOwnership();
+  expect(localStorage.getItem(ownerKey)).toBeNull();
+  expect(captureBackupDatasetRead()).toThrow('datos locales cambiaron');
+ });
+ test('quota during A→B→A invalidates old guard even after owner returns',()=>{
+  const original=captureBackupDatasetRead();
+  failRevision();claimLocalOwnership('B');claimLocalOwnership('A');
+  expect(localStorage.getItem(ownerKey)).toBe('A');
+  expect(original).toThrow('datos locales cambiaron');
+  expect(captureBackupDatasetRead()).toThrow('datos locales cambiaron');
+ });
+ test('legacy owner without a revision is not allowed if storage cannot establish revision',()=>{
+  localStorage.removeItem(revisionKey);failRevision();bindAuthOwner(()=>null);
+  expect(captureBackupDatasetRead()).toThrow('datos locales cambiaron');
+ });
+ test('legacy owner and anonymous under normal storage can establish a stable revision',()=>{
+  localStorage.removeItem(revisionKey);bindAuthOwner(()=>null);
+  expect(captureBackupDatasetRead()).not.toThrow();
+  expect(localStorage.getItem(revisionKey)).toBeTruthy();
+  localStorage.clear();bindAuthOwner(()=>null);
+  expect(captureBackupDatasetRead()).not.toThrow();
+  expect(localStorage.getItem(revisionKey)).toBeTruthy();
+ });
+});
+
+describe('same-owner dataset replacement must not be blessed when backup begins before storage event',()=>{
+ let uid;
+ beforeEach(()=>{localStorage.clear();uid='A';claimLocalOwnership('A');bindAuthOwner(()=>uid);resumeForOwner('A');});
+ afterEach(()=>{clearLocalOwnership();bindAuthOwner(undefined);});
+ test('replacement marker already changed before capture rejects backup',async()=>{
+  announceDatasetReplaced('full-replace');
+  const readPayrollClosures=jest.fn(async()=>[]);
+  await expect(buildUnifiedBackupSnapshot({assertCurrent:captureBackupDatasetRead(),readPayrollClosures})).rejects.toThrow('datos locales cambiaron');
+  expect(readPayrollClosures).not.toHaveBeenCalled();
+ });
+ test('same owner reconnect cannot bless an already replaced dataset',()=>{
+  uid=null;pauseOwner();announceDatasetReplaced('full-replace');uid='A';resumeForOwner('A');
+  expect(captureBackupDatasetRead()).toThrow('datos locales cambiaron');
+ });
+ test('own committed replacement allows a later new backup but invalidates prior one',()=>{
+  const old=captureBackupDatasetRead();advanceDatasetEpoch();
+  expect(old).toThrow('datos locales cambiaron');
+  expect(captureBackupDatasetRead()).not.toThrow();
+ });
+});
