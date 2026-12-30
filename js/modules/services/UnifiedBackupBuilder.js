@@ -19,6 +19,7 @@
  */
 
 import { gzipBytes, supportsGzipCodec } from './SnapshotCodec.js';
+import { captureEntityProjectScope, effectiveProjectId } from '../features/projects/EntityProjectScope.js';
 import { mergeAttendanceRecords } from '../features/attendance/AttendanceMerge.js';
 import { encodePortableBackup } from './PortableBackupCodec.js';
 
@@ -110,28 +111,63 @@ function getErrorMessage(error) {
     return error.message || String(error);
 }
 
+/** Match the restore's employee/date identity, including known legacy underscore keys. */
+function canonicalAttendanceKey(key, record) {
+    const employeeId = record?.employeeId;
+    const date = record?.date;
+    if ((typeof employeeId !== 'string' && !Number.isFinite(employeeId)) || !String(employeeId).trim()
+        || typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+        throw new Error('Identidad inválida en la asistencia local.');
+    }
+    const canonical = `${employeeId}-${date}`;
+    if (typeof key !== 'string' || (key !== canonical && key !== `${employeeId}_${date}`)) {
+        throw new Error('Clave de asistencia incompatible con su empleado y fecha: ' + key);
+    }
+    return canonical;
+}
+
+function normalizeAttendanceEntries(entries) {
+    const normalized = new Map();
+    for (const [key, record] of entries) {
+        const canonical = canonicalAttendanceKey(key, record);
+        if (normalized.has(canonical)) {
+            throw new Error('Identidad duplicada de asistencia local: ' + canonical);
+        }
+        normalized.set(canonical, record);
+    }
+    return normalized;
+}
+
 /** Combine durable history with current edits without reloading the UI.
- * Both stores use one identity (employee/date) per record. Conflicting explicit
- * project owners cannot be represented safely in a single portable key.
+ * Both stores use one employee/date identity. Conflicting effective project
+ * owners cannot be represented safely in a single portable key.
  */
-function mergeBackupAttendance(memory, records) {
+function mergeBackupAttendance(memory, records, scope) {
     if (!Array.isArray(records)) throw new Error('Respuesta inválida al leer la asistencia local.');
-    const entries = new Map();
-    for (const record of records) {
-        if (!record || typeof record !== 'object' || typeof record.key !== 'string'
-            || !record.key.trim() || Object.hasOwn(Object.prototype, record.key) || entries.has(record.key)) {
-            throw new Error('Identidad inválida o duplicada en la asistencia local.');
+    const local = normalizeAttendanceEntries(Object.entries(memory));
+    const durable = normalizeAttendanceEntries(records.map(record => {
+        const { key, recoveryProtected, lastAccessed, ...data } = record || {};
+        return [key, data];
+    }));
+    for (const [canonical, incoming] of durable) {
+        const current = local.get(canonical);
+        if (current && effectiveProjectId(current, scope) !== effectiveProjectId(incoming, scope)) {
+            throw new Error('Una jornada local tiene relaciones de obra contradictorias: ' + canonical);
         }
-        const { key, recoveryProtected, lastAccessed, ...data } = record;
-        const current = memory[key];
-        if (current?.projectId && data.projectId && current.projectId !== data.projectId) {
-            throw new Error('Una jornada local tiene relaciones de obra contradictorias: ' + key);
-        }
-        entries.set(key, data);
     }
     // Same merge as attendance sync: timestamps resolve edits/tombstones and
     // equal timestamps keep the memory record. Notes keep their own revision.
-    return mergeAttendanceRecords(memory, Object.fromEntries(entries));
+    return mergeAttendanceRecords(Object.fromEntries(local), Object.fromEntries(durable), scope);
+}
+
+function assertAttendanceScope(captured) {
+    const current = captureEntityProjectScope();
+    if (current.enabled !== captured.enabled || current.defaultProjectId !== captured.defaultProjectId) {
+        throw new BackupIncompleteError(
+            [{ store: 'attendance', message: 'Cambió la obra predeterminada durante el respaldo.' }],
+            'La obra predeterminada cambió durante el respaldo. Vuelve a intentarlo.'
+        );
+    }
 }
 
 /** A financial change while reading independent stores forces a new backup.
@@ -450,6 +486,7 @@ export async function buildUnifiedBackupSnapshot({
     const warnings = [];
 
     assertCurrent();
+    const attendanceScope = captureEntityProjectScope();
     const verifyFinancial = typeof readMemoryState === 'function';
     const initialFinancial = verifyFinancial ? financialBackupSignature(readMemoryState()) : null;
     // 1. Cierres de nómina: siempre obligatorios; sin este store no se emite respaldo.
@@ -500,10 +537,11 @@ export async function buildUnifiedBackupSnapshot({
     if (verifyFinancial && financialBackupSignature(memory) !== initialFinancial) throw financialBackupChanged();
     let attendance = memory?.attendance && typeof memory.attendance === 'object' ? memory.attendance : {};
     if (attendanceRead) {
+        assertAttendanceScope(attendanceScope);
         try {
             attendance = mergeBackupAttendance(
                 typeof readMemoryState === 'function' ? attendance : (readMemoryAttendance?.() || attendance),
-                records
+                records, attendanceScope
             );
         } catch (error) {
             failures.push({ store: 'attendance', message: getErrorMessage(error) });
@@ -575,6 +613,7 @@ export async function buildUnifiedBackupSnapshot({
 
     assertCurrent();
     if (verifyPettyCoverage) assertPettyCoverage(readPettyCashCoverage, capturedCoverage, pettyCashBackup);
+    if (attendanceRead) assertAttendanceScope(attendanceScope);
     const remoteCashPartial = Boolean(capturedCoverage?.uid && capturedCoverage.mode !== 'verified-complete');
     const mode = failures.length > 0 || remoteCashPartial ? 'partial' : 'complete';
     if (failures.length > 0 && !allowPartial) {
