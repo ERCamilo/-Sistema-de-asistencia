@@ -220,3 +220,33 @@ test('missing pool plus corrupted kind cannot make references cross guard bounda
     expect(await physicalRead()).toEqual([physical]);
     await expect(db.get(outbox, entry.key)).rejects.toMatchObject({ code: 'local-payroll-bundle-invalid' });
 });
+
+test('corrupt missing revision cannot let stale upload delete a newer queue record', async () => {
+    const { entry } = await save();
+    const [physical] = await physicalRead();
+    delete physical.revision;
+    await physicalWrite(physical);
+    const guards = bindActualQueue();
+    guards.savePayrollClosure.mockImplementationOnce(async () => {
+        await db.update(outbox, { ...entry, revision: 'new-revision', employees: entry.employees.map(e => ({ ...e, name: 'revised' })) });
+    });
+    await expect(MainSyncStore.flush(guards)).rejects.toMatchObject({ code: 'local-payroll-bundle-invalid' });
+    expect(guards.savePayrollEmployees).not.toHaveBeenCalled();
+    expect(guards.savePayrollClosure).not.toHaveBeenCalled();
+    expect(await physicalRead()).toEqual([physical]);
+});
+
+test.each([
+    ['Map value', ref => new Map([['ref', ref]])],
+    ['Map key', ref => new Map([[ref, 'value']])],
+    ['Set member', ref => new Set([ref])]
+])('storage ref in %s cannot escape another outbox kind', async (_, container) => {
+    const { entry } = await save();
+    const corrupted = { ...entry, kind: 'entities', employees: [{ id: 'fiction', extra: container({ $saFingerprintRef: 0 }) }] };
+    await physicalWrite(corrupted);
+    const before = require('node:v8').serialize(await physicalRead());
+    const guards = { ...bindActualQueue(), saveEntities: jest.fn(async () => {}) };
+    await expect(MainSyncStore.flush(guards)).rejects.toMatchObject({ code: 'local-payroll-bundle-invalid' });
+    expect(guards.saveEntities).not.toHaveBeenCalled();
+    expect(require('node:v8').serialize(await physicalRead()).equals(before)).toBe(true);
+});

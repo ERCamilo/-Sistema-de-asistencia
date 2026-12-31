@@ -34,6 +34,7 @@ test.each([
     ['disabled', {}, x => x],
     ['different owner', options, x => ({ ...x, ownerUid: 'another' })],
     ['unknown project', options, x => ({ ...x, projectId: undefined })],
+    ['legacy missing revision', options, x => ({ ...x, revision: undefined })],
     ['mixed projects', options, x => ({ ...x, employees: [ ...x.employees, { id: 'other', projectId: 'other' } ] })],
     ['different kind', options, x => ({ ...x, kind: 'entities' })],
     ['undefined payload value', options, x => ({ ...x, closure: { ...x.closure, extra: undefined } })],
@@ -63,10 +64,12 @@ test.each([
     expect(() => unpackLocalPayrollBundle(encoded)).toThrow(/dañado/);
 });
 
-test('routing metadata can advance without modifying compact financial payload', () => {
+test('routing metadata advances via canonical mutation and re-encoding, preserving financial payload', () => {
     const encoded = packLocalPayrollBundle(raw(), options);
-    const updated = { ...encoded, status: 'dead', attempts: 5, retryAt: null };
-    expect(unpackLocalPayrollBundle(updated)).toEqual({ ...raw(), status: 'dead', attempts: 5, retryAt: null });
+    const updated = { ...unpackLocalPayrollBundle(encoded), status: 'dead', attempts: 5, retryAt: null };
+    const repacked = packLocalPayrollBundle(updated, options);
+    expect(repacked[LOCAL_BUNDLE_POOL]).toBeDefined();
+    expect(unpackLocalPayrollBundle(repacked)).toEqual({ ...raw(), status: 'dead', attempts: 5, retryAt: null });
 });
 
 test('nonstandard Array serialization cannot silently change employee counts or payments', () => {
@@ -81,4 +84,22 @@ test('nonstandard Array serialization cannot silently change employee counts or 
     expect(candidate).toBe(original);
     expect(candidate.employees).toHaveLength(44);
     expect(candidate.employees[0].loans[0].payments[0].amount).toBe(100);
+});
+
+test('reserved ref in unencoded metadata must not reach logical row', () => {
+    const encoded = packLocalPayrollBundle(raw(), options);
+    encoded.extra = { $saFingerprintRef: 0 };
+    expect(() => unpackLocalPayrollBundle(encoded)).toThrow(/dañado/);
+});
+
+test.each([
+    ['deleted revision', x => delete x.revision],
+    ['modified revision', x => x.revision = 'different'],
+    ['modified key', x => x.key = 'different'],
+    ['modified timestamp', x => x.ts = 999],
+    ['modified status', x => x.status = 'dead']
+])('packed routing identity rejects corruption: %s', (_, alter) => {
+    const encoded = packLocalPayrollBundle(raw(), options);
+    alter(encoded);
+    expect(() => unpackLocalPayrollBundle(encoded)).toThrow(/dañado/);
 });

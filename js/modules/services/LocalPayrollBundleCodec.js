@@ -52,7 +52,13 @@ function hasPackedRef(value) {
         if (!next || typeof next !== 'object' || seen.has(next)) continue;
         if (own(next, REF_KEY)) return true;
         seen.add(next);
-        for (const child of Object.values(next)) if (child && typeof child === 'object') pending.push(child);
+        const enqueue = child => { if (child && typeof child === 'object') pending.push(child); };
+        // Structured clone preserves Map/Set, including cycles and object keys.
+        const tag = Object.prototype.toString.call(next);
+        if (tag === '[object Map]') Map.prototype.forEach.call(next, (value, key) => { enqueue(key); enqueue(value); });
+        if (tag === '[object Set]') Set.prototype.forEach.call(next, enqueue);
+        // Binary views cannot contain object references in indexed elements.
+        if (!ArrayBuffer.isView(next)) for (const child of Object.values(next)) enqueue(child);
     }
     return false;
 }
@@ -68,12 +74,17 @@ function exactValue(left, right) {
 }
 
 const payloadOf = row => ({ data: {
-    scope: { ownerUid: row.ownerUid, projectId: row.projectId, closureId: row.closureId, schemaVersion: row.schemaVersion },
+    scope: {
+        ownerUid: row.ownerUid, projectId: row.projectId, closureId: row.closureId, schemaVersion: row.schemaVersion,
+        key: row.key, revision: row.revision, ts: row.ts, status: row.status
+    },
     closure: row.closure, employees: row.employees
 } });
 
 function eligible(row, uid) {
     return row?.kind === TYPE && typeof uid === 'string' && !!uid && row.ownerUid === uid &&
+        typeof row.key === 'string' && !!row.key && typeof row.revision === 'string' && !!row.revision &&
+        Number.isSafeInteger(row.ts) && row.ts > 0 && ['pending', 'dead'].includes(row.status) &&
         typeof row.projectId === 'string' && !!row.projectId && row.projectId.trim() === row.projectId &&
         !row.projectId.startsWith('legacy-unresolved:') &&
         typeof row.closureId === 'string' && row.closureId === row.closure?.id &&
@@ -90,7 +101,7 @@ export function unpackLocalPayrollBundle(row) {
     if (!own(row, LOCAL_BUNDLE_POOL)) {
         // A lost pool plus altered kind must not leak a storage ref via a
         // different sync guard. Inspect all fields, not just bundle kinds.
-        if (hasPackedRef(row)) throw invalid();
+        try { if (hasPackedRef(row)) throw invalid(); } catch (_) { throw invalid(); }
         return row;
     }
     if (row.kind !== TYPE || !record(row[LOCAL_BUNDLE_POOL])) throw invalid();
@@ -102,7 +113,7 @@ export function unpackLocalPayrollBundle(row) {
             hasPackedRef(decoded.data)) throw invalid();
         const { [LOCAL_BUNDLE_POOL]: ignored, ...rest } = row;
         const canonical = { ...rest, closure: decoded.data.closure, employees: decoded.data.employees };
-        if (!eligible(canonical, row.ownerUid)) throw invalid();
+        if (!eligible(canonical, row.ownerUid) || hasPackedRef(canonical)) throw invalid();
         return canonical;
     } catch (_) { throw invalid(); }
 }

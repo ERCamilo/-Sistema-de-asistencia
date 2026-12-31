@@ -14,8 +14,7 @@ The existing lossless portable backup codec is reused for the payload checksum
 and strict ref/count/expansion validation, but its envelope is not exported
 by the app. Row indexes, key, owner, kind, status, revision, timestamps and
 other metadata are retained. The encoded payload includes owner/project/
-closure id and schema version in the validation input; changes to these
-without a new encoding are rejected. CRC32 is an accidental-corruption
+closure id, schema version, key, revision, timestamp and status in the validation input; changes to these without a new encoding are rejected. Legacy rows lacking an explicit revision remain raw. No reference marker can reach another queue kind or escape through Map keys/values, Set members or extra row metadata. CRC32 is an accidental-corruption
 check, not authentication.
 
 Explicit matching worksite and owner, closure id, schema >=2 are required;
@@ -47,11 +46,21 @@ comparison suppresses only separately generated revisions. This is measured
 on records actually written in the real IndexedDB; it is NOT a disk/quota
 promise. Browser origin estimates in this run were equal (73,728→233,472
 for each fresh origin), potentially due to internal compression/accounting.
-No claim of physical space savings, no production data involved.
+No physical space savings claim from the original incognito run, no production data involved. A separate persistent-profile benchmark below measures actual file sizes.
 
 Run:
 - npm test -- --runInBand js/tests/LocalPayrollBundleCodec527.test.js js/tests/LocalPayrollBundleStorage527.test.js
 - CHROMIUM_PATH=/snap/bin/chromium node scripts/check-payroll-bundle-pilot.cjs
+
+## Persistent-profile benchmark: measure real IndexedDB files, not just JSON
+Run with an explicit writable parent for NEW profiles (for Snap on A2: `SA527_PROFILE_PARENT="$HOME/snap/chromium/common" SA527_PERIODS=6 CHROMIUM_PATH=/snap/bin/chromium node scripts/benchmark-payroll-bundle-pilot.cjs`; repeat with SA527_PERIODS=1). No existing profile is opened. The script leaves its new synthetic profiles on disk for inspection; after browser close it sums the IndexedDB file lengths, without subsequent writes that would skew the comparison. Actual writer and exact logical equality are verified, with independently generated revisions normalized only across profiles. Single-run figures, no OS allocation-block or long-term LevelDB compaction guarantee:
+
+| Synthetic workload | Queue JSON raw → packed | IndexedDB file lengths raw → packed | Total write / queue read time raw → packed |
+| --- | ---: | ---: | ---: |
+| 1 period × 2 worksites, 88 employees, 3 bundles (one dead) | 724,977 → 112,844 B (−84.43%) | 1,314,527 → 1,361,851 B (+3.60%) | 75.9→180.9 ms / 12.0→42.8 ms |
+| 6 periods × 2 worksites, cumulative loans, 88 employees, 13 bundles | 13,131,716 → 1,119,216 B (−91.48%) | 2,903,318 → 1,537,865 B (−47.03%) | 542.9→2146.5 ms / 29.1→510.6 ms |
+
+The small benchmark can worsen actual disk usage despite serialized savings. The large case demonstrates substantial physical file reduction but slower reads/encoding. These are measurements on A2 Chromium, not a guarantee for real devices. **Do not activate automatically.** Before productization, bound pack activation by measured benefit/queue size, prefer metadata-only reads for count/status, measure cold and warm reads on lower-power hardware, and investigate avoiding repeated reconstruction. No threshold or automatic migration is authorized by this pilot.
 
 Remaining gates before enabling in actual SA: verify all raw DB consumers and
 owner/epoch/migration/restore, do a real same-origin cross-tab upgrade with
