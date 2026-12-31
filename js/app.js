@@ -5465,7 +5465,7 @@ window.downloadBackupNow = async function (options = {}) {
         const buildSnapshot = () => buildUnifiedBackupSnapshot({
             state,
             readPayrollClosures: () => readPayrollClosuresForBackup(indexedDBService),
-            readPettyCash: () => (deliver ? PettyCashStore.loadLocal({ strict: true }) : PettyCashStore.loadLocal()),
+            readPettyCash: () => PettyCashStore.loadLocal({ strict: true }),
             sanitizePettyCash: sanitizePettyCashForSnapshot,
             attachPettyCashCoverage: attachPettyCashBackupCoverage,
             attachProjectBackup: maybeAttachProjectBackup,

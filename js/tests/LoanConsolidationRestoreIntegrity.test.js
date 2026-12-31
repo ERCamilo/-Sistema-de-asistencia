@@ -1,5 +1,5 @@
 import { createLoan, consolidateLoans, getBalance, getPayrollDeductionOptions, recordPayment } from '../modules/features/loans/LoansService.js';
-import { getAccountSummary } from '../modules/features/loans/LoanAccount.js';
+import { closeLoanWithReason, getAccountSummary } from '../modules/features/loans/LoanAccount.js';
 import { undoConsolidation, restoreConsolidation } from '../modules/features/loans/LoanConsolidationUndo.js';
 import { buildPayrollLoanSettlementBatch, applyPayrollLoanSettlementBatch, listPayrollLoanSettlementBatches, undoPayrollLoanSettlementBatch } from '../modules/features/payroll/PayrollLoanSettlement.js';
 import { buildPayrollClosure, buildPayrollClosureSnapshot } from '../modules/features/payroll/PayrollClosure.js';
@@ -58,4 +58,41 @@ test('V03 restore after a new manual source payment must preserve effective paid
  const {blocked,reason}=tryRestore(emp,c.id);const after=getAccountSummary(emp).balance;
  console.log('RESTORE_AFTER_NEW_PAYMENT',JSON.stringify({blocked,reason,before,after,manualAmount:300}));
  expect(blocked).toBe(true);expect(after).toBe(before);
+});
+
+function simpleConsolidation() {
+    const emp = { id: 'emp-9', loans: [] };
+    const a = createLoan(emp, { principal: 1000, interestRate: 0, startDate: '2026-08-02' });
+    const b = createLoan(emp, { principal: 500, interestRate: 0, startDate: '2026-08-05' });
+    const { consolidatedLoan: c } = consolidateLoans(emp, {
+        loanIds: [a.id, b.id], installmentCount: 1, interestRate: 0, startDate: '2026-08-10'
+    });
+    return { emp, a, b, c };
+}
+
+test.each(['condonar', 'consolidar de nuevo'])('restaurar no revierte la decisión posterior de %s', action => {
+    const { emp, a, b, c } = simpleConsolidation();
+    undoConsolidation(emp, c.id, { at: 200000 });
+    if (action === 'condonar') closeLoanWithReason(emp, a.id, { reason: 'forgiven', at: 300000 });
+    else consolidateLoans(emp, {
+        loanIds: [a.id, b.id], installmentCount: 1, interestRate: 0, startDate: '2026-08-20'
+    });
+    const balance = action === 'condonar' ? 500 : 1500;
+    expect(getAccountSummary(emp).balance).toBe(balance);
+    expect(tryRestore(emp, c.id).blocked).toBe(true);
+    expect(getAccountSummary(emp).balance).toBe(balance);
+});
+
+test.each(['missing', null])('restaurar conserva el saldo si sobra una parte sin abono de origen (%s)', paymentId => {
+    const { emp, a, c } = simpleConsolidation();
+    recordPayment(emp, c.id, { amount: 100, date: '2026-08-22', recordedAt: 150000 });
+    undoConsolidation(emp, c.id, { at: 200000 });
+    const part = a.payments.find(p => p.convertedFrom?.loanId === c.id);
+    expect(part.amount).toBe(100);
+    a.payments.push({ ...part, id: 'extra', amount: 20, convertedFrom: { loanId: c.id, paymentId } });
+    expect(getAccountSummary(emp).balance).toBe(1380);
+    const before = JSON.stringify(emp);
+    expect(() => restoreConsolidation(emp, c.id, { at: 400000 })).toThrow(/movimientos financieros/);
+    expect(getAccountSummary(emp).balance).toBe(1380);
+    expect(JSON.stringify(emp)).toBe(before);
 });

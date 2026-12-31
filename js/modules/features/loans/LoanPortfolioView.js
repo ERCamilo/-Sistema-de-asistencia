@@ -153,13 +153,15 @@ export function PortfolioMonthLine(model) {
             ${Math.abs(f.closed) > 0.004 ? `<li>− ${M(f.closed)} en préstamos cerrados o ajustes</li>` : ''}` : ''}
             ${prev ? `<li>En ${escapeHTML(prev.label)} ${verbOf(prev.change)}${Math.abs(prev.change) > 0.004 ? ' ' + M(Math.abs(prev.change)) : ''}.</li>` : ''}
             <li>Si sube 2 o 3 meses seguidos: frena préstamos nuevos o descuenta más en nómina.</li></ul>
-            ${model.prepared.virtual ? '<small>Leído como si ya se hubieran deshecho las consolidaciones y completado los datos.</small>' : ''}
+            ${model.prepared.virtual ? '<small>Se completaron los datos y se separaron las consolidaciones que se pudieron verificar.</small>' : ''}
             <button type="button" class="lp-link" data-app-fn="laUseClassicView" data-arg="1" title="Solo en este dispositivo">Usar la vista anterior</button>
         </span>` : ''}
     </span>`;
     const warning = model.summary.undatedClosures?.length
         ? `<p class="lp-note" role="note">${model.summary.undatedClosures.length} cierre(s) con saldo sin fecha: la evolución excluye esos préstamos hasta aclarar el cierre. El saldo activo no incluye los préstamos cerrados.</p>` : '';
-    return `${warning}<div class="lp-month">
+    const review = model.prepared.reviewCount
+        ? `<p class="lp-note" role="note">Hay ${model.prepared.reviewCount} grupo(s) de préstamos por revisar. La vista y la exportación muestran el grupo junto, sin el historial previo de sus partes. Revisa los abonos y ajustes.</p>` : '';
+    return `${warning}${review}<div class="lp-month">
         <span>${escapeHTML(cap)}: lo que deben <b>${verbOf(month.change)}${Math.abs(month.change) > 0.004 ? ' ' + M(Math.abs(month.change)) : ''}</b></span>
         <small>de ${M(month.from)} a ${M(month.to)} · datos al ${dmy(today)}</small>
         ${tip}

@@ -23,7 +23,7 @@
  */
 
 import { LOAN_STATUS, REFINANCE_BASES, round2, getBalance, assertLoanEmployeeInScope } from './LoansService.js';
-import { buildLoanPaymentLineage, loanPaymentEntries } from './LoanPaymentLineage.js';
+import { buildLoanPaymentLineage, loanPaymentEntries, paymentForRestoreComparison } from './LoanPaymentLineage.js';
 import { getAccountSummary, allocateAccountPayment, getLoanPending, getLoanNumbers, MOVEMENT_ORIGIN } from './LoanAccount.js';
 
 export const CONSOLIDATION_REASON = 'consolidation';
@@ -135,12 +135,18 @@ function restoreFinancialConflict(emp, cons) {
     const saved = cons.consolidationUndone.snapshot;
     if (hasConvertedChargeConflict(emp, cons, saved)) return true;
     const current = new Map((emp.loans || []).map(loan => [String(loan.id), loan]));
-    const lineage = buildLoanPaymentLineage(loanPaymentEntries([emp]));
+    const entries = loanPaymentEntries([emp]);
+    const lineage = buildLoanPaymentLineage(entries);
+    // Every active part retired by restoration needs exactly one original payment.
+    const unmatched = new Set(entries.filter(({ payment }) => !payment.voided &&
+        String(payment.convertedFrom?.loanId ?? '') === String(cons.id)));
     for (const old of saved) {
         const loan = current.get(String(old.id));
         if (!loan) return true;
         const isConsolidated = String(loan.id) === String(cons.id);
         if (isConsolidated ? loan.status !== LOAN_STATUS.WRITTEN_OFF : loan.status === LOAN_STATUS.WRITTEN_OFF) return true;
+        if (!same(loan.closure ?? null, old.closure ?? null) || loan.consolidatedIntoLoanId != null) return true;
+        if (!isConsolidated && loan.status === LOAN_STATUS.PAID && getBalance(loan) > 0.01) return true;
         for (const field of ['principal', 'interestRate', 'interestIncluded', 'startDate', 'dueDate', 'installmentMode', 'installmentCount', 'installments', 'edits', 'consolidatedFromLoanIds']) {
             const fallback = ['installments', 'edits', 'consolidatedFromLoanIds'].includes(field) ? [] : null;
             if (!same(old[field] ?? fallback, loan[field] ?? fallback)) return true;
@@ -155,23 +161,24 @@ function restoreFinancialConflict(emp, cons) {
             for (const previous of oldItems) {
                 const item = byId.get(String(previous.id));
                 if (!item) return true;
+                const comparable = field === 'payments' ? paymentForRestoreComparison(item, previous, loan) : item;
                 if (isConsolidated && !previous.voided) {
                     if (item.voided !== true || item.voidReason !== 'consolidation-undone' ||
-                        !same(without(previous, structuralFields), without(item, structuralFields))) return true;
+                        !same(without(previous, structuralFields), without(comparable, structuralFields))) return true;
                     if (field === 'payments') {
                         try {
                             const entry = lineage.find({employeeId:emp.id, loanId:loan.id, paymentId:item.id});
-                            if (lineage.resolve(entry).some(leaf => leaf.payment.voided)) return true;
+                            if (lineage.resolve(entry).some(leaf => leaf.payment.voided || !unmatched.delete(leaf))) return true;
                         } catch { return true; }
                     }
-                } else if (!same(movement(previous), movement(item))) return true;
+                } else if (!same(movement(previous), movement(comparable))) return true;
             }
             // If a generated payment/charge was cancelled after the undo, the
             // previous snapshot cannot safely replace it.
             if ((loan[field] || []).filter(generated).some(item => item.voided && item.voidReason !== 'consolidation-restored')) return true;
         }
     }
-    return false;
+    return unmatched.size !== 0;
 }
 
 /** Por qué no se puede «Volver a consolidar» esta consolidación (o null si se puede). */
@@ -235,6 +242,24 @@ function proportional(loans, amount) {
     });
 }
 
+export function consolidationReviewReason(cons) {
+    // Conversion IDs are derived from the originals. Two unidentified or
+    // repeated movements would overwrite each other in upsert.
+    for (const records of [cons.payments || [], cons.refinancings || []]) {
+        const ids = new Set();
+        for (const record of records) {
+            if (record.voided) continue;
+            if (record.adjustedBy || record.adjustment) {
+                return 'Revisa el ajuste de la consolidación antes de separar los préstamos.';
+            }
+            const key = String(record.id ?? '').trim();
+            if (!key || ids.has(key)) return 'Revisa los identificadores de los abonos y refinanciamientos antes de separar los préstamos.';
+            ids.add(key);
+        }
+    }
+    return null;
+}
+
 /**
  * Deshace una consolidación. Muta emp.loans.
  * @returns {{ consolidated, sources, movedPayments, movedInterest }}
@@ -246,6 +271,8 @@ export function undoConsolidation(emp, consolidatedLoanId, { by = null, at = Dat
     const outer = containingConsolidation(emp, consolidatedLoanId);
     if (outer) throw new Error('Esta consolidación quedó dentro de otra más nueva: deshaz primero esa (la de afuera)');
     const { loan: cons, sources } = item;
+    const reason = consolidationReviewReason(cons);
+    if (reason) throw new Error(reason);
     // Reparación: la versión anterior ya había reabierto sus préstamos de origen.
     const repairing = isDamagedConsolidation(emp, cons);
     const snapshot = clone([cons, ...sources]);
@@ -328,6 +355,7 @@ export function undoConsolidation(emp, consolidatedLoanId, { by = null, at = Dat
     cons.closedAt = at;
     cons.closedBy = by;
     cons.consolidationUndone = { ...(cons.consolidationUndone || {}), at, by, sourceIds: sources.map(s => s.id), snapshot };
+    delete cons.consolidationRestored;
     cons.updatedAt = at;
     if (repairing) markRepaired(emp, cons, { at, by });
     emp.updatedAt = at;
@@ -399,6 +427,9 @@ export function restoreConsolidation(emp, consolidatedLoanId, { by = null, at = 
         loan.consolidationUndone = null;
         loan.updatedAt = at;
     }
+    // A later payment on a restored loan is sequential, even if another
+    // device still has the split and there were no converted payments.
+    cons.consolidationRestored = { undoAt: undone.at, at };
     emp.updatedAt = at;
     return cons;
 }

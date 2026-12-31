@@ -220,6 +220,26 @@ describe('UnifiedBackupBuilder (Issue #348)', () => {
 });
 
 describe('app.js wiring for unified backup (Issue #348)', () => {
+    test('la descarga rápida lee la caja local sin depender de otro destino de exportación', async () => {
+        const source = APP_SRC.match(/window\.downloadBackupNow\s*=\s*async\s*function[\s\S]*?\n\};/)[0];
+        const read = jest.fn(async () => ({ movements: [], projects: [], periods: [] }));
+        const resolve = jest.fn(async () => ({ ok: false }));
+        const deps = {
+            window: {}, state: {}, PettyCashStore: { loadLocal: read },
+            buildUnifiedBackupSnapshot: async options => options.readPettyCash(),
+            resolvePettyCashBeforeBackup: resolve, auth: {}, APP_VERSION: 'test',
+            sanitizePettyCashForSnapshot: jest.fn(), attachPettyCashBackupCoverage: jest.fn(),
+            maybeAttachProjectBackup: jest.fn(), getPersistentDeviceId: () => 'local',
+            buildOriginInfo: jest.fn(), debug: { error: jest.fn() }, Notification: { error: jest.fn() },
+            BackupIncompleteError: Error
+        };
+        const download = new Function(...Object.keys(deps), source + '\nreturn window.downloadBackupNow;')(...Object.values(deps));
+        await download();
+        expect(deps.debug.error).not.toHaveBeenCalled();
+        expect(read).toHaveBeenCalledWith({ strict: true });
+        expect(resolve.mock.calls[0][0]).toEqual({ movements: [], projects: [], periods: [] });
+    });
+
     test('removes legacy exportDataToJSON and routes both entry points to buildUnifiedBackupSnapshot', () => {
         expect(APP_SRC).not.toMatch(/function\s+exportDataToJSON\s*\(/);
         const downloadBlock = APP_SRC.match(/window\.downloadBackupNow\s*=\s*async\s*function[\s\S]*?\n\};/);

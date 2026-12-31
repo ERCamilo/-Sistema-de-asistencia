@@ -1,6 +1,17 @@
 {
-  "version": "1.7.254",
+  "version": "1.7.256",
   "changelog": [
+    {
+      "version": "1.7.256",
+      "date": "2026-12-31",
+      "title": "Protección de cuotas, abonos y cierres de nómina",
+      "items": [
+        "Al repetir o anular una nómina, se comprueban los importes de cada préstamo y se avisa si un pago apunta a varios cierres.",
+        "Al separar o volver a agrupar préstamos, se protegen los abonos y ajustes registrados desde otro equipo. Los grupos que necesitan revisión se muestran juntos.",
+        "Al cerrar y reabrir una nómina de obra, se comprueban las cuotas de descuentos antes de cambiar los saldos.",
+        "La descarga rápida de respaldos vuelve a incluir la caja chica local."
+      ]
+    },
     {
       "version": "1.7.254",
       "date": "2026-12-29",
@@ -913,16 +924,6 @@
         "Las posiciones mencionadas ayudan a ordenar empleados con nombres parecidos, incluyendo posiciones secundarias.",
         "Los conflictos entre nombre, número y posición requieren selección; puedes ignorar una pista equivocada.",
         "Cambiar de empleado conserva el monto, la tasa, las fechas y la nota del préstamo."
-      ]
-    },
-    {
-      "version": "1.7.114",
-      "date": "2026-10-27",
-      "title": "Actualiza cuando estés listo",
-      "items": [
-        "La nueva versión se prepara en segundo plano y espera tu confirmación para guardar y reiniciar.",
-        "Si la descarga se interrumpe, puedes reintentar o recargar sin quedar esperando indefinidamente.",
-        "Reparar interfaz renueva los archivos de la aplicación y conserva tus datos, fotos y comprobantes."
       ]
     }
   ]

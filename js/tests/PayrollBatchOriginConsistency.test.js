@@ -29,6 +29,8 @@ test.each([
     ['header and wrong displayed period', (p,b)=>{ p.payrollBatchId=b.id;p.payrollBatchSnapshot={id:b.id,periodStart:'2030-01-01',periodEnd:'2030-01-15'}; }],
     ['only compact fingerprint reference', (p,b)=>{ p.payrollPreviewFingerprintRef=b.id; }],
     ['only snapshot ID', (p,b)=>{ p.payrollBatchSnapshot={id:b.id}; }],
+    ['another primary and this fingerprint reference', (p,b)=>{ p.payrollBatchId='OTHER'; p.payrollPreviewFingerprintRef=b.id; }],
+    ['another primary and this snapshot', (p,b)=>{ p.payrollBatchId='OTHER'; p.payrollBatchSnapshot={id:b.id}; }],
     ['already voided manual claim', (p,b)=>{ p.payrollBatchId=b.id;p.voided=true; }],
     ['missing declared source', (p,b)=>{ p.payrollBatchId=b.id;delete p.source; }]
 ])('contradictory %s cannot authorize replay, historical preview or cancellation',(_,claim)=>{
@@ -43,6 +45,37 @@ test.each([
     expect(getClosedPayrollPreviewRows(employees,batch.periodStart,batch.periodEnd)).toBeNull();
     expect(()=>undoPayrollLoanSettlementBatch(employees,batch.id,{now:200000})).toThrow();
     expect(JSON.stringify(employees)).toBe(before);
+});
+
+test('se bloquean todos los lotes mencionados por un recibo contradictorio y solo esos lotes', () => {
+    const { employees, extra, batch } = fixture();
+    const others = ['c', 'd', 'e'].map(id => {
+        const emp = { id, name: id, number: id, loans: [] };
+        const loan = createLoan(emp, { principal: 500, interestRate: 0, startDate: '2026-08-02' });
+        const selectedCharges = getPayrollDeductionOptions(loan, batch.periodEnd);
+        const rows = [{ _employeeId: id, _loans: 500, monto: 1000, _brutoOriginal: 1500,
+            _loanDetails: [{ loanId: loan.id, selectedAmount: 500, selectedCharges }] }];
+        const next = buildPayrollLoanSettlementBatch({
+            employees: [emp], rows, periodStart: batch.periodStart, periodEnd: batch.periodEnd, createdAt: 100000
+        });
+        applyPayrollLoanSettlementBatch([emp], next, { now: 100100 });
+        employees.push(emp);
+        return next;
+    });
+    extra.payrollBatchId = batch.id;
+    extra.payrollPreviewFingerprintRef = others[0].id;
+    extra.payrollBatchSnapshot = { id: others[1].id, total: 9999 };
+    const before = JSON.stringify(employees);
+    for (const claimed of [batch, others[0], others[1]]) {
+        const listed = findPayrollLoanSettlementBatch(employees, { batchId: claimed.id });
+        expect(listed).toMatchObject({ id: claimed.id, incomplete: true, total: claimed.total });
+        expect(() => applyPayrollLoanSettlementBatch(employees, claimed)).toThrow();
+        expect(() => undoPayrollLoanSettlementBatch(employees, claimed.id)).toThrow();
+    }
+    expect(JSON.stringify(employees)).toBe(before);
+    expect(findPayrollLoanSettlementBatch(employees, { batchId: others[2].id }).incomplete).toBe(false);
+    expect(undoPayrollLoanSettlementBatch(employees, others[2].id).voidedCount).toBe(1);
+    expect(extra.voided).not.toBe(true);
 });
 
 test('an independent manual claim for a different ID cannot alter a coherent batch',()=>{
