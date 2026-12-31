@@ -142,3 +142,23 @@ test('invalid plan cannot retire a row from a different kind',async()=>{
     await expect(db.coalesceMainQueue('daily',()=>({entry:{kind:'daily',ownerUid:uid,status:'pending'},remove:before}))).rejects.toThrow('Plan');
     expect(await db.getAll(OUTBOX)).toEqual(before);
 });
+
+test('noncanonical legacy primary key keeps readable rows and rejects unsafe replacement',async()=>{
+    const name='synthetic-568-legacy-key-'+serial++;
+    await new Promise((resolve,reject)=>{
+        const request=indexedDB.open(name,22);
+        request.onupgradeneeded=()=>{
+            const store=request.result.createObjectStore(OUTBOX,{keyPath:'legacyId',autoIncrement:true});
+            store.createIndex('kind','kind');
+            store.add({legacyId:11,key:99,kind:'daily',ownerUid:uid,status:'pending',dateKey:'2026-12-03'});
+        };
+        request.onsuccess=()=>{request.result.close();resolve();};request.onerror=()=>reject(request.error);
+    });
+    const legacy=new IndexedDBService(name);await legacy.init();
+    try {
+        const before=await legacy.getAll(OUTBOX);
+        expect(await legacy.readMainQueueIndex('kind',['daily'])).toEqual(before);
+        await expect(legacy.coalesceMainQueue('daily',rows=>({entry:{kind:'daily',ownerUid:uid,status:'pending'},remove:rows}))).rejects.toThrow('Clave de cola incompatible');
+        expect(await legacy.getAll(OUTBOX)).toEqual(before);
+    } finally { legacy.db.close(); }
+});
