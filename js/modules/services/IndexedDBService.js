@@ -1,4 +1,6 @@
-import { packLocalPayrollBundle, unpackLocalPayrollBundle } from './LocalPayrollBundleCodec.js';
+import { getLocalOwnerUid, getLocalOwnerRevision } from './LocalDataOwner.js';
+import { readDatasetReplacement, isDatasetReplacementReady } from './CrossTabDatasetGuard.js';
+import { packLocalPayrollBundle, unpackLocalPayrollBundle, createBundleMetadataView } from './LocalPayrollBundleCodec.js';
 import { SA_AUDIT_STORE, pendingSaAudit, buildSaAuditEvent, completeSaAudit } from '../features/audit/SaMutationAudit.js';
 import { generateUUID } from '../utils/Helpers.js';
 import { payrollClosureRestoreOptions, resolveRestoredPayrollClosure } from '../features/payroll/PayrollClosureBackup.js';
@@ -56,6 +58,7 @@ export class IndexedDBService {
         this._pilotBundleFormat = version === 24 && dbName.startsWith('synthetic-527-');
         this._pilotBundleOwner = this._pilotBundleFormat ? pilotPayrollBundleOwner : null;
         this._pilotMinimumPayloadBytes = this._pilotBundleFormat ? pilotMinimumPayloadBytes : 0;
+        this._pilotMetadataView = this._pilotBundleFormat ? createBundleMetadataView() : null;
     }
 
     /** 🌐 Verificar soporte de navegador */
@@ -137,6 +140,7 @@ export class IndexedDBService {
             request.onsuccess = () => {
                 settled = true;
                 clearOpenTimers();
+                this._pilotMetadataView?.clear();
                 this.db = request.result;
                 this.isInitialized = true;
                 // 🔧 Si OTRA pestaña dispara un upgrade de versión (p.ej. v10→v11),
@@ -144,6 +148,7 @@ export class IndexedDBService {
                 // boot de la otra pestaña. onversionchange nos avisa: cerramos esta
                 // conexión para cederle el paso, en vez de colgar ambas.
                 this.db.onversionchange = () => {
+                    this._pilotMetadataView?.clear();
                     console.warn('🔧 IndexedDB: otra pestaña solicitó un upgrade; cerrando esta conexión para no bloquearlo.');
                     try { this.db.close(); } catch (_) { /* noop */ }
                     this.db = null;
@@ -1015,21 +1020,77 @@ export class IndexedDBService {
         });
     }
 
+    _metadataContext() {
+        const owner = getLocalOwnerUid(), revision = getLocalOwnerRevision(), replacement = readDatasetReplacement();
+        return owner && revision && isDatasetReplacementReady(replacement)
+            ? JSON.stringify([owner, revision, replacement]) : null;
+    }
+
+    // Targeted coalescing must never need an unrelated payroll bundle.
+    // V23 retains its original scan; the selected kind always decodes in V24.
+    async readMainQueueKind(kind) {
+        if (!this._pilotMetadataView) return this.getAll('mainSyncOutbox');
+        return this._readPilotMainQueue(kind);
+    }
+
+    // Only the laboratory DB changes behavior. V23 reads remain canonical.
+    async readMainQueueView() {
+        if (!this._pilotMetadataView) return this.getAll('mainSyncOutbox');
+        return this._readPilotMainQueue(null);
+    }
+
+    async _readPilotMainQueue(kind) {
+        await this.init();
+        const context = this._metadataContext();
+        return new Promise((resolve, reject) => {
+            const transaction = this.db.transaction(['mainSyncOutbox'], 'readonly');
+            const store = transaction.objectStore('mainSyncOutbox');
+            const request = kind && store.indexNames.contains('kind') ? store.index('kind').getAll(kind) : store.getAll();
+            let rows;
+            request.onsuccess = () => {
+                try {
+                    const physical = request.result || [];
+                    rows = kind ? physical.map(row => this._decodeStoreRecord('mainSyncOutbox', row)).filter(row => row?.kind === kind)
+                        : physical.map(row => this._pilotMetadataView.read(row, context));
+                }
+                catch (error) { reject(error); }
+            };
+            request.onerror = () => reject(request.error);
+            transaction.onabort = () => reject(transaction.error || Error('No se pudo leer la cola'));
+            transaction.oncomplete = () => {
+                if (context !== this._metadataContext()) {
+                    this._pilotMetadataView.clear();
+                    reject(Object.assign(new Error('Cambió el dataset durante la lectura de cola'), { code:'local-payroll-bundle-invalid' }));
+                } else resolve(rows);
+            };
+        });
+    }
+
     // Una sola vista consistente. No retener fotos, fichas ni copias completas en el indicador.
     async queueMetadata() {
         await this.init();
         const stores = ['mainSyncOutbox','pettyCashOutbox','pettyCashMirrorOutbox','pettyCashReceipts'];
+        const context = this._pilotMetadataView ? this._metadataContext() : null;
         return new Promise((resolve,reject) => {
             const tx = this.db.transaction(stores,'readonly');
             const rows = [];
             tx.onabort = () => reject(tx.error || Error('No se pudo leer la cola'));
-            tx.oncomplete = () => resolve(rows);
+            tx.oncomplete = () => {
+                if (this._pilotMetadataView && context !== this._metadataContext()) {
+                    this._pilotMetadataView.clear();
+                    reject(Object.assign(new Error('Cambió el dataset durante la lectura de cola'), {code:'local-payroll-bundle-invalid'}));
+                } else resolve(rows);
+            };
             for (const name of stores) {
                 const request = tx.objectStore(name).openCursor();
                 request.onsuccess = () => {
                     const cursor = request.result;
                     if (!cursor) return;
-                    const r = cursor.value;
+                    let r = cursor.value;
+                    if (name === 'mainSyncOutbox' && this._pilotMetadataView) {
+                        try { r = this._pilotMetadataView.read(r, context); }
+                        catch (error) { reject(error); tx.abort(); return; }
+                    }
                     if (name === 'pettyCashReceipts') {
                         if (r.queueStatus === 'confirmed' && r.originalBlob && r.userConfirmedAt > 0
                             && r.uploadStatus !== 'uploaded') {
@@ -1130,6 +1191,7 @@ export class IndexedDBService {
     }
 
     async clear(storeName) {
+        if (storeName === 'mainSyncOutbox') this._pilotMetadataView?.clear();
         if (isSaveStateOwnedStore(storeName) && this._isDatasetEpochStale()) return false;
         await this.init();
         if (isSaveStateOwnedStore(storeName) && this._isDatasetEpochStale()) return false;

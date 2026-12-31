@@ -92,6 +92,11 @@ const OUTGOING_CONFLICT_GRACE_MS = 10_000;
 // path es "muerto" — nada lee ese doc todavía — y el borrado debe esperar.
 const DELETE_SCHEMA_MIN = { employee: 2, position: 3, leader: 3 };
 
+async function _getView(stamp = ownerStamp(), kind = null) {
+    const rows = await ((kind ? indexedDBService.readMainQueueKind?.(kind) : indexedDBService.readMainQueueView?.()) ?? indexedDBService.getAll(OUTBOX));
+    return (rows || []).filter(entry => belongsToDataset(entry, stamp));
+}
+
 async function _getAll(stamp = ownerStamp()) {
     const rows = await indexedDBService.getAll(OUTBOX);
     return (rows || []).filter(entry => belongsToDataset(entry, stamp));
@@ -251,7 +256,7 @@ export const MainSyncStore = {
         return totals;
     },
     async unassignedCount() {
-        const rows = await indexedDBService.getAll(OUTBOX);
+        const rows = await (indexedDBService.readMainQueueView?.() ?? indexedDBService.getAll(OUTBOX));
         return (rows || []).filter(e => e && !e.ownerUid && ['pending', 'dead'].includes(e.status)).length;
     },
 
@@ -265,7 +270,7 @@ export const MainSyncStore = {
      * lee `state` directamente.
      */
     async enqueueMirror(snapshot, stamp = ownerStamp()) {
-        const all = await _getAll(stamp);
+        const all = await _getView(stamp, 'mirror');
         const stalePending = all.filter(e => e && e.kind === 'mirror' && e.status === 'pending');
 
         const schemaVersion = snapshot?.settings?.schemaVersion;
@@ -292,7 +297,7 @@ export const MainSyncStore = {
      */
     async enqueueDaily(dateKey, records, scope = null, receiptId) {
         const stamp = { ...ownerStamp(), ...(receiptId ? {receiptId} : {}) };
-        const all = await _getAll(stamp);
+        const all = await _getView(stamp, 'daily');
         // R07 A2c-2: nunca coalescer un patch de ownership-repair pendiente de la
         // misma fecha — es un canal distinto (registros reparados + scope del
         // proyecto reparado) y pisarlo perdería la propagación del repair.
@@ -360,7 +365,7 @@ export const MainSyncStore = {
      */
     async enqueueEntities(employees, positions, leaders, schemaVersion, receiptId, protectedIds = []) {
         const stamp = { ...ownerStamp(), ...(receiptId ? {receiptId} : {}) };
-        const all = await _getAll(stamp);
+        const all = await _getView(stamp, 'entities');
         // Una ficha pendiente puede ser el alta del empleado. El libro granular
         // no crea fichas, por lo que debe conservarse el envío anterior en orden.
         const stalePending = all.filter(e => e && e.kind === 'entities' && e.status === 'pending'
@@ -388,7 +393,7 @@ export const MainSyncStore = {
      */
     async enqueueSettings(settingsMap, receiptId) {
         const stamp = { ...ownerStamp(), ...(receiptId ? {receiptId} : {}) };
-        const all = await _getAll(stamp);
+        const all = await _getView(stamp, 'settings');
         const stalePending = all.filter(e => e && e.kind === 'settings' && e.status === 'pending');
 
         await indexedDBService.update(OUTBOX, {
@@ -407,7 +412,7 @@ export const MainSyncStore = {
         const stamp = ownerStamp();
         const closureId = String(closure?.id || '').trim();
         if (!closureId) throw new TypeError('Payroll closure id is required');
-        const all = await _getAll(stamp);
+        const all = await _getView(stamp, 'payrollClosure');
         const stale = all.filter(entry => entry &&
             entry.kind === 'payrollClosure' &&
             entry.closureId === closureId &&
@@ -432,7 +437,7 @@ export const MainSyncStore = {
      */
     async enqueueDelete(entity, id, schemaVersion, opts = {}) {
         const stamp = ownerStamp();
-        const all = await _getAll(stamp);
+        const all = await _getView(stamp, 'delete');
         const dup = all.some(e => e && e.kind === 'delete' && e.status === 'pending' && e.entity === entity && e.id === id);
         if (dup) return;
 
@@ -611,13 +616,13 @@ export const MainSyncStore = {
 
     /** ¿Cuántas escrituras quedan pendientes? (para UI/diagnóstico) */
     async pendingCount() {
-        const all = await _getAll();
+        const all = await _getView();
         return all.filter(e => e && e.status === 'pending').length;
     },
 
     /** ¿Cuántas entradas quedaron muertas (descartadas tras N intentos o permanentes)? */
     async deadCount() {
-        const all = await _getAll();
+        const all = await _getView();
         return all.filter(e => e && e.status === 'dead').length;
     },
 
@@ -630,7 +635,7 @@ export const MainSyncStore = {
      */
     async getUnconfirmedDailyDateKeys() {
         // Una fecha sin dueño verificable tampoco se puede descartar.
-        const all = (await indexedDBService.getAll(OUTBOX) || []).filter(e => !e?.ownerUid || belongsToDataset(e));
+        const all = (await (indexedDBService.readMainQueueKind?.('daily') ?? indexedDBService.getAll(OUTBOX)) || []).filter(e => !e?.ownerUid || belongsToDataset(e));
         return new Set(
             all.filter(e => e && e.kind === 'daily' && (e.status === 'pending' || e.status === 'dead'))
                .map(e => e.dateKey)

@@ -156,3 +156,43 @@ export function packLocalPayrollBundle(row, { enabled = false, ownerUid = null, 
         return exactValue(payload, payloadOf(unpackLocalPayrollBundle(candidate))) ? candidate : canonical;
     } catch (_) { return canonical; }
 }
+
+/** A metadata-only view for the synthetic pilot. Cache exact physical JSON,
+ * never a digest or a decoded financial record. Changed/malformed physical
+ * rows re-run the authoritative decoder; no cache is used by actual writes
+ * or flush. Bounds count UTF-16 characters conservatively (up to 2 bytes).
+ */
+export function createBundleMetadataView({ maxChars = 4 * 1024 * 1024, maxEntries = 64 } = {}) {
+    const cache = new Set();
+    let chars = 0, identity = null, hits = 0;
+    const clear = () => { cache.clear(); chars = 0; identity = null; };
+    const project = row => {
+        const { key, ownerUid, projectId, closureId, schemaVersion, kind, status, revision, ts,
+            operationId, entity, id, retryAt, nextRetryAt } = row;
+        return { key, ownerUid, projectId, closureId, schemaVersion, kind, status, revision, ts,
+            operationId, entity, id, retryAt, nextRetryAt };
+    };
+    return {
+        clear,
+        stats: () => ({ hits, entries: cache.size, chars }),
+        read(row, context) {
+            if (!context || identity !== context) { clear(); identity = context; }
+            // Legacy/raw rows follow the full decoder, preserving every field
+            // (notably protected employee IDs for entities coalescing).
+            if (!row || !own(row, LOCAL_BUNDLE_POOL)) return unpackLocalPayrollBundle(row);
+            // A string can identify a physical row only under exact JSON semantics.
+            const serialized = context && isExactJson(row) ? JSON.stringify(row) : null;
+            if (serialized && cache.has(serialized)) { hits++; return project(row); }
+            const canonical = unpackLocalPayrollBundle(row);
+            if (serialized && serialized.length <= maxChars && maxEntries > 0) {
+                while (cache.size >= maxEntries || chars + serialized.length > maxChars) {
+                    const oldest = cache.values().next().value;
+                    if (oldest === undefined) break;
+                    cache.delete(oldest); chars -= oldest.length;
+                }
+                cache.add(serialized); chars += serialized.length;
+            }
+            return project(canonical);
+        }
+    };
+}

@@ -483,8 +483,8 @@ export class PayrollClosureStore {
         if (ids.length === 0) return states;
         if (!isProjectsEnabled()) {
             const wanted = new Set(ids);
-            const entries = await this.db.getAll('mainSyncOutbox').catch(error => {
-            if (error?.code === 'local-payroll-bundle-invalid') throw error;
+            const entries = await (this.db.readMainQueueView?.() ?? this.db.getAll('mainSyncOutbox')).catch(error => {
+            if (this.db._pilotBundleFormat || error?.code === 'local-payroll-bundle-invalid') throw error;
             return [];
         });
             for (const entry of entries || []) {
@@ -499,15 +499,18 @@ export class PayrollClosureStore {
         const pid = captureScopedProjectId();
         if (pid == null) return states;
         const wanted = new Set(ids);
-        const ownedRecords = await this.db.query(PAYROLL_CLOSURE_STORE, 'projectId', pid).catch(() => []);
+        const ownedRecords = await this.db.query(PAYROLL_CLOSURE_STORE, 'projectId', pid).catch(error => {
+            if (this.db._pilotBundleFormat) throw error;
+            return [];
+        });
         ensureNotStale(pid);
         const ownedIds = new Set(
             (ownedRecords || [])
                 .filter(item => wanted.has(String(item.id)) && ownsClosure(item, pid))
                 .map(item => String(item.id))
         );
-        const entries = await this.db.getAll('mainSyncOutbox').catch(error => {
-            if (error?.code === 'local-payroll-bundle-invalid') throw error;
+        const entries = await (this.db.readMainQueueView?.() ?? this.db.getAll('mainSyncOutbox')).catch(error => {
+            if (this.db._pilotBundleFormat || error?.code === 'local-payroll-bundle-invalid') throw error;
             return [];
         });
         ensureNotStale(pid);
