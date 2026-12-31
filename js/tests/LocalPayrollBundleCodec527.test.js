@@ -117,3 +117,15 @@ test('scanning raw values does not invoke accessors or convert unsupported objec
     expect(packLocalPayrollBundle(row, options)).toBe(row);
     expect(getter).not.toHaveBeenCalled();
 });
+
+test('lab-only size threshold skips small packages without changing exact data or default', () => {
+    const legacy = raw(true), current = raw(false);
+    const fiveHundredKiB = 512 * 1024;
+    expect(packLocalPayrollBundle(current, { ...options, minimumPayloadBytes: fiveHundredKiB })).toBe(current);
+    const packed = packLocalPayrollBundle(legacy, { ...options, minimumPayloadBytes: fiveHundredKiB });
+    expect(packed[LOCAL_BUNDLE_POOL]).toBeDefined();
+    expect(unpackLocalPayrollBundle(packed)).toEqual(legacy);
+    expect(packLocalPayrollBundle(legacy, { ...options, minimumPayloadBytes: 1024 * 1024 })).toBe(legacy);
+    expect(packLocalPayrollBundle(legacy, { ...options, minimumPayloadBytes: NaN })).toBe(legacy);
+    expect(packLocalPayrollBundle(legacy, options)[LOCAL_BUNDLE_POOL]).toBeDefined();
+});

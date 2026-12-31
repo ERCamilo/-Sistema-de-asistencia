@@ -44,7 +44,7 @@ function isSaveStateOwnedStore(storeName) {
 }
 
 export class IndexedDBService {
-    constructor(dbName = 'attendance-app-db', version = 23, { pilotPayrollBundleOwner = null } = {}) {
+    constructor(dbName = 'attendance-app-db', version = 23, { pilotPayrollBundleOwner = null, pilotMinimumPayloadBytes = 0 } = {}) {
         this.dbName = dbName;
         this.version = version;
         this.db = null;
@@ -55,6 +55,7 @@ export class IndexedDBService {
         // A future product version needs explicit upgrade and account opt-in.
         this._pilotBundleFormat = version === 24 && dbName.startsWith('synthetic-527-');
         this._pilotBundleOwner = this._pilotBundleFormat ? pilotPayrollBundleOwner : null;
+        this._pilotMinimumPayloadBytes = this._pilotBundleFormat ? pilotMinimumPayloadBytes : 0;
     }
 
     /** 🌐 Verificar soporte de navegador */
@@ -375,7 +376,7 @@ export class IndexedDBService {
 
     _packSerializedRecord(storeName, row) {
         return this._pilotBundleFormat && storeName === 'mainSyncOutbox'
-            ? packLocalPayrollBundle(row, { enabled: !!this._pilotBundleOwner, ownerUid: this._pilotBundleOwner }) : row;
+            ? packLocalPayrollBundle(row, { enabled: !!this._pilotBundleOwner, ownerUid: this._pilotBundleOwner, minimumPayloadBytes: this._pilotMinimumPayloadBytes }) : row;
     }
 
     _decodeStoreRecord(storeName, value) {

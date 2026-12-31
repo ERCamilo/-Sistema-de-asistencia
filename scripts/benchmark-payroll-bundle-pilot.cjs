@@ -7,8 +7,9 @@ const http = require('node:http');
 const ROOT = path.resolve(__dirname, '..');
 const periods = Number(process.env.SA527_PERIODS || 6);
 const parent = process.env.SA527_PROFILE_PARENT;
-if (![1, 6].includes(periods) || !parent || !fs.statSync(parent).isDirectory()) {
-    throw new Error('Set SA527_PROFILE_PARENT to a writable directory (Snap Chromium: ~/snap/chromium/common); SA527_PERIODS=1 or 6.');
+const minimumPayloadBytes = Number(process.env.SA527_MIN_BYTES || 0);
+if (![1, 2, 3, 4, 5, 6].includes(periods) || !Number.isSafeInteger(minimumPayloadBytes) || minimumPayloadBytes < 0 || !parent || !fs.statSync(parent).isDirectory()) {
+    throw new Error('Set SA527_PROFILE_PARENT to a writable directory (Snap Chromium: ~/snap/chromium/common); SA527_PERIODS=1 to 6; SA527_MIN_BYTES=nonnegative integer.');
 }
 function fileBytes(dir) {
     return fs.readdirSync(dir, { withFileTypes: true }).reduce((sum, entry) => {
@@ -47,7 +48,7 @@ async function run() {
             await page.setRequestInterception(true);
             page.on('request', req => req.url().startsWith(root + '/') ? req.continue() : req.abort());
             await page.goto(root);
-            const initial = await page.evaluate(async ({ packed, periods }) => {
+            const initial = await page.evaluate(async ({ packed, periods, minimumPayloadBytes }) => {
                 const { IndexedDBService } = await import('/js/modules/services/IndexedDBService.js');
                 const { PayrollClosureStore } = await import('/js/modules/features/payroll/PayrollClosureStore.js');
                 const { setProjectsEnabled } = await import('/js/modules/config/FeatureFlags.js');
@@ -60,7 +61,7 @@ async function run() {
                 claimLocalOwnership(uid); bindAuthOwner(() => uid);
                 if (!resumeForOwner(uid)) throw Error('Owner fixture not admitted');
                 setProjectsEnabled(true);
-                const db = new IndexedDBService(name, 24, { pilotPayrollBundleOwner: packed ? uid : null });
+                const db = new IndexedDBService(name, 24, { pilotPayrollBundleOwner: packed ? uid : null, pilotMinimumPayloadBytes: minimumPayloadBytes });
                 await db.init();
                 const baseline = await navigator.storage.estimate();
                 const store = new PayrollClosureStore({ db });
@@ -113,10 +114,10 @@ async function run() {
                     writeMs, readMs, usageBefore: baseline.usage, usageAfter: (await navigator.storage.estimate()).usage };
                 db.db.close();
                 return report;
-            }, { packed, periods });
+            }, { packed, periods, minimumPayloadBytes });
             assert.deepEqual(initial.records, [88, 2 * periods, 2 * periods + 1]);
-            assert.equal(initial.packed, packed ? 2 * periods + 1 : 0);
-            if (packed) assert(initial.physical < initial.logical);
+            if (packed) assert(initial.packed <= 2 * periods + 1); else assert.equal(initial.packed, 0);
+            if (packed) assert(initial.physical <= initial.logical);
             else assert.equal(initial.physical, initial.logical);
             await page.reload();
             const subsequent = await page.evaluate(async () => {
@@ -137,7 +138,7 @@ async function run() {
             await browser.close(); browser = null;
             const idir = path.join(profile, 'Default', 'IndexedDB');
             if (!fs.existsSync(idir)) throw Error('Profile IndexedDB not accessible: choose writable Snap profile parent.');
-            const measurement = { packed, periods, ...initial, idbFileBytes: fileBytes(idir) };
+            const measurement = { packed, periods, minimumPayloadBytes, ...initial, idbFileBytes: fileBytes(idir) };
             results.push(measurement);
             console.log('SA527_NATIVE_BENCHMARK', JSON.stringify(measurement));
         }

@@ -132,11 +132,14 @@ export function unpackLocalPayrollBundle(row) {
 /** Opt-in candidate for a V24 database only; caller owns schema/activation.
  * A JSON envelope is reused, then flattened into the same row to retain
  * indexed and structural fields. No changes if record is ineligible/unsaved. */
-export function packLocalPayrollBundle(row, { enabled = false, ownerUid = null } = {}) {
+export function packLocalPayrollBundle(row, { enabled = false, ownerUid = null, minimumPayloadBytes = 0 } = {}) {
     const canonical = unpackLocalPayrollBundle(row);
-    if (!enabled || !eligible(canonical, ownerUid) || !isExactJson(payloadOf(canonical))) return canonical;
+    if (!enabled || !Number.isSafeInteger(minimumPayloadBytes) || minimumPayloadBytes < 0 ||
+        !eligible(canonical, ownerUid) || !isExactJson(payloadOf(canonical))) return canonical;
     const payload = payloadOf(canonical);
-    const text = encodePortableBackup(JSON.stringify(payload));
+    const serialized = JSON.stringify(payload);
+    if (minimumPayloadBytes > 0 && new TextEncoder().encode(serialized).length < minimumPayloadBytes) return canonical;
+    const text = encodePortableBackup(serialized);
     if (!text) return canonical;
     const { payload: packed, ...metadata } = JSON.parse(text);
     const candidate = {

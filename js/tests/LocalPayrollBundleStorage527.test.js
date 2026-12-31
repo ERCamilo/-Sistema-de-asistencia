@@ -274,3 +274,15 @@ test('nonenumerable Error.cause storage ref cannot leave durable entities row', 
     expect(guards.saveEntities).not.toHaveBeenCalled();
     expect(require('node:v8').serialize(await physicalRead()).equals(before)).toBe(true);
 });
+
+test('explicit lab threshold preserves older small/modern package raw, only large legacy package packs', async () => {
+    db.db.close();
+    db = new IndexedDBService(db.dbName, 24, { pilotPayrollBundleOwner: uid, pilotMinimumPayloadBytes: 512 * 1024 }); await db.init();
+    const { entry } = await save(false);
+    expect((await physicalRead())[0][LOCAL_BUNDLE_POOL]).toBeUndefined();
+    const legacy = { ...entry, employees: fixture(projectId, 1, true).employees, key: 'synthetic-threshold-large' };
+    await db.update(outbox, legacy);
+    const physical = await physicalRead();
+    expect(physical.find(row => row.key === 'synthetic-threshold-large')[LOCAL_BUNDLE_POOL]).toBeDefined();
+    expect(await db.get(outbox, 'synthetic-threshold-large')).toEqual(legacy);
+});
