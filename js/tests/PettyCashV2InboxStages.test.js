@@ -107,6 +107,19 @@ describe('Etapa 6 — Detalles de factura en 3 pestañas (Principal / Adicional 
     });
 });
 
+describe('Etapa 7 — Bandeja a altura completa + Deck sobre el editor (estilo Mail/Linear)', () => {
+    const css = read('css/pettycash-screen.css');
+
+    test('en >= 1280px usa grid-template-areas "list deck" / "list side" con display: contents en .pcn-work', () => {
+        expect(css).toMatch(/grid-template-areas:\s*"list deck"\s*"list side"/);
+        expect(css).toMatch(/\.pcn-work\s*\{\s*display:\s*contents;/);
+        expect(css).toMatch(/\.pcn-deck\s*\{\s*grid-area:\s*deck;/);
+        expect(css).toMatch(/\.pcn-list-pane\s*\{\s*grid-area:\s*list;/);
+        expect(css).toMatch(/\.pcn-side[^{]*\{\s*grid-area:\s*side;/);
+    });
+});
+
+
 
 
 

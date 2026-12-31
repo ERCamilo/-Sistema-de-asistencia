@@ -407,6 +407,19 @@ textarea.pcn-input { padding: 10px 12px; resize: vertical; }
     }
 }
 @media (min-width: 1280px) {
+    .pcn-screen {
+        grid-template-columns: minmax(300px, 340px) minmax(0, 1fr);
+        grid-template-rows: auto minmax(0, 1fr);
+        grid-template-areas: "list deck" "list side";
+        gap: 8px 12px;
+    }
+    .pcn-deck { grid-area: deck; }
+    .pcn-work { display: contents; }
+    .pcn-list-pane { grid-area: list; }
+    .pcn-side, .pcn-side--empty { grid-area: side; }
+    .pcn-deck-selectors .pcn-page-title { display: none; }
+    .pcn-deck-selectors .pcn-select { flex: 0 1 168px; min-width: 118px; }
+    .pcn-deck-selectors .pcn-select--period { flex: 0 0 auto; min-width: 132px; }
     body:has(.app-sidebar[data-compact]) .pcn-side .pcn-body {
         display: grid; grid-template-columns: minmax(320px, 44%) minmax(0, 1fr);
         overflow: hidden;
