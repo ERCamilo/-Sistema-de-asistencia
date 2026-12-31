@@ -991,19 +991,22 @@ export class IndexedDBService {
      * storage errors/aborts never return a misleading empty selection.
      */
     async readMainQueueIndex(indexName, values) {
-        if (!['kind', 'status'].includes(indexName) || !Array.isArray(values) ||
-            !values.length || values.some(value => typeof value !== 'string' || !value)) {
+        const selection = Array.isArray(values) ? Array.from(values) : [];
+        if (!['kind', 'status'].includes(indexName) ||
+            !selection.length || selection.some(value => typeof value !== 'string' || !value)) {
             throw new TypeError('Selección de cola inválida');
         }
-        const unique = [...new Set(values)];
+        const unique = [...new Set(selection)];
         await this.init();
         return new Promise((resolve, reject) => {
             const tx = this.db.transaction(['mainSyncOutbox'], 'readonly');
             const store = tx.objectStore('mainSyncOutbox');
-            const indexed = store.indexNames.contains(indexName);
-            const requests = indexed
-                ? unique.map(value => store.index(indexName).getAll(value))
-                : [store.getAll()];
+            const candidate = store.indexNames.contains(indexName) ? store.index(indexName) : null;
+            // A legacy index with the right NAME is not proof of the right
+            // definition. Do not interpret a malformed index as an empty queue.
+            const index = candidate?.keyPath === indexName && !candidate.multiEntry && !candidate.unique
+                ? candidate : null;
+            const requests = index ? unique.map(value => index.getAll(value)) : [store.getAll()];
             let readError = null;
             for (const request of requests) {
                 request.onerror = () => { readError = request.error; };
@@ -1014,7 +1017,7 @@ export class IndexedDBService {
                 try {
                     const rows = requests.flatMap(request => request.result || [])
                         .filter(row => unique.includes(row?.[indexName]));
-                    if (indexed && unique.length > 1) rows.sort((a, b) => indexedDB.cmp(a.key, b.key));
+                    if (index && unique.length > 1) rows.sort((a, b) => indexedDB.cmp(a.key, b.key));
                     resolve(rows);
                 } catch (error) { reject(error); }
             };

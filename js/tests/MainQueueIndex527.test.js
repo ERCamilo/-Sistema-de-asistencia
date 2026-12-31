@@ -176,3 +176,32 @@ test('failure of daily index read cannot certify a date as safe to discard',asyn
     boundary.readMainQueueIndex.mockRejectedValueOnce(new Error('storage read failed'));
     await expect(MainSyncStore.getUnconfirmedDailyDateKeys()).rejects.toThrow('storage read failed');
 });
+
+test('legacy index with valid NAME but wrong keyPath cannot omit pending dates or duplicate an updated daily',async()=>{
+    db.db.close();
+    const name='synthetic-527-legacy-malformed-index';
+    await new Promise((resolve,reject)=>{
+        const request=indexedDB.open(name,22);
+        request.onupgradeneeded=()=>{
+            const store=request.result.createObjectStore(OUTBOX,{keyPath:'key',autoIncrement:true});
+            store.createIndex('kind','status',{unique:false});
+            store.createIndex('status','kind',{unique:false});
+        };
+        request.onsuccess=()=>{request.result.close();resolve();};request.onerror=()=>reject(request.error);
+    });
+    db=new IndexedDBService(name);await db.init();
+    const date=await seed();
+    expect(db.db.transaction(OUTBOX).objectStore(OUTBOX).index('kind').keyPath).toBe('status');
+    bindQueue({noFullScan:true});
+    expect(await MainSyncStore.getUnconfirmedDailyDateKeys()).toEqual(new Set([date,'2026-12-02']));
+    const before=await db.getAll(OUTBOX);
+    expect(await MainSyncStore.pendingCount()).toBe(before.filter(r=>r.ownerUid===uid&&r.status==='pending').length);
+    await MainSyncStore.enqueueDaily(date,{e:{hoursWorked:9}},null);
+    const after=await db.getAll(OUTBOX);
+    expect(after.filter(r=>r.kind==='daily'&&r.dateKey===date&&r.source!=='ownership-repair').map(r=>r.records.e.hoursWorked)).toEqual([9]);
+    expect(after.find(r=>r.key==='repair')).toEqual(before.find(r=>r.key==='repair'));
+});
+
+test('sparse selections are rejected instead of returning an empty index result',async()=>{
+    await expect(db.readMainQueueIndex('kind',Array(1))).rejects.toThrow('Selección de cola inválida');
+});

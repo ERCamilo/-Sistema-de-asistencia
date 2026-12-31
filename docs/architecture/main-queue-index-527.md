@@ -9,7 +9,7 @@ de otro tipo, beneficio que se puede obtener sin esperar la compactación.
 IndexedDB ya crea los índices kind y status en mainSyncOutbox. La lectura
 exacta de uno o varios valores usa una transacción readonly, combina resultados
 en orden de clave primaria, filtra exactamente, y rechaza error/aborto en vez
-de presentar una cola vacía. Si una BD histórica carece de un índice, se
+de presentar una cola vacía. Si una BD histórica carece de un índice o conserva un índice de nombre correcto pero definición/keyPath incorrectos, se
 recurre a la lectura entera filtrada. Los aliases, owner stamps, repair tags,
 protected IDs, revocación de eliminaciones, y las reglas de coalescing se
 mantienen. El flush y reintento de dead entries siguen leyendo las filas
@@ -45,5 +45,5 @@ mismo tiempo en otros dispositivos. Esto no reduce bytes de almacenamiento:
 evita lectura/copias/deserialización de registros innecesarios.
 
 Tests conservan dueño A/B y sin dueño, registro repair, dead, protected IDs,
-fechas pendientes, versión V23, orden de claves mixtas, abortos/fallback,
+fechas pendientes, versión V23, orden de claves mixtas, abortos/fallback (incluso índices heredados mal definidos),
 rechazo antes de una escritura, y flush/requeue completos sin refs internas.
