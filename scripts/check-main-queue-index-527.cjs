@@ -128,7 +128,7 @@ async function run() {
             await q.enqueuePayrollClosure({id:'fiction-atomic-C',n:value});
             await q.enqueueDelete('employee','fiction-atomic-e',4,{deletedAt:100,mergedIntoId:'fiction-target'});
         },n);
-        for(let i=0;i<6;i++)await Promise.all([enqueue(page,2*i),enqueue(peer,2*i+1)]);
+        for(let i=0;i<6;i++)await Promise.all([enqueue(page,i),enqueue(peer,i)]);
         const concurrency=await page.evaluate(async()=>{
             const {default:db}=await import('/js/modules/services/IndexedDBService.js');
             const all=await db.getAll('mainSyncOutbox');
@@ -164,8 +164,41 @@ async function run() {
             return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(all)))),b=>b.toString(16).padStart(2,'0')).join('');
         });
         assert.equal(recovered,concurrency.beforeHash);
+        // A barrier after the readonly observation makes distinct simultaneous
+        // snapshots deterministic, so neither can erase the other's edits.
+        for(const tab of [page,peer]) await tab.evaluate(async()=>{
+            const {default:db}=await import('/js/modules/services/IndexedDBService.js');
+            const {claimLocalOwnership}=await import('/js/modules/services/LocalDataOwner.js');
+            const {bindAuthOwner,resumeForOwner}=await import('/js/modules/services/OutboxOwner.js');
+            const uid='fiction-index-owner';claimLocalOwnership(uid);
+            bindAuthOwner(()=>uid);if(!resumeForOwner(uid))throw Error('Owner not admitted');
+            await db.init();
+            const original=db.readMainQueueIndex.bind(db);
+            db.readMainQueueIndex=async(...args)=>{
+                const rows=await original(...args);
+                window.__atomicReadReady=true;
+                await new Promise(resolve=>window.__releaseAtomicRead=resolve);
+                return rows;
+            };
+        });
+        const divergent=(tab,who,n)=>tab.evaluate(async({who,n})=>{
+            const {MainSyncStore:q}=await import('/js/modules/services/MainSyncStore.js');
+            await q.enqueueDaily('2026-12-13',{[who]:{hoursWorked:n,updatedAt:100+n}},null,'receipt-'+who);
+        },{who,n});
+        const first=divergent(page,'A',8),second=divergent(peer,'B',9);
+        await Promise.all([page.waitForFunction(()=>window.__atomicReadReady===true),
+            peer.waitForFunction(()=>window.__atomicReadReady===true)]);
+        await Promise.all([page.evaluate(()=>window.__releaseAtomicRead()),peer.evaluate(()=>window.__releaseAtomicRead())]);
+        await Promise.all([first,second]);
+        const distinct=await page.evaluate(async()=>{
+            const {default:db}=await import('/js/modules/services/IndexedDBService.js');
+            return (await db.getAll('mainSyncOutbox')).filter(row=>row.kind==='daily'&&row.dateKey==='2026-12-13')
+                .map(row=>[row.receiptId,row.records]).sort((a,b)=>a[0].localeCompare(b[0]));
+        });
+        assert.deepEqual(distinct,[['receipt-A',{A:{hoursWorked:8,updatedAt:108}}],
+            ['receipt-B',{B:{hoursWorked:9,updatedAt:109}}]]);
         assert.deepEqual(errors,[]);
-        console.log('SA568_NATIVE',JSON.stringify({concurrency:concurrency.kinds,aborted,exactRollback:recovered===concurrency.beforeHash}));
+        console.log('SA568_NATIVE',JSON.stringify({concurrency:concurrency.kinds,aborted,exactRollback:recovered===concurrency.beforeHash,distinctIntents:distinct.length}));
         console.log('SA527_INDEX_NATIVE',JSON.stringify(initial));
         console.log('PASS: V23 unchanged, exact bundles/reload, two-tab consolidation and rollback, no cloud calls.');
         await ctx.close();

@@ -38,12 +38,17 @@ afterEach(() => {
     if (boundary.coalesceMainQueue?.mockRestore) boundary.coalesceMainQueue.mockRestore();
 });
 
-test.each(cases)('%s: concurrent snapshots leave only the final pending snapshot',async (kind, enqueue, value) => {
+test.each(cases)('%s: distinct concurrent snapshots preserve both intents',async (kind, enqueue, value) => {
     await enqueue(7);
     await Promise.all([enqueue(8),enqueue(9)]);
     const matches=(await db.getAll(OUTBOX)).filter(r=>r.kind===kind&&r.ownerUid===uid);
-    expect(matches).toHaveLength(1);
-    expect(value(matches[0])).toBe(9);
+    expect(matches.map(value)).toEqual([8,9]);
+});
+test.each(cases)('%s: identical concurrent snapshots collapse safely',async (kind, enqueue, value) => {
+    await enqueue(7);
+    await Promise.all([enqueue(9),enqueue(9)]);
+    const matches=(await db.getAll(OUTBOX)).filter(r=>r.kind===kind&&r.ownerUid===uid);
+    expect(matches.map(value)).toEqual([9]);
 });
 test('concurrent duplicate deletion keeps one durable tombstone',async()=>{
     await Promise.all([
@@ -161,4 +166,57 @@ test('noncanonical legacy primary key keeps readable rows and rejects unsafe rep
         await expect(legacy.coalesceMainQueue('daily',rows=>({entry:{kind:'daily',ownerUid:uid,status:'pending'},remove:rows}))).rejects.toThrow('Clave de cola incompatible');
         expect(await legacy.getAll(OUTBOX)).toEqual(before);
     } finally { legacy.db.close(); }
+});
+
+test('concurrent distinct tombstones, schema and hard deletion remain separate in order',async()=>{
+    await Promise.all([
+        MainSyncStore.enqueueDelete('employee','e1',1),
+        MainSyncStore.enqueueDelete('employee','e1',4,{deletedAt:100,mergedIntoId:'e2'}),
+        MainSyncStore.enqueueDelete('employee','e1',4,{deletedAt:200,mergedIntoId:'e3'}),
+        MainSyncStore.enqueueDelete('employee','e1',4,{deletedAt:200,mergedIntoId:'e3'})
+    ]);
+    const all=await db.getAll(OUTBOX);
+    expect(all.map(({schemaVersion,deletedAt,mergedIntoId})=>[schemaVersion,deletedAt,mergedIntoId]))
+        .toEqual([[1,undefined,undefined],[4,100,'e2'],[4,200,'e3']]);
+});
+
+test('concurrent divergent attendance snapshots and receipt identities are not silently discarded',async()=>{
+    const scope={enabled:true,projectId:'P',defaultProjectId:'P'};
+    const a={A:{hoursWorked:8,updatedAt:200},B:{hoursWorked:4,updatedAt:100}};
+    const b={A:{hoursWorked:4,updatedAt:100},B:{hoursWorked:9,updatedAt:201}};
+    await Promise.all([
+        MainSyncStore.enqueueDaily('2026-12-03',a,scope,'receipt-a'),
+        MainSyncStore.enqueueDaily('2026-12-03',b,scope,'receipt-b')
+    ]);
+    expect((await db.getAll(OUTBOX)).map(row=>[row.receiptId,row.records])).toEqual([['receipt-a',a],['receipt-b',b]]);
+});
+
+test('an observed row rewritten in place is not retired even when ts and owner match',async()=>{
+    await MainSyncStore.enqueueDaily('2026-12-03',{A:{hoursWorked:7,updatedAt:100}},null);
+    const old=(await db.getAll(OUTBOX))[0];
+    const read=peer.readMainQueueIndex.bind(peer);
+    const spy=jest.spyOn(peer,'readMainQueueIndex').mockImplementationOnce(async(...args)=>{
+        const seen=await read(...args);
+        await db.update(OUTBOX,{...old,records:{A:{hoursWorked:8,updatedAt:200}}});
+        return seen;
+    });
+    try {await MainSyncStore.enqueueDaily('2026-12-03',{B:{hoursWorked:9,updatedAt:201}},null);}
+    finally {spy.mockRestore();}
+    const all=await db.getAll(OUTBOX);
+    expect(all.map(r=>r.records)).toEqual([{A:{hoursWorked:8,updatedAt:200}},{B:{hoursWorked:9,updatedAt:201}}]);
+});
+
+test('divergent employee snapshots and identical payloads with distinct receipts survive concurrency',async()=>{
+    const a=[{id:'A',updatedAt:200,name:'A new'},{id:'B',updatedAt:100,name:'B old'}];
+    const b=[{id:'A',updatedAt:100,name:'A old'},{id:'B',updatedAt:201,name:'B new'}];
+    await Promise.all([
+        MainSyncStore.enqueueEntities(a,[],[],4,'A'),
+        MainSyncStore.enqueueEntities(b,[],[],4,'B')
+    ]);
+    expect((await db.getAll(OUTBOX)).map(r=>[r.receiptId,r.employees])).toEqual([['A',a],['B',b]]);
+    await Promise.all([
+        MainSyncStore.enqueueSettings({theme:'blue'},'receipt-1'),
+        MainSyncStore.enqueueSettings({theme:'blue'},'receipt-2')
+    ]);
+    expect((await db.getAll(OUTBOX)).filter(r=>r.kind==='settings').map(r=>r.receiptId)).toEqual(['receipt-1','receipt-2']);
 });

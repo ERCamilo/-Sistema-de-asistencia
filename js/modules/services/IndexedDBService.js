@@ -42,6 +42,29 @@ function isSaveStateOwnedStore(storeName) {
     return SAVE_STATE_OWNED_STORES.has(storeName);
 }
 
+// Conservative equality of persisted queue data. Treat unfamiliar structured
+// clones, cycles and deep values as different instead of discarding an intent.
+function sameQueueData(a, b, depth = 0, seenA = new WeakSet(), seenB = new WeakSet()) {
+    if (Object.is(a, b)) return true;
+    if (depth >= 64 || !a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+    const tag = Object.prototype.toString.call(a);
+    if (tag !== Object.prototype.toString.call(b)) return false;
+    if (tag === '[object Date]') return Object.is(Date.prototype.getTime.call(a), Date.prototype.getTime.call(b));
+    if (tag !== '[object Object]' && tag !== '[object Array]') return false;
+    if (seenA.has(a) || seenB.has(b)) return false;
+    seenA.add(a); seenB.add(b);
+    if (Array.isArray(a) && a.length !== b.length) return false;
+    const keys = Object.keys(a), other = Object.keys(b);
+    return keys.length === other.length && keys.every((key, i) =>
+        key === other[i] && sameQueueData(a[key], b[key], depth + 1, seenA, seenB));
+}
+
+function sameQueueIntent(a, b) {
+    const {key: aKey, ts: aTs, ...aData} = a;
+    const {key: bKey, ts: bTs, ...bData} = b;
+    return sameQueueData(aData, bData);
+}
+
 export class IndexedDBService {
     constructor(dbName = 'attendance-app-db', version = 23) {
         this.dbName = dbName;
@@ -1027,11 +1050,11 @@ export class IndexedDBService {
     }
 
     /**
-     * Select, replace and retire superseded local queue entries in ONE
-     * readwrite transaction. No awaits inside the transaction; never report
-     * success before the durable commit. The planner is synchronous and may
-     * return null for an already queued deletion. It can only retire rows
-     * from this exact snapshot of the selected kind.
+     * Observe candidates, then revalidate and replace in ONE readwrite
+     * transaction. Concurrent distinct snapshots are not assumed to contain
+     * each other's edits. The planner may retire only unchanged observed rows;
+     * it sees all current rows separately to detect equivalent deletions.
+     * Never report success before the durable commit.
      */
     async coalesceMainQueue(kind, planner, isCurrent = () => true) {
         if (typeof kind !== 'string' || !kind || typeof planner !== 'function') {
@@ -1039,6 +1062,13 @@ export class IndexedDBService {
         }
         await this.init();
         if (!isCurrent()) throw new Error('Cambió la sesión durante la consolidación');
+        const observed = await this.readMainQueueIndex('kind', [kind]);
+        if (!isCurrent()) throw new Error('Cambió la sesión durante la consolidación');
+        const primitiveKeys = new Map(observed.filter(row => typeof row.key === 'string' || typeof row.key === 'number')
+            .map(row => [row.key, row]));
+        const findObserved = row => typeof row.key === 'string' || typeof row.key === 'number'
+            ? primitiveKeys.get(row.key)
+            : observed.find(old => indexedDB.cmp(old.key, row.key) === 0);
         return new Promise((resolve, reject) => {
             const tx = this.db.transaction(['mainSyncOutbox'], 'readwrite');
             const store = tx.objectStore('mainSyncOutbox');
@@ -1075,14 +1105,20 @@ export class IndexedDBService {
                     try {
                         assertCurrent();
                         const rows = (request.result || []).filter(row => row?.kind === kind);
-                        const plan = planner(rows);
+                        const eligible = rows.filter(row => sameQueueData(findObserved(row), row));
+                        const eligibleSet = new Set(eligible);
+                        const plan = planner(eligible, rows);
                         if (plan === null) return;
                         if (!plan?.entry || plan.entry.kind !== kind || 'key' in plan.entry ||
-                            !Array.isArray(plan.remove) || Array.from(plan.remove).some(row => !rows.includes(row))) {
+                            !Array.isArray(plan.remove) || Array.from(plan.remove).some(row => !eligibleSet.has(row))) {
                             throw new TypeError('Plan de consolidación inválido');
                         }
+                        const next = this._serializeForIDB(plan.entry);
+                        // Only skip an unobserved concurrent intent if the complete
+                        // effect is equal, including owner/receipt/status/metadata.
+                        if (rows.some(row => !eligibleSet.has(row) && sameQueueIntent(row, next))) return;
                         // add rather than put: an unrelated row can never be overwritten.
-                        watch(store.add(this._serializeForIDB(plan.entry)));
+                        watch(store.add(next));
                         for (const row of new Set(plan.remove)) watch(store.delete(row.key));
                         queued = true;
                     } catch (error) { abort(error); }

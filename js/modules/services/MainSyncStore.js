@@ -113,13 +113,15 @@ async function _getAll(stamp = ownerStamp()) {
     return (rows || []).filter(entry => belongsToDataset(entry, stamp));
 }
 
-// Preserve the existing coalescing predicates, but run them on the
-// transaction's current snapshot, not on a separate stale read.
+// Replace only unchanged, previously observed candidates. A concurrent
+// snapshot can contain different changes from another tab, so preserving it
+// is safer than assuming the later enqueue contains those changes.
 async function _coalesce(stamp, kind, buildEntry, selectStale) {
     const generation = _enqueueGeneration;
-    return indexedDBService.coalesceMainQueue(kind, rows => {
+    return indexedDBService.coalesceMainQueue(kind, (rows, current) => {
         const all = rows.filter(entry => belongsToDataset(entry, stamp));
-        const stale = selectStale(all);
+        const currentOwned = current.filter(entry => belongsToDataset(entry, stamp));
+        const stale = selectStale(all, currentOwned);
         return stale === null ? null : {entry:buildEntry(), remove:stale};
     }, () => generation === _enqueueGeneration);
 }
@@ -413,7 +415,8 @@ export const MainSyncStore = {
 
     /**
      * Encola el borrado de una entidad en la nube. Dedup: si ya hay un
-     * borrado pendiente para la MISMA entidad+id, no duplica.
+     * borrado pendiente con el MISMO efecto, no duplica. Distintos tombstones
+     * o esquemas se conservan en orden.
      *
      * `schemaVersion` se captura AHORA (al enqueuear) para que flush() pueda
      * gatear el drenado sin depender del estado en vivo en ese momento futuro.
@@ -431,8 +434,10 @@ export const MainSyncStore = {
         if (Number.isFinite(opts.deletedAt)) entry.deletedAt = opts.deletedAt;
         // Fusión de duplicados: la lápida dice en quién se fusionó (por id).
         if (typeof opts.mergedIntoId === 'string' && opts.mergedIntoId.trim()) entry.mergedIntoId = opts.mergedIntoId.trim();
-        await _coalesce(stamp, 'delete', () => entry, all =>
-            all.some(e => e && e.kind === 'delete' && e.status === 'pending' && e.entity === entity && e.id === id)
+        await _coalesce(stamp, 'delete', () => entry, (_observed, current) =>
+            current.some(e => e && e.kind === 'delete' && e.status === 'pending' &&
+                e.entity === entity && e.id === id && e.schemaVersion === entry.schemaVersion &&
+                e.deletedAt === entry.deletedAt && e.mergedIntoId === entry.mergedIntoId)
                 ? null : []);
     },
 
