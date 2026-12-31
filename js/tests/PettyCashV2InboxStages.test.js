@@ -67,5 +67,14 @@ describe('Etapa 4 — Formulario honesto y Guardar y siguiente', () => {
     });
 });
 
+describe('Etapa 5 — Modo móvil real (acciones en 1 fila, más lista visible)', () => {
+    const css = read('css/pettycash-screen.css');
+
+    test('en móvil Tomar foto y + Registrar comparten una sola fila horizontal compacta', () => {
+        expect(css).toMatch(/@media\s*\(max-width:\s*959px\)[\s\S]*\.pcn-deck-actions\s*\{[^}]*flex-direction:\s*row/);
+    });
+});
+
+
 
 
