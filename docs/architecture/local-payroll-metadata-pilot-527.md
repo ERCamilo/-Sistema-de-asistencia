@@ -14,8 +14,7 @@ payloads), scoped to a known owner/revision/dataset replacement token.
 A change in any character causes a fresh full validation; cache never
 substitutes for actual flush, mutation, requeue or deletion. Non-JSON/legacy
 rows always decode. Cap at 4,194,304 UTF-16 characters (up to 8 MiB) and 64
-entries, FIFO eviction; clear on owner/dataset context, DB reopen/version change,
-or queue clear. This pilot does not cache a raw row or assert an invalid queue
+entries, FIFO eviction; clear on observed owner/dataset context change at read, DB reopen/version change, or queue clear. Cache only a valid physical row belonging to the currently recorded owner; a different owner's row is validated but not retained. Separate a snapshot of observed owner/revision/replacement from cache eligibility: unready/missing markers disable memoization, detectable changes still reject in-flight reads; explicitly fenced replacement blocks even the indexed-kind view. If revision is unknowable, invisible owner ABA cannot be proved. Before a real feature add immediate auth/owner/replacement-event invalidation without leaking listeners, not just read-time invalidation. This pilot does not cache a raw row or assert an invalid queue
 is synced. History fails closed on local errors in V24 only.
 
 A2 Chromium native persistent six-period fixture, 88 employees, 12 closures,

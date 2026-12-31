@@ -128,3 +128,63 @@ test('a valid packed row from another owner is read without retaining its bytes 
  view.read(p,'context-other','synthetic-other');
  expect(view.stats()).toMatchObject({entries:0,hits:0,chars:0});
 });
+
+test('a replacement fence announced during metadata cursor scan invalidates warm view and keeps physical row unchanged', async () => {
+ const { announceDatasetReplaced } = require('actual/services/CrossTabDatasetGuard.js');
+ await db.readMainQueueView(); await db.readMainQueueView();
+ const before = await physical(db);
+ const original = db.db.transaction.bind(db.db);
+ const spy = jest.spyOn(db.db,'transaction').mockImplementationOnce((...args)=>{
+   const tx=original(...args), objectStore=tx.objectStore.bind(tx);
+   tx.objectStore=name=>{const store=objectStore(name);
+     if(name==='mainSyncOutbox'){
+       const openCursor=store.openCursor.bind(store);store.openCursor=(...q)=>{
+         const req=openCursor(...q);req.addEventListener('success',()=>announceDatasetReplaced('replace-in-progress'),{once:true});return req;
+       };
+     } return store;
+   };return tx;
+ });
+ try { await expect(db.queueMetadata()).rejects.toMatchObject({code:'local-payroll-bundle-invalid'}); }
+ finally {spy.mockRestore();}
+ expect(db._pilotMetadataView.stats()).toMatchObject({entries:0,chars:0});
+ expect(await physical(db)).toEqual(before);
+});
+
+test('real cache invalidates on owner change and never retains the old owner row again', async () => {
+ await db.readMainQueueView(); await db.readMainQueueView();
+ expect(db._pilotMetadataView.stats()).toMatchObject({entries:1,hits:1});
+ const before=await physical(db);
+ claimLocalOwnership('synthetic-other'); bindAuthOwner(()=> 'synthetic-other'); resumeForOwner('synthetic-other');
+ await db.readMainQueueView(); await db.queueMetadata();
+ expect(db._pilotMetadataView.stats()).toMatchObject({entries:0,chars:0,hits:1});
+ expect(await physical(db)).toEqual(before);
+});
+
+test('owner ABA invalidates warmed cache even though the physical row is identical', async () => {
+ await db.readMainQueueView(); await db.readMainQueueView();
+ expect(db._pilotMetadataView.stats().hits).toBe(1);
+ claimLocalOwnership('synthetic-other'); claimLocalOwnership(uid); bindAuthOwner(()=>uid); resumeForOwner(uid);
+ await db.readMainQueueView();
+ expect(db._pilotMetadataView.stats()).toMatchObject({entries:1,hits:1});
+ await db.readMainQueueView();
+ expect(db._pilotMetadataView.stats().hits).toBe(2);
+});
+
+test('selected kind read rejects in-flight owner ABA then retries with one exact daily row', async () => {
+ const daily={key:'fiction-daily',kind:'daily',ownerUid:uid,status:'pending',dateKey:'2026-12-01',records:{fiction:{hoursWorked:8}}};
+ await db.update(outbox,daily);
+ const original=db.db.transaction.bind(db.db);
+ const spy=jest.spyOn(db.db,'transaction').mockImplementationOnce((...args)=>{
+   const tx=original(...args), objectStore=tx.objectStore.bind(tx);
+   tx.objectStore=name=>{const store=objectStore(name), index=store.index.bind(store);
+     store.index=idxName=>{const idx=index(idxName), getAll=idx.getAll.bind(idx);
+       idx.getAll=(...q)=>{const req=getAll(...q);req.addEventListener('success',()=>{
+         claimLocalOwnership('synthetic-other'); claimLocalOwnership(uid); bindAuthOwner(()=>uid); resumeForOwner(uid);
+       });return req;};return idx;
+     };return store;
+   };return tx;
+ });
+ try {await expect(db.readMainQueueKind('daily')).rejects.toMatchObject({code:'local-payroll-bundle-invalid'});}
+ finally {spy.mockRestore();}
+ expect(await db.readMainQueueKind('daily')).toEqual([daily]);
+});
