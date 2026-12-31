@@ -26,13 +26,14 @@ const TRASH_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" 
 
 export function balanceCardHTML({ saldo = 0, reposiciones = 0, gastos = 0, reembolso = 0, projectTotal = null } = {}) {
     const used = reposiciones > 0 ? Math.min(100, Math.max(0, Math.round((gastos / reposiciones) * 100))) : (gastos > 0 ? 100 : 0);
+    const showProjectTotal = projectTotal !== null && projectTotal !== undefined && Math.abs(Number(projectTotal) - Number(saldo)) > 0.005;
     return `<section class="pcn-balance" data-pcn-balance>
         <div class="pcn-balance-label">Saldo disponible</div>
         <div class="pcn-balance-value" data-pcn-saldo data-negative="${saldo < 0}">${rdSigned(saldo)}</div>
         <div class="pcn-track" data-over="${saldo < 0}" role="progressbar" aria-label="Porcentaje del fondo gastado" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${used}"><span data-pcn-spent-bar style="width:${used}%"></span></div>
         <div class="pcn-balance-foot"><span>Fondo ${rd(reposiciones)}</span><span>Gastado ${rd(gastos)}</span></div>
         ${reembolso > 0 ? `<div class="pcn-balance-refund">Por reembolsar ${rd(reembolso)}</div>` : ''}
-        ${projectTotal === null || projectTotal === undefined ? '' : `<div class="pcn-balance-project" data-pcn-project-total data-negative="${projectTotal < 0}"><span>Saldo total del proyecto</span><b>${rdSigned(projectTotal)}</b></div>`}
+        ${showProjectTotal ? `<div class="pcn-balance-project" data-pcn-project-total data-negative="${projectTotal < 0}"><span>Saldo total del proyecto</span><b>${rdSigned(projectTotal)}</b></div>` : ''}
     </section>`;
 }
 
@@ -71,8 +72,17 @@ export function screenHTML(model) {
     const { period, summary, cameraMode, items, counts, filter, reviewFirst, selectedId, editing, editorHTML, slots = {}, hasMore, moreLabel } = model;
     const cerrada = !!period?.cerrada;
     const cta = cameraMode === 'native'
-        ? `<label class="pcn-cta" data-pcn-cta>${CAMERA_ICON} Tomar foto de factura<input class="pcn-sr-only" type="file" accept="image/*" capture="environment" data-ui-change="pcCameraBatchPhoto"></label>`
-        : `<button type="button" class="pcn-cta" data-pcn-cta data-app-fn="pcOpenCamera">${CAMERA_ICON} Tomar foto de factura</button>`;
+        ? `<label class="pcn-cta" data-pcn-cta>${CAMERA_ICON} Tomar foto<input class="pcn-sr-only" type="file" accept="image/*" capture="environment" data-ui-change="pcCameraBatchPhoto"></label>`
+        : `<button type="button" class="pcn-cta" data-pcn-cta data-app-fn="pcOpenCamera">${CAMERA_ICON} Tomar foto</button>`;
+    const registerMenu = `<details class="pcn-menu pcn-menu--register" data-pcn-actions>
+        <summary class="pcn-ghost pcn-menu-btn" aria-label="Otras formas de registrar">+ Registrar ▾</summary>
+        <div class="pcn-menu-pop" role="menu">
+            <button type="button" class="pcn-menu-item" data-app-fn="pcOpenForm" data-arg="gasto">Gasto manual</button>
+            <button type="button" class="pcn-menu-item" data-app-fn="pcOpenForm" data-arg="reposicion">Reposición</button>
+            <div class="pcn-menu-sep" role="separator"></div>
+            <button type="button" class="pcn-menu-item" data-app-fn="pcOpenReceiptSourcePicker">Subir archivo / PDF</button>
+        </div>
+    </details>`;
     const groups = groupReviewFirst(items, { first: reviewFirst, filter });
     const hasOtherAttention = (Number(counts?.respaldo) || 0) + (Number(counts?.otra) || 0) > 0;
     const list = groups.length
@@ -96,11 +106,7 @@ export function screenHTML(model) {
                 <div class="pcn-deck-selectors">${slots.top || ''}</div>
                 ${cerrada ? '' : `<div class="pcn-deck-actions">
                     ${cta}
-                    <div class="pcn-actions" data-pcn-actions>
-                        <button type="button" class="pcn-ghost" data-app-fn="pcOpenForm" data-arg="gasto">Gasto manual</button>
-                        <button type="button" class="pcn-ghost" data-app-fn="pcOpenForm" data-arg="reposicion">Reposición</button>
-                        <button type="button" class="pcn-ghost" data-app-fn="pcOpenReceiptSourcePicker">Archivos</button>
-                    </div>
+                    ${registerMenu}
                 </div>`}
             </div>
             ${balanceCardHTML(summary)}

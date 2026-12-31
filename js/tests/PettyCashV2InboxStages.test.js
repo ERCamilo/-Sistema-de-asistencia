@@ -1,0 +1,28 @@
+/**
+ * TDD tests for the 5-stage Petty Cash v2 Inbox redesign.
+ */
+const fs = require('fs');
+const path = require('path');
+
+const read = (rel) => fs.readFileSync(path.join(__dirname, '..', '..', rel), 'utf8');
+
+describe('Etapa 1 — Header único, KPIs sin redundancia y menú + Registrar', () => {
+    const screenJs = read('js/modules/features/pettycash/PettyCashScreen.js');
+    const css = read('css/pettycash-screen.css');
+
+    test('oculta Saldo total del proyecto cuando es igual al saldo del periodo', () => {
+        expect(screenJs).toMatch(/Math\.abs\(Number\(projectTotal\)\s*-\s*Number\(saldo\)\)\s*>\s*0\.005/);
+    });
+
+    test('agrupa Gasto manual, Reposición y Archivos detrás de un menú + Registrar', () => {
+        expect(screenJs).toMatch(/<details[^>]*class="pcn-menu pcn-menu--register"/);
+        expect(screenJs).toMatch(/\+ Registrar/);
+        expect(screenJs).toMatch(/data-app-fn="pcOpenForm" data-arg="gasto"/);
+        expect(screenJs).toMatch(/data-app-fn="pcOpenForm" data-arg="reposicion"/);
+        expect(screenJs).toMatch(/data-app-fn="pcOpenReceiptSourcePicker"/);
+    });
+
+    test('alinea el popover del menú + Registrar hacia la derecha para no salirse de pantalla', () => {
+        expect(css).toMatch(/\.pcn-menu--register\s+\.pcn-menu-pop\s*\{[^}]*right:\s*0/);
+    });
+});
