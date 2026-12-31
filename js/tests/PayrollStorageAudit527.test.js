@@ -95,3 +95,65 @@ test('closed connection rejects instead of returning zeros', async () => {
     db.db.close();
     await expect(readStorage(db.db)).rejects.toThrow();
 });
+
+test('aborting after a successful first read rejects the entire audit', async () => {
+    await db.update('employees', { id: 'fiction-abort', payrollPreviewFingerprint: 'x'.repeat(200) });
+    const original = db.db.transaction.bind(db.db);
+    const spy = jest.spyOn(db.db, 'transaction').mockImplementationOnce((stores, mode) => {
+        const tx = original(stores, mode);
+        const objectStore = tx.objectStore.bind(tx);
+        tx.objectStore = name => {
+            const store = objectStore(name);
+            if (name === 'employees') {
+                const getAll = store.getAll.bind(store);
+                store.getAll = (...args) => {
+                    const request = getAll(...args);
+                    request.addEventListener('success', () => tx.abort());
+                    return request;
+                };
+            }
+            return store;
+        };
+        return tx;
+    });
+    await expect(readStorage(db.db)).rejects.toThrow();
+    spy.mockRestore();
+    expect(await db.getAll('employees')).toHaveLength(1);
+    expect(await db.getAll('payrollClosures')).toEqual([]);
+    expect(await db.getAll('mainSyncOutbox')).toEqual([]);
+});
+
+test('a concurrent write is observed only after the readonly snapshot completes', async () => {
+    await db.update('employees', { id: 'fiction-1', payrollPreviewFingerprint: 'x'.repeat(200) });
+    const before = readStorage(db.db);
+    const write = db.update('employees', { id: 'fiction-2', payrollPreviewFingerprint: 'x'.repeat(200) });
+    const report = await before;
+    await write;
+    expect(report.stores.employees.records).toBe(1);
+    expect(report.total.occurrences).toBe(1);
+    const later = await readStorage(db.db);
+    expect(later.stores.employees.records).toBe(2);
+    expect(later.total.occurrences).toBe(2);
+});
+
+test('non-JSON durable values cannot become an apparently successful partial audit', async () => {
+    const tx = db.db.transaction(['employees'], 'readwrite');
+    tx.objectStore('employees').put({ id: 'fiction-bigint', extra: 1n });
+    await new Promise((resolve, reject) => {
+        tx.oncomplete = resolve; tx.onabort = () => reject(tx.error);
+    });
+    await expect(readStorage(db.db)).rejects.toThrow();
+    expect((await db.getAll('employees'))[0].extra).toBe(1n);
+});
+
+test('gross counts equal strings across explicit scopes but do not certify reuse eligibility', () => {
+    const rows = empty(), value = '"\uD800\\ñ'.repeat(200);
+    rows.employees = [
+        { id: 'A', projectId: 'scope-A', payrollPreviewFingerprint: value },
+        { id: 'B', projectId: 'scope-B', payrollPreviewFingerprint: value }
+    ];
+    const report = measureStorage(rows);
+    expect(report.total.occurrences).toBe(2);
+    expect(report.total.grossDuplicateValueBytes).toBe(Buffer.byteLength(JSON.stringify(value)));
+    expect(JSON.stringify(report)).not.toContain('scope-');
+});
