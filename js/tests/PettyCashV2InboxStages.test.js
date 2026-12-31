@@ -26,3 +26,20 @@ describe('Etapa 1 — Header único, KPIs sin redundancia y menú + Registrar', 
         expect(css).toMatch(/\.pcn-menu--register\s+\.pcn-menu-pop\s*\{[^}]*right:\s*0/);
     });
 });
+
+describe('Etapa 2 — Bandeja coherente y filas limpias estilo Gmail', () => {
+    const screenJs = read('js/modules/features/pettycash/PettyCashScreen.js');
+    const css = read('css/pettycash-screen.css');
+
+    test('muestra resumen coherente Por atender / Listas / Todas derivado de los mismos conteos', () => {
+        expect(screenJs).toMatch(/data-pcn-inbox-summary/);
+        expect(screenJs).toMatch(/Por atender/);
+        expect(screenJs).toMatch(/readyCount\s*=/);
+    });
+
+    test('la papelera de cada tarjeta se atenúa en escritorio y aparece al pasar el cursor o enfocar', () => {
+        expect(css).toMatch(/\.pcn-card:hover\s+\.pcn-del/);
+        expect(css).toMatch(/\.pcn-card:focus-within\s+\.pcn-del/);
+    });
+});
+

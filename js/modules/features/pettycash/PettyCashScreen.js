@@ -93,6 +93,12 @@ export function screenHTML(model) {
         }).join('')
         : `<div class="pcn-empty" data-pcn-empty>${filter !== 'todos' ? 'No hay registros con ese estado.' : 'Sin movimientos aún.'}</div>`;
     const pendingCount = (Number(counts?.revisar) || 0) + (Number(counts?.respaldo) || 0) + (Number(counts?.otra) || 0);
+    const readyCount = (Number(counts?.leida) || 0) + (Number(counts?.consumo) || 0);
+    const inboxSummary = `<div class="pcn-inbox-summary" data-pcn-inbox-summary>
+        <span class="pcn-inbox-stat" data-tone="${pendingCount > 0 ? 'warn' : 'ok'}"><b>${pendingCount}</b> Por atender</span>
+        <span class="pcn-inbox-stat"><b>${readyCount}</b> Listas</span>
+        <span class="pcn-inbox-stat"><b>${Number(counts?.todos) || 0}</b> Todas</span>
+    </div>`;
     const emptyPane = `<aside class="pcn-side pcn-side--empty" data-pcn-side-empty aria-label="Detalle del registro">
         <div class="pcn-empty-pane">
             <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 7h8M8 11h8M8 15h5"/></svg>
@@ -118,6 +124,7 @@ export function screenHTML(model) {
                     <span class="pcn-switch-track"><i></i></span>Mostrar primero los registros en revisión
                 </button>
                 ${slots.search || ''}
+                ${inboxSummary}
                 <div class="pcn-filters">${FILTERS.map(([k, label]) =>
                     `<button type="button" class="pcn-filter" data-pcn-filter data-app-fn="pcFilterState" data-arg="${k}" aria-pressed="${k === filter}">${label} <b>${counts?.[k] ?? 0}</b></button>`).join('')}</div>
                 ${slots.sort || ''}

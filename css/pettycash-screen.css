@@ -185,8 +185,16 @@ textarea.pcn-input { padding: 10px 12px; resize: vertical; }
 .pcn-card-amount[data-kind="reposicion"] { color: #34d399; }
 .pcn-state { display: inline-flex; align-items: center; gap: 6px; margin-top: 4px; font-size: .75rem; color: var(--pcn-dim); }
 .pcn-dup { margin-top: 6px; min-height: 44px; border: 0; border-radius: 999px; padding: 6px 12px; background: #c2410c; color: #fff; font-family: inherit; font-size: .72rem; font-weight: 700; cursor: pointer; }
-.pcn-del { position: absolute; top: 50%; transform: translateY(-50%); right: 4px; width: 44px; height: 44px; border: 0; background: transparent; color: var(--pcn-dim); cursor: pointer; font-size: 1rem; display: inline-flex; align-items: center; justify-content: center; border-radius: 10px; }
+.pcn-del { position: absolute; top: 50%; transform: translateY(-50%); right: 4px; width: 44px; height: 44px; border: 0; background: transparent; color: var(--pcn-dim); cursor: pointer; font-size: 1rem; display: inline-flex; align-items: center; justify-content: center; border-radius: 10px; transition: opacity .15s ease, color .15s ease, background-color .15s ease; }
+@media (hover: hover) and (pointer: fine) {
+    .pcn-card .pcn-del { opacity: .28; }
+    .pcn-card:hover .pcn-del, .pcn-card:focus-within .pcn-del { opacity: 1; }
+}
 .pcn-del:hover { color: #f87171; background: rgba(239, 68, 68, .12); }
+.pcn-inbox-summary { display: flex; align-items: center; gap: 12px; padding: 2px 4px; font-size: .76rem; color: var(--pcn-dim); font-variant-numeric: tabular-nums; }
+.pcn-inbox-stat b { color: var(--pcn-text); margin-right: 3px; }
+.pcn-inbox-stat[data-tone="warn"] b { color: var(--pcn-warn); }
+.pcn-inbox-stat[data-tone="ok"] b { color: var(--pcn-good); }
 .pcn-empty { padding: 24px 12px; text-align: center; font-size: .85rem; color: var(--pcn-dim); border: 1px dashed var(--pcn-line); border-radius: 12px; }
 .pcn-more { display: flex; justify-content: center; }
 .pcn-more .pcn-ghost { flex: 0 0 auto; padding: 0 18px; }
