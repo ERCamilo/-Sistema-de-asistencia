@@ -47,3 +47,5 @@ evita lectura/copias/deserialización de registros innecesarios.
 Tests conservan dueño A/B y sin dueño, registro repair, dead, protected IDs,
 fechas pendientes, versión V23, orden de claves mixtas, abortos/fallback (incluso índices heredados mal definidos),
 rechazo antes de una escritura, y flush/requeue completos sin refs internas.
+
+Nota posterior (#568): la medición histórica de coalescing full scan/índice corresponde al PR #566. El script actual mide la consolidación atómica por índice y además comprueba dos pestañas y rollback; no presenta el cambio de modo de lectura como si alterara el camino de escritura. Véase [la nota de consolidación](main-queue-atomic-568.md).

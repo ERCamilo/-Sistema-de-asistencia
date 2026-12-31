@@ -1026,6 +1026,71 @@ export class IndexedDBService {
         });
     }
 
+    /**
+     * Select, replace and retire superseded local queue entries in ONE
+     * readwrite transaction. No awaits inside the transaction; never report
+     * success before the durable commit. The planner is synchronous and may
+     * return null for an already queued deletion. It can only retire rows
+     * from this exact snapshot of the selected kind.
+     */
+    async coalesceMainQueue(kind, planner, isCurrent = () => true) {
+        if (typeof kind !== 'string' || !kind || typeof planner !== 'function') {
+            throw new TypeError('Consolidación de cola inválida');
+        }
+        await this.init();
+        if (!isCurrent()) throw new Error('Cambió la sesión durante la consolidación');
+        return new Promise((resolve, reject) => {
+            const tx = this.db.transaction(['mainSyncOutbox'], 'readwrite');
+            const store = tx.objectStore('mainSyncOutbox');
+            let failure = null;
+            let queued = false;
+            const abort = err => {
+                failure = err;
+                try { tx.abort(); } catch (_) { /* already aborted */ }
+            };
+            const assertCurrent = () => {
+                if (!isCurrent()) throw new Error('Cambió la sesión durante la consolidación');
+            };
+            const watch = request => {
+                request.onerror = () => { failure = request.error; };
+                request.onsuccess = () => {
+                    try { assertCurrent(); } catch (error) { abort(error); }
+                };
+            };
+            tx.onabort = () => reject(failure || tx.error || new Error('Consolidación de cola cancelada'));
+            tx.onerror = () => { if (!failure) failure = tx.error; };
+            tx.oncomplete = () => resolve(queued);
+            try {
+                // Noncanonical primary keys cannot be safely retired by row.key.
+                // Fail closed for writes; readMainQueueIndex still supports legacy reads.
+                if (store.keyPath !== 'key' || !store.autoIncrement) {
+                    throw new Error('Clave de cola incompatible; no se modificaron los pendientes');
+                }
+                const candidate = store.indexNames.contains('kind') ? store.index('kind') : null;
+                const index = candidate?.keyPath === 'kind' && !candidate.multiEntry && !candidate.unique
+                    ? candidate : null;
+                const request = index ? index.getAll(kind) : store.getAll();
+                request.onerror = () => { failure = request.error; };
+                request.onsuccess = () => {
+                    try {
+                        assertCurrent();
+                        const rows = (request.result || []).filter(row => row?.kind === kind);
+                        const plan = planner(rows);
+                        if (plan === null) return;
+                        if (!plan?.entry || plan.entry.kind !== kind || 'key' in plan.entry ||
+                            !Array.isArray(plan.remove) || Array.from(plan.remove).some(row => !rows.includes(row))) {
+                            throw new TypeError('Plan de consolidación inválido');
+                        }
+                        // add rather than put: an unrelated row can never be overwritten.
+                        watch(store.add(this._serializeForIDB(plan.entry)));
+                        for (const row of new Set(plan.remove)) watch(store.delete(row.key));
+                        queued = true;
+                    } catch (error) { abort(error); }
+                };
+            } catch (error) { abort(error); }
+        });
+    }
+
     // Una sola vista consistente. No retener fotos, fichas ni copias completas en el indicador.
     async queueMetadata() {
         await this.init();
