@@ -49,7 +49,7 @@ describe('Etapa 3 — Mesa de luz limpia (sin acciones muertas sin foto)', () =>
     test('oculta o deshabilita Ver comprobante y Reescanear cuando no hay imagen cargada', () => {
         expect(editorJs).toMatch(/const hasLoadedMedia = !!source;/);
         expect(editorJs).toMatch(/hasLoadedMedia\s*\?\s*`<button[^>]*pcViewReceipt/);
-        expect(editorJs).toMatch(/!hasLoadedMedia\s*\|\|\s*rescan\.busy/);
+        expect(editorJs).toMatch(/source\s*===\s*null\s*\|\|\s*rescan\.busy/);
     });
 });
 

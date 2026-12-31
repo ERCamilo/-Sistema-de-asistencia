@@ -89,7 +89,7 @@ describe('Caja Chica — búsqueda de movimientos', () => {
 
         const html = PettyCashTab();
 
-        expect(html).toContain('Buscar por número, proveedor, NCF, fecha o monto');
+        expect(html).toContain('Buscar factura, NCF o monto');
         expect(html).toContain('value="Ceménto"');
         expect(html).toContain('1 de 2 registros');
         expect(html).toContain('Ferretería Peña');

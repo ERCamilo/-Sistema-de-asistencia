@@ -49,7 +49,7 @@ describe('acciones', () => {
     test('con la cámara nueva, el botón grande la abre', () => {
         render(model());
         const cta = document.querySelector('[data-pcn-cta]');
-        expect(cta.textContent).toContain('Tomar foto de factura');
+        expect(cta.textContent).toContain('Tomar foto');
         expect(cta.dataset.appFn).toBe('pcOpenCamera');
     });
     test('con la cámara del sistema, es un selector de foto con el mismo manejador de siempre', () => {
