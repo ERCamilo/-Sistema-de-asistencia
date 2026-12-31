@@ -14,7 +14,7 @@ The existing lossless portable backup codec is reused for the payload checksum
 and strict ref/count/expansion validation, but its envelope is not exported
 by the app. Row indexes, key, owner, kind, status, revision, timestamps and
 other metadata are retained. The encoded payload includes owner/project/
-closure id, schema version, key, revision, timestamp and status in the validation input; changes to these without a new encoding are rejected. Legacy rows lacking an explicit revision remain raw. No reference marker can reach another queue kind or escape through Map keys/values, Set members or extra row metadata. CRC32 is an accidental-corruption
+closure id, schema version, key, revision, timestamp and status in the validation input; changes to these without a new encoding are rejected. Legacy rows lacking an explicit revision remain raw. Reject malformed non-object/array-shaped queue rows. The reference scanner traverses own data descriptors, including non-enumerable Error.cause, Map keys/values, Set members and extra metadata, avoiding getters. Native typed-array numeric indices are primitives, not refs. Structured clone limitations and untested corruption patterns remain outside a claimed universal safety proof. CRC32 is an accidental-corruption
 check, not authentication.
 
 Explicit matching worksite and owner, closure id, schema >=2 are required;

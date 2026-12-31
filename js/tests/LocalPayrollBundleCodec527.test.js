@@ -103,3 +103,17 @@ test.each([
     alter(encoded);
     expect(() => unpackLocalPayrollBundle(encoded)).toThrow(/dañado/);
 });
+
+test('nonenumerable Error.cause cannot smuggle a ref in extra row metadata', () => {
+    const encoded = packLocalPayrollBundle(raw(), options);
+    encoded.extra = new Error('synthetic', { cause: { $saFingerprintRef: 0 } });
+    expect(() => unpackLocalPayrollBundle(encoded)).toThrow(/dañado/);
+});
+
+test('scanning raw values does not invoke accessors or convert unsupported objects', () => {
+    const row = raw();
+    const getter = jest.fn(() => ({ $saFingerprintRef: 0 }));
+    Object.defineProperty(row.closure, 'unknownGetter', { enumerable: true, get: getter });
+    expect(packLocalPayrollBundle(row, options)).toBe(row);
+    expect(getter).not.toHaveBeenCalled();
+});

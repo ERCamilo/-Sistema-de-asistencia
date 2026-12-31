@@ -22,8 +22,9 @@ function nativePrototype(value, name) {
     const ctor = Object.getOwnPropertyDescriptor(prototype, 'constructor')?.value;
     // Cross-realm native prototypes are allowed; custom array subclasses,
     // spoofed plain prototypes and inherited toJSON never authorize packing.
-    return typeof ctor === 'function' && ctor.name === name && ctor.prototype === prototype &&
-        /\[native code\]/.test(Function.prototype.toString.call(ctor));
+    return typeof ctor === 'function' && /\[native code\]/.test(Function.prototype.toString.call(ctor)) &&
+        Object.getOwnPropertyDescriptor(ctor, 'name')?.value === name &&
+        Object.getOwnPropertyDescriptor(ctor, 'prototype')?.value === prototype;
 }
 
 // IndexedDB may store Date, BigInt, undefined, sparse arrays and cyclic
@@ -53,12 +54,21 @@ function hasPackedRef(value) {
         if (own(next, REF_KEY)) return true;
         seen.add(next);
         const enqueue = child => { if (child && typeof child === 'object') pending.push(child); };
-        // Structured clone preserves Map/Set, including cycles and object keys.
-        const tag = Object.prototype.toString.call(next);
-        if (tag === '[object Map]') Map.prototype.forEach.call(next, (value, key) => { enqueue(key); enqueue(value); });
-        if (tag === '[object Set]') Set.prototype.forEach.call(next, enqueue);
-        // Binary views cannot contain object references in indexed elements.
-        if (!ArrayBuffer.isView(next)) for (const child of Object.values(next)) enqueue(child);
+        // Intrinsic brand checks cover cross-realm structured-cloned Map/Set
+        // without evaluating a potentially customized Symbol.toStringTag.
+        if (!Array.isArray(next) && !nativePrototype(next, 'Object')) {
+            try { Map.prototype.forEach.call(next, (value, key) => { enqueue(key); enqueue(value); }); } catch (_) { /* not a Map */ }
+            try { Set.prototype.forEach.call(next, enqueue); } catch (_) { /* not a Set */ }
+        }
+        // Error.cause is preserved as a non-enumerable own property by
+        // structured clone. Read own DATA descriptors, never execute getters.
+        const binary = ArrayBuffer.isView(next);
+        for (const key of Reflect.ownKeys(next)) {
+            // A typed view's numeric indices contain primitives, not refs.
+            if (binary && typeof key === 'string' && /^(0|[1-9]\d*)$/.test(key)) continue;
+            const descriptor = Object.getOwnPropertyDescriptor(next, key);
+            if (descriptor && own(descriptor, 'value')) enqueue(descriptor.value);
+        }
     }
     return false;
 }
@@ -97,7 +107,8 @@ function eligible(row, uid) {
 /** Always decode protected rows, even with packing disabled. A missing pool
  * with references is corruption, not a legacy row or an empty queue. */
 export function unpackLocalPayrollBundle(row) {
-    if (!record(row)) return row;
+    if (row == null) return row; // IDB get() can have no record
+    if (!record(row) || !nativePrototype(row, 'Object')) throw invalid();
     if (!own(row, LOCAL_BUNDLE_POOL)) {
         // A lost pool plus altered kind must not leak a storage ref via a
         // different sync guard. Inspect all fields, not just bundle kinds.

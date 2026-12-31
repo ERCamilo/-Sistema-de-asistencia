@@ -250,3 +250,27 @@ test.each([
     expect(guards.saveEntities).not.toHaveBeenCalled();
     expect(require('node:v8').serialize(await physicalRead()).equals(before)).toBe(true);
 });
+
+test('malformed top-level array cannot bypass the queue record boundary', async () => {
+    const { entry } = await save();
+    const [physical] = await physicalRead();
+    const malformed = Object.assign([], entry, { kind: 'entities', employees: physical.employees });
+    await physicalWrite(malformed);
+    const before = require('node:v8').serialize(await physicalRead());
+    const guards = { ...bindActualQueue(), saveEntities: jest.fn(async () => {}) };
+    await expect(MainSyncStore.flush(guards)).rejects.toMatchObject({ code: 'local-payroll-bundle-invalid' });
+    expect(guards.saveEntities).not.toHaveBeenCalled();
+    expect(require('node:v8').serialize(await physicalRead()).equals(before)).toBe(true);
+});
+
+test('nonenumerable Error.cause storage ref cannot leave durable entities row', async () => {
+    const { entry } = await save();
+    const malformed = { ...entry, kind: 'entities', employees: [{ id: 'fiction',
+        extra: new Error('synthetic', { cause: { $saFingerprintRef: 0 } }) }] };
+    await physicalWrite(malformed);
+    const before = require('node:v8').serialize(await physicalRead());
+    const guards = { ...bindActualQueue(), saveEntities: jest.fn(async () => {}) };
+    await expect(MainSyncStore.flush(guards)).rejects.toMatchObject({ code: 'local-payroll-bundle-invalid' });
+    expect(guards.saveEntities).not.toHaveBeenCalled();
+    expect(require('node:v8').serialize(await physicalRead()).equals(before)).toBe(true);
+});
