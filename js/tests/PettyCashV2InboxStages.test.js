@@ -75,6 +75,39 @@ describe('Etapa 5 — Modo móvil real (acciones en 1 fila, más lista visible)'
     });
 });
 
+describe('Etapa 6 — Detalles de factura en 3 pestañas (Principal / Adicional / Artículos)', () => {
+    const editorJs = read('js/modules/features/pettycash/PettyCashReceiptEditor.js');
+    const editorUiJs = read('js/modules/features/pettycash/PettyCashEditorUi.js');
+    const uiJs = read('js/modules/features/pettycash/PettyCashUI.js');
+    const css = read('css/pettycash-screen.css');
+
+    test('PettyCashEditorUi gestiona el estado tab (main | extra | items)', () => {
+        expect(editorUiJs).toMatch(/tab:\s*'main'/);
+        expect(editorUiJs).toMatch(/case\s+'tab':/);
+    });
+
+    test('PettyCashUI expone window.pcEditorTab conectado a editorAct', () => {
+        expect(uiJs).toMatch(/window\.pcEditorTab\s*=\s*editorAct\('tab'\)/);
+    });
+
+    test('el editor renderiza las 3 pestañas con role="tablist" y paneles ocultables con hidden (sin perder inputs)', () => {
+        expect(editorJs).toMatch(/role="tablist"/);
+        expect(editorJs).toMatch(/data-arg="main"[^>]*>Principal/);
+        expect(editorJs).toMatch(/data-arg="extra"[^>]*>Adicional/);
+        expect(editorJs).toMatch(/data-arg="items"[^>]*>Artículos/);
+        expect(editorJs).toMatch(/data-pcn-tabpanel="main"/);
+        expect(editorJs).toMatch(/data-pcn-tabpanel="extra"/);
+        expect(editorJs).toMatch(/data-pcn-tabpanel="items"/);
+    });
+
+    test('los estilos definen la barra segmentada .pcn-tabs y ocultan .pcn-tabpanel[hidden]', () => {
+        expect(css).toMatch(/\.pcn-tabs\s*\{/);
+        expect(css).toMatch(/\.pcn-tab\[aria-selected="true"\]\s*\{/);
+        expect(css).toMatch(/\.pcn-tabpanel\[hidden\]\s*\{\s*display:\s*none/);
+    });
+});
+
+
 
 
 

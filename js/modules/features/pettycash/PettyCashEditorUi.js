@@ -7,20 +7,21 @@
 import { EDITOR_FIELDS } from './PettyCashReceiptEditor.js';
 
 export function defaultEditorUi() {
-    return { field: 'total', view: null, viewKey: null, split: null, more: null, itemsOpen: false, secOpen: null, draft: {} };
+    return { field: 'total', tab: 'main', view: null, viewKey: null, split: null, more: null, itemsOpen: false, secOpen: null, draft: {} };
 }
 
 /**
  * @param {object} ui estado actual (no se muta)
- * @param {'more'|'items'|'security'|'field'|'mark'} name
- * @param {*} [arg] dato activo para 'field'
+ * @param {'tab'|'more'|'items'|'security'|'field'|'mark'} name
+ * @param {*} [arg] dato activo para 'field' o pestaña para 'tab'
  * @param {{more?:boolean, secOpen?:boolean}} [shown] lo que se está viendo ahora (las secciones en automático no guardan true/false)
  */
 export function editorUiAction(ui, name, arg, shown = {}) {
     const next = { ...ui };
     switch (name) {
-        case 'items': next.itemsOpen = !ui.itemsOpen; break;
-        case 'more': next.more = !shown.more; break;
+        case 'tab': next.tab = (arg === 'extra' || arg === 'items') ? arg : 'main'; break;
+        case 'items': next.itemsOpen = !ui.itemsOpen; if (next.itemsOpen) next.tab = 'items'; break;
+        case 'more': next.more = !shown.more; if (next.more) next.tab = 'extra'; break;
         case 'security': next.secOpen = !shown.secOpen; break;
         case 'field': next.field = arg; next.mark = false; break;
         case 'mark': next.mark = !ui.mark; break;

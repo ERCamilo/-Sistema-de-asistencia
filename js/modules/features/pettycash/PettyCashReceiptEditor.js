@@ -395,6 +395,15 @@ function renderReceiptEditorMainFields({
     const honestStatus = !review.issues[0] && review.key === 'leida' && missingFiscal.length
         ? { color: '#f59e0b', text: `Falta: ${missingFiscal.join(', ')}` }
         : { color: state.color, text: review.issues[0]?.message || state.hint };
+    const activeTab = (view.tab === 'extra' || view.tab === 'items') ? view.tab : 'main';
+    const itemsList = Array.isArray(mov.items) ? mov.items : [];
+    const itemsSum = itemsList.reduce((a, it) => a + (Number(it?.precio) || 0), 0);
+    const itemsSubtotal = num(mov.subtotal);
+    const itemsOk = itemsSubtotal !== null && Math.abs(itemsSum - itemsSubtotal) <= 1;
+    const extraBadge = extraCount || warn.rncCliente
+        ? ` <i class="pcn-badge${warn.rncCliente ? ' is-red' : ''}">${extraCount || '!'}</i>` : '';
+    const itemsBadge = itemsList.length
+        ? ` <i class="pcn-badge${itemsOk ? ' is-ok' : ' is-warn'}">${itemsList.length}</i>` : '';
     return `<section class="pcn-editor" data-pcn-editor>
         <header class="pcn-head">
             <div class="pcn-head-main">
@@ -408,34 +417,37 @@ function renderReceiptEditorMainFields({
         <div class="pcn-body"${Number.isFinite(Number(view.split)) && view.split ? ` style="--pcn-split:${pct(view.split)}%"` : ''} data-ui-change="pcEditorTouch" data-ui-focusin="pcEditorFocusIn">
             ${viewerHTML(mov, { cerrada, ui: view, source, sourceError, rescan })}
             <div class="pcn-form">
-                ${datesNoticeHTML(movement, view.draft, cerrada)}
-                ${review.issues.map((i) => issueCardHTML(i, cerrada)).join('')}
-                ${notes.length ? `<div class="pcn-notes" data-pcn-notes>${notes.map((n) => `<div>${esc(n.message)}${n.hint ? ' ' + esc(n.hint) : ''}</div>`).join('')}</div>` : ''}
-                <input id="pce-receipt" type="checkbox" hidden ${hasPhoto ? 'checked' : ''}>
-                <div class="pcn-grid">
-                    ${f('pce-tienda', 'Comercio', { span: 'pcn-c2' })}
-                    ${f('pce-rnc', 'RNC del emisor', { mode: 'numeric' })}
-                    ${f('pce-ncf', 'NCF')}
-                    ${f('pce-date', 'Fecha de la factura')}
-                    ${f('pce-subtotal', 'Subtotal')}
-                    ${f('pce-itbis', 'ITBIS')}
-                    ${f('pce-total', 'Total de la factura')}
-                    <div class="pcn-field">
-                        ${f('pce-amount', 'Descuenta de caja')}
-                        ${amountDiff ? '<small class="pcn-hint" data-pcn-amount-diff>Distinto del total</small>' : ''}
-                    </div>
-                    <div class="pcn-field">
-                        <label class="pcn-label" for="pce-cat">Categoría</label>
-                        <select id="pce-cat" class="pcn-input" ${cerrada ? 'disabled' : ''}>${catOptions.map((c) => `<option ${mov.category === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
-                    </div>
-                    ${f('pce-desc', 'Descripción', { span: 'pcn-c2' })}
+                <div class="pcn-tabs" role="tablist" aria-label="Secciones de la factura">
+                    <button type="button" class="pcn-tab" role="tab" data-app-fn="pcEditorTab" data-arg="main" aria-selected="${activeTab === 'main'}">Principal</button>
+                    <button type="button" class="pcn-tab" role="tab" data-app-fn="pcEditorTab" data-arg="extra" aria-selected="${activeTab === 'extra'}">Adicional${extraBadge}</button>
+                    <button type="button" class="pcn-tab" role="tab" data-app-fn="pcEditorTab" data-arg="items" aria-selected="${activeTab === 'items'}">Artículos${itemsBadge}</button>
                 </div>
-                <section class="pcn-fold">
-                    <button type="button" class="pcn-fold-head" data-app-fn="pcEditorMore" aria-expanded="${moreOpen}">
-                        <span>Más datos${extraCount || warn.rncCliente ? ` <i class="pcn-badge${warn.rncCliente ? ' is-red' : ''}">${extraCount || '!'}</i>` : ''}</span>
-                        <small>Cliente · descuento · propina · exento · vencimiento · notas</small>
-                    </button>
-                    <div class="pcn-grid pcn-fold-body" data-pcn-more ${moreOpen ? '' : 'hidden'}>
+                <div class="pcn-tabpanel" role="tabpanel" data-pcn-tabpanel="main"${activeTab === 'main' ? '' : ' hidden'}>
+                    ${datesNoticeHTML(movement, view.draft, cerrada)}
+                    ${review.issues.map((i) => issueCardHTML(i, cerrada)).join('')}
+                    ${notes.length ? `<div class="pcn-notes" data-pcn-notes>${notes.map((n) => `<div>${esc(n.message)}${n.hint ? ' ' + esc(n.hint) : ''}</div>`).join('')}</div>` : ''}
+                    <input id="pce-receipt" type="checkbox" hidden ${hasPhoto ? 'checked' : ''}>
+                    <div class="pcn-grid">
+                        ${f('pce-tienda', 'Comercio', { span: 'pcn-c2' })}
+                        ${f('pce-rnc', 'RNC del emisor', { mode: 'numeric' })}
+                        ${f('pce-ncf', 'NCF')}
+                        ${f('pce-date', 'Fecha de la factura')}
+                        ${f('pce-subtotal', 'Subtotal')}
+                        ${f('pce-itbis', 'ITBIS')}
+                        ${f('pce-total', 'Total de la factura')}
+                        <div class="pcn-field">
+                            ${f('pce-amount', 'Descuenta de caja')}
+                            ${amountDiff ? '<small class="pcn-hint" data-pcn-amount-diff>Distinto del total</small>' : ''}
+                        </div>
+                        <div class="pcn-field">
+                            <label class="pcn-label" for="pce-cat">Categoría</label>
+                            <select id="pce-cat" class="pcn-input" ${cerrada ? 'disabled' : ''}>${catOptions.map((c) => `<option ${mov.category === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
+                        </div>
+                        ${f('pce-desc', 'Descripción', { span: 'pcn-c2' })}
+                    </div>
+                </div>
+                <div class="pcn-tabpanel" role="tabpanel" data-pcn-tabpanel="extra"${activeTab === 'extra' ? '' : ' hidden'}>
+                    <div class="pcn-grid" data-pcn-more>
                         ${f('pce-cliente', 'Cliente', { span: 'pcn-c2' })}
                         ${f('pce-rnccli', 'RNC del cliente', { mode: 'numeric' })}
                         <label class="pcn-check"><input id="pce-itbisincl" type="checkbox" ${cerrada ? 'disabled' : ''} ${mov.itbisIncluido === true ? 'checked' : ''}> ITBIS incluido</label>
@@ -447,13 +459,25 @@ function renderReceiptEditorMainFields({
                             <label class="pcn-label" for="pce-notas">Notas</label>
                             <textarea id="pce-notas" class="pcn-input" rows="2" ${cerrada ? 'disabled' : ''}>${esc(mov.notas || '')}</textarea>
                         </div>
+                    </div>
 `;
 }
 
 function renderReceiptEditorDetailsAndActions(mov, view, showConfidence, cerrada, queue = null) {
-    return `                    </div>
-                </section>
-                ${itemsHTML(mov, view)}${showConfidence ? confidenceHTML(mov, view) : ''}
+    const activeTab = (view.tab === 'extra' || view.tab === 'items') ? view.tab : 'main';
+    const items = Array.isArray(mov.items) ? mov.items : [];
+    const sum = items.reduce((a, it) => a + (Number(it?.precio) || 0), 0);
+    const subtotal = num(mov.subtotal);
+    const ok = subtotal !== null && Math.abs(sum - subtotal) <= 1;
+    const itemsBody = items.length
+        ? `<div class="pcn-items-summary" data-pcn-items-status data-ok="${ok}">Suma ${rd(sum)} · ${ok ? 'cuadra con el subtotal' : 'no cuadra con el subtotal'}</div>
+           <ul class="pcn-items pcn-items--tab">${items.map((it) => `<li><span>${esc(it?.cantidad ?? 1)}× ${esc(it?.descripcion || 'Artículo')}</span><b>${rd(it?.precio)}</b></li>`).join('')}</ul>`
+        : '<div class="pcn-empty pcn-empty--tab">Sin artículos desglosados para esta factura.</div>';
+    return `                    ${showConfidence ? confidenceHTML(mov, view) : ''}
+                </div>
+                <div class="pcn-tabpanel" role="tabpanel" data-pcn-tabpanel="items" data-pcn-items${activeTab === 'items' ? '' : ' hidden'}>
+                    ${itemsBody}
+                </div>
                 ${footerHTML(mov, cerrada, queue)}
             </div>
         </div>

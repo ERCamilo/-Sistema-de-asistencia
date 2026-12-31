@@ -2965,6 +2965,7 @@ export function registerPettyCashGlobals() {
         d._editorUi = editorUiAction(ui, name, arg, shown);
         repaintEditor();
     };
+    window.pcEditorTab = editorAct('tab');
     window.pcEditorItems = editorAct('items');
     window.pcEditorMore = editorAct('more');
     window.pcEditorSecurity = editorAct('security');
