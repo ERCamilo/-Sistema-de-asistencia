@@ -224,7 +224,7 @@ textarea.pcn-input { padding: 10px 12px; resize: vertical; }
     .pcn-deck-selectors .pcn-period-head,
     .pcn-deck-selectors .r07-recon-hint,
     .pcn-deck-selectors .r07-recon-section-head { display: none !important; }
-    .pcn-deck-actions { flex-direction: row; align-items: center; gap: 6px; }
+    .pcn-screen .pcn-deck-actions { flex-direction: row; align-items: center; gap: 6px; }
     .pcn-deck-actions .pcn-cta { flex: 1 1 auto; width: auto; min-height: 44px; padding: 0 12px; border-radius: 12px; font-size: .9rem; box-shadow: none; }
     .pcn-deck-actions .pcn-menu--register { flex: 0 0 auto; }
     .pcn-deck-actions .pcn-menu--register .pcn-menu-btn { min-height: 44px; padding: 0 11px; }
