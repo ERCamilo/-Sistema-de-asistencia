@@ -133,10 +133,10 @@ testRunner.addSuite("MainSyncStore — enqueue y coalescing", {
         testRunner.assertEquals(updates[0][1].schemaVersion, 2);
     },
 
-    async "enqueueDelete dedup: mismo entity+id pendiente no duplica"() {
+    async "enqueueDelete dedup: mismo efecto pendiente no duplica"() {
         resetMocks();
         indexedDBService.getAll.mockResolvedValue([
-            outboxEntry(9, { kind: 'delete', entity: 'employee', id: 'e1' })
+            outboxEntry(9, { kind: 'delete', entity: 'employee', id: 'e1', schemaVersion: 2 })
         ]);
         await MainSyncStore.enqueueDelete('employee', 'e1', 2);
 

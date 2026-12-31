@@ -1,6 +1,14 @@
 {
-  "version": "1.7.258",
+  "version": "1.7.259",
   "changelog": [
+    {
+      "version": "1.7.259",
+      "date": "2026-12-30",
+      "title": "Cambios pendientes más seguros",
+      "items": [
+        "La cola local de sincronización guarda la versión nueva y retira las versiones anteriores en una sola operación. Si se interrumpe el guardado, conserva los pendientes anteriores; solo evita duplicar guardados idénticos cuando se puede comprobar su orden y conserva los cambios distintos o intercalados. No modifica nóminas, respaldos, formato de datos ni cálculos."
+      ]
+    },
     {
       "version": "1.7.258",
       "date": "2026-12-30",
@@ -912,17 +920,6 @@
         "Abre el nuevo modal de Voz desde General para configurar reconocimiento y captura.",
         "Consulta, agrega, edita y elimina pronunciaciones de cada empleado.",
         "Escucha y gestiona las grabaciones de esta obra sin modificar sus préstamos."
-      ]
-    },
-    {
-      "version": "1.7.109",
-      "date": "2026-10-24",
-      "title": "Sincronización de obras más segura",
-      "items": [
-        "Evita mezclar obras al cambiar de cuenta o cerrar sesión.",
-        "Protege las horas editadas y los ajustes de nómina frente a respuestas atrasadas.",
-        "Mantiene la selección de obra y bloquea la sincronización durante una restauración pendiente.",
-        "Evita que una escritura antigua sobrescriba cambios más recientes de otro dispositivo."
       ]
     }
   ]
