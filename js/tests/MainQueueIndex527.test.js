@@ -205,3 +205,46 @@ test('legacy index with valid NAME but wrong keyPath cannot omit pending dates o
 test('sparse selections are rejected instead of returning an empty index result',async()=>{
     await expect(db.readMainQueueIndex('kind',Array(1))).rejects.toThrow('Selección de cola inválida');
 });
+
+test('legacy store with a different primary key falls back and keeps actual getAll order',async()=>{
+    db.db.close();const name='synthetic-527-legacy-keypath';
+    await new Promise((resolve,reject)=>{
+        const request=indexedDB.open(name,22);
+        request.onupgradeneeded=()=>{
+            const store=request.result.createObjectStore(OUTBOX,{keyPath:'legacyId',autoIncrement:true});
+            store.createIndex('kind','kind',{unique:false});store.createIndex('status','status',{unique:false});
+        };
+        request.onsuccess=()=>{request.result.close();resolve();};request.onerror=()=>reject(request.error);
+    });
+    db=new IndexedDBService(name);await db.init();
+    await db.batchUpdate(OUTBOX,[
+        {legacyId:1,key:'z',kind:'daily',status:'pending'},
+        {legacyId:2,key:'a',kind:'mirror',status:'dead'},
+        {legacyId:3,kind:'entities',status:'pending'}
+    ]);
+    const store=db.db.transaction(OUTBOX).objectStore(OUTBOX);
+    expect(store.keyPath).toBe('legacyId');
+    expect(await db.readMainQueueIndex('kind',['mirror','daily'])).toEqual(await originalScan('kind',['mirror','daily']));
+    expect(await db.readMainQueueIndex('status',['dead','pending'])).toEqual(await originalScan('status',['dead','pending']));
+});
+
+test('multiEntry/unique legacy index definitions do not alter exact selection',async()=>{
+    db.db.close();const name='synthetic-527-legacy-index-flags';
+    await new Promise((resolve,reject)=>{
+        const request=indexedDB.open(name,22);
+        request.onupgradeneeded=()=>{
+            const store=request.result.createObjectStore(OUTBOX,{keyPath:'key',autoIncrement:true});
+            store.createIndex('kind','kind',{multiEntry:true});
+            store.createIndex('status','status',{unique:true});
+        };
+        request.onsuccess=()=>{request.result.close();resolve();};request.onerror=()=>reject(request.error);
+    });
+    db=new IndexedDBService(name);await db.init();
+    await db.batchUpdate(OUTBOX,[
+        record('one','daily','pending'),
+        record('two',['daily','mirror'],'dead'),
+        record('three','mirror','unknown')
+    ]);
+    expect(await db.readMainQueueIndex('kind',['daily','mirror'])).toEqual(await originalScan('kind',['daily','mirror']));
+    expect(await db.readMainQueueIndex('status',['pending','dead'])).toEqual(await originalScan('status',['pending','dead']));
+});

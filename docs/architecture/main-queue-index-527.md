@@ -9,7 +9,7 @@ de otro tipo, beneficio que se puede obtener sin esperar la compactación.
 IndexedDB ya crea los índices kind y status en mainSyncOutbox. La lectura
 exacta de uno o varios valores usa una transacción readonly, combina resultados
 en orden de clave primaria, filtra exactamente, y rechaza error/aborto en vez
-de presentar una cola vacía. Si una BD histórica carece de un índice o conserva un índice de nombre correcto pero definición/keyPath incorrectos, se
+de presentar una cola vacía. Si una BD histórica carece de un índice o conserva un índice de nombre correcto pero definición/keyPath incorrectos (o un almacén con clave primaria no canónica), se
 recurre a la lectura entera filtrada. Los aliases, owner stamps, repair tags,
 protected IDs, revocación de eliminaciones, y las reglas de coalescing se
 mantienen. El flush y reintento de dead entries siguen leyendo las filas

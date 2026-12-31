@@ -1003,8 +1003,10 @@ export class IndexedDBService {
             const store = tx.objectStore('mainSyncOutbox');
             const candidate = store.indexNames.contains(indexName) ? store.index(indexName) : null;
             // A legacy index with the right NAME is not proof of the right
-            // definition. Do not interpret a malformed index as an empty queue.
-            const index = candidate?.keyPath === indexName && !candidate.multiEntry && !candidate.unique
+            // definition, or the right primary-key field. Do not interpret a
+            // malformed index as an empty queue or sort on the wrong key.
+            const index = store.keyPath === 'key' && store.autoIncrement &&
+                candidate?.keyPath === indexName && !candidate.multiEntry && !candidate.unique
                 ? candidate : null;
             const requests = index ? unique.map(value => index.getAll(value)) : [store.getAll()];
             let readError = null;
