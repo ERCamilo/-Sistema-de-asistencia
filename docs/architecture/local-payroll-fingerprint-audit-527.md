@@ -4,13 +4,15 @@ Baseline: main 1.7.257, 50086912a4881db67554c44b64f79a64e4ef4ef9.
 This PR is diagnostic only; no app assets, build version, schema, production
 Firebase, data migration or cloud writes change. The synthetic test opens a
 fresh v23 DB via the real IndexedDBService and invokes the actual
-PayrollClosureStore.saveWithEmployees path. The physical storage engine is
-fake-indexeddb; numbers below are UTF-8 serialized JSON estimates, not disk
-blocks, browser quota estimates or actual Firestore transfer bytes.
+PayrollClosureStore.saveWithEmployees path. The test uses fake-indexeddb; a second independent execution uses native Chromium IndexedDB in a fresh profile. Numbers below are UTF-8 serialized JSON estimates, not disk blocks or actual Firestore transfer bytes.
 
 ## Reproduce
 
 `npm test -- --runInBand js/tests/PayrollStorageAudit527.test.js`
+
+`CHROMIUM_PATH=/snap/bin/chromium node scripts/check-payroll-storage-audit.cjs`
+
+Native Chromium reports identical aggregate counts and UTF-8 estimates; exact SHA-256 of the fictional records before and after reload matches and the audit leaves records unchanged. The browser's origin usage estimate was 33,060 → 1,377,267 bytes after GENERATING fixture data. This is coarse and browser-specific, not a measurement of the effect of a local codec. The harness uses an isolated profile and blocks non-loopback requests.
 
 The fixture is synthetic: 88 fictional employees, two worksites and closures,
 44 legacy full fingerprints in A, 44 current #539-style payments in B (one
@@ -51,11 +53,13 @@ and durable copies in the queue still repeat.
 | Ordinary writes | update/batchUpdate/batchDelete/atomicUpdate/atomicMutate/atomicMutateWithBatches | Include shared pool in same transaction and decode existing before mutator; no async crypto after opening tx. |
 | Full and granular saves | saveState, _replaceOwnedStateAtomically, importDB, clearAll | Include shared pool or keep immutable until safe GC; identity and replacement fences retained; no half-written ref. |
 | Closure writer | PayrollClosureStore.saveWithEmployees (employees + closure + payrollClosureBundle) | Atomic; do not change financial merge/identity logic or remove any queue item. |
-| Direct access | MiniEmployeeIntakeStore (employees getAll/put), PayrollClosureStamper (closure getAll), ProjectHistoricalClosureRecovery (closure+outbox put); review indirect storeName usages in PersistenceService, ExportService, ProjectReconciliationUI too | Migrate through typed read/write layer or explicitly prove correctness. |
+| Direct access | MiniEmployeeIntakeStore (employees getAll/put), PayrollClosureStamper (closure openCursor; service getAll fallback), ProjectHistoricalClosureRecovery (closure+outbox put); review indirect storeName usages in PersistenceService, ExportService, ProjectReconciliationUI too | Migrate through typed read/write layer or explicitly prove correctness. |
+| Project usage / deletion | ProjectUsage.js usageStoreNames/readProjectUsageData/deleteEmptyProject dynamically scans stores, including raw rows in the deletion transaction | Future pool entries must not be misinterpreted as business records blocking deletion; verify live refs and pending/dead rows before excluding physical pool rows. |
+| Device diagnostics | DeviceDiagnostics.js opens DB without explicit version; counts employees and queue statuses | Preserve these direct metadata/index operations and correct quota reporting after pool introduction; no canonical financial string leak. |
 | Queue | MainSyncStore kinds mirror/entities/loanLedger/payrollClosure/payrollRecoveredClosure/payrollClosureBundle; pending, dead and owner-unknown | All supported payloads hydrated before flush/retry; unresolved refs block and remain recoverable, never marked synced. Preserve causal stamps and owner. |
 | Cloud/backup | EmployeeFingerprintCodec, PortableBackupCodec, #556/#557 restore fences | Do not expose new local format to network or export. Keep legacy and both backups round-trippable. |
 
-This inventory is a starting point, not proof that no other route exists.
+This inventory is a starting point, not proof that no other route exists. The fixture-only getAll audit is not a production diagnostic: a future on-device diagnostic needs bounded cursor batches and memory limits.
 Scan dynamic names and raw transactions again before enabling a format.
 
 ## Local optimization sequence

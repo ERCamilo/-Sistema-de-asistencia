@@ -2,7 +2,7 @@
 // UTF-8 JSON estimates, not IndexedDB disk usage or a migration authorization.
 const STORES = ['employees', 'payrollClosures', 'mainSyncOutbox'];
 const FIELDS = new Set(['fingerprint', 'previewFingerprint', 'payrollPreviewFingerprint', 'sourceFingerprint']);
-const bytes = value => Buffer.byteLength(JSON.stringify(value), 'utf8');
+const bytes = value => new TextEncoder().encode(JSON.stringify(value)).byteLength;
 
 function collect(value, counts, field = null) {
     if (typeof value === 'string') {
