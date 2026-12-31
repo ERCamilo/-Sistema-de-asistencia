@@ -1635,23 +1635,32 @@ function _compactTopbar(d, obra, proj) {
     const period = proj ? currentPeriod() : null;
     const periods = proj ? periodsOfProject(d.periods, proj.id) : [];
     const periodOptions = periods.map((p) => `<option value="${p.id}" ${period && p.id === period.id ? 'selected' : ''}>${esc(p.label)}${p.status === 'cerrada' ? ' 🔒' : ''}</option>`).join('');
-    const scopeLink = view.scoped && view.hiddenCount > 0
-        ? `<button type="button" class="pcn-link" data-app-fn="pcToggleAllObras" data-petty-obra-filter>${d.showAllObras
-            ? `Ver solo las cajas de ${esc(obraName(obra.obraId))}`
-            : `Ver cajas de todas las obras (${view.hiddenCount} más)`}</button>` : '';
-    const iconBtn = (fn, title, svg) => `<button type="button" class="pcn-icon-btn pcn-icon-btn--sm" data-app-fn="${fn}" title="${title}" aria-label="${title}">${svg}</button>`;
-    const svgEdit = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
-    const svgFiscal = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M8 7h8M8 11h8M8 15h5"/></svg>';
-    const svgTrash = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>';
+    const scopeItem = view.scoped && view.hiddenCount > 0
+        ? `<button type="button" class="pcn-menu-item" data-app-fn="pcToggleAllObras" data-petty-obra-filter>${d.showAllObras
+            ? `Solo cajas de ${esc(obraName(obra.obraId))}`
+            : `Ver todas las obras (${view.hiddenCount} más)`}</button>` : '';
+    const menuBtn = (fn, label, svg, cls = '') => `<button type="button" class="pcn-menu-item${cls ? ' ' + cls : ''}" data-app-fn="${fn}">${svg}<span>${label}</span></button>`;
+    const svgEdit = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+    const svgFiscal = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M8 7h8M8 11h8M8 15h5"/></svg>';
+    const svgPlus = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
+    const svgTrash = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>';
+    const svgMore = '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>';
+    const projectMenu = `<details class="pcn-menu" data-pcn-project-menu>
+        <summary class="pcn-menu-btn" aria-label="Opciones del proyecto" title="Opciones del proyecto">${svgMore}<span>Más</span></summary>
+        <div class="pcn-menu-pop" role="menu">
+            ${proj ? `${menuBtn('pcEditProject', 'Renombrar proyecto', svgEdit)}${menuBtn('pcEditProjectFiscal', 'Datos fiscales / RNC', svgFiscal)}` : ''}
+            ${menuBtn('pcNewProject', 'Nuevo proyecto', svgPlus)}
+            ${scopeItem}
+            ${proj ? `<div class="pcn-menu-sep" role="separator"></div>${menuBtn('pcDeleteProject', 'Eliminar proyecto', svgTrash, 'pcn-menu-item--danger')}` : ''}
+        </div>
+    </details>`;
     return `<div class="pcn-topbar" data-pcn-topbar>
         <select class="pcn-select" data-ui-change="pcSelectProject" aria-label="Caja chica">
             <option value="">— Selecciona un proyecto —</option>${projectOptions}
         </select>
-        ${proj ? `${iconBtn('pcEditProject', 'Renombrar proyecto', svgEdit)}${iconBtn('pcEditProjectFiscal', 'Datos fiscales del proyecto', svgFiscal)}${iconBtn('pcDeleteProject', 'Eliminar proyecto', svgTrash)}
-        <select class="pcn-select pcn-select--period" data-pcn-period data-ui-change="pcSelectPeriod" aria-label="Periodo">${periodOptions}</select>
+        ${projectMenu}
+        ${proj ? `<select class="pcn-select pcn-select--period" data-pcn-period data-ui-change="pcSelectPeriod" aria-label="Periodo">${periodOptions}</select>
         <button type="button" class="pcn-link" data-app-fn="pcNewPeriod">+ Periodo</button>` : ''}
-        <button type="button" class="pcn-link" data-app-fn="pcNewProject">+ Proyecto</button>
-        ${scopeLink}
         ${_officialLinkDiagnostic(d, proj)}
     </div>`;
 }

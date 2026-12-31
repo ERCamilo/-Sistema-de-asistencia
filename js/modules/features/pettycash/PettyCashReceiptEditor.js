@@ -140,11 +140,22 @@ function viewerHTML(mov, { cerrada, ui, source, sourceError = null, rescan = {} 
     const chips = BOX_FIELDS.filter(([k]) => !!effectiveBox(mov, k) && !isPdf).map(([k, name]) =>
         `<button type="button" class="pcn-chip" data-pcn-chip data-app-fn="pcEditorField" data-arg="${k}" aria-pressed="${k === field}">${name}</button>`).join('');
     const hasOcrBox = isValidBox(mov.ocrBoxes?.[field]);
-    const markButtons = canMark ? `
-            <button type="button" class="pcn-tool" data-app-fn="pcEditorMark">${markOn ? 'Listo' : (showBox ? 'Ajustar recuadro' : `Marcar «${esc(label)}» en la foto`)}</button>
-            ${found?.source === 'manual' ? `<button type="button" class="pcn-tool" data-app-fn="pcEditorBoxClear" data-arg="${esc(field)}">${hasOcrBox ? 'Volver al recuadro del lector' : 'Quitar mi marca'}</button>` : ''}` : '';
+    const primaryMark = canMark
+        ? `<button type="button" class="pcn-tool" data-app-fn="pcEditorMark">${markOn ? 'Listo' : (showBox ? 'Ajustar recuadro' : `Marcar «${esc(label)}»`)}</button>` : '';
+    const extraMark = canMark && found?.source === 'manual'
+        ? `<button type="button" class="pcn-tool" data-app-fn="pcEditorBoxClear" data-arg="${esc(field)}">${hasOcrBox ? 'Volver al recuadro del lector' : 'Quitar mi marca'}</button>` : '';
     // Enderezar parte de la foto original: no con PDF, ni con la miniatura, ni mientras carga.
     const canStraighten = !cerrada && !!source && !isPdf && !source.reduced;
+    const moreTools = cerrada ? '' : `<details class="pcn-menu pcn-menu--tools" data-pcn-tools-menu>
+        <summary class="pcn-tool pcn-menu-btn" aria-label="Más opciones de la factura" title="Más opciones">Más ▾</summary>
+        <div class="pcn-menu-pop pcn-menu-pop--up" role="menu">
+            ${extraMark}
+            ${canStraighten ? '<button type="button" class="pcn-tool" data-app-fn="pcEditorStraighten" data-pcn-straighten>Enderezar foto</button>' : ''}
+            <div class="pcn-menu-sep" role="separator"></div>
+            <div class="pcn-menu-label">Reemplazar comprobante</div>
+            ${fileInputs(false)}
+        </div>
+    </details>`;
     const markHint = markOn
         ? `<p class="pcn-note" data-pcn-mark-hint>${showBox ? 'Arrastra el recuadro para moverlo, o su esquina para cambiarle el tamaño.' : `Arrastra sobre la foto para encerrar «${esc(label)}».`}</p>` : '';
     const noBox = source && !showBox && !isPdf && field && !markOn
@@ -166,11 +177,11 @@ function viewerHTML(mov, { cerrada, ui, source, sourceError = null, rescan = {} 
         </div>
         <div class="pcn-split" data-pcn-split role="separator" aria-orientation="horizontal" aria-label="Cambiar el tamaño de la foto" tabindex="0"><i></i></div>
         ${isPdf ? '<p class="pcn-msg pcn-msg--pdf">PDF: no hay recuadros. Abre el original con «Ver comprobante».</p>' : ''}
-        ${chips ? `<div class="pcn-chips">${chips}</div>` : ''}
+        ${chips ? `<div class="pcn-chips" role="group" aria-label="Ir a un dato en la foto">${chips}</div>` : ''}
         <div class="pcn-tools">
-            ${markButtons}
+            ${primaryMark}
             <button type="button" class="pcn-tool" data-app-fn="pcViewReceipt" data-arg="${esc(mov.id)}">Ver comprobante</button>
-            ${cerrada ? '' : `<button type="button" class="pcn-tool" data-app-fn="pcRescanReceipt" data-arg="${esc(mov.id)}" data-pcn-rescan-btn${rescan.busy ? ' disabled aria-busy="true"' : ''}>${rescan.busy ? 'Leyendo…' : 'Reescanear'}</button>${canStraighten ? '<button type="button" class="pcn-tool" data-app-fn="pcEditorStraighten" data-pcn-straighten>Enderezar</button>' : ''}${fileInputs(false)}`}
+            ${cerrada ? '' : `<button type="button" class="pcn-tool" data-app-fn="pcRescanReceipt" data-arg="${esc(mov.id)}" data-pcn-rescan-btn${rescan.busy ? ' disabled aria-busy="true"' : ''}>${rescan.busy ? 'Leyendo…' : 'Reescanear'}</button>${moreTools}`}
         </div>
         ${rescan.busy ? '<p class="pcn-note" data-pcn-rescan data-tone="busy" role="status">Leyendo la factura… puede tardar unos segundos.</p>' : ''}
         ${!rescan.busy && rescan.result?.text ? `<p class="pcn-note" data-pcn-rescan data-tone="${rescan.result.tone === 'error' ? 'error' : rescan.result.tone === 'warn' ? 'warn' : 'ok'}" role="status">${esc(rescan.result.text)}</p>` : ''}

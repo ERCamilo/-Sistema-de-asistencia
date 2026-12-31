@@ -25,7 +25,7 @@ const CAMERA_ICON = '<svg width="24" height="24" viewBox="0 0 24 24" fill="none"
 const TRASH_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v6M14 11v6"/></svg>';
 
 export function balanceCardHTML({ saldo = 0, reposiciones = 0, gastos = 0, reembolso = 0, projectTotal = null } = {}) {
-    const used = reposiciones > 0 ? Math.min(100, Math.max(0, Math.round((gastos / reposiciones) * 100))) : 0;
+    const used = reposiciones > 0 ? Math.min(100, Math.max(0, Math.round((gastos / reposiciones) * 100))) : (gastos > 0 ? 100 : 0);
     return `<section class="pcn-balance" data-pcn-balance>
         <div class="pcn-balance-label">Saldo disponible</div>
         <div class="pcn-balance-value" data-pcn-saldo data-negative="${saldo < 0}">${rdSigned(saldo)}</div>

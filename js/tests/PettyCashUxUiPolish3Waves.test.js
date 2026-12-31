@@ -159,3 +159,43 @@ describe('UX/UI Polish — Ola 4 (2.ª ronda Goldfish)', () => {
     });
 });
 
+describe('UX/UI Polish — Ola 5 (Recorte flex, menús Más y separación visual)', () => {
+    const css = read('css/pettycash-screen.css');
+    const screenJs = read('js/modules/features/pettycash/PettyCashScreen.js');
+    const editorJs = read('js/modules/features/pettycash/PettyCashReceiptEditor.js');
+    const uiJs = read('js/modules/features/pettycash/PettyCashUI.js');
+
+    test('los acordeones y bloques de .pcn-form no se aplastan ni cortan en flexbox', () => {
+        expect(css).toMatch(/\.pcn-form\s*>\s*\*\s*\{[^}]*flex:\s*0\s+0\s+auto/);
+        expect(css).toMatch(/\.pcn-fold\s*\{[^}]*flex:\s*0\s+0\s+auto/);
+    });
+
+    test('la barra de progreso roja se llena al 100% si saldo < 0 aunque fondo sea 0', () => {
+        expect(screenJs).toMatch(/reposiciones\s*>\s*0[\s\S]{0,120}gastos\s*>\s*0\s*\?\s*100\s*:\s*0/);
+    });
+
+    test('la botonera superior agrupa acciones secundarias de proyecto detrás de un menú Más y usa botones reales', () => {
+        const start = uiJs.indexOf('function _compactTopbar(');
+        const topbar = uiJs.slice(start, uiJs.indexOf('function _officialLinkDiagnostic(', start));
+        expect(topbar).toMatch(/<details[^>]*class="pcn-menu"/);
+        expect(topbar).toMatch(/pcEditProject/);
+        expect(topbar).toMatch(/pcEditProjectFiscal/);
+        expect(topbar).toMatch(/pcDeleteProject/);
+        expect(topbar).toMatch(/pcNewProject/);
+        expect(css).toMatch(/\.pcn-link\s*\{[^}]*border:\s*1px\s+solid/);
+    });
+
+    test('los chips de campos sobre la foto se envuelven completos con separador visual distinto de las acciones', () => {
+        expect(css).toMatch(/\.pcn-chips\s*\{[^}]*flex-wrap:\s*wrap/);
+        expect(css).toMatch(/\.pcn-chips\s*\{[^}]*border-bottom:\s*1px\s+solid/);
+    });
+
+    test('debajo de la foto solo quedan visibles las acciones principales y las demás van en menú Más', () => {
+        expect(editorJs).toMatch(/<details[^>]*class="pcn-menu pcn-menu--tools"/);
+        expect(editorJs).toMatch(/Más/);
+        expect(editorJs).toMatch(/Ver comprobante/);
+        expect(editorJs).toMatch(/Reescanear/);
+    });
+});
+
+
