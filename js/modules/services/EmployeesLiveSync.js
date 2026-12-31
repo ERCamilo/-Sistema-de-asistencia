@@ -23,6 +23,7 @@
  */
 
 let _unsubscribe = null;
+let _echoGuardGeneration = 0;
 
 // Ventana de "ignorar mis propias escrituras" tras aplicar un cambio remoto.
 // El listener parent (mirror sync) ya usa 500ms; nos alineamos con ese valor.
@@ -50,36 +51,64 @@ export const EmployeesLiveSync = {
         }
 
         let notifiedConflict = null;
-        try {
-            _unsubscribe = subscribe((employees) => {
-                // Activar guard para que la siguiente escritura no rebote.
-                try {
-                    if (typeof window !== 'undefined') {
-                        window._isApplyingRemoteData = true;
-                    }
-                    onApply(employees);
-                    notifiedConflict = null;
-                } catch (e) {
-                    console.error('❌ EmployeesLiveSync.onApply error:', e);
-                    if (e?.reason === 'payroll-consolidation-conflict' && typeof onConflict === 'function') {
-                        const signature = e.reason + ':' + (e.employeeId || '');
-                        if (signature !== notifiedConflict) {
-                            notifiedConflict = signature;
-                            try { onConflict(e); } catch (notificationError) { console.warn('No se pudo notificar el conflicto de préstamos:', notificationError); }
-                        }
-                    }
-                } finally {
-                    // Devolver flag a false tras un margen — alineado con el
-                    // listener parent del mirror sync.
-                    if (typeof window !== 'undefined') {
-                        setTimeout(() => {
-                            window._isApplyingRemoteData = false;
-                        }, ECHO_GUARD_MS);
-                    }
+        let active = true, applying = false, queued = null;
+        const reportConflict = e => {
+            console.error('❌ EmployeesLiveSync.onApply error:', e);
+            if (['payroll-consolidation-conflict', 'employee-merge-registry-conflict'].includes(e?.reason) && typeof onConflict === 'function') {
+                const signature = e.reason + ':' + (e.employeeId || '');
+                if (signature !== notifiedConflict) {
+                    notifiedConflict = signature;
+                    try { onConflict(e); } catch (notificationError) { console.warn('No se pudo notificar el conflicto de sincronización:', notificationError); }
                 }
-            });
+            }
+        };
+        const finish = generation => {
+            applying = false;
+            if (active && queued !== null) {
+                const { employees } = queued;
+                queued = null;
+                apply(employees);
+                return;
+            }
+            if (typeof window !== 'undefined') {
+                setTimeout(() => {
+                    if (_echoGuardGeneration === generation) window._isApplyingRemoteData = false;
+                }, ECHO_GUARD_MS);
+            }
+        };
+        const apply = employees => {
+            if (!active) return;
+            // A received duplicate fusion may have an asynchronous verified
+            // local commit. Snapshots are complete lists: keep the latest
+            // while it settles, never start a second absorption mid-save.
+            if (applying) { queued = { employees }; return; }
+            applying = true;
+            const generation = ++_echoGuardGeneration;
+            if (typeof window !== 'undefined') window._isApplyingRemoteData = true;
+            try {
+                const result = onApply(employees);
+                if (result && typeof result.then === 'function') {
+                    Promise.resolve(result).then(
+                        () => { notifiedConflict = null; },
+                        reportConflict
+                    ).finally(() => finish(generation));
+                    return;
+                }
+                notifiedConflict = null;
+            } catch (error) { reportConflict(error); }
+            finish(generation);
+        };
+        try {
+            const unsubscribe = subscribe(apply);
+            _unsubscribe = () => {
+                active = false;
+                queued = null;
+                if (typeof unsubscribe === 'function') unsubscribe();
+            };
             return true;
         } catch (e) {
+            active = false;
+            queued = null;
             console.error('❌ EmployeesLiveSync.start error:', e);
             _unsubscribe = null;
             return false;

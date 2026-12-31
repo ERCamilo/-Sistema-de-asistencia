@@ -3,8 +3,8 @@ import { openFirebaseDiagnostics } from './modules/features/diagnostics/Firebase
 import { downloadFirestoreTracking, firestoreTracker } from './modules/services/diagnostics/FirestoreTracking.js';
 import { startAppUpdates } from './modules/ui/AppUpdates.js';
 import { readPayrollClosuresForBackup, payrollClosureRestoreOptions } from './modules/features/payroll/PayrollClosureBackup.js';
-import { beginFullImportIsolation, endFullImportIsolation, resumeSuspendedSaveOptions, beginLocalDataWipe, isLocalDataWipeInProgress } from './modules/services/PersistenceService.js';
-import { installCrossTabDatasetGuard } from './modules/services/CrossTabDatasetGuard.js';
+import { captureBackupDatasetRead, beginFullImportIsolation, endFullImportIsolation, resumeSuspendedSaveOptions, beginLocalDataWipe, isLocalDataWipeInProgress, stampDatasetEpochOptions } from './modules/services/PersistenceService.js';
+import { installCrossTabDatasetGuard, readDatasetReplacement, isFencedReplacement } from './modules/services/CrossTabDatasetGuard.js';
 import FirebaseService from './modules/services/FirebaseService.js';
 import { saveApplicationData, saveToIndexedDB, loadApplicationData, validateDataIntegrity, prepareDataForNewAccount, createAutoBackup, restoreAutoBackup, sanitizePositions, purgeMergedPositionsFromLocalStore, loadDemoDataIntoDB, drainMainSyncOutboxUntilEmpty, retryFailedCloudSync, ensureAttendanceRange } from './modules/services/PersistenceService.js';
 import { hydrateApplicationAndInitializeWeather } from './modules/core/StartupOrchestrator.js';
@@ -52,7 +52,7 @@ import { initProjectsInfrastructure } from './modules/features/projects/Projects
 import { stopProjectCatalogLiveSync } from './modules/features/projects/ProjectCatalogSync.js';
 import { getActivePayrollSettings, getActiveDayHours } from './modules/features/payroll/ActivePayrollSettings.js';
 import { computeAttendanceDetailEarnings, resolveAttendanceDetailRange } from './modules/features/attendance/AttendanceDetailEarnings.js';
-import { absorbIncomingMergeMarkers, persistDuplicateResolution } from './modules/features/employees/EmployeeDuplicateService.js';
+import { absorbIncomingMergeMarkers, persistIncomingDuplicateResolution } from './modules/features/employees/EmployeeDuplicateService.js';
 import { resetEntityScope, getScopedSidebarCounters } from './modules/features/projects/EntityProjectScope.js';
 import { canDrainOwner } from './modules/services/OutboxOwner.js';
 import { reviewLegacy, recoverDay } from './modules/services/LegacyAttendanceRecovery.js';
@@ -81,11 +81,12 @@ import { openVoiceAccountPaymentDraft, registerNewAccountLoan, laUseClassicView,
 import { getAccountPayPeriods } from './modules/features/loans/LoanAccountView.js';
 import { previousVoiceInterest } from './modules/features/voice/VoiceLoanDraft.js';
 import { _payrollClosureRepositoryInternals } from './modules/features/payroll/PayrollClosureRepository.js';
-import { sanitizePettyCashForSnapshot, preparePettyCashBackupForRestore } from './modules/services/SnapshotSanitizer.js';
+import { sanitizePettyCashForSnapshot, preparePettyCashBackupForRestore, assertFilePettyCashShape } from './modules/services/SnapshotSanitizer.js';
 import { sanitizeExportConfig } from './modules/services/ExportConfigSanitizer.js';
 import { buildProjectBackupManifest, diagnoseProjectBackup } from './modules/services/ProjectBackupManifest.js';
 import {
     buildUnifiedBackupSnapshot,
+    registerBackupBlobGuard,
     formatUnifiedBackupFilename,
     createBackupBlob,
     evaluatePettyCashExportWarning,
@@ -795,11 +796,14 @@ window.App.Sync = {
         // ese caso; si corre (reload bloqueado), el mensaje debe ser honesto.
         const msgByReason = {
             'no-cloud-data': 'ℹ️ No se encontraron datos en la nube',
-            'apply-failed': '⚠️ Los datos locales se borraron pero el reemplazo no terminó. Recarga la página para descargar la nube.',
+            'dataset-lock-unavailable': 'Este navegador no pudo asegurar el reemplazo entre pestañas. Actualízalo o usa otro navegador; no se borró nada.',
+            'dataset-replacement-busy': 'Otra pestaña está reemplazando los datos. Espera a que termine y vuelve a intentarlo; no se borró nada.',
+            'dataset-marker-failed': 'No se pudo asegurar el reemplazo entre pestañas. Libera espacio o cierra otras pestañas y vuelve a intentarlo; no se borró nada.',
+            'apply-failed': '⚠️ Los datos locales se borraron pero el reemplazo no terminó. Recarga la página y reintenta Descargar y Reemplazar antes de crear un respaldo.',
             // R2-2: en wipe-failed el borrado parcial YA corrió (la clave
             // principal de localStorage puede estar borrada), pero el state en
             // memoria sigue intacto y el guardado quedó reactivado.
-            'wipe-failed': '⚠️ No se pudo preparar el dispositivo — no se aplicó nada de la nube. Tus datos siguen cargados y se re-guardan ahora.'
+            'wipe-failed': '⚠️ No se pudo preparar el dispositivo — no se aplicó nada de la nube. Tus datos siguen cargados y se re-guardan ahora. Reintenta Descargar y Reemplazar antes de crear un respaldo.'
         };
         const msg = msgByReason[result.reason]
             || '❌ No se pudo descargar de la nube. Tus datos locales quedaron intactos.';
@@ -6194,10 +6198,16 @@ window.updateInstallPWAButton = function () {
 
 window.downloadBackupNow = async function (options = {}) {
     try {
+        const assertCurrent = captureBackupDatasetRead();
+        assertCurrent();
         const buildSnapshot = () => buildUnifiedBackupSnapshot({
             state,
+            assertCurrent,
+            readAttendanceRecords: () => indexedDBService.getAll('attendance'),
+            readMemoryState: () => state,
             readPayrollClosures: () => readPayrollClosuresForBackup(indexedDBService),
-            readPettyCash: () => PettyCashStore.loadLocal(),
+            readPettyCash: () => PettyCashStore.loadLocal({ strict: true }),
+            readPettyCashCoverage: readPettyCashBackupCoverage,
             sanitizePettyCash: sanitizePettyCashForSnapshot,
             attachPettyCashCoverage: attachPettyCashBackupCoverage,
             attachProjectBackup: maybeAttachProjectBackup,
@@ -6215,6 +6225,7 @@ window.downloadBackupNow = async function (options = {}) {
                 else Notification.info?.(msg);
             }
         });
+        assertCurrent();
         if (!resolved.ok) return;
 
         const shouldCompress = typeof options?.compress === 'boolean'
@@ -6224,6 +6235,7 @@ window.downloadBackupNow = async function (options = {}) {
             compress: shouldCompress,
             deduplicateFingerprints: prefersDeduplicatedBackup()
         });
+        assertCurrent();
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
 
@@ -6246,7 +6258,7 @@ window.downloadBackupNow = async function (options = {}) {
         debug.log('💾 Backup manual creado');
     } catch (error) {
         debug.error('❌ Error creando backup:', error);
-        const message = error instanceof BackupIncompleteError
+        const message = error instanceof BackupIncompleteError || error?.code === 'BACKUP_DATASET_CHANGED'
             ? `❌ ${error.message}`
             : '❌ Error al crear backup';
         Notification.error(message);
@@ -6528,10 +6540,10 @@ async function maybeAttachProjectBackup(exportData) {
     try { defaultId = localStorage.getItem('asistencia_default_project_id'); } catch (_) { /* stay null */ }
     try { activeId = localStorage.getItem('asistencia_active_project_id'); } catch (_) { /* stay null */ }
     const manifest = buildProjectBackupManifest({
-        employees: state.employees,
-        positions: state.positions,
-        leaders: state.leaders,
-        attendance: state.attendance,
+        employees: exportData.data.employees,
+        positions: exportData.data.positions,
+        leaders: exportData.data.leaders,
+        attendance: exportData.data.attendance,
         projects: projectsForBackup,
         projectPayrollConfigs: configsForBackup,
         defaultProjectId: defaultId,
@@ -6543,10 +6555,7 @@ async function maybeAttachProjectBackup(exportData) {
     exportData.data.projectBackup = manifest;
 }
 
-function attachPettyCashBackupCoverage(exportData, pettyCashBackup) {
-    const coverage = typeof window.getPettyCashBackupCoverage === 'function'
-        ? window.getPettyCashBackupCoverage()
-        : null;
+function attachPettyCashBackupCoverage(exportData, pettyCashBackup, coverage) {
     if (!pettyCashBackup || !coverage) return;
     exportData.data.pettyCashCoverage = coverage;
     if (auth?.currentUser && coverage.mode === 'partial-remote') {
@@ -6554,6 +6563,12 @@ function attachPettyCashBackupCoverage(exportData, pettyCashBackup) {
     } else if (auth?.currentUser && coverage.mode !== 'verified-complete') {
         showNotification('⚠️ Respaldo con copia local de Caja Chica (abre Caja Chica para verificar la nube).', 'warning');
     }
+}
+
+function readPettyCashBackupCoverage() {
+    return typeof window.getPettyCashBackupCoverage === 'function'
+        ? window.getPettyCashBackupCoverage()
+        : { mode: 'local-only', uid: auth?.currentUser?.uid || null };
 }
 
 function showPettyCashBackupChoiceModal(warning, { canSync = false } = {}, partialLabel = 'Exportar copia parcial') {
@@ -6647,20 +6662,17 @@ async function resolvePettyCashBeforeBackup(initialSnapshot, buildSnapshot, {
 
 window.exportData = async function (options = {}) {
     try {
+        const assertCurrent = captureBackupDatasetRead();
+        assertCurrent();
         const buildSnapshot = () => buildUnifiedBackupSnapshot({
             // Contrato base: settings: state.settings, pettyCash y delega superficie Multiobra al helper.
-            state: {
-                settings: state.settings,
-                positions: state.positions,
-                employees: state.employees,
-                leaders: state.leaders,
-                attendance: state.attendance,
-                tempAssignments: state.tempAssignments || [],
-                dayHoursConfig: state.dayHoursConfig || {}
-            },
+            assertCurrent,
+            readAttendanceRecords: () => indexedDBService.getAll('attendance'),
+            readMemoryState: () => state,
             readPayrollClosures: () => readPayrollClosuresForBackup(indexedDBService),
             // 💵 M3: lee la verdad durable de pettyCash desde PettyCashStore (no de state.pettyCash)
-            readPettyCash: () => PettyCashStore.loadLocal(),
+            readPettyCash: () => PettyCashStore.loadLocal({ strict: true }),
+            readPettyCashCoverage: readPettyCashBackupCoverage,
             sanitizePettyCash: sanitizePettyCashForSnapshot,
             attachPettyCashCoverage: attachPettyCashBackupCoverage,
             // F1.9 S1: superficie project-aware aditiva, solo ON (helper retorna sin claves si OFF).
@@ -6676,6 +6688,7 @@ window.exportData = async function (options = {}) {
             partialLabel: 'Exportar copia parcial',
             notify: showNotification
         });
+        assertCurrent();
         if (!resolved.ok) return;
 
         // Crear blob (.json.gz por defecto, o .json si el switch de compatibilidad está activo)
@@ -6686,6 +6699,7 @@ window.exportData = async function (options = {}) {
             compress: shouldCompress,
             deduplicateFingerprints: prefersDeduplicatedBackup()
         });
+        assertCurrent();
 
         // Generar nombre de archivo
         const filename = formatUnifiedBackupFilename({
@@ -6697,6 +6711,7 @@ window.exportData = async function (options = {}) {
             deduplicated
         });
 
+        registerBackupBlobGuard(blob, assertCurrent);
         // Mostrar menú de exportar
         showExportMenu({
             filename: filename,
@@ -6707,7 +6722,7 @@ window.exportData = async function (options = {}) {
 
     } catch (error) {
         console.error('Error exportando datos:', error);
-        const message = error instanceof BackupIncompleteError
+        const message = error instanceof BackupIncompleteError || error?.code === 'BACKUP_DATASET_CHANGED'
             ? `❌ ${error.message}`
             : '❌ Error al exportar datos';
         showNotification(message, 'error');
@@ -6732,16 +6747,34 @@ window.createFirebaseSnapshot = async function (type = 'auto', reason = null) {
  * 🛠️ Aplica los datos de un backup al estado actual y guarda localmente
  */
 async function applyBackupData(importedData, { pettyCashCloud = 'none', onProjectChoiceRetry = null } = {}) {
-    let previous = null, suspendedSaveOptions = null, isolationActive = false, durableCommitted = false;
+    let previous = null, suspendedSaveOptions = null, isolationActive = false, durableCommitted = false, pettyCashRestore = null;
     try {
         const data = importedData.data;
         const closureOptions = payrollClosureRestoreOptions(data);
+        const hasPettyCash = Object.prototype.hasOwnProperty.call(data, 'pettyCash');
+        if (hasPettyCash) assertFilePettyCashShape(data.pettyCash);
+        const preparedPettyCash = hasPettyCash ? preparePettyCashBackupForRestore(data.pettyCash) : null;
+        const coverageMode = data.pettyCashCoverage?.mode || null;
+        const partialCoverage = Boolean(coverageMode && coverageMode !== 'verified-complete');
+        const restoreEpoch = stampDatasetEpochOptions({});
+        pettyCashRestore = preparedPettyCash
+            ? PettyCashStore.prepareLocalRestore(preparedPettyCash.pettyCash, {
+                retainLocal: partialCoverage,
+                cloudMode: pettyCashCloud,
+                isDatasetCurrent: () => !isLocalDataWipeInProgress() && restoreEpoch.__datasetEpochRef.value === restoreEpoch.__datasetEpoch
+            }) : null;
+        const assertRestoreCurrent = () => {
+            if (pettyCashRestore && !pettyCashRestore.isCurrent()) {
+                throw new Error('Cambió la cuenta o los datos antes de restaurar Caja Chica');
+            }
+        };
         // Obras: mismo preflight que FULL, antes de tocar nada. Adopta el
         // catálogo y la config de nómina del respaldo y asigna los datos sin
         // obra; sin esto la config se perdía y los projectId del respaldo
         // quedaban huérfanos en un dispositivo que no conocía la obra.
         const previousProjectPointers = readRestoreProjectPointers();
         const projects = await prepareRestoreProjectSurface(data);
+        assertRestoreCurrent();
         suspendedSaveOptions = beginFullImportIsolation();
         isolationActive = true;
         previous = { settings: state.settings, employees: state.employees, positions: state.positions,
@@ -6784,7 +6817,9 @@ async function applyBackupData(importedData, { pettyCashCloud = 'none', onProjec
         const saveOptions = projects
             ? { clearFirst: true, ...closureOptions, projectSurface: projects, entityScope: projects.incomingScope }
             : { clearFirst: true, ...closureOptions };
-        if (!await saveToIndexedDB(saveOptions)) {
+        // Explicitly exclude any stale UI cache when the backup has no cash surface.
+        assertRestoreCurrent();
+        if (!await saveToIndexedDB({ ...saveOptions, pettyCash: null, pettyCashRestore })) {
             throw new Error('No se pudo restaurar el respaldo; se conservaron los datos anteriores.');
         }
         durableCommitted = true;
@@ -6797,24 +6832,12 @@ async function applyBackupData(importedData, { pettyCashCloud = 'none', onProjec
         // (clearFirst ya no los toca) — no se destruye lo que el archivo no
         // puede restaurar.
         let pettyCashRestoreWarning = null;
-        if (data.pettyCash && typeof data.pettyCash === 'object') {
+        if (preparedPettyCash) {
             try {
-                const preparedPettyCash = preparePettyCashBackupForRestore(data.pettyCash);
-                const coverageMode = data.pettyCashCoverage?.mode || null;
-                const partialCoverage = Boolean(coverageMode && coverageMode !== 'verified-complete');
-                const localRestoreScope = partialCoverage ? { retainLocal: true } : {};
-                await PettyCashStore.applyRemote('projects', preparedPettyCash.pettyCash.projects, localRestoreScope);
-                await PettyCashStore.applyRemote('periods', preparedPettyCash.pettyCash.periods, localRestoreScope);
-                await PettyCashStore.applyRemote('movements', preparedPettyCash.pettyCash.movements, localRestoreScope);
-                // Sin cola, el primer snapshot de la nube borraba lo restaurado que
-                // la nube no tenía. 'merge' conserva lo más reciente de la nube;
-                // 'replace' hace ganar al respaldo. 'none' = solo este dispositivo.
-                const effectivePettyCashCloud = (pettyCashCloud === 'replace' && partialCoverage)
-                    ? 'merge'
-                    : pettyCashCloud;
-                if (effectivePettyCashCloud === 'merge' || effectivePettyCashCloud === 'replace') {
-                    await PettyCashStore.enqueueRestored(preparedPettyCash.pettyCash, { mode: effectivePettyCashCloud });
-                }
+                // FILE local cash and requested verified-owner queue committed
+                // together. Detached mode never queues. Only drain after commit;
+                // a failed network attempt leaves the real durable queue intact.
+                await pettyCashRestore.flushCommittedQueue();
                 if (pettyCashCloud === 'replace' && partialCoverage) {
                     pettyCashRestoreWarning = 'Respaldo parcial de Caja Chica: se aplicó en modo fusión para proteger periodos no incluidos.';
                 } else if (preparedPettyCash.unrecoverableReceiptCount > 0) {
@@ -6823,7 +6846,7 @@ async function applyBackupData(importedData, { pettyCashCloud = 'none', onProjec
                 console.log('💵 Caja chica restaurada desde el backup');
             } catch (e) {
                 console.warn('⚠️ No se pudo restaurar la caja chica del backup:', e);
-                pettyCashRestoreWarning = 'No se pudo restaurar Caja Chica; los datos principales sí fueron restaurados.';
+                pettyCashRestoreWarning = 'Caja Chica y su cola se guardaron localmente; no pudo iniciarse la sincronización.';
             }
         }
 
@@ -6835,14 +6858,22 @@ async function applyBackupData(importedData, { pettyCashCloud = 'none', onProjec
 
         return true;
     } catch (error) {
-        if (!durableCommitted && previous) {
+        const stillCurrent = !pettyCashRestore || pettyCashRestore.isLocalDatasetCurrent();
+        if (!durableCommitted && previous && !stillCurrent) {
+            // The prior memory may belong to a different dataset now.
+            // Block implicit saves before releasing the isolation, including
+            // the pagehide flush during reload. An already-active wipe or
+            // inter-tab replacement owns its own reload/completion.
+            if (!isLocalDataWipeInProgress()) reloadStaleTab('Los datos o la cuenta cambiaron durante la restauración. Recargando los datos guardados…');
+        }
+        if (!durableCommitted && previous && stillCurrent) {
             stateManager.batchSetState(() => Object.assign(stateManager.getState(), previous));
             invalidateAllStats();
             buildAttendanceIndex();
             render();
         }
         if (isolationActive) endFullImportIsolation({ commit: false });
-        if (!durableCommitted) resumeSuspendedSaveOptions(suspendedSaveOptions);
+        if (!durableCommitted && stillCurrent) resumeSuspendedSaveOptions(suspendedSaveOptions);
         if (handleRestoreProjectChoiceRequired(error, onProjectChoiceRetry)) {
             showNotification('Hay datos sin obra asignada. Elige una obra para continuar la restauración.', 'warning');
             return false;
@@ -6922,14 +6953,43 @@ let _detachedDecisionPending = false;
 // M2 (dos pestañas): si otra pestaña reemplazó el dataset o ya resolvió la
 // restauración desconectada, esta pestaña tiene en memoria datos anteriores.
 // Se bloquean los guardados implícitos (también el pagehide) y se recarga.
+let _staleTabReloadTimer = null;
+let _staleTabReloading = false;
 function reloadStaleTab(message) {
     beginLocalDataWipe();
+    // Storage events are asynchronous; the shared fence can already exist
+    // before onReplacing arrives, or change after this timer was scheduled.
+    const replacementBlocksReload = () => {
+        const raw = readDatasetReplacement();
+        return raw === undefined || isFencedReplacement(raw);
+    };
+    const waitForReplacement = () => {
+        if (_staleTabReloadTimer !== null) clearTimeout(_staleTabReloadTimer);
+        _staleTabReloadTimer = null;
+        try { showNotification('Se están reemplazando los datos en otra pestaña. Espera a que termine o reintenta allí si falló.', 'info'); } catch (_) { /* noop */ }
+    };
+    if (replacementBlocksReload()) {
+        waitForReplacement();
+        return;
+    }
+    if (_staleTabReloadTimer !== null || _staleTabReloading) return;
     try { showNotification(message, 'info'); } catch (_) { /* noop */ }
-    setTimeout(() => location.reload(), 50);
+    _staleTabReloadTimer = setTimeout(() => {
+        _staleTabReloadTimer = null;
+        if (replacementBlocksReload()) {
+            waitForReplacement();
+            return;
+        }
+        _staleTabReloading = true;
+        location.reload();
+    }, 50);
 }
 if (typeof window !== 'undefined') {
     installCrossTabDatasetGuard({
         onReplaced: () => reloadStaleTab('Los datos se restauraron en otra pestaña. Recargando esta…'),
+        // The callback may itself be late: re-read the current marker and
+        // cancel any scheduled reload while shared replacement is fenced.
+        onReplacing: () => reloadStaleTab('Los datos se restauraron en otra pestaña. Recargando esta…'),
         detachedKey: DETACHED_RESTORE_LS_KEY,
         isDetachedDecisionPending: () => _detachedDecisionPending,
         onDetachedDecidedElsewhere: () => reloadStaleTab('La restauración ya se resolvió en otra pestaña. Recargando esta…')
@@ -8874,22 +8934,35 @@ function _initOutgoingConflictGuard() {
                                 // de borrado remoto.
                                 // Copias ya fusionadas (lápida con mergedIntoId o registro
                                 // local): se unen a su empleado en vez de volver como nuevas.
-                                const { incoming, absorbed } = absorbIncomingMergeMarkers(emps || []);
-                                const merged = mergeIncomingEmployees(state.employees, incoming);
-                                if (absorbed > 0) persistDuplicateResolution().catch(e => console.warn('⚠️ No se pudo guardar la fusión recibida:', e));
-                                state.employees = (typeof Employee !== 'undefined')
-                                    ? merged.map(e => e instanceof Employee ? e : new Employee(e))
-                                    : merged;
-                                debug.log(`📡 LiveSync: aplicada lista de ${state.employees.length} empleado(s) desde la nube (merge por-registro)`);
-                                if (typeof render === 'function') render();
-                                void employeePhotoService.reconcileEmployeePhotoSignals(state.employees)
-                                    .then(results => {
-                                        const changed = results.some(result =>
-                                            result.status === 'fulfilled'
-                                            && ['updated', 'deleted'].includes(result.value?.status)
-                                        );
-                                        if (changed && typeof render === 'function') render();
-                                    });
+                                const resolution = absorbIncomingMergeMarkers(emps || []);
+                                const { incoming, absorbed } = resolution;
+                                try {
+                                    const merged = mergeIncomingEmployees(state.employees, incoming);
+                                    state.employees = (typeof Employee !== 'undefined')
+                                        ? merged.map(e => e instanceof Employee ? e : new Employee(e))
+                                        : merged;
+                                } catch (error) {
+                                    resolution.onPersistenceFailure?.();
+                                    throw error;
+                                }
+                                // Apply the final employee list before its
+                                // local-only commit; LiveSync serializes this
+                                // promise against subsequent snapshots.
+                                const durableFusion = absorbed > 0 ? persistIncomingDuplicateResolution(resolution) : null;
+                                const finish = () => {
+                                    debug.log(`📡 LiveSync: aplicada lista de ${state.employees.length} empleado(s) desde la nube (merge por-registro)`);
+                                    if (typeof render === 'function') render();
+                                    void employeePhotoService.reconcileEmployeePhotoSignals(state.employees)
+                                        .then(results => {
+                                            const changed = results.some(result =>
+                                                result.status === 'fulfilled'
+                                                && ['updated', 'deleted'].includes(result.value?.status)
+                                            );
+                                            if (changed && typeof render === 'function') render();
+                                        });
+                                };
+                                if (durableFusion) return durableFusion.then(finish);
+                                return finish();
                             }
                         });
                     }

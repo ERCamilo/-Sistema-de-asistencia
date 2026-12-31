@@ -1,4 +1,4 @@
-import { captureOutboxDataset, ownerStamp, canDrainOwner, belongsToDataset, canQueueInterruptedDaily } from './OutboxOwner.js';
+import { captureBackupDatasetGeneration, noteBackupDatasetReplacement, captureOutboxDataset, ownerStamp, canDrainOwner, belongsToDataset, canQueueInterruptedDaily } from './OutboxOwner.js';
 import { createIntegrityRound } from './diagnostics/IntegrityDiagnostics.js';
 /**
  * 💾 PersistenceService.js - Central de Persistencia
@@ -6,7 +6,7 @@ import { createIntegrityRound } from './diagnostics/IntegrityDiagnostics.js';
  */
 
 import { recordSaveTracking, recordIntegrityStartTracking, recordIntegrityTracking, firestoreTracker } from './diagnostics/FirestoreTracking.js';
-import { state, stateManager } from '../core/AppState.js';
+import { state, stateManager, toRaw } from '../core/AppState.js';
 import { buildAttendanceIndex, invalidateEmployeeStats, invalidateAllStats } from '../core/AppState.js';
 import FirebaseService from './FirebaseService.js';
 import { auth } from '../data/firebase.js';
@@ -50,7 +50,7 @@ import { Position } from '../features/employees/Position.js';
 import { Leader } from '../features/employees/Leader.js';
 import { Attendance } from '../features/attendance/Attendance.js';
 import { getDemoSeed, assertSafeToLoadDemoData } from '../data/DemoSeed.js';
-import { announceDatasetReplaced } from './CrossTabDatasetGuard.js';
+import { announceDatasetReplaced, DATASET_REPLACED_LS_KEY } from './CrossTabDatasetGuard.js';
 
 // ⚡ Debounce de guardado: colapsa llamadas rápidas en un solo guardado
 let _saveDebounceTimer = null;
@@ -107,16 +107,42 @@ export function stampDatasetEpochOptions(options = {}) {
     return options;
 }
 
-export function advanceDatasetEpoch() {
+export function advanceDatasetEpoch(reason = 'full-replace', { expectedReplacementToken } = {}) {
     _datasetEpochRef.value += 1;
     // M2: la época es por pestaña; las demás conservan en memoria el dataset
     // anterior y deben recargar antes de volver a guardarlo.
-    announceDatasetReplaced('full-replace');
+    if (!announceDatasetReplaced(reason, { onPublished: noteBackupDatasetReplacement, expectedReplacementToken })) {
+        // The durable commit has already happened. Do not report it as failed.
+        // Its old marker was invalidated; ask the user to reload other tabs.
+        try {
+            NotificationSystem.warning('Datos guardados. No se pudo avisar a las otras pestañas; ciérralas y recarga antes de crear otro respaldo.');
+        } catch (_) {}
+    }
     return _datasetEpochRef.value;
 }
 
 function isDatasetMutationIsolationInProgress() {
     return _fullImportIsolationDepth > 0 || _projectRepairIsolationDepth > 0;
+}
+
+let _backupMutationGeneration = 0;
+
+/** Fail closed across account changes, same-owner restores and other-tab replacements. */
+export function captureBackupDatasetRead() {
+    const validOwner = captureBackupDatasetGeneration();
+    const epoch = _datasetEpochRef.value;
+    const generation = _backupMutationGeneration;
+    const readReplacement = () => globalThis.localStorage?.getItem(DATASET_REPLACED_LS_KEY) ?? null;
+    const replacement = readReplacement();
+    return () => {
+        if (!validOwner() || epoch !== _datasetEpochRef.value || generation !== _backupMutationGeneration
+            || replacement !== readReplacement() || isDatasetMutationIsolationInProgress()
+            || isLocalDataWipeInProgress()) {
+            const error = new Error('Los datos locales cambiaron durante el respaldo. Vuelve a intentarlo.');
+            error.code = 'BACKUP_DATASET_CHANGED';
+            throw error;
+        }
+    };
 }
 
 let _attendanceRangeLoaderEpoch = -1;
@@ -795,7 +821,7 @@ export async function saveToIndexedDB(options = {}) {
             };
         }
         _stampDatasetEpoch(options);
-        if (options.clearFirst && rawState?.pettyCash && !options.pettyCash) {
+        if (options.clearFirst && rawState?.pettyCash && !Object.prototype.hasOwnProperty.call(options, 'pettyCash') && !options.pettyCashRestore) {
             options = { ...options, pettyCash: rawState.pettyCash };
         }
         _notifyOrphanWritesSkipped(await indexedDBService.saveState(rawState, options));
@@ -827,6 +853,7 @@ let _dataOperationDepth = 0;
 
 /** Bloquea todo guardado implícito (debounce, pagehide) durante un borrado local. */
 export function beginLocalDataWipe() {
+    _backupMutationGeneration += 1;
     clearSaAuditCandidates();
     syncFirebaseMirrorDebounced.discard();
     _localDataWipeInProgress = true;
@@ -844,6 +871,7 @@ export function isLocalDataWipeInProgress() { return _localDataWipeInProgress; }
  * debounced previo para poder reanudarlo si el import termina en rollback.
  */
 export function beginFullImportIsolation() {
+    _backupMutationGeneration += 1;
     const suspended = _saveDebounceTimer ? inheritSaveObservation({ ..._pendingSaveOptions }, _pendingSaveOptions) : null;
     if (_fullImportIsolationDepth === 0) _fullImportDeferredPositionDeleteIds = [];
     if (_saveDebounceTimer) clearTimeout(_saveDebounceTimer);
@@ -875,6 +903,7 @@ export function isFullImportIsolationInProgress() { return _fullImportIsolationD
  * pending cloud mirror or use FULL-specific deferred-position-delete state.
  */
 export function beginProjectRepairIsolation() {
+    _backupMutationGeneration += 1;
     const suspended = _saveDebounceTimer ? inheritSaveObservation({ ..._pendingSaveOptions }, _pendingSaveOptions) : null;
     if (_saveDebounceTimer) clearTimeout(_saveDebounceTimer);
     _saveDebounceTimer = null;
@@ -1133,8 +1162,29 @@ export function flushPendingSave() {
 
 // Some writes must be durable on this device before they are eligible for
 // cloud synchronization. This helper exposes the real local fallback result.
-async function _persistLocalState(options = {}) {
-    if (globalThis._isApplyingRemoteData || isDatasetMutationIsolationInProgress()) return false;
+// Only received duplicate resolutions may deliberately commit their merged
+// local employee/attendance state during the remote echo guard. This path
+// never requests cloud synchronization or consumes an unrelated pending save.
+export async function persistIncomingEmployeeMergeLocally() {
+    if (!state.isDataLoaded || !state.useIndexedDB || _localDataWipeInProgress || isDatasetMutationIsolationInProgress()) {
+        return { localOk: false, cloudRequested: false };
+    }
+    const validDataset = captureOutboxDataset();
+    const epoch = _datasetEpochRef.value;
+    const isCurrent = () => validDataset() && epoch === _datasetEpochRef.value && !isDatasetMutationIsolationInProgress();
+    if (!isCurrent()) return { localOk: false, cloudRequested: false };
+    const raw = stateManager.getState();
+    // Capture the exact live records, not a mutable top-level reference that
+    // could be replaced while IndexedDB opens its transaction.
+    const snapshot = toRaw({ employees:raw.employees, positions:raw.positions, leaders:raw.leaders,
+        attendance:raw.attendance, settings:raw.settings });
+    const localOk = await _persistLocalState({ localOnly: true, requireLocalSuccess: true, skipValidation: true, entityScope:peekEntityScope() }, { snapshot, isCurrent });
+    return { localOk:localOk&&isCurrent(), cloudRequested:false, isCurrent };
+}
+
+async function _persistLocalState(options = {}, incomingEmployeeMerge = null) {
+    if ((!incomingEmployeeMerge && globalThis._isApplyingRemoteData) || isDatasetMutationIsolationInProgress() ||
+        (incomingEmployeeMerge && (!state.useIndexedDB || _localDataWipeInProgress || !incomingEmployeeMerge.isCurrent()))) return false;
 
     let localOk = false;
     if (state.useIndexedDB) {
@@ -1147,8 +1197,8 @@ async function _persistLocalState(options = {}) {
                 await validateDataIntegrity('local-save');
             }
 
-            if (isDatasetMutationIsolationInProgress()) return false;
-            const rawState = stateManager.getState();
+            if (isDatasetMutationIsolationInProgress() || (incomingEmployeeMerge && !incomingEmployeeMerge.isCurrent())) return false;
+            const rawState = incomingEmployeeMerge?.snapshot ?? stateManager.getState();
             _stampDatasetEpoch(options);
             _notifyOrphanWritesSkipped(await indexedDBService.saveState(rawState, options));
             // C01-NEW-1 (b): saveState es awaited — durante esa ventana un
@@ -1175,6 +1225,9 @@ async function _persistLocalState(options = {}) {
             if (error?.code === 'stale-intent' || options.__datasetEpoch < _datasetEpochRef.value
                 || (options.__dailyIntent && !options.__dailyIntent.valid())
                 || (options.__loanIntent && !options.__loanIntent.valid())) return false;
+            // Never authorize a destructive duplicate purge from a fallback
+            // copy: startup prefers IndexedDB, so the master must be there.
+            if (incomingEmployeeMerge) return false;
             // Al reabrir se prefiere IndexedDB. Una copia secundaria no confirma el commit.
             if (options.__dailyIntent || options.__loanIntent) {
                 NotificationSystem.error('No se pudo confirmar el guardado. Conserva la edición y vuelve a intentar.');

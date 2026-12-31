@@ -1,59 +1,50 @@
 {
-  "version": "1.7.255",
+  "version": "1.7.260",
   "changelog": [
     {
-      "version": "1.7.255",
-      "date": "2026-12-29",
-      "title": "Consistencia de lotes con origen contradictorio",
+      "version": "1.7.260",
+      "date": "2026-12-31",
+      "title": "Protección de cuotas, abonos y cierres de nómina",
       "items": [
-        "La consulta, reentrega y anulación de un lote incluyen todos los registros que reclaman pertenecer a él, aunque su origen no sea de nómina.",
-        "Las contradicciones bloquean el lote sin modificar abonos ni certificar una nómina anulada; los abonos manuales independientes conservan su tratamiento normal."
+        "Los pagos que llegan por partes se pueden completar sin duplicar abonos. Se conservan los descuentos de nóminas anteriores.",
+        "Al repetir o anular una nómina, se comprueban los importes de cada préstamo y se avisa si un pago apunta a varios cierres.",
+        "Al separar o volver a agrupar préstamos, se protegen los abonos y ajustes registrados desde otro equipo. Los grupos que necesitan revisión se muestran juntos.",
+        "Al cerrar y reabrir una nómina de obra, se comprueban las cuotas de descuentos antes de cambiar los saldos.",
+        "Antes de unir fichas recibidas se comprueban los conflictos financieros, para no ocultar préstamos que aún no se han guardado en el empleado principal.",
+        "Al sincronizar separaciones y restauraciones de préstamos se comprueba la evidencia de los movimientos y se impide aceptar abonos incompatibles de otros equipos.",
+        "Cuando falta un préstamo de origen o se repite su identificador, la consolidación queda pendiente de revisión sin cambiar el saldo."
       ]
     },
     {
-      "version": "1.7.253",
-      "date": "2026-12-29",
-      "title": "Validación de descuentos y linaje financiero",
+      "version": "1.7.259",
+      "date": "2026-12-30",
+      "title": "Cambios pendientes más seguros",
       "items": [
-        "Los descuentos legítimos por nómina con cuotas no seleccionadas o importes parciales se registran sin falsos bloqueos; el total realmente descontado debe coincidir con los abonos.",
-        "Se rechazan identidades repetidas, huellas o cabeceras contradictorias y cambios no conciliados en el interés de consolidaciones antes de modificar el libro de préstamos."
+        "La cola local de sincronización guarda la versión nueva y retira las versiones anteriores en una sola operación. Si se interrumpe el guardado, conserva los pendientes anteriores; solo evita duplicar guardados idénticos cuando se puede comprobar su orden y conserva los cambios distintos o intercalados. No modifica nóminas, respaldos, formato de datos ni cálculos."
       ]
     },
     {
-      "version": "1.7.251",
-      "date": "2026-12-29",
-      "title": "Recepción segura de abonos de nómina",
+      "version": "1.7.258",
+      "date": "2026-12-30",
+      "title": "Consultas de sincronización más rápidas",
       "items": [
-        "Al completar un lote recibido parcialmente, se comprueban todas las referencias, importes y orígenes contra la evidencia existente antes de registrar un nuevo abono.",
-        "Los lotes contradictorios se conservan sin cambios; los reintentos válidos completan únicamente los abonos faltantes, sin duplicar pagos ni modificar los previamente registrados."
+        "Las búsquedas locales de operaciones pendientes consultan solo el tipo o estado requerido, evitando cargar nóminas y datos no relacionados al registrar asistencia u otros cambios. Se conservan los datos, el orden de envío, los pendientes, las copias antiguas y la misma base local."
       ]
     },
     {
-      "version": "1.7.249",
-      "date": "2026-12-28",
-      "title": "Integridad de lotes y restauraciones concurrentes",
+      "version": "1.7.257",
+      "date": "2026-12-30",
+      "title": "Restauración local segura de Caja Chica",
       "items": [
-        "Se impide que una restauración de consolidación concurrente reactive abonos de nómina anulados por otro dispositivo, también en consolidaciones anidadas.",
-        "Se validan todas las referencias, cabeceras, cantidades e importes históricos disponibles antes de anular o confirmar un lote; los lotes contradictorios se conservan sin escribir y se muestran incompletos."
+        "Los respaldos normales y compactos recuperan los proyectos, períodos y movimientos de Caja Chica aun sin conexión ni sesión. Se guardan junto con los datos principales; un fallo revierte toda la restauración sin informar éxito. Se conservan los registros locales fuera de respaldos parciales, los borradores y las operaciones pendientes."
       ]
     },
     {
-      "version": "1.7.247",
-      "date": "2026-12-28",
-      "title": "Verificación de huellas de nómina",
+      "version": "1.7.256",
+      "date": "2026-12-30",
+      "title": "Respaldo completo de asistencia histórica",
       "items": [
-        "Reintentos con huellas compactadas o embebidas conservan sus abonos y saldo sin registrar pagos duplicados.",
-        "Los lotes con referencias de huella cruzadas o contradictorias se conservan sin compactar y se bloquea su reentrega o anulación hasta revisar la evidencia."
-      ]
-    },
-    {
-      "version": "1.7.244",
-      "date": "2026-12-28",
-      "title": "Protección de abonos y consolidaciones",
-      "items": [
-        "Deshacer un cierre de nómina verifica los abonos convertidos y sus importes, incluso en consolidaciones encadenadas.",
-        "Volver a consolidar se bloquea si hay movimientos financieros posteriores o contradictorios que podrían cambiar el saldo.",
-        "Una anulación de nómina y una conversión concurrentes que no puedan conciliarse se bloquean antes de sobrescribir los datos y muestran un aviso."
+        "Los respaldos manuales y el menú Exportar datos incluyen las jornadas antiguas que siguen guardadas localmente aunque no estén cargadas en pantalla. Conservan las ediciones más recientes, las marcas eliminadas, las obras y los conteos reales; si no se puede leer la asistencia completa no se descarga un respaldo presentado como completo."
       ]
     },
     {
@@ -923,6 +914,16 @@
         "La nueva versión se prepara en segundo plano y espera tu confirmación para guardar y reiniciar.",
         "Si la descarga se interrumpe, puedes reintentar o recargar sin quedar esperando indefinidamente.",
         "Reparar interfaz renueva los archivos de la aplicación y conserva tus datos, fotos y comprobantes."
+      ]
+    },
+    {
+      "version": "1.7.111",
+      "date": "2026-10-27",
+      "title": "Tu audio, sin perder el hilo",
+      "items": [
+        "Voz avisa cuando detecta silencio o volumen muy bajo y permite escuchar, repetir o enviar de todos modos.",
+        "Vuelve a Voz con Atrás después de abrir préstamos o registrar un gasto, conservando el estado de la operación.",
+        "Al regresar, las operaciones completadas se muestran como registradas y no vuelven a enviarse."
       ]
     }
   ]

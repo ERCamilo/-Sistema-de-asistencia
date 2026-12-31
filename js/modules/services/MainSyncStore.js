@@ -37,11 +37,16 @@ const OUTBOX_LOCK = 'attendance-app-main-sync-outbox';
 // Descargar y Reemplazar) vaciaba el store pero la copia stale en memoria
 // seguía subiéndose, re-creando exactamente lo que la purga debía impedir.
 let _purgeGeneration = 0;
+// An auth transition stops cloud draining, but must not discard an already
+// captured local intent from the old owner (#511). Explicit purges/adoption
+// additionally invalidate an unfinished local consolidation.
+let _enqueueGeneration = 0;
 
 // A0.5: bump dedicado para cortar flush en vuelo durante adopción (sin purgar).
-export function bumpGeneration() {
+export function bumpGeneration(invalidateEnqueue = true) {
     cancelRetry();
     _purgeGeneration++;
+    if (invalidateEnqueue) _enqueueGeneration++;
 }
 
 const retryDelays = [5000, 15000, 45000, 120000];
@@ -92,14 +97,33 @@ const OUTGOING_CONFLICT_GRACE_MS = 10_000;
 // path es "muerto" — nada lee ese doc todavía — y el borrado debe esperar.
 const DELETE_SCHEMA_MIN = { employee: 2, position: 3, leader: 3 };
 
+// Only load the kinds/statuses required for a local lookup. Synch flush
+// and retries still read the full queue and retain existing ordering/guards.
+async function _readMatching(index, values) {
+    const rows = await (indexedDBService.readMainQueueIndex?.(index, values) ?? indexedDBService.getAll(OUTBOX));
+    return (rows || []).filter(entry => values.includes(entry?.[index]));
+}
+
+async function _getMatching(stamp, index, values) {
+    return (await _readMatching(index, values)).filter(entry => belongsToDataset(entry, stamp));
+}
+
 async function _getAll(stamp = ownerStamp()) {
     const rows = await indexedDBService.getAll(OUTBOX);
     return (rows || []).filter(entry => belongsToDataset(entry, stamp));
 }
 
-/** Borra por key, sin propagar error (best-effort, igual que PettyCashStore). */
-async function _deleteQuiet(key) {
-    try { await indexedDBService.delete(OUTBOX, key); } catch { /* noop */ }
+// Replace only unchanged, previously observed candidates. A concurrent
+// snapshot can contain different changes from another tab, so preserving it
+// is safer than assuming the later enqueue contains those changes.
+async function _coalesce(stamp, kind, buildEntry, selectStale) {
+    const generation = _enqueueGeneration;
+    return indexedDBService.coalesceMainQueue(kind, (rows, current, last) => {
+        const all = rows.filter(entry => belongsToDataset(entry, stamp));
+        const currentOwned = current.filter(entry => belongsToDataset(entry, stamp));
+        const stale = selectStale(all, currentOwned, currentOwned.includes(last) ? last : undefined);
+        return stale === null ? null : {entry:buildEntry(), remove:stale};
+    }, () => generation === _enqueueGeneration);
 }
 
 /**
@@ -195,11 +219,11 @@ function _dailyBatchAt(pending, start, guards) {
 
 export const MainSyncStore = {
     bindAuthOwner(readUid) {
-        bumpGeneration();
+        bumpGeneration(false);
         bindAuthOwner(readUid);
     },
     pauseForAuthChange() {
-        bumpGeneration();
+        bumpGeneration(false);
         pauseOwner();
     },
     resumeForOwner,
@@ -251,8 +275,8 @@ export const MainSyncStore = {
         return totals;
     },
     async unassignedCount() {
-        const rows = await indexedDBService.getAll(OUTBOX);
-        return (rows || []).filter(e => e && !e.ownerUid && ['pending', 'dead'].includes(e.status)).length;
+        const rows = await _readMatching('status', ['pending', 'dead']);
+        return rows.filter(e => e && !e.ownerUid && ['pending', 'dead'].includes(e.status)).length;
     },
 
     /**
@@ -265,15 +289,10 @@ export const MainSyncStore = {
      * lee `state` directamente.
      */
     async enqueueMirror(snapshot, stamp = ownerStamp()) {
-        const all = await _getAll(stamp);
-        const stalePending = all.filter(e => e && e.kind === 'mirror' && e.status === 'pending');
-
         const schemaVersion = snapshot?.settings?.schemaVersion;
-        await indexedDBService.update(OUTBOX, {
-            ...stamp,
-            kind: 'mirror', snapshot, schemaVersion, ts: Date.now(), status: 'pending'
-        });
-        for (const e of stalePending) await _deleteQuiet(e.key);
+        await _coalesce(stamp, 'mirror', () => ({
+            ...stamp, kind: 'mirror', snapshot, schemaVersion, ts: Date.now(), status: 'pending'
+        }), all => all.filter(e => e && e.kind === 'mirror' && e.status === 'pending'));
     },
 
     /**
@@ -292,22 +311,14 @@ export const MainSyncStore = {
      */
     async enqueueDaily(dateKey, records, scope = null, receiptId) {
         const stamp = { ...ownerStamp(), ...(receiptId ? {receiptId} : {}) };
-        const all = await _getAll(stamp);
-        // R07 A2c-2: nunca coalescer un patch de ownership-repair pendiente de la
-        // misma fecha — es un canal distinto (registros reparados + scope del
-        // proyecto reparado) y pisarlo perdería la propagación del repair.
-        const stalePending = all.filter(e => e && e.kind === 'daily' && e.status === 'pending'
+        // Never retire ownership-repair patches, other scopes, or dead rows.
+        await _coalesce(stamp, 'daily', () => ({
+            ...stamp, kind: 'daily', dateKey, records, scope: scope || null, ts: Date.now(), status: 'pending'
+        }), all => all.filter(e => e && e.kind === 'daily' && e.status === 'pending'
             && e.dateKey === dateKey && e.source !== 'ownership-repair'
             && !!e.scope?.enabled === !!scope?.enabled
             && (e.scope?.projectId ?? null) === (scope?.projectId ?? null)
-            && (e.scope?.defaultProjectId ?? null) === (scope?.defaultProjectId ?? null));
-
-        // #511: conservar la foto anterior si IndexedDB rechaza la nueva.
-        await indexedDBService.update(OUTBOX, {
-            ...stamp,
-            kind: 'daily', dateKey, records, scope: scope || null, ts: Date.now(), status: 'pending'
-        });
-        for (const e of stalePending) await _deleteQuiet(e.key);
+            && (e.scope?.defaultProjectId ?? null) === (scope?.defaultProjectId ?? null)));
     },
 
     async enqueueLoanLedger(ledger) {
@@ -360,17 +371,11 @@ export const MainSyncStore = {
      */
     async enqueueEntities(employees, positions, leaders, schemaVersion, receiptId, protectedIds = []) {
         const stamp = { ...ownerStamp(), ...(receiptId ? {receiptId} : {}) };
-        const all = await _getAll(stamp);
-        // Una ficha pendiente puede ser el alta del empleado. El libro granular
-        // no crea fichas, por lo que debe conservarse el envío anterior en orden.
-        const stalePending = all.filter(e => e && e.kind === 'entities' && e.status === 'pending'
-            && !e.employees?.some(emp => protectedIds.includes(emp.id)));
-
-        await indexedDBService.update(OUTBOX, {
-            ...stamp,
-            kind: 'entities', employees, positions, leaders, schemaVersion, ts: Date.now(), status: 'pending'
-        });
-        for (const e of stalePending) await _deleteQuiet(e.key);
+        // An earlier pending entity can be the employee creation required by a ledger entry.
+        await _coalesce(stamp, 'entities', () => ({
+            ...stamp, kind: 'entities', employees, positions, leaders, schemaVersion, ts: Date.now(), status: 'pending'
+        }), all => all.filter(e => e && e.kind === 'entities' && e.status === 'pending'
+            && !e.employees?.some(emp => protectedIds.includes(emp.id))));
     },
 
     /**
@@ -388,14 +393,9 @@ export const MainSyncStore = {
      */
     async enqueueSettings(settingsMap, receiptId) {
         const stamp = { ...ownerStamp(), ...(receiptId ? {receiptId} : {}) };
-        const all = await _getAll(stamp);
-        const stalePending = all.filter(e => e && e.kind === 'settings' && e.status === 'pending');
-
-        await indexedDBService.update(OUTBOX, {
-            ...stamp,
-            kind: 'settings', settings: settingsMap, ts: Date.now(), status: 'pending'
-        });
-        for (const e of stalePending) await _deleteQuiet(e.key);
+        await _coalesce(stamp, 'settings', () => ({
+            ...stamp, kind: 'settings', settings: settingsMap, ts: Date.now(), status: 'pending'
+        }), all => all.filter(e => e && e.kind === 'settings' && e.status === 'pending'));
     },
 
     /**
@@ -407,35 +407,22 @@ export const MainSyncStore = {
         const stamp = ownerStamp();
         const closureId = String(closure?.id || '').trim();
         if (!closureId) throw new TypeError('Payroll closure id is required');
-        const all = await _getAll(stamp);
-        const stale = all.filter(entry => entry &&
-            entry.kind === 'payrollClosure' &&
-            entry.closureId === closureId &&
-            (entry.status === 'pending' || entry.status === 'dead'));
-        await indexedDBService.update(OUTBOX, {
-            ...stamp,
-            kind: 'payrollClosure',
-            closureId,
-            closure,
-            ts: Date.now(),
-            status: 'pending'
-        });
-        for (const entry of stale) await _deleteQuiet(entry.key);
+        await _coalesce(stamp, 'payrollClosure', () => ({
+            ...stamp, kind: 'payrollClosure', closureId, closure, ts: Date.now(), status: 'pending'
+        }), all => all.filter(entry => entry && entry.kind === 'payrollClosure'
+            && entry.closureId === closureId && (entry.status === 'pending' || entry.status === 'dead')));
     },
 
     /**
      * Encola el borrado de una entidad en la nube. Dedup: si ya hay un
-     * borrado pendiente para la MISMA entidad+id, no duplica.
+     * borrado pendiente con el MISMO efecto, no duplica. Distintos tombstones
+     * o esquemas se conservan en orden.
      *
      * `schemaVersion` se captura AHORA (al enqueuear) para que flush() pueda
      * gatear el drenado sin depender del estado en vivo en ese momento futuro.
      */
     async enqueueDelete(entity, id, schemaVersion, opts = {}) {
         const stamp = ownerStamp();
-        const all = await _getAll(stamp);
-        const dup = all.some(e => e && e.kind === 'delete' && e.status === 'pending' && e.entity === entity && e.id === id);
-        if (dup) return;
-
         // deletedAt (opcional): marca el borrado como tombstone durable (soft).
         // Persistido en la entrada para que el flush escriba el tombstone con
         // el ts del BORRADO (no el del flush) — el LWW necesita el momento real
@@ -447,7 +434,11 @@ export const MainSyncStore = {
         if (Number.isFinite(opts.deletedAt)) entry.deletedAt = opts.deletedAt;
         // Fusión de duplicados: la lápida dice en quién se fusionó (por id).
         if (typeof opts.mergedIntoId === 'string' && opts.mergedIntoId.trim()) entry.mergedIntoId = opts.mergedIntoId.trim();
-        await indexedDBService.update(OUTBOX, entry);
+        await _coalesce(stamp, 'delete', () => entry, (_observed, _current, last) =>
+            last?.kind === 'delete' && last.status === 'pending' &&
+                last.entity === entity && last.id === id && last.schemaVersion === entry.schemaVersion &&
+                last.deletedAt === entry.deletedAt && last.mergedIntoId === entry.mergedIntoId
+                ? null : []);
     },
 
     /**
@@ -611,13 +602,13 @@ export const MainSyncStore = {
 
     /** ¿Cuántas escrituras quedan pendientes? (para UI/diagnóstico) */
     async pendingCount() {
-        const all = await _getAll();
+        const all = await _getMatching(ownerStamp(), 'status', ['pending']);
         return all.filter(e => e && e.status === 'pending').length;
     },
 
     /** ¿Cuántas entradas quedaron muertas (descartadas tras N intentos o permanentes)? */
     async deadCount() {
-        const all = await _getAll();
+        const all = await _getMatching(ownerStamp(), 'status', ['dead']);
         return all.filter(e => e && e.status === 'dead').length;
     },
 
@@ -630,7 +621,7 @@ export const MainSyncStore = {
      */
     async getUnconfirmedDailyDateKeys() {
         // Una fecha sin dueño verificable tampoco se puede descartar.
-        const all = (await indexedDBService.getAll(OUTBOX) || []).filter(e => !e?.ownerUid || belongsToDataset(e));
+        const all = (await _readMatching('kind', ['daily'])).filter(e => !e?.ownerUid || belongsToDataset(e));
         return new Set(
             all.filter(e => e && e.kind === 'daily' && (e.status === 'pending' || e.status === 'dead'))
                .map(e => e.dateKey)

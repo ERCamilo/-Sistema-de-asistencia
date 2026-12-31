@@ -80,6 +80,16 @@ describe('PayrollFingerprintDedup (#527 Part B)', () => {
     });
 });
 
+test.each([deduplicatePayrollFingerprintsInEmployees, hydratePayrollFingerprintsInEmployees])(
+    '%p conserva un abono sin evidencia propia ni referencia', transform => {
+        const { employees } = makeBatchEmployees(2);
+        delete employees[1].loans[0].payments[0].payrollPreviewFingerprint;
+        const before = JSON.parse(JSON.stringify(employees));
+        expect(transform(employees).employees).toEqual(before);
+        expect(employees).toEqual(before);
+    }
+);
+
 test('una referencia explícitamente cruzada no hidrata ni adopta la huella ajena', () => {
     const { employees, batchId, canonicalFp } = makeBatchEmployees(3);
     const sibling = employees[1].loans[0].payments[0];

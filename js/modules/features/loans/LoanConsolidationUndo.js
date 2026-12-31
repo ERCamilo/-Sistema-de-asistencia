@@ -23,7 +23,8 @@
  */
 
 import { LOAN_STATUS, REFINANCE_BASES, round2, getBalance, assertLoanEmployeeInScope } from './LoansService.js';
-import { buildLoanPaymentLineage, loanPaymentEntries } from './LoanPaymentLineage.js';
+import { applyValidatedRestore, consolidatedInterest as ownInterest, restoreFinancialConflict } from './LoanConsolidationRestoreCore.js';
+import { prepareRestoreReceipt, retainRestoreReceipt } from './LoanConsolidationProof.js';
 import { getAccountSummary, allocateAccountPayment, getLoanPending, getLoanNumbers, MOVEMENT_ORIGIN } from './LoanAccount.js';
 
 export const CONSOLIDATION_REASON = 'consolidation';
@@ -57,8 +58,9 @@ export function findConsolidations(emp) {
     const loans = emp?.loans || [];
     return loans
         .filter(loan => Array.isArray(loan.consolidatedFromLoanIds) && loan.consolidatedFromLoanIds.length && !isUndoneConsolidation(loan))
-        .map(loan => ({ loan, sources: loan.consolidatedFromLoanIds.map(id => loans.find(l => String(l.id) === String(id))).filter(Boolean) }))
-        .filter(item => item.sources.length);
+        // Keep incomplete groups visible for review; filtering missing sources
+        // must never turn a partial delivery into a valid consolidation.
+        .map(loan => ({ loan, sources: loan.consolidatedFromLoanIds.map(id => loans.find(l => String(l.id) === String(id))).filter(Boolean) }));
 }
 
 /**
@@ -80,99 +82,6 @@ export function isRepairedConsolidation(loan) {
     return Boolean(loan?.consolidationUndone?.repairedAt);
 }
 
-
-const stable = value => Array.isArray(value) ? value.map(stable)
-    : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(k => [k, stable(value[k])])) : value;
-const same = (a, b) => JSON.stringify(stable(a)) === JSON.stringify(stable(b));
-const without = (value, fields) => Object.fromEntries(Object.entries(value || {}).filter(([key]) => !fields.includes(key)));
-const auditFields = ['updatedAt'];
-const movement = value => Object.fromEntries(Object.entries(without(value, auditFields))
-    .filter(([key, v]) => !(['voidedAt', 'voidedBy', 'voidReason'].includes(key) && v == null)));
-const structuralFields = ['updatedAt', 'voided', 'voidedAt', 'voidedBy', 'voidReason'];
-
-// Restoring retires the generated charges as well as payments. Verify that
-// the active generated charges still represent precisely the original debt.
-function hasConvertedChargeConflict(emp, cons, saved) {
-    const original = saved.find(loan => String(loan.id) === String(cons.id));
-    if (!original) return true;
-    const sources = new Set(cons.consolidationUndone.sourceIds.map(String));
-    const cents = value => typeof value === 'number' && Number.isFinite(value) && value >= 0 &&
-        Number.isSafeInteger(Math.round(value * 100)) && Math.abs(value * 100 - Math.round(value * 100)) < 1e-6
-        ? Math.round(value * 100) : null;
-    const expected = new Map([['interest', cents(ownInterest(original))]]);
-    for (const charge of original.refinancings || []) {
-        if (charge.voided) continue;
-        const id = String(charge.id ?? '');
-        const key = 'refinancing:' + id;
-        if (!id || expected.has(key)) return true;
-        expected.set(key, cents(charge.interestAmount));
-    }
-    if ([...expected.values()].some(value => value == null)) return true;
-    const totals = new Map(), seen = new Set();
-    for (const loan of emp.loans || []) {
-        for (const charge of loan.refinancings || []) {
-            const from = charge.convertedFrom;
-            if (String(from?.loanId ?? '') !== String(cons.id)) continue;
-            if (charge.voided && charge.voidReason === 'consolidation-restored') continue;
-            if (charge.voided || !sources.has(String(loan.id)) || charge.reason !== CONSOLIDATION_REASON) return true;
-            const origin = from.kind === 'interest' && from.refinancingId == null
-                ? 'interest' : from.kind == null && from.refinancingId != null ? 'refinancing:' + String(from.refinancingId) : null;
-            const identity = JSON.stringify([String(loan.id), String(charge.id ?? '')]);
-            const n = cents(charge.interestAmount);
-            if (!expected.has(origin) || seen.has(identity) || !charge.id || !n) return true;
-            seen.add(identity);
-            const sum = (totals.get(origin) || 0) + n;
-            if (!Number.isSafeInteger(sum)) return true;
-            totals.set(origin, sum);
-        }
-    }
-    return [...expected].some(([key, value]) => (totals.get(key) || 0) !== value);
-}
-
-// The undo snapshot is an audit baseline, not a license to replace newer
-// financial activity. Exclude only the deterministic records this undo made.
-function restoreFinancialConflict(emp, cons) {
-    const saved = cons.consolidationUndone.snapshot;
-    if (hasConvertedChargeConflict(emp, cons, saved)) return true;
-    const current = new Map((emp.loans || []).map(loan => [String(loan.id), loan]));
-    const lineage = buildLoanPaymentLineage(loanPaymentEntries([emp]));
-    for (const old of saved) {
-        const loan = current.get(String(old.id));
-        if (!loan) return true;
-        const isConsolidated = String(loan.id) === String(cons.id);
-        if (isConsolidated ? loan.status !== LOAN_STATUS.WRITTEN_OFF : loan.status === LOAN_STATUS.WRITTEN_OFF) return true;
-        for (const field of ['principal', 'interestRate', 'interestIncluded', 'startDate', 'dueDate', 'installmentMode', 'installmentCount', 'installments', 'edits', 'consolidatedFromLoanIds']) {
-            const fallback = ['installments', 'edits', 'consolidatedFromLoanIds'].includes(field) ? [] : null;
-            if (!same(old[field] ?? fallback, loan[field] ?? fallback)) return true;
-        }
-        for (const field of ['payments', 'refinancings']) {
-            const generated = item => String(item.convertedFrom?.loanId ?? '') === String(cons.id);
-            const oldItems = (old[field] || []).filter(item => !generated(item));
-            const items = (loan[field] || []).filter(item => !generated(item));
-            if (oldItems.length !== items.length) return true;
-            const byId = new Map(items.map(item => [String(item.id), item]));
-            if (byId.size !== items.length) return true;
-            for (const previous of oldItems) {
-                const item = byId.get(String(previous.id));
-                if (!item) return true;
-                if (isConsolidated && !previous.voided) {
-                    if (item.voided !== true || item.voidReason !== 'consolidation-undone' ||
-                        !same(without(previous, structuralFields), without(item, structuralFields))) return true;
-                    if (field === 'payments') {
-                        try {
-                            const entry = lineage.find({employeeId:emp.id, loanId:loan.id, paymentId:item.id});
-                            if (lineage.resolve(entry).some(leaf => leaf.payment.voided)) return true;
-                        } catch { return true; }
-                    }
-                } else if (!same(movement(previous), movement(item))) return true;
-            }
-            // If a generated payment/charge was cancelled after the undo, the
-            // previous snapshot cannot safely replace it.
-            if ((loan[field] || []).filter(generated).some(item => item.voided && item.voidReason !== 'consolidation-restored')) return true;
-        }
-    }
-    return false;
-}
 
 /** Por qué no se puede «Volver a consolidar» esta consolidación (o null si se puede). */
 export function consolidationRestoreBlock(emp, loanId) {
@@ -216,11 +125,6 @@ export function consolidationUndoOrder(emp) {
     return ordered;
 }
 
-/** Interés propio del consolidado (el % que se le puso al consolidar). */
-function ownInterest(loan) {
-    return loan.interestIncluded ? 0 : round2(Number(loan.principal || 0) * Number(loan.interestRate || 0) / 100);
-}
-
 /** Reparte un monto en proporción a lo que debe cada préstamo (el último absorbe el redondeo). */
 function proportional(loans, amount) {
     const bal = loans.map(l => getBalance(l));
@@ -235,6 +139,33 @@ function proportional(loans, amount) {
     });
 }
 
+export function consolidationReviewReason(cons, loans = null) {
+    if (loans !== null) {
+        const ids = Array.isArray(cons.consolidatedFromLoanIds) ? cons.consolidatedFromLoanIds.map(id => String(id ?? '')) : [];
+        const own = String(cons.id ?? '');
+        if (!own.trim() || !ids.length || ids.some(id => !id.trim() || id === own) ||
+            new Set(ids).size !== ids.length || !Array.isArray(loans) ||
+            [own, ...ids].some(id => loans.filter(loan => loan && String(loan.id ?? '') === id).length !== 1)) {
+            return 'La consolidación tiene préstamos de origen incompletos o identificadores repetidos. Sincroniza o revisa los datos antes de separarla; no se cambió el saldo.';
+        }
+    }
+    // Conversion IDs are derived from the originals. Two unidentified or
+    // repeated movements would overwrite each other in upsert.
+    for (const records of [cons.payments || [], cons.refinancings || []]) {
+        const ids = new Set();
+        for (const record of records) {
+            if (record.voided) continue;
+            if (record.adjustedBy || record.adjustment) {
+                return 'Revisa el ajuste de la consolidación antes de separar los préstamos.';
+            }
+            const key = String(record.id ?? '').trim();
+            if (!key || ids.has(key)) return 'Revisa los identificadores de los abonos y refinanciamientos antes de separar los préstamos.';
+            ids.add(key);
+        }
+    }
+    return null;
+}
+
 /**
  * Deshace una consolidación. Muta emp.loans.
  * @returns {{ consolidated, sources, movedPayments, movedInterest }}
@@ -246,6 +177,8 @@ export function undoConsolidation(emp, consolidatedLoanId, { by = null, at = Dat
     const outer = containingConsolidation(emp, consolidatedLoanId);
     if (outer) throw new Error('Esta consolidación quedó dentro de otra más nueva: deshaz primero esa (la de afuera)');
     const { loan: cons, sources } = item;
+    const reason = consolidationReviewReason(cons, emp.loans);
+    if (reason) throw new Error(reason);
     // Reparación: la versión anterior ya había reabierto sus préstamos de origen.
     const repairing = isDamagedConsolidation(emp, cons);
     const snapshot = clone([cons, ...sources]);
@@ -328,6 +261,7 @@ export function undoConsolidation(emp, consolidatedLoanId, { by = null, at = Dat
     cons.closedAt = at;
     cons.closedBy = by;
     cons.consolidationUndone = { ...(cons.consolidationUndone || {}), at, by, sourceIds: sources.map(s => s.id), snapshot };
+    delete cons.consolidationRestored;
     cons.updatedAt = at;
     if (repairing) markRepaired(emp, cons, { at, by });
     emp.updatedAt = at;
@@ -378,27 +312,8 @@ export function restoreConsolidation(emp, consolidatedLoanId, { by = null, at = 
     if (!undone?.snapshot) throw new Error('Esta consolidación no está deshecha');
     const block = consolidationRestoreBlock(emp, consolidatedLoanId);
     if (block) throw new Error(block);
-    const saved = new Map(undone.snapshot.map(l => [String(l.id), l]));
-    // Consolidación de una consolidación: si después se deshizo la de adentro, primero hay que volver a consolidarla.
-    const innerUndone = (emp.loans || []).find(l => String(l.id) !== String(cons.id) && saved.has(String(l.id)) && isUndoneConsolidation(l));
-    if (innerUndone) throw new Error('Uno de sus préstamos era otra consolidación que también se deshizo: vuelve a consolidar esa primero');
-    for (const loan of emp.loans || []) {
-        const old = saved.get(String(loan.id));
-        if (!old) continue;
-        for (const item of [...(loan.payments || []), ...(loan.refinancings || [])]) {
-            if (item.convertedFrom?.loanId === cons.id && !item.voided) {
-                item.voided = true; item.voidedAt = at; item.voidedBy = by; item.voidReason = 'consolidation-restored'; item.updatedAt = at;
-            }
-            if (loan.id === cons.id && item.voidReason === 'consolidation-undone') {
-                item.voided = false; item.voidedAt = null; item.voidedBy = null; item.voidReason = null; item.updatedAt = at;
-            }
-        }
-        for (const key of ['status', 'closedAt', 'closedBy', 'concept', 'consolidatedIntoLoanId']) {
-            if (old[key] === undefined) delete loan[key]; else loan[key] = old[key];
-        }
-        loan.consolidationUndone = null;
-        loan.updatedAt = at;
-    }
-    emp.updatedAt = at;
+    const receipt = prepareRestoreReceipt(emp, cons, at, by);
+    const previousRoot = applyValidatedRestore(emp, cons, { at, by });
+    retainRestoreReceipt(cons, receipt, previousRoot);
     return cons;
 }

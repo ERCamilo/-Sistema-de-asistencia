@@ -35,9 +35,22 @@ const mockService = {
     atomicMutateWithBatches: jest.fn().mockImplementation(
         async (_store, _key, mutator) => mutator(null).value
     ),
+    coalesceMainQueue: jest.fn().mockImplementation(async (kind, planner, isCurrent) => {
+        if (!isCurrent()) throw Error('Cambió la sesión durante la consolidación');
+        const rows = await (mockService.readMainQueueIndex?.('kind',[kind]) ?? mockService.getAll('mainSyncOutbox'));
+        if (!isCurrent()) throw Error('Cambió la sesión durante la consolidación');
+        const selected = (rows || []).filter(row => row?.kind === kind);
+        const last = (rows || []).at(-1);
+        const plan = planner(selected, selected, typeof last?.key === 'number' && last.kind === kind ? last : undefined);
+        if (plan === null) return false;
+        await mockService.update('mainSyncOutbox', plan.entry);
+        for (const row of plan.remove) await mockService.delete('mainSyncOutbox', row.key);
+        return true;
+    }),
     update: jest.fn().mockResolvedValue(1),
     delete: jest.fn().mockResolvedValue(undefined),
     batchUpdate: jest.fn().mockResolvedValue(0),
+    enqueueRestoredPettyCash: jest.fn().mockResolvedValue({ queued: 0, skipped: 0 }),
     reconcilePettyCashSnapshot: jest.fn().mockImplementation(async (store, merge) =>
         merge(await mockService.getAll(store), await mockService.getAll('pettyCashOutbox'))),
     acquireLease: jest.fn().mockResolvedValue(true),
