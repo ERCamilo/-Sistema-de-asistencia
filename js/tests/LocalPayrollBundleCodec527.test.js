@@ -1,0 +1,70 @@
+import { fixture } from '../../scripts/fixtures/payroll-storage-audit-fixture.js';
+import { LOCAL_BUNDLE_POOL, packLocalPayrollBundle, unpackLocalPayrollBundle } from 'actual/services/LocalPayrollBundleCodec.js';
+
+if (!globalThis.TextEncoder) globalThis.TextEncoder = require('node:util').TextEncoder;
+const bytes = value => Buffer.byteLength(JSON.stringify(value), 'utf8');
+const options = { enabled: true, ownerUid: 'synthetic-owner' };
+const raw = (legacy = true) => {
+    const data = fixture('synthetic-A', 1, legacy);
+    return { kind: 'payrollClosureBundle', key: 'synthetic-key', closureId: data.closure.id,
+        ownerUid: options.ownerUid, projectId: 'synthetic-A', status: 'pending',
+        revision: 'r1', ts: 123, schemaVersion: 4, ...data };
+};
+
+test.each([true, false])('real synthetic bundle exact roundtrip (legacy %s)', legacy => {
+    const original = raw(legacy);
+    const encoded = packLocalPayrollBundle(original, options);
+    expect(encoded[LOCAL_BUNDLE_POOL]).toBeDefined();
+    expect(bytes(encoded)).toBeLessThan(bytes(original));
+    expect(encoded).toMatchObject({
+        key: original.key, ownerUid: original.ownerUid, status: 'pending', kind: original.kind,
+        schemaVersion: original.schemaVersion, projectId: original.projectId, revision: original.revision
+    });
+    expect(encoded.closure.projectId).toBe(original.closure.projectId);
+    expect(encoded.employees.map(e => e.id)).toEqual(original.employees.map(e => e.id));
+    expect(unpackLocalPayrollBundle(encoded)).toEqual(original);
+    expect(JSON.stringify(unpackLocalPayrollBundle(encoded))).toBe(JSON.stringify(original));
+    expect(packLocalPayrollBundle(encoded, options)).toEqual(encoded);
+    expect(packLocalPayrollBundle(encoded, { enabled: false })).toEqual(original);
+    expect(original[LOCAL_BUNDLE_POOL]).toBeUndefined();
+    console.info('SA527_BUNDLE', JSON.stringify({ legacy, before: bytes(original), after: bytes(encoded) }));
+});
+
+test.each([
+    ['disabled', {}, x => x],
+    ['different owner', options, x => ({ ...x, ownerUid: 'another' })],
+    ['unknown project', options, x => ({ ...x, projectId: undefined })],
+    ['mixed projects', options, x => ({ ...x, employees: [ ...x.employees, { id: 'other', projectId: 'other' } ] })],
+    ['different kind', options, x => ({ ...x, kind: 'entities' })],
+    ['undefined payload value', options, x => ({ ...x, closure: { ...x.closure, extra: undefined } })],
+    ['BigInt payload value', options, x => ({ ...x, closure: { ...x.closure, extra: 1n } })],
+    ['date', options, x => ({ ...x, closure: { ...x.closure, extra: new Date(1000) } })],
+    ['NaN', options, x => ({ ...x, closure: { ...x.closure, extra: NaN } })],
+    ['sparse array', options, x => ({ ...x, closure: { ...x.closure, extra: [ , 'a'] } })]
+])('preserves raw row without loss: %s', (_, cfg, alter) => {
+    const original = alter(raw());
+    expect(packLocalPayrollBundle(original, cfg)).toBe(original);
+});
+
+test.each([
+    ['missing pool', x => delete x[LOCAL_BUNDLE_POOL]],
+    ['missing entry', x => x[LOCAL_BUNDLE_POOL].fingerprints.pop()],
+    ['wrong ref index', x => x.employees[3].loans[0].payments[0].payrollPreviewFingerprint.$saFingerprintRef = 99],
+    ['altered checksum', x => x[LOCAL_BUNDLE_POOL].checksum = '00000000'],
+    ['unknown format', x => x[LOCAL_BUNDLE_POOL].saBackupEncoding = 'future'],
+    ['modified financial value', x => x.employees[0].loans[0].payments[0].amount = 200],
+    ['mixed kind', x => x.kind = 'entities'],
+    ['wrong owner', x => x.ownerUid = 'different'],
+    ['wrong project', x => x.projectId = 'different'],
+    ['wrong closure id', x => x.closureId = 'different'],
+    ['wrong schema version', x => x.schemaVersion = 3]
+])('fails closed: %s', (_, alter) => {
+    const encoded = packLocalPayrollBundle(raw(), options); alter(encoded);
+    expect(() => unpackLocalPayrollBundle(encoded)).toThrow(/dañado/);
+});
+
+test('routing metadata can advance without modifying compact financial payload', () => {
+    const encoded = packLocalPayrollBundle(raw(), options);
+    const updated = { ...encoded, status: 'dead', attempts: 5, retryAt: null };
+    expect(unpackLocalPayrollBundle(updated)).toEqual({ ...raw(), status: 'dead', attempts: 5, retryAt: null });
+});

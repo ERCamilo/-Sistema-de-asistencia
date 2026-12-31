@@ -483,7 +483,10 @@ export class PayrollClosureStore {
         if (ids.length === 0) return states;
         if (!isProjectsEnabled()) {
             const wanted = new Set(ids);
-            const entries = await this.db.getAll('mainSyncOutbox').catch(() => []);
+            const entries = await this.db.getAll('mainSyncOutbox').catch(error => {
+            if (error?.code === 'local-payroll-bundle-invalid') throw error;
+            return [];
+        });
             for (const entry of entries || []) {
             if (!belongsToDataset(entry)) continue;
                 const id = String(entry?.closureId || '');
@@ -503,7 +506,10 @@ export class PayrollClosureStore {
                 .filter(item => wanted.has(String(item.id)) && ownsClosure(item, pid))
                 .map(item => String(item.id))
         );
-        const entries = await this.db.getAll('mainSyncOutbox').catch(() => []);
+        const entries = await this.db.getAll('mainSyncOutbox').catch(error => {
+            if (error?.code === 'local-payroll-bundle-invalid') throw error;
+            return [];
+        });
         ensureNotStale(pid);
         for (const entry of entries || []) {
             if (!belongsToDataset(entry)) continue;
