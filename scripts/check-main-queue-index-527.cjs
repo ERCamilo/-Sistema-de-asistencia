@@ -1,0 +1,117 @@
+#!/usr/bin/env node
+// Native V23 test. New Chromium profile, loopback origin, fictional employees,
+// actual queue writer and coalescer, no network/cloud calls or real data.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const http = require('node:http');
+const ROOT = path.resolve(__dirname, '..');
+const server = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    if (url.pathname === '/') { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end('<!doctype html><html lang="es"><meta charset="utf-8"><title>SA queue index lab</title></html>'); return; }
+    const file = path.resolve(ROOT, '.' + url.pathname);
+    if (!file.startsWith(ROOT + '/js/modules/')) { res.writeHead(404).end(); return; }
+    fs.readFile(file, (error, data) => {
+        if (error) { res.writeHead(404).end(); return; }
+        res.setHeader('Content-Type', 'text/javascript'); res.end(data);
+    });
+});
+async function run() {
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const origin = 'http://127.0.0.1:' + server.address().port;
+    const { default: puppeteer } = await import('puppeteer-core');
+    let browser;
+    try {
+        browser=await puppeteer.launch({executablePath:process.env.CHROMIUM_PATH||'/snap/bin/chromium',headless:true,
+            args:['--no-sandbox','--disable-dev-shm-usage','--disable-background-networking']});
+        const ctx=await browser.createBrowserContext(),page=await ctx.newPage(), errors=[];
+        page.on('pageerror',error=>errors.push(error.message));
+        await page.setRequestInterception(true);
+        page.on('request',request=>request.url().startsWith(origin+'/')?request.continue():request.abort());
+        await page.goto(origin);
+        const initial=await page.evaluate(async()=>{
+            const { default:db }=await import('/js/modules/services/IndexedDBService.js');
+            const { PayrollClosureStore }=await import('/js/modules/features/payroll/PayrollClosureStore.js');
+            const { MainSyncStore }=await import('/js/modules/services/MainSyncStore.js');
+            const { buildPayrollClosure,buildPayrollClosureSnapshot }=await import('/js/modules/features/payroll/PayrollClosure.js');
+            const { setProjectsEnabled }=await import('/js/modules/config/FeatureFlags.js');
+            const { replaceEntityScope }=await import('/js/modules/features/projects/EntityProjectScope.js');
+            const { claimLocalOwnership }=await import('/js/modules/services/LocalDataOwner.js');
+            const { bindAuthOwner,resumeForOwner }=await import('/js/modules/services/OutboxOwner.js');
+            const uid='fiction-index-owner';
+            claimLocalOwnership(uid);bindAuthOwner(()=>uid);if(!resumeForOwner(uid)) throw Error('Owner not admitted');
+            await db.init(); setProjectsEnabled(true);
+            const store=new PayrollClosureStore({db});
+            for(const [projectId,legacy] of [['fiction-A',true],['fiction-B',false]]){
+                replaceEntityScope({enabled:true,projectId,defaultProjectId:projectId});
+                let previous=[];
+                for(let period=1;period<=6;period++){
+                    const month=String(period).padStart(2,'0'),periodStart='2026-'+month+'-01',periodEnd='2026-'+month+'-15';
+                    const rows=Array.from({length:44},(_,i)=>({
+                        _employeeId:projectId+'-e'+i,_employeeName:'Ficticio ñ 🧱 '+i,_number:String(i+1),
+                        _brutoOriginal:1000+i,_bonuses:0,_deductions:0,_loans:100,monto:900+i
+                    }));
+                    const fingerprint=JSON.stringify(buildPayrollClosureSnapshot({projectId,periodStart,periodEnd,rows}));
+                    const closure=buildPayrollClosure({projectId,periodStart,periodEnd,rows,fingerprint,closedAt:1000+period});
+                    const batchId=projectId+'-batch-'+period;
+                    previous=rows.map((row,i)=>{
+                        const payment={id:'p'+period+'-'+i,amount:100,source:'payroll',payrollBatchId:batchId,
+                           payrollPreviewFingerprint:legacy||i===0?fingerprint:null,
+                           ...(legacy||i===0?{}:{payrollPreviewFingerprintRef:batchId}),
+                           ...(i===0?{payrollBatchSnapshot:{previewFingerprint:fingerprint}}:{})};
+                        return {id:row._employeeId,number:row._number,name:row._employeeName,projectId,
+                            loans:[{id:'L'+i,payments:[...(previous[i]?.loans[0].payments||[]),payment]}]};
+                    });
+                    await store.saveWithEmployees(closure,previous,{enqueueCloud:true,schemaVersion:4,queuedAt:1000+period});
+                }
+            }
+            const beforeRows=await db.getAll('mainSyncOutbox');
+            await db.update('mainSyncOutbox',{...beforeRows[0],key:'fiction-dead',status:'dead'});
+            const all=await db.getAll('mainSyncOutbox');
+            const digest=async rows=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(rows)))),
+                b=>b.toString(16).padStart(2,'0')).join('');
+            const originalHash=await digest(all);
+            const bytes=new TextEncoder().encode(JSON.stringify(all)).length;
+            const dailyDates=['2026-12-10','2026-12-11'];
+            await MainSyncStore.enqueueDaily(dailyDates[0],{e:{hoursWorked:0}},null);
+            await MainSyncStore.enqueueDaily(dailyDates[1],{e:{hoursWorked:0}},null);
+            const fullTimes=[], indexedTimes=[], fullWrites=[], indexedWrites=[];
+            const original=db.readMainQueueIndex;
+            for(let i=0;i<16;i++){
+                for(const indexed of (i%2===0?[false,true]:[true,false])){
+                    const t=performance.now();
+                    const selected=indexed?await db.readMainQueueIndex('kind',['daily']):(await db.getAll('mainSyncOutbox')).filter(row=>row.kind==='daily');
+                    (indexed?indexedTimes:fullTimes).push(performance.now()-t);
+                    if(selected.length!==2)throw Error('Wrong daily selection');
+                    if(!indexed)db.readMainQueueIndex=undefined;
+                    try{
+                        const w=performance.now();
+                        await MainSyncStore.enqueueDaily(dailyDates[indexed?1:0],{e:{hoursWorked:i+1}},null);
+                        (indexed?indexedWrites:fullWrites).push(performance.now()-w);
+                    }finally{delete db.readMainQueueIndex;if(db.readMainQueueIndex!==original)throw Error('Index method not restored');}
+                }
+            }
+            const after=await db.getAll('mainSyncOutbox'), daily=after.filter(r=>r.kind==='daily');
+            const unchanged=await digest(after.filter(r=>r.kind!=='daily'))===originalHash;
+            const stats=xs=>{const sorted=[...xs].sort((a,b)=>a-b);return {median:sorted[sorted.length/2],p95:sorted[Math.ceil(sorted.length*.95)-1]};};
+            return {version:db.db.version,queueRows:all.length,queueJsonBytes:bytes,unchanged,
+               daily:daily.map(r=>[r.dateKey,r.records.e.hoursWorked]).sort(),fullRead:stats(fullTimes),indexedRead:stats(indexedTimes),
+               fullCoalesce:stats(fullWrites),indexedCoalesce:stats(indexedWrites),digest:await digest(after),beforeHash:originalHash};
+        });
+        assert.equal(initial.version,23);assert.equal(initial.queueRows,13);assert(initial.unchanged);
+        assert.deepEqual(initial.daily,[['2026-12-10',16],['2026-12-11',16]]);
+        await page.reload();
+        const reloaded=await page.evaluate(async()=>{
+            const {default:db}=await import('/js/modules/services/IndexedDBService.js');await db.init();
+            const all=await db.getAll('mainSyncOutbox');
+            const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(all)))),b=>b.toString(16).padStart(2,'0')).join('');
+            const daily=await db.readMainQueueIndex('kind',['daily']);
+            return {hash,count:daily.length,version:db.db.version};
+        });
+        assert.equal(reloaded.hash,initial.digest);assert.equal(reloaded.count,2);assert.equal(reloaded.version,23);assert.deepEqual(errors,[]);
+        console.log('SA527_INDEX_NATIVE',JSON.stringify(initial));
+        console.log('PASS: V23 unchanged, exact other bundles and reload, equivalent coalescing, no cloud calls.');
+        await ctx.close();
+    } finally {if(browser)await browser.close();server.close();}
+}
+run().catch(error=>{console.error(error);server.close();process.exitCode=1;});

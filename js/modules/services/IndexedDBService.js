@@ -984,6 +984,48 @@ export class IndexedDBService {
         });
     }
 
+    /**
+     * Exact queue selection over the existing V23 kind/status indexes.
+     * Multi-value queries share ONE readonly snapshot and preserve primary
+     * key order. Older stores without the index get a filtered full read;
+     * storage errors/aborts never return a misleading empty selection.
+     */
+    async readMainQueueIndex(indexName, values) {
+        const selection = Array.isArray(values) ? Array.from(values) : [];
+        if (!['kind', 'status'].includes(indexName) ||
+            !selection.length || selection.some(value => typeof value !== 'string' || !value)) {
+            throw new TypeError('Selección de cola inválida');
+        }
+        const unique = [...new Set(selection)];
+        await this.init();
+        return new Promise((resolve, reject) => {
+            const tx = this.db.transaction(['mainSyncOutbox'], 'readonly');
+            const store = tx.objectStore('mainSyncOutbox');
+            const candidate = store.indexNames.contains(indexName) ? store.index(indexName) : null;
+            // A legacy index with the right NAME is not proof of the right
+            // definition, or the right primary-key field. Do not interpret a
+            // malformed index as an empty queue or sort on the wrong key.
+            const index = store.keyPath === 'key' && store.autoIncrement &&
+                candidate?.keyPath === indexName && !candidate.multiEntry && !candidate.unique
+                ? candidate : null;
+            const requests = index ? unique.map(value => index.getAll(value)) : [store.getAll()];
+            let readError = null;
+            for (const request of requests) {
+                request.onerror = () => { readError = request.error; };
+            }
+            tx.onabort = () => reject(readError || tx.error || new Error('Lectura de cola cancelada'));
+            tx.onerror = () => reject(readError || tx.error || new Error('No se pudo consultar la cola'));
+            tx.oncomplete = () => {
+                try {
+                    const rows = requests.flatMap(request => request.result || [])
+                        .filter(row => unique.includes(row?.[indexName]));
+                    if (index && unique.length > 1) rows.sort((a, b) => indexedDB.cmp(a.key, b.key));
+                    resolve(rows);
+                } catch (error) { reject(error); }
+            };
+        });
+    }
+
     // Una sola vista consistente. No retener fotos, fichas ni copias completas en el indicador.
     async queueMetadata() {
         await this.init();
