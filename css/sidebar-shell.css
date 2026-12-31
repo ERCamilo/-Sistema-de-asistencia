@@ -198,6 +198,10 @@ body.has-sidebar {
     .page-title-sub b { color: #f1f5f9; font-weight: 700; }
 }
 
+@media (min-width: 1024px) {
+    .page-title-row { display: none; }
+}
+
 /* =================================================================
    🪟 ATTENDANCE SPLIT VIEW (Desktop ≥1024px)
    -----------------------------------------------------------------

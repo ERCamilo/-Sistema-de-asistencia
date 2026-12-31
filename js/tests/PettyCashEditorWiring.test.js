@@ -72,7 +72,7 @@ describe('abrir un gasto', () => {
         state.pettyCash._editorUi = { field: 'ncf', view: { s: 3, x: -5, y: -9 }, viewKey: 'ncf', split: 60, more: true, itemsOpen: true, secOpen: true, draft: { total: 5 } };
         indexedDBService.getReceipt.mockResolvedValue({ originalBlob: new Blob(['x'], { type: 'image/jpeg' }), originalType: 'image/jpeg', previewDataUrl: 'data:image/jpeg;base64,AA' });
         window.pcOpenMovement('g1');
-        expect(state.pettyCash._editorUi).toEqual({ field: 'total', view: null, viewKey: null, split: null, more: null, itemsOpen: false, secOpen: null, draft: {} });
+        expect(state.pettyCash._editorUi).toEqual({ field: 'total', view: null, viewKey: null, split: null, more: null, itemsOpen: false, secOpen: null, tab: 'main', draft: {} });
         expect(state.pettyCash._editSource).toBeUndefined();
         await flush();
         expect(state.pettyCash._editSource).toMatchObject({ url: 'blob:recibo', mime: 'image/jpeg' });

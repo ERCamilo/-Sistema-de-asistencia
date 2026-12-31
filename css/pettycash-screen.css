@@ -406,6 +406,9 @@ textarea.pcn-input { padding: 10px 12px; resize: vertical; }
         margin-top: auto; border-top: 1px solid var(--pcn-line);
     }
 }
+@media (min-width: 1024px) {
+    .pcn-deck-selectors .pcn-page-title { display: none; }
+}
 @media (min-width: 1280px) {
     .pcn-screen {
         grid-template-columns: minmax(300px, 340px) minmax(0, 1fr);

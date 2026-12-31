@@ -100,9 +100,10 @@ describe('estado y avisos', () => {
 
     test('«Más datos» está cerrado por defecto pero sus campos siguen en el formulario', () => {
         render(gasto());
-        expect(document.querySelector('[data-pcn-more]').hidden).toBe(true);
+        expect(document.querySelector('[data-pcn-tabpanel="extra"]').hidden).toBe(true);
         expect(document.getElementById('pce-rnccli')).not.toBeNull();
-        render(gasto(), { ui: ui({ more: true }) });
+        render(gasto(), { ui: ui({ tab: 'extra', more: true }) });
+        expect(document.querySelector('[data-pcn-tabpanel="extra"]').hidden).toBe(false);
         expect(document.querySelector('[data-pcn-more]').hidden).toBe(false);
     });
 
@@ -146,9 +147,11 @@ describe('artículos', () => {
         render(gasto({ subtotal: 5000 }), { ui: ui({ itemsOpen: true }) });
         expect(document.querySelector('[data-pcn-items-status]').dataset.ok).toBe('false');
     });
-    test('sin artículos no aparece la sección', () => {
+    test('sin artículos no muestra filas ni estado de cuadre', () => {
         render(gasto({ items: [] }));
-        expect(document.querySelector('[data-pcn-items]')).toBeNull();
+        const panel = document.querySelector('[data-pcn-items]');
+        expect(panel.hidden).toBe(true);
+        expect(panel.querySelector('[data-pcn-items-status]')).toBeNull();
     });
 });
 

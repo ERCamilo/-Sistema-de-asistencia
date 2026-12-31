@@ -3050,9 +3050,10 @@ export function registerPettyCashGlobals() {
         const mov = editingMovement();
         if (!mov) return;
         const ui = { ...editorUi(), draft: readEditorDraft(document) };
-        const hidden = !!document.getElementById(id)?.closest('[data-pcn-more]')?.hidden;
+        const extraPanel = document.getElementById(id)?.closest('[data-pcn-tabpanel="extra"]');
+        const hidden = !!(extraPanel?.hidden || document.getElementById(id)?.closest('[data-pcn-more]')?.hidden);
         const key = EDITOR_FIELDS[id]?.key;
-        d._editorUi = { ...ui, field: key || ui.field, more: hidden ? true : ui.more };
+        d._editorUi = { ...ui, field: key || ui.field, more: hidden ? true : ui.more, tab: hidden && extraPanel ? 'extra' : ui.tab };
         window.render?.();
         setTimeout(() => document.getElementById(id)?.focus?.(), 0);
     };

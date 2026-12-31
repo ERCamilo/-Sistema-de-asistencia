@@ -7,7 +7,7 @@ import { receiptEditorHTML } from '../modules/features/pettycash/PettyCashReceip
 
 describe('editorUiAction', () => {
     test('estado inicial: total activo, foto sin vista fija (la elige el visor) y secciones en automático', () => {
-        expect(defaultEditorUi()).toEqual({ field: 'total', view: null, viewKey: null, split: null, more: null, itemsOpen: false, secOpen: null, draft: {} });
+        expect(defaultEditorUi()).toEqual({ field: 'total', view: null, viewKey: null, split: null, more: null, itemsOpen: false, secOpen: null, tab: 'main', draft: {} });
     });
     test('el tamaño y el zoom de antes ya no son acciones: los maneja el visor', () => {
         const ui = defaultEditorUi();
