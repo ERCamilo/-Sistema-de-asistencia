@@ -15,7 +15,7 @@ beforeEach(async()=>{localStorage.clear();claimLocalOwnership(uid);bindAuthOwner
 afterEach(()=>{db.db.close();localStorage.clear();});
 test('metadata cold/warm yields routing only and full reader still returns canonical bytes',async()=>{const before=await db.getAll(outbox);const [p]=await db.readMainQueueView();expect(p).toMatchObject({key:'a',kind:'payrollClosureBundle',status:'pending',revision:'r1',ownerUid:uid});expect(p.employees).toBeUndefined();expect(p.closure).toBeUndefined();expect(await db.readMainQueueView()).toEqual([p]);expect(await db.getAll(outbox)).toEqual(before);});
 test('warm metadata rejects any changed physical row including summary',async()=>{await db.readMainQueueView();let p=await physical(db);expect(p[LOCAL_BUNDLE_POOL]).toBeDefined();p[LOCAL_BUNDLE_POOL].checksum='00000000';await put(db,p);await expect(db.readMainQueueView()).rejects.toMatchObject({code:'local-payroll-bundle-invalid'});await expect(db.queueMetadata()).rejects.toMatchObject({code:'local-payroll-bundle-invalid'});});
-test('bounded memoization, identity changes, oversize and raw bypass',async()=>{const p=await physical(db);const view=createBundleMetadataView({maxChars:JSON.stringify(p).length+10,maxEntries:1});view.read(p,'one');view.read(p,'one');expect(view.stats()).toMatchObject({hits:1,entries:1});view.read(p,'two');expect(view.stats()).toMatchObject({hits:1,entries:1});view.read(p,null);expect(view.stats()).toMatchObject({hits:1,entries:0});const tiny=createBundleMetadataView({maxChars:1});tiny.read(p,'one');expect(tiny.stats().entries).toBe(0);});
+test('bounded memoization, identity changes, oversize and raw bypass',async()=>{const p=await physical(db);const view=createBundleMetadataView({maxChars:JSON.stringify(p).length+10,maxEntries:1});view.read(p,'one',uid);view.read(p,'one',uid);expect(view.stats()).toMatchObject({hits:1,entries:1});view.read(p,'two',uid);expect(view.stats()).toMatchObject({hits:1,entries:1});view.read(p,null,uid);expect(view.stats()).toMatchObject({hits:1,entries:0});const tiny=createBundleMetadataView({maxChars:1});tiny.read(p,'one',uid);expect(tiny.stats().entries).toBe(0);});
 
 test('targeted kind never projects bundles; corrupted selected kind is rejected',async()=>{
  const p=await physical(db);p[LOCAL_BUNDLE_POOL].checksum='00000000';await put(db,p);
@@ -93,4 +93,38 @@ test('every warm selected closure retains pending/dead metadata without false co
  expect(await store.getSyncStates([source.closureId])).toEqual({[source.closureId]:'dead'});
  const p = await physical(db); p.status = 'pending'; await put(db,p);
  await expect(store.getSyncStates([source.closureId])).rejects.toMatchObject({code:'local-payroll-bundle-invalid'});
+});
+
+test('unready cache context still detects real owner transition during readonly transaction', async () => {
+ const { DATASET_REPLACED_LS_KEY } = require('actual/services/CrossTabDatasetGuard.js');
+ localStorage.removeItem(DATASET_REPLACED_LS_KEY);
+ const original = db.db.transaction.bind(db.db);
+ const spy = jest.spyOn(db.db,'transaction').mockImplementationOnce((...args)=>{
+    const tx=original(...args), objectStore=tx.objectStore.bind(tx);
+    tx.objectStore=name=>{const store=objectStore(name), getAll=store.getAll.bind(store);
+        store.getAll=(...q)=>{const req=getAll(...q);req.addEventListener('success',()=>claimLocalOwnership('synthetic-other'));return req;};
+        return store;
+    }; return tx;
+ });
+ try {
+   await expect(db.readMainQueueView()).rejects.toMatchObject({code:'local-payroll-bundle-invalid'});
+   expect(db._pilotMetadataView.stats().entries).toBe(0);
+ } finally { spy.mockRestore(); }
+ expect((await physical(db))[LOCAL_BUNDLE_POOL]).toBeDefined();
+});
+
+test('active dataset replacement fence does not certify metadata or coalesce entries', async () => {
+ const { announceDatasetReplaced } = require('actual/services/CrossTabDatasetGuard.js');
+ expect(announceDatasetReplaced('replace-in-progress')).toBe(true);
+ await expect(db.readMainQueueView()).rejects.toMatchObject({code:'local-payroll-bundle-invalid'});
+ await expect(db.readMainQueueKind('daily')).rejects.toMatchObject({code:'local-payroll-bundle-invalid'});
+ await expect(db.queueMetadata()).rejects.toMatchObject({code:'local-payroll-bundle-invalid'});
+});
+
+test('a valid packed row from another owner is read without retaining its bytes in the current-owner cache', async () => {
+ const p = await physical(db);
+ const view = createBundleMetadataView();
+ view.read(p,'context-other','synthetic-other');
+ view.read(p,'context-other','synthetic-other');
+ expect(view.stats()).toMatchObject({entries:0,hits:0,chars:0});
 });

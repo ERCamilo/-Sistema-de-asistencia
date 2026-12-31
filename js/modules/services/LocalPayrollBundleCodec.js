@@ -175,13 +175,13 @@ export function createBundleMetadataView({ maxChars = 4 * 1024 * 1024, maxEntrie
     return {
         clear,
         stats: () => ({ hits, entries: cache.size, chars }),
-        read(row, context) {
+        read(row, context, ownerUid) {
             if (!context || identity !== context) { clear(); identity = context; }
             // Legacy/raw rows follow the full decoder, preserving every field
             // (notably protected employee IDs for entities coalescing).
             if (!row || !own(row, LOCAL_BUNDLE_POOL)) return unpackLocalPayrollBundle(row);
             // A string can identify a physical row only under exact JSON semantics.
-            const serialized = context && isExactJson(row) ? JSON.stringify(row) : null;
+            const serialized = context && ownerUid && row.ownerUid === ownerUid && isExactJson(row) ? JSON.stringify(row) : null;
             if (serialized && cache.has(serialized)) { hits++; return project(row); }
             const canonical = unpackLocalPayrollBundle(row);
             if (serialized && serialized.length <= maxChars && maxEntries > 0) {

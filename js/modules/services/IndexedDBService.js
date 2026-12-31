@@ -1,5 +1,5 @@
 import { getLocalOwnerUid, getLocalOwnerRevision } from './LocalDataOwner.js';
-import { readDatasetReplacement, isDatasetReplacementReady } from './CrossTabDatasetGuard.js';
+import { readDatasetReplacement, isDatasetReplacementReady, isFencedReplacement } from './CrossTabDatasetGuard.js';
 import { packLocalPayrollBundle, unpackLocalPayrollBundle, createBundleMetadataView } from './LocalPayrollBundleCodec.js';
 import { SA_AUDIT_STORE, pendingSaAudit, buildSaAuditEvent, completeSaAudit } from '../features/audit/SaMutationAudit.js';
 import { generateUUID } from '../utils/Helpers.js';
@@ -1022,8 +1022,12 @@ export class IndexedDBService {
 
     _metadataContext() {
         const owner = getLocalOwnerUid(), revision = getLocalOwnerRevision(), replacement = readDatasetReplacement();
-        return owner && revision && isDatasetReplacementReady(replacement)
-            ? JSON.stringify([owner, revision, replacement]) : null;
+        // A read fence is independent from whether memoization is eligible.
+        // Missing/unready markers disable caching but detectable owner/token
+        // transitions must still invalidate an in-flight read.
+        const key = JSON.stringify([owner, revision, replacement === undefined ? { unavailable: true } : replacement]);
+        return { key, owner, cache: owner && revision && isDatasetReplacementReady(replacement) ? key : null,
+            fenced: isFencedReplacement(replacement) };
     }
 
     // Targeted coalescing must never need an unrelated payroll bundle.
@@ -1042,6 +1046,10 @@ export class IndexedDBService {
     async _readPilotMainQueue(kind) {
         await this.init();
         const context = this._metadataContext();
+        if (context.fenced) {
+            this._pilotMetadataView.clear();
+            throw Object.assign(new Error('Hay un reemplazo de datos pendiente; reintenta la lectura de cola'), {code:'local-payroll-bundle-invalid'});
+        }
         return new Promise((resolve, reject) => {
             const transaction = this.db.transaction(['mainSyncOutbox'], 'readonly');
             const store = transaction.objectStore('mainSyncOutbox');
@@ -1051,14 +1059,14 @@ export class IndexedDBService {
                 try {
                     const physical = request.result || [];
                     rows = kind ? physical.map(row => this._decodeStoreRecord('mainSyncOutbox', row)).filter(row => row?.kind === kind)
-                        : physical.map(row => this._pilotMetadataView.read(row, context));
+                        : physical.map(row => this._pilotMetadataView.read(row, context.cache, context.owner));
                 }
                 catch (error) { reject(error); }
             };
             request.onerror = () => reject(request.error);
             transaction.onabort = () => reject(transaction.error || Error('No se pudo leer la cola'));
             transaction.oncomplete = () => {
-                if (context !== this._metadataContext()) {
+                if (context.key !== this._metadataContext().key) {
                     this._pilotMetadataView.clear();
                     reject(Object.assign(new Error('Cambió el dataset durante la lectura de cola'), { code:'local-payroll-bundle-invalid' }));
                 } else resolve(rows);
@@ -1071,12 +1079,16 @@ export class IndexedDBService {
         await this.init();
         const stores = ['mainSyncOutbox','pettyCashOutbox','pettyCashMirrorOutbox','pettyCashReceipts'];
         const context = this._pilotMetadataView ? this._metadataContext() : null;
+        if (context?.fenced) {
+            this._pilotMetadataView.clear();
+            throw Object.assign(new Error('Hay un reemplazo de datos pendiente; reintenta la lectura de cola'), {code:'local-payroll-bundle-invalid'});
+        }
         return new Promise((resolve,reject) => {
             const tx = this.db.transaction(stores,'readonly');
             const rows = [];
             tx.onabort = () => reject(tx.error || Error('No se pudo leer la cola'));
             tx.oncomplete = () => {
-                if (this._pilotMetadataView && context !== this._metadataContext()) {
+                if (this._pilotMetadataView && context.key !== this._metadataContext().key) {
                     this._pilotMetadataView.clear();
                     reject(Object.assign(new Error('Cambió el dataset durante la lectura de cola'), {code:'local-payroll-bundle-invalid'}));
                 } else resolve(rows);
@@ -1088,7 +1100,7 @@ export class IndexedDBService {
                     if (!cursor) return;
                     let r = cursor.value;
                     if (name === 'mainSyncOutbox' && this._pilotMetadataView) {
-                        try { r = this._pilotMetadataView.read(r, context); }
+                        try { r = this._pilotMetadataView.read(r, context.cache, context.owner); }
                         catch (error) { reject(error); tx.abort(); return; }
                     }
                     if (name === 'pettyCashReceipts') {
