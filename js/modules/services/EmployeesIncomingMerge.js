@@ -44,13 +44,59 @@
  * la misma filosofía que el resto de esta unidad (ver arriba).
  */
 
-import { mergeEmployees } from './EmployeeMerge.js';
+import { mergeEmployees, unionById } from './EmployeeMerge.js';
+import { assertNoConcurrentPayrollConversion } from '../features/loans/LoanPaymentLineage.js';
 
 // Map, no objeto plano: con {} un id "__proto__" (alcanzable vía import de un
 // backup crafteado) hace la asignación un no-op silencioso y la lectura
 // devuelve Object.prototype — ese id quedaría como "nunca visto" para siempre
 // y sus borrados remotos jamás se propagarían.
 let _lastKnownIncomingById = new Map();
+
+function employeeRecordsById(employees) {
+    const byId = new Map();
+    employees.forEach(employee => {
+        if (employee && employee.id != null) byId.set(String(employee.id), employee);
+    });
+    return byId;
+}
+
+// Check the same pairs as the real merge, without applying anything or
+// advancing the last confirmed incoming baseline.
+// A duplicate may contain the only copy of a financial movement. A normal
+// incoming LWW scalar winner is fine, but an overlapping tombstone or a
+// shallow duplicate-loan union must not silently drop a transferred row.
+export function assertFinancialRecordsRetained(before, after, employeeId) {
+    const missing = () => Object.assign(new Error('No se puede confirmar la fusión recibida: faltaría un préstamo o movimiento financiero de la copia. Revisa los datos antes de sincronizar.'), {
+        code: 'failed-precondition', reason: 'employee-merge-registry-conflict', employeeId
+    });
+    const verify = (a, b, nested = false) => {
+        // Match the same deterministic legacy IDs as the real union.
+        const source = Array.isArray(a) ? a : [];
+        const normalized = unionById([], source);
+        const resulting = new Map(unionById([], b).map(item => [String(item.id), item]));
+        if (normalized.length !== source.filter(item => item && typeof item === 'object').length) throw missing();
+        for (const item of normalized) {
+            const retained = resulting.get(String(item.id));
+            if (!retained) throw missing();
+            if (nested) for (const field of ['payments','refinancings','installments','edits']) verify(item[field], retained[field]);
+        }
+    };
+    for (const field of ['loans','advances','bonuses','deductions']) verify(before?.[field], after?.[field], field === 'loans');
+}
+
+export function assertIncomingLoanMergeSafety(localEmployees, incomingEmployees, protectedMasters = []) {
+    const localById = employeeRecordsById(localEmployees);
+    const masters = new Set(protectedMasters.map(String));
+    employeeRecordsById(incomingEmployees).forEach((incomingRecord, id) => {
+        const localRecord = localById.get(id);
+        if (!localRecord) return;
+        if (masters.has(id)) {
+            const projected = mergeEmployees(incomingRecord, localRecord);
+            assertFinancialRecordsRetained(localRecord, projected, id);
+        } else assertNoConcurrentPayrollConversion(incomingRecord, localRecord);
+    });
+}
 
 /**
  * Fusiona la lista local de empleados con el snapshot entrante de Firestore.
@@ -63,11 +109,8 @@ export function mergeIncomingEmployees(localEmployees, incomingEmployees) {
     const local = Array.isArray(localEmployees) ? localEmployees : [];
     const incoming = Array.isArray(incomingEmployees) ? incomingEmployees : [];
 
-    const localById = new Map();
-    local.forEach(e => { if (e && e.id != null) localById.set(String(e.id), e); });
-
-    const incomingById = new Map();
-    incoming.forEach(e => { if (e && e.id != null) incomingById.set(String(e.id), e); });
+    const localById = employeeRecordsById(local);
+    const incomingById = employeeRecordsById(incoming);
 
     const result = [];
 

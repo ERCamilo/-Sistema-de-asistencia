@@ -10,54 +10,144 @@
 export const EMPLOYEE_MERGE_REGISTRY_KEY = 'asistencia_employee_merges_v1';
 const MAX_ENTRIES = 2000;
 
-function read() {
+function parseRegistry(raw) {
     try {
-        const parsed = JSON.parse(localStorage.getItem(EMPLOYEE_MERGE_REGISTRY_KEY) || '{}');
+        const parsed = JSON.parse(raw || '{}');
         return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
     } catch (_) {
         return {};
     }
 }
 
+export function captureEmployeeMergeRegistry() {
+    try {
+        const raw = localStorage.getItem(EMPLOYEE_MERGE_REGISTRY_KEY);
+        return { raw, entries: parseRegistry(raw), readable: true };
+    } catch (_) {
+        return { raw: null, entries: {}, readable: false };
+    }
+}
+
+export function readEmployeeMergeRegistry() {
+    return captureEmployeeMergeRegistry().entries;
+}
+
+function registryConflict(message) {
+    return Object.assign(new Error(message), {
+        code: 'failed-precondition',
+        reason: 'employee-merge-registry-conflict'
+    });
+}
+
+// Each incoming marker depends on this exact registry. Commit only its
+// planned prefix immediately before absorption, so a crash cannot hide later
+// unprocessed duplicates. Fail closed on quota/permission errors or an
+// observed registry change. localStorage has no CAS: this is a freshness
+// check, not a cross-tab lock or a transaction with employee storage.
+export function commitIncomingEmployeeMergeRegistry(capture, projected) {
+    const storageError = 'No se pudo guardar el registro local de empleados fusionados. Revisa el almacenamiento y vuelve a sincronizar; no se aplicaron los cambios.';
+    if (!capture.readable) throw registryConflict(storageError);
+    let current;
+    try { current = localStorage.getItem(EMPLOYEE_MERGE_REGISTRY_KEY); }
+    catch (_) { throw registryConflict(storageError); }
+    if (current !== capture.raw) {
+        throw registryConflict('El registro de empleados fusionados cambió en otra pestaña. Vuelve a sincronizar antes de aplicar los cambios.');
+    }
+    // A successful setItem is synchronous; its exception leaves the previous
+    // value intact. Do not abort on a second read after a successful write,
+    // since our newly stored marker could then hide an unmerged local copy.
+    if (projected === capture.entries) return capture;
+    const serialized = JSON.stringify(projected);
+    if (serialized === (capture.serialized ?? JSON.stringify(capture.entries))) return capture;
+    try { localStorage.setItem(EMPLOYEE_MERGE_REGISTRY_KEY, serialized); }
+    catch (_) { throw registryConflict(storageError); }
+    // Only the latest successful prefix is needed to guard rollback. Keeping
+    // every cumulative registry/string until this snapshot finishes would
+    // multiply the registry's size by the number of incoming markers.
+    return { raw: serialized, entries: projected, readable: true, serialized };
+}
+
+// Restore the original value in one checked synchronous write rather than
+// retaining all prior complete registries. Never overwrite an observed
+// competing tab's change. Still best-effort, not a CAS or an IDB transaction.
+export function rollbackIncomingEmployeeMergeRegistry(initial, latest) {
+    if (initial.raw === latest.raw) return true;
+    try {
+        if (localStorage.getItem(EMPLOYEE_MERGE_REGISTRY_KEY) !== latest.raw) return false;
+        if (initial.raw === null) localStorage.removeItem(EMPLOYEE_MERGE_REGISTRY_KEY);
+        else localStorage.setItem(EMPLOYEE_MERGE_REGISTRY_KEY, initial.raw);
+        return true;
+    } catch (_) { return false; }
+}
+
+export function isEmployeeMergeRegistryBounded(entries) {
+    return Object.keys(entries).length <= MAX_ENTRIES;
+}
+
 function write(entries) {
     try {
-        const ids = Object.keys(entries);
-        if (ids.length > MAX_ENTRIES) {
-            ids.sort((a, b) => (entries[a]?.at || 0) - (entries[b]?.at || 0))
-                .slice(0, ids.length - MAX_ENTRIES).forEach(id => { delete entries[id]; });
-        }
         localStorage.setItem(EMPLOYEE_MERGE_REGISTRY_KEY, JSON.stringify(entries));
     } catch (_) { /* sin almacenamiento: queda la lápida en la nube */ }
 }
 
-export function rememberEmployeeMerge(duplicateId, intoId, at = Date.now()) {
+// Shared by real absorption and its dry-run. The caller owns this in-memory
+// registry; this operation never writes localStorage.
+export function projectEmployeeMerge(entries, duplicateId, intoId, at, bounded = false) {
     const dup = String(duplicateId ?? '').trim();
     const into = String(intoId ?? '').trim();
-    if (!dup || !into || dup === into) return;
-    const entries = read();
-    entries[dup] = { into, at };
-    write(entries);
+    if (!dup || !into || dup === into) return false;
+    const existing = Object.prototype.hasOwnProperty.call(entries, dup);
+    const previous = existing ? entries[dup] : null;
+    // Ordinary snapshots repeat the same exact historical markers. No new
+    // state, clone, write or allocation is necessary for those entries.
+    if (previous?.into === into && previous.at === at && Object.keys(previous).length === 2 &&
+        (bounded || isEmployeeMergeRegistryBounded(entries))) return false;
+    Object.defineProperty(entries, dup, { value: { into, at }, enumerable: true, writable: true, configurable: true });
+    if (bounded && existing) return true;
+    const ids = Object.keys(entries);
+    if (ids.length > MAX_ENTRIES) {
+        ids.sort((a, b) => (entries[a]?.at || 0) - (entries[b]?.at || 0))
+            .slice(0, ids.length - MAX_ENTRIES).forEach(id => { delete entries[id]; });
+    }
+    return true;
+}
+
+export function rememberEmployeeMerge(duplicateId, intoId, at = Date.now()) {
+    const entries = readEmployeeMergeRegistry();
+    if (projectEmployeeMerge(entries, duplicateId, intoId, at)) write(entries);
+}
+
+/** Pure traversal: distinguish a terminal target from an invalid chain. */
+export function resolveEmployeeMergeChain(employeeId, entries) {
+    let id = String(employeeId ?? '').trim();
+    let target = null;
+    const seen = new Set();
+    while (Object.prototype.hasOwnProperty.call(entries, id) && entries[id]?.into) {
+        if (seen.has(id)) return { target: null, invalid: true, sources: [...seen] };
+        seen.add(id);
+        const into = entries[id].into;
+        if (typeof into !== 'string' || !into.trim() || into !== into.trim()) {
+            return { target: null, invalid: true, sources: [...seen] };
+        }
+        target = into;
+        id = target;
+    }
+    return { target, invalid: false, sources: [...seen] };
 }
 
 /** Id final en que terminó una copia (sigue cadenas A→B→C), o null. */
-export function mergedTargetOf(employeeId) {
-    const entries = read();
-    let id = String(employeeId ?? '').trim();
-    let target = null;
-    for (let hop = 0; hop < 10 && entries[id]?.into; hop++) {
-        target = entries[id].into;
-        id = target;
-    }
-    return target;
+export function mergedTargetOf(employeeId, entries = readEmployeeMergeRegistry()) {
+    return resolveEmployeeMergeChain(employeeId, entries).target;
 }
 
-export function isMergedAway(employeeId) {
-    return Boolean(read()[String(employeeId ?? '').trim()]?.into);
+export function isMergedAway(employeeId, entries = readEmployeeMergeRegistry()) {
+    const id = String(employeeId ?? '').trim();
+    return Object.prototype.hasOwnProperty.call(entries, id) && Boolean(entries[id]?.into);
 }
 
 /** Quita de una lista las copias ya fusionadas (no muta la lista). */
 export function withoutMergedAway(employees = []) {
-    const entries = read();
+    const entries = readEmployeeMergeRegistry();
     if (!Object.keys(entries).length) return employees;
-    return employees.filter(employee => !entries[String(employee?.id ?? '').trim()]?.into);
+    return employees.filter(employee => !isMergedAway(employee?.id, entries));
 }

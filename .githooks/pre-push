@@ -3,9 +3,17 @@
 set -e
 while read -r local_ref local_sha remote_ref remote_sha; do
     case "$local_sha" in ''|0000000000000000000000000000000000000000) continue ;; esac
-    if [ "$remote_ref" = refs/heads/main ] && [ "$remote_sha" != 0000000000000000000000000000000000000000 ]; then
-        node scripts/release-manifest.cjs --check --release --base "$remote_sha" --head "$local_sha"
-    else
-        node scripts/release-manifest.cjs --check --release --head "$local_sha"
-    fi
+    case "$remote_ref" in
+        refs/heads/main|refs/heads/pre-produccion)
+            # Direct updates always use the actual remote SHA, not a local hint.
+            if [ "$remote_sha" != 0000000000000000000000000000000000000000 ]; then
+                node scripts/release-manifest.cjs --check --release --base "$remote_sha" --head "$local_sha"
+            else
+                SA_RELEASE_TARGET= node scripts/release-manifest.cjs --check --release --head "$local_sha"
+            fi
+            ;;
+        *)
+            node scripts/release-manifest.cjs --check --release --head "$local_sha"
+            ;;
+    esac
 done

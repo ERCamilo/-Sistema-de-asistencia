@@ -14,6 +14,8 @@ let user, db;
 const pending = () => db.getAll(SA_AUDIT_STORE);
 beforeEach(async () => {
     clearSaAuditCandidates();
+    // A valid identifier may contain digits that also occur in private values.
+    localStorage.setItem('asistencia_audit_installation_id', 'audit-device-999-500');
     replaceEntityScope(scope);
     user = { uid: 'uid-ed', displayName: 'Pedro' };
     configureSaAuditIdentity(() => user);
@@ -62,8 +64,25 @@ test('new employee, edit, and pause snapshots exclude email, phone, loan, payrol
     const next = { ...emp, active: false, updatedAt: 2 };
     stageSaAudit('employees', next);
     await db.batchUpdate('employees', [next]);
-    expect((await pending()).map(e => e.eventType).sort()).toEqual(['employee.create','employee.pause']);
-    expect(JSON.stringify(await pending())).not.toMatch(/secret|ana@example|999|500/);
+    const events = await pending();
+    expect(events.map(e => e.eventType).sort()).toEqual(['employee.create','employee.pause']);
+    // Exact snapshot allowlist: no phone, email, loan, rate or payer fields.
+    const snapshot = { name: 'Ana', number: '001', position: 'p1', leader: 'l1', paused: false, projectId: 'obra' };
+    const created = events.find(e => e.eventType === 'employee.create');
+    const paused = events.find(e => e.eventType === 'employee.pause');
+    expect(created.before).toBeNull();
+    expect(created.after).toEqual(snapshot);
+    expect(paused.before).toEqual(snapshot);
+    expect(paused.after).toEqual({ ...snapshot, paused: true });
+    expect(events.every(e => e.device.id === 'audit-device-999-500')).toBe(true);
+    // Check sensitive values across the entire structured event, not digit
+    // substrings of random IDs or timestamps.
+    const values = value => value && typeof value === 'object' ? Object.values(value).flatMap(values) : [value];
+    expect(values(events)).not.toContain('999');
+    expect(values(events)).not.toContain(999);
+    expect(values(events)).not.toContain('500');
+    expect(values(events)).not.toContain(500);
+    expect(JSON.stringify(events)).not.toMatch(/secret|ana@example/);
 });
 
 test('auth switch, other worksite, and no-op do not create falsely attributed events', async () => {

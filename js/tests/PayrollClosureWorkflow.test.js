@@ -10,6 +10,8 @@ import {
     confirmPayrollPaid
 } from '../modules/features/payroll/PayrollLoanSettlement.js';
 import { applyPayrollLoanSettlementBatch } from '../modules/features/payroll/PayrollLoanSettlement.js';
+import { setProjectsEnabled } from '../modules/config/FeatureFlags.js';
+import { replaceEntityScope, resetEntityScope } from '../modules/features/projects/EntityProjectScope.js';
 import {
     ADJUSTMENT_PLAN_KIND,
     createPayrollAdjustmentInstallmentPlans
@@ -148,6 +150,64 @@ describe('Unified payroll closure workflow', () => {
         expect(undoPayrollClosureEffects([employee()], current.closure, { now: 110 }))
             .toMatchObject({ voidedBonusCount: 1, voidedDeductionCount: 1 });
     });
+
+    function draftWithDeduction(projectId) {
+        let serial = 0;
+        const plan = createPayrollAdjustmentInstallmentPlans({
+            kind: ADJUSTMENT_PLAN_KIND.DEDUCTION, employeeIds: ['employee-1'], name: 'Uniforme',
+            totalAmount: 90, installmentCount: 3, firstPeriodStart: '2026-08-01', createdAt: 50
+        }, { createId: prefix => prefix + '-' + (++serial) })[0];
+        const employees = [{ ...employee({ withLoan: true }), bonuses: [], deductions: [plan] }];
+        if (projectId) {
+            employees[0].projectId = employees[0].loans[0].projectId = plan.projectId = projectId;
+        }
+        const period = { periodStart: '2026-08-01', periodEnd: '2026-08-15' };
+        const preview = buildPayrollAdjustmentInstallmentPreview(employees[0], period);
+        const current = buildPayrollClosureDraft({
+            ...period, employees, projectId, closedAt: 100, rows: [{
+                ...row({ withLoan: true }), _deductions: preview.deductionTotal,
+                _deductionDetails: preview.deductionDetails, monto: 1000 - preview.deductionTotal
+            }]
+        });
+        return { employees, current };
+    }
+
+    describe('cuotas en una obra', () => {
+        beforeEach(() => {
+            setProjectsEnabled(true);
+            replaceEntityScope({ enabled: true, projectId: 'obra', defaultProjectId: 'obra' });
+        });
+        afterEach(() => { resetEntityScope(); setProjectsEnabled(false); });
+
+        test('cobra la cuota de la fila una sola vez y la devuelve al anular', () => {
+            const { employees, current } = draftWithDeduction('obra');
+            expect(current.closure.rows[0].deductionDetails[0].amount).toBe(30);
+            expect(applyPayrollClosureEffects(employees, current, { now: 100 }).appliedInstallmentCount).toBe(1);
+            applyPayrollClosureEffects(employees, current, { now: 101 });
+            expect(employees[0].deductions[0]).toMatchObject({ balance: 60, appliedAmount: 30 });
+            expect(undoPayrollClosureEffects(employees, current.closure, { now: 110 }).revertedInstallmentCount).toBe(1);
+            expect(employees[0].deductions[0]).toMatchObject({ balance: 90, appliedAmount: 0 });
+        });
+
+        test.each(['aplicar', 'anular'])('no cambia el préstamo de la obra sin plan al %s', action => {
+            checkMissingPlan(action, 'obra');
+        });
+    });
+
+    test.each(['aplicar', 'anular'])('no cambia préstamos si falta un plan de descuento al %s', action => {
+        checkMissingPlan(action);
+    });
+
+    function checkMissingPlan(action, projectId) {
+        const { employees, current } = draftWithDeduction(projectId);
+        if (action === 'anular') applyPayrollClosureEffects(employees, current, { now: 100 });
+        employees[0].deductions = [];
+        const before = JSON.stringify(employees);
+        expect(() => action === 'anular'
+            ? undoPayrollClosureEffects(employees, current.closure, { now: 110 })
+            : applyPayrollClosureEffects(employees, current, { now: 100 })).toThrow(/plan/i);
+        expect(JSON.stringify(employees)).toBe(before);
+    }
 
     test('applies and reopens installment effects through the canonical closure identity', () => {
         let serial = 0;

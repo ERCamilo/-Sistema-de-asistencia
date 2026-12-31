@@ -31,7 +31,7 @@ import {
 import { buildPayPeriods, nextPayPeriod, followingPayPeriod } from './LoanPayPeriods.js';
 import { renderLoanHistoryPanel, isLoanHistoryOpen } from './LoanHistoryPanel.js';
 import { renderLoanDuplicateReview } from './LoanDuplicateReview.js';
-import { findConsolidations, previewUndoConsolidation, CONSOLIDATION_REASON, consolidationRestoreBlock, isRepairedConsolidation } from './LoanConsolidationUndo.js';
+import { findConsolidations, previewUndoConsolidation, CONSOLIDATION_REASON, consolidationRestoreBlock, isRepairedConsolidation, consolidationReviewReason } from './LoanConsolidationUndo.js';
 import { nextLoanNumber } from './LoanDataBackfill.js';
 
 const M = (value, decimals = 2) => {
@@ -205,7 +205,11 @@ function renderLoanAccountDetail(emp) {
             </div>
             ${historyOpen ? `<div class="la-hub__history">${renderLoanHistoryPanel({ scope: historyScope, mode: 'employee', employees: [emp], embedded: true })}</div>` : ''}
             ${duplicates ? `<div class="la-hub__dup">${duplicates}</div>` : ''}
-            ${consolidations.map(c => `<div class="la-hub__cons"><span>🔗 <b>Consolidación por deshacer:</b> el préstamo #${numbersAll.get(c.loan.id)} reúne ${c.sources.map(s => '#' + numbersAll.get(s.id)).join(', ')}. Se vuelven préstamos separados.</span><button type="button" class="la-btn la-btn--sm la-btn--refi" data-app-fn="laOpen" data-arg="unconsolidate" data-arg2="${escapeAttr(c.loan.id)}">Revisar y deshacer</button></div>`).join('')}
+            ${consolidations.map(c => {
+                const reason = consolidationReviewReason(c.loan, emp.loans);
+                if (reason) return `<div class="la-hub__cons" role="status"><span>🔗 <b>Consolidación pendiente de revisión:</b> ${escapeHTML(reason)}</span></div>`;
+                return `<div class="la-hub__cons"><span>🔗 <b>Consolidación por deshacer:</b> el préstamo #${numbersAll.get(c.loan.id)} reúne ${c.sources.map(s => '#' + numbersAll.get(s.id)).join(', ')}. Se vuelven préstamos separados.</span><button type="button" class="la-btn la-btn--sm la-btn--refi" data-app-fn="laOpen" data-arg="unconsolidate" data-arg2="${escapeAttr(c.loan.id)}">Revisar y deshacer</button></div>`;
+            }).join('')}
         </section>
 
         <div class="la-actions">

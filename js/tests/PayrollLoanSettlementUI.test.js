@@ -128,6 +128,18 @@ describe('Payroll loan settlement UI', () => {
         expect(document.querySelector('[data-payroll-action="undo-payroll-loan-settlement"]')).toBeNull();
     });
 
+    test.each(['lineageConflict', 'fingerprintConflict'])('avisa del conflicto %s sin anunciar que faltan cero pagos', field => {
+        document.body.innerHTML = renderPayrollLoanSettlementPanel({
+            gate: gate({ alreadySettled: true }),
+            activeBatch: batch({ incomplete: true, missingPaymentCount: 0, [field]: '<img src="no-confiable">' })
+        });
+        expect(document.body.textContent).toMatch(/no coinciden/i);
+        expect(document.body.textContent).toMatch(/revisa/i);
+        expect(document.body.textContent).not.toMatch(/faltan 0|espera la sincronización|cuando llegue/i);
+        expect(document.querySelector('img')).toBeNull();
+        expect(document.querySelector('[data-payroll-action="undo-payroll-loan-settlement"]')).toBeNull();
+    });
+
     test('modal is concise and requires explicit verification before accepting', async () => {
         const promise = openPayrollLoanSettlementModal(batch());
         const modal = document.querySelector('[data-modal-container]');

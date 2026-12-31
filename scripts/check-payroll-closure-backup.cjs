@@ -56,14 +56,22 @@ const http = require('node:http');
    const exported=await page.evaluate(async()=>{
     await window.exportData();
     const {state}=await import('/js/modules/core/AppState.js');
-    return JSON.parse(await state.exportMenuData.blob.text());
+    const {decodeBackupFileBytes}=await import('/js/modules/services/SnapshotCodec.js');
+    const {parsePortableBackup}=await import('/js/modules/services/PortableBackupCodec.js');
+    return parsePortableBackup((await decodeBackupFileBytes(await state.exportMenuData.blob.arrayBuffer())).text);
    });
    assert.deepEqual(exported.data.payrollClosures,expected.sort((a,b)=>a.id.localeCompare(b.id)));
    const quick=await page.evaluate(async()=>{
     const original=URL.createObjectURL,click=HTMLAnchorElement.prototype.click;let captured;
     URL.createObjectURL=blob=>{captured=blob;return original.call(URL,blob);};
     HTMLAnchorElement.prototype.click=()=>{};
-    try {await window.downloadBackupNow();return JSON.parse(await captured.text());}
+    try {
+     await window.downloadBackupNow();
+     if (!captured) throw new Error('La descarga rápida no generó un archivo de respaldo');
+     const {decodeBackupFileBytes}=await import('/js/modules/services/SnapshotCodec.js');
+     const {parsePortableBackup}=await import('/js/modules/services/PortableBackupCodec.js');
+     return parsePortableBackup((await decodeBackupFileBytes(await captured.arrayBuffer())).text);
+    }
     finally {URL.createObjectURL=original;HTMLAnchorElement.prototype.click=click;}
    });
    assert.deepEqual(quick.data.payrollClosures,exported.data.payrollClosures);

@@ -59,7 +59,7 @@ import { initProjectsInfrastructure } from './modules/features/projects/Projects
 import { stopProjectCatalogLiveSync } from './modules/features/projects/ProjectCatalogSync.js';
 import { getActivePayrollSettings, getActiveDayHours } from './modules/features/payroll/ActivePayrollSettings.js';
 import { resolveAttendanceDetailRange } from './modules/features/attendance/AttendanceDetailEarnings.js';
-import { absorbIncomingMergeMarkers, persistDuplicateResolution } from './modules/features/employees/EmployeeDuplicateService.js';
+import { absorbIncomingMergeMarkers, persistIncomingDuplicateResolution } from './modules/features/employees/EmployeeDuplicateService.js';
 import { resetEntityScope, getScopedSidebarCounters } from './modules/features/projects/EntityProjectScope.js';
 import { canDrainOwner } from './modules/services/OutboxOwner.js';
 import { reviewLegacy, recoverDay } from './modules/services/LegacyAttendanceRecovery.js';
@@ -5474,7 +5474,7 @@ window.downloadBackupNow = async function (options = {}) {
         const buildSnapshot = () => buildUnifiedBackupSnapshot({
             state,
             readPayrollClosures: () => readPayrollClosuresForBackup(indexedDBService),
-            readPettyCash: () => (deliver ? PettyCashStore.loadLocal({ strict: true }) : PettyCashStore.loadLocal()),
+            readPettyCash: () => PettyCashStore.loadLocal({ strict: true }),
             sanitizePettyCash: sanitizePettyCashForSnapshot,
             attachPettyCashCoverage: attachPettyCashBackupCoverage,
             attachProjectBackup: maybeAttachProjectBackup,
@@ -8174,6 +8174,7 @@ function _initOutgoingConflictGuard() {
                     if (state.settings.schemaVersion >= 2) {
                         EmployeesLiveSync.start({
                             subscribe: (cb) => EmployeeRepository.subscribe(cb),
+                            onConflict: error => showNotification(error.message, 'error', 12000),
                             onApply: (emps) => {
                                 if (isDownloadPaused()) { debug.log('⏸️ Descarga pausada — LiveSync empleados ignorado.'); return; }
                                 // Fase 2 U2: fusión por-registro en vez de reemplazo mayorista —
@@ -8183,22 +8184,35 @@ function _initOutgoingConflictGuard() {
                                 // de borrado remoto.
                                 // Copias ya fusionadas (lápida con mergedIntoId o registro
                                 // local): se unen a su empleado en vez de volver como nuevas.
-                                const { incoming, absorbed } = absorbIncomingMergeMarkers(emps || []);
-                                const merged = mergeIncomingEmployees(state.employees, incoming);
-                                if (absorbed > 0) persistDuplicateResolution().catch(e => console.warn('⚠️ No se pudo guardar la fusión recibida:', e));
-                                state.employees = (typeof Employee !== 'undefined')
-                                    ? merged.map(e => e instanceof Employee ? e : new Employee(e))
-                                    : merged;
-                                debug.log(`📡 LiveSync: aplicada lista de ${state.employees.length} empleado(s) desde la nube (merge por-registro)`);
-                                if (typeof render === 'function') render();
-                                void employeePhotoService.reconcileEmployeePhotoSignals(state.employees)
-                                    .then(results => {
-                                        const changed = results.some(result =>
-                                            result.status === 'fulfilled'
-                                            && ['updated', 'deleted'].includes(result.value?.status)
-                                        );
-                                        if (changed && typeof render === 'function') render();
-                                    });
+                                const resolution = absorbIncomingMergeMarkers(emps || []);
+                                const { incoming, absorbed } = resolution;
+                                try {
+                                    const merged = mergeIncomingEmployees(state.employees, incoming);
+                                    state.employees = (typeof Employee !== 'undefined')
+                                        ? merged.map(e => e instanceof Employee ? e : new Employee(e))
+                                        : merged;
+                                } catch (error) {
+                                    resolution.onPersistenceFailure?.();
+                                    throw error;
+                                }
+                                // Apply the final employee list before its
+                                // local-only commit; LiveSync serializes this
+                                // promise against subsequent snapshots.
+                                const durableFusion = absorbed > 0 ? persistIncomingDuplicateResolution(resolution) : null;
+                                const finish = () => {
+                                    debug.log(`📡 LiveSync: aplicada lista de ${state.employees.length} empleado(s) desde la nube (merge por-registro)`);
+                                    if (typeof render === 'function') render();
+                                    void employeePhotoService.reconcileEmployeePhotoSignals(state.employees)
+                                        .then(results => {
+                                            const changed = results.some(result =>
+                                                result.status === 'fulfilled'
+                                                && ['updated', 'deleted'].includes(result.value?.status)
+                                            );
+                                            if (changed && typeof render === 'function') render();
+                                        });
+                                };
+                                if (durableFusion) return durableFusion.then(finish);
+                                return finish();
                             }
                         });
                     }

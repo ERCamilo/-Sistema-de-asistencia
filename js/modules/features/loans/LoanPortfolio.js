@@ -23,7 +23,7 @@ import { isFinancialLoan, isPayrollLoanPayment } from './LoanReadPolicy.js';
 import { LOAN_STATUS, round2, getActiveLoanTerms } from './LoansService.js';
 import { replayLoan, buildTimeline } from './LoanTimeline.js';
 import { getAccountSummary } from './LoanAccount.js';
-import { findConsolidations, undoConsolidation, consolidationUndoOrder } from './LoanConsolidationUndo.js';
+import { findConsolidations, undoConsolidation, consolidationUndoOrder, consolidationReviewReason } from './LoanConsolidationUndo.js';
 import { planLoanBackfill, applyLoanBackfill } from './LoanDataBackfill.js';
 
 const MONTHS_LONG = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
@@ -48,9 +48,26 @@ export function prepareLoanEmployees(employees = [], payPeriod = null) {
         return value;
     }
     const copy = JSON.parse(JSON.stringify(employees));
-    for (const emp of copy) for (const c of consolidationUndoOrder(emp)) undoConsolidation(emp, c.loan.id, { at: 0, projectScope: { enabled: false } });
+    let reviewCount = 0;
+    for (const emp of copy) {
+        // If a group cannot be split safely, show it as a single loan.
+        // Leave its closed sources out of this view to avoid counting them twice.
+        const grouped = new Set();
+        for (const { loan, sources } of consolidationUndoOrder(emp)) {
+            const nested = grouped.has(loan);
+            if (nested || consolidationReviewReason(loan, emp.loans)) {
+                if (!nested) reviewCount++;
+                for (const source of sources) {
+                    if (String(source.consolidatedIntoLoanId) === String(loan.id)) grouped.add(source);
+                }
+                continue;
+            }
+            undoConsolidation(emp, loan.id, { at: 0, projectScope: { enabled: false } });
+        }
+        if (grouped.size) emp.loans = emp.loans.filter(loan => !grouped.has(loan));
+    }
     applyLoanBackfill(copy, payPeriod, { at: 0 });
-    const value = { employees: copy.map(readLoanEmployee), virtual: true, undone: needsUndo, filled: needsFill };
+    const value = { employees: copy.map(readLoanEmployee), virtual: true, undone: needsUndo, filled: needsFill, reviewCount };
     _cache = { key, value };
     return value;
 }

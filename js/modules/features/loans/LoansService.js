@@ -26,6 +26,8 @@
 
 import { getActivePayrollSettings } from '../payroll/ActivePayrollSettings.js';
 import { getRemainingCapital } from './LoanTimeline.js';
+import { INSTALLMENT_MODE, round2, getActiveLoanTerms, getTotalDue, getRefinanceInterest, getPaidAmount, getBalance } from './LoanFinancialMath.js';
+export { INSTALLMENT_MODE, round2, getActiveLoanTerms, getTotalDue, getRefinanceInterest, getPaidAmount, getBalance } from './LoanFinancialMath.js';
 import { readLoanEmployee } from './LoanChronology.js';
 import { recordNestedTombstone } from '../../services/NestedTombstones.js';
 import { ProjectScopedGateError } from '../../config/TandaBGate.js';
@@ -67,11 +69,6 @@ export const LOAN_STATUS = Object.freeze({
     WRITTEN_OFF: 'written-off'
 });
 
-export const INSTALLMENT_MODE = Object.freeze({
-    LUMP: 'lump',                 // collect everything on next payroll
-    INSTALLMENTS: 'installments'  // spread across N scheduled installments
-});
-
 export const VALIDATION = Object.freeze({
     MAX_INTEREST_PERCENT: 100,    // 100% = full doubling is the cap
     MAX_PRINCIPAL: 1_000_000,     // sanity ceiling; adjust if the org needs more
@@ -80,11 +77,6 @@ export const VALIDATION = Object.freeze({
 });
 
 // ─── Money helpers ───────────────────────────────────────────────────────────
-
-/** Round to 2 decimals to avoid float drift on persisted values. */
-export function round2(n) {
-    return Math.round((Number(n) + Number.EPSILON) * 100) / 100;
-}
 
 // ─── ID generation ───────────────────────────────────────────────────────────
 
@@ -420,6 +412,9 @@ export function recordPayment(emp, loanId, params, options = {}) {
     if (params.payrollPreviewFingerprint) {
         payment.payrollPreviewFingerprint = String(params.payrollPreviewFingerprint);
     }
+    if (params.payrollPreviewFingerprintRef) {
+        payment.payrollPreviewFingerprintRef = String(params.payrollPreviewFingerprintRef);
+    }
     if (params.payrollIdempotencyKey) {
         payment.payrollIdempotencyKey = String(params.payrollIdempotencyKey);
     }
@@ -704,76 +699,24 @@ export function deleteLoan(emp, loanId, options = {}) {
     if (loan.status !== LOAN_STATUS.WRITTEN_OFF) {
         throw new Error('Solo se pueden eliminar préstamos anulados');
     }
+    // A structurally voided consolidation is not an ordinary cancelled
+    // loan: its snapshot and root movements link the reopened sources and
+    // payroll history. It must survive even when this copy has no balance.
+    if (Array.isArray(loan.consolidationUndone?.sourceIds)) {
+        throw new Error('No se puede eliminar una consolidación deshecha: sus préstamos y abonos conservan ese historial.');
+    }
+    const referenced = loans.some(group => group !== loan &&
+        (Array.isArray(group.consolidationUndone?.sourceIds) || group.status !== LOAN_STATUS.WRITTEN_OFF) &&
+        [...(Array.isArray(group.consolidatedFromLoanIds) ? group.consolidatedFromLoanIds : []),
+            ...(Array.isArray(group.consolidationUndone?.sourceIds) ? group.consolidationUndone.sourceIds : [])]
+            .some(id => String(id) === String(loanId)));
+    if (referenced) throw new Error('No se puede eliminar un préstamo vinculado a una consolidación: conserva el historial de sus movimientos.');
     emp.loans = loans.filter(l => l.id !== loanId);
     recordNestedTombstone(emp, 'loans', loanId); // también sube emp.updatedAt
     return loan;
 }
 
 // ─── Derived calculations ────────────────────────────────────────────────────
-
-/**
- * The effective contract for a loan. A refinancing may persist a full
- * replacementTerms snapshot; the latest non-voided snapshot becomes the one
- * source of truth for current KPIs, cards, schedules and payroll deductions.
- * Older loans and interest-only refinancing events retain their stored terms.
- */
-export function getActiveLoanTerms(loan = {}) {
-    const base = {
-        principal: Number(loan.principal || 0),
-        interestRate: Number(loan.interestRate || 0),
-        interestIncluded: !!loan.interestIncluded,
-        startDate: loan.startDate,
-        installmentMode: loan.installmentMode || INSTALLMENT_MODE.LUMP,
-        installmentFrequencyWeeks: Number(loan.installmentFrequencyWeeks || 2),
-        installments: Array.isArray(loan.installments) ? loan.installments : []
-    };
-
-    const replacement = (loan.refinancings || [])
-        .filter(event => !event?.voided && event.replacementTerms && typeof event.replacementTerms === 'object')
-        .sort((left, right) => {
-            const leftTime = Number(left.effectiveAt ?? left.createdAt) || Date.parse(left.date || '') || 0;
-            const rightTime = Number(right.effectiveAt ?? right.createdAt) || Date.parse(right.date || '') || 0;
-            return leftTime - rightTime || String(left.id || '').localeCompare(String(right.id || ''));
-        })
-        .at(-1)?.replacementTerms;
-    if (!replacement) return base;
-    return {
-        ...base,
-        ...replacement,
-        principal: Number(replacement.principal ?? base.principal),
-        interestRate: Number(replacement.interestRate ?? base.interestRate),
-        interestIncluded: replacement.interestIncluded ?? base.interestIncluded,
-        installments: Array.isArray(replacement.installments) ? replacement.installments : base.installments
-    };
-}
-
-/** Total amount the loan should collect (principal + interest + refinancing interest). */
-export function getTotalDue(loan) {
-    const terms = getActiveLoanTerms(loan);
-    const principal = terms.principal;
-    const rate = terms.interestRate;
-    const interest = terms.interestIncluded ? 0 : (principal * rate / 100);
-    // A replacement records its exact agreed total; its rate may use another base.
-    const agreed = terms.totalDue == null ? NaN : Number(terms.totalDue);
-    return round2((Number.isFinite(agreed) && agreed >= 0 ? agreed : principal + interest) + getRefinanceInterest(loan));
-}
-
-/** Total interest added by all NON-VOIDED refinancing events on this loan. */
-export function getRefinanceInterest(loan) {
-    const events = [...(loan.refinancings || [])]
-        .filter(event => !event?.voided)
-        .sort((left, right) => refinancingOrder(left, right));
-    const latestReplacement = events.filter(event => event.replacementTerms && typeof event.replacementTerms === 'object').at(-1);
-    const applicable = latestReplacement
-        ? events.filter(event => refinancingOrder(event, latestReplacement) > 0 && !event.replacementTerms)
-        : events.filter(event => !event.replacementTerms);
-    return round2(applicable.reduce((sum, event) => sum + Number(event.interestAmount || 0), 0));
-}
-
-function refinancingOrder(left, right) {
-    const timestamp = event => Number(event?.effectiveAt ?? event?.createdAt) || Date.parse(event?.date || '') || 0;
-    return timestamp(left) - timestamp(right) || String(left?.id || '').localeCompare(String(right?.id || ''));
-}
 
 /** Number of times this loan has been refinanced (excludes voided events). */
 export function getRefinanceCount(loan) {
@@ -783,24 +726,6 @@ export function getRefinanceCount(loan) {
 /** Accrued total interest: original loan interest + all refinancing interest. */
 export function getTotalInterestAccrued(loan) {
     return round2(getInterestAmount(loan) + getRefinanceInterest(loan));
-}
-
-/** Total of all NON-VOIDED payments made against the loan. */
-export function getPaidAmount(loan) {
-    return round2((loan.payments || [])
-        .filter(p => !p.voided)
-        .reduce((sum, p) => sum + Number(p.amount || 0), 0));
-}
-
-/** Remaining balance: totalDue - paidAmount (clamped to >= 0). */
-export function getBalance(loan) {
-    const due = getTotalDue(loan);
-    const replacement = (loan.refinancings || [])
-        .filter(event => !event?.voided && event.replacementTerms && typeof event.replacementTerms === 'object')
-        .sort((left, right) => (Number(left.effectiveAt ?? left.createdAt) || 0) - (Number(right.effectiveAt ?? right.createdAt) || 0) || String(left.id || '').localeCompare(String(right.id || '')))
-        .at(-1)?.replacementTerms;
-    const paid = Math.max(0, getPaidAmount(loan) - Number(replacement?.paidAmountAtReplacement || 0));
-    return Math.max(0, round2(due - paid));
 }
 
 /**

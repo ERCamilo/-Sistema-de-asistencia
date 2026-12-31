@@ -75,6 +75,16 @@ function checkMiniMetadata(release, ref) {
   if (args.includes('--release') || argument('--base')) {
     const anchor = head || resolve('HEAD');
     let base = argument('--base');
+    // CI/direct pushes supply the authoritative SHA. Local draft branches may
+    // explicitly select their real destination without changing release policy.
+    const target = process.env.SA_RELEASE_TARGET;
+    if (!base && target) {
+      if (!['main', 'pre-produccion'].includes(target)) throw new Error('SA_RELEASE_TARGET: destino no permitido.');
+      try { base = resolve('refs/remotes/origin/' + target); }
+      catch { throw new Error('SA_RELEASE_TARGET: falta origin/' + target + '; actualiza las referencias remotas.'); }
+      try { git(['merge-base', '--is-ancestor', base, anchor]); }
+      catch { throw new Error('SA_RELEASE_TARGET: origin/' + target + ' no es ancestro del candidato; actualiza la rama antes de continuar.'); }
+    }
     if (!base) { try { base = resolve('origin/main'); } catch { base = anchor; } }
     base = resolve(base);
     const files = runtimeChanges(base, ref, anchor);
