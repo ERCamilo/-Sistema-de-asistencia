@@ -99,7 +99,8 @@ test('selected operations use indexed read and preserve other owners, dead entri
     expect(keys).not.toContain('closure-old');
     for(const key of ['mirror-dead','mirror-other','repair','unassigned','other-daily','entities-protected','closure-other','bundle','delete-old','unassigned-settings'])expect(keys).toContain(key);
     expect(await db.get(OUTBOX,'bundle')).toEqual(before);
-    expect(all.filter(r=>r.kind==='delete'&&r.id==='e1')).toHaveLength(1);
+    // Mixed legacy keys do not prove chronological adjacency. Preserve both rather than dropping a delete.
+    expect(all.filter(r=>r.kind==='delete'&&r.id==='e1')).toHaveLength(2);
     expect(all.filter(r=>r.kind==='daily'&&r.dateKey===date&&r.source!=='ownership-repair').map(r=>r.records.e.hoursWorked)).toEqual([9]);
     for(const kind of ['mirror','daily','entities','settings','payrollClosure','delete']) expect(boundary.coalesceMainQueue).toHaveBeenCalledWith(kind,expect.any(Function),expect.any(Function));
     expect(await MainSyncStore.getUnconfirmedDailyDateKeys()).toEqual(new Set([date,'2026-12-02']));

@@ -220,3 +220,45 @@ test('divergent employee snapshots and identical payloads with distinct receipts
     ]);
     expect((await db.getAll(OUTBOX)).filter(r=>r.kind==='settings').map(r=>r.receiptId)).toEqual(['receipt-1','receipt-2']);
 });
+
+test('concurrent ABA settings keeps the final return to A',async()=>{
+    await Promise.all(['A','B','A'].map(theme=>MainSyncStore.enqueueSettings({theme})));
+    expect((await db.getAll(OUTBOX)).map(row=>row.settings.theme)).toEqual(['A','B','A']);
+});
+
+test('concurrent ABA daily retains all three distinct ordered intents',async()=>{
+    await Promise.all([8,9,8].map(n=>MainSyncStore.enqueueDaily('2026-12-03',{e:{hoursWorked:n}},null)));
+    expect((await db.getAll(OUTBOX)).map(row=>row.records.e.hoursWorked)).toEqual([8,9,8]);
+});
+
+test('concurrent identical snapshots separated by another kind are not equivalent in order',async()=>{
+    await Promise.all([
+        MainSyncStore.enqueueSettings({theme:'A'}),
+        MainSyncStore.enqueueDaily('2026-12-03',{e:{hoursWorked:8}},null),
+        MainSyncStore.enqueueSettings({theme:'A'})
+    ]);
+    expect((await db.getAll(OUTBOX)).map(r=>r.kind)).toEqual(['settings','daily','settings']);
+});
+
+test('concurrent distinct deletion ABA preserves final effect, even if older equal tombstone exists',async()=>{
+    await Promise.all([100,200,100].map(deletedAt=>MainSyncStore.enqueueDelete('employee','e1',4,{deletedAt})));
+    expect((await db.getAll(OUTBOX)).map(r=>r.deletedAt)).toEqual([100,200,100]);
+});
+
+test('interleaved entity recreate after hard delete is not discarded as duplicate',async()=>{
+    const employees=[{id:'e1',updatedAt:100}];
+    await Promise.all([
+        MainSyncStore.enqueueEntities(employees,[],[],4),
+        MainSyncStore.enqueueDelete('employee','e1',4),
+        MainSyncStore.enqueueEntities(employees,[],[],4)
+    ]);
+    expect((await db.getAll(OUTBOX)).map(r=>r.kind)).toEqual(['entities','delete','entities']);
+});
+
+test('mixed nonnumeric keys do not certify adjacent chronological intents',async()=>{
+    await db.update(OUTBOX,{key:'synthetic-bundle',kind:'payrollClosureBundle',ownerUid:uid,status:'pending',employees:[{id:'e'}]});
+    await Promise.all([MainSyncStore.enqueueSettings({n:1}),MainSyncStore.enqueueSettings({n:1})]);
+    const all=await db.getAll(OUTBOX);
+    expect(all.filter(row=>row.kind==='settings')).toHaveLength(2);
+    expect(all.find(row=>row.key==='synthetic-bundle')).toMatchObject({employees:[{id:'e'}]});
+});

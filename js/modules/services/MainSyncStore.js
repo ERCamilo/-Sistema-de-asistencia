@@ -118,10 +118,10 @@ async function _getAll(stamp = ownerStamp()) {
 // is safer than assuming the later enqueue contains those changes.
 async function _coalesce(stamp, kind, buildEntry, selectStale) {
     const generation = _enqueueGeneration;
-    return indexedDBService.coalesceMainQueue(kind, (rows, current) => {
+    return indexedDBService.coalesceMainQueue(kind, (rows, current, last) => {
         const all = rows.filter(entry => belongsToDataset(entry, stamp));
         const currentOwned = current.filter(entry => belongsToDataset(entry, stamp));
-        const stale = selectStale(all, currentOwned);
+        const stale = selectStale(all, currentOwned, currentOwned.includes(last) ? last : undefined);
         return stale === null ? null : {entry:buildEntry(), remove:stale};
     }, () => generation === _enqueueGeneration);
 }
@@ -434,10 +434,10 @@ export const MainSyncStore = {
         if (Number.isFinite(opts.deletedAt)) entry.deletedAt = opts.deletedAt;
         // Fusión de duplicados: la lápida dice en quién se fusionó (por id).
         if (typeof opts.mergedIntoId === 'string' && opts.mergedIntoId.trim()) entry.mergedIntoId = opts.mergedIntoId.trim();
-        await _coalesce(stamp, 'delete', () => entry, (_observed, current) =>
-            current.some(e => e && e.kind === 'delete' && e.status === 'pending' &&
-                e.entity === entity && e.id === id && e.schemaVersion === entry.schemaVersion &&
-                e.deletedAt === entry.deletedAt && e.mergedIntoId === entry.mergedIntoId)
+        await _coalesce(stamp, 'delete', () => entry, (_observed, _current, last) =>
+            last?.kind === 'delete' && last.status === 'pending' &&
+                last.entity === entity && last.id === id && last.schemaVersion === entry.schemaVersion &&
+                last.deletedAt === entry.deletedAt && last.mergedIntoId === entry.mergedIntoId
                 ? null : []);
     },
 

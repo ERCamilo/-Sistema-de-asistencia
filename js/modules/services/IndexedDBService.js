@@ -1099,6 +1099,12 @@ export class IndexedDBService {
                 const candidate = store.indexNames.contains('kind') ? store.index('kind') : null;
                 const index = candidate?.keyPath === 'kind' && !candidate.multiEntry && !candidate.unique
                     ? candidate : null;
+                // Globally last primary key, without cloning unrelated payloads.
+                // A nonnumeric last key cannot certify enqueue chronology.
+                let lastKey;
+                const last = store.openKeyCursor(null, 'prev');
+                last.onerror = () => { failure = last.error; };
+                last.onsuccess = () => { lastKey = last.result?.primaryKey; };
                 const request = index ? index.getAll(kind) : store.getAll();
                 request.onerror = () => { failure = request.error; };
                 request.onsuccess = () => {
@@ -1107,16 +1113,19 @@ export class IndexedDBService {
                         const rows = (request.result || []).filter(row => row?.kind === kind);
                         const eligible = rows.filter(row => sameQueueData(findObserved(row), row));
                         const eligibleSet = new Set(eligible);
-                        const plan = planner(eligible, rows);
+                        const lastOfQueue = typeof lastKey === 'number'
+                            ? rows.find(row => Object.is(row.key, lastKey)) : undefined;
+                        const plan = planner(eligible, rows, lastOfQueue);
                         if (plan === null) return;
                         if (!plan?.entry || plan.entry.kind !== kind || 'key' in plan.entry ||
                             !Array.isArray(plan.remove) || Array.from(plan.remove).some(row => !eligibleSet.has(row))) {
                             throw new TypeError('Plan de consolidación inválido');
                         }
                         const next = this._serializeForIDB(plan.entry);
-                        // Only skip an unobserved concurrent intent if the complete
-                        // effect is equal, including owner/receipt/status/metadata.
-                        if (rows.some(row => !eligibleSet.has(row) && sameQueueIntent(row, next))) return;
+                        // A→B→A is not A,B. Never skip a repeated intent if a
+                        // different operation of ANY kind is between the two.
+                        if (lastOfQueue && !eligibleSet.has(lastOfQueue) &&
+                            sameQueueIntent(lastOfQueue, next)) return;
                         // add rather than put: an unrelated row can never be overwritten.
                         watch(store.add(next));
                         for (const row of new Set(plan.remove)) watch(store.delete(row.key));

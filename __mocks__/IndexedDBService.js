@@ -40,7 +40,8 @@ const mockService = {
         const rows = await (mockService.readMainQueueIndex?.('kind',[kind]) ?? mockService.getAll('mainSyncOutbox'));
         if (!isCurrent()) throw Error('Cambió la sesión durante la consolidación');
         const selected = (rows || []).filter(row => row?.kind === kind);
-        const plan = planner(selected, selected);
+        const last = (rows || []).at(-1);
+        const plan = planner(selected, selected, typeof last?.key === 'number' && last.kind === kind ? last : undefined);
         if (plan === null) return false;
         await mockService.update('mainSyncOutbox', plan.entry);
         for (const row of plan.remove) await mockService.delete('mainSyncOutbox', row.key);

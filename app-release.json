@@ -6,7 +6,7 @@
       "date": "2026-12-30",
       "title": "Cambios pendientes más seguros",
       "items": [
-        "La cola local de sincronización guarda la versión nueva y retira las versiones anteriores en una sola operación. Si se interrumpe el guardado, conserva los pendientes anteriores; si coinciden dos guardados idénticos, evita duplicarlos y conserva los cambios distintos. No modifica nóminas, respaldos, formato de datos ni cálculos."
+        "La cola local de sincronización guarda la versión nueva y retira las versiones anteriores en una sola operación. Si se interrumpe el guardado, conserva los pendientes anteriores; solo evita duplicar guardados idénticos cuando se puede comprobar su orden y conserva los cambios distintos o intercalados. No modifica nóminas, respaldos, formato de datos ni cálculos."
       ]
     },
     {

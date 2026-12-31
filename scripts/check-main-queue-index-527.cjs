@@ -137,13 +137,12 @@ async function run() {
             const hash=async rows=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(rows)))),b=>b.toString(16).padStart(2,'0')).join('');
             return {kinds:matches.map(r=>r.kind).sort(),
                 exactUnrelated:await hash(all.filter(r=>r.kind==='payrollClosureBundle')),
-                tombstone:matches.find(r=>r.kind==='delete'),
+                tombstones:matches.filter(r=>r.kind==='delete'),
                 beforeHash:await hash(all)};
         });
-        assert.deepEqual(concurrency.kinds,['daily','delete','entities','mirror','payrollClosure','settings']);
+        assert.deepEqual([...new Set(concurrency.kinds)],['daily','delete','entities','mirror','payrollClosure','settings']);
         assert.equal(concurrency.exactUnrelated,initial.beforeHash);
-        assert.equal(concurrency.tombstone.deletedAt,100);
-        assert.equal(concurrency.tombstone.mergedIntoId,'fiction-target');
+        assert(concurrency.tombstones.every(row=>row.deletedAt===100&&row.mergedIntoId==='fiction-target'));
         const aborted=await peer.evaluate(async()=>{
             const {MainSyncStore:q}=await import('/js/modules/services/MainSyncStore.js');
             const original=IDBObjectStore.prototype.delete;
@@ -198,7 +197,41 @@ async function run() {
         assert.deepEqual(distinct,[['receipt-A',{A:{hoursWorked:8,updatedAt:108}}],
             ['receipt-B',{B:{hoursWorked:9,updatedAt:109}}]]);
         assert.deepEqual(errors,[]);
-        console.log('SA568_NATIVE',JSON.stringify({concurrency:concurrency.kinds,aborted,exactRollback:recovered===concurrency.beforeHash,distinctIntents:distinct.length}));
+        // With only auto-increment numeric keys and no intervening operation,
+        // identical concurrent intents may collapse. Mixed keys deliberately
+        // preserve redundant intents if chronological adjacency is unprovable.
+        const clean=await browser.createBrowserContext();
+        const cleanTabs=await Promise.all([clean.newPage(),clean.newPage()]);
+        for(const tab of cleanTabs){
+            await tab.setRequestInterception(true);
+            tab.on('request',request=>request.url().startsWith(origin+'/')?request.continue():request.abort());
+            await tab.goto(origin);
+            await tab.evaluate(async()=>{
+                const {default:db}=await import('/js/modules/services/IndexedDBService.js');
+                const {claimLocalOwnership}=await import('/js/modules/services/LocalDataOwner.js');
+                const {bindAuthOwner,resumeForOwner}=await import('/js/modules/services/OutboxOwner.js');
+                const uid='fiction-clean-owner';claimLocalOwnership(uid);
+                bindAuthOwner(()=>uid);if(!resumeForOwner(uid))throw Error('Owner not admitted');
+                await db.init();
+            });
+        }
+        const kinds=['mirror','daily','entities','settings','payrollClosure','delete'];
+        for(const kind of kinds) await Promise.all(cleanTabs.map(tab=>tab.evaluate(async kind=>{
+            const {MainSyncStore:q}=await import('/js/modules/services/MainSyncStore.js');
+            if(kind==='mirror')await q.enqueueMirror({settings:{schemaVersion:4,n:5}});
+            if(kind==='daily')await q.enqueueDaily('2026-12-14',{e:{hoursWorked:5}},null);
+            if(kind==='entities')await q.enqueueEntities([{id:'fiction-e',n:5}],[],[],4);
+            if(kind==='settings')await q.enqueueSettings({n:5});
+            if(kind==='payrollClosure')await q.enqueuePayrollClosure({id:'fiction-C',n:5});
+            if(kind==='delete')await q.enqueueDelete('employee','fiction-e',4,{deletedAt:100});
+        },kind)));
+        const cleanKinds=await cleanTabs[0].evaluate(async()=>{
+            const {default:db}=await import('/js/modules/services/IndexedDBService.js');
+            return (await db.getAll('mainSyncOutbox')).map(row=>row.kind).sort();
+        });
+        assert.deepEqual(cleanKinds,[...kinds].sort());
+        await clean.close();
+        console.log('SA568_NATIVE',JSON.stringify({concurrency:concurrency.kinds,aborted,exactRollback:recovered===concurrency.beforeHash,distinctIntents:distinct.length,cleanDedup:cleanKinds.length}));
         console.log('SA527_INDEX_NATIVE',JSON.stringify(initial));
         console.log('PASS: V23 unchanged, exact bundles/reload, two-tab consolidation and rollback, no cloud calls.');
         await ctx.close();
