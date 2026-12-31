@@ -75,20 +75,16 @@ async function run() {
             const dailyDates=['2026-12-10','2026-12-11'];
             await MainSyncStore.enqueueDaily(dailyDates[0],{e:{hoursWorked:0}},null);
             await MainSyncStore.enqueueDaily(dailyDates[1],{e:{hoursWorked:0}},null);
-            const fullTimes=[], indexedTimes=[], fullWrites=[], indexedWrites=[];
-            const original=db.readMainQueueIndex;
+            const fullTimes=[], indexedTimes=[], atomicWrites=[];
             for(let i=0;i<16;i++){
                 for(const indexed of (i%2===0?[false,true]:[true,false])){
                     const t=performance.now();
                     const selected=indexed?await db.readMainQueueIndex('kind',['daily']):(await db.getAll('mainSyncOutbox')).filter(row=>row.kind==='daily');
                     (indexed?indexedTimes:fullTimes).push(performance.now()-t);
                     if(selected.length!==2)throw Error('Wrong daily selection');
-                    if(!indexed)db.readMainQueueIndex=undefined;
-                    try{
-                        const w=performance.now();
-                        await MainSyncStore.enqueueDaily(dailyDates[indexed?1:0],{e:{hoursWorked:i+1}},null);
-                        (indexed?indexedWrites:fullWrites).push(performance.now()-w);
-                    }finally{delete db.readMainQueueIndex;if(db.readMainQueueIndex!==original)throw Error('Index method not restored');}
+                    const w=performance.now();
+                    await MainSyncStore.enqueueDaily(dailyDates[indexed?1:0],{e:{hoursWorked:i+1}},null);
+                    atomicWrites.push(performance.now()-w);
                 }
             }
             const after=await db.getAll('mainSyncOutbox'), daily=after.filter(r=>r.kind==='daily');
@@ -96,7 +92,7 @@ async function run() {
             const stats=xs=>{const sorted=[...xs].sort((a,b)=>a-b);return {median:sorted[sorted.length/2],p95:sorted[Math.ceil(sorted.length*.95)-1]};};
             return {version:db.db.version,queueRows:all.length,queueJsonBytes:bytes,unchanged,
                daily:daily.map(r=>[r.dateKey,r.records.e.hoursWorked]).sort(),fullRead:stats(fullTimes),indexedRead:stats(indexedTimes),
-               fullCoalesce:stats(fullWrites),indexedCoalesce:stats(indexedWrites),digest:await digest(after),beforeHash:originalHash};
+               atomicCoalesce:stats(atomicWrites),digest:await digest(after),beforeHash:originalHash};
         });
         assert.equal(initial.version,23);assert.equal(initial.queueRows,13);assert(initial.unchanged);
         assert.deepEqual(initial.daily,[['2026-12-10',16],['2026-12-11',16]]);
@@ -109,8 +105,69 @@ async function run() {
             return {hash,count:daily.length,version:db.db.version};
         });
         assert.equal(reloaded.hash,initial.digest);assert.equal(reloaded.count,2);assert.equal(reloaded.version,23);assert.deepEqual(errors,[]);
+        // Same real browser origin, two independent tabs and connections.
+        const peer=await ctx.newPage();
+        peer.on('pageerror',error=>errors.push(error.message));
+        await peer.setRequestInterception(true);
+        peer.on('request',request=>request.url().startsWith(origin+'/')?request.continue():request.abort());
+        await peer.goto(origin);
+        for(const tab of [page,peer]) await tab.evaluate(async()=>{
+            const {claimLocalOwnership}=await import('/js/modules/services/LocalDataOwner.js');
+            const {bindAuthOwner,resumeForOwner}=await import('/js/modules/services/OutboxOwner.js');
+            const {default:db}=await import('/js/modules/services/IndexedDBService.js');
+            const uid='fiction-index-owner';
+            claimLocalOwnership(uid);bindAuthOwner(()=>uid);if(!resumeForOwner(uid))throw Error('Owner not admitted');
+            await db.init();
+        });
+        const enqueue=(tab,n)=>tab.evaluate(async value=>{
+            const {MainSyncStore:q}=await import('/js/modules/services/MainSyncStore.js');
+            await q.enqueueMirror({settings:{schemaVersion:4,n:value}});
+            await q.enqueueDaily('2026-12-12',{e:{hoursWorked:value}},null);
+            await q.enqueueEntities([{id:'fiction-e',n:value}],[],[],4);
+            await q.enqueueSettings({n:value});
+            await q.enqueuePayrollClosure({id:'fiction-atomic-C',n:value});
+            await q.enqueueDelete('employee','fiction-atomic-e',4,{deletedAt:100,mergedIntoId:'fiction-target'});
+        },n);
+        for(let i=0;i<6;i++)await Promise.all([enqueue(page,2*i),enqueue(peer,2*i+1)]);
+        const concurrency=await page.evaluate(async()=>{
+            const {default:db}=await import('/js/modules/services/IndexedDBService.js');
+            const all=await db.getAll('mainSyncOutbox');
+            const matches=all.filter(r=>['mirror','entities','settings','payrollClosure','delete'].includes(r.kind)
+                || r.kind==='daily'&&r.dateKey==='2026-12-12');
+            const hash=async rows=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(rows)))),b=>b.toString(16).padStart(2,'0')).join('');
+            return {kinds:matches.map(r=>r.kind).sort(),
+                exactUnrelated:await hash(all.filter(r=>r.kind==='payrollClosureBundle')),
+                tombstone:matches.find(r=>r.kind==='delete'),
+                beforeHash:await hash(all)};
+        });
+        assert.deepEqual(concurrency.kinds,['daily','delete','entities','mirror','payrollClosure','settings']);
+        assert.equal(concurrency.exactUnrelated,initial.beforeHash);
+        assert.equal(concurrency.tombstone.deletedAt,100);
+        assert.equal(concurrency.tombstone.mergedIntoId,'fiction-target');
+        const aborted=await peer.evaluate(async()=>{
+            const {MainSyncStore:q}=await import('/js/modules/services/MainSyncStore.js');
+            const original=IDBObjectStore.prototype.delete;
+            IDBObjectStore.prototype.delete=function(key) {
+                const tx=this.transaction,req=original.call(this,key);
+                if(this.name==='mainSyncOutbox')req.addEventListener('success',()=>tx.abort(),{once:true});
+                return req;
+            };
+            try {await q.enqueueDaily('2026-12-12',{e:{hoursWorked:99}},null);return false;}
+            catch {return true;}
+            finally{IDBObjectStore.prototype.delete=original;}
+        });
+        assert(aborted);
+        await peer.reload();
+        const recovered=await peer.evaluate(async()=>{
+            const {default:db}=await import('/js/modules/services/IndexedDBService.js');await db.init();
+            const all=await db.getAll('mainSyncOutbox');
+            return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(all)))),b=>b.toString(16).padStart(2,'0')).join('');
+        });
+        assert.equal(recovered,concurrency.beforeHash);
+        assert.deepEqual(errors,[]);
+        console.log('SA568_NATIVE',JSON.stringify({concurrency:concurrency.kinds,aborted,exactRollback:recovered===concurrency.beforeHash}));
         console.log('SA527_INDEX_NATIVE',JSON.stringify(initial));
-        console.log('PASS: V23 unchanged, exact other bundles and reload, equivalent coalescing, no cloud calls.');
+        console.log('PASS: V23 unchanged, exact bundles/reload, two-tab consolidation and rollback, no cloud calls.');
         await ctx.close();
     } finally {if(browser)await browser.close();server.close();}
 }

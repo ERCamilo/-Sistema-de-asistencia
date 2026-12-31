@@ -18,6 +18,7 @@ afterEach(()=>{
     MainSyncStore.bumpGeneration();
     db.db?.close(); localStorage.clear();
     delete boundary.readMainQueueIndex;
+    boundary.coalesceMainQueue.mockRestore?.();
 });
 
 async function originalScan(indexName, values) {
@@ -26,6 +27,7 @@ async function originalScan(indexName, values) {
 
 function bindQueue({ noFullScan=false }={}) {
     boundary.readMainQueueIndex=jest.fn((...args)=>db.readMainQueueIndex(...args));
+    boundary.coalesceMainQueue=jest.fn((...args)=>db.coalesceMainQueue(...args));
     for(const name of ['getAll','update','delete','atomicMutate','acquireLease','renewLease','releaseLease']) {
         boundary[name].mockImplementation((...args)=> {
             if(noFullScan && name==='getAll' && args[0]===OUTBOX) throw Error('Unnecessary full queue scan');
@@ -99,7 +101,7 @@ test('selected operations use indexed read and preserve other owners, dead entri
     expect(await db.get(OUTBOX,'bundle')).toEqual(before);
     expect(all.filter(r=>r.kind==='delete'&&r.id==='e1')).toHaveLength(1);
     expect(all.filter(r=>r.kind==='daily'&&r.dateKey===date&&r.source!=='ownership-repair').map(r=>r.records.e.hoursWorked)).toEqual([9]);
-    for(const kind of ['mirror','daily','entities','settings','payrollClosure','delete']) expect(boundary.readMainQueueIndex).toHaveBeenCalledWith('kind',[kind]);
+    for(const kind of ['mirror','daily','entities','settings','payrollClosure','delete']) expect(boundary.coalesceMainQueue).toHaveBeenCalledWith(kind,expect.any(Function),expect.any(Function));
     expect(await MainSyncStore.getUnconfirmedDailyDateKeys()).toEqual(new Set([date,'2026-12-02']));
     expect(await MainSyncStore.pendingCount()).toBe(all.filter(r=>r.ownerUid===uid&&r.status==='pending').length);
     expect(await MainSyncStore.deadCount()).toBe(all.filter(r=>r.ownerUid===uid&&r.status==='dead').length);
@@ -109,7 +111,7 @@ test('selected operations use indexed read and preserve other owners, dead entri
 test('failure of indexed lookup does not enqueue or delete a previously pending row',async()=>{
     await seed();bindQueue();
     const before=await db.getAll(OUTBOX);
-    boundary.readMainQueueIndex.mockRejectedValueOnce(new Error('storage read failure'));
+    boundary.coalesceMainQueue.mockRejectedValueOnce(new Error('storage read failure'));
     await expect(MainSyncStore.enqueueMirror({settings:{}})).rejects.toThrow('storage read failure');
     expect(await db.getAll(OUTBOX)).toEqual(before);
 });
