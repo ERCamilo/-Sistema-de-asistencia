@@ -85,7 +85,7 @@ function queueNavHTML(queue) {
     if (!queue || !(queue.total > 1)) return '';
     return `<div class="pcn-queue" data-pcn-queue>
         <button type="button" class="pcn-icon-btn" data-app-fn="pcEditorQueue" data-arg="-1" aria-label="Registro anterior">‹</button>
-        <span>${queue.pos >= 0 ? queue.pos + 1 : '–'} de ${queue.total}</span>
+        <span title="${esc(queue.label || '')}">${queue.pos >= 0 ? queue.pos + 1 : '–'} de ${queue.total}</span>
         <button type="button" class="pcn-icon-btn" data-app-fn="pcEditorQueue" data-arg="1" aria-label="Registro siguiente">›</button>
     </div>`;
 }

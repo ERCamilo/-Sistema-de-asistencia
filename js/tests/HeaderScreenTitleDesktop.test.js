@@ -28,7 +28,7 @@ describe('Desktop Header — título de pantalla centrado', () => {
         expect(headerCss).toContain('/* Desktop centered screen title */');
         expect(desktopBlock).toMatch(/@media\s*\(min-width:\s*1024px\)/);
         expect(desktopBlock).toMatch(/grid-template-columns:\s*minmax\(0,\s*1fr\)\s+auto\s+minmax\(0,\s*1fr\)/);
-        expect(desktopBlock).toMatch(/\.sa-obra\s+\.header-context-sub\s*\{\s*display:\s*none;?\s*\}/);
+        expect(desktopBlock).toMatch(/\.sa-obra\s+\.sa-context\s+\.header-context-sub\s*\{\s*display:\s*none;?\s*\}/);
     });
 
     test('css/sidebar-shell.css oculta .page-title-row en desktop ≥1024px', () => {

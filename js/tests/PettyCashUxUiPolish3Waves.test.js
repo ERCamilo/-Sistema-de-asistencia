@@ -132,7 +132,7 @@ describe('UX/UI Polish — Ola 4 (2.ª ronda Goldfish)', () => {
 
     test('baja la saturación cian: filtro activo usa tinta suave y botón de orden es neutro', () => {
         expect(css).toMatch(/\.pcn-filter\[aria-pressed="true"\]\s*\{[^}]*color-mix\(/);
-        expect(uiJs).toMatch(/pcToggleMovementSortDirection[\s\S]{0,220}background:#1e293b/);
+        expect(css).toMatch(/\.pcn-sort-select,\s*\.pcn-sort-dir\s*\{[^}]*background:\s*#172033/);
     });
 
     test('badge RESTO usa gris neutro (ámbar solo para POR REVISAR)', () => {

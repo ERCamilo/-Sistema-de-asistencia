@@ -149,7 +149,7 @@ function _base() {
         movements: [],
         selectedProjectId: null,
         selectedPeriodId: null,
-        movementSortBy: 'recordNumber',
+        movementSortBy: 'invoiceDate',
         movementSortDirection: 'desc',
         movementSearchQuery: '',
         movementVisibleCount: DEFAULT_PETTY_CASH_PAGE_SIZE,
@@ -1654,13 +1654,24 @@ function _compactTopbar(d, obra, proj) {
             ${proj ? `<div class="pcn-menu-sep" role="separator"></div>${menuBtn('pcDeleteProject', 'Eliminar proyecto', svgTrash, 'pcn-menu-item--danger')}` : ''}
         </div>
     </details>`;
+    const svgLock = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
+    const periodCerrada = period?.status === 'cerrada';
+    const periodMenu = proj ? `<details class="pcn-menu" data-pcn-period-menu>
+        <summary class="pcn-menu-btn pcn-period-menu-btn" aria-label="Opciones del periodo" title="Opciones del periodo"><span>Periodo</span><span aria-hidden="true">▾</span></summary>
+        <div class="pcn-menu-pop" role="menu">
+            ${menuBtn('pcNewPeriod', 'Nuevo periodo', svgPlus)}
+            ${period ? menuBtn('pcEditPeriod', 'Editar periodo', svgEdit) : ''}
+            ${period && !periodCerrada ? menuBtn('pcClosePeriod', 'Cerrar periodo', svgLock) : ''}
+            ${period ? `<div class="pcn-menu-sep" role="separator"></div>${menuBtn('pcDeletePeriod', 'Eliminar periodo', svgTrash, 'pcn-menu-item--danger')}` : ''}
+        </div>
+    </details>` : '';
     return `<div class="pcn-topbar" data-pcn-topbar>
         <select class="pcn-select" data-ui-change="pcSelectProject" aria-label="Caja chica">
             <option value="">— Selecciona un proyecto —</option>${projectOptions}
         </select>
         ${projectMenu}
         ${proj ? `<select class="pcn-select pcn-select--period" data-pcn-period data-ui-change="pcSelectPeriod" aria-label="Periodo">${periodOptions}</select>
-        <button type="button" class="pcn-link" data-app-fn="pcNewPeriod">+ Periodo</button>` : ''}
+        ${periodMenu}` : ''}
         ${_officialLinkDiagnostic(d, proj)}
     </div>`;
 }
@@ -1873,6 +1884,33 @@ function attentionQueueIds(period) {
         .filter((movement) => needsAttention(keyOf(movement))).map((movement) => movement.id);
 }
 
+function queueForMovement(period, currentId) {
+    if (!period) return { ids: [], label: '' };
+    const d = pc();
+    const { visible, keyOf } = _periodStates(period);
+    const query = String(d.movementSearchQuery || '').slice(0, 120);
+    const searched = filterPettyCashMovements(visible, query);
+    const batchIds = [...(d.receiptBatchProgress?.queuedIds || []), ...(d.cameraBatchSession?.queuedIds || [])];
+    const sorted = sortPettyCashMovements(searched, { field: d.movementSortBy, direction: d.movementSortDirection }, { activeBatchIds: batchIds });
+    const filter = d.screenFilter || 'todos';
+    if (['revisar', 'respaldo', 'otra'].includes(filter)) {
+        return { ids: sorted.filter((m) => keyOf(m) === filter).map((m) => m.id), label: 'En revisión' };
+    }
+    if (filter !== 'todos') {
+        return { ids: sorted.filter((m) => keyOf(m) === filter).map((m) => m.id), label: 'En lista visible' };
+    }
+    if (d.reviewFirst !== false) {
+        const current = sorted.find((m) => m.id === currentId);
+        if (current && needsAttention(keyOf(current))) {
+            return { ids: sorted.filter((m) => needsAttention(keyOf(m))).map((m) => m.id), label: 'En revisión' };
+        }
+        if (current && !needsAttention(keyOf(current))) {
+            return { ids: sorted.filter((m) => !needsAttention(keyOf(m))).map((m) => m.id), label: 'En listas' };
+        }
+    }
+    return { ids: sorted.map((m) => m.id), label: 'En lista visible' };
+}
+
 function _periodHeaderHTML(period, cerrada) {
     const svgEdit = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
     const svgTrash = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>';
@@ -1925,12 +1963,13 @@ function _periodPanelNew(period, { movs, visibleMovs, duplicatesByMovement, acti
         selectedId: editMov?.id || null,
         editing: !!editMov,
         editorHTML: editMov ? _movementEditForm(editMov, cerrada) : '',
+        collapsedGroups: d._collapsedGroups || {},
         slots: {
             top: `${top}${_periodHeaderHTML(period, cerrada)}`,
             before,
-            search: _movementSearchControl(query),
+            search: _movementSearchControl(query, null, !!d._searchOpen || !!query),
             sort: `${_duplicateSummary(searched, duplicatesByMovement)}${_movementSortControls(d, filtered.length, visibleMovs.length)}`,
-            after: _periodFooterHTML(cerrada)
+            after: ''
         },
         hasMore: page.hasMore,
         moreLabel: `Mostrar 50 más · ${page.visible} de ${page.total}`
@@ -2144,8 +2183,8 @@ function _newMovementEditor(mov, cerrada) {
         rescan: { busy: !!d._rescanStatus, result: d._rescanResult || null },
         queue: (() => {
             const period = d.periods.find((item) => item.id === mov.periodId);
-            const ids = attentionQueueIds(period);
-            return { pos: ids.indexOf(mov.id), total: ids.length };
+            const q = queueForMovement(period, mov.id);
+            return { pos: q.ids.indexOf(mov.id), total: q.ids.length, label: q.label };
         })()
     });
 }
@@ -2206,7 +2245,25 @@ function _movementEditForm(mov, cerrada) {
     </div>`;
 }
 
-function _movementSearchControl(query, missing = null) {
+function _movementSearchControl(query, missing = null, expanded = true) {
+    if (missing === null && !expanded && !query) {
+        return `<div class="pcn-search-expand" data-expanded="false">
+            <button type="button" class="pcn-search-toggle" data-app-fn="pcToggleSearchBar" aria-label="Buscar movimientos del periodo" title="Buscar factura, NCF o monto">
+                ${icons.get('search', { size: 17 })}
+            </button>
+        </div>`;
+    }
+    if (missing === null) {
+        return `<div class="pcn-search-expand" data-expanded="true">
+            <span class="pcn-search-icon" aria-hidden="true">${icons.get('search', { size: 16 })}</span>
+            <input type="search" value="${esc(query)}"
+                class="employee-search-input petty-cash-search-input pcn-search-input"
+                aria-label="Buscar movimientos del periodo"
+                placeholder="Buscar factura, NCF o monto"
+                data-ui-input="pcSetMovementSearch">
+            <button type="button" class="pcn-search-close" data-app-fn="${query ? 'pcClearMovementSearch' : 'pcToggleSearchBar'}" aria-label="${query ? 'Limpiar búsqueda' : 'Contraer búsqueda'}">✕</button>
+        </div>`;
+    }
     return `<div class="pc-search-bar"><div style="position:relative;margin:0 0 10px;">
         <span aria-hidden="true" style="position:absolute;left:11px;top:50%;transform:translateY(-50%);color:#94a3b8;display:flex;pointer-events:none;">
             ${icons.get('search', { size: 17 })}
@@ -2230,30 +2287,22 @@ function _movementSortControls(d, count, totalCount = count) {
         direction: d.movementSortDirection
     });
     const directionLabel = sort.direction === 'desc'
-        ? (sort.field === 'amount' ? 'Mayor primero' : 'Más reciente')
-        : (sort.field === 'amount' ? 'Menor primero' : 'Más antiguo');
+        ? (sort.field === 'amount' ? 'Mayor' : 'Reciente')
+        : (sort.field === 'amount' ? 'Menor' : 'Antiguo');
     const arrowPath = sort.direction === 'desc'
         ? 'M12 4v14m0 0 5-5m-5 5-5-5'
         : 'M12 20V6m0 0 5 5m-5-5-5 5';
-    return `<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:0 0 10px;">
-        <div style="font-size:.75rem;color:#94a3b8;font-variant-numeric:tabular-nums;">${count === totalCount ? count : `${count} de ${totalCount}`} registro${totalCount === 1 ? '' : 's'}</div>
-        <div style="display:flex;align-items:flex-end;gap:8px;flex:1;justify-content:flex-end;min-width:min(100%,260px);">
-            <label style="display:flex;flex-direction:column;gap:4px;flex:1;max-width:200px;font-size:.7rem;font-weight:700;letter-spacing:.05em;color:#94a3b8;">
-                ORDENAR
-                <select aria-label="Ordenar registros" data-ui-change="pcSetMovementSort"
-                    style="width:100%;min-height:44px;background:#1e293b;color:#f8fafc;border:1px solid #475569;border-radius:8px;padding:7px 28px 7px 10px;font-size:.82rem;font-weight:700;">
-                    <option value="recordNumber" ${sort.field === 'recordNumber' ? 'selected' : ''}>N.º registro</option>
-                    <option value="invoiceDate" ${sort.field === 'invoiceDate' ? 'selected' : ''}>Fecha de factura</option>
-                    <option value="amount" ${sort.field === 'amount' ? 'selected' : ''}>Monto</option>
-                </select>
-            </label>
-            <button type="button" data-app-fn="pcToggleMovementSortDirection"
-                aria-label="Cambiar dirección del orden" title="Cambiar dirección del orden"
-                style="min-height:44px;background:#1e293b;color:#f1f5f9;border:1px solid #475569;border-radius:8px;padding:7px 12px;display:inline-flex;align-items:center;justify-content:center;gap:6px;font-size:.75rem;font-weight:700;white-space:nowrap;cursor:pointer;">
-                <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="${arrowPath}"/></svg>
-                ${directionLabel}
-            </button>
-        </div>
+    return `<div class="pcn-sort-bar" title="${count === totalCount ? count : `${count} de ${totalCount}`} registro${totalCount === 1 ? '' : 's'}">
+        <select class="pcn-sort-select" aria-label="Ordenar registros" data-ui-change="pcSetMovementSort">
+            <option value="invoiceDate" ${sort.field === 'invoiceDate' ? 'selected' : ''}>Fecha</option>
+            <option value="recordNumber" ${sort.field === 'recordNumber' ? 'selected' : ''}>N.º registro</option>
+            <option value="amount" ${sort.field === 'amount' ? 'selected' : ''}>Monto</option>
+        </select>
+        <button type="button" class="pcn-sort-dir" data-app-fn="pcToggleMovementSortDirection"
+            aria-label="Cambiar dirección del orden" title="Cambiar dirección del orden">
+            <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="${arrowPath}"/></svg>
+            <span>${directionLabel}</span>
+        </button>
     </div>`;
 }
 
@@ -2649,6 +2698,14 @@ export function registerPettyCashGlobals() {
         pc().movementSearchQuery = '';
         pc().movementVisibleCount = DEFAULT_PETTY_CASH_PAGE_SIZE;
         window.render?.();
+    };
+    window.pcToggleSearchBar = () => {
+        const d = pc();
+        d._searchOpen = !d._searchOpen;
+        window.render?.();
+        if (d._searchOpen) {
+            setTimeout(() => document.querySelector('.pcn-search-input')?.focus?.(), 0);
+        }
     };
     window.pcLoadMoreMovements = () => {
         const d = pc();
@@ -3142,10 +3199,19 @@ export function registerPettyCashGlobals() {
         persist();
         window.render?.();
     };
-    // Ir al registro anterior/siguiente que pide atención (desde fuera de la cola salta al primero/último).
+    window.pcToggleGroup = (groupId) => {
+        const d = pc();
+        if (!groupId) return;
+        const map = { ...(d._collapsedGroups || {}) };
+        if (map[groupId]) delete map[groupId];
+        else map[groupId] = true;
+        d._collapsedGroups = map;
+        window.render?.();
+    };
+    // Ir al registro anterior/siguiente en el grupo o filtro actual (contextual).
     window.pcEditorQueue = (direction) => {
         const mov = editingMovement();
-        const ids = attentionQueueIds(pc().periods.find((item) => item.id === mov?.periodId));
+        const { ids } = queueForMovement(pc().periods.find((item) => item.id === mov?.periodId), mov?.id);
         if (!ids.length) return;
         const dir = Number(direction) < 0 ? -1 : 1;
         const at = ids.indexOf(mov.id);
