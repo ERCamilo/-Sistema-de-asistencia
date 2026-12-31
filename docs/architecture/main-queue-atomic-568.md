@@ -34,9 +34,9 @@ de nómina, ni el contrato de red/flush.
 
 ## Validación sintética
 
-- 7/7 repros rojos antes del cambio; 11 pruebas focales verdes después:
+- 7/7 repros rojos antes del cambio; 12 pruebas focales verdes después:
   concurrencia de seis tipos, abortar retiro y add, invalidación de purga,
-  error remoto tardío de una fila sustituida y rechazo de plan inválido.
+  error remoto tardío de una fila sustituida, rechazo de plan inválido y preservación de un almacén legado con clave no canónica.
 - Pruebas reales IndexedDB mediante fake-indexeddb: conexiones independientes,
   igualdad profunda, owner, reparación, dead, IDs protegidos, fallback.
 - Chromium nativo, origen loopback y perfil nuevo: 2 pestañas, 6 rondas de
@@ -47,7 +47,7 @@ de nómina, ni el contrato de red/flush.
 - Medición inicial: lectura full 52.4 ms frente a indexada 0.7 ms; coalescing
   atómico mediana 1.6 ms, p95 17.3 ms. El valor p95 es variable y no se presenta
   como mejora frente al #566 (1.7 ms mediana; 2.5 ms p95 en su juez final).
-  Solo mide operaciones locales en el equipo de prueba.
+  Segunda ejecución: 55.6 → 0.8 ms lectura; mediana coalescing 1.5 ms, p95 13.8 ms durante la batería Jest. Solo mide operaciones locales en el equipo de prueba.
 
 ## Límites explícitos
 
