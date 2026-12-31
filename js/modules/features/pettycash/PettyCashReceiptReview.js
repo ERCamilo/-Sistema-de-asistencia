@@ -84,3 +84,39 @@ export function groupReviewFirst(items = [], { first = true, filter = 'todos' } 
     if (rest.length) groups.push({ id: 'rest', title: 'RESTO', items: rest });
     return groups;
 }
+
+const NCF_GROUP_ORDER = [
+    { id: 'ncf-fiscal',   title: 'Crédito fiscal (B01 / E31)', match: (p) => p === 'B01' || p === 'E31' },
+    { id: 'ncf-consumo',  title: 'Consumo (B02 / E32)',        match: (p) => p === 'B02' || p === 'E32' },
+    { id: 'ncf-nd',       title: 'Nota de débito (B03 / E33)', match: (p) => p === 'B03' || p === 'E33' },
+    { id: 'ncf-nc',       title: 'Nota de crédito (B04 / E34)', match: (p) => p === 'B04' || p === 'E34' },
+    { id: 'ncf-compras',  title: 'Compras / Informal (B11 / E41)', match: (p) => p === 'B11' || p === 'E41' },
+    { id: 'ncf-menores',  title: 'Gastos menores (B13 / E43)', match: (p) => p === 'B13' || p === 'E43' },
+    { id: 'ncf-especial', title: 'Régimen especial / Gub.',    match: (p) => ['B14', 'E44', 'B15', 'E45'].includes(p) },
+    { id: 'ncf-otros',    title: 'Otros / Sin NCF',            match: () => true }
+];
+
+/** Clasifica un movimiento por prefijo NCF / e-CF de la DGII (RD). */
+export function classifyNcfGroup(movement) {
+    if (!movement || movement.type !== 'gasto') {
+        return { id: 'ncf-otros', title: 'Otros / Sin NCF' };
+    }
+    const prefix = String(movement.ncf ?? '').replace(/[\s-]/g, '').toUpperCase().slice(0, 3);
+    const found = NCF_GROUP_ORDER.find((g) => g.match(prefix));
+    return found ? { id: found.id, title: found.title } : { id: 'ncf-otros', title: 'Otros / Sin NCF' };
+}
+
+/** Agrupa una lista por tipo NCF conservando solo grupos con al menos 1 registro. */
+export function groupByNcfType(items = []) {
+    if (!items.length) return [];
+    const buckets = new Map();
+    items.forEach((item) => {
+        const g = classifyNcfGroup(item?.movement);
+        if (!buckets.has(g.id)) buckets.set(g.id, { id: g.id, title: g.title, items: [] });
+        buckets.get(g.id).items.push(item);
+    });
+    return NCF_GROUP_ORDER
+        .filter((def) => buckets.has(def.id))
+        .map((def) => buckets.get(def.id));
+}
+

@@ -170,6 +170,7 @@ describe('barra superior compacta', () => {
     const twoPeriods = () => {
         seed();
         state.pettyCash.periods.push({ id: 'p0', projectId: 'c1', label: 'Septiembre', status: 'cerrada', openingDate: '2026-09-01', closingDate: '2026-09-30' });
+        state.pettyCash.movements.push({ id: 'r0', projectId: 'c1', periodId: 'p0', type: 'reposicion', amount: 1500, date: '2026-09-02', description: 'Fondo septiembre' });
     };
     test('una sola barra: caja, periodo y acciones pequeñas, sin las tarjetas grandes de periodo', () => {
         twoPeriods(); paint();

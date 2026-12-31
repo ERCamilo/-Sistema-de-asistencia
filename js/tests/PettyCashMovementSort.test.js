@@ -127,7 +127,7 @@ describe('Caja Chica — controles de orden', () => {
 
         const html = PettyCashTab();
 
-        expect(html).toContain('Número de registro');
+        expect(html).toContain('N.º registro');
         expect(html).toContain('Fecha de factura');
         expect(html).toContain('Menor primero');
         expect(html.indexOf('Monto bajo')).toBeLessThan(html.indexOf('Monto alto'));

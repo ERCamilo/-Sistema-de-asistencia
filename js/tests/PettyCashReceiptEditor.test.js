@@ -100,9 +100,10 @@ describe('estado y avisos', () => {
 
     test('«Más datos» está cerrado por defecto pero sus campos siguen en el formulario', () => {
         render(gasto());
-        expect(document.querySelector('[data-pcn-more]').hidden).toBe(true);
+        expect(document.querySelector('[data-pcn-tabpanel="extra"]').hidden).toBe(true);
         expect(document.getElementById('pce-rnccli')).not.toBeNull();
-        render(gasto(), { ui: ui({ more: true }) });
+        render(gasto(), { ui: ui({ tab: 'extra', more: true }) });
+        expect(document.querySelector('[data-pcn-tabpanel="extra"]').hidden).toBe(false);
         expect(document.querySelector('[data-pcn-more]').hidden).toBe(false);
     });
 
@@ -146,9 +147,11 @@ describe('artículos', () => {
         render(gasto({ subtotal: 5000 }), { ui: ui({ itemsOpen: true }) });
         expect(document.querySelector('[data-pcn-items-status]').dataset.ok).toBe('false');
     });
-    test('sin artículos no aparece la sección', () => {
+    test('sin artículos no muestra filas ni estado de cuadre', () => {
         render(gasto({ items: [] }));
-        expect(document.querySelector('[data-pcn-items]')).toBeNull();
+        const panel = document.querySelector('[data-pcn-items]');
+        expect(panel.hidden).toBe(true);
+        expect(panel.querySelector('[data-pcn-items-status]')).toBeNull();
     });
 });
 
@@ -347,7 +350,7 @@ describe('un solo botón para guardar', () => {
     test('un registro por revisar se guarda con «Confirmar y guardar»; no hay un Confirmar aparte', () => {
         render(gasto({ reviewPending: true }));
         const buttons = [...document.querySelectorAll('.pcn-footer button')].map((b) => [b.dataset.appFn, b.textContent.trim()]);
-        expect(buttons).toEqual([['pcCancelMovementEdit', 'Cancelar'], ['pcSaveMovementEdit', 'Confirmar y guardar']]);
+        expect(buttons).toEqual([['pcDeleteMovement', 'Eliminar'], ['pcCancelMovementEdit', 'Cancelar'], ['pcSaveMovementEdit', 'Confirmar y guardar']]);
         expect(document.querySelector('[data-app-fn="pcConfirmMovement"]')).toBeNull();
     });
     test('un registro ya confirmado se guarda con «Guardar cambios»', () => {
@@ -392,7 +395,7 @@ describe('marcar la posición de un dato en la foto', () => {
     test('un dato sin recuadro ofrece «Marcar … en la foto»', () => {
         render(gasto(), { source, ui: withUi({ field: 'total' }) });
         const mark = document.querySelector('[data-app-fn="pcEditorMark"]');
-        expect(mark.textContent).toContain('Marcar «Total» en la foto');
+        expect(mark.textContent).toContain('Marcar «Total»');
         expect(document.querySelector('[data-pcn-nobox]').textContent).toContain('Marcar');
     });
     test('también los datos que el lector nunca enmarca: comercio, cliente, descuento, propina, exento…', () => {
@@ -483,6 +486,6 @@ describe('enderezar la foto desde el editor', () => {
         render(gasto(), { source: photo });
         const labels = [...document.querySelectorAll('.pcn-tools .pcn-tool')].map((el) => el.textContent.trim());
         expect(labels).toEqual(expect.arrayContaining(['Ver comprobante', 'Reescanear']));
-        expect(labels.indexOf('Enderezar')).toBeGreaterThan(labels.indexOf('Ver comprobante'));
+        expect(labels.indexOf('Enderezar foto')).toBeGreaterThan(labels.indexOf('Ver comprobante'));
     });
 });

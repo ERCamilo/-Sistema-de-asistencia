@@ -1,6 +1,15 @@
 {
-  "version": "1.7.252",
+  "version": "1.7.253",
   "changelog": [
+    {
+      "version": "1.7.253",
+      "date": "2026-12-30",
+      "title": "Pulido UX/UI de Caja chica: cero scrolls anidados, 1280 px y claridad visual",
+      "items": [
+        "Elimina los scrolls anidados y el recorte horizontal en escritorio y móvil: activa las 3 columnas en ≥ 1440 px (o ≥ 1280 px con el menú lateral plegado), permite que los selectores y filtros se acomoden sin ocultarse, ajusta la altura exacta de pantalla para quitar el doble scroll vertical y compacta el encabezado móvil con espacio seguro sobre la barra inferior.",
+        "Mejora Poka-Yoke, accesibilidad y coherencia visual: cambia la «✕» de las tarjetas por icono de papelera, ajusta role=\"region\" en escritorio, aclara el conteo de «POR REVISAR atención», muestra transiciones suaves con prefers-reduced-motion, alinea la paleta e iconos con el tema oscuro (color-scheme: dark), pinta la barra en rojo con saldo negativo y unifica el signo «− RD$»."
+      ]
+    },
     {
       "version": "1.7.252",
       "date": "2026-12-30",
@@ -909,15 +918,6 @@
       "title": "La dirección de tu aplicación",
       "items": [
         "Consulta la dirección actual y el origen de conexión de SA en Ajustes → General, también desde la app instalada."
-      ]
-    },
-    {
-      "version": "1.7.118",
-      "date": "2026-10-28",
-      "title": "NFC sin inicio de sesión",
-      "items": [
-        "Activa y prueba la asociación de tarjetas desde Pruebas sin iniciar sesión en Google.",
-        "El webhook recibe los datos del empleado y la tarjeta sin token ni UID de cuenta Firebase; la configuración queda en este navegador."
       ]
     }
   ]

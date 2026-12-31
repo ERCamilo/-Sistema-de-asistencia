@@ -85,7 +85,7 @@ function queueNavHTML(queue) {
     if (!queue || !(queue.total > 1)) return '';
     return `<div class="pcn-queue" data-pcn-queue>
         <button type="button" class="pcn-icon-btn" data-app-fn="pcEditorQueue" data-arg="-1" aria-label="Registro anterior">‹</button>
-        <span>${queue.pos >= 0 ? queue.pos + 1 : '–'} de ${queue.total}</span>
+        <span title="${esc(queue.label || '')}">${queue.pos >= 0 ? queue.pos + 1 : '–'} de ${queue.total}</span>
         <button type="button" class="pcn-icon-btn" data-app-fn="pcEditorQueue" data-arg="1" aria-label="Registro siguiente">›</button>
     </div>`;
 }
@@ -140,11 +140,23 @@ function viewerHTML(mov, { cerrada, ui, source, sourceError = null, rescan = {} 
     const chips = BOX_FIELDS.filter(([k]) => !!effectiveBox(mov, k) && !isPdf).map(([k, name]) =>
         `<button type="button" class="pcn-chip" data-pcn-chip data-app-fn="pcEditorField" data-arg="${k}" aria-pressed="${k === field}">${name}</button>`).join('');
     const hasOcrBox = isValidBox(mov.ocrBoxes?.[field]);
-    const markButtons = canMark ? `
-            <button type="button" class="pcn-tool" data-app-fn="pcEditorMark">${markOn ? 'Listo' : (showBox ? 'Ajustar recuadro' : `Marcar «${esc(label)}» en la foto`)}</button>
-            ${found?.source === 'manual' ? `<button type="button" class="pcn-tool" data-app-fn="pcEditorBoxClear" data-arg="${esc(field)}">${hasOcrBox ? 'Volver al recuadro del lector' : 'Quitar mi marca'}</button>` : ''}` : '';
+    const hasLoadedMedia = !!source;
+    const primaryMark = canMark
+        ? `<button type="button" class="pcn-tool" data-app-fn="pcEditorMark">${markOn ? 'Listo' : (showBox ? 'Ajustar recuadro' : `Marcar «${esc(label)}»`)}</button>` : '';
+    const extraMark = canMark && found?.source === 'manual'
+        ? `<button type="button" class="pcn-tool" data-app-fn="pcEditorBoxClear" data-arg="${esc(field)}">${hasOcrBox ? 'Volver al recuadro del lector' : 'Quitar mi marca'}</button>` : '';
     // Enderezar parte de la foto original: no con PDF, ni con la miniatura, ni mientras carga.
     const canStraighten = !cerrada && !!source && !isPdf && !source.reduced;
+    const moreTools = cerrada ? '' : `<details class="pcn-menu pcn-menu--tools" data-pcn-tools-menu>
+        <summary class="pcn-tool pcn-menu-btn" aria-label="Más opciones de la factura" title="Más opciones">Más ▾</summary>
+        <div class="pcn-menu-pop pcn-menu-pop--up" role="menu">
+            ${extraMark}
+            ${canStraighten ? '<button type="button" class="pcn-tool" data-app-fn="pcEditorStraighten" data-pcn-straighten>Enderezar foto</button>' : ''}
+            <div class="pcn-menu-sep" role="separator"></div>
+            <div class="pcn-menu-label">${hasLoadedMedia ? 'Reemplazar comprobante' : 'Subir comprobante'}</div>
+            ${fileInputs(false)}
+        </div>
+    </details>`;
     const markHint = markOn
         ? `<p class="pcn-note" data-pcn-mark-hint>${showBox ? 'Arrastra el recuadro para moverlo, o su esquina para cambiarle el tamaño.' : `Arrastra sobre la foto para encerrar «${esc(label)}».`}</p>` : '';
     const noBox = source && !showBox && !isPdf && field && !markOn
@@ -166,11 +178,11 @@ function viewerHTML(mov, { cerrada, ui, source, sourceError = null, rescan = {} 
         </div>
         <div class="pcn-split" data-pcn-split role="separator" aria-orientation="horizontal" aria-label="Cambiar el tamaño de la foto" tabindex="0"><i></i></div>
         ${isPdf ? '<p class="pcn-msg pcn-msg--pdf">PDF: no hay recuadros. Abre el original con «Ver comprobante».</p>' : ''}
-        ${chips ? `<div class="pcn-chips">${chips}</div>` : ''}
+        ${chips ? `<div class="pcn-chips" role="group" aria-label="Ir a un dato en la foto">${chips}</div>` : ''}
         <div class="pcn-tools">
-            ${markButtons}
-            <button type="button" class="pcn-tool" data-app-fn="pcViewReceipt" data-arg="${esc(mov.id)}">Ver comprobante</button>
-            ${cerrada ? '' : `<button type="button" class="pcn-tool" data-app-fn="pcRescanReceipt" data-arg="${esc(mov.id)}" data-pcn-rescan-btn${rescan.busy ? ' disabled aria-busy="true"' : ''}>${rescan.busy ? 'Leyendo…' : 'Reescanear'}</button>${canStraighten ? '<button type="button" class="pcn-tool" data-app-fn="pcEditorStraighten" data-pcn-straighten>Enderezar</button>' : ''}${fileInputs(false)}`}
+            ${primaryMark}
+            ${hasLoadedMedia ? `<button type="button" class="pcn-tool" data-app-fn="pcViewReceipt" data-arg="${esc(mov.id)}">Ver comprobante</button>` : ''}
+            ${cerrada ? '' : `<button type="button" class="pcn-tool" data-app-fn="pcRescanReceipt" data-arg="${esc(mov.id)}" data-pcn-rescan-btn${source === null || rescan.busy ? ' disabled' : ''}${rescan.busy ? ' aria-busy="true"' : ''}>${rescan.busy ? 'Leyendo…' : 'Reescanear'}</button>${moreTools}`}
         </div>
         ${rescan.busy ? '<p class="pcn-note" data-pcn-rescan data-tone="busy" role="status">Leyendo la factura… puede tardar unos segundos.</p>' : ''}
         ${!rescan.busy && rescan.result?.text ? `<p class="pcn-note" data-pcn-rescan data-tone="${rescan.result.tone === 'error' ? 'error' : rescan.result.tone === 'warn' ? 'warn' : 'ok'}" role="status">${esc(rescan.result.text)}</p>` : ''}
@@ -290,11 +302,13 @@ function confidenceHTML(mov, ui) {
     </section>`;
 }
 
-function footerHTML(mov, cerrada) {
-    // Un solo botón: guardar los cambios también da el registro por revisado.
+function footerHTML(mov, cerrada, queue = null) {
+    const hasNext = Number(queue?.total) > 1;
+    const saveLabel = mov.reviewPending ? 'Confirmar y guardar' : (hasNext ? 'Guardar y siguiente ›' : 'Guardar cambios');
     return `<div class="pcn-footer">
+        ${cerrada ? '' : `<button type="button" class="pcn-btn pcn-btn--danger-ghost" data-app-fn="pcDeleteMovement" data-arg="${esc(mov.id)}">Eliminar</button>`}
         <button type="button" class="pcn-btn" data-app-fn="pcCancelMovementEdit">${cerrada ? 'Cerrar' : 'Cancelar'}</button>
-        ${cerrada ? '' : `<button type="button" class="pcn-btn pcn-btn--primary" data-app-fn="pcSaveMovementEdit">${mov.reviewPending ? 'Confirmar y guardar' : 'Guardar cambios'}</button>`}
+        ${cerrada ? '' : `<button type="button" class="pcn-btn pcn-btn--primary" data-app-fn="pcSaveMovementEdit">${saveLabel}</button>`}
     </div>`;
 }
 
@@ -370,18 +384,31 @@ export function receiptEditorHTML(movement, { cerrada = false, context = {}, ui 
         mov, state, review, backup, queue, view, cerrada, source, sourceError, rescan, movement, notes, hasPhoto, f,
         amountDiff, catOptions, moreOpen, extraCount, warn
     }) +
-        renderReceiptEditorDetailsAndActions(mov, view, showConfidence, cerrada));
+        renderReceiptEditorDetailsAndActions(mov, view, showConfidence, cerrada, queue));
 }
 
 function renderReceiptEditorMainFields({
     mov, state, review, backup, queue, view, cerrada, source, sourceError = null, rescan, movement, notes, hasPhoto, f,
     amountDiff, catOptions, moreOpen, extraCount, warn
 }) {
+    const missingFiscal = [num(mov.total) === null && 'total', num(mov.subtotal) === null && 'subtotal', !String(mov.rncEmisor || '').trim() && 'RNC'].filter(Boolean);
+    const honestStatus = !review.issues[0] && review.key === 'leida' && missingFiscal.length
+        ? { color: '#f59e0b', text: `Falta: ${missingFiscal.join(', ')}` }
+        : { color: state.color, text: review.issues[0]?.message || state.hint };
+    const activeTab = (view.tab === 'extra' || view.tab === 'items') ? view.tab : 'main';
+    const itemsList = Array.isArray(mov.items) ? mov.items : [];
+    const itemsSum = itemsList.reduce((a, it) => a + (Number(it?.precio) || 0), 0);
+    const itemsSubtotal = num(mov.subtotal);
+    const itemsOk = itemsSubtotal !== null && Math.abs(itemsSum - itemsSubtotal) <= 1;
+    const extraBadge = extraCount || warn.rncCliente
+        ? ` <i class="pcn-badge${warn.rncCliente ? ' is-red' : ''}">${extraCount || '!'}</i>` : '';
+    const itemsBadge = itemsList.length
+        ? ` <i class="pcn-badge${itemsOk ? ' is-ok' : ' is-warn'}">${itemsList.length}</i>` : '';
     return `<section class="pcn-editor" data-pcn-editor>
         <header class="pcn-head">
             <div class="pcn-head-main">
                 <div class="pcn-title">${esc(mov.paidTo || 'Nuevo gasto')}</div>
-                <div class="pcn-sub" data-pcn-status><span class="pcn-dot" style="background:${state.color}"></span>${state.label} · ${esc(review.issues[0]?.message || state.hint)}</div>
+                <div class="pcn-sub" data-pcn-status><span class="pcn-dot" style="background:${honestStatus.color}"></span>${state.label} · ${esc(honestStatus.text)}</div>
                 ${backup ? `<div class="pcn-sub" data-pcn-backup data-state="${backup.state}" title="${esc(backup.title)}">${backup.state === 'uploaded' ? '✓ Respaldado en la nube' : '⏳ Por subir · guardado en el teléfono'}</div>` : ''}
             </div>
             ${queueNavHTML(queue)}
@@ -390,34 +417,37 @@ function renderReceiptEditorMainFields({
         <div class="pcn-body"${Number.isFinite(Number(view.split)) && view.split ? ` style="--pcn-split:${pct(view.split)}%"` : ''} data-ui-change="pcEditorTouch" data-ui-focusin="pcEditorFocusIn">
             ${viewerHTML(mov, { cerrada, ui: view, source, sourceError, rescan })}
             <div class="pcn-form">
-                ${datesNoticeHTML(movement, view.draft, cerrada)}
-                ${review.issues.map((i) => issueCardHTML(i, cerrada)).join('')}
-                ${notes.length ? `<div class="pcn-notes" data-pcn-notes>${notes.map((n) => `<div>${esc(n.message)}${n.hint ? ' ' + esc(n.hint) : ''}</div>`).join('')}</div>` : ''}
-                <input id="pce-receipt" type="checkbox" hidden ${hasPhoto ? 'checked' : ''}>
-                <div class="pcn-grid">
-                    ${f('pce-tienda', 'Comercio', { span: 'pcn-c2' })}
-                    ${f('pce-rnc', 'RNC del emisor', { mode: 'numeric' })}
-                    ${f('pce-ncf', 'NCF')}
-                    ${f('pce-date', 'Fecha de la factura')}
-                    ${f('pce-subtotal', 'Subtotal')}
-                    ${f('pce-itbis', 'ITBIS')}
-                    ${f('pce-total', 'Total de la factura')}
-                    <div class="pcn-field">
-                        ${f('pce-amount', 'Descuenta de caja')}
-                        ${amountDiff ? '<small class="pcn-hint" data-pcn-amount-diff>Distinto del total</small>' : ''}
-                    </div>
-                    <div class="pcn-field">
-                        <label class="pcn-label" for="pce-cat">Categoría</label>
-                        <select id="pce-cat" class="pcn-input" ${cerrada ? 'disabled' : ''}>${catOptions.map((c) => `<option ${mov.category === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
-                    </div>
-                    ${f('pce-desc', 'Descripción', { span: 'pcn-c2' })}
+                <div class="pcn-tabs" role="tablist" aria-label="Secciones de la factura">
+                    <button type="button" class="pcn-tab" role="tab" data-app-fn="pcEditorTab" data-arg="main" aria-selected="${activeTab === 'main'}">Principal</button>
+                    <button type="button" class="pcn-tab" role="tab" data-app-fn="pcEditorTab" data-arg="extra" aria-selected="${activeTab === 'extra'}">Adicional${extraBadge}</button>
+                    <button type="button" class="pcn-tab" role="tab" data-app-fn="pcEditorTab" data-arg="items" aria-selected="${activeTab === 'items'}">Artículos${itemsBadge}</button>
                 </div>
-                <section class="pcn-fold">
-                    <button type="button" class="pcn-fold-head" data-app-fn="pcEditorMore" aria-expanded="${moreOpen}">
-                        <span>Más datos${extraCount || warn.rncCliente ? ` <i class="pcn-badge${warn.rncCliente ? ' is-red' : ''}">${extraCount || '!'}</i>` : ''}</span>
-                        <small>Cliente · descuento · propina · exento · vencimiento · notas</small>
-                    </button>
-                    <div class="pcn-grid pcn-fold-body" data-pcn-more ${moreOpen ? '' : 'hidden'}>
+                <div class="pcn-tabpanel" role="tabpanel" data-pcn-tabpanel="main"${activeTab === 'main' ? '' : ' hidden'}>
+                    ${datesNoticeHTML(movement, view.draft, cerrada)}
+                    ${review.issues.map((i) => issueCardHTML(i, cerrada)).join('')}
+                    ${notes.length ? `<div class="pcn-notes" data-pcn-notes>${notes.map((n) => `<div>${esc(n.message)}${n.hint ? ' ' + esc(n.hint) : ''}</div>`).join('')}</div>` : ''}
+                    <input id="pce-receipt" type="checkbox" hidden ${hasPhoto ? 'checked' : ''}>
+                    <div class="pcn-grid">
+                        ${f('pce-tienda', 'Comercio', { span: 'pcn-c2' })}
+                        ${f('pce-rnc', 'RNC del emisor', { mode: 'numeric' })}
+                        ${f('pce-ncf', 'NCF')}
+                        ${f('pce-date', 'Fecha de la factura')}
+                        ${f('pce-subtotal', 'Subtotal')}
+                        ${f('pce-itbis', 'ITBIS')}
+                        ${f('pce-total', 'Total de la factura')}
+                        <div class="pcn-field">
+                            ${f('pce-amount', 'Descuenta de caja')}
+                            ${amountDiff ? '<small class="pcn-hint" data-pcn-amount-diff>Distinto del total</small>' : ''}
+                        </div>
+                        <div class="pcn-field">
+                            <label class="pcn-label" for="pce-cat">Categoría</label>
+                            <select id="pce-cat" class="pcn-input" ${cerrada ? 'disabled' : ''}>${catOptions.map((c) => `<option ${mov.category === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
+                        </div>
+                        ${f('pce-desc', 'Descripción', { span: 'pcn-c2' })}
+                    </div>
+                </div>
+                <div class="pcn-tabpanel" role="tabpanel" data-pcn-tabpanel="extra"${activeTab === 'extra' ? '' : ' hidden'}>
+                    <div class="pcn-grid" data-pcn-more>
                         ${f('pce-cliente', 'Cliente', { span: 'pcn-c2' })}
                         ${f('pce-rnccli', 'RNC del cliente', { mode: 'numeric' })}
                         <label class="pcn-check"><input id="pce-itbisincl" type="checkbox" ${cerrada ? 'disabled' : ''} ${mov.itbisIncluido === true ? 'checked' : ''}> ITBIS incluido</label>
@@ -429,14 +459,26 @@ function renderReceiptEditorMainFields({
                             <label class="pcn-label" for="pce-notas">Notas</label>
                             <textarea id="pce-notas" class="pcn-input" rows="2" ${cerrada ? 'disabled' : ''}>${esc(mov.notas || '')}</textarea>
                         </div>
+                    </div>
 `;
 }
 
-function renderReceiptEditorDetailsAndActions(mov, view, showConfidence, cerrada) {
-    return `                    </div>
-                </section>
-                ${itemsHTML(mov, view)}${showConfidence ? confidenceHTML(mov, view) : ''}
-                ${footerHTML(mov, cerrada)}
+function renderReceiptEditorDetailsAndActions(mov, view, showConfidence, cerrada, queue = null) {
+    const activeTab = (view.tab === 'extra' || view.tab === 'items') ? view.tab : 'main';
+    const items = Array.isArray(mov.items) ? mov.items : [];
+    const sum = items.reduce((a, it) => a + (Number(it?.precio) || 0), 0);
+    const subtotal = num(mov.subtotal);
+    const ok = subtotal !== null && Math.abs(sum - subtotal) <= 1;
+    const itemsBody = items.length
+        ? `<div class="pcn-items-summary" data-pcn-items-status data-ok="${ok}">Suma ${rd(sum)} · ${ok ? 'cuadra con el subtotal' : 'no cuadra con el subtotal'}</div>
+           <ul class="pcn-items pcn-items--tab">${items.map((it) => `<li><span>${esc(it?.cantidad ?? 1)}× ${esc(it?.descripcion || 'Artículo')}</span><b>${rd(it?.precio)}</b></li>`).join('')}</ul>`
+        : '<div class="pcn-empty pcn-empty--tab">Sin artículos desglosados para esta factura.</div>';
+    return `                    ${showConfidence ? confidenceHTML(mov, view) : ''}
+                </div>
+                <div class="pcn-tabpanel" role="tabpanel" data-pcn-tabpanel="items" data-pcn-items${activeTab === 'items' ? '' : ' hidden'}>
+                    ${itemsBody}
+                </div>
+                ${footerHTML(mov, cerrada, queue)}
             </div>
         </div>
     </section>`;
