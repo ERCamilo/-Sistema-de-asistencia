@@ -43,3 +43,14 @@ describe('Etapa 2 — Bandeja coherente y filas limpias estilo Gmail', () => {
     });
 });
 
+describe('Etapa 3 — Mesa de luz limpia (sin acciones muertas sin foto)', () => {
+    const editorJs = read('js/modules/features/pettycash/PettyCashReceiptEditor.js');
+
+    test('oculta o deshabilita Ver comprobante y Reescanear cuando no hay imagen cargada', () => {
+        expect(editorJs).toMatch(/const hasLoadedMedia = !!source;/);
+        expect(editorJs).toMatch(/hasLoadedMedia\s*\?\s*`<button[^>]*pcViewReceipt/);
+        expect(editorJs).toMatch(/!hasLoadedMedia\s*\|\|\s*rescan\.busy/);
+    });
+});
+
+

@@ -140,6 +140,7 @@ function viewerHTML(mov, { cerrada, ui, source, sourceError = null, rescan = {} 
     const chips = BOX_FIELDS.filter(([k]) => !!effectiveBox(mov, k) && !isPdf).map(([k, name]) =>
         `<button type="button" class="pcn-chip" data-pcn-chip data-app-fn="pcEditorField" data-arg="${k}" aria-pressed="${k === field}">${name}</button>`).join('');
     const hasOcrBox = isValidBox(mov.ocrBoxes?.[field]);
+    const hasLoadedMedia = !!source;
     const primaryMark = canMark
         ? `<button type="button" class="pcn-tool" data-app-fn="pcEditorMark">${markOn ? 'Listo' : (showBox ? 'Ajustar recuadro' : `Marcar «${esc(label)}»`)}</button>` : '';
     const extraMark = canMark && found?.source === 'manual'
@@ -152,7 +153,7 @@ function viewerHTML(mov, { cerrada, ui, source, sourceError = null, rescan = {} 
             ${extraMark}
             ${canStraighten ? '<button type="button" class="pcn-tool" data-app-fn="pcEditorStraighten" data-pcn-straighten>Enderezar foto</button>' : ''}
             <div class="pcn-menu-sep" role="separator"></div>
-            <div class="pcn-menu-label">Reemplazar comprobante</div>
+            <div class="pcn-menu-label">${hasLoadedMedia ? 'Reemplazar comprobante' : 'Subir comprobante'}</div>
             ${fileInputs(false)}
         </div>
     </details>`;
@@ -180,8 +181,8 @@ function viewerHTML(mov, { cerrada, ui, source, sourceError = null, rescan = {} 
         ${chips ? `<div class="pcn-chips" role="group" aria-label="Ir a un dato en la foto">${chips}</div>` : ''}
         <div class="pcn-tools">
             ${primaryMark}
-            <button type="button" class="pcn-tool" data-app-fn="pcViewReceipt" data-arg="${esc(mov.id)}">Ver comprobante</button>
-            ${cerrada ? '' : `<button type="button" class="pcn-tool" data-app-fn="pcRescanReceipt" data-arg="${esc(mov.id)}" data-pcn-rescan-btn${rescan.busy ? ' disabled aria-busy="true"' : ''}>${rescan.busy ? 'Leyendo…' : 'Reescanear'}</button>${moreTools}`}
+            ${hasLoadedMedia ? `<button type="button" class="pcn-tool" data-app-fn="pcViewReceipt" data-arg="${esc(mov.id)}">Ver comprobante</button>` : ''}
+            ${cerrada ? '' : `<button type="button" class="pcn-tool" data-app-fn="pcRescanReceipt" data-arg="${esc(mov.id)}" data-pcn-rescan-btn${!hasLoadedMedia || rescan.busy ? ' disabled' : ''}${rescan.busy ? ' aria-busy="true"' : ''}>${rescan.busy ? 'Leyendo…' : 'Reescanear'}</button>${moreTools}`}
         </div>
         ${rescan.busy ? '<p class="pcn-note" data-pcn-rescan data-tone="busy" role="status">Leyendo la factura… puede tardar unos segundos.</p>' : ''}
         ${!rescan.busy && rescan.result?.text ? `<p class="pcn-note" data-pcn-rescan data-tone="${rescan.result.tone === 'error' ? 'error' : rescan.result.tone === 'warn' ? 'warn' : 'ok'}" role="status">${esc(rescan.result.text)}</p>` : ''}
