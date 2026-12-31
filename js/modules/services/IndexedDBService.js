@@ -57,24 +57,6 @@ export class IndexedDBService {
         this._pilotBundleOwner = this._pilotBundleFormat ? pilotPayrollBundleOwner : null;
     }
 
-    _encodeStoreRecord(storeName, value) {
-        return this._packSerializedRecord(storeName, this._serializeForIDB(value));
-    }
-
-    _packSerializedRecord(storeName, row) {
-        return this._pilotBundleFormat && storeName === 'mainSyncOutbox'
-            ? packLocalPayrollBundle(row, { enabled: !!this._pilotBundleOwner, ownerUid: this._pilotBundleOwner }) : row;
-    }
-
-    _decodeStoreRecord(storeName, value) {
-        return this._pilotBundleFormat && storeName === 'mainSyncOutbox' ? unpackLocalPayrollBundle(value) : value;
-    }
-
-    _decodeStoreRecords(storeName, records) {
-        return this._pilotBundleFormat && storeName === 'mainSyncOutbox'
-            ? (records || []).map(row => this._decodeStoreRecord(storeName, row)) : (records || []);
-    }
-
     /** 🌐 Verificar soporte de navegador */
     isSupported() {
         return !!(window.indexedDB || window.mozIndexedDB || window.webkitIndexedDB || window.msIndexedDB);
@@ -385,6 +367,24 @@ export class IndexedDBService {
                 }
             };
         });
+    }
+
+    _encodeStoreRecord(storeName, value) {
+        return this._packSerializedRecord(storeName, this._serializeForIDB(value));
+    }
+
+    _packSerializedRecord(storeName, row) {
+        return this._pilotBundleFormat && storeName === 'mainSyncOutbox'
+            ? packLocalPayrollBundle(row, { enabled: !!this._pilotBundleOwner, ownerUid: this._pilotBundleOwner }) : row;
+    }
+
+    _decodeStoreRecord(storeName, value) {
+        return this._pilotBundleFormat && storeName === 'mainSyncOutbox' ? unpackLocalPayrollBundle(value) : value;
+    }
+
+    _decodeStoreRecords(storeName, records) {
+        return this._pilotBundleFormat && storeName === 'mainSyncOutbox'
+            ? (records || []).map(row => this._decodeStoreRecord(storeName, row)) : (records || []);
     }
 
     async update(storeName, data) {

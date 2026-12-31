@@ -68,3 +68,17 @@ test('routing metadata can advance without modifying compact financial payload',
     const updated = { ...encoded, status: 'dead', attempts: 5, retryAt: null };
     expect(unpackLocalPayrollBundle(updated)).toEqual({ ...raw(), status: 'dead', attempts: 5, retryAt: null });
 });
+
+test('nonstandard Array serialization cannot silently change employee counts or payments', () => {
+    class HostileArray extends Array {
+        toJSON() { return this.slice(0, 1).map(e => ({ ...e, loans: e.loans.map(l => ({
+            ...l, payments: l.payments.map(p => ({ ...p, amount: 999 }))
+        })) })); }
+    }
+    const original = raw();
+    original.employees = HostileArray.from(original.employees);
+    const candidate = packLocalPayrollBundle(original, options);
+    expect(candidate).toBe(original);
+    expect(candidate.employees).toHaveLength(44);
+    expect(candidate.employees[0].loans[0].payments[0].amount).toBe(100);
+});

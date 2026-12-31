@@ -16,12 +16,15 @@ const invalid = () => Object.assign(new Error('El paquete local de nómina está
 });
 const record = value => value && typeof value === 'object' && !Array.isArray(value);
 const utf8 = value => new TextEncoder().encode(JSON.stringify(value)).length;
-const plainObject = value => {
+function nativePrototype(value, name) {
     const prototype = Object.getPrototypeOf(value);
-    // Structured clones can come from a different JS realm.
-    return prototype !== null && Object.getPrototypeOf(prototype) === null &&
-        Object.getOwnPropertyDescriptor(prototype, 'constructor')?.value?.name === 'Object';
-};
+    if (!prototype) return false;
+    const ctor = Object.getOwnPropertyDescriptor(prototype, 'constructor')?.value;
+    // Cross-realm native prototypes are allowed; custom array subclasses,
+    // spoofed plain prototypes and inherited toJSON never authorize packing.
+    return typeof ctor === 'function' && ctor.name === name && ctor.prototype === prototype &&
+        /\[native code\]/.test(Function.prototype.toString.call(ctor));
+}
 
 // IndexedDB may store Date, BigInt, undefined, sparse arrays and cyclic
 // graphs. The portable codec has JSON semantics; such rows MUST remain raw.
@@ -30,7 +33,7 @@ function isExactJson(value, seen = new Set(), depth = 0) {
     if (typeof value === 'number') return Number.isFinite(value) && !Object.is(value, -0);
     if (typeof value !== 'object' || depth > MAX_DEPTH || seen.has(value)) return false;
     const array = Array.isArray(value);
-    if (!array && !plainObject(value)) return false;
+    if (!nativePrototype(value, array ? 'Array' : 'Object') || 'toJSON' in value) return false;
     if (Object.getOwnPropertySymbols(value).length || (array && Object.keys(value).length !== value.length)) return false;
     const keys = Object.keys(value);
     if (Object.getOwnPropertyNames(value).length !== keys.length + (array ? 1 : 0)) return false;
@@ -42,14 +45,26 @@ function isExactJson(value, seen = new Set(), depth = 0) {
     });
 }
 
-function hasPackedRef(value, depth = 0, stack = new Set()) {
-    if (!value || typeof value !== 'object') return false;
-    if (depth > MAX_DEPTH || stack.has(value)) return false; // raw non-JSON data stays raw
-    if (own(value, REF_KEY)) return true;
-    stack.add(value);
-    const found = Object.values(value).some(child => hasPackedRef(child, depth + 1, stack));
-    stack.delete(value);
-    return found;
+function hasPackedRef(value) {
+    const pending = [value], seen = new Set();
+    while (pending.length) {
+        const next = pending.pop();
+        if (!next || typeof next !== 'object' || seen.has(next)) continue;
+        if (own(next, REF_KEY)) return true;
+        seen.add(next);
+        for (const child of Object.values(next)) if (child && typeof child === 'object') pending.push(child);
+    }
+    return false;
+}
+
+// Compare verified JSON-safe structures without invoking serialization hooks.
+function exactValue(left, right) {
+    if (Object.is(left, right)) return true;
+    if (!left || !right || typeof left !== 'object' || typeof right !== 'object' ||
+        Array.isArray(left) !== Array.isArray(right)) return false;
+    const keys = Object.keys(left), other = Object.keys(right);
+    return keys.length === other.length && keys.every((key, i) =>
+        key === other[i] && exactValue(left[key], right[key]));
 }
 
 const payloadOf = row => ({ data: {
@@ -73,7 +88,9 @@ function eligible(row, uid) {
 export function unpackLocalPayrollBundle(row) {
     if (!record(row)) return row;
     if (!own(row, LOCAL_BUNDLE_POOL)) {
-        if (row.kind === TYPE && (hasPackedRef(row.closure) || hasPackedRef(row.employees))) throw invalid();
+        // A lost pool plus altered kind must not leak a storage ref via a
+        // different sync guard. Inspect all fields, not just bundle kinds.
+        if (hasPackedRef(row)) throw invalid();
         return row;
     }
     if (row.kind !== TYPE || !record(row[LOCAL_BUNDLE_POOL])) throw invalid();
@@ -107,5 +124,10 @@ export function packLocalPayrollBundle(row, { enabled = false, ownerUid = null }
     // Measure the physical JSON representation of the payload plus metadata,
     // not the transport envelope or non-JSON routing metadata.
     const stored = { ...payloadOf(candidate), [LOCAL_BUNDLE_POOL]: metadata };
-    return utf8(stored) < utf8(payload) ? candidate : canonical;
+    if (utf8(stored) >= utf8(payload)) return canonical;
+    // Only a newly generated candidate may fall back to the unchanged row.
+    // An already-persisted corrupt record was rejected by the initial decode.
+    try {
+        return exactValue(payload, payloadOf(unpackLocalPayrollBundle(candidate))) ? candidate : canonical;
+    } catch (_) { return canonical; }
 }

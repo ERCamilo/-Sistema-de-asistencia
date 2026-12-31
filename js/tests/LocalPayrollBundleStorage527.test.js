@@ -192,3 +192,31 @@ test('corruption prevents a flush, leaves the durable bundle and never calls clo
     expect(guards.onCloudResult).not.toHaveBeenCalled();
     expect(await physicalRead()).toEqual([physical]);
 });
+
+test('adversarial JSON serialization cannot change real IndexedDB record when packing is enabled', async () => {
+    class HostileArray extends Array {
+        toJSON() { return this.slice(0, 1).map(e => ({ ...e, loans: e.loans.map(l => ({
+            ...l, payments: l.payments.map(p => ({ ...p, amount: 999 }))
+        })) })); }
+    }
+    const { entry } = await save();
+    const custom = { ...entry, key: 'hostile-array', employees: HostileArray.from(entry.employees) };
+    await db.update(outbox, custom);
+    const row = await db.get(outbox, custom.key);
+    expect(row.employees).toHaveLength(44);
+    expect(row.employees[0].loans[0].payments[0].amount).toBe(100);
+    expect((await physicalRead()).find(r => r.key === custom.key)[LOCAL_BUNDLE_POOL]).toBeUndefined();
+});
+
+test('missing pool plus corrupted kind cannot make references cross guard boundary or remove row', async () => {
+    const { entry } = await save();
+    const [physical] = await physicalRead();
+    delete physical[LOCAL_BUNDLE_POOL]; physical.kind = 'entities';
+    await physicalWrite(physical);
+    const guards = { ...bindActualQueue(), saveEntities: jest.fn(async () => {}) };
+    await expect(MainSyncStore.flush(guards)).rejects.toMatchObject({ code: 'local-payroll-bundle-invalid' });
+    expect(guards.saveEntities).not.toHaveBeenCalled();
+    expect(guards.onCloudResult).not.toHaveBeenCalled();
+    expect(await physicalRead()).toEqual([physical]);
+    await expect(db.get(outbox, entry.key)).rejects.toMatchObject({ code: 'local-payroll-bundle-invalid' });
+});
