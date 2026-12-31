@@ -6,7 +6,7 @@ import { createIntegrityRound } from './diagnostics/IntegrityDiagnostics.js';
  */
 
 import { recordSaveTracking, recordIntegrityStartTracking, recordIntegrityTracking, firestoreTracker } from './diagnostics/FirestoreTracking.js';
-import { state, stateManager } from '../core/AppState.js';
+import { state, stateManager, toRaw } from '../core/AppState.js';
 import { buildAttendanceIndex, invalidateEmployeeStats, invalidateAllStats } from '../core/AppState.js';
 import FirebaseService from './FirebaseService.js';
 import { auth } from '../data/firebase.js';
@@ -1156,8 +1156,29 @@ export function flushPendingSave() {
 
 // Some writes must be durable on this device before they are eligible for
 // cloud synchronization. This helper exposes the real local fallback result.
-async function _persistLocalState(options = {}) {
-    if (globalThis._isApplyingRemoteData || isDatasetMutationIsolationInProgress()) return false;
+// Only received duplicate resolutions may deliberately commit their merged
+// local employee/attendance state during the remote echo guard. This path
+// never requests cloud synchronization or consumes an unrelated pending save.
+export async function persistIncomingEmployeeMergeLocally() {
+    if (!state.isDataLoaded || !state.useIndexedDB || _localDataWipeInProgress || isDatasetMutationIsolationInProgress()) {
+        return { localOk: false, cloudRequested: false };
+    }
+    const validDataset = captureOutboxDataset();
+    const epoch = _datasetEpochRef.value;
+    const isCurrent = () => validDataset() && epoch === _datasetEpochRef.value && !isDatasetMutationIsolationInProgress();
+    if (!isCurrent()) return { localOk: false, cloudRequested: false };
+    const raw = stateManager.getState();
+    // Capture the exact live records, not a mutable top-level reference that
+    // could be replaced while IndexedDB opens its transaction.
+    const snapshot = toRaw({ employees:raw.employees, positions:raw.positions, leaders:raw.leaders,
+        attendance:raw.attendance, settings:raw.settings });
+    const localOk = await _persistLocalState({ localOnly: true, requireLocalSuccess: true, skipValidation: true, entityScope:peekEntityScope() }, { snapshot, isCurrent });
+    return { localOk:localOk&&isCurrent(), cloudRequested:false, isCurrent };
+}
+
+async function _persistLocalState(options = {}, incomingEmployeeMerge = null) {
+    if ((!incomingEmployeeMerge && globalThis._isApplyingRemoteData) || isDatasetMutationIsolationInProgress() ||
+        (incomingEmployeeMerge && (!state.useIndexedDB || _localDataWipeInProgress || !incomingEmployeeMerge.isCurrent()))) return false;
 
     let localOk = false;
     if (state.useIndexedDB) {
@@ -1170,8 +1191,8 @@ async function _persistLocalState(options = {}) {
                 await validateDataIntegrity('local-save');
             }
 
-            if (isDatasetMutationIsolationInProgress()) return false;
-            const rawState = stateManager.getState();
+            if (isDatasetMutationIsolationInProgress() || (incomingEmployeeMerge && !incomingEmployeeMerge.isCurrent())) return false;
+            const rawState = incomingEmployeeMerge?.snapshot ?? stateManager.getState();
             _stampDatasetEpoch(options);
             _notifyOrphanWritesSkipped(await indexedDBService.saveState(rawState, options));
             // C01-NEW-1 (b): saveState es awaited — durante esa ventana un
@@ -1198,6 +1219,9 @@ async function _persistLocalState(options = {}) {
             if (error?.code === 'stale-intent' || options.__datasetEpoch < _datasetEpochRef.value
                 || (options.__dailyIntent && !options.__dailyIntent.valid())
                 || (options.__loanIntent && !options.__loanIntent.valid())) return false;
+            // Never authorize a destructive duplicate purge from a fallback
+            // copy: startup prefers IndexedDB, so the master must be there.
+            if (incomingEmployeeMerge) return false;
             // Al reabrir se prefiere IndexedDB. Una copia secundaria no confirma el commit.
             if (options.__dailyIntent || options.__loanIntent) {
                 NotificationSystem.error('No se pudo confirmar el guardado. Conserva la edición y vuelve a intentar.');

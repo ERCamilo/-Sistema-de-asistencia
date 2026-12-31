@@ -55,7 +55,7 @@ export function prepareLoanEmployees(employees = [], payPeriod = null) {
         const grouped = new Set();
         for (const { loan, sources } of consolidationUndoOrder(emp)) {
             const nested = grouped.has(loan);
-            if (nested || consolidationReviewReason(loan)) {
+            if (nested || consolidationReviewReason(loan, emp.loans)) {
                 if (!nested) reviewCount++;
                 for (const source of sources) {
                     if (String(source.consolidatedIntoLoanId) === String(loan.id)) grouped.add(source);

@@ -1,3 +1,6 @@
+import { copyProofTree, findVerifiedRestoreReceipt, splitStateDigest } from './LoanConsolidationProof.js';
+import { applyValidatedRestore, receiptLedgerValid } from './LoanConsolidationRestoreCore.js';
+
 /**
  * Payment representation can move from a consolidated loan to its sources.
  * This index resolves exact employee/loan/payment identity, never amount/date
@@ -146,6 +149,7 @@ function allocationInputs(loan, current) {
     const copy = { ...loan };
     delete copy.updatedAt;
     delete copy.consolidationRestored;
+    delete copy.consolidationRestoreHistory;
     if (!copy.consolidationUndone) delete copy.consolidationUndone;
     for (const field of ['payments', 'refinancings']) {
         copy[field] = (loan[field] || []).filter(item => !retired(item)).map(item => {
@@ -171,17 +175,144 @@ function allocationInputs(loan, current) {
     return copy;
 }
 
-function compatibleSplits(loan, other, current, opposite) {
+/**
+ * A nested stale split may predate the child restores that preceded the
+ * outer restore. Reproduce those actual, independently verified child
+ * transitions on a detached copy. Only an exact match of the observed parent
+ * receipt authorizes the exception. Never promote an asserted hash from a
+ * saved split, and never replay on the live employee.
+ */
+function verifiedReceipt(stale, staleLoans, restoredRoot, peerLoans, employee, before = Infinity, depth = 0) {
+    if (depth >= 10) return null;
+    return findVerifiedRestoreReceipt(stale, staleLoans, restoredRoot, employee, before, receipt => {
+        try {
+            const projected = copyProofTree(stale, staleLoans, employee);
+            if (!projected) return null;
+            const loans = new Map(projected.loans.map(loan => [id(loan.id), loan]));
+            const root = loans.get(id(stale.id));
+            const nested = [], visited = new Set();
+            function visit(loan) {
+                const key = id(loan?.id);
+                if (!key || visited.has(key)) throw new Error('Linaje inválido');
+                visited.add(key);
+                for (const sourceId of loan.consolidatedFromLoanIds || []) visit(loans.get(id(sourceId)));
+                if (loan !== root && Array.isArray(loan.consolidationUndone?.sourceIds)) nested.push(loan);
+            }
+            visit(root);
+            if (!nested.length) return null;
+            for (const child of nested) {
+                const peer = peerLoans.get(id(child.id));
+                const observed = peer?.consolidationUndone?.sourceIds
+                    ? peer.consolidationUndone.snapshot?.find(item => id(item.id) === id(child.id)) : peer;
+                const verified = verifiedReceipt(child, loans, observed, peerLoans, projected, receipt.at, depth + 1);
+                if (!verified) return null;
+                applyValidatedRestore(projected, child, { at: verified.at, by: verified.by });
+            }
+            if (!receiptLedgerValid(projected, root)) return null;
+            return splitStateDigest(root, loans, projected);
+        } catch { return null; }
+    }, () => {
+        // The hash is not a signature. It cannot override the financial
+        // restoration guard or authorize an independently edited source.
+        try {
+            return receiptLedgerValid({ ...employee, loans: [...staleLoans.values()] }, stale);
+        } catch { return false; }
+    });
+}
+
+/**
+ * Receipt evidence proves that the earlier representation was observed, not
+ * that its records will lose a subsequent last-write-wins merge. The actual
+ * EmployeeMerge selects a winner for the loan and separately for each nested
+ * record, with local winning equal clocks. Refuse a receipt exception unless
+ * every differing affected row is guaranteed to select the later side in
+ * both merge directions, even after a device clock rollback.
+ */
+const NESTED_LOAN_ROWS = ['payments', 'installments', 'refinancings', 'edits'];
+function sameStored(left, right, depth = 0) {
+    if (left === right) return true;
+    if (depth > 128 || !left || !right || typeof left !== 'object' || typeof right !== 'object' ||
+        Array.isArray(left) !== Array.isArray(right)) return false;
+    if (Array.isArray(left)) return left.length === right.length &&
+        left.every((value, i) => sameStored(value, right[i], depth + 1));
+    const plain = value => Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null;
+    if (!plain(left) || !plain(right)) return false;
+    const keys = Object.keys(left).filter(key => left[key] !== undefined).sort();
+    const peerKeys = Object.keys(right).filter(key => right[key] !== undefined).sort();
+    return keys.length === peerKeys.length && keys.every((key, i) => key === peerKeys[i] &&
+        sameStored(left[key], right[key], depth + 1));
+}
+function strictlyLaterWinner(later, stale) {
+    // Match EmployeeMerge's timestamp policy but reject non-finite clocks.
+    const next = later?.updatedAt, before = stale?.updatedAt;
+    return Number.isFinite(next) && (typeof before !== 'number' || (Number.isFinite(before) && next > before));
+}
+function nestedRowsWin(staleRows, laterRows) {
+    const old = staleRows ?? [], next = laterRows ?? [];
+    if (!Array.isArray(old) || !Array.isArray(next)) return false;
+    const index = rows => {
+        const map = new Map();
+        for (const row of rows) {
+            if (!row || typeof row !== 'object' || !id(row.id).trim()) return null;
+            const key = id(row.id);
+            if (map.has(key)) return null;
+            map.set(key, row);
+        }
+        return map;
+    };
+    const a = index(old), b = index(next);
+    if (!a || !b) return false;
+    // Missing/duplicate IDs remain handled by the ordinary legacy merge,
+    // but cannot authorize a receipt exception with ambiguous row identity.
+    for (const [key, before] of a) {
+        const after = b.get(key);
+        // Union by ID would reintroduce an absent stale row. A receipt is not
+        // a deletion marker and cannot authorize removing/adding it silently.
+        if (!after || (!sameStored(before, after) && !strictlyLaterWinner(after, before))) return false;
+    }
+    // The actual union preserves the first input's order and appends missing
+    // IDs. Require the stale sequence to be a prefix of the intended one;
+    // otherwise merge direction could change allocation order for tied dates.
+    const keys = [...b.keys()];
+    return [...a.keys()].every((key, i) => key === keys[i]);
+}
+function laterRepresentationWins(staleRoot, staleLoans, laterLoans, staleEmployee, laterEmployee) {
+    try {
+        const seen = new Set();
+        // EmployeeMerge unions loan tombstones before filtering. A receipt
+        // does not authenticate a deletion; never certify a group if either
+        // snapshot claims one of its loans is deleted.
+        const dead = new Set([staleEmployee, laterEmployee].flatMap(employee =>
+            Array.isArray(employee?.deletedItemIds?.loans) ? employee.deletedItemIds.loans.map(value => id(value).trim()) : []));
+        const scalar = loan => Object.fromEntries(Object.entries(loan).filter(([key]) => !NESTED_LOAN_ROWS.includes(key)));
+        function visit(stale) {
+            const key = id(stale?.id), later = laterLoans.get(key);
+            if (!key || seen.has(key) || dead.has(key.trim()) || !later || seen.size >= 100) return false;
+            seen.add(key);
+            if (!sameStored(scalar(stale), scalar(later)) && !strictlyLaterWinner(later, stale)) return false;
+            if (NESTED_LOAN_ROWS.some(field => !nestedRowsWin(stale[field], later[field]))) return false;
+            const configured = stale.consolidatedFromLoanIds || [];
+            if (!Array.isArray(configured) || !sameStored(configured, later.consolidatedFromLoanIds || [])) return false;
+            return configured.every(source => visit(staleLoans.get(id(source))));
+        }
+        return visit(staleRoot);
+    } catch { return false; }
+}
+
+function compatibleSplits(loan, other, current, opposite, employee, peerEmployee) {
     const first = loan.consolidationUndone, second = other.consolidationUndone;
-    if (first.at > second.at) return compatibleSplits(other, loan, opposite, current);
+    if (first.at > second.at) return compatibleSplits(other, loan, opposite, current, peerEmployee, employee);
     const saved = first.snapshot.map(l => allocationInputs(l, current.get(id(l.id))));
     const byId = new Map(second.snapshot.map(l => [id(l.id), allocationInputs(l, opposite.get(id(l.id)))]));
     if (byId.size !== saved.length) return false;
-    const receipt = second.snapshot.find(l => id(l.id) === id(loan.id))?.consolidationRestored;
+    if (matchesSavedLoans(byId, saved)) return true;
+    const restoredRoot = second.snapshot.find(l => id(l.id) === id(loan.id));
+    const receipt = id(employee.projectId) === id(peerEmployee.projectId)
+        ? verifiedReceipt(loan, current, restoredRoot, opposite, employee, second.at) : null;
     // Only an untouched earlier split can accept new movements following
     // a proven restoration of that particular split. All old inputs must match.
-    if (receipt && receipt.undoAt === first.at && receipt.at > first.at && second.at > receipt.at &&
-        saved.every(l => current.get(id(l.id))?.updatedAt === first.at)) {
+    if (receipt) {
+        if (!laterRepresentationWins(loan, current, opposite, employee, peerEmployee)) return false;
         const prior = saved.find(l => id(l.id) === id(loan.id));
         const next = byId.get(id(loan.id));
         if (!prior || !next) return false;
@@ -221,8 +352,27 @@ function hasUnsharedActivity(loan, baseline, convertedFrom) {
 }
 
 function checkSplitLoans(opened, closed, unchanged, conflict) {
-    const index = loans => new Map(list(loans).map(loan => [id(loan.id), loan]));
-    const current = index(opened.loans), opposite = index(closed.loans);
+    const index = loans => {
+        const result = new Map(), duplicated = new Set();
+        for (const loan of list(loans)) {
+            const key = id(loan.id);
+            if (key && result.has(key)) duplicated.add(key);
+            result.set(key, loan);
+        }
+        return { result, duplicated };
+    };
+    const a = index(opened.loans), b = index(closed.loans);
+    const current = a.result, opposite = b.result;
+    const ambiguousTree = (root, loans, duplicated, seen = new Set()) => {
+        const key = id(root?.id);
+        if (!key || seen.has(key) || duplicated.has(key)) return true;
+        seen.add(key);
+        const ids = root.consolidatedFromLoanIds || [];
+        return Array.isArray(ids) && ids.some(source => {
+            const src = loans.get(id(source));
+            return !src || ambiguousTree(src, loans, duplicated, seen);
+        });
+    };
     for (const loan of current.values()) {
         const undo = loan.consolidationUndone;
         const other = opposite.get(id(loan.id));
@@ -237,13 +387,15 @@ function checkSplitLoans(opened, closed, unchanged, conflict) {
             }
         }
         if (!Array.isArray(undo?.sourceIds)) continue;
+        if ((a.duplicated.size || b.duplicated.size) &&
+            (ambiguousTree(loan, current, a.duplicated) || ambiguousTree(other, opposite, b.duplicated))) conflict({ employee: opened });
         if (other.consolidationUndone?.sourceIds) {
             // Deterministic part IDs are only comparable when the devices
             // allocated the same original ledger. An earlier payment can
             // move part of a later one to a different source loan.
             const peerSnapshot = other.consolidationUndone.snapshot;
             if (Array.isArray(undo.snapshot) && Array.isArray(peerSnapshot) &&
-                !compatibleSplits(loan, other, current, opposite)) conflict({ employee: opened });
+                !compatibleSplits(loan, other, current, opposite, opened, closed)) conflict({ employee: opened });
             // Both saw the split, but one device may have rolled its sources
             // into a new principal while the other changed the underlying debt.
             for (const sourceId of undo.sourceIds) {
@@ -277,12 +429,14 @@ function checkSplitLoans(opened, closed, unchanged, conflict) {
             continue;
         }
         const saved = undo.snapshot?.find(item => id(item.id) === id(loan.id));
-        const receipt = other.consolidationRestored;
-        const restored = receipt && receipt.undoAt === undo.at && receipt.at > undo.at &&
+        const receipt = id(opened.projectId) === id(closed.projectId)
+            ? verifiedReceipt(loan, current, other, opposite, opened) : null;
+        const restored = receipt &&
             undo.sourceIds.every(sourceId => {
                 const src = opposite.get(id(sourceId));
                 return src && id(src.consolidatedIntoLoanId) === id(loan.id) && src.updatedAt >= receipt.at;
             });
+        if (receipt && (!restored || !laterRepresentationWins(loan, current, opposite, opened, closed))) conflict({ employee: opened });
         if (!restored && (!(loan.updatedAt > other.updatedAt) || hasUnsharedActivity(other, saved))) conflict({ employee: opened });
         for (const sourceId of undo.sourceIds) {
             const source = current.get(id(sourceId)), original = opposite.get(id(sourceId));
@@ -310,6 +464,25 @@ export function assertNoConcurrentPayrollConversion(server, local) {
         error.employeeId = id(entry.employee.id);
         throw error;
     };
+    // Older clients could hard-delete a structurally voided root while
+    // another device restored the same consolidation. EmployeeMerge unions
+    // loan tombstones irrespective of per-row clocks; detect the claim before
+    // it can erase the active/restored root or its structural lineage.
+    const deadConsolidations = new Set([server, local].flatMap(employee =>
+        Array.isArray(employee?.deletedItemIds?.loans)
+            ? employee.deletedItemIds.loans.map(value => id(value).trim()).filter(Boolean) : []));
+    for (const employee of [server, local]) {
+        const protectedRoot = list(employee?.loans).find(loan => {
+            const structuralSources = Array.isArray(loan.consolidationUndone?.sourceIds) ? loan.consolidationUndone.sourceIds : null;
+            const configuredSources = Array.isArray(loan.consolidatedFromLoanIds) ? loan.consolidatedFromLoanIds : [];
+            const protectedGroup = !!structuralSources || (loan.status !== 'written-off' &&
+                (configuredSources.length > 0 || Boolean(loan.consolidationRestored)));
+            return protectedGroup && [loan.id, ...configuredSources, ...(structuralSources || [])]
+                .some(value => deadConsolidations.has(id(value).trim()));
+        });
+        if (protectedRoot) conflict({ employee },
+            'Conflicto de consolidaciones: una copia eliminó una consolidación que conserva préstamos o abonos vinculados. No se reemplazaron los datos.');
+    }
     const unchanged = new Set();
     checkSplitLoans(server, local, unchanged, conflict);
     checkSplitLoans(local, server, unchanged, conflict);

@@ -1,6 +1,16 @@
 {
-  "version": "1.7.259",
+  "version": "1.7.261",
   "changelog": [
+    {
+      "version": "1.7.261",
+      "date": "2026-12-31",
+      "title": "Consolidaciones y abonos más seguros",
+      "items": [
+        "Antes de unir fichas recibidas se comprueban los conflictos financieros, para no ocultar préstamos que aún no se han guardado en el empleado principal.",
+        "Al sincronizar separaciones y restauraciones de préstamos se comprueba la evidencia de los movimientos y se impide aceptar abonos incompatibles de otros equipos.",
+        "Cuando falta un préstamo de origen o se repite su identificador, la consolidación queda pendiente de revisión sin cambiar el saldo."
+      ]
+    },
     {
       "version": "1.7.259",
       "date": "2026-12-31",
@@ -913,14 +923,6 @@
         "Sigue la descarga y la instalación con animaciones y un conteo cuando está disponible.",
         "Al abrir la versión nueva, una confirmación animada te devuelve a tu trabajo.",
         "Los reintentos y la reparación conservan tus datos, fotos y comprobantes."
-      ]
-    },
-    {
-      "version": "1.7.119",
-      "date": "2026-10-30",
-      "title": "La dirección de tu aplicación",
-      "items": [
-        "Consulta la dirección actual y el origen de conexión de SA en Ajustes → General, también desde la app instalada."
       ]
     }
   ]
