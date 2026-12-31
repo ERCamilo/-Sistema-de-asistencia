@@ -566,7 +566,7 @@ self.SW_PRECACHE_MANIFEST = [
     "./js/modules/ui/modals/SaConnectionsView.js",
     "./js/modules/ui/modals/SaPublicationModal.js",
     "./js/modules/ui/navigation/BottomNav.js",
-    "./js/modules/ui/navigation/SidebarNav.js",
+    "./js/modules/ui/navigation/DesktopNav.js",
     "./js/modules/ui/onboarding/OnboardingActions.js",
     "./js/modules/ui/onboarding/OnboardingApply.js",
     "./js/modules/ui/onboarding/OnboardingCore.js",

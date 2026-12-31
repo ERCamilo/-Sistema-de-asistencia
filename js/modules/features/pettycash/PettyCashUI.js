@@ -16,7 +16,8 @@ import { getProjectReconciliationSnapshot } from '../projects/ProjectReconciliat
  * La migración a stores propios de IndexedDB (opción A) queda para después.
  */
 
-import { state } from '../../core/AppState.js';
+import { state, stateManager } from '../../core/AppState.js';
+import { saveApplicationData } from '../../services/PersistenceService.js';
 import icons from '../../ui/IconSystem.js';
 import { Modal } from '../../components/Modal.js';
 import { html } from '../../utils/SafeHtml.js';
@@ -31,7 +32,7 @@ import {
 } from './PettyCashCalc.js';
 import { PettyCashRepository } from '../../services/PettyCashRepository.js';
 import { cameraItemData } from './PettyCashCameraData.js';
-import { cameraProfile, receiptCameraEnabled } from './PettyCashCameraProfile.js';
+import { cameraProfile, receiptCameraEnabled, receiptCameraConfirmEnabled } from './PettyCashCameraProfile.js';
 import { PettyCashLiveSyncCoordinator, createPettyCashLiveSyncCoordinator } from '../../services/PettyCashLiveSyncCoordinator.js';
 import { createPettyCashLiveSync } from '../../services/PettyCashLiveSync.js';
 import { indexedDBService } from '../../services/IndexedDBService.js';
@@ -54,7 +55,7 @@ import {
 } from './PettyCashReceiptOCR.js';
 import { createReceiptQueueProcessor } from './PettyCashReceiptProcessor.js';
 import { createCameraDiagnostics } from './PettyCashCameraDiagnostics.js';
-import { receiptReviewState, checkReceipt, fixesFor } from './PettyCashReceiptChecks.js';
+import { receiptReviewState, checkReceipt, fixesFor, parseMoneyInput } from './PettyCashReceiptChecks.js';
 import { isMissingReceipt, movementReviewState, reviewFilterCounts, needsAttention } from './PettyCashReceiptReview.js';
 import { receiptFileName, downloadReceipt, shareReceipt } from './PettyCashReceiptShare.js';
 import { isValidBox } from './PettyCashBoxMath.js';
@@ -721,6 +722,20 @@ function receiptCamera(createReceiptCamera) {
         profile: () => cameraProfile(state.settings),
         autoCrop: () => state.settings?.receiptAutoCrop === true,
         straighten: () => state.settings?.receiptStraighten === true,
+        confirmBeforeSend: () => receiptCameraConfirmEnabled(state.settings),
+        onConfirmChange: (next) => {
+            try {
+                stateManager.batchSetState(() => {
+                    if (!state.settings) state.settings = {};
+                    state.settings.receiptCameraConfirm = !!next;
+                    state.settings.updatedAt = Date.now();
+                    state.settings._isDirty = true;
+                });
+                Promise.resolve(saveApplicationData?.()).catch((error) => console.warn('camera confirm save', error));
+            } catch (error) {
+                console.warn('camera confirm change', error);
+            }
+        },
         onFix: (id, fix) => applyReceiptFix(id, fix),
         onRescan: (id) => rereadReceipt(id),
         diag: cameraDiagnostics(),
@@ -1461,7 +1476,7 @@ export function PettyCashTab() {
         const period = proj ? currentPeriod() : null;
         const inner = period
             ? _periodPanel(period, top)
-            : `${top}${proj ? '<div style="color:#64748b;padding:20px 0;">Selecciona o crea un periodo de caja.</div>' : _emptyProjects(obra)}`;
+            : `${top}${proj ? '<div class="pcn-empty" data-pcn-empty style="display:flex;flex-direction:column;align-items:center;gap:12px;padding:28px 16px;border:1px dashed #2a3a56;border-radius:14px;color:#a4b1c7;text-align:center;"><div>Selecciona o crea un periodo de caja para empezar a registrar movimientos.</div><button type="button" style="min-height:44px;padding:0 20px;border:0;border-radius:12px;background:#06b6d4;color:#081a24;font-family:inherit;font-size:.9rem;font-weight:700;cursor:pointer;" data-app-fn="pcNewPeriod">+ Crear periodo</button></div>' : _emptyProjects(obra)}`;
         return `<div class="pc-wrap" style="max-width:1280px;margin:0 auto;padding:16px;color:#e2e8f0;">${inner}</div>`;
     }
     return `
@@ -1624,14 +1639,17 @@ function _compactTopbar(d, obra, proj) {
         ? `<button type="button" class="pcn-link" data-app-fn="pcToggleAllObras" data-petty-obra-filter>${d.showAllObras
             ? `Ver solo las cajas de ${esc(obraName(obra.obraId))}`
             : `Ver cajas de todas las obras (${view.hiddenCount} más)`}</button>` : '';
-    const iconBtn = (fn, title, icon) => `<button type="button" class="pcn-icon-btn pcn-icon-btn--sm" data-app-fn="${fn}" title="${title}" aria-label="${title}">${icon}</button>`;
+    const iconBtn = (fn, title, svg) => `<button type="button" class="pcn-icon-btn pcn-icon-btn--sm" data-app-fn="${fn}" title="${title}" aria-label="${title}">${svg}</button>`;
+    const svgEdit = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+    const svgFiscal = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M8 7h8M8 11h8M8 15h5"/></svg>';
+    const svgTrash = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>';
     return `<div class="pcn-topbar" data-pcn-topbar>
         <select class="pcn-select" data-ui-change="pcSelectProject" aria-label="Caja chica">
             <option value="">— Selecciona un proyecto —</option>${projectOptions}
         </select>
         ${proj ? `<select class="pcn-select pcn-select--period" data-pcn-period data-ui-change="pcSelectPeriod" aria-label="Periodo">${periodOptions}</select>
         <button type="button" class="pcn-link" data-app-fn="pcNewPeriod">+ Periodo</button>
-        ${iconBtn('pcEditProject', 'Renombrar proyecto', '✏️')}${iconBtn('pcEditProjectFiscal', 'Datos fiscales del proyecto', '🧾')}${iconBtn('pcDeleteProject', 'Eliminar proyecto', '🗑️')}` : ''}
+        ${iconBtn('pcEditProject', 'Renombrar proyecto', svgEdit)}${iconBtn('pcEditProjectFiscal', 'Datos fiscales del proyecto', svgFiscal)}${iconBtn('pcDeleteProject', 'Eliminar proyecto', svgTrash)}` : ''}
         <button type="button" class="pcn-link" data-app-fn="pcNewProject">+ Proyecto</button>
         ${scopeLink}
         ${_officialLinkDiagnostic(d, proj)}
@@ -1847,22 +1865,24 @@ function attentionQueueIds(period) {
 }
 
 function _periodHeaderHTML(period, cerrada) {
+    const svgEdit = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+    const svgTrash = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>';
     return `<div class="pcn-period-head" style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:8px;">
         <div>
-            <div style="font-weight:700;font-size:1.05rem;display:flex;align-items:center;gap:8px;">
-                ${esc(period.label)} ${cerrada ? '<span style="font-size:.7rem;color:#fbbf24;">🔒 cerrada</span>' : ''}
-                <button type="button" data-app-fn="pcEditPeriod" title="Editar nombre / fechas" style="background:transparent;border:none;color:#64748b;cursor:pointer;font-size:.85rem;">✏️</button>
-                <button type="button" data-app-fn="pcDeletePeriod" title="Eliminar periodo" style="background:transparent;border:none;color:#64748b;cursor:pointer;font-size:.85rem;">🗑️</button>
+            <div style="font-weight:700;font-size:1.05rem;display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
+                <span>${esc(period.label)}</span> ${cerrada ? '<span style="font-size:.75rem;color:#fbbf24;margin-left:4px;">Cerrada</span>' : ''}
+                <button type="button" data-app-fn="pcEditPeriod" title="Editar nombre / fechas" aria-label="Editar nombre y fechas del periodo" style="min-width:44px;min-height:44px;display:inline-flex;align-items:center;justify-content:center;background:transparent;border:none;color:#94a3b8;cursor:pointer;border-radius:8px;">${svgEdit}</button>
+                <button type="button" data-app-fn="pcDeletePeriod" title="Eliminar periodo" aria-label="Eliminar periodo" style="min-width:44px;min-height:44px;display:inline-flex;align-items:center;justify-content:center;background:transparent;border:none;color:#94a3b8;cursor:pointer;border-radius:8px;">${svgTrash}</button>
             </div>
-            <div style="font-size:.72rem;color:#64748b;margin-top:4px;">📅 Apertura: ${esc(formatPettyCashDate(period.openingDate))} · Cierre: ${esc(formatPettyCashDate(period.closingDate))}</div>
+            <div style="font-size:.75rem;color:#94a3b8;margin-top:2px;">Apertura: ${esc(formatPettyCashDate(period.openingDate))} · Cierre: ${esc(formatPettyCashDate(period.closingDate))}</div>
         </div>
     </div>`;
 }
 
 function _periodFooterHTML(cerrada) {
     return `<div style="margin-top:14px;display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;">
-        <button type="button" data-app-fn="pcExportExcel" style="background:#1e293b;border:1px solid #334155;color:#cbd5e1;border-radius:8px;padding:7px 12px;cursor:pointer;font-size:.85rem;">⬇️ Excel</button>
-        ${cerrada ? '' : '<button type="button" data-app-fn="pcClosePeriod" style="background:transparent;border:1px solid #475569;color:#cbd5e1;border-radius:8px;padding:7px 12px;cursor:pointer;font-size:.85rem;">🔒 Cerrar periodo</button>'}
+        <button type="button" data-app-fn="pcExportExcel" style="min-height:44px;background:#1e293b;border:1px solid #334155;color:#e2e8f0;border-radius:10px;padding:0 14px;cursor:pointer;font-size:.85rem;font-weight:600;">Excel</button>
+        ${cerrada ? '' : '<button type="button" data-app-fn="pcClosePeriod" style="min-height:44px;background:transparent;border:1px solid #475569;color:#e2e8f0;border-radius:10px;padding:0 14px;cursor:pointer;font-size:.85rem;font-weight:600;">Cerrar periodo</button>'}
     </div>`;
 }
 
@@ -2013,11 +2033,13 @@ function releaseEditorSource() {
     const d = pc();
     if (d._editSource?.objectUrl) { try { URL.revokeObjectURL(d._editSource.url); } catch { /* noop */ } }
     d._editSource = undefined;
+    d._editSourceError = null;
 }
 /** Foto del gasto para el editor: copia local, respaldo en la nube o vista previa. */
 async function loadEditorSource(movId) {
     const d = pc();
     let source = null;
+    let sourceError = null;
     try {
         const rec = await Promise.resolve(indexedDBService.getReceipt(movId)).catch(() => null);
         const mime = rec?.originalType || rec?.originalBlob?.type || null;
@@ -2028,13 +2050,28 @@ async function loadEditorSource(movId) {
                 const idToken = await auth.currentUser.getIdToken();
                 const remote = await lookupReceiptBackup({ url: APP_CONFIG.RECEIPT_UPLOAD_URL, idToken, txId: movId });
                 if (remote.signedUrl) source = { url: remote.signedUrl, mime: remote.receipt?.mime_type || mime, preview: rec?.previewDataUrl || null };
-            } catch { /* sin red: se usa la vista previa */ }
+                else sourceError = 'not-found';
+            } catch (err) {
+                const msg = String(err?.message || err || '');
+                const status = Number(err?.status || 0);
+                if (status === 401 || /INVALID_FIREBASE_TOKEN|MISSING_ID_TOKEN/i.test(msg)) sourceError = 'unauthorized';
+                else if (status === 404 || /RECEIPT_NOT_FOUND|RECEIPT_DELETED/i.test(msg)) sourceError = 'not-found';
+                else sourceError = 'network';
+                console.warn('[PettyCash] loadEditorSource backup lookup failed:', movId, sourceError, msg);
+            }
+        } else if (!auth?.currentUser) {
+            sourceError = 'no-session';
         }
         if (!source && (rec?.dataUrl || rec?.previewDataUrl)) {
             // Con la miniatura (480 px) la foto se ve borrosa: se avisa en lugar de dejar que parezca un fallo.
             source = { url: rec.dataUrl || rec.previewDataUrl, mime: 'image/jpeg', preview: rec.previewDataUrl || null, reduced: !rec.dataUrl };
+            sourceError = null;
         }
-    } catch { source = null; }
+    } catch (err) {
+        source = null;
+        sourceError = 'network';
+        console.warn('[PettyCash] loadEditorSource failed:', movId, err);
+    }
     if (d.editMov !== movId) {
         if (source?.objectUrl) { try { URL.revokeObjectURL(source.url); } catch { /* noop */ } }
         return;
@@ -2045,6 +2082,7 @@ async function loadEditorSource(movId) {
         return;
     }
     d._editSource = source;
+    d._editSourceError = source ? null : sourceError;
     repaintEditor();
 }
 /** Abre el editor de un gasto: pantalla en su estado inicial y la foto cargándose. */
@@ -2092,6 +2130,7 @@ function _newMovementEditor(mov, cerrada) {
         context: editorContext(mov),
         ui: editorUi(),
         source: editorPhotoSource(d),
+        sourceError: d._editSourceError || null,
         showConfidence: state.settings?.pettyCashReadConfidence === true,
         rescan: { busy: !!d._rescanStatus, result: d._rescanResult || null },
         queue: (() => {
@@ -2160,7 +2199,7 @@ function _movementEditForm(mov, cerrada) {
 
 function _movementSearchControl(query, missing = null) {
     return `<div class="pc-search-bar"><div style="position:relative;margin:0 0 10px;">
-        <span aria-hidden="true" style="position:absolute;left:11px;top:50%;transform:translateY(-50%);color:#64748b;display:flex;pointer-events:none;">
+        <span aria-hidden="true" style="position:absolute;left:11px;top:50%;transform:translateY(-50%);color:#94a3b8;display:flex;pointer-events:none;">
             ${icons.get('search', { size: 17 })}
         </span>
         <input type="search" value="${esc(query)}"
@@ -2188,12 +2227,12 @@ function _movementSortControls(d, count, totalCount = count) {
         ? 'M12 4v14m0 0 5-5m-5 5-5-5'
         : 'M12 20V6m0 0 5 5m-5-5-5 5';
     return `<div style="display:flex;align-items:flex-end;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:0 0 10px;">
-        <div style="font-size:.72rem;color:#64748b;font-variant-numeric:tabular-nums;">${count === totalCount ? count : `${count} de ${totalCount}`} registro${totalCount === 1 ? '' : 's'}</div>
+        <div style="font-size:.75rem;color:#94a3b8;font-variant-numeric:tabular-nums;">${count === totalCount ? count : `${count} de ${totalCount}`} registro${totalCount === 1 ? '' : 's'}</div>
         <div style="display:flex;align-items:flex-end;gap:8px;flex:1;justify-content:flex-end;min-width:min(100%,280px);">
-            <label style="display:flex;flex-direction:column;gap:4px;flex:1;max-width:220px;font-size:.62rem;font-weight:800;letter-spacing:.05em;color:#64748b;">
+            <label style="display:flex;flex-direction:column;gap:4px;flex:1;max-width:220px;font-size:.72rem;font-weight:700;letter-spacing:.05em;color:#94a3b8;">
                 ORDENAR
                 <select aria-label="Ordenar registros" data-ui-change="pcSetMovementSort"
-                    style="width:100%;min-height:38px;background:#263244;color:#f8fafc;border:1px solid #475569;border-radius:8px;padding:7px 30px 7px 10px;font-size:.78rem;font-weight:700;">
+                    style="width:100%;min-height:44px;background:#263244;color:#f8fafc;border:1px solid #475569;border-radius:8px;padding:7px 30px 7px 10px;font-size:.82rem;font-weight:700;">
                     <option value="recordNumber" ${sort.field === 'recordNumber' ? 'selected' : ''}>Número de registro</option>
                     <option value="invoiceDate" ${sort.field === 'invoiceDate' ? 'selected' : ''}>Fecha de factura</option>
                     <option value="amount" ${sort.field === 'amount' ? 'selected' : ''}>Monto</option>
@@ -2201,7 +2240,7 @@ function _movementSortControls(d, count, totalCount = count) {
             </label>
             <button type="button" data-app-fn="pcToggleMovementSortDirection"
                 aria-label="Cambiar dirección del orden" title="Cambiar dirección del orden"
-                style="min-height:38px;background:#06b6d4;color:#06202a;border:none;border-radius:8px;padding:7px 11px;display:inline-flex;align-items:center;justify-content:center;gap:6px;font-size:.72rem;font-weight:850;white-space:nowrap;cursor:pointer;">
+                style="min-height:44px;background:#06b6d4;color:#06202a;border:none;border-radius:8px;padding:7px 12px;display:inline-flex;align-items:center;justify-content:center;gap:6px;font-size:.75rem;font-weight:850;white-space:nowrap;cursor:pointer;">
                 <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="${arrowPath}"/></svg>
                 ${directionLabel}
             </button>
@@ -2363,8 +2402,8 @@ export async function savePettyCashMovementDraft(form, fields, { periodId = null
     const existing = voiceRequestId && d.movements.find(item => item.voiceRequestId === voiceRequestId);
     if (existing) return existing;
     if (!form) throw Error('No hay un borrador de gasto.');
-    const amount = parseFloat(fields.amount);
-    if (!Number.isFinite(amount) || amount <= 0) throw Error('Ingresa un monto válido mayor que 0.');
+    const amount = parseMoneyInput(fields.amount);
+    if (amount === null) throw Error('Ingresa un monto válido mayor que 0.');
     const photo = form.photoDataUrl || null;
     const hasLocalOriginal = !!form.receiptStoredLocally;
     const now = Date.now();
@@ -2475,6 +2514,24 @@ export async function savePettyCashMovementDraft(form, fields, { periodId = null
 }
 
 export function registerPettyCashGlobals() {
+    if (!window.__pcEscBound && typeof document !== 'undefined') {
+        window.__pcEscBound = true;
+        document.addEventListener('keydown', (e) => {
+            if (e.key !== 'Escape') return;
+            if (!pc()?.editMov) return;
+            if (document.querySelector('[data-pcam], .modal-overlay, .modal-backdrop, [role="dialog"]:not([data-pcn-side])')) return;
+            e.preventDefault();
+            window.pcCancelMovementEdit?.();
+        });
+    }
+    window.pcRetryEditorPhoto = () => {
+        const d = pc();
+        if (!d.editMov) return;
+        d._editSource = undefined;
+        d._editSourceError = null;
+        repaintEditor();
+        loadEditorSource(d.editMov);
+    };
     window.startPettyCashSync = startPettyCashSync;
     window.activatePettyCashSync = activatePettyCashSync;
     window.schedulePettyCashIdleStop = schedulePettyCashIdleStop;
@@ -2742,9 +2799,15 @@ export function registerPettyCashGlobals() {
         if (!period) return;
         const label = document.getElementById('pc-per-label')?.value?.trim();
         if (!label) { Modal.alert({ title: 'Nombre requerido', message: 'El nombre del periodo no puede estar vacío.' }); return; }
+        const openingDate = document.getElementById('pc-per-open')?.value || period.openingDate || today();
+        const closingDate = document.getElementById('pc-per-close')?.value || null;
+        if (closingDate && openingDate && closingDate < openingDate) {
+            Modal.alert({ title: 'Fechas inválidas', message: 'La fecha de cierre no puede ser anterior a la fecha de apertura.' });
+            return;
+        }
         period.label = label;
-        period.openingDate = document.getElementById('pc-per-open')?.value || period.openingDate || today();
-        period.closingDate = document.getElementById('pc-per-close')?.value || null;
+        period.openingDate = openingDate;
+        period.closingDate = closingDate;
         period.updatedAt = Date.now();
         pc().periodForm = null;
         persist(); savePeriod(period, 'Periodo actualizado'); window.render?.();
@@ -2791,8 +2854,9 @@ export function registerPettyCashGlobals() {
     };
 
     window.pcSaveMovement = async () => {
-        const form = pc().form;
-        if (!currentPeriod() || !form) return;
+        const d = pc();
+        const form = d.form;
+        if (!currentPeriod() || !form || d._savingForm) return;
         const fields = {
             amount: document.getElementById('pc-amount')?.value,
             date: document.getElementById('pc-date')?.value,
@@ -2801,8 +2865,10 @@ export function registerPettyCashGlobals() {
             category: document.getElementById('pc-cat')?.value,
             hasReceipt: document.getElementById('pc-receipt')?.checked
         };
+        d._savingForm = true;
         try { return await savePettyCashMovementDraft(form, fields); }
         catch (error) { Modal.alert({ title: 'Gasto', message: error.message }); }
+        finally { d._savingForm = false; }
     };
 
     window.pcOpenMovement = (movId) => {
@@ -2834,11 +2900,48 @@ export function registerPettyCashGlobals() {
             .catch((error) => console.warn('petty cash history load', error));
         window.render?.();
     };
-    window.pcCancelMovementEdit = () => {
-        pc().editMov = null;
-        pc()._editPhoto = null;
-        pc()._editPhotoCapture = null;
-        pc()._rescanStatus = null;
+    window.pcCancelMovementEdit = async (force = false) => {
+        const d = pc();
+        if (!force && d.editMov) {
+            const mov = d.movements.find(m => m.id === d.editMov);
+            const hasStagedPhoto = !!(d._editPhoto && d._editPhotoFor === d.editMov);
+            let dirty = hasStagedPhoto;
+            if (!dirty && mov) {
+                const val = (id) => document.getElementById(id)?.value;
+                const amountEl = document.getElementById('pce-amount');
+                if (amountEl) {
+                    const typed = String(val('pce-amount') ?? '').trim();
+                    const origAmt = mov.amount != null ? String(mov.amount) : '';
+                    if (typed !== origAmt) dirty = true;
+                }
+                const checks = [
+                    ['pce-desc', mov.description || ''],
+                    ['pce-tienda', mov.paidTo || ''],
+                    ['pce-ncf', mov.ncf || ''],
+                    ['pce-rnc', mov.rncEmisor || ''],
+                    ['pce-rnccli', mov.rncCliente || ''],
+                    ['pce-notas', mov.notas || '']
+                ];
+                for (const [id, orig] of checks) {
+                    const el = document.getElementById(id);
+                    if (el && el.value.trim() !== String(orig).trim()) { dirty = true; break; }
+                }
+            }
+            if (dirty) {
+                const ok = await Modal.confirm({
+                    title: 'Cambios sin guardar',
+                    message: 'Tienes cambios sin guardar en este registro. ¿Descartarlos?',
+                    confirmText: 'Descartar',
+                    cancelText: 'Seguir editando',
+                    type: 'danger'
+                });
+                if (!ok) return;
+            }
+        }
+        d.editMov = null;
+        d._editPhoto = null;
+        d._editPhotoCapture = null;
+        d._rescanStatus = null;
         closeEditorState();
         window.render?.();
     };
@@ -3703,101 +3806,159 @@ export function registerPettyCashGlobals() {
 
     window.pcSaveMovementEdit = async () => {
         const d = pc();
+        if (d._savingEdit) return;
         const mov = d.movements.find(m => m.id === d.editMov);
         if (!mov) return;
-        const numOrNull = (id) => { const v = document.getElementById(id)?.value; return (v === '' || v == null) ? null : round2(parseFloat(v)); };
-        const txt = (id) => document.getElementById(id)?.value?.trim() || '';
-        const amount = parseFloat(document.getElementById('pce-amount')?.value);
-        if (!Number.isFinite(amount) || amount <= 0) { Modal.alert({ title: 'Monto inválido', message: 'Ingresa un monto válido mayor que 0.' }); return; }
-        mov.amount = round2(amount);
-        // Solo se escribe la fecha si la persona la cambió: un gasto con dos fechas distintas conserva las dos.
-        const typedDate = document.getElementById('pce-date')?.value || '';
-        if (typedDate && typedDate !== receiptDate(mov)) { mov.date = typedDate; if (mov.type === 'gasto') mov.fechaEmision = typedDate; }
-        mov.description = txt('pce-desc');
-        if (mov.type === 'gasto') {
-            mov.paidTo = txt('pce-tienda');
-            mov.rncEmisor = txt('pce-rnc');
-            mov.cliente = txt('pce-cliente');
-            mov.rncCliente = txt('pce-rnccli');
-            mov.ncf = txt('pce-ncf');
-            mov.category = document.getElementById('pce-cat')?.value || '';
-            mov.hasReceipt = !!document.getElementById('pce-receipt')?.checked;
-            mov.subtotal = numOrNull('pce-subtotal');
-            mov.itbis = numOrNull('pce-itbis');
-            mov.total = numOrNull('pce-total');
-            if (!mov.fechaEmision) mov.fechaEmision = mov.date; // la fecha de la factura es la de emisión
-            mov.fechaVencimiento = document.getElementById('pce-fvenc')?.value || null;
-            mov.notas = document.getElementById('pce-notas')?.value?.trim() || '';
-            // Datos fiscales que solo trae el editor nuevo: sin el campo, el gasto queda como está.
-            if (document.getElementById('pce-descuento')) mov.descuento = numOrNull('pce-descuento');
-            if (document.getElementById('pce-propina')) mov.propina = numOrNull('pce-propina');
-            if (document.getElementById('pce-exento')) mov.exento = numOrNull('pce-exento');
-            const included = document.getElementById('pce-itbisincl');
-            if (included?.checked) mov.itbisIncluido = true;
-            else if (included && mov.itbisIncluido === true) mov.itbisIncluido = false; // «no se sabe» (null) se respeta
+        const period = d.periods.find(p => p.id === mov.periodId);
+        if (period?.status === 'cerrada') {
+            Modal.alert({ title: 'Periodo cerrado', message: 'No se pueden editar movimientos de un periodo cerrado.' });
+            return;
         }
-        mov.reviewPending = false; // guardar el detalle = revisado/confirmado
-        delete mov.localDraft;
-        mov.updatedAt = Date.now();
+        const numOrNull = (id) => {
+            const el = document.getElementById(id);
+            if (!el) return null;
+            const v = String(el.value ?? '').trim();
+            if (!v) return null;
+            const n = parseMoneyInput(v, { allowZero: true });
+            return n === null ? NaN : round2(n);
+        };
+        const txt = (id) => document.getElementById(id)?.value?.trim() || '';
+        const amount = parseMoneyInput(document.getElementById('pce-amount')?.value);
+        if (amount === null) {
+            Modal.alert({ title: 'Monto inválido', message: 'Ingresa un monto válido mayor que 0.' });
+            return;
+        }
+        const updated = { ...mov, amount: round2(amount) };
+        // Solo se escribe la fecha si la persona la cambió: un gasto con dos fechas distintas conserva las dos.
+        const dateEl = document.getElementById('pce-date');
+        const typedDate = dateEl?.value || '';
+        if (dateEl && !typedDate && receiptDate(mov)) {
+            Modal.alert({ title: 'Fecha requerida', message: 'La fecha del registro no puede quedar vacía.' });
+            return;
+        }
+        if (typedDate && typedDate !== receiptDate(mov)) { updated.date = typedDate; if (updated.type === 'gasto') updated.fechaEmision = typedDate; }
+        updated.description = txt('pce-desc');
+        if (updated.type === 'gasto') {
+            updated.paidTo = txt('pce-tienda');
+            updated.rncEmisor = txt('pce-rnc');
+            updated.cliente = txt('pce-cliente');
+            updated.rncCliente = txt('pce-rnccli');
+            updated.ncf = txt('pce-ncf');
+            updated.category = document.getElementById('pce-cat')?.value || '';
+            updated.hasReceipt = !!document.getElementById('pce-receipt')?.checked;
+            const fiscalFields = [
+                ['subtotal', 'pce-subtotal', 'Subtotal'],
+                ['itbis', 'pce-itbis', 'ITBIS'],
+                ['total', 'pce-total', 'Total'],
+                ['descuento', 'pce-descuento', 'Descuento'],
+                ['propina', 'pce-propina', 'Propina'],
+                ['exento', 'pce-exento', 'Exento']
+            ];
+            for (const [key, id, label] of fiscalFields) {
+                if (!document.getElementById(id)) continue;
+                const val = numOrNull(id);
+                if (Number.isNaN(val)) {
+                    Modal.alert({ title: 'Monto fiscal inválido', message: `${label} debe ser un número válido mayor o igual a 0.` });
+                    return;
+                }
+                updated[key] = val;
+            }
+            if (!updated.fechaEmision) updated.fechaEmision = updated.date; // la fecha de la factura es la de emisión
+            updated.fechaVencimiento = document.getElementById('pce-fvenc')?.value || null;
+            updated.notas = document.getElementById('pce-notas')?.value?.trim() || '';
+            const included = document.getElementById('pce-itbisincl');
+            if (included?.checked) updated.itbisIncluido = true;
+            else if (included && updated.itbisIncluido === true) updated.itbisIncluido = false; // «no se sabe» (null) se respeta
+        }
+        // Si quedan alertas rojas sin resolver, pedir confirmación explícita antes de marcar como revisado.
+        if (updated.type === 'gasto') {
+            const redIssues = (checkReceipt(updated, editorContext(mov)) || []).filter(i => i.tone === 'red');
+            if (redIssues.length > 0) {
+                const list = redIssues.map(i => `• ${i.text || i.message || i.code}`).join('\n');
+                const ok = await Modal.confirm({
+                    title: 'Alertas pendientes',
+                    message: `Este gasto todavía tiene alertas críticas:\n${list}\n\n¿Confirmar y marcar como revisado de todos modos?`,
+                    confirmText: 'Guardar igual',
+                    cancelText: 'Volver a revisar',
+                    type: 'danger'
+                });
+                if (!ok) return;
+            }
+        }
+        updated.reviewPending = false; // guardar el detalle = revisado/confirmado
+        delete updated.localDraft;
+        updated.updatedAt = Date.now();
         // Lo que está en espera solo vale para el gasto al que pertenece (nunca se le pone a otro la foto de uno).
-        const stagedForOther = !!d._editPhotoFor && d._editPhotoFor !== mov.id;
+        const stagedForOther = !!d._editPhotoFor && d._editPhotoFor !== updated.id;
         const pendingPhoto = stagedForOther ? null : d._editPhoto;
         const pendingCapture = stagedForOther ? null : d._editPhotoCapture;
         let receiptReadyForBackup = false;
-        // Sustituir la copia local únicamente después de que el usuario guarde.
-        if (pendingPhoto && pendingCapture && mov.type === 'gasto') {
-            try {
-                await saveLocalReceiptCapture(mov.id, pendingCapture, {
-                    periodId: mov.periodId,
-                    projectId: mov.projectId,
-                    queueStatus: 'confirmed', ownerUid: financialStamp().ownerUid || null,
-                    ocrStatus: 'pending',
-                    userConfirmedAt: Date.now()
-                });
-                mov.receiptStatus = 'local';
-                mov.receiptStorage = 'local-only';
-                mov.receiptKind = pendingCapture.receiptKind;
-                mov.receiptMimeType = pendingCapture.originalType;
-                mov.receiptPageCount = pendingCapture.pageCount;
-                mov.hasReceipt = true;
-                mov.updatedAt = Date.now();
-                // Los recuadros de la foto enderezada se escriben junto con ella, no antes (ni si la foto no se guardó).
-                if (d._editBoxes && !stagedForOther) applyStagedBoxes(mov, d._editBoxes);
-                receiptReadyForBackup = true;
-            } catch (e) {
-                console.warn('⚠️ saveReceipt local (edit):', e);
-                Modal.alert({ title: 'Comprobante', message: 'Los cambios se guardaron, pero el comprobante no se pudo guardar localmente.' });
+        let photoSaveFailed = false;
+        d._savingEdit = true;
+        try {
+            // Sustituir la copia local únicamente después de que el usuario guarde.
+            if (pendingPhoto && pendingCapture && updated.type === 'gasto') {
+                try {
+                    await saveLocalReceiptCapture(updated.id, pendingCapture, {
+                        periodId: updated.periodId,
+                        projectId: updated.projectId,
+                        queueStatus: 'confirmed', ownerUid: financialStamp().ownerUid || null,
+                        ocrStatus: 'pending',
+                        userConfirmedAt: Date.now()
+                    });
+                    updated.receiptStatus = 'local';
+                    updated.receiptStorage = 'local-only';
+                    updated.receiptKind = pendingCapture.receiptKind;
+                    updated.receiptMimeType = pendingCapture.originalType;
+                    updated.receiptPageCount = pendingCapture.pageCount;
+                    updated.hasReceipt = true;
+                    updated.updatedAt = Date.now();
+                    // Los recuadros de la foto enderezada se escriben junto con ella, no antes (ni si la foto no se guardó).
+                    if (d._editBoxes && !stagedForOther) applyStagedBoxes(updated, d._editBoxes);
+                    receiptReadyForBackup = true;
+                } catch (e) {
+                    photoSaveFailed = true;
+                    console.warn('⚠️ saveReceipt local (edit):', e);
+                    Modal.alert({ title: 'Comprobante', message: 'El comprobante no se pudo guardar localmente. Conservamos la foto para que reintentes.' });
+                }
+            } else if (updated.receiptStatus) {
+                try {
+                    await indexedDBService.updateReceiptJob(updated.id, {
+                        queueStatus: 'confirmed', ownerUid: financialStamp().ownerUid || null,
+                        userConfirmedAt: Date.now()
+                    });
+                    receiptReadyForBackup = true;
+                } catch (e) {
+                    console.warn('confirm existing receipt after edit', e);
+                }
             }
-        } else if (mov.receiptStatus) {
-            try {
-                await indexedDBService.updateReceiptJob(mov.id, {
-                    queueStatus: 'confirmed', ownerUid: financialStamp().ownerUid || null,
-                    userConfirmedAt: Date.now()
-                });
-                receiptReadyForBackup = true;
-            } catch (e) {
-                console.warn('confirm existing receipt after edit', e);
+            const idx = d.movements.findIndex(m => m.id === updated.id);
+            if (idx >= 0) d.movements[idx] = updated;
+            await saveMovement(
+                updated,
+                'Movimiento actualizado',
+                updated.receiptStatus ? 'receipt-confirm' : 'manual'
+            );
+            d.editMov = null;
+            if (!photoSaveFailed) {
+                d._editPhoto = null; d._editPhotoCapture = null; d._editBoxes = null; d._editPhotoFor = null;
             }
-        }
-        d.editMov = null; d._editPhoto = null; d._editPhotoCapture = null; d._editBoxes = null; d._editPhotoFor = null;
-        closeEditorState();
-        persist();
-        await saveMovement(
-            mov,
-            'Movimiento actualizado',
-            mov.receiptStatus ? 'receipt-confirm' : 'manual'
-        );
-        // Pantalla ancha: al guardar se abre el siguiente registro que pide atención.
-        const wide = typeof window.matchMedia === 'function' && window.matchMedia('(min-width: 960px)').matches;
-        if (newPettyCashScreen() && wide) {
-            const ids = attentionQueueIds(pc().periods.find((item) => item.id === mov.periodId)).filter((id) => id !== mov.id);
-            const order = pc().movements.map((item) => item.id);
-            const next = ids.find((id) => order.indexOf(id) > order.indexOf(mov.id)) || ids[0];
-            if (next) window.pcOpenMovement(next);
-        }
-        window.render?.();
-        if (receiptReadyForBackup) {
-            uploadPendingReceipts().catch((error) => console.warn('receipt backup after edit', error));
+            closeEditorState();
+            persist();
+            // Pantalla ancha: al guardar se abre el siguiente registro que pide atención.
+            const wide = typeof window.matchMedia === 'function' && window.matchMedia('(min-width: 960px)').matches;
+            if (newPettyCashScreen() && wide) {
+                const ids = attentionQueueIds(pc().periods.find((item) => item.id === updated.periodId)).filter((id) => id !== updated.id);
+                const order = pc().movements.map((item) => item.id);
+                const next = ids.find((id) => order.indexOf(id) > order.indexOf(updated.id)) || ids[0];
+                if (next) window.pcOpenMovement(next);
+            }
+            window.render?.();
+            if (receiptReadyForBackup) {
+                uploadPendingReceipts().catch((error) => console.warn('receipt backup after edit', error));
+            }
+        } finally {
+            d._savingEdit = false;
         }
     };
 
@@ -3805,8 +3966,16 @@ export function registerPettyCashGlobals() {
         const d = pc();
         const mov = d.movements.find(m => m.id === movId);
         if (!mov) return;
+        const period = d.periods.find(p => p.id === mov.periodId);
+        if (period?.status === 'cerrada') {
+            Modal.alert({ title: 'Periodo cerrado', message: 'No se pueden eliminar movimientos de un periodo cerrado.' });
+            return;
+        }
         const label = mov.type === 'gasto' ? (mov.paidTo || mov.description || 'gasto') : 'reposición';
-        const ok = await Modal.confirm({ title: '🗑️ Eliminar movimiento', message: `¿Eliminar "${label}" de ${rd(mov.amount)}?`, confirmText: 'Eliminar', cancelText: 'Cancelar', type: 'danger' });
+        const localWarn = mov.receiptStatus === 'local'
+            ? '\n\nAtención: la foto del comprobante aún NO se ha subido a la nube. Al borrar este registro perderás la única copia.'
+            : '';
+        const ok = await Modal.confirm({ title: '🗑️ Eliminar movimiento', message: `¿Eliminar "${label}" de ${rd(mov.amount)}?${localWarn}`, confirmText: 'Eliminar', cancelText: 'Cancelar', type: 'danger' });
         if (!ok) return;
         if (mov.receiptStatus) await discardMovementReceipt(movId);
         removeMovementDoc(movId, 'Movimiento eliminado');
@@ -3819,11 +3988,33 @@ export function registerPettyCashGlobals() {
     window.pcClosePeriod = async () => {
         const d = pc();
         const period = currentPeriod();
-        if (!period) return;
-        const r = resumenPeriodo(movementsOfPeriod(d.movements, period.id));
-        const contadoStr = await Modal.prompt({ title: '🔒 Cerrar periodo — conciliación', message: html`Saldo calculado: <b>${rd(r.saldo)}</b>. Ingresa el efectivo realmente contado (RD$):`, inputType: 'number', defaultValue: String(Math.max(0, r.saldo)), confirmText: 'Cerrar periodo', cancelText: 'Cancelar' });
+        if (!period || period.status === 'cerrada') return;
+        const periodMovs = movementsOfPeriod(d.movements, period.id);
+        const r = resumenPeriodo(periodMovs);
+        const pendingReview = periodMovs.filter(m => m.reviewPending).length;
+        const missingReceipts = periodMovs.filter(m => isMissingReceipt(m)).length;
+        const localUnsynced = periodMovs.filter(m => m.receiptStatus === 'local').length;
+        if (pendingReview || missingReceipts || localUnsynced) {
+            const notes = [];
+            if (pendingReview) notes.push(`• ${pendingReview} por revisar`);
+            if (missingReceipts) notes.push(`• ${missingReceipts} sin comprobante`);
+            if (localUnsynced) notes.push(`• ${localUnsynced} foto(s) sin subir a la nube`);
+            const ack = await Modal.confirm({
+                title: 'Pendientes antes de cerrar',
+                message: `Este periodo aún tiene:\n${notes.join('\n')}\n\nEl cierre es definitivo. ¿Continuar con el arqueo?`,
+                confirmText: 'Continuar',
+                cancelText: 'Volver',
+                type: 'danger'
+            });
+            if (!ack) return;
+        }
+        const contadoStr = await Modal.prompt({ title: '🔒 Cerrar periodo — conciliación', message: html`Saldo calculado: <b>${rd(r.saldo)}</b>. Ingresa el efectivo realmente contado (RD$):`, inputType: 'text', defaultValue: String(Math.max(0, r.saldo)), confirmText: 'Cerrar periodo', cancelText: 'Cancelar' });
         if (contadoStr === null) return;
-        const contado = round2(parseFloat(contadoStr) || 0);
+        const contado = parseMoneyInput(contadoStr, { allowZero: true });
+        if (contado === null) {
+            Modal.alert({ title: 'Efectivo inválido', message: 'Ingresa un monto contado válido mayor o igual a 0. El periodo no se cerró.' });
+            return;
+        }
         const diferencia = round2(contado - r.saldo);
         period.status = 'cerrada';
         period.saldoFinal = r.saldo;

@@ -170,7 +170,7 @@ export function resetLoansFilters() {
 export function setLoansDisplayMode(mode) {
     ensureLedgerState();
     stateManager.batchSetState(() => {
-        state.loansLedger.displayMode = mode === 'individual' ? 'individual' : 'grouped';
+        state.loansLedger.displayMode = (mode === 'individual' || mode === 'day') ? mode : 'grouped';
     });
     render();
 }

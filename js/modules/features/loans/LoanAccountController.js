@@ -29,7 +29,7 @@ import {
     voidAccountMovement, editLoan, undoLoanEdit, closeLoanWithReason, undoLoanClosure,
     saveLoanAgreement, cancelLoanAgreement, getActiveLoanAgreement, suggestedAgreementMinimum
 } from './LoanAccount.js';
-import { getAccountPayPeriods, closedPeriodEnds } from './LoanAccountView.js';
+import { getAccountPayPeriods, closedPeriodEnds, renderAccountModal } from './LoanAccountView.js';
 import { undoConsolidation, restoreConsolidation, findConsolidations, consolidationUndoOrder } from './LoanConsolidationUndo.js';
 import { nextLoanNumber, planLoanBackfill, applyLoanBackfill, resolvePaymentReview } from './LoanDataBackfill.js';
 import { getActivePayrollSettings } from '../payroll/ActivePayrollSettings.js';
@@ -39,7 +39,76 @@ import { registerConsolidationReviewGlobals } from './LoanConsolidationReviewPan
 import { readLoanUiMemory, saveLoanUiMemory } from './LoanUiMemory.js';
 
 let voicePaymentContext = null;
+let lastFocusedBeforeModal = null;
+let modalKeyHandlerBound = false;
 const CLASSIC_KEY = 'loans-account-view';
+
+function focusableInside(container) {
+    if (!container?.querySelectorAll) return [];
+    return [...container.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')]
+        .filter(el => el.offsetParent !== null || el === document.activeElement);
+}
+
+function focusModalSoon() {
+    if (typeof document === 'undefined') return;
+    const run = () => {
+        const dialog = document.querySelector('.la-ov .la-md');
+        if (!dialog) return;
+        const first = focusableInside(dialog)[0] || dialog;
+        if (first && typeof first.focus === 'function') first.focus();
+    };
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
+    else setTimeout(run, 0);
+}
+
+function restoreFocusSoon() {
+    const target = lastFocusedBeforeModal;
+    lastFocusedBeforeModal = null;
+    if (!target || typeof target.focus !== 'function') return;
+    const run = () => {
+        if (target.isConnected !== false) target.focus();
+    };
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
+    else setTimeout(run, 0);
+}
+
+function handleModalKeydown(event) {
+    if (typeof document === 'undefined') return;
+    if (event.defaultPrevented || document.querySelector('[data-modal-overlay]:not([data-modal-closing])')) return;
+    if (event.key === 'Escape') {
+        if (ui().modal) {
+            event.preventDefault();
+            laClose();
+            return;
+        }
+        const picker = document.querySelector('[data-ui-click="closeLoansEmployeePicker"]');
+        if (picker && typeof window !== 'undefined' && typeof window.closeLoansEmployeePicker === 'function') {
+            event.preventDefault();
+            window.closeLoansEmployeePicker();
+        }
+        return;
+    }
+    if (event.key !== 'Tab') return;
+    const dialog = document.querySelector('.la-ov .la-md') || document.querySelector('[data-ui-click="closeLoansEmployeePicker"] [role="dialog"], [data-ui-click="closeLoansEmployeePicker"]');
+    if (!dialog) return;
+    const items = focusableInside(dialog);
+    if (!items.length) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (event.shiftKey && (document.activeElement === first || !dialog.contains(document.activeElement))) {
+        event.preventDefault();
+        last.focus();
+    } else if (!event.shiftKey && (document.activeElement === last || !dialog.contains(document.activeElement))) {
+        event.preventDefault();
+        first.focus();
+    }
+}
+
+function ensureModalKeyHandler() {
+    if (modalKeyHandlerBound || typeof document === 'undefined') return;
+    document.addEventListener('keydown', handleModalKeydown);
+    modalKeyHandlerBound = true;
+}
 
 /** ¿Usar la ficha nueva? Se puede volver a la anterior por dispositivo. */
 export function useAccountView() {
@@ -139,7 +208,10 @@ export function openVoiceAccountPaymentDraft(employeeId, context) {
         target = draft.spokenLoanNumber == null ? 'account' : (emp.loans || []).find(l => String(numbers.get(l.id)) === String(Number(draft.spokenLoanNumber)))?.id || '';
     }
     voicePaymentContext = context;
+    lastFocusedBeforeModal = typeof document !== 'undefined' ? document.activeElement : null;
+    ensureModalKeyHandler();
     update(view => { view.modal = { type: 'pay', ...draft, target, voice: { transcript: context.transcript, issues: context.issues, needsReview: context.needsReview } }; view.ask = null; });
+    focusModalSoon();
 }
 
 // ─── Navegación ──────────────────────────────────────────────────────────────
@@ -157,7 +229,14 @@ export function laVoiceChangeEmployee() {
     catch (error) { alertMsg(error.message); return; }
     laClose(); context.changeEmployee?.();
 }
-export function laClose() { persistVoicePaymentDraft(); voicePaymentContext = null; update(view => { view.modal = null; }); }
+export function laClose() {
+    isImeComposing = false;
+    imePendingPatch = false;
+    persistVoicePaymentDraft();
+    voicePaymentContext = null;
+    update(view => { view.modal = null; });
+    restoreFocusSoon();
+}
 
 // ─── Ventanas ────────────────────────────────────────────────────────────────
 
@@ -202,13 +281,106 @@ export function laOpen(type, loanId = null) {
             ? { type, amount: agreement.amount, startPayDate: agreement.startPayDate, interestMode: agreement.interestMode, rate: agreement.rate || 5, onNewLoan: agreement.onNewLoan, note: agreement.note || '' }
             : { type, amount: Math.max(suggestedAgreementMinimum(emp), 100), startPayDate: future[1]?.payDate || future[0]?.payDate || '', interestMode: AGREEMENT_INTEREST.NONE, rate: 5, onNewLoan: AGREEMENT_NEW_LOANS.INCLUDE, note: '' };
     }
-    if (modal) update(view => { view.modal = modal; view.ask = null; });
+    if (modal) {
+        isImeComposing = false;
+        imePendingPatch = false;
+        if (!ui().modal) lastFocusedBeforeModal = typeof document !== 'undefined' ? document.activeElement : null;
+        ensureModalKeyHandler();
+        update(view => { view.modal = modal; view.ask = null; });
+        focusModalSoon();
+    }
 }
 
 const NUMERIC = new Set(['amount', 'rate', 'count', 'freq']);
 
-/** Cambia un campo de la ventana y vuelve a calcular. */
+let isImeComposing = false;
+let imePendingPatch = false;
+
+function focusSelectorOf(el) {
+    if (!el) return null;
+    if (el.id) return { id: el.id };
+    const fn = el.getAttribute?.('data-app-fn');
+    if (!fn) return null;
+    const arg = el.getAttribute('data-arg');
+    const arg2 = el.getAttribute('data-arg2');
+    return { fn, arg, arg2 };
+}
+
+function findFocusTarget(container, desc) {
+    if (!container || !desc) return null;
+    if (desc.id) {
+        const byId = document.getElementById(desc.id);
+        return byId && container.contains(byId) ? byId : null;
+    }
+    const candidates = container.querySelectorAll('[data-app-fn]');
+    for (const el of candidates) {
+        if (el.getAttribute('data-app-fn') === desc.fn &&
+            el.getAttribute('data-arg') === desc.arg &&
+            el.getAttribute('data-arg2') === desc.arg2) {
+            return el;
+        }
+    }
+    return null;
+}
+
+function bindImeListeners() {
+    if (typeof document === 'undefined' || globalThis.__loansImeBound) return;
+    globalThis.__loansImeBound = true;
+    document.addEventListener('compositionstart', (event) => {
+        if (event.target?.closest?.('.la-ov')) isImeComposing = true;
+    });
+    document.addEventListener('compositionend', () => {
+        if (!isImeComposing) return;
+        isImeComposing = false;
+        if (imePendingPatch) {
+            imePendingPatch = false;
+            patchAccountModal();
+        }
+    });
+}
+
+function patchAccountModal() {
+    if (typeof document === 'undefined') return false;
+    bindImeListeners();
+    const overlay = document.querySelector('.la-ov');
+    const mdEl = overlay?.querySelector?.('.la-md');
+    const emp = selectedEmployee();
+    const modal = ui().modal;
+    if (!overlay || !mdEl || !emp || !modal) return false;
+    const active = document.activeElement;
+    const focusDesc = active && mdEl.contains(active) ? focusSelectorOf(active) : null;
+    const selStart = active && typeof active.selectionStart === 'number' ? active.selectionStart : null;
+    const selEnd = active && typeof active.selectionEnd === 'number' ? active.selectionEnd : null;
+    const overlayScrollTop = overlay.scrollTop || 0;
+    const bodyEl = mdEl.querySelector('.la-md__b');
+    const bodyScrollTop = bodyEl ? bodyEl.scrollTop : 0;
+
+    const template = document.createElement('template');
+    template.innerHTML = renderAccountModal(emp, modal).trim();
+    const nextOverlay = template.content.firstElementChild;
+    const nextMd = nextOverlay?.querySelector?.('.la-md');
+    if (!nextOverlay || !nextMd) return false;
+    overlay.className = nextOverlay.className;
+    mdEl.className = nextMd.className;
+    mdEl.innerHTML = nextMd.innerHTML;
+
+    overlay.scrollTop = overlayScrollTop;
+    const nextBody = mdEl.querySelector('.la-md__b');
+    if (nextBody && bodyScrollTop) nextBody.scrollTop = bodyScrollTop;
+    const nextFocus = findFocusTarget(mdEl, focusDesc);
+    if (nextFocus && typeof nextFocus.focus === 'function') {
+        try { nextFocus.focus({ preventScroll: true }); } catch (_) { nextFocus.focus(); }
+        if (selStart !== null && typeof nextFocus.setSelectionRange === 'function') {
+            try { nextFocus.setSelectionRange(selStart, selEnd ?? selStart); } catch (_) { /* input type does not support selection */ }
+        }
+    }
+    return true;
+}
+
+/** Cambia un campo de la ventana y vuelve a calcular (parchea solo el contenido de .la-md). */
 export function laField(field, value) {
+    if (!ui().modal) return;
+    bindImeListeners();
     update(view => {
         if (!view.modal) return;
         let next = value;
@@ -220,7 +392,13 @@ export function laField(field, value) {
             for (const item of getAccountSummary(emp).loans) sel[item.loan.id] = !item.dueDate || item.dueDate <= next;
             view.modal.sel = sel;
         }
-    });
+    }, { redraw: false });
+    if (isImeComposing) {
+        imePendingPatch = true;
+        persistVoicePaymentDraft();
+        return;
+    }
+    if (!patchAccountModal()) render();
     persistVoicePaymentDraft();
 }
 
@@ -314,7 +492,10 @@ export function laSave() {
                 if (!validVoiceDate(m.date)) throw Error('Selecciona una fecha válida.');
                 if (!['payroll', 'cash', 'transfer'].includes(m.channel)) throw Error('Selecciona la forma de pago.');
                 if (!m.target) throw Error('Selecciona a qué préstamo aplicar el abono.');
-                if (m.channel === 'payroll' && !periods.some(p => p.payDate === m.period && !closedPeriodEnds().has(p.end))) throw Error('Selecciona un período de nómina abierto.');
+                if (m.channel === 'payroll') {
+                    const closed = closedPeriodEnds();
+                    if (!periods.some(p => p.payDate === m.period && !closed.has(p.end))) throw Error('Selecciona un período de nómina abierto.');
+                }
                 const payments = (state.employees || []).flatMap(e => (e.loans || []).flatMap(l => l.payments || []));
                 if (hasVoiceSource(payments, context)) throw Error('Esta grabación ya se utilizó para guardar un abono.');
             } catch (error) { alertMsg(error.message); return; }
@@ -444,7 +625,7 @@ export function laUndoAllConsolidations() {
         });
         return;
     }
-    run();
+    alertMsg('No se pudo mostrar la confirmación. Recarga la página antes de deshacer consolidaciones.');
 }
 
 function scopedEmployees() {
@@ -470,7 +651,7 @@ export function laApplyBackfill() {
         });
         return;
     }
-    run();
+    alertMsg('No se pudo mostrar la confirmación. Recarga la página antes de completar datos.');
 }
 
 /** Abono revisado: arg = "empId|loanId|paymentId", kind = 'payroll' | 'direct'. */
@@ -533,18 +714,50 @@ export function lpCard(key, where) {
     });
 }
 
+export function lpToggleDay(dayKey) {
+    const key = String(dayKey || '');
+    if (!key) return;
+    portfolioState(p => {
+        const open = { ...(p.openDays || {}) };
+        if (open[key]) delete open[key];
+        else open[key] = true;
+        p.openDays = open;
+    });
+}
+let _currentDayKeys = [];
+
+export function setCurrentDayKeys(keys = []) {
+    _currentDayKeys = Array.isArray(keys) ? keys.map(String).filter(Boolean) : [];
+}
+
+export function lpToggleAllDays(expand, keysCsv = '') {
+    portfolioState(p => {
+        const shouldOpen = expand === true || expand === 1 || expand === '1' || expand === 'true';
+        if (!shouldOpen) { p.openDays = {}; return; }
+        const keys = keysCsv ? String(keysCsv).split(',').map(s => s.trim()).filter(Boolean) : _currentDayKeys;
+        const open = {};
+        for (const k of keys) open[k] = true;
+        p.openDays = open;
+    });
+}
+export function lpToggleExcludeRefi() {
+    portfolioState(p => { p.excludeRefinanced = !p.excludeRefinanced; });
+}
+
 export function laUndoClosure(loanId) { return act(emp => undoLoanClosure(emp, loanId, options()), 'Cierre deshecho'); }
 export function laCancelAgreement(id) { return act(emp => cancelLoanAgreement(emp, id, options()), 'Acuerdo cancelado'); }
 
 export function registerLoanAccountGlobals() {
     if (typeof window === 'undefined') return;
+    ensureModalKeyHandler();
     registerLoanExportGlobals();
     registerConsolidationReviewGlobals();
     Object.assign(window, {
         laUseClassicView, laSetTab, laToggleLoan, laToggleShowVoid, laAsk, laCancelAsk, laFixWhy, laClose,
         laOpen, laField, laFieldQuiet, laVoiceChangeEmployee, laToggleSel, laCopySummary, laSave, laVoid, laAdjust, laFix,
         laUndoClosure, laCancelAgreement, laRestoreConsolidation, laUndoAllConsolidations, laApplyBackfill, laReviewPayment,
-        lpToggleAlerts, lpAlertPanel, lpRiskLevel, lpTip, lpCard
+        lpToggleAlerts, lpAlertPanel, lpRiskLevel, lpTip, lpCard,
+        lpToggleDay, lpToggleAllDays, lpToggleExcludeRefi
     });
 }
 

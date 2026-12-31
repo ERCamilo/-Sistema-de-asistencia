@@ -301,10 +301,11 @@ async function onboardingSteps(browser, origin) {
 
 async function desktopBrowser(browser, origin) {
     const { context, page, errors } = await openApp(browser, origin, { width: 1280, height: 900, standalone: false });
-    const sidebar = '.sidebar-nav [data-app-fn], nav [data-app-fn="openEmpleadosPersonal"]';
-    await page.waitForSelector(sidebar, { timeout: 10000 });
-    await page.evaluate(() => document.querySelector('[data-app-fn="openEmpleadosPersonal"]:not(.bottom-nav-tab)')?.click()
-        || document.querySelector('[data-app-fn="openEmpleadosPersonal"]').click());
+    await page.waitForSelector('.app-sidebar [data-dnav-section="personal"]', { visible: true, timeout: 10000 });
+    await page.click('.app-sidebar [data-dnav-section="personal"]');
+    await sleep(300);
+    await page.waitForSelector('.app-sidebar [data-dnav-item="employees"]', { visible: true });
+    await page.click('.app-sidebar [data-dnav-item="employees"]');
     await sleep(500);
     let n = await nav(page);
     assert.equal(n.tab, 'employees');

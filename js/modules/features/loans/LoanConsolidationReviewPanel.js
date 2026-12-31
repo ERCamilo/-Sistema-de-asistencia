@@ -194,7 +194,7 @@ export function lcRepair(employeeId) {
         });
         return;
     }
-    run();
+    notify('No se pudo mostrar la confirmación. Recarga la página antes de reparar consolidaciones.', 'error');
 }
 
 export function registerConsolidationReviewGlobals() {

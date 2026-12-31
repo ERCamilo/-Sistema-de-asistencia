@@ -20,7 +20,8 @@ import { computeAttendanceDetailEarnings } from '../attendance/AttendanceDetailE
 import {
     LOAN_STATUS, INSTALLMENT_MODE, getBalance, getTotalDue, getEmployeePeriodSalary, getActiveLoanTerms, round2
 } from './LoansService.js';
-import { replayLoan } from './LoanTimeline.js';
+import { replayLoan, withReplayCache } from './LoanTimeline.js';
+import { loanDataKey } from './LoanDataKey.js';
 import {
     CLOSE_REASON, REFINANCE_REASON, AGREEMENT_INTEREST, AGREEMENT_NEW_LOANS, MOVEMENT_ORIGIN,
     getAccountSummary, getLoanNumbers, getLoanPending, getLoanLock, getLoanDueDate, countMissedPayDates, VENCIDO_GRACE_DAYS,
@@ -63,17 +64,23 @@ export function getAccountPayPeriods(today = getDateKey(new Date())) {
     return buildPayPeriods(getActivePayrollSettings(state).payPeriod, today, { before: 4, after: 10 });
 }
 
+let _closedEndsCache = { key: null, value: null };
+
 /** Nóminas (fin de periodo) que ya tienen un cierre con abonos registrados. */
 export function closedPeriodEnds() {
+    const employees = state.employees || [];
+    const key = loanDataKey(employees);
+    if (_closedEndsCache.key === key) return new Set(_closedEndsCache.value);
     const ends = new Set();
-    for (const emp of state.employees || []) {
+    for (const emp of employees) {
         for (const loan of emp.loans || []) {
             for (const payment of loan.payments || []) {
                 if (!payment.voided && payment.payrollClosureId && payment.payrollPeriodEnd) ends.add(payment.payrollPeriodEnd);
             }
         }
     }
-    return ends;
+    _closedEndsCache = { key, value: ends };
+    return new Set(ends);
 }
 
 /** Interés y capital ya pagados del préstamo (reproduciendo sus movimientos). */
@@ -130,6 +137,10 @@ function currentPeriodEarnings(emp, period, today) {
 }
 
 export function LoanAccountDetail(emp) {
+    return withReplayCache(() => renderLoanAccountDetail(emp));
+}
+
+function renderLoanAccountDetail(emp) {
     emp = readLoanEmployee(emp);
     const ui = accountUi();
     const today = getDateKey(new Date());
@@ -208,7 +219,7 @@ export function LoanAccountDetail(emp) {
             <button type="button" role="tab" aria-selected="${ui.tab !== 'mov'}" data-app-fn="laSetTab" data-arg="loans">Préstamos<em>${summary.count}</em></button>
             <button type="button" role="tab" aria-selected="${ui.tab === 'mov'}" data-app-fn="laSetTab" data-arg="mov">Movimientos de la cuenta<em>${movements.filter(m => !m.voided).length}</em></button>
         </div>
-        ${ui.tab === 'mov' ? MovementsPanel(emp, movements) : LoansPanel(emp, periods, payDates, today)}
+        ${ui.tab === 'mov' ? MovementsPanel(emp, movements) : LoansPanel(emp, periods, payDates, today, movements)}
 
         ${ui.modal ? AccountModal(emp, ui.modal, { periods, today, summary, salary, agreement }) : ''}
     </div>`;
@@ -216,14 +227,33 @@ export function LoanAccountDetail(emp) {
 
 // ─── Pestaña Préstamos ───────────────────────────────────────────────────────
 
-function LoansPanel(emp, periods, payDates, today) {
+function groupMovementsByLoan(movements = []) {
+    const map = new Map();
+    const push = (id, mov) => {
+        if (id == null) return;
+        let list = map.get(id);
+        if (!list) { list = []; map.set(id, list); }
+        list.push(mov);
+    };
+    for (const m of movements) {
+        const seen = new Set();
+        if (m.loanId != null) { seen.add(m.loanId); push(m.loanId, m); }
+        for (const p of m.parts || []) {
+            if (p.loanId != null && !seen.has(p.loanId)) { seen.add(p.loanId); push(p.loanId, m); }
+        }
+    }
+    return map;
+}
+
+function LoansPanel(emp, periods, payDates, today, movements) {
     const ui = accountUi();
     const numbers = getLoanNumbers(emp.loans || []);
     const loans = [...(emp.loans || [])].sort((a, b) => numbers.get(a.id) - numbers.get(b.id));
     const open = loans.filter(l => l.status === LOAN_STATUS.ACTIVE);
     const closed = loans.filter(l => l.status === LOAN_STATUS.PAID || (l.status === LOAN_STATUS.WRITTEN_OFF && l.closure && l.closure.reason !== CLOSE_REASON.ERROR));
     const voided = loans.filter(l => l.status === LOAN_STATUS.WRITTEN_OFF && !(l.closure && l.closure.reason !== CLOSE_REASON.ERROR));
-    const row = loan => LoanRow(emp, loan, numbers, payDates, today, !!ui.open?.[loan.id]);
+    const movByLoan = groupMovementsByLoan(movements || getAccountMovements(emp));
+    const row = loan => LoanRow(emp, loan, numbers, payDates, today, !!ui.open?.[loan.id], movByLoan.get(loan.id) || []);
     if (!loans.length) return '<div class="la-empty">Este empleado no tiene préstamos. Usa «+ Préstamo» para crear el primero.</div>';
     return `
         <div class="la-list">${open.map(row).join('') || '<div class="la-empty la-empty--inline">No tiene préstamos abiertos.</div>'}</div>
@@ -231,7 +261,7 @@ function LoansPanel(emp, periods, payDates, today) {
         ${voided.length ? `<details class="la-more"><summary>Anulados (${voided.length})</summary><div class="la-list">${voided.map(row).join('')}</div></details>` : ''}`;
 }
 
-function LoanRow(emp, loan, numbers, payDates, today, isOpen) {
+function LoanRow(emp, loan, numbers, payDates, today, isOpen, loanMovements) {
     const n = numbers.get(loan.id);
     const terms = getActiveLoanTerms(loan);
     const active = loan.status === LOAN_STATUS.ACTIVE;
@@ -258,7 +288,7 @@ function LoanRow(emp, loan, numbers, payDates, today, isOpen) {
             : loan.status === LOAN_STATUS.PAID ? '<span class="la-pill la-pill--pay">Saldado</span>'
             : loan.status === LOAN_STATUS.WRITTEN_OFF ? '<span class="la-pill la-pill--bad">Anulado</span>' : ''
     ].join('');
-    const acts = getAccountMovements(emp).filter(m => (m.loanId === loan.id) || (m.parts || []).some(p => p.loanId === loan.id));
+    const acts = loanMovements || getAccountMovements(emp).filter(m => (m.loanId === loan.id) || (m.parts || []).some(p => p.loanId === loan.id));
     const visibleActs = acts.filter(m => accountUi().showVoid || !((m.parts || []).find(p=>p.loanId===loan.id)?.voided ?? m.voided));
     return `
     <div class="la-row${active ? '' : ' is-closed'}${isOpen ? ' is-open' : ''}">
@@ -412,7 +442,7 @@ function MovementRow(m, { loanId = null } = {}) {
         <div class="la-mv__w"><b>${escapeHTML(t.title)}</b>${isPayRefi ? originPill(m.origin) : ''}${m.lock ? `<span class="la-pill" title="Está en un cierre de nómina">🔒 cierre</span>` : ''}${m.adjustedBy ? '<span class="la-pill la-pill--warn">ajustado</span>' : ''}${m.closureFix ? '<span class="la-pill la-pill--warn">quitado del cierre</span>' : ''}${(m.parts || []).some(p => p.needsReview) ? '<span class="la-pill la-pill--warn" title="Fuera de los días de pago: revísalo en la pantalla principal de Préstamos">revisar</span>' : ''}${shownVoided ? '<span class="la-pill la-pill--bad">anulado</span>' : ''}
             <small>${dmy(m.date)}${t.sub ? ' · ' + escapeHTML(t.sub) : ''}${m.closureFix ? ` · motivo: ${escapeHTML(m.closureFix.reason)} · saldo ${M(m.closureFix.before.accountBalance, 0)} → ${M(m.closureFix.after.accountBalance, 0)}` : ''}${m.note && isPayRefi ? ' · ' + escapeHTML(m.note) : ''}</small>${changedSplit ? `<small class="la-recorded-split">Aplicación al corte actual · al registrar: ${M(recorded.interest)} interés / ${M(recorded.capital)} capital</small>` : ''}</div>
         <div class="la-mv__a la-t-${t.tone}">${escapeHTML(t.amount)}${t.detailHtml ? `<small>${t.detailHtml}</small>` : t.detail ? `<small>${escapeHTML(t.detail)}</small>` : ''}</div>
-        ${canVoid ? `<button type="button" class="la-x" data-app-fn="laAsk" data-arg="${escapeAttr(key)}" data-arg2="${escapeAttr(where)}" aria-label="Anular este movimiento" title="Anular">✕</button>` : '<span></span>'}
+        ${canVoid ? `<button type="button" class="la-x" data-app-fn="laAsk" data-arg="${escapeAttr(key)}" data-arg2="${escapeAttr(where)}" aria-label="${m.lock ? 'Corregir movimiento cerrado' : 'Anular este movimiento'}" title="${m.lock ? 'Corregir movimiento cerrado' : 'Anular'}">${m.lock ? '🔒' : '✕'}</button>` : '<span></span>'}
         ${asking ? ConfirmBox(m, key) : ''}
     </div>`;
 }
@@ -424,7 +454,8 @@ function ConfirmBox(m, key) {
     const scopeNotice = m.accountTxId
         ? `<p>Transacción completa: <b>${M(targets.reduce((sum,part)=>sum+Number(part.amount||0),0))}</b> · préstamos ${targets.map(part=>`#${part.number}`).join(', ')}. La corrección afecta a todas estas partes.</p>` : '';
     if ((m.kind === 'payment' || m.kind === 'refinancing') && m.lock) {
-        const open = nextPayPeriod(getAccountPayPeriods(today).filter(p => !closedPeriodEnds().has(p.end)), today);
+        const closed = closedPeriodEnds();
+        const open = nextPayPeriod(getAccountPayPeriods(today).filter(p => !closed.has(p.end)), today);
         const what = m.kind === 'payment' ? 'abono' : 'refinanciamiento';
         return `<div class="la-confirm la-confirm--lock">${scopeNotice}
             <span>🔒 Este ${what} está en un <b>cierre de nómina</b>. El cierre no se toca; elige cómo corregirlo:</span>
@@ -433,8 +464,9 @@ function ConfirmBox(m, key) {
                 <div class="la-fix__row"><button type="button" class="la-btn la-btn--sm" data-app-fn="laAdjust" data-arg="${escapeAttr(key)}" data-arg2="${escapeAttr(open ? open.payDate : today)}">Crear ajuste</button></div></div>
             <div class="la-fix"><b>2 · Corregir el cierre (fue un error)</b>
                 <small>Se quita como si no hubiera existido y lo posterior se vuelve a repartir. Queda marcado «quitado del cierre» con el motivo, el saldo antes y el resultado.</small>
-                <div class="la-fix__row"><input type="text" class="la-input" placeholder="Motivo (obligatorio): ej. se registró dos veces" value="${escapeAttr(ui.fixWhy || '')}" data-ui-input="laFixWhy" aria-label="Motivo de la corrección">
-                <button type="button" class="la-btn la-btn--sm la-btn--danger" data-app-fn="laFix" data-arg="${escapeAttr(key)}">Corregir el cierre</button></div></div>
+                <div class="la-fix__row"><input type="text" class="la-input" minlength="3" required placeholder="Motivo (obligatorio): ej. se registró dos veces" value="${escapeAttr(ui.fixWhy || '')}" data-ui-input="laFixWhy" aria-label="Motivo de la corrección" aria-describedby="la-fix-hint">
+                <button type="button" class="la-btn la-btn--sm la-btn--danger" data-app-fn="laFix" data-arg="${escapeAttr(key)}">Corregir el cierre</button></div>
+                <small id="la-fix-hint" class="la-hint">Escribe al menos 3 caracteres para explicar el motivo.</small></div>
             <div class="la-fix__row"><button type="button" class="la-btn la-btn--sm la-btn--ghost" data-app-fn="laCancelAsk">Cancelar</button></div>
         </div>`;
     }
@@ -453,6 +485,20 @@ function ConfirmBox(m, key) {
 }
 
 // ─── Ventanas ────────────────────────────────────────────────────────────────
+
+/** Redibuja solo el modal de cuenta activo sin recalcular el resto de la pantalla. */
+export function renderAccountModal(emp, modal) {
+    if (!emp || !modal) return '';
+    return withReplayCache(() => {
+        const readEmp = readLoanEmployee(emp);
+        const today = getDateKey(new Date());
+        const periods = getAccountPayPeriods(today);
+        const summary = getAccountSummary(readEmp);
+        const agreement = getActiveLoanAgreement(readEmp);
+        const salary = getEmployeePeriodSalary(readEmp, null, state);
+        return AccountModal(readEmp, modal, { periods, today, summary, salary, agreement });
+    });
+}
 
 function AccountModal(emp, modal, ctx) {
     const body = modal.type === 'pay' ? PayModal(emp, modal, ctx)
@@ -526,7 +572,7 @@ function PayModal(emp, m, { periods, today, summary, salary, agreement }) {
         <div class="la-row2b"><div class="la-chips"><button type="button" data-app-fn="laField" data-arg="amount" data-arg2="${owed}">Todo ${M(owed, 0)}</button>${intOwed > 0 ? `<button type="button" data-app-fn="laField" data-arg="amount" data-arg2="${intOwed}" title="Paga solo el interés pendiente; el capital queda igual">Solo interés ${M(intOwed, 0)}</button>` : ''}${!target && agreement ? `<button type="button" data-app-fn="laField" data-arg="amount" data-arg2="${Math.min(agreement.amount, owed)}">Acordado ${M(agreement.amount, 0)}</button>` : ''}${!target && thirty > 0 ? `<button type="button" data-app-fn="laField" data-arg="amount" data-arg2="${Math.min(thirty, owed)}">30 % sueldo ${M(thirty, 0)}</button>` : ''}</div>
             ${m.channel === 'payroll' && recent.length ? `<label class="la-inl" for="la-period">Nómina<select id="la-period" class="la-input" data-ui-change="laField" data-ui-arg="period">${periodOptions(recent, { closed }).map(o => `<option value="${escapeAttr(o.value)}" ${o.value === m.period ? 'selected' : ''} ${o.disabled ? 'disabled' : ''}>${escapeHTML(o.label)}</option>`).join('')}</select></label>` : ''}</div>
         ${breakdown}
-        ${plan.excess > 0.01 ? `<div class="la-warnbox">Pasa de lo que debe por <b>${M(plan.excess)}</b>. Corrige el monto (todavía no se puede dejar saldo a favor).</div>` : ''}
+        ${plan.excess > 0.01 ? `<div class="la-warnbox">Pasa de lo que debe por <b>${M(plan.excess)}</b>. Corrige el monto: el abono manual se registra hasta el saldo pendiente.</div>` : ''}
         ${textInput('note', m.note, 'Nota (opcional)', 'Ej.: abono acordado en la obra')}
     </div>
     ${footer(`Queda debiendo <b>${M(Math.max(0, summary.balance - Math.min(amount, owed)))}</b>`, 'Guardar abono', 'pay', amount > 0 && plan.excess <= 0.01)}`;

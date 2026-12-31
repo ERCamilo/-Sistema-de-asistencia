@@ -59,12 +59,12 @@ import { renderLoanHistoryPanel } from './LoanHistoryPanel.js';
 import { renderLoanDuplicateReview } from './LoanDuplicateReview.js';
 import { LoanAccountDetail } from './LoanAccountView.js';
 import { buildPortfolioModel, PortfolioMonthLine, PortfolioAlerts, PortfolioSummary } from './LoanPortfolioView.js';
-import { PortfolioToolbar, PortfolioList, PortfolioSettled } from './LoanPortfolioList.js';
+import { PortfolioToolbar, PortfolioList, PortfolioDayList, PortfolioSettled, groupLoansByDay } from './LoanPortfolioList.js';
 import { readLoanUiMemory } from './LoanUiMemory.js';
 import { findConsolidations } from './LoanConsolidationUndo.js';
 import { planLoanBackfill, listPaymentsToReview } from './LoanDataBackfill.js';
 import { getActivePayrollSettings } from '../payroll/ActivePayrollSettings.js';
-import { useAccountView } from './LoanAccountController.js';
+import { useAccountView, setCurrentDayKeys } from './LoanAccountController.js';
 import { isPendingUpload } from '../../services/EntitiesSyncStamp.js';
 import { entityInScope, peekEntityScope } from '../projects/ProjectContext.js';
 import {
@@ -140,16 +140,34 @@ function ledgerData(scopedState) {
     if (ledgerDataCache.key === key) return ledgerDataCache.value;
 
     const allWithDebt = getEmployeesWithDebt(scopedState);
-    // Conteo por unidad individual para los badges
-    const allLoansFlat = employees.flatMap(e => e.loans || []);
+    // Conteo por unidad individual en una sola pasada para los badges
+    let activeLoanCount = 0;
+    let settledLoanCount = 0;
+    let inactiveEmpLoanCount = 0;
+    let totalLoanCount = 0;
+    for (const emp of employees) {
+        const isInactive = emp.active === false;
+        for (const loan of emp.loans || []) {
+            if (loan.status === LOAN_STATUS.ACTIVE) {
+                activeLoanCount += 1;
+                if (isInactive) inactiveEmpLoanCount += 1;
+            }
+            if (loan.status === LOAN_STATUS.PAID || getBalance(loan) <= 0.01) {
+                settledLoanCount += 1;
+            }
+            if (loan.status !== LOAN_STATUS.WRITTEN_OFF) {
+                totalLoanCount += 1;
+            }
+        }
+    }
     const value = {
         allWithDebt,
         inactiveWithDebt: allWithDebt.filter(employee => employee.active === false),
         allInactive: getEmployeesWithOnlyInactiveLoans(scopedState),
-        activeLoanCount: allLoansFlat.filter(l => l.status === LOAN_STATUS.ACTIVE).length,
-        settledLoanCount: allLoansFlat.filter(l => l.status === LOAN_STATUS.PAID || getBalance(l) <= 0.01).length,
-        inactiveEmpLoanCount: employees.filter(e => e.active === false).flatMap(e => e.loans || []).filter(l => l.status === LOAN_STATUS.ACTIVE).length,
-        totalLoanCount: allLoansFlat.filter(l => l.status !== LOAN_STATUS.WRITTEN_OFF).length,
+        activeLoanCount,
+        settledLoanCount,
+        inactiveEmpLoanCount,
+        totalLoanCount,
         totalExposure: getTotalExposure(scopedState),
         totalPaid: getTotalPaidActive(scopedState),
         totalLoans: allWithDebt.reduce((sum, e) => sum + e.loanCount, 0),
@@ -226,7 +244,7 @@ function renderLedgerOverview() {
 function selectLedgerBaseList({ displayMode, filterView, data, scopedState, allWithDebt, allInactive, inactiveWithDebt }) {
     // Seleccionar lista según displayMode y filterView
     let baseList = [];
-    if (displayMode === 'individual') {
+    if (displayMode === 'individual' || displayMode === 'day') {
         if (!data.individual.has(filterView)) data.individual.set(filterView, getIndividualLoanRecords(scopedState, filterView));
         baseList = data.individual.get(filterView);
     } else {
@@ -256,6 +274,15 @@ function renderLedgerMainContent({
     activeFilterCount, sorted, baseList, activeLoanCount, totalLoanCount, inactiveEmpLoanCount,
     settledLoanCount, allInactive, search, hasActiveFilters, filteredInactive
 }) {
+    const pUi = ledger.portfolio || {};
+    const openDays = pUi.openDays || {};
+    const excludeRefinanced = Boolean(pUi.excludeRefinanced);
+    const isDay = displayMode === 'day';
+    const dayMonths = portfolio && isDay ? groupLoansByDay(sorted, { excludeRefinanced }) : [];
+    const dayKeys = portfolio && isDay ? dayMonths.flatMap(m => m.days.map(d => d.dayKey)) : [];
+    if (portfolio && isDay) setCurrentDayKeys(dayKeys);
+    const isIndividualLike = displayMode === 'individual' || isDay;
+    const classicDisplayMode = !portfolio && isDay ? 'individual' : displayMode;
     return `
         <div class="loans-overview${portfolio ? ' is-portfolio' : ''}">
             <main class="loans-overview__main">
@@ -275,22 +302,25 @@ function renderLedgerMainContent({
                 ${PortfolioToolbar({
                     ledger, filterView, displayMode, sortBy, sortOrder, amountFilter, dateFilter, showFilterMenu, activeFilterCount,
                     shown: sorted.length, total: baseList.length,
-                    counts: displayMode === 'individual'
+                    dayKeys, openDays, excludeRefinanced,
+                    counts: isIndividualLike
                         ? { active: activeLoanCount, all: totalLoanCount, 'inactive-emp': inactiveEmpLoanCount, settled: settledLoanCount }
                         : { active: allWithDebt.length, all: allWithDebt.length + allInactive.length, 'inactive-emp': inactiveWithDebt.length, settled: allInactive.length }
                 })}
-                ${PortfolioList(sorted, { employees: scopedState.employees || [], filterView, search, hasFilters: hasActiveFilters })}
+                ${isDay
+                    ? PortfolioDayList(sorted, { months: dayMonths, search, hasFilters: hasActiveFilters, openDays, excludeRefinanced })
+                    : PortfolioList(sorted, { employees: scopedState.employees || [], filterView, displayMode, search, hasFilters: hasActiveFilters })}
                 ${filterView === 'active' ? PortfolioSettled({ total: allInactive.length, items: filteredInactive }, { open: Boolean(ledger.showInactiveHistory), employees: scopedState.employees || [] }) : ''}
                 ` : (renderLedgerToolbar({
-                    filterView, displayMode, activeLoanCount, allWithDebt, totalLoanCount, allInactive,
+                    filterView, displayMode: classicDisplayMode, activeLoanCount, allWithDebt, totalLoanCount, allInactive,
                     inactiveEmpLoanCount, inactiveWithDebt, settledLoanCount
                 }) +
                     renderLedgerPickerActions(ledger, sortBy, sortOrder) +
                     renderLedgerAdvancedFilters({
-                        hasActiveFilters, showFilterMenu, activeFilterCount, sorted, baseList, displayMode,
+                        hasActiveFilters, showFilterMenu, activeFilterCount, sorted, baseList, displayMode: classicDisplayMode,
                         amountFilter, dateFilter
                     }) +
-                    renderLedgerResults(sorted, search, hasActiveFilters, sortBy, displayMode) +
+                    renderLedgerResults(sorted, search, hasActiveFilters, sortBy, classicDisplayMode) +
                     renderLedgerInactiveAccounts(filterView, allInactive, ledger, filteredInactive))}
             </main>
 
@@ -500,12 +530,13 @@ function renderLedgerPickerActions(ledger, sortBy, sortOrder) {
                     <div style="display: flex; gap: 10px; flex-wrap: wrap; align-items: center;">
                         <div style="flex: 1; min-width: 200px; position: relative;">
                             <input type="text" autocomplete="off"
+                                    aria-label="Buscar empleado por nombre o número"
                                     placeholder="🔍 Buscar empleado por nombre o número..."
                                     value="${escapeAttr(ledger.search || '')}"
                                     data-ui-input="setLoansSearch"
                                     style="width: 100%; padding: 9px 34px 9px 12px; background: #0f172a; border: 1px solid #334155; border-radius: 8px; color: #f1f5f9; font-size: 0.88rem;">
                             ${ledger.search ? `
-                                <button type="button" data-ui-click="clearLoansSearch" title="Limpiar búsqueda"
+                                <button type="button" data-ui-click="clearLoansSearch" title="Limpiar búsqueda" aria-label="Limpiar búsqueda"
                                         style="position: absolute; right: 8px; top: 50%; transform: translateY(-50%); background: transparent; border: none; color: #94a3b8; font-size: 0.95rem; cursor: pointer; padding: 2px 4px;">
                                     ✕
                                 </button>
@@ -1033,7 +1064,7 @@ function EmployeeLoansDetail(empId) {
     const allTimeInterest = allLoans.reduce((s, l) => s + (getTotalInterestAccrued(l) || 0), 0);
     const totalPrincipal = active.reduce((s, l) => s + (Number(l.principal) || 0), 0);
     const allTimePrincipal = allLoans.reduce((s, l) => s + (Number(l.principal) || 0), 0);
-    const periodSalary = getEmployeePeriodSalary(emp, state);
+    const periodSalary = getEmployeePeriodSalary(emp, null, state);
 
     const cardContext = {
         emp,
@@ -2115,20 +2146,21 @@ function EmployeePickerOverlay() {
 
 function renderLoanEmployeePickerDialog(ledger, filtered, search) {
     return `
-        <div role="dialog" aria-modal="true"
+        <div role="dialog" aria-modal="true" aria-labelledby="loans-picker-title"
              style="position: fixed; inset: 0; background: rgba(0,0,0,0.65); z-index: 9000; display: flex; align-items: center; justify-content: center; padding: 16px;"
              data-ui-click="closeLoansEmployeePicker">
             <div style="background: #1e293b; border: 1px solid #334155; border-radius: 14px; width: 100%; max-width: 520px; max-height: 80vh; display: flex; flex-direction: column; overflow: hidden;">
                 <div style="padding: 16px 18px; border-bottom: 1px solid #334155; display: flex; justify-content: space-between; align-items: center; gap: 12px;">
                     <div>
-                        <div style="color: #f1f5f9; font-weight: 800; font-size: 1rem;">Selecciona un empleado</div>
+                        <div id="loans-picker-title" style="color: #f1f5f9; font-weight: 800; font-size: 1rem;">Selecciona un empleado</div>
                         <div style="color: #94a3b8; font-size: 0.78rem; margin-top: 2px;">Elige a quién registrarás el préstamo</div>
                     </div>
                     <button type="button" data-app-fn="closeLoansEmployeePicker" aria-label="Cerrar"
-                            style="width: 32px; height: 32px; background: transparent; color: #94a3b8; border: 1px solid #334155; border-radius: 8px; cursor: pointer; font-size: 1rem;">✕</button>
+                            style="min-width: 44px; min-height: 44px; background: transparent; color: #94a3b8; border: 1px solid #334155; border-radius: 8px; cursor: pointer; font-size: 1rem;">✕</button>
                 </div>
                 <div style="padding: 12px 16px; border-bottom: 1px solid #334155;">
                     <input type="text" autocomplete="off"
+                           aria-label="Buscar empleado"
                            placeholder="🔍 Buscar empleado..."
                            value="${escapeAttr(ledger.pickerSearch || '')}"
                            data-ui-input="setLoansPickerSearch"
@@ -2136,7 +2168,7 @@ function renderLoanEmployeePickerDialog(ledger, filtered, search) {
                 </div>
                 <div style="overflow-y: auto; padding: 8px;">
                     ${filtered.length === 0 ? `
-                        <div style="text-align: center; padding: 40px 20px; color: #64748b; font-size: 0.9rem;">
+                        <div style="text-align: center; padding: 40px 20px; color: #94a3b8; font-size: 0.9rem;">
                             ${search ? 'No se encontraron empleados' : 'No hay empleados registrados'}
                         </div>
                     ` : filtered.map(emp => `
@@ -2250,7 +2282,7 @@ function renderNewLoanInputs(draft, isInstallments) {
                            style="width: 100%; padding: 8px; background: #0f172a; border: 1px solid #334155; border-radius: 6px; color: #f1f5f9; font-size: 0.9rem;">
                 </div>
                 <div>
-                    <label style="font-size: 0.7rem; color: #94a3b8; display: block; margin-bottom: 4px;">Interés (%) <small style="color:#64748b;">max ${VALIDATION.MAX_INTEREST_PERCENT}</small></label>
+                    <label style="font-size: 0.7rem; color: #94a3b8; display: block; margin-bottom: 4px;">Interés (%) <small style="color:#94a3b8;">max ${VALIDATION.MAX_INTEREST_PERCENT}</small></label>
                     <input type="number" inputmode="decimal" autocomplete="off"
                            value="${draft.interestRate || 0}" min="0" max="${VALIDATION.MAX_INTEREST_PERCENT}" step="0.1"
                            data-ui-input="setLoanDraftField" data-ui-arg="interestRate"

@@ -147,8 +147,9 @@ describe('movementCardHTML', () => {
     const card = (it, opts = {}) => { document.body.innerHTML = movementCardHTML(it, { cerrada: false, selected: false, ...opts }); return document.querySelector('[data-pcn-card]'); };
     test('comercio, fecha dd-mm-aaaa, categoría, monto y estado', () => {
         const c = card(item(gasto(), 'leida'));
-        expect(c.dataset.appFn).toBe('pcOpenMovement');
-        expect(c.dataset.arg).toBe('g1');
+        const openBtn = c.querySelector('[data-app-fn="pcOpenMovement"]');
+        expect(openBtn).not.toBeNull();
+        expect(openBtn.dataset.arg).toBe('g1');
         expect(c.textContent).toContain('Ferretería El Maestro');
         expect(c.textContent).toContain('12-10-2026');
         expect(c.textContent).toContain('Materiales');
@@ -156,8 +157,8 @@ describe('movementCardHTML', () => {
         expect(c.querySelector('[data-pcn-state]').textContent).toContain('Leída');
     });
     test('sin subir a la nube: aviso en ámbar', () => {
-        expect(card(item(gasto({ receiptStatus: 'pending-upload' }))).textContent).toContain('Sin subir');
-        expect(card(item(gasto())).textContent).not.toContain('Sin subir');
+        expect(card(item(gasto({ receiptStatus: 'pending-upload' }))).textContent).toContain('Por subir');
+        expect(card(item(gasto())).textContent).not.toContain('Por subir');
     });
     test('la reposición suma y no lleva estado', () => {
         const c = card(item({ id: 'r1', type: 'reposicion', recordNumber: 2, amount: 5000, date: '2026-10-05' }, 'reposicion'));
@@ -217,16 +218,20 @@ describe('saldo total del proyecto', () => {
     });
 });
 
-describe('encabezado dentro de la columna de la lista', () => {
-    test('el bloque superior (título, avisos, caja y periodo) va primero dentro de la columna principal', () => {
+describe('encabezado en la barra superior compartida', () => {
+    test('el bloque superior (título, avisos, caja y periodo) va en el deck superior y after sigue al final de la lista', () => {
         render(model({ slots: { top: '<div id="s-top"></div>', after: '<div id="s-after"></div>' } }));
+        const deck = document.querySelector('[data-pcn-deck]');
+        const selectors = deck.querySelector('.pcn-deck-selectors');
         const main = document.querySelector('.pcn-main');
-        expect(main.firstElementChild.id).toBe('s-top');
+        expect(selectors.firstElementChild.id).toBe('s-top');
         expect(main.lastElementChild.id).toBe('s-after');
         expect(document.querySelector('[data-pcn-screen] #s-top')).not.toBeNull();
     });
-    test('sin bloque superior, la tarjeta de saldo sigue primero', () => {
+    test('sin bloque superior, la tarjeta de saldo sigue en el deck superior', () => {
         render(model());
-        expect(document.querySelector('.pcn-main').firstElementChild.hasAttribute('data-pcn-balance')).toBe(true);
+        const deck = document.querySelector('[data-pcn-deck]');
+        expect(deck.querySelector('[data-pcn-balance]')).not.toBeNull();
+        expect(document.querySelector('.pcn-main').firstElementChild.hasAttribute('data-pcn-review-first')).toBe(true);
     });
 });

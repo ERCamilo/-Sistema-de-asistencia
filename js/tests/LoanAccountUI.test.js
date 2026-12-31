@@ -281,8 +281,8 @@ describe('Ficha cuenta de préstamos', () => {
         state.loansLedger.selectedEmployeeId = null;
         const body = html();
         const row = body.querySelector('.lp-emp');
-        expect(row.querySelector('.lp-who2 small').textContent).toBe('Creado 25/08/202612/09/2026 · 5 préstamos');
-        expect(row.querySelector('.lp-rdot')).not.toBeNull();
+        expect(row.querySelector('.lp-who2 small').textContent).toBe('Creado 25/08/2026 ↻ Refinanciado · 12/09/2026 · 5 préstamos');
+        expect(row.querySelector('.lp-refi-badge')).not.toBeNull();
         expect(row.querySelector('.lp-bal b').textContent).toBe('$12,600.00');
         expect(body.querySelector('.lp-vt[aria-selected="true"]').textContent).toBe('Con saldo1');
         expect(body.querySelector('.lp-sort [aria-pressed="true"]').textContent).toContain('Monto');
@@ -431,3 +431,136 @@ describe('Alcance de movimientos agrupados', () => {
         expect(JSON.stringify(emp)).toBe(snapshot);
     });
 });
+
+describe('Seguridad, teclado y exportación (revisión Goldfish)', () => {
+    test('Escape no cierra el modal de cuenta si hay un Modal.confirm encima', () => {
+        const emp = { id: 'esc-test', name: 'Persona Escape', number: '901', loans: [] };
+        loan(emp, 1000, '2026-09-01', { number: 1, dueDate: '2026-10-03' });
+        state.employees = [emp];
+        selectLoansEmployee(emp.id);
+        laOpen('pay');
+        expect(state.loansLedger.account.modal).toBeTruthy();
+
+        const overlay = document.createElement('div');
+        overlay.setAttribute('data-modal-overlay', '');
+        document.body.appendChild(overlay);
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        expect(state.loansLedger.account.modal).toBeTruthy();
+
+        overlay.remove();
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        expect(state.loansLedger.account.modal).toBeNull();
+    });
+
+    test('Enter/Espacio en [role=button] activa la fila pero ignora botones/inputs anidados', () => {
+        const wrap = document.createElement('div');
+        wrap.className = 'la';
+        const row = document.createElement('div');
+        row.setAttribute('role', 'button');
+        row.setAttribute('tabindex', '0');
+        const innerBtn = document.createElement('button');
+        row.appendChild(innerBtn);
+        wrap.appendChild(row);
+        document.body.appendChild(wrap);
+
+        const rowClick = jest.fn();
+        row.addEventListener('click', rowClick);
+
+        innerBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        expect(rowClick).not.toHaveBeenCalled();
+
+        row.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        expect(rowClick).toHaveBeenCalledTimes(1);
+
+        row.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+        expect(rowClick).toHaveBeenCalledTimes(2);
+        wrap.remove();
+    });
+
+    test('laUndoAllConsolidations y laApplyBackfill abortan si falta window.showConfirm', () => {
+        const emp = { id: 'guard-test', name: 'Persona Guard', number: '902', loans: [] };
+        const l1 = loan(emp, 1000, '2026-09-01', { dueDate: '2026-10-03' });
+        const l2 = loan(emp, 500, '2026-09-02', { dueDate: '2026-10-03' });
+        consolidateLoans(emp, { loanIds: [l1.id, l2.id], installmentCount: 1, interestRate: 0, startDate: '2026-09-10' });
+        state.employees = [emp];
+        state.loansLedger = { ...(state.loansLedger || {}), selectedEmployeeId: null };
+
+        const prevConfirm = window.showConfirm;
+        delete window.showConfirm;
+        const snapshot = JSON.stringify(emp);
+        laUndoAllConsolidations();
+        expect(JSON.stringify(emp)).toBe(snapshot);
+
+        delete emp.loans[0].number;
+        const snapshot2 = JSON.stringify(emp);
+        laApplyBackfill();
+        expect(JSON.stringify(emp)).toBe(snapshot2);
+        if (prevConfirm) window.showConfirm = prevConfirm;
+    });
+
+    test('laField parchea solo el contenido interno de .la-md sin reemplazar .la-ov/.la-md ni perder foco (R.4)', () => {
+        const emp = { id: 'patch-test', name: 'Persona Patch', number: '903', loans: [] };
+        loan(emp, 1000, '2026-09-01', { number: 1, dueDate: '2026-10-03' });
+        state.employees = [emp];
+        selectLoansEmployee(emp.id);
+        laOpen('pay');
+        const body = html();
+
+        const bgNode = body.querySelector('.la-hub');
+        const ovNode = body.querySelector('.la-ov');
+        const mdNode = body.querySelector('.la-md');
+        const amountInput = body.querySelector('#la-amount');
+        amountInput.focus();
+
+        laField('amount', '250');
+
+        expect(body.querySelector('.la-hub')).toBe(bgNode);
+        expect(body.querySelector('.la-ov')).toBe(ovNode);
+        expect(body.querySelector('.la-md')).toBe(mdNode);
+        expect(body.querySelector('#la-amount').value).toBe('250');
+        expect(document.activeElement.id).toBe('la-amount');
+    });
+
+    test('laField restaura el foco en botones sin id (.la-chips / .la-seg) y no redibuja cuando no hay modal', () => {
+        const emp = { id: 'patch-chip-test', name: 'Persona Chip', number: '904', loans: [] };
+        loan(emp, 1000, '2026-09-01', { number: 1, dueDate: '2026-10-03' });
+        state.employees = [emp];
+        selectLoansEmployee(emp.id);
+        laOpen('pay');
+        const body = html();
+
+        const chipBtn = body.querySelector('.la-chips button[data-app-fn="laField"][data-arg="amount"]');
+        expect(chipBtn).toBeTruthy();
+        chipBtn.focus();
+        laField('amount', chipBtn.getAttribute('data-arg2'));
+        expect(document.activeElement?.getAttribute('data-app-fn')).toBe('laField');
+        expect(document.activeElement?.getAttribute('data-arg')).toBe('amount');
+        expect(document.activeElement?.getAttribute('data-arg2')).toBe(chipBtn.getAttribute('data-arg2'));
+
+        laClose();
+        state.loansLedger.account.modal = null;
+        const sentinel = document.createElement('div');
+        sentinel.id = 'sentinel-no-modal';
+        body.appendChild(sentinel);
+        laField('amount', '123');
+        expect(body.querySelector('#sentinel-no-modal')).toBe(sentinel);
+        sentinel.remove();
+    });
+
+    test('laField espera a compositionend cuando hay composición IME activa', () => {
+        const emp = { id: 'ime-test', name: 'Persona IME', number: '905', loans: [] };
+        loan(emp, 1000, '2026-09-01', { number: 1, dueDate: '2026-10-03' });
+        state.employees = [emp];
+        selectLoansEmployee(emp.id);
+        laOpen('edit', emp.loans[0].id);
+        const body = html();
+        const reasonInput = body.querySelector('#la-reason');
+        reasonInput.focus();
+        reasonInput.dispatchEvent(new Event('compositionstart', { bubbles: true }));
+        laField('reason', 'Correcci');
+        expect(body.querySelector('#la-reason')).toBe(reasonInput);
+        reasonInput.dispatchEvent(new Event('compositionend', { bubbles: true }));
+        expect(body.querySelector('#la-reason').value).toBe('Correcci');
+    });
+});
+

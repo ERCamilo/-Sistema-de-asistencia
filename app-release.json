@@ -1,11 +1,12 @@
 {
-  "version": "1.7.256",
+  "version": "1.7.259",
   "changelog": [
     {
-      "version": "1.7.256",
+      "version": "1.7.259",
       "date": "2026-12-31",
       "title": "Protección de cuotas, abonos y cierres de nómina",
       "items": [
+        "Los pagos que llegan por partes se pueden completar sin duplicar abonos. Se conservan los descuentos de nóminas anteriores.",
         "Al repetir o anular una nómina, se comprueban los importes de cada préstamo y se avisa si un pago apunta a varios cierres.",
         "Al separar o volver a agrupar préstamos, se protegen los abonos y ajustes registrados desde otro equipo. Los grupos que necesitan revisión se muestran juntos.",
         "Al cerrar y reabrir una nómina de obra, se comprueban las cuotas de descuentos antes de cambiar los saldos.",
@@ -13,58 +14,93 @@
       ]
     },
     {
-      "version": "1.7.254",
-      "date": "2026-12-29",
-      "title": "Consistencia de lotes con origen contradictorio",
+      "version": "1.7.252",
+      "date": "2026-12-30",
+      "title": "Endurecimiento de escritura rápida y caché de gráficas en Préstamos",
       "items": [
-        "La consulta, reentrega y anulación de un lote incluyen todos los registros que reclaman pertenecer a él, aunque su origen no sea de nómina.",
-        "Las contradicciones bloquean el lote sin modificar abonos ni certificar una nómina anulada; los abonos manuales independientes conservan su tratamiento normal."
+        "Evita el parpadeo y rebote al escribir montos en las ventanas de préstamos actualizando solo su contenido interno, conserva el foco en botones de opción rápida y espera a terminar palabras en teclados predictivos.",
+        "Corrige la caché del historial por periodo de nómina al cambiar la fecha de inicio, evita saltos en la barra de desplazamiento con listas largas y asegura el punto del día seleccionado en gráficas extensas."
       ]
     },
     {
-      "version": "1.7.252",
-      "date": "2026-12-29",
-      "title": "Validación de descuentos y linaje financiero",
+      "version": "1.7.251",
+      "date": "2026-12-30",
+      "title": "Escritura fluida y resúmenes más rápidos en Préstamos",
       "items": [
-        "Los descuentos legítimos por nómina con cuotas no seleccionadas o importes parciales se registran sin falsos bloqueos; el total realmente descontado debe coincidir con los abonos.",
-        "Se rechazan identidades repetidas, huellas o cabeceras contradictorias y cambios no conciliados en el interés de consolidaciones antes de modificar el libro de préstamos."
+        "Al escribir montos dentro de una ventana de préstamos, ahora solo se actualiza esa ventana (conservando el foco, el cursor y el scroll) en vez de redibujar toda la pantalla.",
+        "Reduce recorridos repetidos al contar préstamos en el resumen general, recuerda los cálculos de la gráfica «Por mes / Por periodo» mientras no cambien los datos, y optimiza historiales largos y listas extensas."
       ]
     },
     {
       "version": "1.7.250",
-      "date": "2026-12-29",
-      "title": "Recepción segura de abonos de nómina",
+      "date": "2026-12-30",
+      "title": "Botones de ayuda (i) compactos en Préstamos",
       "items": [
-        "Al completar un lote recibido parcialmente, se comprueban todas las referencias, importes y orígenes contra la evidencia existente antes de registrar un nuevo abono.",
-        "Los lotes contradictorios se conservan sin cambios; los reintentos válidos completan únicamente los abonos faltantes, sin duplicar pagos ni modificar los previamente registrados."
+        "Ajusta los círculos de información (i) a un tamaño visual discreto (18–20 px) manteniendo el área táctil invisible de 44×44 px para celular y resaltándolos al pasar el cursor o abrirlos."
+      ]
+    },
+    {
+      "version": "1.7.249",
+      "date": "2026-12-30",
+      "title": "Total del mes, día fijo al bajar y resalte amarillo en vista Por día",
+      "items": [
+        "Muestra el total del mes (capital e interés proyectado, respetando el filtro de refinanciados) en la parte derecha de la barra fija de mes y año.",
+        "Mantiene fijo el encabezado del día desplegado justo debajo de la barra del mes para saber siempre qué día estás viendo al hacer scroll.",
+        "Resalta el día abierto con una raya amarilla a la derecha y en amarillo el número del día y el conteo de empleados (conservando la raya morada a la izquierda cuando tiene refinanciamiento)."
       ]
     },
     {
       "version": "1.7.248",
-      "date": "2026-12-28",
-      "title": "Integridad de lotes y restauraciones concurrentes",
+      "date": "2026-12-30",
+      "title": "Cabecera del listado, marca morada Refinanciado y vista Por día en Préstamos",
       "items": [
-        "Se impide que una restauración de consolidación concurrente reactive abonos de nómina anulados por otro dispositivo, también en consolidaciones anidadas.",
-        "Se validan todas las referencias, cabeceras, cantidades e importes históricos disponibles antes de anular o confirmar un lote; los lotes contradictorios se conservan sin escribir y se muestran incompletos."
+        "Agrega cabecera descriptiva arriba del listado de préstamos y reemplaza el punto pequeño de refinanciamiento por una etiqueta morada visible «↻ Refinanciado» con borde izquierdo morado sutil.",
+        "Incorpora la nueva vista «Por día» con barra fija de mes y año, tarjetas plegables (número de día grande, día de la semana, empleados, préstamos, monto total e interés proyectado total), botón «Desplegar todo / Plegar todo» y filtro «Excluir refinanciados del total» que mantiene los refinanciados visibles pero atenuados y sin sumar."
+      ]
+    },
+    {
+      "version": "1.7.247",
+      "date": "2026-12-30",
+      "title": "Mejoras de seguridad, accesibilidad y velocidad en Préstamos",
+      "items": [
+        "Refuerza las confirmaciones antes de deshacer consolidaciones, completar datos o reparar cuentas, y añade cierre con Escape, trampa de foco y retorno de foco en modales de préstamos.",
+        "Mejora las áreas táctiles (≥ 44px), el contraste, los bordes de foco por teclado, la altura y scroll interno de modales en móvil, y los textos de exportación y correcciones.",
+        "Optimiza la apertura de cuentas de préstamos reutilizando caché de cálculos, agrupando movimientos en una sola pasada y evitando escaneos repetidos de cartera y cierres."
       ]
     },
     {
       "version": "1.7.246",
-      "date": "2026-12-28",
-      "title": "Compatibilidad de huellas de nómina",
+      "date": "2026-12-30",
+      "title": "Caja chica de escritorio estilo Gmail en 3 columnas",
       "items": [
-        "Preproducción reconoce los abonos de nómina con huellas compactadas o embebidas, permitiendo repetir una operación confirmada sin duplicar pagos.",
-        "Los lotes con referencias de huella cruzadas o contradictorias se conservan sin compactar y se bloquea su reentrega o anulación hasta revisar la evidencia."
+        "Reorganiza Caja chica en escritorio con barra de selectores/acciones y franja compacta de KPIs arriba, y debajo paneles a altura fija sin doble scroll: Lista | Foto fija | Datos (scroll único) en pantallas ≥ 1280px.",
+        "Mantiene el diseño móvil sin cambios y agrega un panel derecho de estado vacío con pendientes cuando no hay un registro abierto."
       ]
     },
     {
       "version": "1.7.245",
-      "date": "2026-12-28",
-      "title": "Protección de abonos y consolidaciones",
+      "date": "2026-12-30",
+      "title": "Menú lateral de escritorio de doble riel y panel plegable",
       "items": [
-        "Deshacer un cierre de nómina verifica los abonos convertidos y sus importes, incluso en consolidaciones encadenadas.",
-        "Volver a consolidar se bloquea si hay movimientos financieros posteriores o contradictorios que podrían cambiar el saldo.",
-        "Una anulación de nómina y una conversión concurrentes que no puedan conciliarse se bloquean antes de sobrescribir los datos y muestran un aviso."
+        "Actualiza la navegación de escritorio a un doble riel con panel plegable, logo oficial, iconos compartidos con móvil y favoritas o más usadas (hasta 3 fijadas) para liberar ancho horizontal."
+      ]
+    },
+    {
+      "version": "1.7.243",
+      "date": "2026-12-30",
+      "title": "Presets de calidad y confirmación antes de escanear facturas",
+      "items": [
+        "Agrega en Configuración → Pruebas → Cámara de facturas la tarjeta «Calidad y recorte de fotos» con 4 presets (Máxima, Buena, Normal y Eco / Low), deslizadores manuales de compresión y margen de recorte, aviso cuando el margen baja del 2%, estimador en vivo de espacio y comparativa en «?».",
+        "Activa por defecto el modo normal «Con confirmación» antes de enviar a escanear (con cambio rápido a «Captura rápida» en la cámara y en Ajustes): permite ajustar las esquinas sugeridas, enviar sin recortar o retomar fotos ilegibles sin gastar cuota de lectura."
+      ]
+    },
+    {
+      "version": "1.7.242",
+      "date": "2026-12-30",
+      "title": "Mejoras de UX, accesibilidad y prevención de errores en Caja chica",
+      "items": [
+        "Refuerza protecciones Poka-Yoke en montos, cierre de periodo, borrado y editor de comprobantes con cambios sin guardar, además de cierre con Escape y mensajes claros con botón Reintentar si falla la carga de una foto.",
+        "Mejora accesibilidad, contraste y áreas táctiles (≥ 44px), iconos SVG, estado vacío con CTA, pista de OCR y permiso CSP en img-src para previsualizaciones de Supabase."
       ]
     },
     {
@@ -885,45 +921,6 @@
       "title": "La dirección de tu aplicación",
       "items": [
         "Consulta la dirección actual y el origen de conexión de SA en Ajustes → General, también desde la app instalada."
-      ]
-    },
-    {
-      "version": "1.7.118",
-      "date": "2026-10-28",
-      "title": "NFC sin inicio de sesión",
-      "items": [
-        "Activa y prueba la asociación de tarjetas desde Pruebas sin iniciar sesión en Google.",
-        "El webhook recibe los datos del empleado y la tarjeta sin token ni UID de cuenta Firebase; la configuración queda en este navegador."
-      ]
-    },
-    {
-      "version": "1.7.117",
-      "date": "2026-10-28",
-      "title": "Asociación de tarjetas NFC en prueba",
-      "items": [
-        "Activa la asociación NFC desde Pruebas y abre el lector en el editor de cada empleado.",
-        "Elige el webhook de Test, Producción o uno personalizado para consultar y registrar tarjetas.",
-        "Revisa empleado, UID y destino antes de guardar; los registros requieren confirmación del webhook y conservan la solicitud al reintentar."
-      ]
-    },
-    {
-      "version": "1.7.116",
-      "date": "2026-10-27",
-      "title": "Retoma tus audios pendientes",
-      "items": [
-        "Consulta el estado y el error de cada envío desde Voz → Grabaciones, y reintenta uno o todos los pendientes.",
-        "Los envíos solicitados sin conexión se retoman en la misma cuenta y obra; los resultados conservan tus ediciones para revisión.",
-        "Los reintentos conservan el identificador de la grabación y evitan envíos simultáneos, también entre pestañas."
-      ]
-    },
-    {
-      "version": "1.7.115",
-      "date": "2026-10-27",
-      "title": "Voz reconoce la posición como pista",
-      "items": [
-        "Las posiciones mencionadas ayudan a ordenar empleados con nombres parecidos, incluyendo posiciones secundarias.",
-        "Los conflictos entre nombre, número y posición requieren selección; puedes ignorar una pista equivocada.",
-        "Cambiar de empleado conserva el monto, la tasa, las fechas y la nota del préstamo."
       ]
     }
   ]

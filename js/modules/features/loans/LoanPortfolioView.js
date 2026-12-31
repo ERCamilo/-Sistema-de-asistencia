@@ -146,7 +146,7 @@ export function PortfolioMonthLine(model) {
     const open = ui.tip === 'month';
     const tip = `<span class="lp-tip">
         <button type="button" data-app-fn="lpTip" data-arg="month" aria-expanded="${open}" aria-label="Cómo cambió en ${escapeAttr(month.month)}">i</button>
-        ${open ? `<span class="lp-pop" role="dialog"><strong>Cómo cambió en ${escapeHTML(month.month)}</strong><ul>
+        ${open ? `<span class="lp-pop" role="region" aria-label="Cómo cambió en ${escapeAttr(month.month)}"><strong>Cómo cambió en ${escapeHTML(month.month)}</strong><ul>
             ${f ? `<li>+ ${M(f.lent)} en ${f.nNew} préstamo${f.nNew === 1 ? '' : 's'} nuevo${f.nNew === 1 ? '' : 's'} con su interés</li>
             <li>+ ${M(f.refi)} de refinanciamientos</li>
             <li>− ${M(f.paid)} en abonos</li>
