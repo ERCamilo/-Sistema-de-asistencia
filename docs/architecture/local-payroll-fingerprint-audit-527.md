@@ -51,12 +51,12 @@ and durable copies in the queue still repeat.
 | --- | --- | --- |
 | Core storage | IndexedDBService get/getAll/query/getPageByIndex/exportDB/loadFullState | All readers must return canonical data, including indexed cursor requests; no refs outside durable storage. |
 | Ordinary writes | update/batchUpdate/batchDelete/atomicUpdate/atomicMutate/atomicMutateWithBatches | Include shared pool in same transaction and decode existing before mutator; no async crypto after opening tx. |
-| Full and granular saves | saveState, _replaceOwnedStateAtomically, importDB, clearAll | Include shared pool or keep immutable until safe GC; identity and replacement fences retained; no half-written ref. clearAll currently clears stores separately; never remove pool in a separate transaction while refs survive an aborted/stale-epoch clear. Test abort and identity ABA. |
+| Full and granular saves | saveState, _replaceOwnedStateAtomically, importDB, clearAll | Include shared pool or keep immutable until safe GC; identity and replacement fences retained; no half-written ref. clearAll currently clears stores separately; never remove pool in a separate transaction while refs survive an aborted/stale-epoch clear. Also cover PersistenceService.clear('employees'), MainSyncStore.clearAll, LocalWipeService and DataOps. Test abort and identity ABA. |
 | Closure writer | PayrollClosureStore.saveWithEmployees (employees + closure + payrollClosureBundle) | Atomic; do not change financial merge/identity logic or remove any queue item. |
 | Direct access | MiniEmployeeIntakeStore (employees getAll/put), PayrollClosureStamper (closure openCursor; service getAll fallback), ProjectHistoricalClosureRecovery (closure+outbox put); review indirect storeName usages in PersistenceService, ExportService, ProjectReconciliationUI too | Migrate through typed read/write layer or explicitly prove correctness. |
 | Ownership repair | ProjectOwnershipRepairService.js runReadWriteTransaction/txPut employees and financial recovery raw reads/writes employees, closures, outbox | Include pool in same transaction, decode before decisions, validate historical vs destination scope; no rescoping a historical fingerprint automatically. |
 | Project usage / deletion | ProjectUsage.js usageStoreNames/readProjectUsageData/deleteEmptyProject dynamically scans stores, including raw rows in the deletion transaction | Future pool entries must not be misinterpreted as business records blocking deletion; verify live refs and pending/dead rows before excluding physical pool rows. |
-| Device diagnostics | DeviceDiagnostics.js opens DB without explicit version; counts employees and queue statuses | Preserve these direct metadata/index operations and correct quota reporting after pool introduction; no canonical financial string leak. |
+| Device diagnostics | DeviceDiagnostics.js opens DB without explicit version; counts employees and queue statuses | Preserve these direct metadata/index operations, including IndexedDBService.queueMetadata raw cursor (ownerUid/status/kind/entity/operationId/id/retryAt), and correct quota reporting after pool introduction; no canonical financial string leak. |
 | Queue | MainSyncStore kinds mirror/entities/loanLedger/payrollClosure/payrollRecoveredClosure/payrollClosureBundle; pending, dead and owner-unknown | All supported payloads hydrated before flush/retry; unresolved refs block and remain recoverable, never marked synced. Preserve causal stamps and owner. |
 | Cloud/backup | EmployeeFingerprintCodec, PortableBackupCodec, #556/#557 restore fences | Do not expose new local format to network or export. Keep legacy and both backups round-trippable. |
 
@@ -65,8 +65,8 @@ Scan dynamic names and raw transactions again before enabling a format.
 
 ## Local optimization sequence
 
-1. B.2b: typed, exact storage-boundary encode/decode, versioned immutable
-   pool, test on isolated DB first; no changes to finance-domain #539 refs.
+1. B.2b pilot: first evaluate a lossless, versioned pool contained in EACH payrollClosureBundle outbox record (same atomic record, never shared across rows). The diagnostic observed this store as the largest target. Preserve row indexes and routing/ownership metadata as-is, preserve the record structure for ProjectUsage, and verify every raw serialization route. This may achieve significant savings before introducing shared cross-row lifetime dependencies. Only then move to B.2c shared, typed, exact storage-boundary encode/decode, versioned immutable
+   pool, test on isolated DB first; no changes to finance-domain #539 refs. Neither pilot nor shared storage is implemented by this diagnostic.
    Keep original string values; equality checks are byte-exact. A hash
    may select a candidate but a collision cannot authorize reuse. Scope by
    actual dataset ownership and canonical worksite, not names or assumed
