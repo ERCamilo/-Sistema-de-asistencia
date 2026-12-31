@@ -1,3 +1,4 @@
+import {isLocalWipeGenerationStale} from '../../services/CrossTabDatasetGuard.js';
 /**
  * 🤝 EmployeeDuplicateService — un solo camino para resolver duplicados.
  *
@@ -63,6 +64,7 @@ function stripHelpers(record) {
  */
 export function mergeDuplicateEmployees({ masterId, duplicateIds = [], members = [] } = {}) {
     const result = { merged: 0, skipped: [] };
+    if(isLocalWipeGenerationStale())return {...result,skipped:duplicateIds.map(idOf)};
     const master = idOf(masterId);
     if (!master) return result;
     const memberById = new Map(members.map(member => [idOf(member?.id), member]));
@@ -92,7 +94,9 @@ export function mergeDuplicateEmployees({ masterId, duplicateIds = [], members =
             continue;
         }
         const at = Date.now();
-        rememberEmployeeMerge(dup, master, at);
+        if(rememberEmployeeMerge(dup, master, at)===false || isLocalWipeGenerationStale()) {
+            result.skipped.push(dup);continue;
+        }
         enqueueEmployeeTombstone(dup, at, { mergedIntoId: master });
         pendingLocalPurge.add(dup);
         result.merged++;
@@ -154,7 +158,7 @@ export async function persistIncomingDuplicateResolution(resolution) {
 export async function purgeMergedEmployeesFromLocalStore(ids = [...pendingLocalPurge], verifiedIncoming = false, isCurrent = () => true) {
     let removed = 0;
     for (const id of ids) {
-        if (!isCurrent()) break;
+        if (isLocalWipeGenerationStale() || !isCurrent()) break;
         if (!pendingLocalPurge.has(id) || (incomingDurabilityIds.has(id) && !verifiedIncoming)) continue;
         if (findEmployee(id)) continue;
         try {
@@ -235,6 +239,7 @@ export function applyDuplicateGroupPlan(group, plan) {
  * Devuelve la lista entrante sin esas copias vivas.
  */
 export function absorbIncomingMergeMarkers(incoming = []) {
+    if(isLocalWipeGenerationStale())throw Object.assign(new Error('Los datos locales cambiaron. Recarga antes de fusionar fichas.'),{code:'stale-intent'});
     const capture = captureEmployeeMergeRegistry();
     const plan = planIncomingMergeMarkers(state.employees || [], incoming, capture.entries);
     // A financial conflict used to throw only after the registry and local

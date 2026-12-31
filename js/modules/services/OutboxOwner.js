@@ -1,5 +1,5 @@
 import { getLocalOwnerUid, getLocalOwnerRevision, ensureLocalOwnerRevision, LOCAL_OWNER_LS_KEY } from './LocalDataOwner.js';
-import { readDatasetReplacement, ensureDatasetReplacement, isDatasetReplacementReady, DATASET_REPLACED_LS_KEY } from './CrossTabDatasetGuard.js';
+import { readDatasetReplacement, ensureDatasetReplacement, isDatasetReplacementReady, isLocalWipeGenerationStale, DATASET_REPLACED_LS_KEY } from './CrossTabDatasetGuard.js';
 
 // La identidad de los datos de esta pestaña queda fijada hasta validar otro login.
 // Leer localStorage para reasignarla en cada escritura mezclaría pestañas.
@@ -75,7 +75,7 @@ export function captureLocalRestoreIdentity() {
 export function captureOutboxDataset() {
     const generation = datasetGeneration;
     const owner = datasetUid;
-    return () => generation === datasetGeneration && owner === datasetUid
+    return () => !isLocalWipeGenerationStale() && generation === datasetGeneration && owner === datasetUid
         && (!readSession || (!!owner && owner === getLocalOwnerUid() && !explicitLogout
             && (!readSession() || readSession() === owner)));
 }
@@ -104,7 +104,7 @@ export function markExplicitLogout(value) {
 }
 
 export function canQueueInterruptedDaily() {
-    return !!interrupted && !explicitLogout && !readSession?.()
+    return !isLocalWipeGenerationStale() && !!interrupted && !explicitLogout && !readSession?.()
         && interrupted === datasetUid && interrupted === getLocalOwnerUid();
 }
 
@@ -130,7 +130,7 @@ export function pauseOwner() {
 
 export function resumeForOwner(uid) {
     admitted = null;
-    if (!uid || readSession?.() !== uid || getLocalOwnerUid() !== uid) return false;
+    if (isLocalWipeGenerationStale() || !uid || readSession?.() !== uid || getLocalOwnerUid() !== uid) return false;
     explicitLogout = false;
     interrupted = null;
     if (datasetUid !== uid) {
@@ -148,6 +148,7 @@ export function noteBackupDatasetReplacement(token) {
 }
 
 export function canDrainOwner() {
+    if (isLocalWipeGenerationStale()) return false;
     if (!readSession) return true;
     return !!admitted && admitted === readSession() && admitted === getLocalOwnerUid();
 }

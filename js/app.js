@@ -4,7 +4,7 @@ import { downloadFirestoreTracking, firestoreTracker } from './modules/services/
 import { startAppUpdates } from './modules/ui/AppUpdates.js';
 import { readPayrollClosuresForBackup, payrollClosureRestoreOptions } from './modules/features/payroll/PayrollClosureBackup.js';
 import { captureBackupDatasetRead, beginFullImportIsolation, endFullImportIsolation, resumeSuspendedSaveOptions, beginLocalDataWipe, isLocalDataWipeInProgress, stampDatasetEpochOptions } from './modules/services/PersistenceService.js';
-import { installCrossTabDatasetGuard, readDatasetReplacement, isFencedReplacement } from './modules/services/CrossTabDatasetGuard.js';
+import { installCrossTabDatasetGuard, readDatasetReplacement, isFencedReplacement, isFencedLocalWipe, isLocalWipeGenerationStale } from './modules/services/CrossTabDatasetGuard.js';
 import FirebaseService from './modules/services/FirebaseService.js';
 import { saveApplicationData, saveToIndexedDB, loadApplicationData, validateDataIntegrity, prepareDataForNewAccount, createAutoBackup, restoreAutoBackup, sanitizePositions, purgeMergedPositionsFromLocalStore, loadDemoDataIntoDB, drainMainSyncOutboxUntilEmpty, retryFailedCloudSync, ensureAttendanceRange } from './modules/services/PersistenceService.js';
 import { hydrateApplicationAndInitializeWeather } from './modules/core/StartupOrchestrator.js';
@@ -180,7 +180,8 @@ import { DataService } from './modules/services/DataService.js';
 import { replaceLocalWithCloud, replaceCloudWithLocal, eraseCloudData } from './modules/services/DataOps.js';
 import { DETACHED_RESTORE_LS_KEY, getDetachedRestore, markDetachedRestore, runDetachedRestoreLoginGate } from './modules/services/DetachedRestoreGuard.js';
 import { askDetachedRestoreChoice } from './modules/ui/DetachedRestoreChoiceModal.js';
-import { wipeAllLocalTraces } from './modules/services/LocalWipeService.js';
+import { localWipeFailureMessage } from './modules/services/LocalWipeClientAdmission.js';
+import { wipeLocalDataset, captureExplicitLocalWipeContext } from './modules/services/LocalWipeService.js';
 import { confirmDataOperation } from './modules/ui/DataOpsModals.js';
 import { ValidationService } from './modules/services/ValidationService.js';
 import { ComponentBase } from './modules/components/ComponentBase.js';
@@ -8458,6 +8459,7 @@ function _initOutgoingConflictGuard() {
         // 1. Cargar datos de forma asíncrona (AWAIT CRÍTICO) y, solo después,
         // iniciar el clima sin bloquear el resto de la secuencia de arranque.
         debug.log('📂 Cargando datos...');
+        if(isLocalWipeGenerationStale())beginLocalDataWipe();
         await hydrateApplicationAndInitializeWeather({
             loadApplicationData,
             initializeWeatherAfterHydration,
@@ -8557,6 +8559,7 @@ function _initOutgoingConflictGuard() {
         //   - Cerrar sesión y dejar lo local intacto.
         async function handleLocalOwnerMismatch(user, isCurrent = () => true) {
             console.warn('🔐 Datos locales pertenecen a otra cuenta. Sincronización bloqueada hasta resolver.');
+            const wipeContext=captureExplicitLocalWipeContext();
             const wipeAndContinue = await Modal.confirm({
                 title: '🔐 Este dispositivo tiene datos de otra cuenta',
                 message:
@@ -8583,12 +8586,15 @@ function _initOutgoingConflictGuard() {
                 // de la cuenta vieja con auth.currentUser ya apuntando a la
                 // nueva. wipeAllLocalTraces cubre ambas cosas + el manifiesto
                 // completo (la pausa de subida heredada, caché de caja chica…).
-                const wipeResult = await wipeAllLocalTraces();
+                const wipeResult = await wipeLocalDataset({context:wipeContext});
                 if (!isCurrent()) return false;
                 if (!wipeResult.ok) {
-                    console.warn('⚠️ Wipe de cambio de cuenta parcial:', wipeResult.errors);
+                    console.warn('⚠️ Wipe de cambio de cuenta incompleto:', wipeResult.errors);
+                    showNotification(localWipeFailureMessage(wipeResult), 'error');
+                    return false;
                 }
-                claimLocalOwnership(user.uid);
+                // The new dataset belongs to the next freshly loaded session.
+                // This page has the old wipe revision and must not claim it.
                 showNotification('🧹 Datos locales borrados. Cargando los datos de tu cuenta...', 'info');
                 setTimeout(() => location.reload(), 900);
             } else {
@@ -8649,6 +8655,20 @@ function _initOutgoingConflictGuard() {
                 resetOutgoingWatermark(state, outgoingWatermarkCache, 0);
 
                 showNotification(`✅ Sesión iniciada como ${user.email}`, 'success');
+
+                // A reset interrupted by a close/reload must not authorize
+                // a different account to adopt a partially cleared dataset.
+                if(isLocalWipeGenerationStale()){
+                    beginLocalDataWipe();
+                    stateManager.batchSetState(() => {
+                        state.syncStatus = 'error';
+                    });
+                    const message=isFencedLocalWipe(readDatasetReplacement())
+                        ? 'El borrado local quedó incompleto. En Ajustes, vuelve a usar Borrar Información Local. La sincronización está pausada.'
+                        : 'Los datos locales se borraron en otra pestaña. Recarga para trabajar con tu cuenta.';
+                    showNotification(message, 'error',10000);
+                    return;
+                }
 
                 // 🔐 C2 (Auditoría 2026-06-09): guard de propiedad de los datos
                 // locales. Si este dispositivo tiene datos de OTRA cuenta, NO

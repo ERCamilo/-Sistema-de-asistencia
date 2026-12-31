@@ -28,7 +28,7 @@ import {
     endLocalDataWipe,
     purgeAllPendingCloudWrites
 } from './PersistenceService.js';
-import { announceDatasetReplaced } from './CrossTabDatasetGuard.js';
+import { announceDatasetReplaced, isLocalWipeGenerationStale } from './CrossTabDatasetGuard.js';
 import { pauseCloudUpload } from './SyncPauseService.js';
 import FirebaseService from './FirebaseService.js';
 import { EmployeeRepository } from './EmployeeRepository.js';
@@ -68,6 +68,7 @@ const MIRROR_METADATA_FIELDS = ['updatedAt', 'lastDevice', 'lastChangedBy', 'dev
  * @returns {Promise<{ok: boolean, reason?: string, error?: *}>}
  */
 export async function replaceLocalWithCloud(deps = {}) {
+    if(isLocalWipeGenerationStale())return {ok:false,reason:'stale-local-dataset'};
     beginDataOperation();
     try {
         return await _replaceLocalWithCloud(deps);
@@ -143,6 +144,7 @@ async function _replaceLocalWithCloud(deps = {}) {
     }
 
     async function applyLockedReplacement() {
+        if(isLocalWipeGenerationStale())return {ok:false,reason:'stale-local-dataset'};
         // Fence the complete replacement before the first destructive await.
         // A freshly opened tab must also refuse a backup while the stores may
         // be only partially replaced. If publication fails, nothing was erased.
@@ -327,6 +329,7 @@ export async function snapshotCloudBeforeDestroy(deps = {}) {
  * @returns {Promise<{ok: boolean, reason?: string, error?: *}>}
  */
 export async function replaceCloudWithLocal(deps = {}) {
+    if(isLocalWipeGenerationStale())return {ok:false,reason:'stale-local-dataset'};
     beginDataOperation();
     try {
         return await _replaceCloudWithLocal(deps);
@@ -375,7 +378,9 @@ async function _replaceCloudWithLocal(deps = {}) {
     }
 
     try {
-        await purgePending();
+        if(isLocalWipeGenerationStale())return {ok:false,reason:'stale-local-dataset'};
+        const purged=await purgePending();
+        if(isLocalWipeGenerationStale()||purged===false)return {ok:false,reason:'purge-failed'};
     } catch (error) {
         // La purga legacy no puede fallar; el outbox reporta con boolean. Un
         // throw acá sería excepcional — mejor abortar que arriesgar un drain
@@ -385,6 +390,7 @@ async function _replaceCloudWithLocal(deps = {}) {
     }
 
     try {
+        if(isLocalWipeGenerationStale())return {ok:false,reason:'stale-local-dataset'};
         await deleteCloud(MAIN_DATA_COLLECTIONS);
     } catch (error) {
         console.error('❌ replaceCloudWithLocal: borrado de nube falló — no se sube nada sobre un borrado a medias:', error);
@@ -422,6 +428,7 @@ async function _replaceCloudWithLocal(deps = {}) {
  * @returns {Promise<{ok: boolean, reason?: string, error?: *, deleted?: number}>}
  */
 export async function eraseCloudData(options = {}, deps = {}) {
+    if(isLocalWipeGenerationStale())return {ok:false,reason:'stale-local-dataset'};
     beginDataOperation();
     try {
         return await _eraseCloudData(options, deps);
@@ -441,7 +448,9 @@ async function _eraseCloudData(options = {}, deps = {}) {
     // Purga PRIMERO: un flush disparado durante el borrado (online/login)
     // subiría pendientes viejos a la nube recién vaciada.
     try {
-        await purgePending();
+        if(isLocalWipeGenerationStale())return {ok:false,reason:'stale-local-dataset'};
+        const purged=await purgePending();
+        if(isLocalWipeGenerationStale()||purged===false)return {ok:false,reason:'purge-failed'};
     } catch (error) {
         console.error('❌ eraseCloudData: purga de pendientes falló:', error);
         return { ok: false, reason: 'purge-failed', error };
@@ -459,6 +468,7 @@ async function _eraseCloudData(options = {}, deps = {}) {
 
     let deleted;
     try {
+        if(isLocalWipeGenerationStale())return {ok:false,reason:'stale-local-dataset'};
         const r = await deleteCloud();
         deleted = r?.deleted;
     } catch (error) {

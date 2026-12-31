@@ -6,7 +6,7 @@
  * Formato: YYYY.MMDD.HHmm — NO editar manualmente.
  */
 
-const CACHE_VERSION = '2026.1231.152056'
+const CACHE_VERSION = '2026.1231.173619'
 const CACHE_NAME = `asistencia-v${CACHE_VERSION}`;
 
 // Grafo completo de módulos de arranque, generado por scripts/sw-precache.cjs
@@ -711,8 +711,28 @@ async function staleWhileRevalidate(request) {
 // ─────────────────────────────────────────────
 // MENSAJES: Comunicación con la app
 // ─────────────────────────────────────────────
+// Explicit local reset is intentionally unavailable with a legacy/nonmatching
+// worker or another visible/uncontrolled same-origin page. Only the requesting
+// window's presence and total count are used; no page URLs/identifiers returned.
+async function checkLocalResetClients(data,sourceId){
+    if(data?.protocol!==1||!sourceId||typeof data.version!=='string')return {ok:false,reason:'worker-version'};
+    const state=await readSelectedShell();
+    if(!state||state.owner!==CACHE_VERSION||state.version!==data.version||state.pins?.some(pin=>pin.id===sourceId))
+        return {ok:false,reason:'worker-version'};
+    const clients=await self.clients.matchAll({type:'window',includeUncontrolled:true});
+    const ownOrigin=clients.filter(client=>new URL(client.url).origin===self.location.origin);
+    if(!ownOrigin.some(client=>client.id===sourceId))return {ok:false,reason:'worker-version'};
+    if(ownOrigin.length!==1)return {ok:false,reason:'other-clients'};
+    return {ok:true,protocol:1,version:state.version,clientCount:1};
+}
+
 self.addEventListener('message', (event) => {
     const data = event.data, port = event.ports?.[0];
+    if(data?.type==='CHECK_LOCAL_RESET_CLIENTS'&&port){
+        event.waitUntil(checkLocalResetClients(data,event.source?.id).then(result=>port.postMessage(result))
+            .catch(()=>port.postMessage({ok:false,reason:'worker-version'})));
+        return;
+    }
     if (data?.type === 'CANCEL_APP_PREPARATION') { preparations.get(data.token)?.abort(); return; }
     if (data?.type === 'PREPARE_APP_UPDATE' && port) {
         const controller = new AbortController(); preparations.set(data.token, controller);

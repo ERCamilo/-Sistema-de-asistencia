@@ -113,8 +113,8 @@ testRunner.addSuite("LocalWipeService — wipeAllLocalTraces (Fase 0.5, U3)", {
 
         testRunner.assertEquals(result.ok, false, 'debe reportar que el borrado fue parcial');
         testRunner.assert(result.errors.length >= 1, 'debe detallar qué falló');
-        testRunner.assertEquals(deps.clearOwnership.mock.calls.length, 1,
-            'los pasos posteriores al fallo deben ejecutarse igual (best-effort)');
+        testRunner.assertEquals(deps.clearOwnership.mock.calls.length, 0,
+            'un borrado parcial no debe liberar la propiedad anterior');
     }
 
 });

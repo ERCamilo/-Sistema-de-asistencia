@@ -1,3 +1,4 @@
+import {assertLocalWipeCurrent, assertLocalWipeTransaction} from './CrossTabDatasetGuard.js';
 const STORE_NAME = 'employeePhotos';
 const IMAGE_MIME_TYPES = new Set(['image/avif', 'image/jpeg', 'image/png', 'image/webp']);
 const MAX_THUMBNAIL_BYTES = 512 * 1024;
@@ -114,7 +115,9 @@ export async function putEmployeePhotoCache(service, employeeId, value) {
     const record = buildEmployeePhotoCacheRecord(employeeId, value);
     await service.init();
     return new Promise((resolve, reject) => {
+        assertLocalWipeCurrent();
         const transaction = service.db.transaction([STORE_NAME], 'readwrite');
+        assertLocalWipeTransaction(transaction);
         const request = transaction.objectStore(STORE_NAME).put(record);
         request.onsuccess = () => resolve(record);
         request.onerror = () => reject(request.error || new Error('Employee photo cache write failed'));
@@ -146,7 +149,9 @@ export async function deleteEmployeePhotoCache(service, employeeId) {
     const id = normalizeEmployeeId(employeeId);
     await service.init();
     return new Promise((resolve, reject) => {
+        assertLocalWipeCurrent();
         const transaction = service.db.transaction([STORE_NAME], 'readwrite');
+        assertLocalWipeTransaction(transaction);
         const request = transaction.objectStore(STORE_NAME).delete(id);
         request.onsuccess = () => resolve(true);
         request.onerror = () => reject(request.error || new Error('Employee photo cache delete failed'));

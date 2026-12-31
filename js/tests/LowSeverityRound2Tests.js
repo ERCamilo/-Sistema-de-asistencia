@@ -69,9 +69,10 @@ testRunner.addSuite("DataService — imports explícitos, sin globals (L4)", {
 testRunner.addSuite("StorageService — sin logs verbosos en producción (L6)", {
 
     "save() no tiene console.log sin gate"() {
-        const block = SS_SRC.match(/save\s*\(data\)\s*\{[\s\S]{0,1800}?\n    \}/);
-        testRunner.assert(!!block, 'save() debe existir');
-        testRunner.assert(!/^\s*console\.log\(/m.test(block[0]),
+        const start=SS_SRC.indexOf('    save(data) {'), end=SS_SRC.indexOf('    load() {',start);
+        testRunner.assert(start>=0 && end>start, 'save() debe existir');
+        const block=SS_SRC.slice(start,end);
+        testRunner.assert(!/^\s*console\.log\(/m.test(block),
             'save() no debe loguear tamaños/contenido sin gate (window.debug) — divulgación + ruido en producción');
     }
 

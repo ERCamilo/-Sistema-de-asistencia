@@ -58,7 +58,7 @@ async function main() {
     const { default: puppeteer } = await import(pathToFileURL(require.resolve('puppeteer-core',{paths:[root]})).href);
     const executablePath=process.env.CHROMIUM_PATH || ['/snap/bin/chromium','/usr/bin/chromium','/usr/bin/google-chrome'].find(p=>fs.existsSync(p));
     if(!executablePath) throw Error('Set CHROMIUM_PATH to an installed browser');
-    const browser = await puppeteer.launch({ executablePath,headless:true,args:['--no-sandbox','--disable-dev-shm-usage'] });
+    const browser = await puppeteer.launch({ executablePath,headless:true,args:['--no-sandbox','--disable-dev-shm-usage','--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows'] });
     const date = new Date().toISOString().slice(0,10);
     const origin='http://127.0.0.1:'+server.address().port;
     const base=origin+'/fixture?date='+date+'&run='+nonce;
@@ -126,27 +126,82 @@ async function main() {
         {
             const ctx=await browser.createBrowserContext();
             try {
+                const stale=await pageFor(ctx,'owner-A-stale');
+                const backupTab=await pageFor(ctx,'owner-A-auto-backup');
+                assert.equal(backupTab.result.backup,true);
+                // Begin a normal save before the explicit wipe. Hold the
+                // actual durable write while the other tab clears the DB.
+                await stale.p.bringToFront();
+                await stale.p.evaluate(()=>{void window.startStaleSave();});
+                await stale.p.waitForFunction(()=>window.saveEntered,{polling:100,timeout:30000});
                 const a=await pageFor(ctx,'manual-success','fictional-owner-A');
                 assert.equal(a.result.after.owner,'fictional-owner-A');
                 assert.equal(a.result.after.masterLoan,true);
                 await a.p.close({runBeforeUnload:false});
-                const w=await pageFor(ctx,'wipe');
-                assert.equal(w.result.wipe.ok,true);
-                assert.equal(w.result.after.owner,null);
-                assert.deepEqual(w.result.after.rawIds,[]);
-                assert.equal(w.result.after.queueKinds.length,0);
+                // A competing restore lock must prevent this explicit reset.
+                const held=await pageFor(ctx,'hold-wipe-lock');
+                assert.equal(held.result.holding,true);
+                const blocked=await pageFor(ctx,'wipe-lock-busy');
+                assert.equal(blocked.result.wipe.ok,false);
+                assert.equal(blocked.result.after.owner,'fictional-owner-A');
+                assert.equal(blocked.result.after.masterLoan,true);
+                assert.equal(blocked.result.after.marker,'probe-master');
+                assert.equal(blocked.result.fenced,false);
+                await blocked.p.close({runBeforeUnload:false});
+                await held.p.evaluate(()=>window.releaseFixtureLock());
+                await held.p.close({runBeforeUnload:false});
+                // Simulate a failed storage operation, then close the tab.
+                // The owner and merge evidence must survive until retry.
+                const failed=await pageFor(ctx,'wipe-failure');
+                assert.equal(failed.result.wipe.ok,false);
+                assert.equal(failed.result.after.owner,'fictional-owner-A');
+                assert.equal(failed.result.after.masterLoan,true);
+                assert.equal(failed.result.after.marker,'probe-master');
+                assert.equal(failed.result.fenced,true);
+                await failed.p.close({runBeforeUnload:false});
+                const w=await pageFor(ctx,'wipe-with-held-owner');
+                assert.deepEqual(w.result.afterRegistry.rawIds,[]);
+                const during=await stale.p.evaluate(()=>window.tryStaleMutations());
+                assert.equal(during.merged.merged,0);assert.equal(during.marker,false);assert.equal(during.written,false);
+                assert.equal(during.after.marker,null);assert.deepEqual(during.after.rawIds,[]);
+                await w.p.evaluate(()=>window.releaseOwnerClear());
+                await w.p.waitForFunction(()=>window.finished);
+                const completed=await w.p.evaluate(()=>window.finished);
+                assert.equal(completed.wipe.ok,true);assert.equal(completed.fenced,false);
+                assert.equal(completed.after.owner,null);assert.deepEqual(completed.after.rawIds,[]);
+                await stale.p.bringToFront();
+                await stale.p.evaluate(()=>window.releaseStaleSave());
+                await stale.p.waitForFunction(()=>window.saved,{polling:100,timeout:30000});
+                const saved=await stale.p.evaluate(()=>window.saved);
+                assert.equal(saved.result?.localOk,false);assert.deepEqual(saved.after.rawIds,[]);
+                const late=await stale.p.evaluate(()=>window.tryStaleMutations());
+                assert.equal(late.merged.merged,0);assert.equal(late.marker,false);assert.equal(late.written,false);
+                assert.deepEqual(late.after.rawIds,[]);assert.equal(late.after.queueKinds.length,0);
                 await w.p.close({runBeforeUnload:false});
+                // The other tab retains its sessionStorage across navigation.
+                // Its A backup must not restore any data into the empty successor.
+                await backupTab.p.bringToFront();
+                await backupTab.p.goto(base+'&mode=auto-backup-read');
+                await backupTab.p.waitForFunction(()=>window.result,{polling:100,timeout:30000});
+                const oldBackup=await backupTab.p.evaluate(()=>window.result);
+                assert.equal(oldBackup.restored,false);assert.deepEqual(oldBackup.rawIds,[]);assert.deepEqual(oldBackup.visibleIds,[]);assert.equal(oldBackup.backup,null);
+                await backupTab.p.close({runBeforeUnload:false});
                 const b=await pageFor(ctx,'owner-B-seed');
                 assert.equal(b.result.before.owner,'fictional-owner-B');
                 assert.equal(b.result.before.sourceLoan,true);
                 assert.equal(b.result.before.masterLoan,false);
                 assert.notDeepEqual(b.result.before.rawFinancial.loanIds,a.result.after.rawFinancial.loanIds);
                 await b.p.close({runBeforeUnload:false});
+                // A still-open old confirmation cannot wipe the new owner.
+                const delayedReset=await stale.p.evaluate(()=>window.tryDelayedReset());
+                assert.equal(delayedReset.confirmed.ok,false);assert.equal(delayedReset.direct.ok,false);
+                assert.equal(delayedReset.after.owner,'fictional-owner-B');assert.equal(delayedReset.after.sourceLoan,true);
+                await stale.p.close({runBeforeUnload:false});
                 const r=await pageFor(ctx,'read');
                 assert.equal(r.result.owner,'fictional-owner-B');
                 const safe=bootSafe(r.result,b.result.before.rawFinancial);
                 await r.p.close({runBeforeUnload:false});
-                outcomes.push({scenario:'owner-switch-after-wipe',safe,control:false,initial:b.result,wipe:w.result,ownerA:a.result,parallel:null,after:r.result});
+                outcomes.push({scenario:'owner-switch-after-wipe',safe,control:false,initial:b.result,wipe:completed,failedWipe:failed.result,busyWipe:blocked.result,staleDuring:during,staleAfter:late,staleSave:saved,delayedReset,oldBackup,ownerA:a.result,parallel:null,after:r.result});
                 console.error('owner-switch-after-wipe',safe?'SAFE':'UNSAFE');
             } finally { await ctx.close(); }
         }

@@ -1,3 +1,4 @@
+import {isLocalWipeGenerationStale,localStorageKeyForRevision} from '../../services/CrossTabDatasetGuard.js';
 /**
  * Registro local de fusiones de empleados: id de la copia → id del empleado en
  * que se fusionó. Complementa la lápida con `mergedIntoId` que viaja a la nube:
@@ -21,8 +22,9 @@ function parseRegistry(raw) {
 
 export function captureEmployeeMergeRegistry() {
     try {
-        const raw = localStorage.getItem(EMPLOYEE_MERGE_REGISTRY_KEY);
-        return { raw, entries: parseRegistry(raw), readable: true };
+        const key=localStorageKeyForRevision(EMPLOYEE_MERGE_REGISTRY_KEY);
+        const raw = localStorage.getItem(key);
+        return { key, raw, entries: parseRegistry(raw), readable: true };
     } catch (_) {
         return { raw: null, entries: {}, readable: false };
     }
@@ -46,9 +48,9 @@ function registryConflict(message) {
 // check, not a cross-tab lock or a transaction with employee storage.
 export function commitIncomingEmployeeMergeRegistry(capture, projected) {
     const storageError = 'No se pudo guardar el registro local de empleados fusionados. Revisa el almacenamiento y vuelve a sincronizar; no se aplicaron los cambios.';
-    if (!capture.readable) throw registryConflict(storageError);
-    let current;
-    try { current = localStorage.getItem(EMPLOYEE_MERGE_REGISTRY_KEY); }
+    if (isLocalWipeGenerationStale() || !capture.readable) throw registryConflict(storageError);
+    let current,key;
+    try { key=localStorageKeyForRevision(EMPLOYEE_MERGE_REGISTRY_KEY);if(capture.key!==key)throw registryConflict(storageError);current = localStorage.getItem(key); }
     catch (_) { throw registryConflict(storageError); }
     if (current !== capture.raw) {
         throw registryConflict('El registro de empleados fusionados cambió en otra pestaña. Vuelve a sincronizar antes de aplicar los cambios.');
@@ -59,23 +61,30 @@ export function commitIncomingEmployeeMergeRegistry(capture, projected) {
     if (projected === capture.entries) return capture;
     const serialized = JSON.stringify(projected);
     if (serialized === (capture.serialized ?? JSON.stringify(capture.entries))) return capture;
-    try { localStorage.setItem(EMPLOYEE_MERGE_REGISTRY_KEY, serialized); }
+    // A reset may complete during serialization of the registry. Check
+    // again just before publishing, including the previously observed raw.
+    try {
+        if(isLocalWipeGenerationStale()||localStorage.getItem(key)!==capture.raw)throw registryConflict(storageError);
+        localStorage.setItem(key, serialized);
+    }
     catch (_) { throw registryConflict(storageError); }
     // Only the latest successful prefix is needed to guard rollback. Keeping
     // every cumulative registry/string until this snapshot finishes would
     // multiply the registry's size by the number of incoming markers.
-    return { raw: serialized, entries: projected, readable: true, serialized };
+    return { key, raw: serialized, entries: projected, readable: true, serialized };
 }
 
 // Restore the original value in one checked synchronous write rather than
 // retaining all prior complete registries. Never overwrite an observed
 // competing tab's change. Still best-effort, not a CAS or an IDB transaction.
 export function rollbackIncomingEmployeeMergeRegistry(initial, latest) {
+    if (isLocalWipeGenerationStale()) return false;
     if (initial.raw === latest.raw) return true;
     try {
-        if (localStorage.getItem(EMPLOYEE_MERGE_REGISTRY_KEY) !== latest.raw) return false;
-        if (initial.raw === null) localStorage.removeItem(EMPLOYEE_MERGE_REGISTRY_KEY);
-        else localStorage.setItem(EMPLOYEE_MERGE_REGISTRY_KEY, initial.raw);
+        const key=localStorageKeyForRevision(EMPLOYEE_MERGE_REGISTRY_KEY);
+        if(initial.key!==key||latest.key!==key||localStorage.getItem(key)!==latest.raw)return false;
+        if (initial.raw === null) localStorage.removeItem(key);
+        else localStorage.setItem(key, initial.raw);
         return true;
     } catch (_) { return false; }
 }
@@ -84,9 +93,11 @@ export function isEmployeeMergeRegistryBounded(entries) {
     return Object.keys(entries).length <= MAX_ENTRIES;
 }
 
-function write(entries) {
+function write(entries,key) {
     try {
-        localStorage.setItem(EMPLOYEE_MERGE_REGISTRY_KEY, JSON.stringify(entries));
+        const serialized=JSON.stringify(entries);
+        if(isLocalWipeGenerationStale())return false;
+        localStorage.setItem(key, serialized);
     } catch (_) { /* sin almacenamiento: queda la lápida en la nube */ }
 }
 
@@ -113,8 +124,10 @@ export function projectEmployeeMerge(entries, duplicateId, intoId, at, bounded =
 }
 
 export function rememberEmployeeMerge(duplicateId, intoId, at = Date.now()) {
-    const entries = readEmployeeMergeRegistry();
-    if (projectEmployeeMerge(entries, duplicateId, intoId, at)) write(entries);
+    if(isLocalWipeGenerationStale())return false;
+    const capture=captureEmployeeMergeRegistry();
+    if(!capture.readable)return false;
+    if (projectEmployeeMerge(capture.entries, duplicateId, intoId, at)) return write(capture.entries,capture.key);
 }
 
 /** Pure traversal: distinguish a terminal target from an invalid chain. */

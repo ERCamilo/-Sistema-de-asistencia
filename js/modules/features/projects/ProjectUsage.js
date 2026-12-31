@@ -1,3 +1,4 @@
+import {assertLocalWipeCurrent, assertLocalWipeTransaction} from '../../services/CrossTabDatasetGuard.js';
 import indexedDBService from '../../services/IndexedDBService.js';
 import { peekEntityScope } from './EntityProjectScope.js';
 import { projectDeletionPolicy } from './ProjectDeletionPolicy.js';
@@ -113,7 +114,9 @@ export async function deleteEmptyProject(projectId, { idb = indexedDBService, ge
     if (!idb.db?.transaction) throw new Error('No se pudo verificar el almacenamiento. Reintenta antes de borrar.');
     const stores = [...new Set(['projects', ...usageStores(idb)])];
     return new Promise((resolve, reject) => {
+        assertLocalWipeCurrent();
         const tx = idb.db.transaction(stores, 'readwrite');
+        assertLocalWipeTransaction(tx);
         const data = {}; let remaining = stores.length, saved, failure;
         tx.oncomplete = () => resolve(saved);
         tx.onerror = tx.onabort = () => reject(failure || tx.error || new Error('No se pudo borrar la obra.'));
