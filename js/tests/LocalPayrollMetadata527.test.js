@@ -53,3 +53,44 @@ test('real consumer coalesces only selected kind, counts via verified metadata, 
     expect(await db.getAll(outbox)).toEqual([]);
  } finally {MainSyncStore.bumpGeneration();for (const key of added)delete boundary[key];}
 });
+
+test.each([
+ ['Error.cause', () => new Error('fiction', {cause: {$saFingerprintRef: 0}})],
+ ['Map value', () => new Map([['ref', {$saFingerprintRef: 0}]])],
+ ['Set member', () => new Set([{$saFingerprintRef: 0}])],
+ ['ordinary field', () => ({$saFingerprintRef: 0})]
+])('warm cache cannot hide a storage reference in %s', async (_, extra) => {
+ await db.readMainQueueView();
+ await db.readMainQueueView();
+ expect(db._pilotMetadataView.stats().hits).toBe(1);
+ const p = await physical(db); p.extra = extra(); await put(db, p);
+ const before = require('node:v8').serialize(await physical(db));
+ await expect(db.readMainQueueView()).rejects.toMatchObject({code:'local-payroll-bundle-invalid'});
+ await expect(db.queueMetadata()).rejects.toMatchObject({code:'local-payroll-bundle-invalid'});
+ expect(db._pilotMetadataView.stats().hits).toBe(1);
+ expect(require('node:v8').serialize(await physical(db)).equals(before)).toBe(true);
+});
+
+test.each([
+ ['status', 'dead'], ['revision', 'newer'], ['ownerUid', 'synthetic-other'],
+ ['projectId', 'synthetic-other'], ['ts', 999]
+])('warm cache cannot hide corrupted identity %s', async (key, value) => {
+ await db.readMainQueueView();
+ await db.readMainQueueView();
+ const p = await physical(db); p[key] = value; await put(db, p);
+ await expect(db.readMainQueueView()).rejects.toMatchObject({code:'local-payroll-bundle-invalid'});
+ expect(db._pilotMetadataView.stats().hits).toBe(1);
+});
+
+test('every warm selected closure retains pending/dead metadata without false confirmation', async () => {
+ const { PayrollClosureStore } = require('actual/features/payroll/PayrollClosureStore.js');
+ const { setProjectsEnabled } = require('actual/config/FeatureFlags.js');
+ setProjectsEnabled(false);
+ const source = row(); const store = new PayrollClosureStore({db});
+ expect(await store.getSyncStates([source.closureId])).toEqual({[source.closureId]:'pending'});
+ expect(await store.getSyncStates([source.closureId])).toEqual({[source.closureId]:'pending'});
+ await db.atomicMutate(outbox, source.key, current => ({write:true,value:{...current,status:'dead'}}));
+ expect(await store.getSyncStates([source.closureId])).toEqual({[source.closureId]:'dead'});
+ const p = await physical(db); p.status = 'pending'; await put(db,p);
+ await expect(store.getSyncStates([source.closureId])).rejects.toMatchObject({code:'local-payroll-bundle-invalid'});
+});

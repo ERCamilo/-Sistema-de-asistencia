@@ -35,3 +35,29 @@ depending on payload size and is preferable where the requested kind is known.
 The bounded cache benefits repeated unchanged global status queries but
 retains data in RAM; its cost-benefit needs low-power device measurement.
 No change in activation threshold or production behavior.
+
+## Combined lifecycle + metadata + selective laboratory threshold
+Integrated validation re-ran native closure/correction/undo/reclose with
+3 compacted packages versus 0 raw, identical canonical fixture digest and
+exact per-profile reload. Eight live payments total 480, no duplicate. 7/7
+lifecycle tests include original/successor linkage, legacy rebuild, historical
+recovery and repair; recovery kinds remain raw, not silently converted.
+
+Persistent six-period benchmark on the combined candidate (same logical
+fixture digest, both profiles exact reload):
+| Laboratory mode | Packed rows | Actual file bytes | Full read | Metadata cold → warm | Targeted kind | Cached physical chars |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Raw | 0 | 2,903,318 | 47.1 ms | 38.2 → 30.4 ms | 7.1 ms | 0 |
+| Pack all eligible bundles | 13 | 1,537,871 | 526.4 ms | 552.2 → 20.8 ms | 0.6 ms | 1,109,830 |
+| Lab minimum payload 1 MiB | 5 | 1,597,948 | 179.9 ms | 185.5 → 19.6 ms | 9.5 ms | 464,162 |
+
+These are single-run numbers with environment variability; the targeted kind
+is empty in this fixture. Selective packing kept ~45% disk savings compared
+with all-eligible packing (~47%) while decoding fewer rows, but writes
+528→1765 ms in the selective run remain a large overhead. The small one-period
+case with this lab threshold compacted 0 rows. Do not set 1 MiB as a default;
+test on target devices and different workloads before activation. For persistent
+benchmark the warm cache test expects hits equal to **actual packed rows**, not
+total queue length; raw rows always go through the decoder. Additional controls
+warm the cache, inject corruption in Error.cause, Map, Set, metadata, or routing,
+and prove it rejects without altering the row or falsely marking a closure synced.

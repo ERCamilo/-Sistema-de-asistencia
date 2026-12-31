@@ -106,14 +106,15 @@ async function run() {
                 const targeted=await db.readMainQueueKind('daily');
                 const targetedMs=performance.now()-t2;
                 const pick=rows=>JSON.stringify(rows.map(r=>[r.key,r.kind,r.status,r.ownerUid,r.revision,r.ts,r.closureId]));
-                if (pick(cold)!==pick(logical.mainSyncOutbox)||pick(warm)!==pick(cold)||targeted.some(r=>r.kind==='daily')) throw Error('Metadata projection changed');
+                if (pick(cold)!==pick(logical.mainSyncOutbox)||pick(warm)!==pick(cold)||targeted.length !== 0) throw Error('Metadata projection changed');
                 const metadataCache=db._pilotMetadataView.stats();
-                if(packed && metadataCache.hits !== logical.mainSyncOutbox.length)throw Error('Metadata cache was not warmed');
 
                 const physical = await new Promise((resolve, reject) => {
                     const req = db.db.transaction(['mainSyncOutbox'], 'readonly').objectStore('mainSyncOutbox').getAll();
                     req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error);
                 });
+                const packedCount = physical.filter(row => Object.hasOwn(row, LOCAL_BUNDLE_POOL)).length;
+                if (metadataCache.hits !== packedCount) throw Error('Metadata cache was not warmed for verified packed rows');
                 const encoder = new TextEncoder();
                 const digest = async object => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(JSON.stringify(object)))),
                     v => v.toString(16).padStart(2, '0')).join('');
@@ -123,7 +124,7 @@ async function run() {
                 const report = { records: names.map(n => logical[n].length),
                     logical: encoder.encode(JSON.stringify(logical.mainSyncOutbox)).length,
                     physical: encoder.encode(JSON.stringify(physical)).length,
-                    packed: physical.filter(row => Object.hasOwn(row, LOCAL_BUNDLE_POOL)).length,
+                    packed: packedCount,
                     digest: await digest(logical), fixtureDigest: await digest(normalized),
                     writeMs, readMs, metadataColdMs, metadataWarmMs, targetedMs, metadataCache, usageBefore: baseline.usage, usageAfter: (await navigator.storage.estimate()).usage };
                 db.db.close();
