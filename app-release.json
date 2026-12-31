@@ -1,6 +1,20 @@
 {
-  "version": "1.7.259",
+  "version": "1.7.260",
   "changelog": [
+    {
+      "version": "1.7.260",
+      "date": "2026-12-31",
+      "title": "Protección de cuotas, abonos y cierres de nómina",
+      "items": [
+        "Los pagos que llegan por partes se pueden completar sin duplicar abonos. Se conservan los descuentos de nóminas anteriores.",
+        "Al repetir o anular una nómina, se comprueban los importes de cada préstamo y se avisa si un pago apunta a varios cierres.",
+        "Al separar o volver a agrupar préstamos, se protegen los abonos y ajustes registrados desde otro equipo. Los grupos que necesitan revisión se muestran juntos.",
+        "Al cerrar y reabrir una nómina de obra, se comprueban las cuotas de descuentos antes de cambiar los saldos.",
+        "Antes de unir fichas recibidas se comprueban los conflictos financieros, para no ocultar préstamos que aún no se han guardado en el empleado principal.",
+        "Al sincronizar separaciones y restauraciones de préstamos se comprueba la evidencia de los movimientos y se impide aceptar abonos incompatibles de otros equipos.",
+        "Cuando falta un préstamo de origen o se repite su identificador, la consolidación queda pendiente de revisión sin cambiar el saldo."
+      ]
+    },
     {
       "version": "1.7.259",
       "date": "2026-12-30",
@@ -910,16 +924,6 @@
         "Voz avisa cuando detecta silencio o volumen muy bajo y permite escuchar, repetir o enviar de todos modos.",
         "Vuelve a Voz con Atrás después de abrir préstamos o registrar un gasto, conservando el estado de la operación.",
         "Al regresar, las operaciones completadas se muestran como registradas y no vuelven a enviarse."
-      ]
-    },
-    {
-      "version": "1.7.110",
-      "date": "2026-10-26",
-      "title": "Tu espacio de Voz",
-      "items": [
-        "Abre el nuevo modal de Voz desde General para configurar reconocimiento y captura.",
-        "Consulta, agrega, edita y elimina pronunciaciones de cada empleado.",
-        "Escucha y gestiona las grabaciones de esta obra sin modificar sus préstamos."
       ]
     }
   ]

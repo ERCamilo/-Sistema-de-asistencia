@@ -329,7 +329,11 @@ function periodStartFor(plan) {
     return text(plan.firstPeriodStart);
 }
 
-export function applyPayrollAdjustmentInstallmentsForClosure(employees, closure, {
+export function applyPayrollAdjustmentInstallmentsForClosure(employees, closure, options) {
+    return preparePayrollAdjustmentApplication(employees, closure, options)();
+}
+
+export function preparePayrollAdjustmentApplication(employees, closure, {
     now = Date.now(),
     recordedBy = null
 } = {}) {
@@ -359,6 +363,10 @@ export function applyPayrollAdjustmentInstallmentsForClosure(employees, closure,
         }
     }
     const operations = preflightApplication(employees, closure);
+    return () => commitApplication(operations, closure, now, recordedBy);
+}
+
+function commitApplication(operations, closure, now, recordedBy) {
     const timestamp = Number(now) || Date.now();
     const affected = new Set();
     let appliedCount = 0;
@@ -413,7 +421,11 @@ export function applyPayrollAdjustmentInstallmentsForClosure(employees, closure,
     };
 }
 
-export function undoPayrollAdjustmentInstallmentsForClosure(employees, closure, {
+export function undoPayrollAdjustmentInstallmentsForClosure(employees, closure, options) {
+    return preparePayrollAdjustmentUndo(employees, closure, options)();
+}
+
+export function preparePayrollAdjustmentUndo(employees, closure, {
     now = Date.now(),
     voidedBy = null
 } = {}) {
@@ -453,6 +465,10 @@ export function undoPayrollAdjustmentInstallmentsForClosure(employees, closure, 
         );
         return history ? { ...target, detail, history } : null;
     }).filter(Boolean);
+    return () => commitUndo(operations, now, voidedBy);
+}
+
+function commitUndo(operations, now, voidedBy) {
     const timestamp = Number(now) || Date.now();
     const affected = new Set();
 

@@ -15,16 +15,20 @@ function blockerMessage(gate) {
 export function renderPayrollLoanSettlementPanel({ gate, activeBatch = null, now = Date.now() } = {}) {
     const canConfirmPayroll = Boolean(gate?.hasLoans && gate?.invalidCount === 0 && !activeBatch);
     const payrollPaid = Boolean(gate?.payrollPaid || activeBatch);
-    const canUndo = Boolean(activeBatch && !activeBatch.incomplete && !activeBatch.voided);
+    const conflict = Boolean(activeBatch?.lineageConflict || activeBatch?.fingerprintConflict);
+    const blocked = conflict || activeBatch?.incomplete;
+    const canUndo = Boolean(activeBatch && !blocked && !activeBatch.voided);
+    const title = conflict ? 'Los datos de los pagos no coinciden' :
+        (blocked ? 'Sincronización incompleta' : 'Pagos registrados');
 
     return `
         <section class="payroll-loan-settlement ${activeBatch ? 'is-settled' : ''}" aria-label="Cierre de préstamos de nómina">
             <div class="payroll-loan-settlement__copy">
                 <span class="payroll-loan-settlement__eyebrow">Cierre de préstamos</span>
                 <strong>${activeBatch
-                    ? (activeBatch.incomplete ? 'Sincronización incompleta' : 'Pagos registrados')
+                    ? title
                     : 'Registrar los descuentos verificados'}</strong>
-                <p>${activeBatch
+                <p>${conflict ? 'Revisa los importes y las referencias de los abonos antes de continuar.' : activeBatch
                     ? (activeBatch.incomplete
                         ? `${activeBatch.missingPaymentCount === 1 ? 'Falta' : 'Faltan'} ${activeBatch.missingPaymentCount} pago${activeBatch.missingPaymentCount === 1 ? '' : 's'} del lote. Espera la sincronización antes de continuar.`
                         : `${activeBatch.employeeCount} empleado${activeBatch.employeeCount === 1 ? '' : 's'} · ${formatCurrency(activeBatch.total)}`)
@@ -32,7 +36,7 @@ export function renderPayrollLoanSettlementPanel({ gate, activeBatch = null, now
             </div>
             ${activeBatch ? `
                 <div class="payroll-loan-settlement__completed">
-                    <span>${activeBatch.incomplete
+                    <span>${blocked
                         ? 'El cierre permanece bloqueado para evitar pagos duplicados.'
                         : 'El resumen de esta nómina quedó cerrado.'}</span>
                     ${canUndo ? `
@@ -42,14 +46,14 @@ export function renderPayrollLoanSettlementPanel({ gate, activeBatch = null, now
                                 data-id="${escapeHTML(activeBatch.id)}">
                             Deshacer pagos
                         </button>
-                    ` : (activeBatch.incomplete
+                    ` : (activeBatch.incomplete && !conflict
                         ? '<small>Deshacer estará disponible cuando llegue el lote completo.</small>'
                         : '')}
                     <button type="button"
                             class="payroll-loan-settlement__button"
                             data-payroll-action="open-payroll-loan-settlement"
                             disabled aria-disabled="true">
-                        ${activeBatch.incomplete ? 'Cierre bloqueado' : 'Pagos registrados'}
+                        ${blocked ? 'Cierre bloqueado' : 'Pagos registrados'}
                     </button>
                 </div>
             ` : `

@@ -21,12 +21,28 @@ function clone(value) {
     return JSON.parse(JSON.stringify(value));
 }
 
+function fingerprintEvidence(payment) {
+    const batchId = text(payment?.payrollBatchId);
+    const direct = text(payment?.payrollPreviewFingerprint);
+    const snapshot = payment?.payrollBatchSnapshot;
+    const fromSnap = text(snapshot?.previewFingerprint);
+    const ref = text(payment?.payrollPreviewFingerprintRef);
+    const snapshotId = text(snapshot?.id);
+    const invalidValue = value => value != null && typeof value !== 'string';
+    const conflict = invalidValue(payment?.payrollPreviewFingerprint)
+        || invalidValue(payment?.payrollPreviewFingerprintRef)
+        || invalidValue(snapshot?.previewFingerprint)
+        || invalidValue(snapshot?.id)
+        || (snapshot != null && (typeof snapshot !== 'object' || Array.isArray(snapshot)))
+        || (!!ref && ref !== batchId)
+        || (!!snapshotId && snapshotId !== batchId)
+        || (!!direct && !!fromSnap && direct !== fromSnap);
+    return { batchId, ref, value: direct || fromSnap, conflict };
+}
+
 function getHeaderFingerprint(payment) {
-    if (!payment || typeof payment !== 'object') return '';
-    const direct = text(payment.payrollPreviewFingerprint);
-    if (direct) return direct;
-    const fromSnap = text(payment.payrollBatchSnapshot?.previewFingerprint);
-    return fromSnap || '';
+    const evidence = fingerprintEvidence(payment);
+    return evidence.conflict ? '' : evidence.value;
 }
 
 function collectPayrollPaymentEntries(employees = []) {
@@ -47,12 +63,16 @@ function collectPayrollPaymentEntries(employees = []) {
  * Resuelve la huella canónica exacta de un abono de nómina, tanto si la lleva
  * embebida (legacy / cabecera) como si referencia al cabecera del lote.
  */
+export function hasPayrollFingerprintConflict(payment, batchHeaderFingerprints = new Map()) {
+    const evidence = fingerprintEvidence(payment);
+    return evidence.conflict || batchHeaderFingerprints.get(evidence.batchId) === null;
+}
+
 export function resolvePaymentPreviewFingerprint(payment, batchHeaderFingerprints = new Map()) {
-    const direct = getHeaderFingerprint(payment);
-    if (direct) return direct;
-    const refId = text(payment?.payrollPreviewFingerprintRef || payment?.payrollBatchId);
-    if (!refId) return '';
-    return text(batchHeaderFingerprints.get(refId));
+    const evidence = fingerprintEvidence(payment);
+    if (!evidence.batchId || hasPayrollFingerprintConflict(payment, batchHeaderFingerprints)) return '';
+    if (evidence.value) return evidence.value;
+    return evidence.ref === evidence.batchId ? text(batchHeaderFingerprints.get(evidence.ref)) : '';
 }
 
 /**
@@ -62,9 +82,15 @@ export function resolvePaymentPreviewFingerprint(payment, batchHeaderFingerprint
 export function buildBatchFingerprintMap(employees = []) {
     const map = new Map();
     for (const { payment, batchId } of collectPayrollPaymentEntries(employees)) {
-        if (map.has(batchId)) continue;
-        const fp = getHeaderFingerprint(payment);
-        if (fp) map.set(batchId, fp);
+        const evidence = fingerprintEvidence(payment);
+        // null is a permanent conflict marker for the whole batch.
+        // Incomplete evidence is not a conflict; contradictory evidence is.
+        if (map.get(batchId) === null) continue;
+        if (evidence.conflict || (evidence.value && map.has(batchId) && map.get(batchId) !== evidence.value)) {
+            map.set(batchId, null);
+        } else if (evidence.value) {
+            map.set(batchId, evidence.value);
+        }
     }
     return map;
 }
@@ -76,6 +102,7 @@ export function buildBatchFingerprintMap(employees = []) {
 export function deduplicatePayrollFingerprintsInEmployees(employees = []) {
     const cloned = clone(Array.isArray(employees) ? employees : []);
     const entries = collectPayrollPaymentEntries(cloned);
+    const headerMap = buildBatchFingerprintMap(cloned);
     const byBatch = new Map();
     for (const entry of entries) {
         if (!byBatch.has(entry.batchId)) byBatch.set(entry.batchId, []);
@@ -87,7 +114,7 @@ export function deduplicatePayrollFingerprintsInEmployees(employees = []) {
     const batchesTouched = new Set();
 
     for (const [batchId, group] of byBatch.entries()) {
-        if (group.length <= 1) continue;
+        if (group.length <= 1 || headerMap.get(batchId) === null) continue;
 
         // Elegir cabecera: preferir el pago con `payrollBatchSnapshot` y huella exacta.
         const header = group.find((e) => e.payment.payrollBatchSnapshot && getHeaderFingerprint(e.payment))
@@ -105,12 +132,8 @@ export function deduplicatePayrollFingerprintsInEmployees(employees = []) {
         for (const entry of group) {
             if (entry === header) continue;
             const currentFp = text(entry.payment.payrollPreviewFingerprint);
-            if (!currentFp) {
-                if (!text(entry.payment.payrollPreviewFingerprintRef)) {
-                    entry.payment.payrollPreviewFingerprintRef = batchId;
-                }
-                continue;
-            }
+            // El lote por sí solo no demuestra que este abono compartía la huella.
+            if (!currentFp) continue;
             // Seguridad estricta: jamás borrar si el contenido difiere del cabecera.
             if (currentFp !== canonicalFp) continue;
 
@@ -140,10 +163,9 @@ export function hydratePayrollFingerprintsInEmployees(employees = []) {
     const headerMap = buildBatchFingerprintMap(cloned);
     let hydratedCount = 0;
 
-    for (const { payment, batchId } of collectPayrollPaymentEntries(cloned)) {
+    for (const { payment } of collectPayrollPaymentEntries(cloned)) {
         if (text(payment.payrollPreviewFingerprint)) continue;
-        const refId = text(payment.payrollPreviewFingerprintRef || batchId);
-        const fp = headerMap.get(refId);
+        const fp = resolvePaymentPreviewFingerprint(payment, headerMap);
         if (!fp) continue;
         payment.payrollPreviewFingerprint = fp;
         hydratedCount += 1;
@@ -157,6 +179,7 @@ export function hydratePayrollFingerprintsInEmployees(employees = []) {
 
 export default {
     resolvePaymentPreviewFingerprint,
+    hasPayrollFingerprintConflict,
     buildBatchFingerprintMap,
     deduplicatePayrollFingerprintsInEmployees,
     hydratePayrollFingerprintsInEmployees

@@ -23,6 +23,8 @@
  */
 
 import { LOAN_STATUS, REFINANCE_BASES, round2, getBalance, assertLoanEmployeeInScope } from './LoansService.js';
+import { applyValidatedRestore, consolidatedInterest as ownInterest, restoreFinancialConflict } from './LoanConsolidationRestoreCore.js';
+import { prepareRestoreReceipt, retainRestoreReceipt } from './LoanConsolidationProof.js';
 import { getAccountSummary, allocateAccountPayment, getLoanPending, getLoanNumbers, MOVEMENT_ORIGIN } from './LoanAccount.js';
 
 export const CONSOLIDATION_REASON = 'consolidation';
@@ -56,8 +58,9 @@ export function findConsolidations(emp) {
     const loans = emp?.loans || [];
     return loans
         .filter(loan => Array.isArray(loan.consolidatedFromLoanIds) && loan.consolidatedFromLoanIds.length && !isUndoneConsolidation(loan))
-        .map(loan => ({ loan, sources: loan.consolidatedFromLoanIds.map(id => loans.find(l => String(l.id) === String(id))).filter(Boolean) }))
-        .filter(item => item.sources.length);
+        // Keep incomplete groups visible for review; filtering missing sources
+        // must never turn a partial delivery into a valid consolidation.
+        .map(loan => ({ loan, sources: loan.consolidatedFromLoanIds.map(id => loans.find(l => String(l.id) === String(id))).filter(Boolean) }));
 }
 
 /**
@@ -79,12 +82,23 @@ export function isRepairedConsolidation(loan) {
     return Boolean(loan?.consolidationUndone?.repairedAt);
 }
 
+
 /** Por qué no se puede «Volver a consolidar» esta consolidación (o null si se puede). */
 export function consolidationRestoreBlock(emp, loanId) {
     const cons = (emp?.loans || []).find(l => String(l.id) === String(loanId));
     if (!cons?.consolidationUndone?.snapshot) return 'Esta consolidación no está deshecha';
     if (isRepairedConsolidation(cons)) return 'Esta consolidación se reparó: la copia de cómo estaba ya no es confiable y volver a consolidarla dejaría mal el saldo.';
     if ((emp.loans || []).some(l => isDamagedConsolidation(emp, l))) return 'Esta cuenta tiene una consolidación dañada: repárala primero desde «Consolidaciones» en la pantalla de Préstamos.';
+    if (!Array.isArray(cons.consolidationUndone.sourceIds) || !Array.isArray(cons.consolidationUndone.snapshot)) return 'El historial de esta consolidación está incompleto. Revisa los préstamos antes de restaurarla.';
+    const sourceIds = new Set(cons.consolidationUndone.sourceIds.map(String));
+    const snapshotIds = new Set(cons.consolidationUndone.snapshot.map(loan => String(loan?.id ?? '')));
+    if (!sourceIds.size || sourceIds.size !== cons.consolidationUndone.sourceIds.length ||
+        snapshotIds.size !== cons.consolidationUndone.snapshot.length || snapshotIds.size !== sourceIds.size + 1 ||
+        sourceIds.has(String(cons.id)) || sourceIds.has('') || !snapshotIds.has(String(cons.id)) || [...sourceIds].some(id => !snapshotIds.has(id))) return 'El historial de esta consolidación está incompleto. Revisa los préstamos antes de restaurarla.';
+    if ((emp.loans || []).some(l => sourceIds.has(String(l.id)) && isUndoneConsolidation(l))) {
+        return 'Uno de sus préstamos era otra consolidación que también se deshizo: vuelve a consolidar esa primero';
+    }
+    if (restoreFinancialConflict(emp, cons)) return 'Hay movimientos financieros posteriores o contradictorios. No se puede volver a consolidar sin revisar los abonos y conservar su saldo.';
     return null;
 }
 
@@ -111,11 +125,6 @@ export function consolidationUndoOrder(emp) {
     return ordered;
 }
 
-/** Interés propio del consolidado (el % que se le puso al consolidar). */
-function ownInterest(loan) {
-    return loan.interestIncluded ? 0 : round2(Number(loan.principal || 0) * Number(loan.interestRate || 0) / 100);
-}
-
 /** Reparte un monto en proporción a lo que debe cada préstamo (el último absorbe el redondeo). */
 function proportional(loans, amount) {
     const bal = loans.map(l => getBalance(l));
@@ -130,6 +139,33 @@ function proportional(loans, amount) {
     });
 }
 
+export function consolidationReviewReason(cons, loans = null) {
+    if (loans !== null) {
+        const ids = Array.isArray(cons.consolidatedFromLoanIds) ? cons.consolidatedFromLoanIds.map(id => String(id ?? '')) : [];
+        const own = String(cons.id ?? '');
+        if (!own.trim() || !ids.length || ids.some(id => !id.trim() || id === own) ||
+            new Set(ids).size !== ids.length || !Array.isArray(loans) ||
+            [own, ...ids].some(id => loans.filter(loan => loan && String(loan.id ?? '') === id).length !== 1)) {
+            return 'La consolidación tiene préstamos de origen incompletos o identificadores repetidos. Sincroniza o revisa los datos antes de separarla; no se cambió el saldo.';
+        }
+    }
+    // Conversion IDs are derived from the originals. Two unidentified or
+    // repeated movements would overwrite each other in upsert.
+    for (const records of [cons.payments || [], cons.refinancings || []]) {
+        const ids = new Set();
+        for (const record of records) {
+            if (record.voided) continue;
+            if (record.adjustedBy || record.adjustment) {
+                return 'Revisa el ajuste de la consolidación antes de separar los préstamos.';
+            }
+            const key = String(record.id ?? '').trim();
+            if (!key || ids.has(key)) return 'Revisa los identificadores de los abonos y refinanciamientos antes de separar los préstamos.';
+            ids.add(key);
+        }
+    }
+    return null;
+}
+
 /**
  * Deshace una consolidación. Muta emp.loans.
  * @returns {{ consolidated, sources, movedPayments, movedInterest }}
@@ -141,6 +177,8 @@ export function undoConsolidation(emp, consolidatedLoanId, { by = null, at = Dat
     const outer = containingConsolidation(emp, consolidatedLoanId);
     if (outer) throw new Error('Esta consolidación quedó dentro de otra más nueva: deshaz primero esa (la de afuera)');
     const { loan: cons, sources } = item;
+    const reason = consolidationReviewReason(cons, emp.loans);
+    if (reason) throw new Error(reason);
     // Reparación: la versión anterior ya había reabierto sus préstamos de origen.
     const repairing = isDamagedConsolidation(emp, cons);
     const snapshot = clone([cons, ...sources]);
@@ -223,6 +261,7 @@ export function undoConsolidation(emp, consolidatedLoanId, { by = null, at = Dat
     cons.closedAt = at;
     cons.closedBy = by;
     cons.consolidationUndone = { ...(cons.consolidationUndone || {}), at, by, sourceIds: sources.map(s => s.id), snapshot };
+    delete cons.consolidationRestored;
     cons.updatedAt = at;
     if (repairing) markRepaired(emp, cons, { at, by });
     emp.updatedAt = at;
@@ -273,27 +312,8 @@ export function restoreConsolidation(emp, consolidatedLoanId, { by = null, at = 
     if (!undone?.snapshot) throw new Error('Esta consolidación no está deshecha');
     const block = consolidationRestoreBlock(emp, consolidatedLoanId);
     if (block) throw new Error(block);
-    const saved = new Map(undone.snapshot.map(l => [String(l.id), l]));
-    // Consolidación de una consolidación: si después se deshizo la de adentro, primero hay que volver a consolidarla.
-    const innerUndone = (emp.loans || []).find(l => String(l.id) !== String(cons.id) && saved.has(String(l.id)) && isUndoneConsolidation(l));
-    if (innerUndone) throw new Error('Uno de sus préstamos era otra consolidación que también se deshizo: vuelve a consolidar esa primero');
-    for (const loan of emp.loans || []) {
-        const old = saved.get(String(loan.id));
-        if (!old) continue;
-        for (const item of [...(loan.payments || []), ...(loan.refinancings || [])]) {
-            if (item.convertedFrom?.loanId === cons.id && !item.voided) {
-                item.voided = true; item.voidedAt = at; item.voidedBy = by; item.voidReason = 'consolidation-restored'; item.updatedAt = at;
-            }
-            if (loan.id === cons.id && item.voidReason === 'consolidation-undone') {
-                item.voided = false; item.voidedAt = null; item.voidedBy = null; item.voidReason = null; item.updatedAt = at;
-            }
-        }
-        for (const key of ['status', 'closedAt', 'closedBy', 'concept', 'consolidatedIntoLoanId']) {
-            if (old[key] === undefined) delete loan[key]; else loan[key] = old[key];
-        }
-        loan.consolidationUndone = null;
-        loan.updatedAt = at;
-    }
-    emp.updatedAt = at;
+    const receipt = prepareRestoreReceipt(emp, cons, at, by);
+    const previousRoot = applyValidatedRestore(emp, cons, { at, by });
+    retainRestoreReceipt(cons, receipt, previousRoot);
     return cons;
 }

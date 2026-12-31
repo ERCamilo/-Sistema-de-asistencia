@@ -1,6 +1,7 @@
 import { buildPayrollClosure, canonicalProjectId, PAYROLL_CLOSURE_STATUS, voidPayrollClosure } from './PayrollClosure.js';
 import {
     applyPayrollLoanSettlementBatch,
+    assertNoAbandonedPayrollPayments,
     buildPayrollLoanSettlementBatch,
     buildPayrollPreviewFingerprint,
     undoPayrollLoanSettlementBatch
@@ -8,8 +9,8 @@ import {
 import { assertPayrollClosureSize } from './PayrollClosureSize.js';
 import { buildPayrollAdjustmentSnapshot } from './PayrollClosureAdjustments.js';
 import {
-    applyPayrollAdjustmentInstallmentsForClosure,
-    undoPayrollAdjustmentInstallmentsForClosure
+    preparePayrollAdjustmentApplication,
+    preparePayrollAdjustmentUndo
 } from './PayrollAdjustmentInstallmentSettlement.js';
 import { assertTandaBBlockedWhenScoped } from '../../config/TandaBGate.js';
 import { isProjectsEnabled } from '../../config/FeatureFlags.js';
@@ -209,6 +210,9 @@ export function applyPayrollClosureEffects(employees, draft, {
         const foreignRow = (draft?.closure?.rows || []).find(row => !allowedEmployeeIds.has(String(row?._employeeId ?? row?.employeeId ?? row?.id ?? '')));
         if (foreignRow) throw new Error(`El empleado "${foreignRow?._employeeId ?? foreignRow?.employeeId ?? foreignRow?.id ?? 'desconocido'}" no pertenece al proyecto "${canonicalOwner}"`);
     }
+    // Check installment plans before touching any loan. Commit only after
+    // the loan operation also succeeds.
+    const commitInstallments = preparePayrollAdjustmentApplication(scopedEmployees, draft.closure, { now, recordedBy });
     let loanResult = null;
     if (draft.batch) {
         if (canonicalOwner && !draft.batch.projectId) {
@@ -218,20 +222,13 @@ export function applyPayrollClosureEffects(employees, draft, {
             now,
             recordedBy
         });
+    } else {
+        assertNoAbandonedPayrollPayments(scopedEmployees, draft.closure.supersedesId);
     }
     const linkResult = isPayrollRegistrationClosure(draft.closure)
         ? linkRegistrationPayments(scopedEmployees, draft.closure, { now })
         : { linkedCount: 0, affectedEmployeeIds: [] };
-    let installmentResult = { appliedCount: 0, relinkedCount: 0, affectedEmployeeIds: [] };
-    const hasAdjustmentInstallments = (draft.closure.adjustments?.bonuses || []).some(b => b.installments?.length) ||
-        (draft.closure.adjustments?.deductions || []).some(d => d.installments?.length);
-    if (!isScoped || hasAdjustmentInstallments) {
-        installmentResult = applyPayrollAdjustmentInstallmentsForClosure(
-            scopedEmployees,
-            draft.closure,
-            { now, recordedBy }
-        );
-    }
+    const installmentResult = commitInstallments();
     const affected = new Set([
         ...(draft.batch?.employees || []).map(item => String(item.employeeId)),
         ...linkResult.affectedEmployeeIds,
@@ -281,6 +278,8 @@ export function undoPayrollClosureEffects(employees, closure, {
         const foreignRow = (closure?.rows || []).find(row => !allowedEmployeeIds.has(String(row?._employeeId ?? row?.employeeId ?? row?.id ?? '')));
         if (foreignRow) throw new Error(`El empleado "${foreignRow?._employeeId ?? foreignRow?.employeeId ?? foreignRow?.id ?? 'desconocido'}" no pertenece al proyecto "${canonicalOwner}"`);
     }
+    const voidedClosure = voidPayrollClosure(closure, { voidedAt: now, voidedBy, voidReason });
+    const commitInstallments = preparePayrollAdjustmentUndo(scopedEmployees, closure, { now, voidedBy });
     let voidedPaymentCount = 0;
     let unlinkResult = { unlinkedCount: 0, affectedEmployeeIds: [] };
     if (isPayrollRegistrationClosure(closure)) {
@@ -290,27 +289,18 @@ export function undoPayrollClosureEffects(employees, closure, {
         const result = undoPayrollLoanSettlementBatch(
             scopedEmployees,
             closure.loanSettlementBatchId,
-            { now, voidedBy }
+            { now, voidedBy, expectedClosure: closure }
         );
         voidedPaymentCount = result.voidedCount;
     }
-    let installmentResult = { revertedCount: 0, affectedEmployeeIds: [] };
-    const hasAdjustmentInstallments = (closure.adjustments?.bonuses || []).some(b => b.installments?.length) ||
-        (closure.adjustments?.deductions || []).some(d => d.installments?.length);
-    if (!isScoped || hasAdjustmentInstallments) {
-        installmentResult = undoPayrollAdjustmentInstallmentsForClosure(
-            scopedEmployees,
-            closure,
-            { now, voidedBy }
-        );
-    }
+    const installmentResult = commitInstallments();
     const affected = new Set([
         ...(closure.paymentRefs || []).map(ref => String(ref.employeeId)),
         ...unlinkResult.affectedEmployeeIds,
         ...installmentResult.affectedEmployeeIds
     ]);
     return {
-        closure: voidPayrollClosure(closure, { voidedAt: now, voidedBy, voidReason }),
+        closure: voidedClosure,
         voidedPaymentCount,
         unlinkedPaymentCount: unlinkResult.unlinkedCount,
         revertedInstallmentCount: installmentResult.revertedCount,
