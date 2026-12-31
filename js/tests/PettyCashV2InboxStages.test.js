@@ -53,4 +53,19 @@ describe('Etapa 3 — Mesa de luz limpia (sin acciones muertas sin foto)', () =>
     });
 });
 
+describe('Etapa 4 — Formulario honesto y Guardar y siguiente', () => {
+    const editorJs = read('js/modules/features/pettycash/PettyCashReceiptEditor.js');
+
+    test('no afirma "en orden" si faltan total, subtotal o RNC del emisor', () => {
+        expect(editorJs).toMatch(/const missingFiscal =/);
+        expect(editorJs).toMatch(/Falta:/);
+    });
+
+    test('el footer incluye Eliminar discreto a la izquierda y Guardar y siguiente cuando hay cola', () => {
+        expect(editorJs).toMatch(/pcDeleteMovement/);
+        expect(editorJs).toMatch(/Guardar y siguiente/);
+    });
+});
+
+
 

@@ -302,11 +302,13 @@ function confidenceHTML(mov, ui) {
     </section>`;
 }
 
-function footerHTML(mov, cerrada) {
-    // Un solo botón: guardar los cambios también da el registro por revisado.
+function footerHTML(mov, cerrada, queue = null) {
+    const hasNext = Number(queue?.total) > 1;
+    const saveLabel = mov.reviewPending ? 'Confirmar y guardar' : (hasNext ? 'Guardar y siguiente ›' : 'Guardar cambios');
     return `<div class="pcn-footer">
+        ${cerrada ? '' : `<button type="button" class="pcn-btn pcn-btn--danger-ghost" data-app-fn="pcDeleteMovement" data-arg="${esc(mov.id)}">Eliminar</button>`}
         <button type="button" class="pcn-btn" data-app-fn="pcCancelMovementEdit">${cerrada ? 'Cerrar' : 'Cancelar'}</button>
-        ${cerrada ? '' : `<button type="button" class="pcn-btn pcn-btn--primary" data-app-fn="pcSaveMovementEdit">${mov.reviewPending ? 'Confirmar y guardar' : 'Guardar cambios'}</button>`}
+        ${cerrada ? '' : `<button type="button" class="pcn-btn pcn-btn--primary" data-app-fn="pcSaveMovementEdit">${saveLabel}</button>`}
     </div>`;
 }
 
@@ -382,18 +384,22 @@ export function receiptEditorHTML(movement, { cerrada = false, context = {}, ui 
         mov, state, review, backup, queue, view, cerrada, source, sourceError, rescan, movement, notes, hasPhoto, f,
         amountDiff, catOptions, moreOpen, extraCount, warn
     }) +
-        renderReceiptEditorDetailsAndActions(mov, view, showConfidence, cerrada));
+        renderReceiptEditorDetailsAndActions(mov, view, showConfidence, cerrada, queue));
 }
 
 function renderReceiptEditorMainFields({
     mov, state, review, backup, queue, view, cerrada, source, sourceError = null, rescan, movement, notes, hasPhoto, f,
     amountDiff, catOptions, moreOpen, extraCount, warn
 }) {
+    const missingFiscal = [num(mov.total) === null && 'total', num(mov.subtotal) === null && 'subtotal', !String(mov.rncEmisor || '').trim() && 'RNC'].filter(Boolean);
+    const honestStatus = !review.issues[0] && review.key === 'leida' && missingFiscal.length
+        ? { color: '#f59e0b', text: `Falta: ${missingFiscal.join(', ')}` }
+        : { color: state.color, text: review.issues[0]?.message || state.hint };
     return `<section class="pcn-editor" data-pcn-editor>
         <header class="pcn-head">
             <div class="pcn-head-main">
                 <div class="pcn-title">${esc(mov.paidTo || 'Nuevo gasto')}</div>
-                <div class="pcn-sub" data-pcn-status><span class="pcn-dot" style="background:${state.color}"></span>${state.label} · ${esc(review.issues[0]?.message || state.hint)}</div>
+                <div class="pcn-sub" data-pcn-status><span class="pcn-dot" style="background:${honestStatus.color}"></span>${state.label} · ${esc(honestStatus.text)}</div>
                 ${backup ? `<div class="pcn-sub" data-pcn-backup data-state="${backup.state}" title="${esc(backup.title)}">${backup.state === 'uploaded' ? '✓ Respaldado en la nube' : '⏳ Por subir · guardado en el teléfono'}</div>` : ''}
             </div>
             ${queueNavHTML(queue)}
@@ -444,11 +450,11 @@ function renderReceiptEditorMainFields({
 `;
 }
 
-function renderReceiptEditorDetailsAndActions(mov, view, showConfidence, cerrada) {
+function renderReceiptEditorDetailsAndActions(mov, view, showConfidence, cerrada, queue = null) {
     return `                    </div>
                 </section>
                 ${itemsHTML(mov, view)}${showConfidence ? confidenceHTML(mov, view) : ''}
-                ${footerHTML(mov, cerrada)}
+                ${footerHTML(mov, cerrada, queue)}
             </div>
         </div>
     </section>`;

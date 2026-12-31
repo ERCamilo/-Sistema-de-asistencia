@@ -112,6 +112,8 @@ textarea.pcn-input { padding: 10px 12px; resize: vertical; }
 .pcn-footer { position: sticky; bottom: 0; display: flex; flex-wrap: nowrap; gap: 8px; justify-content: flex-end; margin: auto -16px 0; padding: 10px 16px max(14px, env(safe-area-inset-bottom)); background: var(--pcn-panel); border-top: 1px solid var(--pcn-line); }
 .pcn-btn { flex: 1 1 auto; min-height: 46px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--pcn-line); background: var(--pcn-panel); color: var(--pcn-text); font-family: inherit; font-weight: 600; font-size: .9rem; cursor: pointer; }
 .pcn-btn--primary { background: var(--pcn-accent); border-color: var(--pcn-accent); color: #081a24; }
+.pcn-btn--danger-ghost { margin-right: auto; border-color: transparent; background: transparent; color: #fca5a5; padding: 0 8px; }
+.pcn-btn--danger-ghost:hover { background: rgba(239, 68, 68, .14); border-color: rgba(239, 68, 68, .35); }
 
 @container (min-width: 640px) {
     .pcn-body { flex-direction: row; align-items: stretch; }
