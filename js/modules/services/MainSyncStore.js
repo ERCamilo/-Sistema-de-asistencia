@@ -1,3 +1,4 @@
+import {isLocalWipeGenerationStale,localStorageKeyForRevision} from './CrossTabDatasetGuard.js';
 import {
     bindAuthOwner, pauseOwner, resumeForOwner, canDrainOwner, ownerStamp, belongsToDataset
 } from './OutboxOwner.js';
@@ -237,7 +238,7 @@ export const MainSyncStore = {
             ? await indexedDBService.queueMetadata()
             : (await Promise.all([OUTBOX,'pettyCashOutbox','pettyCashMirrorOutbox']
                 .map(name => indexedDBService.getAll(name)))).flat();
-        const legacy = typeof localStorage !== 'undefined' && localStorage.getItem('asistencia_pending_cloud_deletes');
+        const legacy = !isLocalWipeGenerationStale() && typeof localStorage !== 'undefined' && localStorage.getItem(localStorageKeyForRevision('asistencia_pending_cloud_deletes'));
         if (legacy) {
             const {ownerUid,employees=[],positions=[],leaders=[]} = JSON.parse(legacy);
             for (const [entity,ids] of [['employee',employees],['position',positions],['leader',leaders]]) {
@@ -637,13 +638,13 @@ export const MainSyncStore = {
      * @returns {Promise<boolean>} true si purgó; false si IndexedDB falló
      *   (nunca lanza — el caller decide si advertir, pero no debe reventar).
      */
-    async clearAll() {
+    async clearAll({explicitLocalWipe=false}={}) {
         // JD-F5: incrementar la generación ANTES de limpiar, para que un flush
         // en vuelo corte su iteración stale aunque el clear tarde o falle.
         bumpGeneration();
         try {
-            await indexedDBService.clear(OUTBOX);
-            return true;
+            const cleared=explicitLocalWipe?await indexedDBService.clear(OUTBOX,{explicitLocalWipe:true}):await indexedDBService.clear(OUTBOX);
+            return cleared!==false;
         } catch (e) {
             console.warn('⚠️ No se pudo vaciar el outbox de sync:', e);
             return false;

@@ -1,3 +1,4 @@
+import {assertLocalWipeCurrent, assertLocalWipeTransaction, decodeLocalFallback, localStorageKeyForRevision} from './CrossTabDatasetGuard.js';
 import { SA_AUDIT_STORE, pendingSaAudit, buildSaAuditEvent, completeSaAudit } from '../features/audit/SaMutationAudit.js';
 import { generateUUID } from '../utils/Helpers.js';
 import { payrollClosureRestoreOptions, resolveRestoredPayrollClosure } from '../features/payroll/PayrollClosureBackup.js';
@@ -392,7 +393,9 @@ export class IndexedDBService {
         await this.init();
         if (isSaveStateOwnedStore(storeName) && this._isDatasetEpochStale()) return undefined;
         return new Promise((resolve, reject) => {
+            assertLocalWipeCurrent();
             const transaction = this.db.transaction([storeName], 'readwrite');
+            assertLocalWipeTransaction(transaction);
             const store = transaction.objectStore(storeName);
             const request = store.put(this._serializeForIDB(data));
             // #511: el put puede tener éxito y la transacción abortar después.
@@ -418,7 +421,9 @@ export class IndexedDBService {
         if (!isCurrent()) throw staleError();
         const names = { projects: 'pettyCashProjects', periods: 'pettyCashPeriods', movements: 'pettyCashMovements' };
         return new Promise((resolve, reject) => {
+            assertLocalWipeCurrent();
             const tx = this.db.transaction([...Object.values(names), 'pettyCashOutbox'], 'readwrite');
+            assertLocalWipeTransaction(tx);
             const outbox = tx.objectStore('pettyCashOutbox');
             const result = { queued: 0, skipped: 0 };
             let failure;
@@ -469,7 +474,9 @@ export class IndexedDBService {
             const stores = [storeName,'pettyCashOutbox'];
             if (replica) stores.push('pettyCashMirrorOutbox');
             if (task.receiptToken) stores.push('pettyCashReceipts');
+            assertLocalWipeCurrent();
             const tx = this.db.transaction(stores,'readwrite');
+            assertLocalWipeTransaction(tx);
             tx.oncomplete = () => resolve(true);
             tx.onabort = () => reject(tx.error || Error('Caja chica sin confirmar'));
             if (task.receiptToken) {
@@ -512,7 +519,9 @@ export class IndexedDBService {
     async retireCashGroup(entries, valid) {
         await this.init();
         return new Promise((resolve,reject) => {
+            assertLocalWipeCurrent();
             const tx = this.db.transaction(['pettyCashOutbox'],'readwrite');
+            assertLocalWipeTransaction(tx);
             const store = tx.objectStore('pettyCashOutbox');
             tx.oncomplete = () => resolve(true);
             tx.onabort = () => reject(tx.error || Error('Cierre de caja pendiente'));
@@ -537,7 +546,9 @@ export class IndexedDBService {
         await this.init();
         return new Promise((resolve, reject) => {
             const storeNames = [...new Set(entries.map(entry => entry.storeName))];
+            assertLocalWipeCurrent();
             const transaction = this.db.transaction(storeNames, 'readwrite');
+            assertLocalWipeTransaction(transaction);
             transaction.oncomplete = () => resolve(true);
             transaction.onerror = () => reject(
                 transaction.error || new Error('Atomic IndexedDB update failed')
@@ -585,7 +596,9 @@ export class IndexedDBService {
         if (!txId || !dataUrl) return;
         await this.init();
         return new Promise((resolve, reject) => {
+            assertLocalWipeCurrent();
             const tx = this.db.transaction(['pettyCashReceipts'], 'readwrite');
+            assertLocalWipeTransaction(tx);
             const req = tx.objectStore('pettyCashReceipts').put({ txId, dataUrl, status, createdAt: Date.now() });
             req.onsuccess = () => resolve(true);
             req.onerror = () => reject(req.error);
@@ -620,7 +633,9 @@ export class IndexedDBService {
     async _mutateReceipt(txId, mutate) {
         await this.init();
         return new Promise((resolve,reject) => {
+            assertLocalWipeCurrent();
             const tx = this.db.transaction(['pettyCashReceipts'],'readwrite');
+            assertLocalWipeTransaction(tx);
             const store = tx.objectStore('pettyCashReceipts');
             const read = store.get(txId);
             let result;
@@ -709,7 +724,9 @@ export class IndexedDBService {
         if (!txId) return;
         await this.init();
         return new Promise((resolve, reject) => {
+            assertLocalWipeCurrent();
             const tx = this.db.transaction(['pettyCashReceipts'], 'readwrite');
+            assertLocalWipeTransaction(tx);
             const req = tx.objectStore('pettyCashReceipts').delete(txId);
             req.onsuccess = () => resolve(true);
             req.onerror = () => reject(req.error);
@@ -799,7 +816,9 @@ export class IndexedDBService {
                 if (candidates.size) stores.push(SA_AUDIT_STORE);
             }
             const captured = [];
+            assertLocalWipeCurrent();
             const transaction = this.db.transaction(stores, 'readwrite');
+            assertLocalWipeTransaction(transaction);
             const store = transaction.objectStore(storeName);
             let count = 0;
             transaction.onabort = () => reject(transaction.error || new Error('Guardado cancelado'));
@@ -884,7 +903,9 @@ export class IndexedDBService {
         await this.init();
         if (isSaveStateOwnedStore(storeName) && this._isDatasetEpochStale()) return 0;
         return new Promise((resolve, reject) => {
+            assertLocalWipeCurrent();
             const transaction = this.db.transaction([storeName], 'readwrite');
+            assertLocalWipeTransaction(transaction);
             const store = transaction.objectStore(storeName);
             transaction.oncomplete = () => resolve(keys.length);
             transaction.onerror = () => reject(
@@ -918,7 +939,9 @@ export class IndexedDBService {
         }
         await this.init();
         return new Promise((resolve, reject) => {
+            assertLocalWipeCurrent();
             const transaction = this.db.transaction([storeName], 'readwrite');
+            assertLocalWipeTransaction(transaction);
             const store = transaction.objectStore(storeName);
             const request = store.get(key);
             let result;
@@ -968,7 +991,9 @@ export class IndexedDBService {
         await this.init();
         return new Promise((resolve, reject) => {
             const storeNames = [...new Set([storeName, ...validBatches.map(batch => batch.storeName)])];
+            assertLocalWipeCurrent();
             const transaction = this.db.transaction(storeNames, 'readwrite');
+            assertLocalWipeTransaction(transaction);
             const primaryStore = transaction.objectStore(storeName);
             const request = primaryStore.get(key);
             let result;
@@ -1070,7 +1095,9 @@ export class IndexedDBService {
             ? primitiveKeys.get(row.key)
             : observed.find(old => indexedDB.cmp(old.key, row.key) === 0);
         return new Promise((resolve, reject) => {
+            assertLocalWipeCurrent();
             const tx = this.db.transaction(['mainSyncOutbox'], 'readwrite');
+            assertLocalWipeTransaction(tx);
             const store = tx.objectStore('mainSyncOutbox');
             let failure = null;
             let queued = false;
@@ -1233,7 +1260,9 @@ export class IndexedDBService {
         await this.init();
         if (isSaveStateOwnedStore(storeName) && this._isDatasetEpochStale()) return false;
         return new Promise((resolve, reject) => {
+            assertLocalWipeCurrent();
             const transaction = this.db.transaction([storeName], 'readwrite');
+            assertLocalWipeTransaction(transaction);
             const store = transaction.objectStore(storeName);
             const request = store.delete(key);
             if (['mainSyncOutbox','pettyCashOutbox','pettyCashMirrorOutbox'].includes(storeName)) {
@@ -1246,30 +1275,63 @@ export class IndexedDBService {
         });
     }
 
-    async clear(storeName) {
+    async clear(storeName,{explicitLocalWipe=false}={}) {
         if (isSaveStateOwnedStore(storeName) && this._isDatasetEpochStale()) return false;
         await this.init();
         if (isSaveStateOwnedStore(storeName) && this._isDatasetEpochStale()) return false;
         return new Promise((resolve, reject) => {
+            assertLocalWipeCurrent({explicitLocalWipe});
             const transaction = this.db.transaction([storeName], 'readwrite');
+            assertLocalWipeTransaction(transaction,{explicitLocalWipe});
             const store = transaction.objectStore(storeName);
             const request = store.clear();
-            request.onsuccess = () => resolve(true);
+            transaction.oncomplete = () => resolve(true);
+            transaction.onabort = () => reject(transaction.error || request.error || new Error('Borrado local cancelado'));
             request.onerror = () => reject(request.error);
         });
     }
 
-    async clearAll() {
+    async isEmptyAfterLocalWipe(){
+        assertLocalWipeCurrent({explicitLocalWipe:true});
         await this.init();
-        // 🧹 H2: limpiar TODO lo que exista en la DB, no una lista hardcodeada.
-        // La lista vieja omitía los stores de caja chica (v9/v10): "Borrar
-        // Información Local" dejaba movimientos financieros y fotos de
-        // comprobantes en el dispositivo.
+        assertLocalWipeCurrent({explicitLocalWipe:true});
+        const stores=Array.from(this.db.objectStoreNames);
+        return new Promise((resolve,reject)=>{
+            const tx=this.db.transaction(stores,'readonly');
+            let empty=true;
+            tx.onabort=()=>reject(tx.error||new Error('No se pudo verificar el borrado'));
+            tx.onerror=()=>reject(tx.error||new Error('No se pudo verificar el borrado'));
+            tx.oncomplete=()=>{
+                try{assertLocalWipeCurrent({explicitLocalWipe:true});resolve(empty);}catch(error){reject(error);}
+            };
+            for(const name of stores){
+                const request=tx.objectStore(name).count();
+                request.onsuccess=()=>{if(request.result!==0)empty=false;};
+            }
+        });
+    }
+
+    async clearAll({explicitLocalWipe=false}={}) {
+        await this.init();
+        // Explicit local reset: all stores commit or abort together. The
+        // request's success event does not prove the transaction committed.
+        if (this._isDatasetEpochStale()) return false;
         const stores = Array.from(this.db.objectStoreNames);
-        const promises = stores.map(store => this.clear(store));
-        await Promise.all(promises);
-        console.log(`🧹 IndexedDB: ${stores.length} store(s) limpiados (${stores.join(', ')})`);
-        return true;
+        return new Promise((resolve,reject)=>{
+            assertLocalWipeCurrent({explicitLocalWipe});
+            const tx=this.db.transaction(stores,'readwrite');
+            assertLocalWipeTransaction(tx,{explicitLocalWipe});
+            let failure;
+            tx.onabort=()=>reject(failure||tx.error||new Error('Borrado local cancelado'));
+            tx.onerror=()=>{failure ||= tx.error;};
+            tx.oncomplete=()=>resolve(true);
+            try {
+                for(const name of stores){
+                    const request=tx.objectStore(name).clear();
+                    request.onerror=()=>{failure ||= request.error;};
+                }
+            }catch(error){failure=error;try{tx.abort();}catch(_){reject(error);}}
+        });
     }
 
     async query(storeName, indexName, value) {
@@ -1383,7 +1445,9 @@ export class IndexedDBService {
             throw staleError();
         }
         return new Promise((resolve, reject) => {
+            assertLocalWipeCurrent();
             const tx = this.db.transaction([storeName, 'pettyCashOutbox'], 'readwrite');
+            assertLocalWipeTransaction(tx);
             const store = tx.objectStore(storeName);
             let local, queued, result, failure;
             let pending = 2;
@@ -1515,7 +1579,9 @@ export class IndexedDBService {
         });
 
         return new Promise((resolve, reject) => {
+            assertLocalWipeCurrent();
             const tx = this.db.transaction(transactionStores, 'readwrite');
+            assertLocalWipeTransaction(tx);
             let operationError = null;
             let settled = false;
             const abortStale = () => {
@@ -1663,6 +1729,7 @@ export class IndexedDBService {
      * @param {Object} options - Opciones (ej. { clearFirst: false })
      */
     async saveState(state, options = {}) {
+        assertLocalWipeCurrent();
         const stats = { employees: 0, positions: 0, leaders: 0, attendance: 0, deduplicated: 0, orphanWritesSkipped: 0 };
         const orphanWriteExclusions = { employees: new Set(), positions: new Set(), leaders: new Set(), attendance: new Set() };
         const writable = (storeName, keyOf) => record => !orphanWriteExclusions[storeName].has(keyOf(record));
@@ -2063,17 +2130,21 @@ export class IndexedDBService {
     // Migrar desde localStorage
     async migrateFromLocalStorage(storageKey = 'asistencia-data') {
         try {
-            const oldData = localStorage.getItem(storageKey);
+            assertLocalWipeCurrent();
+            const key=localStorageKeyForRevision(storageKey),backupKey=localStorageKeyForRevision(storageKey+'-backup');
+            const oldData = localStorage.getItem(key);
             if (!oldData) return false;
 
-            const parsed = JSON.parse(oldData);
+            const parsed = decodeLocalFallback(oldData);
+            if(!parsed)return false;
             const data = parsed.data || parsed;
 
             // Usamos saveState para asegurar que la deduplicación proactiva se aplique
             // El formato de data de localStorage coincide con el que espera saveState
             await this.saveState(data, { clearFirst: true });
-
-            localStorage.setItem(storageKey + '-backup', oldData);
+            assertLocalWipeCurrent();
+            localStorage.setItem(backupKey, oldData);
+            assertLocalWipeCurrent();
             return true;
         } catch (error) {
             console.error('❌ Error en migración:', error);

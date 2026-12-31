@@ -1,3 +1,4 @@
+import {assertLocalWipeCurrent, assertLocalWipeTransaction} from '../../services/CrossTabDatasetGuard.js';
 import indexedDBService from '../../services/IndexedDBService.js';
 import { findProjectNameConflict, firstAvailableProjectName, duplicateProjectNameMessage } from './ProjectNames.js';
 
@@ -13,7 +14,9 @@ export async function mutateProjectCatalog(idb, build) {
         return result;
     }
     return new Promise((resolve, reject) => {
+        assertLocalWipeCurrent();
         const tx = idb.db.transaction('projects', 'readwrite');
+        assertLocalWipeTransaction(tx);
         let result, failure;
         tx.oncomplete = () => resolve(result);
         tx.onerror = tx.onabort = () => reject(failure || tx.error || new Error('No se pudo guardar el catálogo de obras.'));

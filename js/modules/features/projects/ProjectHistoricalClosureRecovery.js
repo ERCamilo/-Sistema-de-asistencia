@@ -1,3 +1,4 @@
+import {assertLocalWipeCurrent, assertLocalWipeTransaction} from '../../services/CrossTabDatasetGuard.js';
 import { ownerStamp } from '../../services/OutboxOwner.js';
 /**
  * Explicit historical-only recovery when the employee was deleted.
@@ -159,7 +160,9 @@ export async function saveHistoricalClosureRecovery({
     }
     const stores = ['projects', 'employees', 'payrollClosures', 'mainSyncOutbox'];
     return new Promise((resolve, reject) => {
+        assertLocalWipeCurrent();
         const tx = idb.db.transaction(stores, 'readwrite');
+        assertLocalWipeTransaction(tx);
         const data = {};
         let remaining = 3, result = null, failure = null;
         tx.oncomplete = () => resolve(result);

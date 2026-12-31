@@ -431,6 +431,7 @@ self.SW_PRECACHE_MANIFEST = [
     "./js/modules/services/LegacyAttendanceSession.js",
     "./js/modules/services/LoanIdBackfill.js",
     "./js/modules/services/LocalDataOwner.js",
+    "./js/modules/services/LocalWipeClientAdmission.js",
     "./js/modules/services/LocalWipeService.js",
     "./js/modules/services/MainDataCloudMerge.js",
     "./js/modules/services/MainSyncStore.js",

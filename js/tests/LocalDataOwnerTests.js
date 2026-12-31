@@ -133,12 +133,14 @@ testRunner.addSuite("app.js — wiring del guard de propiedad (C2)", {
         const idx = APP_SRC.indexOf('async function handleLocalOwnerMismatch');
         testRunner.assert(idx !== -1, 'debe existir handleLocalOwnerMismatch');
         const block = APP_SRC.slice(idx, idx + 3000);
-        testRunner.assert(/wipeAllLocalTraces\s*\(/.test(block),
-            'debe delegar en wipeAllLocalTraces (purga outbox + colas + manifiesto completo + guard anti-pagehide)');
+        testRunner.assert(/wipeLocalDataset\s*\(/.test(block),
+            'debe delegar en el borrado coordinado, que llama wipeAllLocalTraces');
         testRunner.assert(!/localStorage\.removeItem\('asistencia-data'\)/.test(block),
             'la limpieza manual parcial vieja (3 claves sueltas) no debe volver');
-        testRunner.assert(/claimLocalOwnership\s*\(\s*user\.uid\s*\)/.test(block),
-            'tras el wipe debe reclamar la propiedad para la cuenta nueva');
+        testRunner.assert(!/claimLocalOwnership\s*\(\s*user\.uid\s*\)/.test(block),
+            'la pestaña obsoleta no reclama propiedad; la página recargada reclama al iniciar');
+        testRunner.assert(/if\s*\(!wipeResult.ok\)[\s\S]*?return false;[\s\S]*?location.reload/.test(block),
+            'un wipe parcial no puede recargar como si hubiera terminado');
     },
 
     "el flujo de borrado local limpia la marca de dueño"() {
@@ -154,7 +156,7 @@ testRunner.addSuite("app.js — wiring del guard de propiedad (C2)", {
             'wipeAllLocalTraces debe limpiar la marca de dueño (paso clear-ownership)'
         );
         testRunner.assert(
-            /wipeAllLocalTraces\s*\(/.test(APP_SRC),
+            /wipeLocalDataset\s*\(/.test(APP_SRC),
             'el flujo de cambio de cuenta de app.js debe usar ese wipe único'
         );
     }

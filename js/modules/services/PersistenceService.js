@@ -50,7 +50,7 @@ import { Position } from '../features/employees/Position.js';
 import { Leader } from '../features/employees/Leader.js';
 import { Attendance } from '../features/attendance/Attendance.js';
 import { getDemoSeed, assertSafeToLoadDemoData } from '../data/DemoSeed.js';
-import { announceDatasetReplaced, DATASET_REPLACED_LS_KEY } from './CrossTabDatasetGuard.js';
+import { announceDatasetReplaced, DATASET_REPLACED_LS_KEY, isLocalWipeGenerationStale, ownsActiveLocalWipe, currentLocalWipeRevision,localStorageKeyForRevision,clearLocalStorageRevision } from './CrossTabDatasetGuard.js';
 
 // ⚡ Debounce de guardado: colapsa llamadas rápidas en un solo guardado
 let _saveDebounceTimer = null;
@@ -259,7 +259,7 @@ const _pendingCloudLeaderDeletes = new Set();
 
 let deleteStamp = null;
 function belongsToDeleteQueue() {
-    return !deleteStamp || belongsToDataset(deleteStamp);
+    return !isLocalWipeGenerationStale() && (!deleteStamp || belongsToDataset(deleteStamp));
 }
 const _PENDING_DELETES_LS_KEY = 'asistencia_pending_cloud_deletes';
 // Marca DEVICE-LOCAL del último INTENTO de snapshot automático (no se mirror-ea
@@ -279,12 +279,17 @@ function _persistDeleteQueues() {
     };
     const total = data.employees.length + data.positions.length + data.leaders.length;
     try {
-        const previous = localStorage.getItem(_PENDING_DELETES_LS_KEY);
+        const key=localStorageKeyForRevision(_PENDING_DELETES_LS_KEY);
+        const previous = localStorage.getItem(key);
         if (previous && !belongsToDataset(JSON.parse(previous))) return;
         if (total === 0) {
-            localStorage.removeItem(_PENDING_DELETES_LS_KEY);
+            localStorage.removeItem(key);
         } else {
-            localStorage.setItem(_PENDING_DELETES_LS_KEY, JSON.stringify(data));
+            const serialized=JSON.stringify(data);
+            if(!belongsToDeleteQueue())return;
+            const latest=localStorage.getItem(key);
+            if(latest!==previous)return;
+            localStorage.setItem(key, serialized);
         }
     } catch (e) {
         console.warn('⚠️ No se pudo persistir la cola de borrados pendientes:', e);
@@ -295,7 +300,8 @@ function _persistDeleteQueues() {
 export function loadDeleteQueuesFromStorage() {
     if (typeof localStorage === 'undefined') return;
     try {
-        const raw = localStorage.getItem(_PENDING_DELETES_LS_KEY);
+        if(isLocalWipeGenerationStale())return;
+        const raw = localStorage.getItem(localStorageKeyForRevision(_PENDING_DELETES_LS_KEY));
         if (!raw) return;
         const data = JSON.parse(raw);
         if (!belongsToDataset(data)) return;
@@ -377,6 +383,7 @@ export function initSyncPersistence() {
  * Defensivo: ignora ids falsy.
  */
 export function enqueueCloudEmployeeDelete(id) {
+    if(isLocalWipeGenerationStale())return;
     if (!id) return;
     const key = String(id).trim();
     if (!key) return;
@@ -400,6 +407,7 @@ export function enqueueCloudEmployeeDelete(id) {
  * edición posterior pueda revivir al empleado.
  */
 export function enqueueEmployeeTombstone(id, deletedAt, { mergedIntoId = null } = {}) {
+    if(isLocalWipeGenerationStale())return;
     if (!id) return;
     const key = String(id).trim();
     if (!key) return;
@@ -410,6 +418,7 @@ export function enqueueEmployeeTombstone(id, deletedAt, { mergedIntoId = null } 
 
 /** Encola varios ids de empleados con una sola escritura a localStorage. */
 export function enqueueCloudEmployeeDeleteBatch(ids) {
+    if(isLocalWipeGenerationStale())return;
     if (!Array.isArray(ids) || ids.length === 0) return;
     const schemaVersion = state?.settings?.schemaVersion;
     ids.forEach(id => {
@@ -440,6 +449,7 @@ export function clearPendingCloudDeletes() {
 
 /** Encolar un id de CARGO para borrar de la subcolección en el próximo save. */
 export function enqueueCloudPositionDelete(id) {
+    if(isLocalWipeGenerationStale())return;
     if (!id) return;
     const key = String(id).trim();
     if (!key) return;
@@ -471,17 +481,21 @@ export function clearPendingCloudPositionDeletes() {
  * pero nunca se lanza — el caller decide si advertir al usuario.
  * @returns {Promise<boolean>} true si TODO se purgó; false si el outbox falló
  */
-export async function purgeAllPendingCloudWrites() {
+export async function purgeAllPendingCloudWrites({explicitLocalWipe=false}={}) {
+    if(isLocalWipeGenerationStale()&&!(explicitLocalWipe&&ownsActiveLocalWipe()))return false;
     deleteStamp = null;
     _pendingCloudDeletes.clear();
     _pendingCloudPositionDeletes.clear();
     _pendingCloudLeaderDeletes.clear();
-    try { localStorage.removeItem(_PENDING_DELETES_LS_KEY); } catch (_) { /* noop */ }
-    return MainSyncStore.clearAll();
+    let legacyCleared=false;
+    try { legacyCleared=clearLocalStorageRevision(_PENDING_DELETES_LS_KEY,{explicitLocalWipe}); } catch (_) { /* report failed cleanup */ }
+    const cleared=await (explicitLocalWipe?MainSyncStore.clearAll({explicitLocalWipe:true}):MainSyncStore.clearAll());
+    return legacyCleared&&cleared;
 }
 
 /** Encolar un id de LÍDER para borrar de la subcolección en el próximo save. */
 export function enqueueCloudLeaderDelete(id) {
+    if(isLocalWipeGenerationStale())return;
     if (!id) return;
     const key = String(id).trim();
     if (!key) return;
@@ -795,7 +809,7 @@ export async function saveToIndexedDB(options = {}) {
     // flush ya agendado por requestIdleCallback podía dispararse dentro de la
     // ventana del wipe y re-escribir el state en memoria a IndexedDB,
     // resucitando datos recién borrados.
-    if (_localDataWipeInProgress
+    if (_localDataWipeInProgress || isLocalWipeGenerationStale()
         || (isDatasetMutationIsolationInProgress() && !options.clearFirst)
         // R07 H3: un reemplazo FULL (clearFirst) NO debe ejecutarse mientras una
         // reparación de ownership de proyectos esté activa. clearFirst sigue
@@ -825,6 +839,7 @@ export async function saveToIndexedDB(options = {}) {
             options = { ...options, pettyCash: rawState.pettyCash };
         }
         _notifyOrphanWritesSkipped(await indexedDBService.saveState(rawState, options));
+        if(_localDataWipeInProgress || isLocalWipeGenerationStale())return false;
         // C01-NEW-1: el reemplazo FULL durable comprometió. Incrementar la
         // época compartida para que TODO guardado local no-clearFirst que
         // esté en vuelo con el estampo anterior (sus per-store transactions
@@ -853,6 +868,7 @@ let _dataOperationDepth = 0;
 
 /** Bloquea todo guardado implícito (debounce, pagehide) durante un borrado local. */
 export function beginLocalDataWipe() {
+    if(isLocalWipeGenerationStale())_datasetEpochRef.value += 1;
     _backupMutationGeneration += 1;
     clearSaAuditCandidates();
     syncFirebaseMirrorDebounced.discard();
@@ -1029,7 +1045,7 @@ export function saveApplicationData(options = {}) {
     // 🧹 U2: durante un borrado local, NADA debe re-persistir el estado en
     // memoria — re-escribiría a IndexedDB/localStorage justo lo que el
     // usuario acaba de borrar.
-    if (_localDataWipeInProgress || isDatasetMutationIsolationInProgress()) return;
+    if (_localDataWipeInProgress || isLocalWipeGenerationStale() || isDatasetMutationIsolationInProgress()) return;
     const observationContext = saveObservationContexts.has(options) ? observationFor(options) : captureLogicalObservation();
     recordSaveTracking('save-request', options, observationContext);
 
@@ -1121,7 +1137,7 @@ export function flushPendingSave() {
     // pagehide del location.reload() del borrado, y drenar acá re-persistiría
     // asistencia recién borrada y re-encolaría un mirror pre-borrado en el
     // outbox recién purgado.
-    if (_localDataWipeInProgress) return false;
+    if (_localDataWipeInProgress || isLocalWipeGenerationStale()) return false;
     // A FULL import owns the pending durable replacement while its atomic
     // transaction is in flight. Treat the flush request as accepted without
     // issuing a second save over provisional state.
@@ -1183,7 +1199,7 @@ export async function persistIncomingEmployeeMergeLocally() {
 }
 
 async function _persistLocalState(options = {}, incomingEmployeeMerge = null) {
-    if ((!incomingEmployeeMerge && globalThis._isApplyingRemoteData) || isDatasetMutationIsolationInProgress() ||
+    if (_localDataWipeInProgress || isLocalWipeGenerationStale() || (!incomingEmployeeMerge && globalThis._isApplyingRemoteData) || isDatasetMutationIsolationInProgress() ||
         (incomingEmployeeMerge && (!state.useIndexedDB || _localDataWipeInProgress || !incomingEmployeeMerge.isCurrent()))) return false;
 
     let localOk = false;
@@ -1197,7 +1213,7 @@ async function _persistLocalState(options = {}, incomingEmployeeMerge = null) {
                 await validateDataIntegrity('local-save');
             }
 
-            if (isDatasetMutationIsolationInProgress() || (incomingEmployeeMerge && !incomingEmployeeMerge.isCurrent())) return false;
+            if (_localDataWipeInProgress || isLocalWipeGenerationStale() || isDatasetMutationIsolationInProgress() || (incomingEmployeeMerge && !incomingEmployeeMerge.isCurrent())) return false;
             const rawState = incomingEmployeeMerge?.snapshot ?? stateManager.getState();
             _stampDatasetEpoch(options);
             _notifyOrphanWritesSkipped(await indexedDBService.saveState(rawState, options));
@@ -1207,7 +1223,7 @@ async function _persistLocalState(options = {}, incomingEmployeeMerge = null) {
             // _executeSave encolar ese snapshot provisional al outbox de la
             // nube ANTES del commit durable (un import que luego se revierte
             // ya habría sido subido). Re-verificar TAMBIÉN después del await.
-            if (isDatasetMutationIsolationInProgress()) return false;
+            if (_localDataWipeInProgress || isLocalWipeGenerationStale() || isDatasetMutationIsolationInProgress()) return false;
             // C01-NEW-1 (a): una mutación durable del dataset comprometió durante el await —
             // el dataset fue reemplazado atómicamente y los writes de este
             // guardado fueron rechazados como obsoletos. No reportar éxito
@@ -1221,7 +1237,7 @@ async function _persistLocalState(options = {}, incomingEmployeeMerge = null) {
             // importado en `state`. Re-verificar ANTES del fallback: escribir
             // ese estado provisional a localStorage ('asistencia-data') vía
             // dataService.saveAll() corrompería el respaldo local legítimo.
-            if (isDatasetMutationIsolationInProgress()) return false;
+            if (_localDataWipeInProgress || isLocalWipeGenerationStale() || isDatasetMutationIsolationInProgress()) return false;
             if (error?.code === 'stale-intent' || options.__datasetEpoch < _datasetEpochRef.value
                 || (options.__dailyIntent && !options.__dailyIntent.valid())
                 || (options.__loanIntent && !options.__loanIntent.valid())) return false;
@@ -1280,6 +1296,7 @@ function captureDailySnapshots(options) {
 }
 
 async function _executeSave(options = {}) {
+    if(_localDataWipeInProgress || isLocalWipeGenerationStale())return {localOk:false,cloudRequested:false};
     if (isDatasetMutationIsolationInProgress()) {
         return {
             localOk: false,
@@ -1731,7 +1748,9 @@ export async function loadApplicationData() {
             // Si el navegador soporta IndexedDB, migramos de inmediato
             if (indexedDBService.isSupported()) {
                 console.log('🚀 Migrando datos de LocalStorage a IndexedDB...');
+                const legacyKey=localStorageKeyForRevision('asistencia-data');
                 await indexedDBService.saveState(state);
+                if(isLocalWipeGenerationStale())return false;
                 state.useIndexedDB = true;
                 // The IDB commit is authoritative; an optional legacy marker
                 // must not turn a successful migration into a quota failure.
@@ -1741,7 +1760,7 @@ export async function loadApplicationData() {
                 // (datos congelados de meses atrás) y podría subirla a la nube.
                 // El saveState de arriba ya lanzó si la migración falló.
                 try {
-                    localStorage.removeItem('asistencia-data');
+                    localStorage.removeItem(legacyKey);
                     debug.log('🧹 Copia legacy de localStorage eliminada tras migración a IndexedDB');
                 } catch (_) { /* noop */ }
             }
@@ -2255,6 +2274,9 @@ export async function prepareDataForNewAccount() {
  * 💾 SISTEMA DE AUTO-BACKUP (sessionStorage)
  */
 export function createAutoBackup() {
+    if(isLocalWipeGenerationStale())return false;
+    const wipeRevision=currentLocalWipeRevision();
+    if(wipeRevision===undefined)return false;
     try {
         // 🔒 Redactar campos financieros/PII: el auto-backup es una red de
         // emergencia que puede quedar legible en sessionStorage en un equipo
@@ -2263,6 +2285,7 @@ export function createAutoBackup() {
         const backupData = {
             version: '1.0.0',
             timestamp: new Date().toISOString(),
+            localWipeRevision:wipeRevision,
             data: redactSensitiveBackup({
                 employees: state.employees,
                 positions: state.positions,
@@ -2271,6 +2294,7 @@ export function createAutoBackup() {
                 settings: state.settings
             })
         };
+        if(isLocalWipeGenerationStale())return false;
         sessionStorage.setItem('attendance-backup', JSON.stringify(backupData));
     } catch (error) {
         // L8: con estados grandes el backup completo puede exceder la cuota de
@@ -2285,6 +2309,7 @@ export function createAutoBackup() {
                     version: '1.0.0',
                     timestamp: new Date().toISOString(),
                     reduced: true,
+                    localWipeRevision:wipeRevision,
                     data: redactSensitiveBackup({
                         employees: state.employees,
                         positions: state.positions,
@@ -2292,6 +2317,7 @@ export function createAutoBackup() {
                         settings: state.settings
                     })
                 };
+                if(isLocalWipeGenerationStale())return false;
                 sessionStorage.setItem('attendance-backup', JSON.stringify(reduced));
                 console.warn('⚠️ Auto-backup: cuota de sessionStorage excedida — se guardó un respaldo REDUCIDO (sin asistencia).');
                 return;
@@ -2302,10 +2328,18 @@ export function createAutoBackup() {
 }
 
 export function restoreAutoBackup() {
+    if(isLocalWipeGenerationStale())return false;
     try {
         const backup = sessionStorage.getItem('attendance-backup');
         if (backup) {
             const parsed = JSON.parse(backup);
+            const wipeRevision=currentLocalWipeRevision();
+            // sessionStorage is per-tab and survives reload. A completed
+            // device reset must not adopt another tab's older emergency copy.
+            if(wipeRevision===undefined||(parsed.localWipeRevision??null)!==wipeRevision){
+                sessionStorage.removeItem('attendance-backup');
+                return false;
+            }
             if (parsed.data && state.employees.length === 0) {
                 // JD#2: reinflar por constructor ANTES del Object.assign. El
                 // auto-backup viene REDACTADO (sin loans/advances/positionSalaries/
