@@ -149,13 +149,19 @@ testRunner.addSuite("IndexedDB — apertura acotada del boot (timeout/blocked ti
     "los timers se limpian al asentarse (éxito/error) para no colgar timers ni doble-settear"() {
         // Éxito rápido NO debe dejar vivos openTimer/blockedTimer; y cada rama
         // guarda con settled para evitar rechazos tardíos sobre promesa resuelta.
-        const successBlock = IDB_SRC.match(/onsuccess\s*=\s*\(\)\s*=>\s*\{[\s\S]{0,200}/);
-        const errorBlock = IDB_SRC.match(/onerror\s*=\s*\(\)\s*=>\s*\{[\s\S]{0,300}/);
+        // Only inspect init(): an unrelated transaction's first callback
+        // elsewhere in the module has nothing to do with boot timers.
+        const initStart=IDB_SRC.indexOf('async init()');
+        const initEnd=IDB_SRC.indexOf('async update(',initStart);
+        testRunner.assert(initStart>=0&&initEnd>initStart,'debe localizar la apertura real de IndexedDB');
+        const initSource=IDB_SRC.slice(initStart,initEnd);
+        const successBlock = initSource.match(/onsuccess\s*=\s*\(\)\s*=>\s*\{[\s\S]{0,200}/);
+        const errorBlock = initSource.match(/onerror\s*=\s*\(\)\s*=>\s*\{[\s\S]{0,300}/);
         testRunner.assert(!!successBlock && /clearOpenTimers\(\)/.test(successBlock[0]),
             'onsuccess debe limpiar los timers (clearOpenTimers)');
         testRunner.assert(!!errorBlock && /clearOpenTimers\(\)/.test(errorBlock[0]),
             'onerror debe limpiar los timers (clearOpenTimers)');
-        const guardCount = (IDB_SRC.match(/if \(settled\) return;/g) || []).length;
+        const guardCount = (initSource.match(/if \(settled\) return;/g) || []).length;
         testRunner.assert(guardCount >= 3,
             `cada rama de settle debe guardar con settled (encontradas ${guardCount}, esperadas >= 3)`);
     }
