@@ -467,6 +467,7 @@ self.SW_PRECACHE_MANIFEST = [
     "./js/modules/services/PrimarySourceProjection.js",
     "./js/modules/services/PrimarySourceQueryReader.js",
     "./js/modules/services/PrimarySourceServerCapture.js",
+    "./js/modules/services/PrimaryVersionedAttendanceEvidence.js",
     "./js/modules/services/ProjectBackupManifest.js",
     "./js/modules/services/RecordKey.js",
     "./js/modules/services/RestorePrepare.js",

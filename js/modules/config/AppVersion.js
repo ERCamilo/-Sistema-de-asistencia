@@ -1,6 +1,7 @@
 // Release logic: pure data and injected IO, without browser globals.
-const APP_VERSION = '1.7.286';
+const APP_VERSION = '1.7.287';
 const FULL_CHANGELOG = [
+    {"version":"1.7.287","date":"2027-01-01","title":"Comprobación de la descarga versionada (laboratorio)","items":["La proyección experimental de asistencia comprueba que la marca y el recibo pertenecen a la misma versión de escritura. Un recibo antiguo no permite admitir datos modificados después.","Conserva la evidencia y los importes originales; no activa la adopción de datos ni modifica la ruta normal."]},
     {"version":"1.7.286","date":"2027-01-01","title":"Lectura coherente de la generación (laboratorio)","items":["Una captura experimental mantiene todos los registros en el mismo instante del servidor y la misma generación, incluso si después se modifica el contenido o se publica otra versión.","No mezcla datos antiguos y nuevos, no cambia la ruta de lectura normal ni adopta datos en el dispositivo."]},
     {"version":"1.7.285","date":"2027-01-01","title":"Guardado verificable del catálogo (laboratorio)","items":["La prueba interna conserva salarios, horarios, asignaciones e historiales al guardar cambios cosméticos y su comprobante en una sola transacción del emulador.","Si se pierde la respuesta, el reintento verifica el comprobante original sin repetir cambios. No se ha activado la nueva sincronización."]},
     {"version":"1.7.284","date":"2027-01-01","title":"Validación del catálogo (laboratorio)","items":["Una propuesta interna distingue cambios cosméticos de datos de sueldos y asignaciones. Conserva completos los paquetes mixtos o dudosos para revisión.","No conecta un nuevo servidor, no confirma envíos ni activa la nueva sincronización."]},
