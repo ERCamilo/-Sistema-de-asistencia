@@ -285,13 +285,13 @@ describe('Endgame Ronda 1 — TDD (Rojo -> Fix -> Verde)', () => {
 
         const tip = row.getAttribute('title');
         expect(tip).toContain('Modo de creación: Voz');
-        expect(tip).toContain('Fecha de creación: 16/11/2026');
+        expect(tip).toContain('Fecha de creación: 16/11/2026 3:06pm');
         expect(tip).toContain('Fecha del préstamo: 01/12/2026');
         expect(tip).toContain('Monto prestado (capital): $5,000.00');
         expect(tip).toContain('Interés: $1,750.00');
         expect(tip).toContain('Total a devolver/pagar: $6,750.00');
         expect(tip).toContain('Refinanciado: 04/12/2026');
-        expect(tip).toContain('Última modificación:');
+        expect(tip).toMatch(/Última modificación: .+ \d{1,2}:\d{2}(am|pm)/);
         expect(tip).toContain('Modificaciones: 1');
     });
 
@@ -322,7 +322,7 @@ describe('Endgame Ronda 1 — TDD (Rojo -> Fix -> Verde)', () => {
 
         const tip = row.getAttribute('title');
         expect(tip).toContain('Modo de creación: Manual');
-        expect(tip).toContain('Fecha de creación: 03/12/2026');
+        expect(tip).toMatch(/Fecha de creación: 03\/12\/2026 \d{1,2}:\d{2}(am|pm)/);
         expect(tip).toContain('Fecha del préstamo: 03/12/2026');
         expect(tip).toContain('Modificaciones: 0');
     });

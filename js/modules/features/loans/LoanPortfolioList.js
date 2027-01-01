@@ -185,15 +185,47 @@ function isVoiceLoan(loan, concept = '') {
     return Boolean(loan?.source === 'voice' || loan?.voice || /^voice\b/i.test(text));
 }
 
-function loanCreatedDateKey(loan, concept = '') {
+function formatTime12(hour, minute) {
+    const h = Number(hour);
+    const m = Number(minute);
+    if (!Number.isInteger(h) || !Number.isInteger(m) || h < 0 || h > 23 || m < 0 || m > 59) return '';
+    const suffix = h >= 12 ? 'pm' : 'am';
+    const h12 = h % 12 || 12;
+    return `${h12}:${String(m).padStart(2, '0')}${suffix}`;
+}
+
+function formatTsTime12(ts) {
+    if (!ts) return '';
+    const n = typeof ts === 'number' ? ts : Date.parse(ts);
+    if (!Number.isFinite(n) || n <= 0) return '';
+    const d = new Date(n);
+    return formatTime12(d.getHours(), d.getMinutes());
+}
+
+function loanCreatedInfo(loan, concept = '') {
     const text = String(concept || loan?.concept || '');
-    const m = text.match(/voice\s*-\s*el\s*(\d{2})\/(\d{2})\/(\d{4})/i);
-    if (m) return `${m[3]}-${m[2]}-${m[1]}`;
+    const m = text.match(/voice\s*-\s*el\s*(\d{2})\/(\d{2})\/(\d{4})(?:\s+a\s+las\s+(\d{1,2}):(\d{2}))?/i);
+    if (m) {
+        return {
+            dateKey: `${m[3]}-${m[2]}-${m[1]}`,
+            time12: m[4] !== undefined ? formatTime12(Number(m[4]), Number(m[5])) : ''
+        };
+    }
     if (loan?.createdAt) {
         const ts = typeof loan.createdAt === 'number' ? loan.createdAt : Date.parse(loan.createdAt);
-        if (Number.isFinite(ts) && ts > 0) return new Date(ts).toLocaleDateString('en-CA');
+        if (Number.isFinite(ts) && ts > 0) {
+            const d = new Date(ts);
+            return {
+                dateKey: d.toLocaleDateString('en-CA'),
+                time12: formatTime12(d.getHours(), d.getMinutes())
+            };
+        }
     }
-    return '';
+    return { dateKey: '', time12: '' };
+}
+
+function loanCreatedDateKey(loan, concept = '') {
+    return loanCreatedInfo(loan, concept).dateKey;
 }
 
 function countLoanModifications(loans = []) {
@@ -233,21 +265,26 @@ function buildLoanCardTooltip({ loans = [], loan = null, concept = '', principal
     const lines = [];
     if (excluded) lines.push('Excluido del total porque fue refinanciado');
     const voice = loans.some(l => isVoiceLoan(l)) || isVoiceLoan(loan, concept);
-    const createdKey = loan ? loanCreatedDateKey(loan, concept) : (loans.map(l => loanCreatedDateKey(l)).find(Boolean) || '');
+    const created = loan
+        ? loanCreatedInfo(loan, concept)
+        : (loans.map(l => loanCreatedInfo(l)).find(info => info.dateKey) || { dateKey: '', time12: '' });
     const startKey = loan && isValidIsoDateKey(loan.startDate)
         ? loan.startDate.slice(0, 10)
         : (loans.map(l => l?.startDate).filter(isValidIsoDateKey).sort()[0]?.slice(0, 10) || '');
     const cap = round2(principal);
     const intr = round2(interest);
     const total = totalDue !== null && Number.isFinite(Number(totalDue)) ? round2(Number(totalDue)) : round2(cap + intr);
+    const modBase = modifiedText(modified, now);
+    const modTime = modified ? formatTsTime12(modified) : '';
+    const modLine = modBase === '—' || !modTime || /(am|pm)$/i.test(modBase) ? modBase : `${modBase} ${modTime}`;
     lines.push(`Modo de creación: ${voice ? 'Voz' : 'Manual'}`);
-    lines.push(`Fecha de creación: ${createdKey ? dmy(createdKey) : '—'}`);
+    lines.push(`Fecha de creación: ${created.dateKey ? `${dmy(created.dateKey)}${created.time12 ? ` ${created.time12}` : ''}` : '—'}`);
     lines.push(`Fecha del préstamo: ${startKey ? dmy(startKey) : '—'}`);
     lines.push(`Monto prestado (capital): ${formatCurrency(cap)}`);
     lines.push(`Interés: ${formatCurrency(intr)}`);
     lines.push(`Total a devolver/pagar: ${formatCurrency(total)}`);
     if (isRefi) lines.push(`Refinanciado: ${refiDate ? dmy(refiDate) : 'Sí'}`);
-    lines.push(`Última modificación: ${modifiedText(modified, now)}`);
+    lines.push(`Última modificación: ${modLine}`);
     lines.push(`Modificaciones: ${countLoanModifications(loans.length ? loans : (loan ? [loan] : []))}`);
     return lines.join('\n');
 }
