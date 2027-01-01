@@ -278,7 +278,7 @@ function renderLedgerMainContent({
     const openDays = pUi.openDays || {};
     const excludeRefinanced = Boolean(pUi.excludeRefinanced);
     const isDay = displayMode === 'day';
-    const dayMonths = portfolio && isDay ? groupLoansByDay(sorted, { excludeRefinanced }) : [];
+    const dayMonths = portfolio && isDay ? groupLoansByDay(sorted, { excludeRefinanced, sortOrder: sortBy === 'assigned' ? sortOrder : 'desc' }) : [];
     const dayKeys = portfolio && isDay ? dayMonths.flatMap(m => m.days.map(d => d.dayKey)) : [];
     if (portfolio && isDay) setCurrentDayKeys(dayKeys);
     const isIndividualLike = displayMode === 'individual' || isDay;
@@ -470,28 +470,28 @@ function renderLedgerToolbar({
                     <!-- Fila 1: Pestañas de Vistas de Cartera + Selector de Modo + Agregar nuevo -->
                     <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center; justify-content: space-between; border-bottom: 1px solid #334155; padding-bottom: 12px;">
                         <div style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center;" role="tablist" aria-label="Vistas de préstamos">
-                            <button type="button" role="tab" aria-selected="${filterView === 'active'}"
+                            <button type="button" role="tab" aria-selected="${filterView === 'active'}" tabindex="${filterView === 'active' ? 0 : -1}"
                                     data-app-fn="setLoansFilterView" data-arg="active"
                                     class="loan-view-tab ${filterView === 'active' ? 'active' : ''}"
                                     title="Ver préstamos o empleados con saldo pendiente de pago">
                                 ${icons.get('payroll', { size: 14 })} Con saldo
                                 <span class="loan-tab-badge">${displayMode === 'individual' ? activeLoanCount : allWithDebt.length}</span>
                             </button>
-                            <button type="button" role="tab" aria-selected="${filterView === 'all'}"
+                            <button type="button" role="tab" aria-selected="${filterView === 'all'}" tabindex="${filterView === 'all' ? 0 : -1}"
                                     data-app-fn="setLoansFilterView" data-arg="all"
                                     class="loan-view-tab ${filterView === 'all' ? 'active' : ''}"
                                     title="Ver todos (con deuda o saldados)">
                                 ${icons.get('personnel', { size: 14 })} Todos
                                 <span class="loan-tab-badge">${displayMode === 'individual' ? totalLoanCount : (allWithDebt.length + allInactive.length)}</span>
                             </button>
-                            <button type="button" role="tab" aria-selected="${filterView === 'inactive-emp'}"
+                            <button type="button" role="tab" aria-selected="${filterView === 'inactive-emp'}" tabindex="${filterView === 'inactive-emp' ? 0 : -1}"
                                     data-app-fn="setLoansFilterView" data-arg="inactive-emp"
                                     class="loan-view-tab ${filterView === 'inactive-emp' ? 'active' : ''}"
                                     title="Ver exempleados inactivos que aún deben dinero">
                                 ${icons.get('alert', { size: 14 })} Inactivos
                                 <span class="loan-tab-badge">${displayMode === 'individual' ? inactiveEmpLoanCount : inactiveWithDebt.length}</span>
                             </button>
-                            <button type="button" role="tab" aria-selected="${filterView === 'settled'}"
+                            <button type="button" role="tab" aria-selected="${filterView === 'settled'}" tabindex="${filterView === 'settled' ? 0 : -1}"
                                     data-app-fn="setLoansFilterView" data-arg="settled"
                                     class="loan-view-tab ${filterView === 'settled' ? 'active' : ''}"
                                     title="Ver préstamos ya pagados al 100%">

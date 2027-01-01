@@ -146,9 +146,29 @@ function selectedEmployee() {
     return emp && entityInScope(emp, peekEntityScope()) ? emp : null;
 }
 
-function alertMsg(msg) {
+function announceLiveError(msg) {
+    if (typeof document === 'undefined' || !document.body) return;
+    let region = document.getElementById('la-live-region');
+    if (!region) {
+        region = document.createElement('div');
+        region.id = 'la-live-region';
+        region.className = 'la-sr-only';
+        region.setAttribute('role', 'alert');
+        region.setAttribute('aria-live', 'assertive');
+        region.setAttribute('aria-atomic', 'true');
+        document.body.appendChild(region);
+    }
+    region.textContent = String(msg || '');
+}
+
+export function notifyError(msg) {
+    announceLiveError(msg);
     if (typeof window !== 'undefined' && window.showAlert) window.showAlert(msg, 'error');
     else if (typeof window !== 'undefined' && window.showNotification) window.showNotification(msg, 'error');
+}
+
+function alertMsg(msg) {
+    notifyError(msg);
 }
 
 function options(extra = {}) {

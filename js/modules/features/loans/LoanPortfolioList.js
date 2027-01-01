@@ -74,7 +74,7 @@ function loanTotalsForDay(loan, item) {
 }
 
 /** Agrupa préstamos individuales por mes y día, con opción de excluir refinanciados de los totales. */
-export function groupLoansByDay(items = [], { excludeRefinanced = false } = {}) {
+export function groupLoansByDay(items = [], { excludeRefinanced = false, sortOrder = 'desc' } = {}) {
     const dayMap = new Map();
     for (const item of items) {
         const loan = item.loan;
@@ -111,9 +111,10 @@ export function groupLoansByDay(items = [], { excludeRefinanced = false } = {}) 
             if (isRefi) entry.refiInterest = round2(entry.refiInterest + refiInt);
         }
     }
+    const dir = sortOrder === 'asc' ? 1 : -1;
     const days = [...dayMap.values()]
         .map(d => ({ ...d, employeeCount: d.employees.size }))
-        .sort((a, b) => (a.dayKey === 'sin-fecha' ? 1 : b.dayKey === 'sin-fecha' ? -1 : b.dayKey.localeCompare(a.dayKey)));
+        .sort((a, b) => (a.dayKey === 'sin-fecha' ? 1 : b.dayKey === 'sin-fecha' ? -1 : a.dayKey.localeCompare(b.dayKey) * dir));
     const monthMap = new Map();
     for (const day of days) {
         let group = monthMap.get(day.monthKey);
@@ -196,7 +197,7 @@ export function PortfolioToolbar(ctx) {
         dayKeys = [], openDays = {}, excludeRefinanced = false
     } = ctx;
     const isIndividualLike = displayMode === 'individual' || displayMode === 'day';
-    const tab = (key, label) => `<button type="button" role="tab" class="lp-vt" aria-selected="${filterView === key}" data-app-fn="setLoansFilterView" data-arg="${key}">${label}<em>${counts[key]}</em></button>`;
+    const tab = (key, label) => `<button type="button" role="tab" class="lp-vt" aria-selected="${filterView === key}" tabindex="${filterView === key ? 0 : -1}" data-app-fn="setLoansFilterView" data-arg="${key}">${label}<em>${counts[key]}</em></button>`;
     const arrow = key => (sortBy === key ? (sortOrder === 'asc' ? ' ↑' : ' ↓') : '');
     const sortBtn = ([key, label]) => `<button type="button" data-app-fn="setLoansSortBy" data-arg="${key}" aria-pressed="${sortBy === key}">${label}${arrow(key)}</button>`;
     const more = MORE_SORTS.find(([key]) => key === sortBy);

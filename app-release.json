@@ -1,6 +1,16 @@
 {
-  "version": "1.7.261",
+  "version": "1.7.262",
   "changelog": [
+    {
+      "version": "1.7.262",
+      "date": "2026-12-31",
+      "title": "Pulido de accesibilidad, orden por fecha y avisos claros en Préstamos",
+      "items": [
+        "Las pestañas de Préstamos, Cuenta e Historial ahora se pueden recorrer con las flechas del teclado (Inicio/Fin incluidos) y vinculan cada pestaña con su panel.",
+        "Las ventanas de abono, refinanciamiento, nuevo préstamo, edición, anulación y acuerdo muestran una pista corta cuando el botón principal está deshabilitado, y la opción de no cobrar interés al refinanciar se resume en «No, solo aplazar».",
+        "La ficha de cuenta unifica el formato de fecha a dd/mm/aaaa, anuncia los errores de préstamo en vivo para lectores de pantalla y la vista «Por día» respeta el orden ascendente o descendente de «Fecha del préstamo»."
+      ]
+    },
     {
       "version": "1.7.261",
       "date": "2026-12-31",
@@ -913,16 +923,6 @@
         "Prueba la pantalla nueva de Caja chica desde Ajustes → Pruebas: saldo y botón de foto arriba, gastos en tarjetas con su estado y el editor de la factura junto a la foto.",
         "Marca tú mismo dónde está cada dato en la foto, y descarga o comparte la foto de la factura.",
         "Las fotos tomadas con la cámara llegan al lector de facturas con su tipo de archivo correcto, para que lea mejor."
-      ]
-    },
-    {
-      "version": "1.7.120",
-      "date": "2026-10-30",
-      "title": "Actualizaciones con progreso visible",
-      "items": [
-        "Sigue la descarga y la instalación con animaciones y un conteo cuando está disponible.",
-        "Al abrir la versión nueva, una confirmación animada te devuelve a tu trabajo.",
-        "Los reintentos y la reparación conservan tus datos, fotos y comprobantes."
       ]
     }
   ]

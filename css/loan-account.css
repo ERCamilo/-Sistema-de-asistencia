@@ -686,4 +686,6 @@ button.lp-emp { width: 100%; border: 0; background: none; font: inherit; text-al
 }
 @keyframes la-fade-in { from { opacity: 0; } to { opacity: 1; } }
 @keyframes la-pop-in { from { transform: translateY(6px); } to { transform: translateY(0); } }
+.la-md__hint { display: block; margin-top: 2px; font-size: 11.5px; color: var(--la-int); font-weight: 500; }
+.la-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 }

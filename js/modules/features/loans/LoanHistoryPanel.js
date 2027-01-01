@@ -261,7 +261,7 @@ function renderLoanHistoryViewOptions(panel, scopeArg) {
     const viewTabs = `
                 <div class="loan-history__views">
                     <div class="lf-tabs" role="tablist" aria-label="Vista del historial">
-                        ${[['saldo', 'Saldo'], ['month', 'Por mes'], ['period', 'Por periodo']].map(([key, label]) => `<button type="button" role="tab" aria-selected="${panel.view === key}" data-app-fn="setLoanHistoryView" data-arg="${scopeArg}" data-arg2="${key}">${label}</button>`).join('')}
+                        ${[['saldo', 'Saldo'], ['month', 'Por mes'], ['period', 'Por periodo']].map(([key, label]) => `<button type="button" role="tab" aria-selected="${panel.view === key}" tabindex="${panel.view === key ? 0 : -1}" data-app-fn="setLoanHistoryView" data-arg="${scopeArg}" data-arg2="${key}">${label}</button>`).join('')}
                     </div>
                 </div>`;
     return viewTabs;
