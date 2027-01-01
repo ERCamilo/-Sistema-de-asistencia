@@ -868,6 +868,7 @@ window.App.Sync = {
             'account-changed': 'La cuenta o los datos cambiaron mientras confirmabas. No se reemplazó nada. Abre la operación de nuevo.',
             'account-changed-partial': '⚠️ Se interrumpió el reemplazo local después de iniciarlo. No continúes editando. Vuelve a la cuenta original y verifica el respaldo antes de reintentar.',
             'no-cloud-data': 'ℹ️ No se encontraron datos en la nube',
+            'cloud-primary-identity-conflict': 'Hay registros contradictorios en la nube. Revisa los empleados, cargos, líderes o asistencias antes de reemplazar. No se inició el borrado local.',
             'dataset-lock-unavailable': 'Este navegador no pudo asegurar el reemplazo entre pestañas. Actualízalo o usa otro navegador; no se borró nada.',
             'local-download-recovery-required':'Hay una descarga anterior incompleta. Vuelve a Descargar y Reemplazar para recuperar los datos locales.',
             'protected-financial-pending':'Hay movimientos financieros o cierres pendientes que deben conservarse. Completa o revisa esos envíos antes de reemplazar los datos. No se borró el conjunto principal.',
