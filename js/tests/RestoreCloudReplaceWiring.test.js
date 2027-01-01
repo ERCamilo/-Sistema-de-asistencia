@@ -74,7 +74,7 @@ describe('restauración FILE: caja chica y reemplazo de nube', () => {
         const helper = SRC.match(/async function passDetachedRestoreGate\(user, isCurrent\) \{[\s\S]*?\n\}/)[0];
         expect(helper).toMatch(/askDetachedRestoreChoice\(/);
         expect(helper).toMatch(/upload: async \(\) => \{[\s\S]*claimLocalOwnership\(user\.uid\);[\s\S]*initProjectsInfrastructure\(\{ uid: user\.uid \}\)[\s\S]*prepared = true;[\s\S]*uploadDetachedRestoreToAccount\(\)/);
-        expect(helper).toMatch(/useCloud: \(\) => replaceLocalWithCloud\(\)/);
+        expect(helper).toMatch(/useCloud: \(\) => replaceLocalWithCloud\(\{confirmedContext,allowUnclaimedOwner:true\}\)/);
         expect(helper).toMatch(/return \{ proceed: gate\.proceed && isCurrent\(\), prepared \};/);
     });
 

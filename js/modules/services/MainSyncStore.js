@@ -1,3 +1,4 @@
+import {readCloudOperationRecovery,isCloudOperationEpochStale,cloudOperationEpochForPage,legacyDeleteStorageBase} from './CloudOperationRecovery.js';
 import {isLocalWipeGenerationStale,localStorageKeyForRevision} from './CrossTabDatasetGuard.js';
 import {
     bindAuthOwner, pauseOwner, resumeForOwner, canDrainOwner, ownerStamp, belongsToDataset
@@ -17,7 +18,7 @@ import {
 
 import { indexedDBService } from './IndexedDBService.js';
 import { nextEntryState } from './SyncErrorClassifier.js';
-import { createCrossTabLock } from './CrossTabLock.js';
+import { createCrossTabLock, MAIN_OUTBOX_LOCK } from './CrossTabLock.js';
 
 const OUTBOX = 'mainSyncOutbox';
 
@@ -29,7 +30,7 @@ const OUTBOX = 'mainSyncOutbox';
 // debilitando el dead-lettering. Mismo patrón que PettyCashStore ya usa.
 let _flushing = false;
 const _crossTabLock = createCrossTabLock({ leaseStore: indexedDBService });
-const OUTBOX_LOCK = 'attendance-app-main-sync-outbox';
+const OUTBOX_LOCK = MAIN_OUTBOX_LOCK;
 
 // JD-F5 (ALTO): flush() lee la lista pending a memoria UNA vez y la itera
 // awaiteando la red por entrada. clearAll() incrementa esta generación; el
@@ -119,12 +120,14 @@ async function _getAll(stamp = ownerStamp()) {
 // is safer than assuming the later enqueue contains those changes.
 async function _coalesce(stamp, kind, buildEntry, selectStale) {
     const generation = _enqueueGeneration;
+    const admitted=()=>!readCloudOperationRecovery(stamp.ownerUid)&&!isCloudOperationEpochStale(stamp.ownerUid);
+    if(!admitted())throw new Error('La nube está en recuperación o cambió el conjunto de datos');
     return indexedDBService.coalesceMainQueue(kind, (rows, current, last) => {
         const all = rows.filter(entry => belongsToDataset(entry, stamp));
         const currentOwned = current.filter(entry => belongsToDataset(entry, stamp));
         const stale = selectStale(all, currentOwned, currentOwned.includes(last) ? last : undefined);
         return stale === null ? null : {entry:buildEntry(), remove:stale};
-    }, () => generation === _enqueueGeneration);
+    }, () => generation === _enqueueGeneration&&admitted());
 }
 
 /**
@@ -238,7 +241,7 @@ export const MainSyncStore = {
             ? await indexedDBService.queueMetadata()
             : (await Promise.all([OUTBOX,'pettyCashOutbox','pettyCashMirrorOutbox']
                 .map(name => indexedDBService.getAll(name)))).flat();
-        const legacy = !isLocalWipeGenerationStale() && typeof localStorage !== 'undefined' && localStorage.getItem(localStorageKeyForRevision('asistencia_pending_cloud_deletes'));
+        const legacy = !isLocalWipeGenerationStale() && typeof localStorage !== 'undefined' && localStorage.getItem(localStorageKeyForRevision(legacyDeleteStorageBase(cloudOperationEpochForPage(ownerStamp().ownerUid))));
         if (legacy) {
             const {ownerUid,employees=[],positions=[],leaders=[]} = JSON.parse(legacy);
             for (const [entity,ids] of [['employee',employees],['position',positions],['leader',leaders]]) {
@@ -467,7 +470,7 @@ export const MainSyncStore = {
      *   vivo — este módulo no lee `state`/`globalThis` directamente.
      */
     async flush(guards) {
-        if (!canDrainOwner() || globalThis.navigator?.onLine === false) return;
+        if (!canDrainOwner() || readCloudOperationRecovery(ownerStamp().ownerUid) || isCloudOperationEpochStale(ownerStamp().ownerUid) || globalThis.navigator?.onLine === false) return;
         const generationAtStart = _purgeGeneration;
         if (_flushing) return; // otro flush ya está en vuelo — evita duplicar subidas
         if (!guards.hasSession() || guards.isApplyingRemote() || guards.isPaused()) return;
@@ -480,9 +483,9 @@ export const MainSyncStore = {
                 // logout, pausa o una aplicación remota iniciada en la espera.
                 if (!guards.hasSession() || guards.isApplyingRemote() || guards.isPaused()) return false;
 
-                if (generationAtStart !== _purgeGeneration || !canDrainOwner()) return false;
+                if (generationAtStart !== _purgeGeneration || !canDrainOwner() || readCloudOperationRecovery(ownerStamp().ownerUid) || isCloudOperationEpochStale(ownerStamp().ownerUid)) return false;
                 const canContinue = () => generationAtStart === _purgeGeneration
-                    && canDrainOwner() && guards.hasSession() && !guards.isPaused() && !guards.isApplyingRemote();
+                    && canDrainOwner() && !readCloudOperationRecovery(ownerStamp().ownerUid) && !isCloudOperationEpochStale(ownerStamp().ownerUid) && guards.hasSession() && !guards.isPaused() && !guards.isApplyingRemote();
                 const all = await _getAll();
                 const pending = all
                     .filter(e => e && e.status === 'pending')
@@ -638,12 +641,12 @@ export const MainSyncStore = {
      * @returns {Promise<boolean>} true si purgó; false si IndexedDB falló
      *   (nunca lanza — el caller decide si advertir, pero no debe reventar).
      */
-    async clearAll({explicitLocalWipe=false}={}) {
+    async clearAll({explicitLocalWipe=false,cloudDownloadToken,protectFinancial=false}={}) {
         // JD-F5: incrementar la generación ANTES de limpiar, para que un flush
         // en vuelo corte su iteración stale aunque el clear tarde o falle.
         bumpGeneration();
         try {
-            const cleared=explicitLocalWipe?await indexedDBService.clear(OUTBOX,{explicitLocalWipe:true}):await indexedDBService.clear(OUTBOX);
+            const cleared=protectFinancial?await indexedDBService.clearMainQueueForDataOperation({cloudDownloadToken}):explicitLocalWipe||cloudDownloadToken?await indexedDBService.clear(OUTBOX,{explicitLocalWipe,cloudDownloadToken}):await indexedDBService.clear(OUTBOX);
             return cleared!==false;
         } catch (e) {
             console.warn('⚠️ No se pudo vaciar el outbox de sync:', e);

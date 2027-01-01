@@ -27,6 +27,8 @@ const mockService = {
     replaceEmployeePhoto: jest.fn().mockResolvedValue(null),
     deleteEmployeePhoto: jest.fn().mockResolvedValue(true),
     // Métodos genéricos usados por PettyCashStore (caja chica v10)
+    mainQueueDestructionAllowed: jest.fn().mockResolvedValue(true),
+    clearMainQueueForDataOperation: jest.fn().mockResolvedValue(true),
     getAll: jest.fn().mockResolvedValue([]),
     get: jest.fn().mockResolvedValue(null),
     query: jest.fn().mockResolvedValue([]),

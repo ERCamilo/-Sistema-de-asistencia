@@ -19,12 +19,14 @@ export function createAttendanceRangeLoader({
     writeAttendance,
     persistRecords,
     onApplied = () => {},
+    resolveFetchedRange = rows => rows,
+    coordinateLoad = run => run(),
     now = Date.now
 }) {
     const inFlight = new Map();
 
     async function load(startDate, endDate) {
-        const remote = await fetchRange(startDate, endDate);
+        const remote = resolveFetchedRange(await fetchRange(startDate, endDate));
         const merged = mergeAttendanceRecords(readAttendance(), remote);
         const accessedAt = now();
         const touched = [];
@@ -53,14 +55,14 @@ export function createAttendanceRangeLoader({
             }
             const key = `${startDate}:${endDate}`;
             if (inFlight.has(key)) return inFlight.get(key);
-            const request = load(startDate, endDate).finally(() => inFlight.delete(key));
+            const request = coordinateLoad(()=>load(startDate, endDate)).finally(() => inFlight.delete(key));
             inFlight.set(key, request);
             return request;
         },
         ensureAll() {
             const key = '*';
             if (inFlight.has(key)) return inFlight.get(key);
-            const request = load(null, null).finally(() => inFlight.delete(key));
+            const request = coordinateLoad(()=>load(null, null)).finally(() => inFlight.delete(key));
             inFlight.set(key, request);
             return request;
         }

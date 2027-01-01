@@ -191,7 +191,7 @@ testRunner.addSuite('AuthHeader — modal de login explicativo y logout en el CS
 
     'el CS incluye Cerrar sesión'() {
         const idx = APP_SRC.indexOf('function SyncCenterModal');
-        const body = APP_SRC.slice(idx, idx + 7000);
+        const body = APP_SRC.slice(idx, APP_SRC.indexOf('function AttendanceTab()', idx));
         testRunner.assert(/syncCenterLogout/.test(body), 'el CS debe ofrecer cerrar sesión');
         testRunner.assert(/window\.syncCenterLogout\s*=/.test(APP_SRC),
             'debe existir el handler de logout del CS');

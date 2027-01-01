@@ -39,6 +39,15 @@ const SAVE_STATE_OWNED_STORES = new Set([
     'employees', 'positions', 'leaders', 'attendance', 'settings'
 ]);
 
+// A primary-data replacement may discard ordinary mirror/attendance changes
+// after explicit confirmation; never silently discard an independent ledger,
+// closure, merge, historical repair or an unknown intent.
+function discardableMainQueueRow(row){
+    return !!row && ['mirror','daily','entities','settings','delete'].includes(row.kind)
+        && ['pending','dead'].includes(row.status) && row.source!=='ownership-repair'
+        && !(row.kind==='delete'&&(row.deletedAt!=null||row.mergedIntoId));
+}
+
 function isSaveStateOwnedStore(storeName) {
     return SAVE_STATE_OWNED_STORES.has(storeName);
 }
@@ -1163,6 +1172,47 @@ export class IndexedDBService {
         });
     }
 
+    async mainQueueDestructionAllowed(){
+        await this.init();
+        return new Promise((resolve,reject)=>{
+            const tx=this.db.transaction(['mainSyncOutbox'],'readonly');
+            let allowed=true;
+            tx.onabort=()=>reject(tx.error||new Error('No se pudo revisar la cola principal'));
+            tx.oncomplete=()=>resolve(allowed);
+            const request=tx.objectStore('mainSyncOutbox').openCursor();
+            request.onsuccess=()=>{
+                const cursor=request.result;if(!cursor)return;
+                if(!discardableMainQueueRow(cursor.value)){allowed=false;return;}
+                cursor.continue();
+            };
+        });
+    }
+
+    async clearMainQueueForDataOperation({cloudDownloadToken}={}){
+        await this.init();
+        return new Promise((resolve,reject)=>{
+            assertLocalWipeCurrent({cloudDownloadToken});
+            const tx=this.db.transaction(['mainSyncOutbox'],'readwrite');
+            assertLocalWipeTransaction(tx,{cloudDownloadToken});
+            const store=tx.objectStore('mainSyncOutbox');
+            let blocked=false,error=null;
+            tx.onabort=()=>blocked?resolve(false):reject(error||tx.error||new Error('No se confirmó la purga protegida'));
+            tx.oncomplete=()=>resolve(true);
+            const request=store.openCursor();
+            request.onsuccess=()=>{
+                try{
+                    assertLocalWipeCurrent({cloudDownloadToken});
+                    const cursor=request.result;
+                    if(cursor){
+                        if(!discardableMainQueueRow(cursor.value)){blocked=true;tx.abort();return;}
+                        cursor.continue();return;
+                    }
+                    store.clear();
+                }catch(e){error=e;try{tx.abort();}catch(_){}}
+            };
+        });
+    }
+
     // Una sola vista consistente. No retener fotos, fichas ni copias completas en el indicador.
     async queueMetadata() {
         await this.init();
@@ -1275,14 +1325,14 @@ export class IndexedDBService {
         });
     }
 
-    async clear(storeName,{explicitLocalWipe=false}={}) {
+    async clear(storeName,{explicitLocalWipe=false,cloudDownloadToken}={}) {
         if (isSaveStateOwnedStore(storeName) && this._isDatasetEpochStale()) return false;
         await this.init();
         if (isSaveStateOwnedStore(storeName) && this._isDatasetEpochStale()) return false;
         return new Promise((resolve, reject) => {
-            assertLocalWipeCurrent({explicitLocalWipe});
+            assertLocalWipeCurrent({explicitLocalWipe,cloudDownloadToken});
             const transaction = this.db.transaction([storeName], 'readwrite');
-            assertLocalWipeTransaction(transaction,{explicitLocalWipe});
+            assertLocalWipeTransaction(transaction,{explicitLocalWipe,cloudDownloadToken});
             const store = transaction.objectStore(storeName);
             const request = store.clear();
             transaction.oncomplete = () => resolve(true);
@@ -1506,8 +1556,11 @@ export class IndexedDBService {
         const ownStores = ['employees', 'positions', 'leaders', 'attendance', 'settings', 'sync_queue']
             .filter(name => this.db.objectStoreNames.contains(name));
         const cashRestore = options.pettyCashRestore;
+        const replacementGuard=options.replacementGuard;
+        const guards=[cashRestore,replacementGuard].filter(Boolean);
+        const current=()=>guards.every(guard=>guard.isCurrent());
         const staleRestore = () => Object.assign(new Error('Cambió la cuenta o los datos durante la restauración local'), { code: 'stale-session' });
-        if (cashRestore && !cashRestore.isCurrent()) throw staleRestore();
+        if (!current()) throw staleRestore();
         const pettyCash = cashRestore?.data ?? (Object.prototype.hasOwnProperty.call(options, 'pettyCash')
             ? options.pettyCash : state?.pettyCash);
         const pettyCashStores = ['pettyCashProjects', 'pettyCashPeriods', 'pettyCashMovements'];
@@ -1579,22 +1632,24 @@ export class IndexedDBService {
         });
 
         return new Promise((resolve, reject) => {
-            assertLocalWipeCurrent();
+            assertLocalWipeCurrent(options);
+            if(!current())throw staleRestore();
             const tx = this.db.transaction(transactionStores, 'readwrite');
-            assertLocalWipeTransaction(tx);
+            assertLocalWipeTransaction(tx,options);
             let operationError = null;
             let settled = false;
             const abortStale = () => {
                 operationError = staleRestore();
                 try { tx.abort(); } catch (_) { /* already completing */ }
             };
-            const unsubscribe = cashRestore?.subscribe(abortStale) || (() => {});
+            const subscriptions=guards.map(guard=>guard.subscribe?.(abortStale)).filter(fn=>typeof fn==='function');
+            const unsubscribe=()=>subscriptions.forEach(fn=>fn());
             const assertCurrent = () => {
-                if (cashRestore && !cashRestore.isCurrent()) throw staleRestore();
+                if (!current()) throw staleRestore();
             };
             const guardRequest = req => {
-                if (cashRestore) req.addEventListener('success', () => {
-                    if (!cashRestore.isCurrent()) abortStale();
+                if (guards.length) req.addEventListener('success', () => {
+                    if (!current()) abortStale();
                 }, { once: true });
                 return req;
             };
@@ -1608,6 +1663,7 @@ export class IndexedDBService {
                 if (settled) return;
                 settled = true;
                 unsubscribe();
+                if(!current()){reject(staleRestore());return;}
                 stats.employees = empMap.size;
                 stats.positions = (state.positions || []).length;
                 stats.leaders = leaderMap.size;
@@ -1729,7 +1785,7 @@ export class IndexedDBService {
      * @param {Object} options - Opciones (ej. { clearFirst: false })
      */
     async saveState(state, options = {}) {
-        assertLocalWipeCurrent();
+        assertLocalWipeCurrent(options);
         const stats = { employees: 0, positions: 0, leaders: 0, attendance: 0, deduplicated: 0, orphanWritesSkipped: 0 };
         const orphanWriteExclusions = { employees: new Set(), positions: new Set(), leaders: new Set(), attendance: new Set() };
         const writable = (storeName, keyOf) => record => !orphanWriteExclusions[storeName].has(keyOf(record));

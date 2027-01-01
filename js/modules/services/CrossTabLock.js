@@ -1,5 +1,9 @@
 /** Exclusive lock shared by every tab, with an IndexedDB lease fallback. */
 
+// Destructive main-data operations and normal queue drains must agree on
+// these names. The native lock is shared by all tabs of this origin.
+export const MAIN_OUTBOX_LOCK = 'attendance-app-main-sync-outbox';
+
 const DEFAULT_LEASE_MS = 120_000;
 const DEFAULT_RENEW_EVERY_MS = 30_000;
 const DEFAULT_RETRY_MS = 150;

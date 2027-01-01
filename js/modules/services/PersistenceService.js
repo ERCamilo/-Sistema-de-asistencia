@@ -1,3 +1,5 @@
+import {readCloudOperationRecovery,readCloudOperationEpoch,cloudOperationEpochForPage,isCloudOperationEpochStale,legacyDeleteStorageBase} from './CloudOperationRecovery.js';
+import {createCrossTabLock,MAIN_OUTBOX_LOCK} from './CrossTabLock.js';
 import { captureBackupDatasetGeneration, noteBackupDatasetReplacement, captureOutboxDataset, ownerStamp, canDrainOwner, belongsToDataset, canQueueInterruptedDaily } from './OutboxOwner.js';
 import { createIntegrityRound } from './diagnostics/IntegrityDiagnostics.js';
 /**
@@ -21,7 +23,7 @@ import { backfillNestedIds } from './LoanIdBackfill.js';
 import { SyncStatus } from './SyncStatus.js';
 import { recordEntitiesSyncOk } from './EntitiesSyncStamp.js';
 import { saveOutcomeNotifier } from './SaveOutcomeNotifier.js';
-import { SYNC_PAUSE_ENABLED, isSyncPaused } from './SyncPauseService.js';
+import { SYNC_PAUSE_ENABLED, isSyncPaused, isDownloadPaused } from './SyncPauseService.js';
 import { shouldAttemptAutoSnapshot } from './AutoSnapshotPolicy.js';
 import { MainSyncStore, initMainSyncLifecycle } from './MainSyncStore.js';
 import { createMirrorCadence, getMirrorCadenceMs } from './MirrorCadence.js';
@@ -42,6 +44,7 @@ import { peekEntityScope, entityInScope, sameEffectiveProject, effectiveProjectI
 import { employeeNumberIdentityKey, sameEmployeeNumber } from '../features/employees/EmployeeNumberIdentity.js';
 import { sanitizeExportConfig } from './ExportConfigSanitizer.js';
 import { isDetachedRestoreSyncBlocked } from './DetachedRestoreGuard.js';
+import { getLocalOwnerUid, getLocalOwnerRevision } from './LocalDataOwner.js';
 
 // Importar clases de entidad para inflar datos
 import { Employee } from '../features/employees/Employee.js';
@@ -50,7 +53,7 @@ import { Position } from '../features/employees/Position.js';
 import { Leader } from '../features/employees/Leader.js';
 import { Attendance } from '../features/attendance/Attendance.js';
 import { getDemoSeed, assertSafeToLoadDemoData } from '../data/DemoSeed.js';
-import { announceDatasetReplaced, DATASET_REPLACED_LS_KEY, isLocalWipeGenerationStale, ownsActiveLocalWipe, currentLocalWipeRevision,localStorageKeyForRevision,clearLocalStorageRevision } from './CrossTabDatasetGuard.js';
+import { announceDatasetReplaced, DATASET_REPLACED_LS_KEY, isLocalWipeGenerationStale, ownsActiveLocalWipe, currentLocalWipeRevision,localStorageKeyForRevision,clearLocalStorageRevision, isCloudDownloadFenced, isCloudDownloadStale, readDatasetReplacement } from './CrossTabDatasetGuard.js';
 
 // ⚡ Debounce de guardado: colapsa llamadas rápidas en un solo guardado
 let _saveDebounceTimer = null;
@@ -153,26 +156,73 @@ function _getAttendanceRangeLoader() {
     if (!_attendanceRangeLoader || _attendanceRangeLoaderEpoch !== currentEpoch) {
         _attendanceRangeLoaderEpoch = currentEpoch;
         const capturedEpoch = currentEpoch;
+        const guardLocalRead=()=>{
+            const uid=auth?.currentUser?.uid??null,identity=uid?FirebaseService.captureOperationIdentity():null;
+            const owner=getLocalOwnerUid(),revision=getLocalOwnerRevision(),replacement=readDatasetReplacement();
+            return ()=>capturedEpoch===_datasetEpochRef.value&&!isDatasetMutationIsolationInProgress()
+                &&!isLocalDataWipeInProgress()&&!isLocalWipeGenerationStale()&&!isCloudDownloadStale()
+                &&replacement!==undefined&&replacement===readDatasetReplacement()
+                &&owner===getLocalOwnerUid()&&revision===getLocalOwnerRevision()
+                &&(!uid||!owner||owner===uid)
+                &&uid===(auth?.currentUser?.uid??null)&&(!identity||FirebaseService.isOperationIdentityCurrent(identity));
+        };
         _attendanceRangeLoader = createAttendanceRangeLoader({
+            // Hold the same dataset lock as mirror ingestion through the
+            // local writes, not just the network read. A primary erase must
+            // wait for an already admitted range; stale contexts never apply.
+            coordinateLoad: async run=>{
+                const current=guardLocalRead();
+                const apply=()=>{
+                    if(!current())throw new Error('Los datos locales cambiaron durante la consulta de asistencia');
+                    return run();
+                };
+                const locks=globalThis.navigator?.locks;
+                return typeof locks?.request==='function'
+                    ? locks.request('sa-restore-main-dataset-v1',{mode:'shared'},lock=>{
+                        if(!lock)throw new Error('No se pudo proteger la consulta de asistencia');
+                        return apply();
+                    })
+                    : apply();
+            },
+            resolveFetchedRange: result=>{
+                if(!result.localCurrent())throw new Error('Los datos locales cambiaron durante la consulta de asistencia');
+                if(!result.remoteCurrent()){
+                    if(result.localReadError)throw result.localReadError;
+                    return result.local;
+                }
+                return mergeAttendanceRecords(result.local,result.remote);
+            },
             // La retención solo libera memoria: el historial local sigue en
             // IndexedDB y puede ser la única copia (dispositivo sin sincronizar).
             // Se lee primero lo local y la nube se combina cuando responde.
             fetchRange: async (startDate, endDate) => {
-                const local = {};
-                let localRecords = [];
+                const local = {},localCurrent=guardLocalRead();
+                const uid=auth?.currentUser?.uid??null;
+                const owner=getLocalOwnerUid(),revision=getLocalOwnerRevision();
+                const cloudEpoch=readCloudOperationEpoch(uid);
+                // A login is not evidence that the local dataset has been
+                // claimed by that account. Detached/unclaimed history stays
+                // local until the explicit ownership decision completes.
+                const remoteCurrent=()=>!!uid&&owner===uid&&!!revision&&localCurrent()
+                    &&cloudEpoch!==undefined&&cloudEpoch===readCloudOperationEpoch(uid)
+                    &&!isDownloadPaused()&&!isDetachedRestoreSyncBlocked();
+                let localRecords = [],localReadError=null;
                 try {
                     localRecords = await indexedDBService.getAttendanceByDateRange(startDate, endDate);
-                } catch (_) { /* sin lectura local: solo la nube, como antes */ }
+                } catch (error) { localReadError=error; /* sin lectura local: solo la nube si permitida */ }
                 for (const record of localRecords || []) {
                     if (record?.key) local[record.key] = record;
                 }
+                if(!localCurrent())throw new Error('Los datos locales cambiaron durante la consulta de asistencia');
                 let remote = {};
-                try {
-                    remote = await FirebaseService.getAttendanceRange(startDate, endDate);
-                } catch (error) {
-                    if (!Object.keys(local).length) throw error;
+                if(remoteCurrent()){
+                    try {
+                        remote = await FirebaseService.getAttendanceRange(startDate, endDate);
+                    } catch (error) {
+                        if (remoteCurrent()&&!Object.keys(local).length) throw error;
+                    }
                 }
-                return mergeAttendanceRecords(local, remote);
+                return {local,remote,localCurrent,remoteCurrent,localReadError};
             },
             readAttendance: () => state.attendance || {},
             writeAttendance: attendance => {
@@ -258,9 +308,17 @@ const _pendingCloudLeaderDeletes = new Set();
 // ─────────────────────────────────────────────────────────────────────────────
 
 let deleteStamp = null;
-function belongsToDeleteQueue() {
-    return !isLocalWipeGenerationStale() && (!deleteStamp || belongsToDataset(deleteStamp));
+const legacyDeleteLock=createCrossTabLock({leaseStore:indexedDBService});
+function currentDeleteStamp(){
+    const stamp=ownerStamp();
+    return stamp.ownerUid?{...stamp,cloudEpoch:cloudOperationEpochForPage(stamp.ownerUid)}:stamp;
 }
+function belongsToDeleteQueue() {
+    const uid=ownerStamp().ownerUid;
+    return !isLocalWipeGenerationStale()&&!isCloudDownloadStale()&&!isCloudOperationEpochStale(uid)&&!readCloudOperationRecovery(uid)
+        && (!deleteStamp || belongsToDataset(deleteStamp)&&(deleteStamp.cloudEpoch??null)===cloudOperationEpochForPage(uid));
+}
+
 const _PENDING_DELETES_LS_KEY = 'asistencia_pending_cloud_deletes';
 // Marca DEVICE-LOCAL del último INTENTO de snapshot automático (no se mirror-ea
 // a la nube, a diferencia de state.settings.lastSnapshotTimestamp). Frena la
@@ -270,7 +328,7 @@ const _SNAPSHOT_ATTEMPT_LS_KEY = 'asistencia_last_snapshot_attempt';
 function _persistDeleteQueues() {
     if (typeof localStorage === 'undefined') return;
     if (!belongsToDeleteQueue()) return;
-    deleteStamp = ownerStamp();
+    deleteStamp = currentDeleteStamp();
     const data = {
         ...deleteStamp,
         employees: [..._pendingCloudDeletes],
@@ -279,7 +337,7 @@ function _persistDeleteQueues() {
     };
     const total = data.employees.length + data.positions.length + data.leaders.length;
     try {
-        const key=localStorageKeyForRevision(_PENDING_DELETES_LS_KEY);
+        const key=localStorageKeyForRevision(legacyDeleteStorageBase(deleteStamp?.cloudEpoch??cloudOperationEpochForPage(ownerStamp().ownerUid)));
         const previous = localStorage.getItem(key);
         if (previous && !belongsToDataset(JSON.parse(previous))) return;
         if (total === 0) {
@@ -300,12 +358,12 @@ function _persistDeleteQueues() {
 export function loadDeleteQueuesFromStorage() {
     if (typeof localStorage === 'undefined') return;
     try {
-        if(isLocalWipeGenerationStale())return;
-        const raw = localStorage.getItem(localStorageKeyForRevision(_PENDING_DELETES_LS_KEY));
+        if(!belongsToDeleteQueue())return;
+        const raw = localStorage.getItem(localStorageKeyForRevision(legacyDeleteStorageBase(cloudOperationEpochForPage(ownerStamp().ownerUid))));
         if (!raw) return;
         const data = JSON.parse(raw);
-        if (!belongsToDataset(data)) return;
-        deleteStamp = ownerStamp();
+        if (!belongsToDataset(data)||(data.cloudEpoch??null)!==cloudOperationEpochForPage(ownerStamp().ownerUid)) return;
+        deleteStamp = currentDeleteStamp();
         (data.employees || []).forEach(id => { if (id) _pendingCloudDeletes.add(String(id)); });
         (data.positions || []).forEach(id => { if (id) _pendingCloudPositionDeletes.add(String(id)); });
         (data.leaders   || []).forEach(id => { if (id) _pendingCloudLeaderDeletes.add(String(id)); });
@@ -383,7 +441,7 @@ export function initSyncPersistence() {
  * Defensivo: ignora ids falsy.
  */
 export function enqueueCloudEmployeeDelete(id) {
-    if(isLocalWipeGenerationStale())return;
+    if(!belongsToDeleteQueue())return;
     if (!id) return;
     const key = String(id).trim();
     if (!key) return;
@@ -418,7 +476,7 @@ export function enqueueEmployeeTombstone(id, deletedAt, { mergedIntoId = null } 
 
 /** Encola varios ids de empleados con una sola escritura a localStorage. */
 export function enqueueCloudEmployeeDeleteBatch(ids) {
-    if(isLocalWipeGenerationStale())return;
+    if(!belongsToDeleteQueue())return;
     if (!Array.isArray(ids) || ids.length === 0) return;
     const schemaVersion = state?.settings?.schemaVersion;
     ids.forEach(id => {
@@ -449,7 +507,7 @@ export function clearPendingCloudDeletes() {
 
 /** Encolar un id de CARGO para borrar de la subcolección en el próximo save. */
 export function enqueueCloudPositionDelete(id) {
-    if(isLocalWipeGenerationStale())return;
+    if(!belongsToDeleteQueue())return;
     if (!id) return;
     const key = String(id).trim();
     if (!key) return;
@@ -481,21 +539,25 @@ export function clearPendingCloudPositionDeletes() {
  * pero nunca se lanza — el caller decide si advertir al usuario.
  * @returns {Promise<boolean>} true si TODO se purgó; false si el outbox falló
  */
-export async function purgeAllPendingCloudWrites({explicitLocalWipe=false}={}) {
+export async function purgeAllPendingCloudWrites({explicitLocalWipe=false,cloudDownloadToken,protectFinancial=false}={}) {
     if(isLocalWipeGenerationStale()&&!(explicitLocalWipe&&ownsActiveLocalWipe()))return false;
+    if(protectFinancial&&!await MainSyncStore.clearAll({cloudDownloadToken,protectFinancial:true}))return false;
+    const uid=ownerStamp().ownerUid;
+    const recovery=readCloudOperationRecovery(uid);
+    const epochs=new Set([readCloudOperationEpoch(uid),recovery?.previousEpoch??null,deleteStamp?.cloudEpoch??null]);
     deleteStamp = null;
     _pendingCloudDeletes.clear();
     _pendingCloudPositionDeletes.clear();
     _pendingCloudLeaderDeletes.clear();
     let legacyCleared=false;
-    try { legacyCleared=clearLocalStorageRevision(_PENDING_DELETES_LS_KEY,{explicitLocalWipe}); } catch (_) { /* report failed cleanup */ }
-    const cleared=await (explicitLocalWipe?MainSyncStore.clearAll({explicitLocalWipe:true}):MainSyncStore.clearAll());
+    try { legacyCleared=[...epochs].every(epoch=>epoch!==undefined&&clearLocalStorageRevision(legacyDeleteStorageBase(epoch),{explicitLocalWipe,cloudDownloadToken})); } catch (_) { /* report failed cleanup */ }
+    const cleared=protectFinancial||await (explicitLocalWipe||cloudDownloadToken?MainSyncStore.clearAll({explicitLocalWipe,cloudDownloadToken}):MainSyncStore.clearAll());
     return legacyCleared&&cleared;
 }
 
 /** Encolar un id de LÍDER para borrar de la subcolección en el próximo save. */
 export function enqueueCloudLeaderDelete(id) {
-    if(isLocalWipeGenerationStale())return;
+    if(!belongsToDeleteQueue())return;
     if (!id) return;
     const key = String(id).trim();
     if (!key) return;
@@ -516,14 +578,14 @@ export function clearPendingCloudLeaderDeletes() {
  * Drena un Set de ids borrando su doc remoto vía repo.deleteOne(id).
  * Reintentable: los ids que fallen quedan re-encolados en el mismo Set.
  */
-async function _drainDeleteSet(set, repo) {
+async function _drainDeleteSet(set, repo, current) {
     if (set.size === 0) return;
     const ids = [...set];
     set.clear();
     const failed = [];
     for (const id of ids) {
         try {
-            if (!canDrainOwner() || !belongsToDeleteQueue()) { failed.push(id); continue; }
+            if (!current()) { failed.push(id); continue; }
             await repo.deleteOne(id);
         } catch (e) {
             console.error(`⚠️ Error borrando doc cloud ${id}, re-encolando:`, e);
@@ -542,18 +604,18 @@ async function _drainDeleteSet(set, repo) {
  * En cuentas por debajo del umbral es noop y los ids quedan encolados
  * para cuando la cuenta migre. Sin sesión, noop total.
  */
-async function _drainPendingCloudDeletes() {
-    if (!globalThis.currentUser || !canDrainOwner() || !belongsToDeleteQueue()) return;
-    const v = state?.settings?.schemaVersion;
-    const vNum = typeof v === 'number' ? v : 0;
-
-    if (vNum >= 2) {
-        await _drainDeleteSet(_pendingCloudDeletes, EmployeeRepository);
-    }
-    if (vNum >= 3) {
-        await _drainDeleteSet(_pendingCloudPositionDeletes, PositionRepository);
-        await _drainDeleteSet(_pendingCloudLeaderDeletes, LeaderRepository);
-    }
+export async function drainPendingCloudDeletes(){
+    const valid=captureOutboxDataset();
+    const current=()=>valid()&&!!globalThis.currentUser&&canDrainOwner()&&belongsToDeleteQueue()&&!isSyncPaused();
+    if(!current())return;
+    await legacyDeleteLock.run(MAIN_OUTBOX_LOCK,async()=>{
+        if(!current())return;
+        const v=state?.settings?.schemaVersion;
+        const vNum=typeof v==='number'?v:0;
+        if(vNum>=2)await _drainDeleteSet(_pendingCloudDeletes,EmployeeRepository,current);
+        if(vNum>=3&&current())await _drainDeleteSet(_pendingCloudPositionDeletes,PositionRepository,current);
+        if(vNum>=3&&current())await _drainDeleteSet(_pendingCloudLeaderDeletes,LeaderRepository,current);
+    });
 }
 
 /**
@@ -809,7 +871,7 @@ export async function saveToIndexedDB(options = {}) {
     // flush ya agendado por requestIdleCallback podía dispararse dentro de la
     // ventana del wipe y re-escribir el state en memoria a IndexedDB,
     // resucitando datos recién borrados.
-    if (_localDataWipeInProgress || isLocalWipeGenerationStale()
+    if (_localDataWipeInProgress || isLocalWipeGenerationStale() || isCloudDownloadStale()
         || (isDatasetMutationIsolationInProgress() && !options.clearFirst)
         // R07 H3: un reemplazo FULL (clearFirst) NO debe ejecutarse mientras una
         // reparación de ownership de proyectos esté activa. clearFirst sigue
@@ -839,7 +901,7 @@ export async function saveToIndexedDB(options = {}) {
             options = { ...options, pettyCash: rawState.pettyCash };
         }
         _notifyOrphanWritesSkipped(await indexedDBService.saveState(rawState, options));
-        if(_localDataWipeInProgress || isLocalWipeGenerationStale())return false;
+        if(_localDataWipeInProgress || isLocalWipeGenerationStale() || isCloudDownloadStale())return false;
         // C01-NEW-1: el reemplazo FULL durable comprometió. Incrementar la
         // época compartida para que TODO guardado local no-clearFirst que
         // esté en vuelo con el estampo anterior (sus per-store transactions
@@ -1045,7 +1107,7 @@ export function saveApplicationData(options = {}) {
     // 🧹 U2: durante un borrado local, NADA debe re-persistir el estado en
     // memoria — re-escribiría a IndexedDB/localStorage justo lo que el
     // usuario acaba de borrar.
-    if (_localDataWipeInProgress || isLocalWipeGenerationStale() || isDatasetMutationIsolationInProgress()) return;
+    if (_localDataWipeInProgress || isLocalWipeGenerationStale() || isCloudDownloadStale() || isDatasetMutationIsolationInProgress()) return;
     const observationContext = saveObservationContexts.has(options) ? observationFor(options) : captureLogicalObservation();
     recordSaveTracking('save-request', options, observationContext);
 
@@ -1137,7 +1199,7 @@ export function flushPendingSave() {
     // pagehide del location.reload() del borrado, y drenar acá re-persistiría
     // asistencia recién borrada y re-encolaría un mirror pre-borrado en el
     // outbox recién purgado.
-    if (_localDataWipeInProgress || isLocalWipeGenerationStale()) return false;
+    if (_localDataWipeInProgress || isLocalWipeGenerationStale() || isCloudDownloadStale()) return false;
     // A FULL import owns the pending durable replacement while its atomic
     // transaction is in flight. Treat the flush request as accepted without
     // issuing a second save over provisional state.
@@ -1199,7 +1261,7 @@ export async function persistIncomingEmployeeMergeLocally() {
 }
 
 async function _persistLocalState(options = {}, incomingEmployeeMerge = null) {
-    if (_localDataWipeInProgress || isLocalWipeGenerationStale() || (!incomingEmployeeMerge && globalThis._isApplyingRemoteData) || isDatasetMutationIsolationInProgress() ||
+    if (_localDataWipeInProgress || isLocalWipeGenerationStale() || isCloudDownloadStale() || (!incomingEmployeeMerge && globalThis._isApplyingRemoteData) || isDatasetMutationIsolationInProgress() ||
         (incomingEmployeeMerge && (!state.useIndexedDB || _localDataWipeInProgress || !incomingEmployeeMerge.isCurrent()))) return false;
 
     let localOk = false;
@@ -1213,7 +1275,7 @@ async function _persistLocalState(options = {}, incomingEmployeeMerge = null) {
                 await validateDataIntegrity('local-save');
             }
 
-            if (_localDataWipeInProgress || isLocalWipeGenerationStale() || isDatasetMutationIsolationInProgress() || (incomingEmployeeMerge && !incomingEmployeeMerge.isCurrent())) return false;
+            if (_localDataWipeInProgress || isLocalWipeGenerationStale() || isCloudDownloadStale() || isDatasetMutationIsolationInProgress() || (incomingEmployeeMerge && !incomingEmployeeMerge.isCurrent())) return false;
             const rawState = incomingEmployeeMerge?.snapshot ?? stateManager.getState();
             _stampDatasetEpoch(options);
             _notifyOrphanWritesSkipped(await indexedDBService.saveState(rawState, options));
@@ -1223,7 +1285,7 @@ async function _persistLocalState(options = {}, incomingEmployeeMerge = null) {
             // _executeSave encolar ese snapshot provisional al outbox de la
             // nube ANTES del commit durable (un import que luego se revierte
             // ya habría sido subido). Re-verificar TAMBIÉN después del await.
-            if (_localDataWipeInProgress || isLocalWipeGenerationStale() || isDatasetMutationIsolationInProgress()) return false;
+            if (_localDataWipeInProgress || isLocalWipeGenerationStale() || isCloudDownloadStale() || isDatasetMutationIsolationInProgress()) return false;
             // C01-NEW-1 (a): una mutación durable del dataset comprometió durante el await —
             // el dataset fue reemplazado atómicamente y los writes de este
             // guardado fueron rechazados como obsoletos. No reportar éxito
@@ -1237,7 +1299,7 @@ async function _persistLocalState(options = {}, incomingEmployeeMerge = null) {
             // importado en `state`. Re-verificar ANTES del fallback: escribir
             // ese estado provisional a localStorage ('asistencia-data') vía
             // dataService.saveAll() corrompería el respaldo local legítimo.
-            if (_localDataWipeInProgress || isLocalWipeGenerationStale() || isDatasetMutationIsolationInProgress()) return false;
+            if (_localDataWipeInProgress || isLocalWipeGenerationStale() || isCloudDownloadStale() || isDatasetMutationIsolationInProgress()) return false;
             if (error?.code === 'stale-intent' || options.__datasetEpoch < _datasetEpochRef.value
                 || (options.__dailyIntent && !options.__dailyIntent.valid())
                 || (options.__loanIntent && !options.__loanIntent.valid())) return false;
@@ -1296,7 +1358,7 @@ function captureDailySnapshots(options) {
 }
 
 async function _executeSave(options = {}) {
-    if(_localDataWipeInProgress || isLocalWipeGenerationStale())return {localOk:false,cloudRequested:false};
+    if(_localDataWipeInProgress || isLocalWipeGenerationStale() || isCloudDownloadStale())return {localOk:false,cloudRequested:false};
     if (isDatasetMutationIsolationInProgress()) {
         return {
             localOk: false,
@@ -1558,7 +1620,7 @@ async function _executeSave(options = {}) {
         // Ocurre solo si schemaVersion >= 2 (cuentas migradas). Es seguro
         // hacerlo en paralelo con el mirror debounced — operan sobre rutas
         // distintas (data/current vs employees/{id}).
-        _drainPendingCloudDeletes().catch(e =>
+        drainPendingCloudDeletes().catch(e =>
             console.warn('⚠️ Error drenando cola de cloud deletes (no crítico):', e)
         );
 
@@ -1641,6 +1703,13 @@ async function _executeSave(options = {}) {
  * Maneja la migración de LocalStorage a IndexedDB si es necesario.
  */
 export async function loadApplicationData() {
+    if(isCloudDownloadStale()){
+        stateManager.batchSetState(()=>{
+            state.isDataLoaded = true;
+            state.useIndexedDB = true;
+        });
+        return true;
+    }
     try {
         debug.log('📂 PersistenceService: Iniciando carga de datos...');
 
@@ -1661,6 +1730,7 @@ export async function loadApplicationData() {
 
         // 1. Intentar cargar desde IndexedDB (Fase 2+)
         const idbData = await indexedDBService.loadFullState();
+        if(isCloudDownloadStale())return false;
         
         if (idbData && (idbData.employees?.length > 0 || idbData.positions?.length > 0)) {
             debug.log('✅ Datos cargados desde IndexedDB');
@@ -1750,7 +1820,7 @@ export async function loadApplicationData() {
                 console.log('🚀 Migrando datos de LocalStorage a IndexedDB...');
                 const legacyKey=localStorageKeyForRevision('asistencia-data');
                 await indexedDBService.saveState(state);
-                if(isLocalWipeGenerationStale())return false;
+                if(isLocalWipeGenerationStale()||isCloudDownloadStale())return false;
                 state.useIndexedDB = true;
                 // The IDB commit is authoritative; an optional legacy marker
                 // must not turn a successful migration into a quota failure.
@@ -2274,7 +2344,7 @@ export async function prepareDataForNewAccount() {
  * 💾 SISTEMA DE AUTO-BACKUP (sessionStorage)
  */
 export function createAutoBackup() {
-    if(isLocalWipeGenerationStale())return false;
+    if(isLocalWipeGenerationStale()||isCloudDownloadStale())return false;
     const wipeRevision=currentLocalWipeRevision();
     if(wipeRevision===undefined)return false;
     try {
@@ -2294,7 +2364,7 @@ export function createAutoBackup() {
                 settings: state.settings
             })
         };
-        if(isLocalWipeGenerationStale())return false;
+        if(isLocalWipeGenerationStale()||isCloudDownloadStale())return false;
         sessionStorage.setItem('attendance-backup', JSON.stringify(backupData));
     } catch (error) {
         // L8: con estados grandes el backup completo puede exceder la cuota de
@@ -2317,7 +2387,7 @@ export function createAutoBackup() {
                         settings: state.settings
                     })
                 };
-                if(isLocalWipeGenerationStale())return false;
+                if(isLocalWipeGenerationStale()||isCloudDownloadStale())return false;
                 sessionStorage.setItem('attendance-backup', JSON.stringify(reduced));
                 console.warn('⚠️ Auto-backup: cuota de sessionStorage excedida — se guardó un respaldo REDUCIDO (sin asistencia).');
                 return;
@@ -2328,7 +2398,7 @@ export function createAutoBackup() {
 }
 
 export function restoreAutoBackup() {
-    if(isLocalWipeGenerationStale())return false;
+    if(isLocalWipeGenerationStale()||isCloudDownloadStale())return false;
     try {
         const backup = sessionStorage.getItem('attendance-backup');
         if (backup) {

@@ -395,6 +395,7 @@ self.SW_PRECACHE_MANIFEST = [
     "./js/modules/services/AutoSnapshotPolicy.js",
     "./js/modules/services/BackupRedaction.js",
     "./js/modules/services/CatalogIncomingMerge.js",
+    "./js/modules/services/CloudOperationRecovery.js",
     "./js/modules/services/CloudReconcile.js",
     "./js/modules/services/ConflictPlanner.js",
     "./js/modules/services/CrossTabDatasetGuard.js",

@@ -32,6 +32,7 @@ export function localWipeFailureMessage(result){
     if(step==='wipe-context')return 'Los datos cambiaron mientras confirmabas. Recarga SA y vuelve a confirmar el borrado.';
     if(step==='wipe-lock'&&error==='unavailable')return 'Este navegador no permite coordinar el borrado de forma segura. Abre SA en un navegador actualizado (Chrome o Edge) y recarga.';
     if(step==='wipe-lock'&&error==='busy')return 'Hay otro borrado o restauración en curso. Espera a que termine y vuelve a intentarlo.';
+    if(step==='wipe-cloud-recovery')return 'Hay una operación de nube sin confirmar. Revisa el aviso del Centro de sincronización antes de borrar estos datos locales.';
     if(step==='wipe-client'&&error==='other-clients')return 'Cierra todas las demás pestañas y ventanas de SA de este navegador, incluida la aplicación instalada. Luego vuelve a intentar el borrado.';
     if(step==='wipe-client')return 'No se pudo verificar que estás usando la versión actualizada de SA. Actualiza o recarga la aplicación e inténtalo de nuevo.';
     if(step==='wipe-marker'&&error==='not-published')return 'No se pudo preparar el borrado local de forma segura. Revisa el espacio y los permisos del navegador. No se inició el borrado.';

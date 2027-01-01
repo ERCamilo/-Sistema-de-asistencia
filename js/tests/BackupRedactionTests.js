@@ -120,7 +120,7 @@ testRunner.addSuite("BackupRedaction — redactSensitiveBackup", {
 testRunner.addSuite("BackupRedaction — createAutoBackup redacta antes de guardar", {
 
     "createAutoBackup usa redactSensitiveBackup"() {
-        const block = PS_SRC.match(/export function createAutoBackup[\s\S]{0,2600}?\n\}/);
+        const block = PS_SRC.match(/export function createAutoBackup[\s\S]*?\n\}/);
         testRunner.assert(!!block, 'createAutoBackup debe existir');
         const matches = (block[0].match(/redactSensitiveBackup\s*\(/g) || []).length;
         testRunner.assert(matches >= 2,
@@ -128,7 +128,7 @@ testRunner.addSuite("BackupRedaction — createAutoBackup redacta antes de guard
     },
 
     "el respaldo completo no escribe employees/positions crudos sin redactar"() {
-        const block = PS_SRC.match(/export function createAutoBackup[\s\S]{0,2600}?\n\}/);
+        const block = PS_SRC.match(/export function createAutoBackup[\s\S]*?\n\}/);
         testRunner.assert(!!block, 'createAutoBackup debe existir');
         // Ningún setItem de attendance-backup debe construir data inline sin pasar
         // por redactSensitiveBackup: el data: { employees: state.employees ... }

@@ -1,3 +1,5 @@
+import {isCloudDownloadStale} from './CrossTabDatasetGuard.js';
+import {readCloudOperationRecovery,isCloudOperationEpochStale} from './CloudOperationRecovery.js';
 import { markExplicitLogout } from './OutboxOwner.js';
 import { 
     auth, googleProvider, db, storage,
@@ -50,11 +52,24 @@ export function _testGetAuthGeneration(){return _firebaseAuthGeneration;}
 export function _testResetAuthGeneration(){_firebaseAuthGeneration=0;_firebaseLastAuthUid=auth?.currentUser?.uid??null;}
 export function _testBumpAuthGenerationForTest(uid){const n=uid==null?null:String(uid);if(n!==_firebaseLastAuthUid){_firebaseAuthGeneration++;_firebaseLastAuthUid=n;}return _firebaseAuthGeneration;}
 
+// The normal direct call paths may not resume halfway through a recorded
+// replacement. Only the exact operation currently holding its receipt may
+// advance the matching stage. Identity continuity is checked independently.
+function assertCloudRecoveryAllows(uid,operationId,stage){
+    if(isCloudDownloadStale())throw new Error('La descarga local está incompleta o cambió en otra pestaña');
+    const receipt=readCloudOperationRecovery(uid);
+    if(operationId){
+        if(receipt?.status!=='pending'||receipt.id!==operationId||receipt.stage!==stage)throw new Error('Cambió el registro de recuperación de la nube');
+    }else if(receipt||isCloudOperationEpochStale(uid))throw new Error('Hay una operación de nube sin confirmar o los datos cambiaron. Recarga.');
+}
 const _employeeUploadTracker = createEntityUploadTracker('entityUpload.employees.v1');
 const _positionUploadTracker = createEntityUploadTracker('entityUpload.positions.v1');
 const _leaderUploadTracker = createEntityUploadTracker('entityUpload.leaders.v1');
 
 class FirebaseService {
+    captureOperationIdentity() { return Object.freeze(_captureAuthIdentity()); }
+    isOperationIdentityCurrent(identity) { return _isCapturedAuthCurrent(identity); }
+
     constructor() {
         this.user = null;
         this._attendanceInitialized = false;
@@ -133,9 +148,11 @@ class FirebaseService {
      *   TAMBIÉN las escribiría dos veces por guardado.
      */
     async saveFullState(state, opts = {}) {
-        const _capturedAuth = _captureAuthIdentity();
-        if (!_capturedAuth.expectedUid) return;
-        if (!_isCapturedAuthCurrent(_capturedAuth)) return;
+        const _capturedAuth = opts.expectedIdentity || _captureAuthIdentity();
+        const interrupted = () => { if (opts.expectedIdentity) throw new Error("Cambió la cuenta durante el reemplazo"); };
+        if (!_capturedAuth.expectedUid) return interrupted();
+        if (!_isCapturedAuthCurrent(_capturedAuth)) return interrupted();
+        assertCloudRecoveryAllows(_capturedAuth.expectedUid,opts.operationId,'upload-state');
 
         try {
             // Firestore no acepta instancias de clases personalizadas ni valores undefined.
@@ -165,11 +182,11 @@ class FirebaseService {
             // watermark) YA escribe las entidades por separado — llamarlo acá
             // TAMBIÉN las escribiría dos veces por guardado.
             if (!opts.skipEntities) {
-                if (!_isCapturedAuthCurrent(_capturedAuth)) return;
-                await this.saveEntities(state.employees, state.positions, state.leaders, schemaVersion, _capturedAuth);
-                if (!_isCapturedAuthCurrent(_capturedAuth)) return;
+                if (!_isCapturedAuthCurrent(_capturedAuth)) return interrupted();
+                await this.saveEntities(state.employees, state.positions, state.leaders, schemaVersion, _capturedAuth,opts.operationId);
+                if (!_isCapturedAuthCurrent(_capturedAuth)) return interrupted();
             } else {
-                if (!_isCapturedAuthCurrent(_capturedAuth)) return;
+                if (!_isCapturedAuthCurrent(_capturedAuth)) return interrupted();
             }
 
             // ⚡ FASE 4.1 / Schema v3: Si la cuenta migró al modelo granular, el
@@ -190,7 +207,7 @@ class FirebaseService {
             const cleanState = JSON.parse(JSON.stringify(snapshotContext));
             const settingsMap = cleanState.settings;
 
-            if (!_isCapturedAuthCurrent(_capturedAuth)) return;
+            if (!_isCapturedAuthCurrent(_capturedAuth)) return interrupted();
             const docRef = doc(db, 'users', _capturedAuth.expectedUid, 'data', 'current');
 
             // 🛡️ R4: guard de tamaño del doc espejo. En cuentas LEGACY (<v2) los
@@ -211,7 +228,8 @@ class FirebaseService {
                     // único campo que no toca las entidades grandes.
                     if (settingsMap && typeof settingsMap === 'object') {
                         try {
-                            if (!_isCapturedAuthCurrent(_capturedAuth)) return;
+                            if (!_isCapturedAuthCurrent(_capturedAuth)) return interrupted();
+                            assertCloudRecoveryAllows(_capturedAuth.expectedUid,opts.operationId,'upload-state');
                             await setDoc(docRef, { settings: settingsMap }, { merge: true });
                         } catch (e) {
                             console.warn('⚠️ R4: no se pudo sincronizar settings aparte:', e?.message);
@@ -226,6 +244,7 @@ class FirebaseService {
                         console.warn('⚠️ subscriber de sync:mirror-too-large lanzó:', e?.message);
                     }
                     SyncStatus.markError(new Error('mirror-too-large'));
+                    if(opts.expectedIdentity) throw new Error('mirror-too-large');
                     return; // no escribir el doc inline que excede 1 MiB ni recortar entidades
                 }
             }
@@ -239,7 +258,8 @@ class FirebaseService {
             // localUpdatedAt correcto en una sola operación (si lo excluyéramos,
             // el otro dispositivo vería un snapshot con settings/localUpdatedAt
             // viejos y el watermark dispararía un re-sync innecesario).
-            if (!_isCapturedAuthCurrent(_capturedAuth)) return;
+            if (!_isCapturedAuthCurrent(_capturedAuth)) return interrupted();
+            assertCloudRecoveryAllows(_capturedAuth.expectedUid,opts.operationId,'upload-state');
             await setDoc(docRef, {
                 ...cleanState,
                 updatedAt: serverTimestamp(),
@@ -248,11 +268,19 @@ class FirebaseService {
             }, { merge: true });
 
             if (settingsMap && typeof settingsMap === 'object') {
-                if (!_isCapturedAuthCurrent(_capturedAuth)) return;
+                if (!_isCapturedAuthCurrent(_capturedAuth)) return interrupted();
+                assertCloudRecoveryAllows(_capturedAuth.expectedUid,opts.operationId,'upload-state');
                 await updateDoc(docRef, { settings: settingsMap });
             }
             console.log(`☁️ Estado sincronizado en Firebase (schemaVersion=${schemaVersion || 'legacy'})`);
+            if (!_isCapturedAuthCurrent(_capturedAuth)) return interrupted();
+            if(opts.expectedIdentity && schemaVersion>=4){
+                await this.saveSettings(settingsMap,{force:true,expectedIdentity:_capturedAuth,operationId:opts.operationId});
+                if(!_isCapturedAuthCurrent(_capturedAuth))return interrupted();
+            }
+            assertCloudRecoveryAllows(_capturedAuth.expectedUid,opts.operationId,'upload-state');
             SyncStatus.markSynced();
+            if(opts.expectedIdentity)return true;
         } catch (error) {
             console.error('❌ Error sincronizando estado:', error);
             throw error;
@@ -275,10 +303,11 @@ class FirebaseService {
      * — con mergeRemote:true eso es lectura+escritura por entidad, y agotó
      * la cuota diaria de Firestore en horas con una cuenta de tamaño normal.
      */
-    async saveEntities(employees, positions, leaders, schemaVersion, _capturedFromCaller = null) {
+    async saveEntities(employees, positions, leaders, schemaVersion, _capturedFromCaller = null, operationId = null) {
         const _captured = _capturedFromCaller || _captureAuthIdentity();
         if (!_captured.expectedUid) return;
         if (!_isCapturedAuthCurrent(_captured)) return;
+        assertCloudRecoveryAllows(_captured.expectedUid,operationId,'upload-state');
         const isMigratedEmployees = typeof schemaVersion === 'number' && schemaVersion >= 2;
         const isMigratedGranular = typeof schemaVersion === 'number' && schemaVersion >= 3;
 
@@ -295,27 +324,33 @@ class FirebaseService {
         };
         if (isMigratedEmployees) {
             if (!_isCapturedAuthCurrent(_captured)) return;
+        assertCloudRecoveryAllows(_captured.expectedUid,operationId,'upload-state');
             const emps = _employeeUploadTracker.filterChanged(Array.isArray(employees) ? employees : []);
             if (emps.length > 0) {
                 const res = await EmployeeRepository.saveMany(emps, { mergeRemote: true });
                 if (!_isCapturedAuthCurrent(_captured)) return;
+        assertCloudRecoveryAllows(_captured.expectedUid,operationId,'upload-state');
                 _employeeUploadTracker.markUploaded(confirmedVersions(emps, res));
             }
         }
 
         if (isMigratedGranular) {
             if (!_isCapturedAuthCurrent(_captured)) return;
+        assertCloudRecoveryAllows(_captured.expectedUid,operationId,'upload-state');
             const pos = _positionUploadTracker.filterChanged(Array.isArray(positions) ? positions : []);
             if (pos.length > 0) {
                 const res = await PositionRepository.saveMany(pos, { mergeRemote: true });
                 if (!_isCapturedAuthCurrent(_captured)) return;
+        assertCloudRecoveryAllows(_captured.expectedUid,operationId,'upload-state');
                 _positionUploadTracker.markUploaded(confirmedVersions(pos, res));
             }
             if (!_isCapturedAuthCurrent(_captured)) return;
+        assertCloudRecoveryAllows(_captured.expectedUid,operationId,'upload-state');
             const leads = _leaderUploadTracker.filterChanged(Array.isArray(leaders) ? leaders : []);
             if (leads.length > 0) {
                 const res = await LeaderRepository.saveMany(leads, { mergeRemote: true });
                 if (!_isCapturedAuthCurrent(_captured)) return;
+        assertCloudRecoveryAllows(_captured.expectedUid,operationId,'upload-state');
                 _leaderUploadTracker.markUploaded(confirmedVersions(leads, res));
             }
         }
@@ -344,12 +379,15 @@ class FirebaseService {
      *   path normal (drenaje del outbox 'settings' vía MainSyncStore) sigue
      *   usando force=false, o sea sigue LWW-protegido.
      */
-    async saveSettings(settingsMap, { force = false } = {}) {
-        if (!auth.currentUser) return;
+    async saveSettings(settingsMap, { force = false, expectedIdentity = null, operationId = null } = {}) {
+        const identity=expectedIdentity||_captureAuthIdentity();
+        if(!identity.expectedUid&&!expectedIdentity)return;
+        const assertCurrent=()=>{if(!_isCapturedAuthCurrent(identity))throw new Error('Cambió la cuenta al guardar ajustes');assertCloudRecoveryAllows(identity.expectedUid,operationId,'upload-state');};
+        assertCurrent();
 
         try {
             const cleanSettings = JSON.parse(JSON.stringify(settingsMap || {}));
-            const docRef = doc(db, 'users', auth.currentUser.uid, 'data', 'settings');
+            const docRef = doc(db, 'users', identity.expectedUid, 'data', 'settings');
 
             if (!force) {
                 // Fase 2B JD-B1: read-compare-write LWW antes de reemplazar el doc
@@ -381,11 +419,13 @@ class FirebaseService {
                 }
             }
 
+            assertCurrent();
             await setDoc(docRef, {
                 settings: cleanSettings,
                 updatedAt: serverTimestamp(),
                 lastChangedBy: getDeviceId()
             }); // sin { merge: true } — reemplazo TOTAL del mapa de settings
+            assertCurrent();
             console.log(force
                 ? '☁️ Settings sincronizados en Firebase (doc per-registro) [force: override explícito, sin guard LWW]'
                 : '☁️ Settings sincronizados en Firebase (doc per-registro)');
@@ -579,8 +619,12 @@ class FirebaseService {
      *   SnapshotReasons) o un objeto { reason, userNote } para snapshots manuales
      *   con comentario libre del usuario.
      */
-    async createSnapshot(state, type = 'auto', reasonOrOpts = null) {
-        if (!auth.currentUser) return;
+    async createSnapshot(state, type = 'auto', reasonOrOpts = null, {expectedIdentity} = {}) {
+        if(isCloudDownloadStale())throw new Error('La descarga local está incompleta; no se puede confirmar un respaldo');
+        const identity=expectedIdentity || _captureAuthIdentity();
+        if(!identity.expectedUid && !expectedIdentity)return;
+        const assertCurrent=()=>{if(!_isCapturedAuthCurrent(identity))throw new Error('Cambió la cuenta durante el respaldo');};
+        assertCurrent();
 
         // Permitir tanto string (reason) como objeto { reason, userNote }
         let reason = null;
@@ -613,7 +657,7 @@ class FirebaseService {
             const cleanState = JSON.parse(JSON.stringify(snapshotContext));
 
             const timestamp = Date.now();
-            const docRef = doc(db, 'users', auth.currentUser.uid, 'snapshots', `snapshot_${timestamp}`);
+            const docRef = doc(db, 'users', identity.expectedUid, 'snapshots', `snapshot_${timestamp}`);
             
             const stateString = JSON.stringify(cleanState);
             const FIRESTORE_SAFE_BYTES = 800000; // margen bajo el límite de ~1MB por doc
@@ -634,6 +678,7 @@ class FirebaseService {
                     throw new Error('Snapshot demasiado grande y el navegador no soporta compresión gzip');
                 }
                 const b64 = await gzipToBase64(stateString);
+                assertCurrent();
                 if (b64.length <= FIRESTORE_SAFE_BYTES) {
                     compressedState = b64;
                     encoding = 'gzip-base64';
@@ -642,7 +687,8 @@ class FirebaseService {
                     const parts = splitIntoChunks(b64, FIRESTORE_SAFE_BYTES);
                     // Trozos PRIMERO: si el doc principal existe, sus trozos también.
                     for (let i = 0; i < parts.length; i++) {
-                        const chunkRef = doc(db, 'users', auth.currentUser.uid, 'snapshots', chunkDocId(docRef.id, i));
+                        const chunkRef = doc(db, 'users', identity.expectedUid, 'snapshots', chunkDocId(docRef.id, i));
+                        assertCurrent();
                         await setDoc(chunkRef, { snapshotId: docRef.id, index: i, data: parts[i] });
                     }
                     chunkCount = parts.length;
@@ -651,6 +697,7 @@ class FirebaseService {
                 }
             }
 
+            assertCurrent();
             await setDoc(docRef, {
                 state: tooBigInline ? null : cleanState,
                 compressedState: compressedState,
@@ -672,6 +719,7 @@ class FirebaseService {
                     lastChangedBy: getDeviceId()
                 }
             });
+            assertCurrent();
             console.log(`📸 Snapshot (${type}/${resolvedReason}) creado en Firebase${chunkCount ? ` (${chunkCount} trozos)` : ''}`);
 
             // 📣 Notificar al usuario (solo snapshots automáticos/del sistema;
@@ -1176,18 +1224,21 @@ class FirebaseService {
      * Útil para la primera migración o reconstrucción de datos
      * @param {object} allAttendance Objeto con todo el historial de asistencia
      */
-    async syncHistory(allAttendance) {
-        if (!auth.currentUser || !allAttendance) return;
+    async syncHistory(allAttendance, {expectedIdentity,wholeAccountReplacement=false,operationId=null} = {}) {
+        if ((!auth.currentUser || !allAttendance) && !expectedIdentity) return;
 
         console.log('🚀 Iniciando sincronización masiva de historial con Batches...');
         // F1.5 (ADR-008): el historial masivo también es payload saliente —
         // sólo sube registros del alcance efectivo actual. Flag OFF ⇒ sin
         // filtrado (paridad legacy exacta).
-        const identity = _captureAuthIdentity();
+        const identity = expectedIdentity || _captureAuthIdentity();
         const assertCurrent = () => {
             if (!_isCapturedAuthCurrent(identity)) throw new Error('Cambió la sesión durante el envío del historial');
+            assertCloudRecoveryAllows(identity.expectedUid,operationId,'upload-history');
         };
-        const _scope = peekEntityScope();
+        assertCurrent();
+        if(wholeAccountReplacement&&!expectedIdentity)throw new Error('Identidad requerida para reemplazar toda la cuenta');
+        const _scope = wholeAccountReplacement ? {enabled:false} : peekEntityScope();
         const entries = Object.entries(allAttendance);
         const daysToSync = {};
 
@@ -1219,6 +1270,7 @@ class FirebaseService {
             // Si llegamos al límite de 500, enviamos y reiniciamos el batch
             if (operationsCount === 500) {
                 console.log('Enviando lote de 500 días a Firestore...');
+                assertCurrent();
                 await batch.commit();
                 assertCurrent();
                 batch = writeBatch(db);
@@ -1229,7 +1281,8 @@ class FirebaseService {
         // 3. Comprometer el Batch restante
         if (operationsCount > 0) {
             console.log(`Enviando lote final de ${operationsCount} días a Firestore...`);
-            await batch.commit();
+            assertCurrent();
+                await batch.commit();
             assertCurrent();
         }
 
@@ -1238,7 +1291,7 @@ class FirebaseService {
     }
 
     /** Recupera un rango inclusivo de asistencia (o todo si no recibe límites). */
-    async getAttendanceRange(startDate, endDate) {
+    async getAttendanceRange(startDate, endDate, {strict=false} = {}) {
         if (!auth.currentUser) return {};
 
         try {
@@ -1253,8 +1306,11 @@ class FirebaseService {
             querySnapshot.forEach(doc => {
                 const dateKey = doc.id;
                 const dayData = doc.data().records || {};
+                if(strict && (!dayData || typeof dayData!=='object' || Array.isArray(dayData)))throw new Error('Historial remoto inválido');
                 Object.entries(dayData).forEach(([key, r]) => {
+                    if(strict && (!r || r.employeeId==null || !String(r.employeeId).trim() || (r.date!=null&&r.date!==dateKey)))throw new Error('Identidad de asistencia remota inválida');
                     const canonicalKey = `${r.employeeId}-${dateKey}`;
+                    if(strict && (Object.hasOwn(allAttendance,canonicalKey)|| (key!==canonicalKey&&key!==`${r.employeeId}_${dateKey}`)))throw new Error('Identidad de asistencia remota contradictoria');
                     allAttendance[canonicalKey] = r;
                 });
             });
@@ -1267,18 +1323,18 @@ class FirebaseService {
     }
 
     /** Recupera TODOS los registros; usado sólo por restore/operaciones de datos. */
-    async getAllAttendance() {
-        return this.getAttendanceRange();
+    async getAllAttendance(options) {
+        return this.getAttendanceRange(undefined,undefined,options);
     }
 
     /**
-     * 🗑️ Elimina TODOS los datos de la cuenta en la nube (Auditoría C1).
+     * 🗑️ Elimina los datos principales de la cuenta en la nube (no Caja Chica ni cierres).
      *
      * Borra:
      *   - El doc espejo users/{uid}/data/current
      *   - Las subcolecciones de entidades: employees, positions, leaders
      *   - La asistencia granular: attendance/{fecha}
-     *   - Caja chica: projects, cashPeriods, pettyCash
+     * No modifica Caja Chica, respaldos ni cierres de nómina.
      *
      * NO borra los snapshots: son la red de seguridad para deshacer
      * exactamente esta clase de operación destructiva. Para limpiarlos
@@ -1289,27 +1345,25 @@ class FirebaseService {
      * @returns {Promise<{deleted: number}>} cantidad de docs eliminados
      */
     async deleteCloudData(options = {}) {
-        if (!auth.currentUser) return { deleted: 0 };
-        const uid = auth.currentUser.uid;
+        const identity=options.expectedIdentity || _captureAuthIdentity();
+        if(!identity.expectedUid && !options.expectedIdentity)return {deleted:0};
+        const assertCurrent=()=>{if(!_isCapturedAuthCurrent(identity))throw new Error('Cambió la cuenta durante el borrado');assertCloudRecoveryAllows(identity.expectedUid,options.operationId,'delete');};
+        assertCurrent();
+        const uid=identity.expectedUid;
 
-        const ALL_CLOUD_COLLECTIONS = [
-            'employees', 'positions', 'leaders', 'attendance',
-            'projects', 'cashPeriods', 'pettyCash'
-        ];
-        // Fase 0.5 (U5): borrado ACOTADO opcional — 'Subir y Reemplazar' pasa
-        // sólo el dataset principal (caja chica tiene su propio sync y ese
-        // flujo no la re-sube; borrarla sin reemplazo sería pérdida de datos).
-        // Sin el parámetro, se borra TODO como siempre ('Borrar Nube'). El
-        // filtro contra el listado completo evita que un typo del caller
-        // borre colecciones fuera de este contrato (la red de seguridad de
-        // respaldos incluida — ver el test "NO toca los snapshots").
-        const SUBCOLLECTIONS = (Array.isArray(options.collections) && options.collections.length > 0)
-            ? options.collections.filter(c => ALL_CLOUD_COLLECTIONS.includes(c))
-            : ALL_CLOUD_COLLECTIONS;
-
+        const MAIN_CLOUD_COLLECTIONS=['employees','positions','leaders','attendance'];
+        // The primary data operation must never erase independent cash and
+        // payroll history domains. A dedicated migration/recovery protocol
+        // is required before offering that behavior.
+        const SUBCOLLECTIONS=options.collections??MAIN_CLOUD_COLLECTIONS;
+        if(!Array.isArray(SUBCOLLECTIONS)||SUBCOLLECTIONS.length===0||
+            SUBCOLLECTIONS.some(name=>!MAIN_CLOUD_COLLECTIONS.includes(name))){
+            throw new Error('El borrado de datos principales no incluye Caja Chica ni cierres de nómina');
+        }
         let deleted = 0;
         try {
             for (const colName of SUBCOLLECTIONS) {
+                assertCurrent();
                 // 🚦 Invalidar el watermark de subida ANTES de borrar ESTA
                 // colección (el tracker es persistente; sin esto la re-subida
                 // posterior quedaría filtrada como "ya subido" contra una nube
@@ -1324,13 +1378,15 @@ class FirebaseService {
 
                 const colRef = collection(db, 'users', uid, colName);
                 const snap = await getDocs(colRef);
+                assertCurrent();
 
                 let batch = writeBatch(db);
                 let ops = 0;
                 for (const docSnap of snap.docs) {
                     if (colName === 'employees' && isPackingProtected(docSnap.data?.())) {
-                        if (auth.currentUser?.uid !== uid) throw new Error('Cambió la cuenta durante el borrado');
+                        assertCurrent();
                         await EmployeeRepository.deleteOne(docSnap.id);
+                        assertCurrent();
                         deleted++;
                         continue;
                     }
@@ -1338,12 +1394,14 @@ class FirebaseService {
                     ops++;
                     deleted++;
                     if (ops === 500) {
+                        assertCurrent();
                         await batch.commit();
+                        assertCurrent();
                         batch = writeBatch(db);
                         ops = 0;
                     }
                 }
-                if (ops > 0) await batch.commit();
+                if (ops > 0) {assertCurrent();await batch.commit();assertCurrent();}
             }
 
             // Doc espejo principal al final: si algo falla antes, el doc
@@ -1353,7 +1411,12 @@ class FirebaseService {
             // y los arreglos inline legacy, así que un borrado parcial que lo
             // conservara dejaría datos "fantasma" del dataset viejo. Si algún
             // caller futuro necesita conservarlo, que lo pida explícito.
+            assertCurrent();
+            await deleteDoc(doc(db, 'users', uid, 'data', 'settings'));
+            assertCurrent();
+            deleted++;
             await deleteDoc(doc(db, 'users', uid, 'data', 'current'));
+            assertCurrent();
             deleted++;
 
             console.log(`🗑️ deleteCloudData: ${deleted} doc(s) eliminados de la nube`);
@@ -1412,18 +1475,23 @@ class FirebaseService {
      * Elimina todos los snapshots de un tipo específico (Limpieza masiva)
      * @param {string} type 'auto' o 'manual'
      */
-    async deleteSnapshotsByType(type) {
-        if (!auth.currentUser) return;
+    async deleteSnapshotsByType(type, {expectedIdentity,operationId=null} = {}) {
+        const identity=expectedIdentity || _captureAuthIdentity();
+        if(!identity.expectedUid && !expectedIdentity)return;
+        const assertCurrent=()=>{if(!_isCapturedAuthCurrent(identity))throw new Error('Cambió la cuenta durante el borrado de respaldos');assertCloudRecoveryAllows(identity.expectedUid,operationId,'delete-snapshots');};
+        assertCurrent();
 
         try {
-            const snapshotsRef = collection(db, 'users', auth.currentUser.uid, 'snapshots');
+            const snapshotsRef = collection(db, 'users', identity.expectedUid, 'snapshots');
             const q = query(snapshotsRef, where('metadata.type', '==', type));
             const querySnapshot = await getDocs(q);
+            assertCurrent();
             
             const batch = writeBatch(db);
             let count = 0;
 
             for (const docSnap of querySnapshot.docs) {
+                assertCurrent();
                 const data = docSnap.data();
                 
                 // 🛡️ Ignorar protegidos
@@ -1431,12 +1499,13 @@ class FirebaseService {
 
                 // Borrar de Storage si es externo
                 if (data.isExternal) {
-                    const storageRef = ref(storage, `users/${auth.currentUser.uid}/snapshots/${docSnap.id}.json`);
+                    const storageRef = ref(storage, `users/${identity.expectedUid}/snapshots/${docSnap.id}.json`);
                     try { await deleteObject(storageRef); } catch (e) {}
+                    assertCurrent();
                 }
                 const chunks = Number(data.chunkCount) || 0;
                 for (let i = 0; i < chunks; i++) {
-                    batch.delete(doc(db, 'users', auth.currentUser.uid, 'snapshots', chunkDocId(docSnap.id, i)));
+                    batch.delete(doc(db, 'users', identity.expectedUid, 'snapshots', chunkDocId(docSnap.id, i)));
                 }
 
                 batch.delete(docSnap.ref);
@@ -1444,7 +1513,9 @@ class FirebaseService {
             }
 
             if (count > 0) {
+                assertCurrent();
                 await batch.commit();
+                assertCurrent();
                 console.log(`🗑️ Historial limpio: ${count} snapshots de tipo ${type} eliminados`);
             }
             return count;

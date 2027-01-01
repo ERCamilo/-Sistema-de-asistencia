@@ -14,3 +14,7 @@ if (typeof navigator !== 'undefined' && !navigator.locks) {
         }
     } });
 }
+
+import { claimLocalOwnership } from '../../modules/services/LocalDataOwner.js';
+import {adoptCloudOperationEpoch} from '../../modules/services/CloudOperationRecovery.js';
+beforeEach(()=>{localStorage.clear();adoptCloudOperationEpoch('A',null);claimLocalOwnership('A');});

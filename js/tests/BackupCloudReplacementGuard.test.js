@@ -21,15 +21,15 @@ describe('cloud replacement must invalidate concurrent file backups',()=>{
  });
  afterEach(()=>{db.db.close();stateManager.silentSetState(saved);clearLocalOwnership();bindAuthOwner(undefined);});
  const deps=()=>({fetchFullState:async()=>({settings:{schemaVersion:0},employees:[{id:'new',name:'New',number:'2'}]}),
-  fetchAllAttendance:async()=>({[fresh.key]:fresh}),wipeLocal:async()=>{await db.clear('attendance');return {ok:true,errors:[]};},
-  persistState:async raw=>db.saveState(raw,{clearFirst:true,entityScope:{enabled:false}}),reload:jest.fn(),endWipe:jest.fn()});
+  fetchAllAttendance:async()=>({[fresh.key]:fresh}),wipeLocal:async (_current,cloudDownloadToken)=>{await db.clear('attendance',{cloudDownloadToken});return {ok:true,errors:[]};},
+  persistState:async (raw,replacementGuard,cloudDownloadToken)=>db.saveState(raw,{clearFirst:true,entityScope:{enabled:false},replacementGuard,cloudDownloadToken}),reload:jest.fn(),endWipe:jest.fn()});
  test('other tab with old memory, and tab loading mid-wipe, cannot mix new durable attendance',async()=>{
   const a=independentOwner(), oldGuard=a.captureBackupDatasetGeneration();
   const d=deps();let during, newlyBound;
   const realWipe=d.wipeLocal;
-  d.wipeLocal=async()=>{
+  d.wipeLocal=async(...args)=>{
    during=oldGuard(); newlyBound=independentOwner().captureBackupDatasetGeneration()();
-   return realWipe();
+   return realWipe(...args);
   };
   expect(await replaceLocalWithCloud(d)).toMatchObject({ok:true});
   expect(during).toBe(false);expect(newlyBound).toBe(false);
@@ -72,10 +72,10 @@ describe('replacement fence ownership and recovery across tabs',()=>{
  beforeEach(()=>{
   localStorage.clear();claimLocalOwnership('A');bindAuthOwner(()=> 'A');resumeForOwner('A');
   originalLocks=Object.getOwnPropertyDescriptor(navigator,'locks');
-  let locked=false;
+  const locked=new Set();
   Object.defineProperty(navigator,'locks',{configurable:true,value:{request:async(name,opts,fn)=>{
-   if(locked)return fn(null);
-   locked=true;try{return await fn({name,mode:'exclusive'});}finally{locked=false;}
+   if(locked.has(name))return fn(null);
+   locked.add(name);try{return await fn({name,mode:'exclusive'});}finally{locked.delete(name);}
   }}});
  });
  afterEach(()=>{
