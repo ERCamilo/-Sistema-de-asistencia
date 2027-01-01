@@ -104,7 +104,7 @@ export async function captureDurablePrimaryGenerationBinding({admission,token,db
         const binding=Object.freeze({verified:true,ownerUid:identity.ownerUid,ownerRevision:identity.ownerRevision,
             datasetRevision:identity.datasetRevision,generation:'legacy',activeKind:'legacy',
             receiptDigest:first.sourceProof.bindingDigest,controlHash:null,controlRevision:null,controlCount:null});
-        handles.set(binding,{admission,token,revision:first.sealedRevision});
+        handles.set(binding,{admission,token,revision:first.sealedRevision,fingerprint});
         return Object.freeze({ok:true,binding});
     }catch(error){return blocked(!current()?'primary-binding-context-changed':error?.code||'primary-binding-unavailable');}
 }
@@ -114,4 +114,12 @@ export function isDurablePrimaryGenerationBindingCurrent(binding,admission,token
     return !!entry&&entry.admission===admission&&entry.token===token&&
         ownsPrimaryDeviceAdmissionToken(admission,token)&&
         confirmedCloudDownloadRevision(binding.datasetRevision)===entry.revision;
+}
+
+// A queue row and its durable receipt can be read in one local transaction.
+// Verify that receipt against the actual record checked by this minted binding.
+export function matchesDurablePrimaryGenerationReceipt(binding,receipt,admission,token){
+    try{return isDurablePrimaryGenerationBindingCurrent(binding,admission,token)&&
+        JSON.stringify(receipt)===handles.get(binding).fingerprint;}
+    catch(_){return false;}
 }
