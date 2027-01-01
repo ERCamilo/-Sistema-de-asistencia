@@ -6,6 +6,8 @@
  */
 import {capturePrimarySourceFromServer} from './PrimarySourceServerCapture.js';
 import {projectPrimarySource} from './PrimarySourceProjection.js';
+import {readAndProjectVersionedPrimarySourceFromServer} from './PrimaryVersionedSourceServerRead.js';
+import {createVersionedSourceProof} from './PrimaryVersionedSourceProof.js';
 import {isVerifiedLegacyControlEvidence} from './PrimaryGenerationControl.js';
 import {dedupKeyForRecord} from './RecordKey.js';
 import {Employee} from '../features/employees/Employee.js';
@@ -14,6 +16,7 @@ import {Leader} from '../features/employees/Leader.js';
 import {Attendance} from '../features/attendance/Attendance.js';
 import {slugify} from '../utils/Helpers.js';
 const handles=new WeakMap();
+const versionedHandles=new WeakMap();
 const fail=code=>Object.assign(Error('Primary coherent source: '+code),{code});
 const valid=value=>typeof value==='string'&&value.length>0;
 const segment=value=>typeof value==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(value);
@@ -139,6 +142,55 @@ export function readCoherentPrimaryPlan(handle,identity,{consume=false}={}){
     if(!entry||entry.owner.ownerUid!==identity?.ownerUid||entry.owner.revision!==identity?.revision||
         !entry.stillCurrent())throw fail('primary-source-context-changed');
     if(consume)handles.delete(handle);
+    return entry;
+}
+// Separate v3 capture capability. The legacy reader cannot consume it;
+// no existing local commit path can use it without explicit integration.
+export async function captureVersionedCoherentPrimaryPlan({projectId,identity,getUser,isIdentityCurrent,isReadCurrent,fetcher,readLimits={}}={}){
+    const owner=Object.freeze({ownerUid:identity?.ownerUid,revision:identity?.revision});
+    const allowed=['timeoutMs','overallTimeoutMs','maxWireBytes','maxWireChunks','pageSize','maxPages','maxDocuments','maxReceipts','batchSize'];
+    if(!segment(projectId)||!segment(owner.ownerUid)||!valid(owner.revision)||typeof getUser!=='function'||
+        typeof isIdentityCurrent!=='function'||typeof isReadCurrent!=='function'||!map(readLimits)||
+        Reflect.ownKeys(readLimits).some(key=>typeof key!=='string'||!allowed.includes(key)||
+            !Object.getOwnPropertyDescriptor(readLimits,key)?.enumerable||!own(Object.getOwnPropertyDescriptor(readLimits,key),'value')))
+        throw fail('primary-versioned-context-changed');
+    const limits=Object.freeze({...readLimits});let original;
+    try{original=getUser();}catch(_){throw fail('primary-versioned-context-changed');}
+    let revoked=false;
+    const current=()=>{
+        try{if(!original||original.uid!==owner.ownerUid||getUser()!==original||isIdentityCurrent(owner)!==true)revoked=true;}
+        catch(_){revoked=true;}
+        return !revoked;
+    };
+    const readCurrent=()=>{
+        try{if(!current()||isReadCurrent(owner)!==true)revoked=true;}catch(_){revoked=true;}
+        return !revoked;
+    };
+    if(!readCurrent())throw fail('primary-versioned-context-changed');
+    const cache=catalogCache(owner.ownerUid);
+    const projected=await readAndProjectVersionedPrimarySourceFromServer({...limits,projectId,uid:owner.ownerUid,getUser,isCurrent:readCurrent,
+        ...(fetcher?{fetcher}:{})});
+    if(!readCurrent())throw fail('primary-versioned-context-changed');
+    const {key:_app,...settings}=projected.records.settings[0];
+    const prepared={employees:projected.records.employees,positions:projected.records.positions,leaders:projected.records.leaders,
+        attendance:Object.fromEntries(projected.records.attendance.map(row=>[row.key,row])),settings};
+    const content=deepFreeze({prepared,catalog:projected.catalog,tombstoneIds:projected.tombstoneIds,mirrorEntityShadows:projected.mirrorEntityShadows});
+    const proof=await createVersionedSourceProof({source:projected.source,plan:content,cacheText:cacheText(cache),uid:owner.ownerUid});
+    if(!readCurrent()||!sameLogical(cache,catalogCache(owner.ownerUid)))throw fail('primary-versioned-context-changed');
+    const plan=deepFreeze({...content,proof,cache,writeAuthorized:false,adoptionAuthorized:false});
+    const handle=Object.freeze({});
+    const stillCurrent=()=>{
+        try{if(!sameLogical(cache,catalogCache(owner.ownerUid)))revoked=true;}catch(_){revoked=true;}
+        return current();
+    };
+    versionedHandles.set(handle,Object.freeze({owner,plan,stillCurrent}));
+    return handle;
+}
+export function readVersionedCoherentPrimaryPlan(handle,identity,{consume=false}={}){
+    const entry=versionedHandles.get(handle);
+    if(!entry||entry.owner.ownerUid!==identity?.ownerUid||entry.owner.revision!==identity?.revision||
+        !entry.stillCurrent())throw fail('primary-versioned-context-changed');
+    if(consume)versionedHandles.delete(handle);
     return entry;
 }
 function sameLogical(a,b,depth=0){
