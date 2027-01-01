@@ -34,7 +34,7 @@ import {
     endLocalDataWipe,
     purgeAllPendingCloudWrites
 } from './PersistenceService.js';
-import { announceDatasetReplaced, isLocalWipeGenerationStale, readDatasetReplacement, isCloudDownloadFenced, cloudDownloadFenceMatches, isCloudDownloadStale, confirmedCloudDownloadRevision, getPrimaryCommitStartupHold, retainAtomicDownloadFence, setPrimaryCommitStartupHold } from './CrossTabDatasetGuard.js';
+import { announceDatasetReplaced, isLocalWipeGenerationStale, readDatasetReplacement, isCloudDownloadFenced, cloudDownloadFenceMatches, isCloudDownloadStale, confirmedCloudDownloadRevision, getPrimaryCommitStartupHold, retainAtomicDownloadFence, setPrimaryCommitStartupHold, retainPrimaryPreparationFence } from './CrossTabDatasetGuard.js';
 import { getLocalOwnerUid, getLocalOwnerRevision } from './LocalDataOwner.js';
 import { pauseCloudUpload, isDownloadPaused } from './SyncPauseService.js';
 import FirebaseService from './FirebaseService.js';
@@ -48,7 +48,7 @@ import { sanitizeExportConfig } from './ExportConfigSanitizer.js';
 import { mergeBackupAttendance } from './UnifiedBackupBuilder.js';
 import { captureEntityProjectScope } from '../features/projects/EntityProjectScope.js';
 import { primaryCloudIdentitiesAreDistinct } from './PrimaryCloudIdentity.js';
-import { captureLocalCloudDownload, commitLocalCloudDownload, verifyLocalCloudCommit, sealLocalCloudCommit, preflightCoherentLocalCloudDownload, confirmCoherentCloudPublication } from './PrimaryCloudLocalCommit.js';
+import { captureLocalCloudDownload, commitLocalCloudDownload, verifyLocalCloudCommit, sealLocalCloudCommit, preflightCoherentLocalCloudDownload, confirmCoherentCloudPublication, createPrimaryPreparationProof, verifyUncommittedPrimaryPreparation, matchesPrimaryPreparationGeneration, matchesPrimaryCancelledGeneration } from './PrimaryCloudLocalCommit.js';
 
 import {captureCoherentPrimaryPlan} from './PrimaryCoherentSourcePlan.js';
 import {auth} from '../data/firebase.js';
@@ -169,7 +169,10 @@ async function withDatasetOperationLock(deps,operation,{ requireOwner = false, a
             }
             let admission=null;
             if(preservePendingLocal){
-                admission=(deps.captureAdmission??captureAtomicDownloadAdmission)();
+                const fenced=isCloudDownloadFenced(context.marker)&&cloudDownloadFenceMatches(context.marker,context);
+                const bound=fenced?JSON.parse(context.marker).downloadContext:null;
+                const allowUnloadedRecovery=bound?.sourceRequired===true&&typeof bound.localCommitId==='string'&&!!bound.localCommitId;
+                admission=(deps.captureAdmission??captureAtomicDownloadAdmission)({allowUnloadedRecovery});
                 if(typeof admission!=='function'||!admission())return {ok:false,reason:'primary-local-pending'};
             }
             entered=true;
@@ -299,6 +302,18 @@ async function _replaceLocalWithCloud(deps, context, atomic=null) {
                 // recovered, never a legacy partial wipe or a different owner.
                 if(typeof bound?.localCommitId!=='string'||!bound.localCommitId)
                     return {ok:false,reason:'local-download-recovery-required'};
+                const noCommit=await verifyUncommittedPrimaryPreparation({db:localDB,identity:ownerIdentity,
+                    token:context.marker,isCurrent:()=>admission()&&atomicContextCurrent(),sourceRoot});
+                if(noCommit.verified&&admission()&&atomicContextCurrent()){
+                    const cancelled=cancelAtomicPreparation(context.marker,noCommit.proof);
+                    if(!cancelled)return {ok:false,reason:'local-download-recovery-required',committed:false};
+                    // A fresh boot will verify the predecessor receipt (if
+                    // any) against the restored operation binding. Never tell
+                    // the user a download completed when only a no-op ended.
+                    setPrimaryCommitStartupHold({blocked:true,reason:'primary-preparation-cancelled-reload',localCommitId:bound.localCommitId});
+                    reload();
+                    return {ok:false,reason:'primary-preparation-cancelled',committed:false};
+                }
                 return finishAtomicReceipt(context.marker,bound);
             }
             localPlan=await captureLocalCloudDownload({db:localDB,identity:ownerIdentity,
@@ -385,8 +400,15 @@ async function _replaceLocalWithCloud(deps, context, atomic=null) {
         let localCommitId;
         try{localCommitId=(deps.makeLocalCommitId??(()=>globalThis.crypto.randomUUID()))();}catch(_){}
         if(typeof localCommitId!=='string'||!localCommitId)return {ok:false,reason:'dataset-marker-failed'};
+        let preparationProof;
+        try{
+            preparationProof=await createPrimaryPreparationProof({plan:localPlan,localCommitId,previousToken:context.marker,
+                isCurrent:()=>admission()&&atomicContextCurrent(),sourceRoot});
+        }catch(error){return {ok:false,reason:error?.code||'primary-preparation-proof-unavailable',committed:false};}
+        if(!admission()||!atomicContextCurrent())return {ok:false,reason:'primary-local-pending',committed:false};
         let token;
-        const downloadContext={uid:context.auth.expectedUid,owner:context.owner,revision:context.ownerRevision,localCommitId,sourceRequired:true};
+        const downloadContext={uid:context.auth.expectedUid,owner:context.owner,revision:context.ownerRevision,
+            localCommitId,sourceRequired:true,preparationDigest:preparationProof.digest};
         if(!announceDatasetReplaced('cloud-download-preparing',{expectedReplacementToken:context.marker,downloadContext,onPublished:v=>{token=v;}}))
             return {ok:false,reason:'dataset-marker-failed'};
         const current=()=>admission()&&atomicContextCurrent(token);
@@ -403,7 +425,7 @@ async function _replaceLocalWithCloud(deps, context, atomic=null) {
             if(atomicContextCurrent(token)){
                 // Rollback is proven; cancel preparation without changing the
                 // cloud download revision. Do not discard any late intent.
-                if(!announceDatasetReplaced('cloud-download-cancelled',{expectedReplacementToken:token}))
+                if(!cancelAtomicPreparation(token,preparationProof))
                     return {ok:false,reason:'local-download-recovery-required',committed:false};
             }
             return {ok:false,reason:outcome.reason,committed:false};
@@ -411,6 +433,18 @@ async function _replaceLocalWithCloud(deps, context, atomic=null) {
         // A committed or uncertain transaction must keep its receipt/fence.
         if(!outcome.ok||!current())return {ok:false,reason:'local-download-recovery-required',committed:outcome.committed};
         return finishAtomicReceipt(token,downloadContext,outcome.receipt);
+    }
+
+    function cancelAtomicPreparation(token,proof){
+        if(!atomicContextCurrent(token)||!matchesPrimaryPreparationGeneration(token,proof))return false;
+        let published;
+        const announced=announceDatasetReplaced('cloud-download-cancelled',{expectedReplacementToken:token,onPublished:value=>{published=value;}});
+        if(announced&&atomicOwnerCurrent()&&matchesPrimaryCancelledGeneration(published,proof))return true;
+        if(atomicOwnerCurrent()){
+            setPrimaryCommitStartupHold({blocked:true,reason:'primary-receipt-pending',localCommitId:proof.localCommitId});
+            retainPrimaryPreparationFence(token);
+        }
+        return false;
     }
 
     async function finishAtomicReceipt(initialToken,downloadContext,expectedReceipt=null){

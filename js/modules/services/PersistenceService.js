@@ -1151,14 +1151,14 @@ export function beginDataOperation({preservePending=false} = {}) {
 /** Admission only: absence of a durable queue is insufficient while a local
  * save or legacy/trailing intent is still in memory. The caller must also
  * hold the dataset lock and compare the actual IndexedDB baseline. */
-export function captureAtomicDownloadAdmission(){
+export function captureAtomicDownloadAdmission({allowUnloadedRecovery=false}={}){
     const sequence=_primarySaveSequence;
     const enqueueCurrent=MainSyncStore.captureEnqueueQuiescence?.();
     const storageCurrent=indexedDBService.capturePrimaryWriteQuiescence?.();
     if(typeof enqueueCurrent!=='function'||typeof storageCurrent!=='function')return null;
     const quiet=()=>{
         try{
-            return enqueueCurrent()&&storageCurrent()&&state.isDataLoaded&&state.useIndexedDB&&!isDatasetMutationIsolationInProgress()&&
+            return enqueueCurrent()&&storageCurrent()&&(allowUnloadedRecovery===true||state.isDataLoaded)&&state.useIndexedDB&&!isDatasetMutationIsolationInProgress()&&
                 !_localDataWipeInProgress&&!_saveDebounceTimer&&!_deferredSuspendedSaveOptions&&
                 !_activePrimarySaves&&!_activePrimaryLocalWrites&&!_activePrimaryEnqueues&&
                 !syncFirebaseMirrorDebounced.hasPendingWork()&&

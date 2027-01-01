@@ -1,6 +1,15 @@
 {
-  "version": "1.7.272",
+  "version": "1.7.274",
   "changelog": [
+    {
+      "version": "1.7.274",
+      "date": "2027-01-01",
+      "title": "Recuperación interna de preparación interrumpida",
+      "items": [
+        "La ruta interna puede cerrar una preparación interrumpida antes del guardado cuando comprueba que los datos locales, las colas y la confirmación anterior siguen exactamente iguales. Si no puede demostrarlo, conserva la protección y no anuncia una descarga exitosa.",
+        "El candidato sigue sin habilitarse en producción; no modifica cálculos financieros ni reglas de Firebase."
+      ]
+    },
     {
       "version": "1.7.272",
       "date": "2027-01-01",
@@ -906,16 +915,6 @@
         "Acerca y aleja la foto con dos dedos, la rueda o los botones; al elegir un dato la foto se enfoca sola y queda fija mientras revisas el formulario.",
         "Reescanear lee siempre la foto original, nunca la miniatura, muestra «Leyendo…» y te dice qué datos cambiaron.",
         "El lector recibe la foto más grande y nítida para leer mejor montos y totales."
-      ]
-    },
-    {
-      "version": "1.7.121",
-      "date": "2026-11-01",
-      "title": "Caja chica renovada y lecturas más fieles",
-      "items": [
-        "Prueba la pantalla nueva de Caja chica desde Ajustes → Pruebas: saldo y botón de foto arriba, gastos en tarjetas con su estado y el editor de la factura junto a la foto.",
-        "Marca tú mismo dónde está cada dato en la foto, y descarga o comparte la foto de la factura.",
-        "Las fotos tomadas con la cámara llegan al lector de facturas con su tipo de archivo correcto, para que lea mejor."
       ]
     }
   ]

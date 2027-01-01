@@ -93,6 +93,24 @@ export function retainAtomicDownloadFence(raw,storage=globalThis.localStorage,ex
     }catch(_){return false;}
 }
 
+// A failed no-op cancellation may leave the preparing marker unreadable.
+// Restore only the exact proven preparation while its original physical
+// generation is still present; never replace a valid competing marker.
+export function retainPrimaryPreparationFence(raw,storage){
+    try{
+        storage=storage??globalThis.localStorage;
+        const info=parse(raw),bound=info?.downloadContext;
+        if(!isCloudDownloadFenced(raw)||info.reason!=='cloud-download-preparing'||info.downloadRecovering===true||
+            bound?.sourceRequired!==true||!bound.localCommitId||!/^[a-f0-9]{64}$/.test(bound.preparationDigest||'')||
+            storage.getItem(CLOUD_DOWNLOAD_REVISION_KEY)!==(info.cloudDownloadRevision??null))return false;
+        const current=storage.getItem(DATASET_REPLACED_LS_KEY);
+        if(current===raw)return true;
+        if(hasValidReplacementToken(current))return false;
+        storage.setItem(DATASET_REPLACED_LS_KEY,raw);
+        return storage.getItem(DATASET_REPLACED_LS_KEY)===raw;
+    }catch(_){return false;}
+}
+
 // Startup may discover a durable local commit receipt even when localStorage
 // lost its marker. Block implicit writes until the receipt is reviewed.
 let primaryCommitStartupHold=null;

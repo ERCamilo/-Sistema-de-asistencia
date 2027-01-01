@@ -488,3 +488,145 @@ test.each(['settings-only','leader-only','position-only'])('a source with no emp
     expect(await db.get('settings','app')).toEqual({key:'app',businessName:'Anterior'});
     expect(await db.get('settings',PRIMARY_CLOUD_COMMIT_RECEIPT_KEY)).toBeFalsy();
 });
+
+async function interruptPreparingPublication(d,run=replaceLocalWithCloudAtomic){
+    const native=Storage.prototype.setItem;let captured;
+    const interruption=jest.spyOn(Storage.prototype,'setItem').mockImplementation(function(key,value){
+        if(key===DATASET_REPLACED_LS_KEY&&JSON.parse(value).reason==='cloud-download-preparing'){
+            captured=value;native.call(this,key,value);throw Error('fictional crash after durable marker before local transaction');
+        }
+        return native.call(this,key,value);
+    });
+    try{expect(await run(d)).toMatchObject({ok:false,reason:'dataset-marker-failed'});}
+    finally{interruption.mockRestore();}
+    // A JavaScript exception allows the live page to undo the marker. Model
+    // abrupt browser termination before that catch runs: retain the exact
+    // actual preparation marker captured from the operation instead.
+    expect(captured).toBeTruthy();localStorage.setItem(DATASET_REPLACED_LS_KEY,captured);
+    expect(JSON.parse(readDatasetReplacement()).reason).toBe('cloud-download-preparing');
+}
+test('cold retry can cancel a provably uncommitted preparation without reading Firebase or overwriting local data',async()=>{
+    await interruptPreparingPublication(deps());
+    expect(await db.get('settings',PRIMARY_CLOUD_COMMIT_RECEIPT_KEY)).toBeFalsy();
+    // Startup has not hydrated primary application state while the fence is active.
+    stateManager.silentSetState({isDataLoaded:false,useIndexedDB:true});
+    const retry=deps();
+    expect(await replaceLocalWithCloudAtomic(retry)).toMatchObject({ok:false,reason:'primary-preparation-cancelled',committed:false});
+    expect(retry.sourceFetcher).not.toHaveBeenCalled();expect(retry.reload).toHaveBeenCalledTimes(1);
+    expect(isCloudDownloadFenced()).toBe(false);
+    expect(JSON.parse(readDatasetReplacement()).reason).toBe('cloud-download-cancelled');
+    expect(await db.get('attendance',old.key)).toMatchObject(old);
+    expect(await db.get('employees','old')).toMatchObject({name:'Anterior'});
+    expect(await db.get('settings','other-setting')).toEqual({key:'other-setting',value:123});
+    expect(await db.get('pettyCashMovements','cash')).toMatchObject({amount:12});
+});
+test('a later interrupted preparation preserves the earlier published receipt and generation',async()=>{
+    expect(await replaceLocalWithCloudAtomic(deps())).toEqual({ok:true,committed:true});
+    const earlier=await db.get('settings',PRIMARY_CLOUD_COMMIT_RECEIPT_KEY),previous=JSON.parse(readDatasetReplacement());
+    // The prior successful publication rotates the boot generation. Load
+    // fresh modules like a new page, rather than letting a stale page write.
+    await jest.isolateModulesAsync(async()=>{
+        const {replaceLocalWithCloudAtomic:run}=await import('../modules/services/DataOps.js');
+        const {stateManager:freshState}=await import('../modules/core/AppState.js');
+        const {claimLocalOwnership:claim}=await import('../modules/services/LocalDataOwner.js');
+        const {bindAuthOwner:bind,resumeForOwner:resume}=await import('../modules/services/OutboxOwner.js');
+        const {auth:freshAuth}=await import('../modules/data/firebase.js');
+        freshAuth.currentUser={uid:'A',getIdToken:async()=> 'fictional-token'};
+        claim('A');bind(()=> 'A');resume('A');
+        freshState.silentSetState({isDataLoaded:true,useIndexedDB:true,employees:[{id:'old'}],attendance:{[fresh.key]:fresh},settings:{schemaVersion:0}});
+        const second=deps();second.makeLocalCommitId=()=> 'fixture-next-atomic-route';
+        await interruptPreparingPublication(second,run);
+        const retry=deps();
+        expect(await run(retry)).toMatchObject({ok:false,reason:'primary-preparation-cancelled',committed:false});
+        const marker=JSON.parse(readDatasetReplacement());
+        expect(marker.atomicCommitId).toBe(previous.atomicCommitId);
+        expect(marker.cloudDownloadRevision).toBe(previous.cloudDownloadRevision);
+        expect(await db.get('settings',PRIMARY_CLOUD_COMMIT_RECEIPT_KEY)).toEqual(earlier);
+        expect(retry.sourceFetcher).not.toHaveBeenCalled();expect(retry.reload).toHaveBeenCalledTimes(1);
+        expect(await db.get('attendance',fresh.key)).toMatchObject(fresh);
+        const {inspectPrimaryCommitStartup:inspect}=await import('../modules/services/PrimaryReceiptStartup.js');
+        const review=await inspect({readReceipt:()=>db.get('settings',PRIMARY_CLOUD_COMMIT_RECEIPT_KEY)});
+        expect(review).toMatchObject({blocked:false,state:'ready'});
+    });
+});
+test('a changed local row after interrupted preparation is not certified as a no-op',async()=>{
+    await interruptPreparingPublication(deps());
+    await new Promise((resolve,reject)=>{
+        const tx=db.db.transaction(['attendance'],'readwrite');
+        tx.objectStore('attendance').put({...old,hoursWorked:9});
+        tx.oncomplete=resolve;tx.onabort=reject;
+    });
+    const before=readDatasetReplacement(),retry=deps();
+    expect(await replaceLocalWithCloudAtomic(retry)).toMatchObject({ok:false,reason:'local-download-recovery-required'});
+    expect(retry.sourceFetcher).not.toHaveBeenCalled();expect(retry.reload).not.toHaveBeenCalled();
+    expect(readDatasetReplacement()).toBe(before);
+    expect(await db.get('attendance',old.key)).toMatchObject({hoursWorked:9});
+});
+test('a durable pending queue added after preparation is preserved and the fence is held',async()=>{
+    await interruptPreparingPublication(deps());
+    await new Promise((resolve,reject)=>{
+        const tx=db.db.transaction(['mainSyncOutbox'],'readwrite');
+        tx.objectStore('mainSyncOutbox').add({kind:'daily',status:'pending',payload:{keep:'fictional'}});
+        tx.oncomplete=resolve;tx.onabort=reject;
+    });
+    const before=readDatasetReplacement(),retry=deps(),pending=await db.getAll('mainSyncOutbox');
+    expect(await replaceLocalWithCloudAtomic(retry)).toMatchObject({ok:false,reason:'local-download-recovery-required'});
+    expect(readDatasetReplacement()).toBe(before);expect(await db.getAll('mainSyncOutbox')).toEqual(pending);
+    expect(retry.reload).not.toHaveBeenCalled();expect(retry.sourceFetcher).not.toHaveBeenCalled();
+});
+test('an older preparation without explicit original baseline evidence remains protected',async()=>{
+    await interruptPreparingPublication(deps());
+    const marker=JSON.parse(readDatasetReplacement());
+    delete marker.downloadContext.preparationDigest;
+    localStorage.setItem(DATASET_REPLACED_LS_KEY,JSON.stringify(marker));
+    const retry=deps(),before=readDatasetReplacement();
+    expect(await replaceLocalWithCloudAtomic(retry)).toMatchObject({ok:false,reason:'local-download-recovery-required'});
+    expect(readDatasetReplacement()).toBe(before);expect(retry.reload).not.toHaveBeenCalled();
+});
+
+test('if the cancellation marker is not stored exactly, retain the proven original fence',async()=>{
+    await interruptPreparingPublication(deps());
+    const before=readDatasetReplacement(),native=Storage.prototype.setItem;
+    const retry=deps(),interruption=jest.spyOn(Storage.prototype,'setItem').mockImplementation(function(key,value){
+        if(key===DATASET_REPLACED_LS_KEY&&JSON.parse(value).reason==='cloud-download-cancelled'){
+            native.call(this,key,'');return;
+        }
+        return native.call(this,key,value);
+    });
+    try{expect(await replaceLocalWithCloudAtomic(retry)).toMatchObject({ok:false,reason:'local-download-recovery-required',committed:false});}
+    finally{interruption.mockRestore();}
+    expect(readDatasetReplacement()).toBe(before);expect(retry.reload).not.toHaveBeenCalled();
+    expect(await db.get('attendance',old.key)).toMatchObject(old);
+});
+test('a valid competing marker during no-op cancellation is never overwritten',async()=>{
+    await interruptPreparingPublication(deps());
+    const competing=JSON.stringify({tab:'fictional-other-tab',at:1,nonce:'fictional-other',reason:'full-replace',atomicCommitId:'other-operation'});
+    const native=Storage.prototype.setItem,retry=deps();
+    const interference=jest.spyOn(Storage.prototype,'setItem').mockImplementation(function(key,value){
+        if(key===DATASET_REPLACED_LS_KEY&&JSON.parse(value).reason==='cloud-download-cancelled'){
+            native.call(this,key,competing);return;
+        }
+        return native.call(this,key,value);
+    });
+    try{expect(await replaceLocalWithCloudAtomic(retry)).toMatchObject({ok:false,reason:'local-download-recovery-required',committed:false});}
+    finally{interference.mockRestore();}
+    expect(readDatasetReplacement()).toBe(competing);expect(retry.reload).not.toHaveBeenCalled();
+    expect(await db.get('attendance',old.key)).toMatchObject(old);
+});
+test('a tampered preparation digest cannot authorize a no-op',async()=>{
+    await interruptPreparingPublication(deps());
+    const marker=JSON.parse(readDatasetReplacement());marker.downloadContext.preparationDigest='a'.repeat(64);
+    localStorage.setItem(DATASET_REPLACED_LS_KEY,JSON.stringify(marker));
+    const before=readDatasetReplacement(),retry=deps();
+    expect(await replaceLocalWithCloudAtomic(retry)).toMatchObject({ok:false,reason:'local-download-recovery-required'});
+    expect(readDatasetReplacement()).toBe(before);expect(retry.reload).not.toHaveBeenCalled();
+});
+test('a committed receipt can resume after a cold start without pretending it was a no-op',async()=>{
+    await interruptGeneration(deps());
+    stateManager.silentSetState({isDataLoaded:false,useIndexedDB:true});
+    const retry=deps();
+    expect(await replaceLocalWithCloudAtomic(retry)).toEqual({ok:true,committed:true});
+    expect(retry.sourceFetcher).not.toHaveBeenCalled();expect(retry.reload).toHaveBeenCalledTimes(1);
+    expect(await db.get('attendance',fresh.key)).toMatchObject(fresh);
+    expect(await db.get('settings',PRIMARY_CLOUD_COMMIT_RECEIPT_KEY)).toMatchObject({status:'published'});
+});
