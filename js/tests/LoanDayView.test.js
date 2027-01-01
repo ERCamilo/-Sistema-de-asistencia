@@ -241,5 +241,91 @@ describe('Endgame Ronda 1 — TDD (Rojo -> Fix -> Verde)', () => {
         expect(html).toContain('lp-day is-open is-refinanced');
         expect(html).toContain('lp-day__cell--emps');
     });
+
+    test('la tarjeta del día muestra «Voz» / «Creado», badge «↻ Refi» sutil, interés limpio y tooltip completo', () => {
+        const voiceItem = makeItem({
+            id: 'v1',
+            empId: 'e34',
+            name: 'Andres Sanchez',
+            number: '034',
+            principal: 5000,
+            interestRate: 30,
+            startDate: '2026-12-01',
+            refiAmount: 250
+        });
+        voiceItem.concept = 'voice - el 16/11/2026 a las 15:06';
+        voiceItem.loan.concept = 'voice - el 16/11/2026 a las 15:06';
+        voiceItem.loan.refinancings = [{ id: 'r1', date: '2026-12-04', interestAmount: 250 }];
+        voiceItem.loan.edits = [
+            { id: 'ed1', at: Date.parse('2026-12-29T12:00:00Z') },
+            { id: 'ed2', at: Date.parse('2026-12-29T13:00:00Z'), voided: true }
+        ];
+        voiceItem.loan.updatedAt = Date.parse('2026-12-29T12:00:00Z');
+
+        const html = PortfolioDayList([voiceItem], {
+            openDays: { '2026-12-01': true },
+            excludeRefinanced: false,
+            now: Date.parse('2026-12-31T12:00:00Z')
+        });
+        document.body.innerHTML = html;
+        const row = document.querySelector('.lp-day__body .lp-emp');
+        expect(row).not.toBeNull();
+        expect(row.classList.contains('is-refinanced')).toBe(true);
+
+        const sub = row.querySelector('.lp-who2 small').textContent.replace(/\s+/g, ' ').trim();
+        expect(sub).toContain('Voz');
+        expect(sub).toContain('Creado 16/11/2026');
+        expect(sub).toContain('↻ Refi');
+        expect(sub).not.toContain('voice - el');
+        expect(sub).not.toContain('04/12/2026');
+
+        const balSub = row.querySelector('.lp-bal small').textContent.trim();
+        expect(balSub).toBe('+ $1,750.00 int.');
+        expect(balSub).not.toContain('29/12/2026');
+
+        const tip = row.getAttribute('title');
+        expect(tip).toContain('Modo de creación: Voz');
+        expect(tip).toContain('Fecha de creación: 16/11/2026');
+        expect(tip).toContain('Fecha del préstamo: 01/12/2026');
+        expect(tip).toContain('Monto prestado (capital): $5,000.00');
+        expect(tip).toContain('Interés: $1,750.00');
+        expect(tip).toContain('Total a devolver/pagar: $6,750.00');
+        expect(tip).toContain('Refinanciado: 04/12/2026');
+        expect(tip).toContain('Última modificación:');
+        expect(tip).toContain('Modificaciones: 1');
+    });
+
+    test('la tarjeta manual con misma fecha de creación no repite «Creado» y el tooltip dice Manual', () => {
+        const manualItem = makeItem({
+            id: 'mn1',
+            empId: 'e1',
+            name: 'Ana López',
+            number: '005',
+            principal: 1000,
+            interestRate: 10,
+            startDate: '2026-12-03'
+        });
+        manualItem.concept = 'Préstamo';
+        manualItem.loan.concept = 'Préstamo';
+        manualItem.loan.createdAt = Date.parse('2026-12-03T15:00:00Z');
+
+        const html = PortfolioDayList([manualItem], {
+            openDays: { '2026-12-03': true },
+            excludeRefinanced: false,
+            now: Date.parse('2026-12-04T15:00:00Z')
+        });
+        document.body.innerHTML = html;
+        const row = document.querySelector('.lp-day__body .lp-emp');
+        const sub = row.querySelector('.lp-who2 small').textContent.replace(/\s+/g, ' ').trim();
+        expect(sub).not.toContain('Creado');
+        expect(sub).not.toContain('Voz');
+
+        const tip = row.getAttribute('title');
+        expect(tip).toContain('Modo de creación: Manual');
+        expect(tip).toContain('Fecha de creación: 03/12/2026');
+        expect(tip).toContain('Fecha del préstamo: 03/12/2026');
+        expect(tip).toContain('Modificaciones: 0');
+    });
 });
+
 

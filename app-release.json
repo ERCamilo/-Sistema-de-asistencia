@@ -1,6 +1,16 @@
 {
-  "version": "1.7.262",
+  "version": "1.7.263",
   "changelog": [
+    {
+      "version": "1.7.263",
+      "date": "2026-12-31",
+      "title": "Tarjetas de empleados más ligeras en Préstamos",
+      "items": [
+        "Reduce el peso visual de las filas de empleados: número sin caja, barra morada fina de 2 px y marca «↻ Refi» sutil cuando hay refinanciamiento.",
+        "Muestra «Voz» o «Creado dd/mm/aaaa» (cuando la fecha de creación difiere de la fecha del préstamo) en lugar del texto largo de nota de voz, y deja solo el interés a la derecha.",
+        "Amplía el tooltip con modo de creación (Manual/Voz), fecha de creación, fecha del préstamo, capital, interés, total a devolver/pagar, última modificación y cantidad de modificaciones."
+      ]
+    },
     {
       "version": "1.7.262",
       "date": "2026-12-31",
@@ -913,16 +923,6 @@
         "Acerca y aleja la foto con dos dedos, la rueda o los botones; al elegir un dato la foto se enfoca sola y queda fija mientras revisas el formulario.",
         "Reescanear lee siempre la foto original, nunca la miniatura, muestra «Leyendo…» y te dice qué datos cambiaron.",
         "El lector recibe la foto más grande y nítida para leer mejor montos y totales."
-      ]
-    },
-    {
-      "version": "1.7.121",
-      "date": "2026-11-01",
-      "title": "Caja chica renovada y lecturas más fieles",
-      "items": [
-        "Prueba la pantalla nueva de Caja chica desde Ajustes → Pruebas: saldo y botón de foto arriba, gastos en tarjetas con su estado y el editor de la factura junto a la foto.",
-        "Marca tú mismo dónde está cada dato en la foto, y descarga o comparte la foto de la factura.",
-        "Las fotos tomadas con la cámara llegan al lector de facturas con su tipo de archivo correcto, para que lea mejor."
       ]
     }
   ]

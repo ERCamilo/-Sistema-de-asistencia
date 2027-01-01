@@ -281,7 +281,7 @@ describe('Ficha cuenta de préstamos', () => {
         state.loansLedger.selectedEmployeeId = null;
         const body = html();
         const row = body.querySelector('.lp-emp');
-        expect(row.querySelector('.lp-who2 small').textContent).toBe('Creado 25/08/2026 ↻ Refinanciado · 12/09/2026 · 5 préstamos');
+        expect(row.querySelector('.lp-who2 small').textContent).toBe('Creado 25/08/2026 · 5 préstamos ↻ Refi');
         expect(row.querySelector('.lp-refi-badge')).not.toBeNull();
         expect(row.querySelector('.lp-bal b').textContent).toBe('$12,600.00');
         expect(body.querySelector('.lp-vt[aria-selected="true"]').textContent).toBe('Con saldo1');
