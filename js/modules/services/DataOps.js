@@ -33,7 +33,7 @@ import {
     endLocalDataWipe,
     purgeAllPendingCloudWrites
 } from './PersistenceService.js';
-import { announceDatasetReplaced, isLocalWipeGenerationStale, readDatasetReplacement, isCloudDownloadFenced, cloudDownloadFenceMatches, isCloudDownloadStale, confirmedCloudDownloadRevision } from './CrossTabDatasetGuard.js';
+import { announceDatasetReplaced, isLocalWipeGenerationStale, readDatasetReplacement, isCloudDownloadFenced, cloudDownloadFenceMatches, isCloudDownloadStale, confirmedCloudDownloadRevision, getPrimaryCommitStartupHold } from './CrossTabDatasetGuard.js';
 import { getLocalOwnerUid, getLocalOwnerRevision } from './LocalDataOwner.js';
 import { pauseCloudUpload, isDownloadPaused } from './SyncPauseService.js';
 import FirebaseService from './FirebaseService.js';
@@ -47,7 +47,7 @@ import { sanitizeExportConfig } from './ExportConfigSanitizer.js';
 import { mergeBackupAttendance } from './UnifiedBackupBuilder.js';
 import { captureEntityProjectScope } from '../features/projects/EntityProjectScope.js';
 import { primaryCloudIdentitiesAreDistinct } from './PrimaryCloudIdentity.js';
-import { captureLocalCloudDownload, commitLocalCloudDownload, verifyLocalCloudCommit, primaryEmbeddedFinanceMatches } from './PrimaryCloudLocalCommit.js';
+import { captureLocalCloudDownload, commitLocalCloudDownload, verifyLocalCloudCommit, primaryEmbeddedFinanceMatches, sealLocalCloudCommit } from './PrimaryCloudLocalCommit.js';
 
 // Metadata del doc espejo que NUNCA debe filtrarse al state (el flujo viejo
 // hacía Object.assign(state, cloudState) y arrastraba estos campos).
@@ -218,6 +218,7 @@ export async function runSnapshotRestoreOperation(context,snapshotId,operation,{
     }catch(error){return {ok:false,reason:'snapshot-restore-failed',error};}
 }
 export async function replaceLocalWithCloud(deps = {}) {
+    if(getPrimaryCommitStartupHold())return {ok:false,reason:'primary-local-receipt-recovery-required'};
     return withDatasetOperationLock(deps,context=>_replaceLocalWithCloud(deps,context),{requireOwner:true,allowUnclaimedOwner:deps.allowUnclaimedOwner===true,allowDownloadRecovery:true,protectFinancialQueue:true});
 }
 
@@ -420,7 +421,8 @@ async function _replaceLocalWithCloud(deps, context, atomic=null) {
         // Finalize only the verified local operation. The existing marker
         // fences modern local writers. Old-device/server protection is a
         // separate admission requirement before enabling this candidate.
-        if(!finalizeAtomicCloudDownload(token,()=>admission()&&atomicOwnerCurrent()))
+        const seal=await sealLocalCloudCommit({db:localDB,identity:ownerIdentity,cloudDownloadToken:token,isCurrent:current});
+        if(!seal.ok||!current()||!finalizeAtomicCloudDownload(token,()=>admission()&&atomicOwnerCurrent(),seal.receipt))
             return {ok:false,reason:'local-download-recovery-required',committed:true};
         reload();
         return {ok:true,committed:true};

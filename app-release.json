@@ -1,6 +1,15 @@
 {
-  "version": "1.7.270",
+  "version": "1.7.271",
   "changelog": [
+    {
+      "version": "1.7.271",
+      "date": "2027-01-01",
+      "title": "Base de recuperación de restauraciones al iniciar",
+      "items": [
+        "Comprueba el recibo durable de la ruta atómica interna antes de sincronizar, incluso si falta su aviso local. La finalización queda vinculada a la generación verificada y una restauración posterior cancelada conserva la confirmación anterior.",
+        "La ruta de reemplazo atómico sigue sin habilitarse en producción; esta versión es un candidato para revisión."
+      ]
+    },
     {
       "version": "1.7.270",
       "date": "2027-01-01",
@@ -908,14 +917,6 @@
         "Sigue la descarga y la instalación con animaciones y un conteo cuando está disponible.",
         "Al abrir la versión nueva, una confirmación animada te devuelve a tu trabajo.",
         "Los reintentos y la reparación conservan tus datos, fotos y comprobantes."
-      ]
-    },
-    {
-      "version": "1.7.119",
-      "date": "2026-10-30",
-      "title": "La dirección de tu aplicación",
-      "items": [
-        "Consulta la dirección actual y el origen de conexión de SA en Ajustes → General, también desde la app instalada."
       ]
     }
   ]

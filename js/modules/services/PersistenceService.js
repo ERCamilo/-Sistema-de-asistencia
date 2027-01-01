@@ -53,7 +53,9 @@ import { Position } from '../features/employees/Position.js';
 import { Leader } from '../features/employees/Leader.js';
 import { Attendance } from '../features/attendance/Attendance.js';
 import { getDemoSeed, assertSafeToLoadDemoData } from '../data/DemoSeed.js';
-import { announceDatasetReplaced, DATASET_REPLACED_LS_KEY, isLocalWipeGenerationStale, ownsActiveLocalWipe, currentLocalWipeRevision,localStorageKeyForRevision,clearLocalStorageRevision, isCloudDownloadFenced, isCloudDownloadStale, readDatasetReplacement, localStorageFamilyIsEmpty, confirmedCloudDownloadRevision, retainAtomicDownloadFence } from './CrossTabDatasetGuard.js';
+import { isSealedCloudCommitReceipt, PRIMARY_CLOUD_COMMIT_RECEIPT_KEY } from './PrimaryCloudLocalCommit.js';
+import { inspectPrimaryCommitStartup } from './PrimaryReceiptStartup.js';
+import { announceDatasetReplaced, DATASET_REPLACED_LS_KEY, isLocalWipeGenerationStale, ownsActiveLocalWipe, currentLocalWipeRevision,localStorageKeyForRevision,clearLocalStorageRevision, isCloudDownloadFenced, isCloudDownloadStale, readDatasetReplacement, localStorageFamilyIsEmpty, confirmedCloudDownloadRevision, retainAtomicDownloadFence, setPrimaryCommitStartupHold } from './CrossTabDatasetGuard.js';
 
 // ⚡ Debounce de guardado: colapsa llamadas rápidas en un solo guardado
 let _saveDebounceTimer = null;
@@ -132,19 +134,22 @@ export function advanceDatasetEpoch(reason = 'full-replace', { expectedReplaceme
 
 /** Finalizes the candidate atomic local download only after proving the
  * dedicated revision and the exact publication, not merely a missing fence. */
-export function finalizeAtomicCloudDownload(expectedToken,isOwnerCurrent){
+export function finalizeAtomicCloudDownload(expectedToken,isOwnerCurrent,sealedReceipt){
     try{
         const revision=confirmedCloudDownloadRevision(expectedToken);
         if(typeof isOwnerCurrent!=='function'||!isOwnerCurrent()||!revision||
-            JSON.parse(expectedToken).reason!=='cloud-download-in-progress')return false;
+            JSON.parse(expectedToken).reason!=='cloud-download-in-progress'||
+            !isSealedCloudCommitReceipt(sealedReceipt,expectedToken))return false;
         _datasetEpochRef.value+=1;
         let published;
         const announced=announceDatasetReplaced('full-replace',{
             expectedReplacementToken:expectedToken,onPublished:value=>{published=value;}
         });
         if(announced&&published&&isOwnerCurrent()&&
-            confirmedCloudDownloadRevision(published)===revision&&JSON.parse(published).reason==='full-replace'){
+            confirmedCloudDownloadRevision(published)===revision&&JSON.parse(published).reason==='full-replace'&&
+            JSON.parse(published).atomicCommitId===sealedReceipt.localCommitId){
             noteBackupDatasetReplacement(published);
+            setPrimaryCommitStartupHold(null);
             return true;
         }
         if(isOwnerCurrent())retainAtomicDownloadFence(expectedToken);
@@ -1773,7 +1778,10 @@ async function _executeSave(options = {}) {
  * Maneja la migración de LocalStorage a IndexedDB si es necesario.
  */
 export async function loadApplicationData() {
-    if(isCloudDownloadStale()){
+    // This runs before authentication listeners during application startup.
+    // A missing localStorage marker must not hide a durable pending commit.
+    const primaryStartup=await inspectPrimaryCommitStartup({readReceipt:()=>indexedDBService.get('settings',PRIMARY_CLOUD_COMMIT_RECEIPT_KEY)});
+    if(primaryStartup.blocked||isCloudDownloadStale()){
         stateManager.batchSetState(()=>{
             state.isDataLoaded = true;
             state.useIndexedDB = true;
