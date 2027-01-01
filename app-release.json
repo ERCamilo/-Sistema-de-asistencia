@@ -1,6 +1,15 @@
 {
-  "version": "1.7.281",
+  "version": "1.7.282",
   "changelog": [
+    {
+      "version": "1.7.282",
+      "date": "2027-01-01",
+      "title": "Consolidación de asistencia con revisión protegida (interna)",
+      "items": [
+        "La preparación interna valida el alcance de obra y los datos anteriores, conserva las horas y notas más recientes y deja en revisión conflictos o información que no puede mantenerse sin alteración.",
+        "La preparación no realiza escrituras ni activa un nuevo flujo de sincronización."
+      ]
+    },
     {
       "version": "1.7.281",
       "date": "2027-01-01",
@@ -887,19 +896,6 @@
         "El día libre se paga con el factor del líder; el del puesto solo se usa si el líder no define el suyo.",
         "El reporte de días valora feriados, días libres y jornadas repartidas entre dos puestos igual que la nómina.",
         "Al cambiar el líder de un puesto o de un empleado se elige si vale para todo el período abierto o desde una fecha; los días anteriores quedan con el líder anterior."
-      ]
-    },
-    {
-      "version": "1.7.129",
-      "date": "2026-11-08",
-      "title": "Líder y pagador por empleado",
-      "items": [
-        "Cada puesto propone su líder y permite cambiarlo solo para ese empleado.",
-        "Equipo y pagador comparten una fila compacta, con ayuda y controles táctiles.",
-        "Las posiciones de préstamo distinguen el equipo del líder que paga el salario completo.",
-        "La nómina separa el descuento opcional del líder de los salarios, préstamos y ajustes personales.",
-        "Las asistencias conservan sus condiciones y los reportes muestran el reparto sin duplicar pagos.",
-        "Los días y horas de cada puesto se cargan desde el período de la obra, con estado de carga y reintento."
       ]
     }
   ]
