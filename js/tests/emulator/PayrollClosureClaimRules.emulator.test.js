@@ -158,13 +158,16 @@ function pauseAfterClaimRead(device) {
     return { arrived: arrived.promise, release: () => release.resolve() };
 }
 
-// Copia de módulos de `main` (cliente antiguo, sin cerrojo) en un directorio temporal.
+// Baseline immediately before the atomic payroll claim fix (96239300 / 92af98f9).
+// The moving main branch now includes the fix, so pin the historical behavior.
+const HISTORICAL_MAIN = 'b8b032ec8539bd46b9f86035ecf6700ea7e7d25b';
+// Copia del cliente antiguo, sin cerrojo, en un directorio temporal.
 function extractMainModules() {
     try {
         const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sa-main-client-'));
-        const tar = execFileSync('git', ['-C', ROOT, 'archive', 'main', 'js/modules'], { maxBuffer: 64 * 1024 * 1024 });
+        const tar = execFileSync('git', ['-C', ROOT, 'archive', HISTORICAL_MAIN, 'js/modules'], { maxBuffer: 64 * 1024 * 1024 });
         execFileSync('tar', ['-x', '-C', dir], { input: tar });
-        return { dir, modulesRoot: path.join(dir, 'js/modules'), rules: execFileSync('git', ['-C', ROOT, 'show', 'main:firestore.rules']).toString() };
+        return { dir, modulesRoot: path.join(dir, 'js/modules'), rules: execFileSync('git', ['-C', ROOT, 'show', HISTORICAL_MAIN + ':firestore.rules']).toString() };
     } catch (_) {
         return null;
     }
@@ -541,10 +544,10 @@ describeEmulator('firestore.rules M1 en el emulador con el repositorio real', ()
 
     describe('clientes antiguos y orden de despliegue', () => {
         const needsMain = () => {
-            if (!main) throw new Error('No se pudo extraer `main` con git archive: no hay cliente antiguo para probar');
+            if (!main) throw new Error('No se pudo extraer la revisión histórica con git archive: b8b032ec8539bd46b9f86035ecf6700ea7e7d25b');
         };
 
-        test('cliente antiguo (main) con reglas nuevas: no puede promover ni copiar; lo demás sigue igual', async () => {
+        test('cliente antiguo (main histórico) con reglas nuevas: no puede promover ni copiar; lo demás sigue igual', async () => {
             needsMain();
             const old = device(NEW_RULES_PROJECT, { modulesRoot: main.modulesRoot });
             const legacy = legacyClosure();
@@ -572,7 +575,7 @@ describeEmulator('firestore.rules M1 en el emulador con el repositorio real', ()
                 .resolves.toMatchObject({ written: true });
         });
 
-        test('antes de desplegar (reglas de main) el cliente nuevo falla cerrado sin escribir', async () => {
+        test('antes de desplegar (reglas de main histórico) el cliente nuevo falla cerrado sin escribir', async () => {
             needsMain();
             const d = device(OLD_RULES_PROJECT);
             const legacy = legacyClosure();
@@ -608,7 +611,7 @@ describeEmulator('firestore.rules M1 en el emulador con el repositorio real', ()
             expect(await assignments(NEW_RULES_PROJECT, legacy.id)).toHaveLength(1);
         });
 
-        test('defecto previo en las reglas de main: anular un cierre nativo agota el límite de 1000 expresiones', async () => {
+        test('defecto previo en las reglas de main histórico: anular un cierre nativo agota el límite de 1000 expresiones', async () => {
             needsMain();
             const d = device(OLD_RULES_PROJECT);
             const options = {
@@ -627,7 +630,7 @@ describeEmulator('firestore.rules M1 en el emulador con el repositorio real', ()
             await expect(sdk.setDoc(sdk.doc(fixed.firestore, closuresPath, native.id), voided)).resolves.toBeUndefined();
         });
 
-        test('línea base: con reglas y cliente de main la carrera duplica la nómina (por eso hay que desplegar reglas primero)', async () => {
+        test('línea base: con reglas y cliente de main histórico la carrera duplica la nómina (por eso hay que desplegar reglas primero)', async () => {
             needsMain();
             const legacy = legacyClosure();
             await adminSet(OLD_RULES_PROJECT, `${closuresPath}/${legacy.id}`, legacy);
