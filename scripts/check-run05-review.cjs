@@ -314,6 +314,8 @@ async function checkCalendar(page) {
     if (!await page.$(target)) {
         await page.click('.attendance-toolbar [data-cal-action="prev"]');
     }
+    // Month navigation schedules a render; wait for the previous month's day.
+    await page.waitForSelector(target, { visible: true, timeout: 4000 });
     await page.click(target);
     await page.waitForFunction(async expected => {
         const { getDateKey } = await import('/js/modules/utils/DateUtils.js');
@@ -342,8 +344,13 @@ async function checkDetailCalendar(page) {
         const { getDateKey, DateUtils } = await import('/js/modules/utils/DateUtils.js');
         return getDateKey(DateUtils.addDays(window.App.state.selectedDate, -1));
     });
-    const target = '.attendance-detail [data-cv-select-action="selectAttendanceDetailDate"][data-cv-date="' + date + '"]';
-    await page.waitForSelector(target);
+    const calendar = '.attendance-detail [data-detail-calendar-view="full"]';
+    await page.waitForSelector(calendar + ' [data-calendar-display="month"]', { visible: true, timeout: 4000 });
+    const target = calendar + ' [data-cv-select-action="selectAttendanceDetailDate"][data-cv-date="' + date + '"]';
+    if (!await page.$(target)) {
+        await page.click(calendar + ' [data-cv-nav-action="changeAttendanceDetailMonth"][data-cv-delta="-1"]');
+    }
+    await page.waitForSelector(target, { visible: true, timeout: 4000 });
     await page.click(target);
     await page.waitForFunction(async expected => {
         const { getDateKey } = await import('/js/modules/utils/DateUtils.js');
