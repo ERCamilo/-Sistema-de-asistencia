@@ -1,6 +1,14 @@
 {
-  "version": "1.7.263",
+  "version": "1.7.264",
   "changelog": [
+    {
+      "version": "1.7.264",
+      "date": "2027-01-01",
+      "title": "Base de captura coherente de datos principales",
+      "items": [
+        "Prepara y prueba una lectura completa en un mismo instante de los datos principales de la nube, antes de una futura restauración protegida. Es una base técnica inactiva: no cambia guardados, restauraciones ni sincronización de SA."
+      ]
+    },
     {
       "version": "1.7.263",
       "date": "2026-12-31",
@@ -910,16 +918,6 @@
         "Activa la asociación NFC desde Pruebas y abre el lector en el editor de cada empleado.",
         "Elige el webhook de Test, Producción o uno personalizado para consultar y registrar tarjetas.",
         "Revisa empleado, UID y destino antes de guardar; los registros requieren confirmación del webhook y conservan la solicitud al reintentar."
-      ]
-    },
-    {
-      "version": "1.7.116",
-      "date": "2026-10-27",
-      "title": "Retoma tus audios pendientes",
-      "items": [
-        "Consulta el estado y el error de cada envío desde Voz → Grabaciones, y reintenta uno o todos los pendientes.",
-        "Los envíos solicitados sin conexión se retoman en la misma cuenta y obra; los resultados conservan tus ediciones para revisión.",
-        "Los reintentos conservan el identificador de la grabación y evitan envíos simultáneos, también entre pestañas."
       ]
     }
   ]
