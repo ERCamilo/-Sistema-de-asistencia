@@ -1,0 +1,128 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function owner(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+    function mainType(type, id) {
+      return type in ['employees', 'positions', 'leaders', 'attendance'] ||
+        (type == 'data' && id in ['current', 'settings']);
+    }
+    function controlPath(uid) {
+      return /databases/$(database)/documents/users/$(uid)/primaryLabControl/control;
+    }
+    function reservationPath(uid, generation) {
+      return /databases/$(database)/documents/users/$(uid)/primaryLabGenerations/$(generation);
+    }
+    function validId(value, prefix) {
+      return value is string && value.matches(prefix + '[A-Za-z0-9_-]{1,64}');
+    }
+    function shape(c) {
+      return c.keys().hasAll(['active','activeKind','target','operation','phase','kind','revision','hash','count','result']) &&
+        c.keys().hasOnly(['active','activeKind','target','operation','phase','kind','revision','hash','count','result']) &&
+        (c.active == 'legacy' && c.activeKind == 'legacy' ||
+          validId(c.active, 'g-') && c.activeKind in ['replace','erase']) &&
+        (c.target == '' || validId(c.target, 'g-')) &&
+        validId(c.operation,'op-') && c.phase in ['staging','sealed','idle'] &&
+        c.kind in ['replace','erase'] && c.revision is int && c.revision > 0 &&
+        c.hash is string && c.count is int && c.count >= 0 &&
+        c.result in ['','committed','aborted'];
+    }
+    function staging(c) {
+      return shape(c) && c.phase == 'staging' && c.target != '' &&
+        c.active != c.target && c.hash == '' && c.count == 0 && c.result == '';
+    }
+    function reserveAfter(uid, c) {
+      let path = reservationPath(uid, c.target);
+      return !exists(path) && existsAfter(path) &&
+        getAfter(path).data.operation == c.operation &&
+        getAfter(path).data.revision == c.revision;
+    }
+    function sameAttempt(a,b) {
+      return b.revision == a.revision && b.operation == a.operation &&
+        b.kind == a.kind;
+    }
+    function begin(uid,a,b) {
+      return a.phase == 'idle' && staging(b) && b.active == a.active && b.activeKind == a.activeKind &&
+        b.revision == a.revision + 1 && b.operation != a.operation &&
+        reserveAfter(uid,b);
+    }
+    function seal(a,b) {
+      return a.phase == 'staging' && shape(b) && b.phase == 'sealed' &&
+        sameAttempt(a,b) && b.active == a.active && b.activeKind == a.activeKind && b.target == a.target &&
+        b.hash.matches('[a-f0-9]{64}') && b.result == '' &&
+        (b.kind != 'erase' || b.count == 0);
+    }
+    function finish(a,b) {
+      return a.phase == 'sealed' && shape(b) && b.phase == 'idle' &&
+        sameAttempt(a,b) && b.active == a.target && b.activeKind == a.kind && b.target == '' &&
+        b.hash == a.hash && b.count == a.count && b.result == 'committed';
+    }
+    function abort(a,b) {
+      return a.phase in ['staging','sealed'] && shape(b) && b.phase == 'idle' &&
+        sameAttempt(a,b) && b.active == a.active && b.activeKind == a.activeKind && b.target == '' &&
+        b.hash == a.hash && b.count == a.count && b.result == 'aborted';
+    }
+    match /users/{uid}/primaryLabControl/control {
+      allow read: if owner(uid);
+      allow create: if owner(uid) && staging(request.resource.data) &&
+        request.resource.data.active == 'legacy' && request.resource.data.revision == 1 &&
+        reserveAfter(uid,request.resource.data);
+      allow update: if owner(uid) && (
+        begin(uid,resource.data,request.resource.data) ||
+        seal(resource.data,request.resource.data) ||
+        finish(resource.data,request.resource.data) ||
+        abort(resource.data,request.resource.data));
+      allow delete: if false;
+    }
+    match /users/{uid}/primaryLabGenerations/{generation} {
+      allow read: if owner(uid);
+      allow create: if owner(uid) && validId(generation,'g-') &&
+        existsAfter(controlPath(uid)) &&
+        getAfter(controlPath(uid)).data.phase == 'staging' &&
+        getAfter(controlPath(uid)).data.target == generation &&
+        request.resource.data.keys().hasAll(['operation','revision']) &&
+        request.resource.data.keys().hasOnly(['operation','revision']) &&
+        request.resource.data.operation == getAfter(controlPath(uid)).data.operation &&
+        request.resource.data.revision == getAfter(controlPath(uid)).data.revision;
+      allow update, delete: if false;
+      match /{type}/{id} {
+        function allowedWrite() {
+          let before = get(controlPath(uid)).data;
+          let c = getAfter(controlPath(uid)).data;
+          return request.resource.data._generation == generation &&
+            before.phase == c.phase && before.revision == c.revision &&
+            (c.phase == 'staging' && before.target == generation && c.target == generation &&
+               c.kind == 'replace' && request.resource.data._intent == 'stage' &&
+               validId(request.resource.data._writeToken,'stage-') &&
+               request.resource.data._operation == c.operation ||
+             c.phase == 'idle' && before.active == generation && c.active == generation &&
+               before.activeKind == 'replace' && c.activeKind == 'replace' &&
+               request.resource.data._intent == 'live' &&
+               validId(request.resource.data._writeToken,'live-') &&
+               request.resource.data._operation == getAfter(reservationPath(uid,generation)).data.operation);
+        }
+        allow read: if owner(uid) && mainType(type,id) && exists(reservationPath(uid,generation));
+        allow create: if owner(uid) && mainType(type,id) && allowedWrite();
+        // Rules inspect the merged document, so require a new intent token
+        // on EVERY write. An unmarked partial update must not inherit it.
+        allow update: if owner(uid) && mainType(type,id) && allowedWrite() &&
+          request.resource.data._writeToken != resource.data.get('_writeToken','');
+        // Deliberately no direct delete in the pilot. Production deletion must
+        // preserve existing evidence/packing constraints and be verified separately.
+        allow delete: if false;
+      }
+    }
+    // Legacy primary collections are left intact and readable, but immutable
+    // once the account opts into the experimental protocol.
+    match /users/{uid}/{type}/{id} {
+      allow read: if owner(uid) && mainType(type,id);
+      allow create,update,delete: if owner(uid) && mainType(type,id) && !existsAfter(controlPath(uid));
+    }
+    // Independent collections are outside the lab's primary scope.
+    match /users/{uid}/{type}/{id} {
+      allow read,write: if owner(uid) && type in ['pettyCash','cashPeriods','payrollClosures','snapshots'];
+    }
+    match /{document=**} { allow read,write: if false; }
+  }
+}
