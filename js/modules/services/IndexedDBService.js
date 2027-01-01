@@ -1,3 +1,4 @@
+import {isProtectedPrimaryIntent} from './PrimaryGenerationIntentKind.js';
 import {assertLocalWipeCurrent, assertLocalWipeTransaction, decodeLocalFallback, localStorageKeyForRevision} from './CrossTabDatasetGuard.js';
 import { SA_AUDIT_STORE, pendingSaAudit, buildSaAuditEvent, completeSaAudit } from '../features/audit/SaMutationAudit.js';
 import { generateUUID } from '../utils/Helpers.js';
@@ -43,7 +44,7 @@ const SAVE_STATE_OWNED_STORES = new Set([
 // after explicit confirmation; never silently discard an independent ledger,
 // closure, merge, historical repair or an unknown intent.
 function discardableMainQueueRow(row){
-    return !!row && ['mirror','daily','entities','settings','delete'].includes(row.kind)
+    return !!row && !isProtectedPrimaryIntent(row) && ['mirror','daily','entities','settings','delete'].includes(row.kind)
         && ['pending','dead'].includes(row.status) && row.source!=='ownership-repair'
         && !(row.kind==='delete'&&(row.deletedAt!=null||row.mergedIntoId));
 }
@@ -1200,7 +1201,7 @@ export class IndexedDBService {
                         const plan = planner(eligible, rows, lastOfQueue);
                         if (plan === null) return;
                         if (!plan?.entry || plan.entry.kind !== kind || 'key' in plan.entry ||
-                            !Array.isArray(plan.remove) || Array.from(plan.remove).some(row => !eligibleSet.has(row))) {
+                            !Array.isArray(plan.remove) || Array.from(plan.remove).some(row => !eligibleSet.has(row) || isProtectedPrimaryIntent(row))) {
                             throw new TypeError('Plan de consolidación inválido');
                         }
                         const next = this._serializeForIDB(plan.entry);
@@ -1365,6 +1366,17 @@ export class IndexedDBService {
             this._watchPrimaryWriteTransaction(transaction,[storeName]);
             assertLocalWipeTransaction(transaction);
             const store = transaction.objectStore(storeName);
+            if (storeName==='mainSyncOutbox') {
+                let blocked=false;
+                const read=store.get(key);
+                read.onsuccess=()=>{
+                    if(isProtectedPrimaryIntent(read.result)){blocked=true;return;}
+                    store.delete(key);
+                };
+                transaction.oncomplete=()=>resolve(!blocked);
+                transaction.onabort=()=>reject(transaction.error||Error('No se pudo retirar el envío'));
+                return;
+            }
             const request = store.delete(key);
             if (['mainSyncOutbox','pettyCashOutbox','pettyCashMirrorOutbox'].includes(storeName)) {
                 transaction.oncomplete = () => resolve(true);
@@ -1387,10 +1399,19 @@ export class IndexedDBService {
             const transaction = this.db.transaction([storeName], 'readwrite');
             assertLocalWipeTransaction(transaction,{explicitLocalWipe,cloudDownloadToken});
             const store = transaction.objectStore(storeName);
-            const request = store.clear();
-            transaction.oncomplete = () => resolve(true);
-            transaction.onabort = () => reject(transaction.error || request.error || new Error('Borrado local cancelado'));
-            request.onerror = () => reject(request.error);
+            let blocked=false;
+            transaction.oncomplete = () => resolve(!blocked);
+            transaction.onabort = () => reject(transaction.error || new Error('Borrado local cancelado'));
+            const remove=()=>{store.clear();};
+            if(storeName==='mainSyncOutbox'){
+                const scan=store.openCursor();
+                scan.onsuccess=()=>{
+                    const cursor=scan.result;
+                    if(!cursor){remove();return;}
+                    if(isProtectedPrimaryIntent(cursor.value)){blocked=true;return;}
+                    cursor.continue();
+                };
+            }else remove();
         });
         });
     }
@@ -1426,16 +1447,27 @@ export class IndexedDBService {
             assertLocalWipeCurrent({explicitLocalWipe});
             const tx=this.db.transaction(stores,'readwrite');
             assertLocalWipeTransaction(tx,{explicitLocalWipe});
-            let failure;
+            let failure,blocked=false;
             tx.onabort=()=>reject(failure||tx.error||new Error('Borrado local cancelado'));
             tx.onerror=()=>{failure ||= tx.error;};
-            tx.oncomplete=()=>resolve(true);
-            try {
-                for(const name of stores){
-                    const request=tx.objectStore(name).clear();
-                    request.onerror=()=>{failure ||= request.error;};
-                }
-            }catch(error){failure=error;try{tx.abort();}catch(_){reject(error);}}
+            tx.oncomplete=()=>resolve(!blocked);
+            const remove=()=>{
+                try {
+                    for(const name of stores){
+                        const request=tx.objectStore(name).clear();
+                        request.onerror=()=>{failure ||= request.error;};
+                    }
+                }catch(error){failure=error;try{tx.abort();}catch(_){reject(error);}}
+            };
+            if(stores.includes('mainSyncOutbox')){
+                const scan=tx.objectStore('mainSyncOutbox').openCursor();
+                scan.onsuccess=()=>{
+                    const cursor=scan.result;
+                    if(!cursor){remove();return;}
+                    if(isProtectedPrimaryIntent(cursor.value)){blocked=true;return;}
+                    cursor.continue();
+                };
+            }else remove();
         });
         });
     }

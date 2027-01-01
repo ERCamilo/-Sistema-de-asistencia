@@ -525,8 +525,12 @@ async function _replaceLocalWithCloud(deps, context, atomic=null) {
                 // aún no se tocó y endWipe reactiva el guardado normal, que
                 // re-persiste todo en el próximo save.
                 const failedSteps = wipeResult.errors.map(e => e.step);
-                const outboxUnpurged = failedSteps.includes('purge-pending-cloud-writes')
-                    && failedSteps.includes('clear-indexeddb');
+                // A protected refusal or a wipe which explicitly stopped
+                // before either clear cannot rely on the legacy second route.
+                const stoppedBeforeClear=wipeResult.stoppedBeforeClear===true||
+                    failedSteps.includes('protected-primary-intents');
+                const outboxUnpurged = stoppedBeforeClear||(failedSteps.includes('purge-pending-cloud-writes')
+                    && failedSteps.includes('clear-indexeddb'));
                 if (outboxUnpurged) {
                     console.error('❌ replaceLocalWithCloud: el outbox no pudo purgarse por ninguna vía — se aborta:', wipeResult.errors);
                     // Partial wipe is not a complete dataset; keep file backups

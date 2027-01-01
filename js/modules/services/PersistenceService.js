@@ -592,6 +592,9 @@ export function clearPendingCloudPositionDeletes() {
 export async function purgeAllPendingCloudWrites({explicitLocalWipe=false,cloudDownloadToken,protectFinancial=false}={}) {
     if(isLocalWipeGenerationStale()&&!(explicitLocalWipe&&ownsActiveLocalWipe()))return false;
     if(protectFinancial&&!await MainSyncStore.clearAll({cloudDownloadToken,protectFinancial:true}))return false;
+    // A refused primary outbox purge must not retire unrelated legacy
+    // delete intentions or their persisted fallback.
+    if(!protectFinancial&&!await (explicitLocalWipe||cloudDownloadToken?MainSyncStore.clearAll({explicitLocalWipe,cloudDownloadToken}):MainSyncStore.clearAll()))return false;
     const uid=ownerStamp().ownerUid;
     const recovery=readCloudOperationRecovery(uid);
     const epochs=new Set([readCloudOperationEpoch(uid),recovery?.previousEpoch??null,deleteStamp?.cloudEpoch??null]);
@@ -601,8 +604,7 @@ export async function purgeAllPendingCloudWrites({explicitLocalWipe=false,cloudD
     _pendingCloudLeaderDeletes.clear();
     let legacyCleared=false;
     try { legacyCleared=[...epochs].every(epoch=>epoch!==undefined&&clearLocalStorageRevision(legacyDeleteStorageBase(epoch),{explicitLocalWipe,cloudDownloadToken})); } catch (_) { /* report failed cleanup */ }
-    const cleared=protectFinancial||await (explicitLocalWipe||cloudDownloadToken?MainSyncStore.clearAll({explicitLocalWipe,cloudDownloadToken}):MainSyncStore.clearAll());
-    return legacyCleared&&cleared;
+    return legacyCleared;
 }
 
 /** Encolar un id de LÍDER para borrar de la subcolección en el próximo save. */

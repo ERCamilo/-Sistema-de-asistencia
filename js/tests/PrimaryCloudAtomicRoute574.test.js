@@ -742,3 +742,23 @@ test('caller-constructed admission lookalike cannot read or mint durable generat
     expect(dbRead).not.toHaveBeenCalled();
  });
 });
+
+test('a newly captured durable queue intent retains the verified original generation across page admission',async()=>{
+ expect(await replaceLocalWithCloudAtomic(deps())).toEqual({ok:true,committed:true});
+ const receipt=await db.get('settings',PRIMARY_CLOUD_COMMIT_RECEIPT_KEY);
+ await freshDurableAdmission(async ({read,admission,token})=>{
+    const observed=await read();expect(observed.ok).toBe(true);
+    const {createPrimaryGenerationIntentOutbox}=await import('../modules/services/PrimaryGenerationIntentOutbox.js');
+    const {IndexedDBService:FreshDB}=await import('actual/services/IndexedDBService.js');
+    const freshDb=new FreshDB(db.dbName);await freshDb.init();
+    const queue=createPrimaryGenerationIntentOutbox({service:freshDb,admission});
+    const entry={kind:'daily',dateKey:'2026-12-10',records:{fixture:{hoursWorked:7}},ts:123,status:'pending'};
+    const handle=queue.capture({token,binding:observed.binding,entry,intentId:'intent-durable-bound'});
+    expect(await queue.append(handle)).toMatchObject({ok:true,committed:true,duplicate:false});
+    try {
+      expect(await freshDb.getAll('mainSyncOutbox')).toEqual([expect.objectContaining({
+        originalEntry:entry,primaryIntent:expect.objectContaining({state:'bound',generation:'legacy',
+        receiptDigest:receipt.sourceProof.bindingDigest,ownerUid:'A',datasetRevision:receipt.publishedToken})})]);
+    } finally { freshDb.db.close(); }
+ });
+});
