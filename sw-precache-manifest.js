@@ -455,6 +455,7 @@ self.SW_PRECACHE_MANIFEST = [
     "./js/modules/services/PrimaryCloudIdentity.js",
     "./js/modules/services/PrimaryCloudLocalCommit.js",
     "./js/modules/services/PrimaryCoherentSourcePlan.js",
+    "./js/modules/services/PrimaryGenerationControl.js",
     "./js/modules/services/PrimaryLocalBaseline.js",
     "./js/modules/services/PrimaryReceiptStartup.js",
     "./js/modules/services/PrimarySourceCapture.js",

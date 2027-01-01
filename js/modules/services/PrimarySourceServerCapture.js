@@ -6,6 +6,7 @@
 import {capturePrimarySource} from './PrimarySourceCapture.js';
 import {createPrimarySourceQueryReader} from './PrimarySourceQueryReader.js';
 import {encodePrimarySourceDocuments} from './PrimarySourceDocumentCodec.js';
+import {readPrimaryGenerationControlAtSnapshot} from './PrimaryGenerationControl.js';
 
 const origin='https://firestore.googleapis.com/v1/';
 const fail=code=>Object.assign(Error('Primary source server capture: '+code),{code});
@@ -22,9 +23,9 @@ function serverTime(value){
 
 export async function capturePrimarySourceFromServer({projectId,uid,getUser,isCurrent,
     fetcher=globalThis.fetch,timeoutMs=15000,overallTimeoutMs=120000,maxWireBytes=64*1024*1024,
-    pageSize=100,maxPages=10000,maxDocuments=100000}={}){
+    pageSize=100,maxPages=10000,maxDocuments=100000,includePrimaryControl=false}={}){
     if(!segment(projectId)||!segment(uid)||typeof getUser!=='function'||typeof isCurrent!=='function'||
-       typeof fetcher!=='function'||!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>60000||
+       typeof includePrimaryControl!=='boolean'||typeof fetcher!=='function'||!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>60000||
        !Number.isSafeInteger(overallTimeoutMs)||overallTimeoutMs<1||overallTimeoutMs>300000||
        !Number.isSafeInteger(maxWireBytes)||maxWireBytes<1||maxWireBytes>128*1024*1024)
         throw fail('invalid-options');
@@ -104,8 +105,15 @@ export async function capturePrimarySourceFromServer({projectId,uid,getUser,isCu
             }
         }
         check();
+        const generationControl=includePrimaryControl?await readPrimaryGenerationControlAtSnapshot({root,readTime,request,isCurrent:current}):null;
+        // Once a generation control exists, the legacy collections cannot
+        // be certified as the active generation. The versioned source path
+        // is deliberately not implemented or activated by this step.
+        if(generationControl?.exists)throw fail('primary-generation-source-review');
+        check();
         const reader=createPrimarySourceQueryReader({root,readTime,request,isCurrent:current});
-        return await capturePrimarySource({root,readTime,...reader,isCurrent:current,pageSize,maxPages,maxDocuments});
+        const captured=await capturePrimarySource({root,readTime,...reader,isCurrent:current,pageSize,maxPages,maxDocuments});
+        return generationControl?Object.freeze({...captured,generationControl}):captured;
     }
     let overallTimer;
     const totalDeadline=new Promise((_,reject)=>{
