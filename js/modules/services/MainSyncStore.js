@@ -44,6 +44,15 @@ let _purgeGeneration = 0;
 // captured local intent from the old owner (#511). Explicit purges/adoption
 // additionally invalidate an unfinished local consolidation.
 let _enqueueGeneration = 0;
+// Admission observes intent from request start, not only once IndexedDB
+// contains its row. This is separate from the existing invalidation epoch.
+let _enqueueSequence = 0;
+let _enqueueInFlight = 0;
+function beginEnqueueObservation(){
+    _enqueueSequence += 1;
+    _enqueueInFlight += 1;
+    return ()=>{_enqueueInFlight -= 1;};
+}
 
 // A0.5: bump dedicado para cortar flush en vuelo durante adopción (sin purgar).
 export function bumpGeneration(invalidateEnqueue = true) {
@@ -120,15 +129,18 @@ async function _getAll(stamp = ownerStamp()) {
 // snapshot can contain different changes from another tab, so preserving it
 // is safer than assuming the later enqueue contains those changes.
 async function _coalesce(stamp, kind, buildEntry, selectStale) {
+    const release=beginEnqueueObservation();
+    try {
     const generation = _enqueueGeneration;
     const admitted=()=>!readCloudOperationRecovery(stamp.ownerUid)&&!isCloudOperationEpochStale(stamp.ownerUid);
     if(!admitted())throw new Error('La nube está en recuperación o cambió el conjunto de datos');
-    return indexedDBService.coalesceMainQueue(kind, (rows, current, last) => {
+    return await indexedDBService.coalesceMainQueue(kind, (rows, current, last) => {
         const all = rows.filter(entry => belongsToDataset(entry, stamp));
         const currentOwned = current.filter(entry => belongsToDataset(entry, stamp));
         const stale = selectStale(all, currentOwned, currentOwned.includes(last) ? last : undefined);
         return stale === null ? null : {entry:buildEntry(), remove:stale};
     }, () => generation === _enqueueGeneration&&admitted());
+    } finally { release(); }
 }
 
 /**
@@ -239,6 +251,11 @@ export const MainSyncStore = {
         const generation = _purgeGeneration;
         return () => generation === _purgeGeneration && canDrainOwner();
     },
+    captureEnqueueQuiescence(){
+        if(_enqueueInFlight)return null;
+        const sequence=_enqueueSequence;
+        return ()=>_enqueueInFlight===0&&_enqueueSequence===sequence;
+    },
     async summary({forReplacement = false} = {}) {
         const generation = _purgeGeneration;
         const tasks = indexedDBService.queueMetadata
@@ -330,12 +347,15 @@ export const MainSyncStore = {
     },
 
     async enqueueLoanLedger(ledger) {
+        const release=beginEnqueueObservation();
+        try {
         const stamp = ownerStamp();
         if (!stamp.ownerUid) throw new Error('Cuenta del préstamo sin verificar');
         await indexedDBService.update(OUTBOX, {
             ...stamp, kind:'loanLedger', ledger, ts:Date.now(), status:'pending'
         });
         notifyQueueChange();
+        } finally { release(); }
     },
 
     /**
@@ -350,6 +370,8 @@ export const MainSyncStore = {
      * reparados de ese día (nunca el día completo).
      */
     async enqueueDailyRepairPatch(dateKey, records, scope = null) {
+        const release=beginEnqueueObservation();
+        try {
         const stamp = ownerStamp();
         await indexedDBService.update(OUTBOX, {
             ...stamp,
@@ -361,6 +383,7 @@ export const MainSyncStore = {
             ts: Date.now(),
             status: 'pending'
         });
+        } finally { release(); }
     },
 
     /**

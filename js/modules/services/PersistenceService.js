@@ -53,11 +53,17 @@ import { Position } from '../features/employees/Position.js';
 import { Leader } from '../features/employees/Leader.js';
 import { Attendance } from '../features/attendance/Attendance.js';
 import { getDemoSeed, assertSafeToLoadDemoData } from '../data/DemoSeed.js';
-import { announceDatasetReplaced, DATASET_REPLACED_LS_KEY, isLocalWipeGenerationStale, ownsActiveLocalWipe, currentLocalWipeRevision,localStorageKeyForRevision,clearLocalStorageRevision, isCloudDownloadFenced, isCloudDownloadStale, readDatasetReplacement } from './CrossTabDatasetGuard.js';
+import { announceDatasetReplaced, DATASET_REPLACED_LS_KEY, isLocalWipeGenerationStale, ownsActiveLocalWipe, currentLocalWipeRevision,localStorageKeyForRevision,clearLocalStorageRevision, isCloudDownloadFenced, isCloudDownloadStale, readDatasetReplacement, localStorageFamilyIsEmpty, confirmedCloudDownloadRevision, retainAtomicDownloadFence } from './CrossTabDatasetGuard.js';
 
 // ⚡ Debounce de guardado: colapsa llamadas rápidas en un solo guardado
 let _saveDebounceTimer = null;
 let _pendingSaveOptions = {};
+// Read-only admission counters for explicit atomic cloud replacement. They
+// never consume, flush or change the business contents of any pending save.
+let _primarySaveSequence = 0;
+let _activePrimarySaves = 0;
+let _activePrimaryLocalWrites = 0;
+let _activePrimaryEnqueues = 0;
 // Diagnostic-only opaque tokens. Never put them into business options,
 // snapshots or the outbox; a mixed/unknown batch must stay unattributed.
 const saveObservationContexts = new WeakMap();
@@ -122,6 +128,28 @@ export function advanceDatasetEpoch(reason = 'full-replace', { expectedReplaceme
         } catch (_) {}
     }
     return _datasetEpochRef.value;
+}
+
+/** Finalizes the candidate atomic local download only after proving the
+ * dedicated revision and the exact publication, not merely a missing fence. */
+export function finalizeAtomicCloudDownload(expectedToken,isOwnerCurrent){
+    try{
+        const revision=confirmedCloudDownloadRevision(expectedToken);
+        if(typeof isOwnerCurrent!=='function'||!isOwnerCurrent()||!revision||
+            JSON.parse(expectedToken).reason!=='cloud-download-in-progress')return false;
+        _datasetEpochRef.value+=1;
+        let published;
+        const announced=announceDatasetReplaced('full-replace',{
+            expectedReplacementToken:expectedToken,onPublished:value=>{published=value;}
+        });
+        if(announced&&published&&isOwnerCurrent()&&
+            confirmedCloudDownloadRevision(published)===revision&&JSON.parse(published).reason==='full-replace'){
+            noteBackupDatasetReplacement(published);
+            return true;
+        }
+        if(isOwnerCurrent())retainAtomicDownloadFence(expectedToken);
+    }catch(_){}
+    return false;
 }
 
 function isDatasetMutationIsolationInProgress() {
@@ -470,8 +498,11 @@ export function enqueueEmployeeTombstone(id, deletedAt, { mergedIntoId = null } 
     const key = String(id).trim();
     if (!key) return;
     const ts = Number.isFinite(deletedAt) ? deletedAt : Date.now();
+    _primarySaveSequence+=1;
+    _activePrimaryEnqueues+=1;
     MainSyncStore.enqueueDelete('employee', key, state?.settings?.schemaVersion, { deletedAt: ts, mergedIntoId })
-        .catch(e => console.warn('⚠️ Error encolando tombstone de empleado en el outbox:', e));
+        .catch(e => console.warn('⚠️ Error encolando tombstone de empleado en el outbox:', e))
+        .finally(()=>{_activePrimaryEnqueues-=1;});
 }
 
 /** Encola varios ids de empleados con una sola escritura a localStorage. */
@@ -858,6 +889,7 @@ export const syncFirebaseMirrorDebounced = (function() {
         });
     };
     debounced.discard = () => cadence.discard();
+    debounced.hasPendingWork = () => cadence.hasPendingWork;
 
     return debounced;
 })();
@@ -866,6 +898,7 @@ export const syncFirebaseMirrorDebounced = (function() {
  * 💾 GUARDADO SEGURO EN INDEXEDDB
  */
 export async function saveToIndexedDB(options = {}) {
+    _primarySaveSequence += 1;
     // 🧹 JD-F4 (ALTO): el guard U2 va en la PRIMITIVA, no sólo en sus callers.
     // El flush del BatchedSaver (app.js) llama saveToIndexedDB directo — un
     // flush ya agendado por requestIdleCallback podía dispararse dentro de la
@@ -877,6 +910,7 @@ export async function saveToIndexedDB(options = {}) {
         // reparación de ownership de proyectos esté activa. clearFirst sigue
         // permitido DENTRO de la isolación del propio FULL import.
         || (options.clearFirst && isProjectRepairIsolationInProgress())) return false;
+    _activePrimaryLocalWrites += 1;
     try {
         // Use raw (non-proxy) state to avoid DataCloneError in IndexedDB structured clone
         const rawState = stateManager.getState();
@@ -913,6 +947,8 @@ export async function saveToIndexedDB(options = {}) {
     } catch (error) {
         console.error('❌ Error guardando en IndexedDB:', error);
         return false;
+    } finally {
+        _activePrimaryLocalWrites -= 1;
     }
 }
 
@@ -1088,9 +1124,32 @@ export function resumeSuspendedSaveOptions(suspendedSaveOptions) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /** Bloquea escrituras cloud implícitas mientras DataOps modifica una fuente completa. */
-export function beginDataOperation() {
-    syncFirebaseMirrorDebounced.discard();
+export function beginDataOperation({preservePending=false} = {}) {
+    if(!preservePending)syncFirebaseMirrorDebounced.discard();
     _dataOperationDepth += 1;
+}
+
+/** Admission only: absence of a durable queue is insufficient while a local
+ * save or legacy/trailing intent is still in memory. The caller must also
+ * hold the dataset lock and compare the actual IndexedDB baseline. */
+export function captureAtomicDownloadAdmission(){
+    const sequence=_primarySaveSequence;
+    const enqueueCurrent=MainSyncStore.captureEnqueueQuiescence?.();
+    const storageCurrent=indexedDBService.capturePrimaryWriteQuiescence?.();
+    if(typeof enqueueCurrent!=='function'||typeof storageCurrent!=='function')return null;
+    const quiet=()=>{
+        try{
+            return enqueueCurrent()&&storageCurrent()&&state.isDataLoaded&&state.useIndexedDB&&!isDatasetMutationIsolationInProgress()&&
+                !_localDataWipeInProgress&&!_saveDebounceTimer&&!_deferredSuspendedSaveOptions&&
+                !_activePrimarySaves&&!_activePrimaryLocalWrites&&!_activePrimaryEnqueues&&
+                !syncFirebaseMirrorDebounced.hasPendingWork()&&
+                !_pendingCloudDeletes.size&&!_pendingCloudPositionDeletes.size&&!_pendingCloudLeaderDeletes.size&&
+                localStorageFamilyIsEmpty(_PENDING_DELETES_LS_KEY)&&
+                !globalThis._attendanceBatchedSaver?.isActive&&!globalThis._attendanceBatchedSaver?.pendingCount;
+        }catch(_){return false;}
+    };
+    if(_dataOperationDepth||!quiet())return null;
+    return ()=>sequence===_primarySaveSequence&&quiet();
 }
 
 /** Libera un nivel del guard; el contador tolera operaciones anidadas. */
@@ -1104,6 +1163,7 @@ export function isDataOperationInProgress() { return _dataOperationDepth > 0; }
  * Orquesta el guardado local y la sincronización con la nube.
  */
 export function saveApplicationData(options = {}) {
+    _primarySaveSequence += 1;
     // 🧹 U2: durante un borrado local, NADA debe re-persistir el estado en
     // memoria — re-escribiría a IndexedDB/localStorage justo lo que el
     // usuario acaba de borrar.
@@ -1177,6 +1237,7 @@ export function saveApplicationData(options = {}) {
     // the pending save entirely.
     if (options.immediate) {
         clearTimeout(_saveDebounceTimer);
+        _saveDebounceTimer = null;
         const opts = _pendingSaveOptions;
         _pendingSaveOptions = {};
         return _executeSave(opts);
@@ -1184,6 +1245,7 @@ export function saveApplicationData(options = {}) {
 
     clearTimeout(_saveDebounceTimer);
     _saveDebounceTimer = setTimeout(() => {
+        _saveDebounceTimer = null;
         const opts = _pendingSaveOptions;
         _pendingSaveOptions = {};
         _executeSave(opts);
@@ -1244,6 +1306,7 @@ export function flushPendingSave() {
 // local employee/attendance state during the remote echo guard. This path
 // never requests cloud synchronization or consumes an unrelated pending save.
 export async function persistIncomingEmployeeMergeLocally() {
+    _primarySaveSequence += 1;
     if (!state.isDataLoaded || !state.useIndexedDB || _localDataWipeInProgress || isDatasetMutationIsolationInProgress()) {
         return { localOk: false, cloudRequested: false };
     }
@@ -1256,8 +1319,11 @@ export async function persistIncomingEmployeeMergeLocally() {
     // could be replaced while IndexedDB opens its transaction.
     const snapshot = toRaw({ employees:raw.employees, positions:raw.positions, leaders:raw.leaders,
         attendance:raw.attendance, settings:raw.settings });
-    const localOk = await _persistLocalState({ localOnly: true, requireLocalSuccess: true, skipValidation: true, entityScope:peekEntityScope() }, { snapshot, isCurrent });
-    return { localOk:localOk&&isCurrent(), cloudRequested:false, isCurrent };
+    _activePrimaryLocalWrites += 1;
+    try {
+        const localOk = await _persistLocalState({ localOnly: true, requireLocalSuccess: true, skipValidation: true, entityScope:peekEntityScope() }, { snapshot, isCurrent });
+        return { localOk:localOk&&isCurrent(), cloudRequested:false, isCurrent };
+    } finally { _activePrimaryLocalWrites -= 1; }
 }
 
 async function _persistLocalState(options = {}, incomingEmployeeMerge = null) {
@@ -1372,6 +1438,8 @@ async function _executeSave(options = {}) {
         return { localOk: false, cloudRequested: false };
     }
 
+    _activePrimarySaves += 1;
+    try {
     recordSaveTracking('save-execute', options, observationFor(options));
     const _logDates = Array.isArray(options.dateKeys) ? options.dateKeys.join(', ') : options.dateKey;
     console.log('🔵 PersistenceService: _executeSave() iniciado', _logDates ? `para fecha(s): ${_logDates}` : '');
@@ -1594,11 +1662,12 @@ async function _executeSave(options = {}) {
         // LOCAL (más abajo) nunca debe esperar a la nube.
         // El espejo puede esperar a la red. Un guardado protegido solo necesita
         // esperar las escrituras locales de la cola antes de liberar el borrador.
+        _activePrimaryEnqueues += 1;
         const localQueueReady = Promise.allSettled(_outboxEnqueues).then(results => {
             const failed = results.some(result => result.status === 'rejected');
             if (failed) console.warn('⚠️ No se pudo completar el encolado local');
             return !failed;
-        });
+        }).finally(()=>{_activePrimaryEnqueues -= 1;});
         const _outboxReady = Promise.all([localQueueReady, mirrorReady]);
         _outboxReady.finally(() => {
             MainSyncStore.flush(_mainSyncGuards()).catch(e =>
@@ -1696,6 +1765,7 @@ async function _executeSave(options = {}) {
 
     return { localOk: _localOk, cloudRequested: _cloudAttempted,
         ...(queuedOffline === undefined ? {} : { queuedOffline }) };
+    } finally { _activePrimarySaves -= 1; }
 }
 
 /**

@@ -63,6 +63,36 @@ function readCloudDownloadRevision(storage,raw){
         return target?.getItem(CLOUD_DOWNLOAD_REVISION_KEY)||parse(replacement)?.cloudDownloadRevision||null;
     }catch(_){return undefined;}
 }
+// The separate generation key is authoritative for loaded older tabs. A
+// marker alone cannot prove rotation if its second storage write failed.
+export function confirmedCloudDownloadRevision(raw,storage=globalThis.localStorage){
+    try{
+        const info=parse(raw);
+        if(!hasValidReplacementToken(raw)||!['cloud-download-in-progress','full-replace'].includes(info.reason)||
+            typeof info.cloudDownloadRevision!=='string'||!info.cloudDownloadRevision||
+            storage.getItem(DATASET_REPLACED_LS_KEY)!==raw||
+            storage.getItem(CLOUD_DOWNLOAD_REVISION_KEY)!==info.cloudDownloadRevision)return null;
+        return info.cloudDownloadRevision;
+    }catch(_){return null;}
+}
+
+// A failed final marker publication may leave no readable marker. Restore
+// only our exact previous fence, never a valid competing operation, and only
+// while its separately published generation is still the verified one.
+export function retainAtomicDownloadFence(raw,storage=globalThis.localStorage){
+    try{
+        const info=parse(raw);
+        if(!isCloudDownloadFenced(raw)||info.reason!=='cloud-download-in-progress'||
+            typeof info.cloudDownloadRevision!=='string'||!info.cloudDownloadRevision||
+            storage.getItem(CLOUD_DOWNLOAD_REVISION_KEY)!==info.cloudDownloadRevision)return false;
+        const current=storage.getItem(DATASET_REPLACED_LS_KEY);
+        if(current===raw)return true;
+        if(hasValidReplacementToken(current))return false;
+        storage.setItem(DATASET_REPLACED_LS_KEY,raw);
+        return storage.getItem(DATASET_REPLACED_LS_KEY)===raw;
+    }catch(_){return false;}
+}
+
 const cloudDownloadBootRevision=readCloudDownloadRevision();
 export function isCloudDownloadStale(){
     const raw=readDatasetReplacement();

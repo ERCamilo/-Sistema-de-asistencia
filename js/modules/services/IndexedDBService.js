@@ -83,6 +83,38 @@ export class IndexedDBService {
         this.isInitialized = false;
         this._epochFlightGuard = null;
         this._fullReplacementTxInFlight = false;
+        this._primaryWriteSequence=0;
+        this._primaryWritesInFlight=0;
+        this._primaryWriteObservationUnavailable=false;
+    }
+
+    // Observational only: start before init()/await so an uncommitted
+    // operation is visible to the primary-download admission.
+    _beginPrimaryWrite(stores){
+        if(!stores.some(name=>PRIMARY_DOWNLOAD_WRITE_STORES.has(name)))return ()=>{};
+        this._primaryWriteSequence+=1;this._primaryWritesInFlight+=1;
+        let ended=false;
+        return ()=>{if(!ended){ended=true;this._primaryWritesInFlight-=1;}};
+    }
+    async _trackPrimaryWrite(stores,action){
+        const release=this._beginPrimaryWrite(stores);
+        try{return await action();}finally{release();}
+    }
+    _watchPrimaryWriteTransaction(tx,stores){
+        if(!stores.some(name=>PRIMARY_DOWNLOAD_WRITE_STORES.has(name)))return;
+        if(typeof tx.addEventListener!=='function'){
+            // Unsupported transaction adapters cannot prove the new
+            // admission. Keep their existing writes, but never certify quiet.
+            this._primaryWriteObservationUnavailable=true;return;
+        }
+        const release=this._beginPrimaryWrite(stores);
+        tx.addEventListener('complete',release,{once:true});
+        tx.addEventListener('abort',release,{once:true});
+    }
+    capturePrimaryWriteQuiescence(){
+        if(this._primaryWriteObservationUnavailable||this._primaryWritesInFlight)return null;
+        const sequence=this._primaryWriteSequence;
+        return ()=>!this._primaryWriteObservationUnavailable&&this._primaryWritesInFlight===0&&this._primaryWriteSequence===sequence;
     }
 
     /** 🌐 Verificar soporte de navegador */
@@ -398,12 +430,14 @@ export class IndexedDBService {
     }
 
     async update(storeName, data) {
+        return this._trackPrimaryWrite([storeName],async()=>{
         if (isSaveStateOwnedStore(storeName) && this._isDatasetEpochStale()) return undefined;
         await this.init();
         if (isSaveStateOwnedStore(storeName) && this._isDatasetEpochStale()) return undefined;
         return new Promise((resolve, reject) => {
             assertLocalWipeCurrent();
             const transaction = this.db.transaction([storeName], 'readwrite');
+            this._watchPrimaryWriteTransaction(transaction,[storeName]);
             assertLocalWipeTransaction(transaction);
             const store = transaction.objectStore(storeName);
             const request = store.put(this._serializeForIDB(data));
@@ -419,6 +453,7 @@ export class IndexedDBService {
                 console.error(`❌ Error en put (${storeName}):`, request.error);
                 reject(request.error || new Error('Error en solicitud IndexedDB (request.error es null)'));
             };
+        });
         });
     }
 
@@ -551,6 +586,7 @@ export class IndexedDBService {
     }
 
     async atomicUpdate(entries) {
+        return this._trackPrimaryWrite(Array.isArray(entries)?entries.map(entry=>entry?.storeName):[],async()=>{
         if (!Array.isArray(entries) || entries.length === 0) return true;
         await this.init();
         return new Promise((resolve, reject) => {
@@ -565,6 +601,7 @@ export class IndexedDBService {
             transaction.onabort = transaction.onerror;
             entries.forEach(entry => transaction.objectStore(entry.storeName)
                 .put(this._serializeForIDB(entry.data)));
+        });
         });
     }
 
@@ -798,6 +835,7 @@ export class IndexedDBService {
      * @param {Array} records - Registros a guardar
      */
     async batchUpdate(storeName, records, intent = null) {
+        return this._trackPrimaryWrite([storeName,...(intent?['mainSyncOutbox']:[])],async()=>{
         if (isSaveStateOwnedStore(storeName) && this._isDatasetEpochStale()) return 0;
         if (!records || records.length === 0) {
             if (intent) throw Error('Sin registros para el envío protegido');
@@ -903,10 +941,12 @@ export class IndexedDBService {
                 reject(error);
             }
         });
+        });
     }
 
     /** Deletes several keys atomically in a single IndexedDB transaction. */
     async batchDelete(storeName, keys) {
+        return this._trackPrimaryWrite([storeName],async()=>{
         if (isSaveStateOwnedStore(storeName) && this._isDatasetEpochStale()) return 0;
         if (!Array.isArray(keys) || keys.length === 0) return 0;
         await this.init();
@@ -924,6 +964,7 @@ export class IndexedDBService {
                 transaction.error || new Error(`Batch delete aborted for ${storeName}`)
             );
             keys.forEach(key => store.delete(key));
+        });
         });
     }
 
@@ -943,6 +984,7 @@ export class IndexedDBService {
      * The mutator must be synchronous and return { write, value }.
      */
     async atomicMutate(storeName, key, mutator) {
+        return this._trackPrimaryWrite([storeName],async()=>{
         if (typeof mutator !== 'function') {
             throw new TypeError('atomicMutate requires a synchronous mutator');
         }
@@ -983,6 +1025,7 @@ export class IndexedDBService {
                 mutationError || transaction.error || new Error(`Atomic mutation aborted for ${storeName}`)
             );
         });
+        });
     }
 
     /**
@@ -991,6 +1034,7 @@ export class IndexedDBService {
      * snapshot cannot diverge after a crash between local writes.
      */
     async atomicMutateWithBatches(storeName, key, mutator, batches = []) {
+        return this._trackPrimaryWrite([storeName,...(Array.isArray(batches)?batches.map(batch=>batch?.storeName):[])],async()=>{
         if (typeof mutator !== 'function') {
             throw new TypeError('atomicMutateWithBatches requires a synchronous mutator');
         }
@@ -1038,6 +1082,7 @@ export class IndexedDBService {
             transaction.onabort = () => reject(
                 mutationError || transaction.error || new Error(`Atomic batch mutation aborted for ${storeName}`)
             );
+        });
         });
     }
 
@@ -1091,6 +1136,7 @@ export class IndexedDBService {
      * Never report success before the durable commit.
      */
     async coalesceMainQueue(kind, planner, isCurrent = () => true) {
+        return this._trackPrimaryWrite(['mainSyncOutbox'],async()=>{
         if (typeof kind !== 'string' || !kind || typeof planner !== 'function') {
             throw new TypeError('Consolidación de cola inválida');
         }
@@ -1170,6 +1216,7 @@ export class IndexedDBService {
                 };
             } catch (error) { abort(error); }
         });
+        });
     }
 
     async mainQueueDestructionAllowed(){
@@ -1189,6 +1236,7 @@ export class IndexedDBService {
     }
 
     async clearMainQueueForDataOperation({cloudDownloadToken}={}){
+        return this._trackPrimaryWrite(['mainSyncOutbox'],async()=>{
         await this.init();
         return new Promise((resolve,reject)=>{
             assertLocalWipeCurrent({cloudDownloadToken});
@@ -1210,6 +1258,7 @@ export class IndexedDBService {
                     store.clear();
                 }catch(e){error=e;try{tx.abort();}catch(_){}}
             };
+        });
         });
     }
 
@@ -1306,12 +1355,14 @@ export class IndexedDBService {
     }
 
     async delete(storeName, key) {
+        return this._trackPrimaryWrite([storeName],async()=>{
         if (isSaveStateOwnedStore(storeName) && this._isDatasetEpochStale()) return false;
         await this.init();
         if (isSaveStateOwnedStore(storeName) && this._isDatasetEpochStale()) return false;
         return new Promise((resolve, reject) => {
             assertLocalWipeCurrent();
             const transaction = this.db.transaction([storeName], 'readwrite');
+            this._watchPrimaryWriteTransaction(transaction,[storeName]);
             assertLocalWipeTransaction(transaction);
             const store = transaction.objectStore(storeName);
             const request = store.delete(key);
@@ -1323,9 +1374,11 @@ export class IndexedDBService {
             request.onsuccess = () => resolve(true);
             request.onerror = () => reject(request.error);
         });
+        });
     }
 
     async clear(storeName,{explicitLocalWipe=false,cloudDownloadToken}={}) {
+        return this._trackPrimaryWrite([storeName],async()=>{
         if (isSaveStateOwnedStore(storeName) && this._isDatasetEpochStale()) return false;
         await this.init();
         if (isSaveStateOwnedStore(storeName) && this._isDatasetEpochStale()) return false;
@@ -1338,6 +1391,7 @@ export class IndexedDBService {
             transaction.oncomplete = () => resolve(true);
             transaction.onabort = () => reject(transaction.error || request.error || new Error('Borrado local cancelado'));
             request.onerror = () => reject(request.error);
+        });
         });
     }
 
@@ -1362,6 +1416,7 @@ export class IndexedDBService {
     }
 
     async clearAll({explicitLocalWipe=false}={}) {
+        return this._trackPrimaryWrite(['employees'],async()=>{
         await this.init();
         // Explicit local reset: all stores commit or abort together. The
         // request's success event does not prove the transaction committed.
@@ -1381,6 +1436,7 @@ export class IndexedDBService {
                     request.onerror=()=>{failure ||= request.error;};
                 }
             }catch(error){failure=error;try{tx.abort();}catch(_){reject(error);}}
+        });
         });
     }
 
@@ -1785,6 +1841,7 @@ export class IndexedDBService {
      * @param {Object} options - Opciones (ej. { clearFirst: false })
      */
     async saveState(state, options = {}) {
+        return this._trackPrimaryWrite(['employees'],async()=>{
         assertLocalWipeCurrent(options);
         const stats = { employees: 0, positions: 0, leaders: 0, attendance: 0, deduplicated: 0, orphanWritesSkipped: 0 };
         const orphanWriteExclusions = { employees: new Set(), positions: new Set(), leaders: new Set(), attendance: new Set() };
@@ -2077,6 +2134,7 @@ export class IndexedDBService {
         } finally {
             this._epochFlightGuard = previousEpochFlightGuard;
         }
+        });
     }
 
     async getAttendanceRecoveryProtectedKeys() {
@@ -2153,6 +2211,7 @@ export class IndexedDBService {
 
     // Importar DB completa
     async importDB(data) {
+        return this._trackPrimaryWrite(['employees'],async()=>{
         try {
             await this.clear('employees');
             await this.clear('positions');
@@ -2181,10 +2240,12 @@ export class IndexedDBService {
             console.error('❌ Error al importar datos:', error);
             return false;
         }
+        });
     }
 
     // Migrar desde localStorage
     async migrateFromLocalStorage(storageKey = 'asistencia-data') {
+        return this._trackPrimaryWrite(['employees'],async()=>{
         try {
             assertLocalWipeCurrent();
             const key=localStorageKeyForRevision(storageKey),backupKey=localStorageKeyForRevision(storageKey+'-backup');
@@ -2206,7 +2267,10 @@ export class IndexedDBService {
             console.error('❌ Error en migración:', error);
             return false;
         }
+        });
     }
 }
+const PRIMARY_DOWNLOAD_WRITE_STORES=new Set([...SAVE_STATE_OWNED_STORES,'mainSyncOutbox','sync_queue',
+    'projects','projectPayrollConfigs','payrollClosures']);
 export const indexedDBService = new IndexedDBService();
 export default indexedDBService;
