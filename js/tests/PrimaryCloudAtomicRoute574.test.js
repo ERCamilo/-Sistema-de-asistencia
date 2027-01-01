@@ -72,12 +72,12 @@ test('actual atomic candidate route commits primary dataset, verifies receipt an
     const d=deps();
     expect(await replaceLocalWithCloudAtomic(d)).toEqual({ok:true,committed:true});
     expect(d.reload).toHaveBeenCalledTimes(1);
-    expect(d.sourceFetcher).toHaveBeenCalledTimes(10);expect(d.fetchFullState).not.toHaveBeenCalled();
+    expect(d.sourceFetcher).toHaveBeenCalledTimes(11);expect(d.fetchFullState).not.toHaveBeenCalled();
     expect(d.purgeBeforeWipe).not.toHaveBeenCalled();expect(d.wipeLocal).not.toHaveBeenCalled();expect(d.persistState).not.toHaveBeenCalled();
     expect(await db.getAll('attendance')).toEqual([expect.objectContaining(fresh)]);
     expect(await db.get('settings','other-setting')).toEqual({key:'other-setting',value:123});
     expect(await db.get('pettyCashMovements','cash')).toEqual(expect.objectContaining({amount:12}));
-    expect(await db.get('settings',PRIMARY_CLOUD_COMMIT_RECEIPT_KEY)).toMatchObject({localCommitId:'fixture-atomic-route',ownerUid:'A',sourceProof:{root,readTime:time,count:2,sourceDigest:expect.stringMatching(/^[a-f0-9]{64}$/)}});
+    expect(await db.get('settings',PRIMARY_CLOUD_COMMIT_RECEIPT_KEY)).toMatchObject({localCommitId:'fixture-atomic-route',ownerUid:'A',sourceProof:{proofVersion:2,root,readTime:time,count:2,generationControl:{document:root+'/primaryControlV1/control',readTime:time,exists:false},sourceDigest:expect.stringMatching(/^[a-f0-9]{64}$/)}});
     expect(isCloudDownloadFenced()).toBe(false);
 });
 test('pending durable queue blocks route before source read, with prior attendance and row preserved',async()=>{
@@ -629,4 +629,116 @@ test('a committed receipt can resume after a cold start without pretending it wa
     expect(retry.sourceFetcher).not.toHaveBeenCalled();expect(retry.reload).toHaveBeenCalledTimes(1);
     expect(await db.get('attendance',fresh.key)).toMatchObject(fresh);
     expect(await db.get('settings',PRIMARY_CLOUD_COMMIT_RECEIPT_KEY)).toMatchObject({status:'published'});
+});
+
+test('actual atomic route will not adopt legacy collections once any valid generation control exists',async()=>{
+ const documents=docs();
+ documents.push(document('primaryControlV1/control',{active:'g-fixture',activeKind:'replace',target:'',operation:'op-fixture',revision:2,kind:'replace',phase:'idle',hash:'a'.repeat(64),count:1,result:'committed'}));
+ const d=deps(),before=readDatasetReplacement();d.sourceFetcher=transport(documents);
+ expect(await replaceLocalWithCloudAtomic(d)).toMatchObject({ok:false,reason:'primary-generation-source-review'});
+ expect(d.sourceFetcher).toHaveBeenCalledTimes(2);expect(d.fetchFullState).not.toHaveBeenCalled();
+ expect(readDatasetReplacement()).toBe(before);expect(d.reload).not.toHaveBeenCalled();
+ expect(await db.get('attendance',old.key)).toMatchObject(old);
+});
+
+async function freshDurableAdmission(work,{changeMarker=false}={}){
+ await jest.isolateModulesAsync(async()=>{
+    const {createPrimaryDeviceAdmission}=await import('../modules/services/PrimaryDeviceAdmission.js');
+    const {captureDurablePrimaryGenerationBinding,isDurablePrimaryGenerationBindingCurrent}=await import('../modules/services/PrimaryDurableGenerationBinding.js');
+    const {claimLocalOwnership:claim}=await import('../modules/services/LocalDataOwner.js');
+    const {bindAuthOwner:bind,resumeForOwner:resume,noteBackupDatasetReplacement}=await import('../modules/services/OutboxOwner.js');
+    const {announceDatasetReplaced}=await import('../modules/services/CrossTabDatasetGuard.js');
+    const {auth:freshAuth}=await import('../modules/data/firebase.js');
+    freshAuth.currentUser={uid:'A',getIdToken:async()=> 'fictional-token'};
+    claim('A');bind(()=>freshAuth.currentUser?.uid);resume('A');
+    if(changeMarker)expect(announceDatasetReplaced('full-replace',{onPublished:noteBackupDatasetReplacement})).toBe(true);
+    const admission=createPrimaryDeviceAdmission({readUser:()=>freshAuth.currentUser});
+    const token=admission.capture();expect(token).toBeTruthy();
+    const read=()=>captureDurablePrimaryGenerationBinding({admission,token,db:db.db,projectId:firebaseConfig.projectId});
+    await work({read,admission,token,freshAuth,isDurablePrimaryGenerationBindingCurrent,captureDurablePrimaryGenerationBinding});
+ });
+}
+async function writeSyntheticReceipt(receipt){
+ await new Promise((resolve,reject)=>{
+    const tx=db.db.transaction(['settings'],'readwrite');tx.objectStore('settings').put(receipt);
+    tx.oncomplete=resolve;tx.onabort=reject;
+ });
+}
+test('fresh authenticated page derives a durable original-generation binding only from its verified published source receipt',async()=>{
+ expect(await replaceLocalWithCloudAtomic(deps())).toEqual({ok:true,committed:true});
+ const receipt=await db.get('settings',PRIMARY_CLOUD_COMMIT_RECEIPT_KEY);
+ await freshDurableAdmission(async ({read,admission,token,isDurablePrimaryGenerationBindingCurrent})=>{
+    const observed=await read();
+    expect(observed).toMatchObject({ok:true,binding:{verified:true,ownerUid:'A',
+      ownerRevision:receipt.revision,datasetRevision:receipt.publishedToken,generation:'legacy',activeKind:'legacy',
+      receiptDigest:receipt.sourceProof.bindingDigest,controlHash:null,controlRevision:null,controlCount:null}});
+    expect(isDurablePrimaryGenerationBindingCurrent(observed.binding,admission,token)).toBe(true);
+    expect(isDurablePrimaryGenerationBindingCurrent({...observed.binding},admission,token)).toBe(false);
+    expect(await db.get('settings',PRIMARY_CLOUD_COMMIT_RECEIPT_KEY)).toEqual(receipt);
+ });
+});
+test('a valid historical proof v1 without generation evidence cannot become a verified generation binding',async()=>{
+ expect(await replaceLocalWithCloudAtomic(deps())).toEqual({ok:true,committed:true});
+ const receipt=await db.get('settings',PRIMARY_CLOUD_COMMIT_RECEIPT_KEY);
+ const {bindCoherentSourceProof,verifyCoherentSourceProofBinding}=await import('../modules/services/PrimaryCoherentSourcePlan.js');
+ const {generationControl:_generation,bindingDigest:_bound,...oldFields}=receipt.sourceProof;
+ const oldProof=await bindCoherentSourceProof({...oldFields,proofVersion:1},receipt.payloadDigest,receipt.ownerUid,{revision:receipt.revision,localCommitId:receipt.localCommitId});
+ expect(await verifyCoherentSourceProofBinding(oldProof,receipt.payloadDigest,receipt.ownerUid,root,{revision:receipt.revision,localCommitId:receipt.localCommitId})).toBe(true);
+ await writeSyntheticReceipt({...receipt,sourceProof:oldProof});
+ expect(classifyPrimaryCommitStartup({receipt:{...receipt,sourceProof:oldProof},marker:readDatasetReplacement(),
+    revision:localStorage.getItem('asistencia_cloud_download_revision_v1'),ownerUid:getLocalOwnerUid(),ownerRevision:getLocalOwnerRevision()})).toMatchObject({blocked:false,state:'ready'});
+ await freshDurableAdmission(async ({read})=>expect(await read()).toMatchObject({ok:false,reason:'primary-generation-unverified'}));
+});
+test('a different ready local dataset marker cannot borrow the previous generation binding',async()=>{
+ expect(await replaceLocalWithCloudAtomic(deps())).toEqual({ok:true,committed:true});
+ await freshDurableAdmission(async ({read})=>expect(await read()).toMatchObject({ok:false,reason:'primary-binding-dataset-changed'}),{changeMarker:true});
+});
+test('a same-UID user object replaced during durable evidence verification does not receive a binding',async()=>{
+ expect(await replaceLocalWithCloudAtomic(deps())).toEqual({ok:true,committed:true});
+ await freshDurableAdmission(async ({read,freshAuth})=>{
+    const original=globalThis.crypto.subtle.digest.bind(globalThis.crypto.subtle);
+    const mock=jest.spyOn(globalThis.crypto.subtle,'digest').mockImplementation(async (...args)=>{
+        freshAuth.currentUser={...freshAuth.currentUser};
+        return original(...args);
+    });
+    try{expect(await read()).toMatchObject({ok:false,reason:'primary-binding-context-changed'});}
+    finally{mock.mockRestore();}
+ });
+});
+test('tampering a source control observation without rebinding its receipt blocks the durable binding',async()=>{
+ expect(await replaceLocalWithCloudAtomic(deps())).toEqual({ok:true,committed:true});
+ const receipt=await db.get('settings',PRIMARY_CLOUD_COMMIT_RECEIPT_KEY);
+ await writeSyntheticReceipt({...receipt,sourceProof:{...receipt.sourceProof,generationControl:{...receipt.sourceProof.generationControl,readTime:'2026-12-21T12:34:56.123457Z'}}});
+ await freshDurableAdmission(async ({read})=>expect(await read()).toMatchObject({ok:false,reason:'primary-generation-unverified'}));
+});
+
+test('a receipt exchanged during asynchronous digest verification invalidates the binding',async()=>{
+ expect(await replaceLocalWithCloudAtomic(deps())).toEqual({ok:true,committed:true});
+ const receipt=await db.get('settings',PRIMARY_CLOUD_COMMIT_RECEIPT_KEY);
+ await freshDurableAdmission(async ({read})=>{
+    const original=globalThis.crypto.subtle.digest.bind(globalThis.crypto.subtle);let changed=false;
+    const mock=jest.spyOn(globalThis.crypto.subtle,'digest').mockImplementation(async(...args)=>{
+        if(!changed){
+            changed=true;
+            await writeSyntheticReceipt({...receipt,counts:{...receipt.counts,attendance:999}});
+        }
+        return original(...args);
+    });
+    try{expect(await read()).toMatchObject({ok:false,reason:'primary-binding-receipt-changed'});}
+    finally{mock.mockRestore();}
+ });
+});
+test('missing separately persisted generation never certifies a source binding on fresh page',async()=>{
+ expect(await replaceLocalWithCloudAtomic(deps())).toEqual({ok:true,committed:true});
+ localStorage.removeItem('asistencia_cloud_download_revision_v1');
+ await freshDurableAdmission(async ({read})=>expect(await read()).toMatchObject({ok:false,reason:'primary-generation-unverified'}));
+});
+test('caller-constructed admission lookalike cannot read or mint durable generation evidence',async()=>{
+ expect(await replaceLocalWithCloudAtomic(deps())).toEqual({ok:true,committed:true});
+ await freshDurableAdmission(async ({token,captureDurablePrimaryGenerationBinding})=>{
+    const dbRead=jest.fn(()=>{throw Error('must not read');});
+    expect(await captureDurablePrimaryGenerationBinding({admission:{isCurrent:()=>true},
+        token,db:{version:23,transaction:dbRead},projectId:firebaseConfig.projectId})).toMatchObject({ok:false,reason:'primary-binding-context-changed'});
+    expect(dbRead).not.toHaveBeenCalled();
+ });
 });

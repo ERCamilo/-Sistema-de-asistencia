@@ -1,6 +1,15 @@
 {
-  "version": "1.7.274",
+  "version": "1.7.275",
   "changelog": [
+    {
+      "version": "1.7.275",
+      "date": "2027-01-01",
+      "title": "Comprobación de la generación de origen (interna)",
+      "items": [
+        "La restauración interna comprueba el control de generación a la misma hora del servidor que los datos de origen. Si no puede demostrar qué copia corresponde, se detiene; su recibo permite comprobar posteriormente de qué origen provenía el conjunto local.",
+        "Este candidato de sólo lectura permanece inactivo. No autoriza operaciones pendientes ni modifica las reglas o el flujo normal de sincronización."
+      ]
+    },
     {
       "version": "1.7.274",
       "date": "2027-01-01",
@@ -905,16 +914,6 @@
         "La fecha de la factura es siempre la de emisión: la lista, el orden, los avisos y el Excel muestran la misma. Las facturas que ya tenían dos fechas distintas las muestran y te dejan elegir cuál es la correcta.",
         "La cámara enfoca de forma continua, enfoca donde tocas el visor y avisa en el momento si la foto salió borrosa u oscura. Puedes activar en Ajustes → Pruebas el recorte automático del fondo de la factura.",
         "El lector entiende las fechas como día/mes/año y copia los montos tal como están impresos."
-      ]
-    },
-    {
-      "version": "1.7.122",
-      "date": "2026-11-02",
-      "title": "Revisa facturas con la foto siempre a la vista",
-      "items": [
-        "Acerca y aleja la foto con dos dedos, la rueda o los botones; al elegir un dato la foto se enfoca sola y queda fija mientras revisas el formulario.",
-        "Reescanear lee siempre la foto original, nunca la miniatura, muestra «Leyendo…» y te dice qué datos cambiaron.",
-        "El lector recibe la foto más grande y nítida para leer mejor montos y totales."
       ]
     }
   ]

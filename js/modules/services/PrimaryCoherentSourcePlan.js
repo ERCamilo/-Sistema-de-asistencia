@@ -6,6 +6,7 @@
  */
 import {capturePrimarySourceFromServer} from './PrimarySourceServerCapture.js';
 import {projectPrimarySource} from './PrimarySourceProjection.js';
+import {isVerifiedLegacyControlEvidence} from './PrimaryGenerationControl.js';
 import {dedupKeyForRecord} from './RecordKey.js';
 import {Employee} from '../features/employees/Employee.js';
 import {Position} from '../features/employees/Position.js';
@@ -38,7 +39,7 @@ function validReadTime(value){
         !value.startsWith('0000-')&&Number.isFinite(Date.parse(value))&&new Date(value).toISOString().slice(0,19)===value.slice(0,19);
 }
 export function validCoherentSourceProof(proof,uid,{bound=true,root}={}){
-    if(!map(proof)||proof.proofVersion!==1||!segment(uid)||!validReadTime(proof.readTime)||
+    if(!map(proof)||![1,2].includes(proof.proofVersion)||!segment(uid)||!validReadTime(proof.readTime)||
         typeof proof.root!=='string'||!/^projects\/[A-Za-z0-9_-]{1,128}\/databases\/\(default\)\/documents\/users\/[A-Za-z0-9_-]{1,128}$/.test(proof.root)||
         !proof.root.endsWith('/users/'+uid)||(root&&root!==proof.root)||
         !Number.isSafeInteger(proof.count)||proof.count<1||proof.count>100000||
@@ -48,10 +49,16 @@ export function validCoherentSourceProof(proof,uid,{bound=true,root}={}){
         paths.reduce((sum,path)=>sum+proof.coverage[path],0)!==proof.count||
         !/^[a-f0-9]{64}$/.test(proof.sourceDigest||'')||!/^[a-f0-9]{64}$/.test(proof.catalogCacheDigest||'')||
         (bound&&!/^[a-f0-9]{64}$/.test(proof.bindingDigest||'')))return false;
-    return Object.keys(proof).length===(bound?8:7);
+    if(proof.proofVersion===2&&!isVerifiedLegacyControlEvidence(proof.generationControl,proof.root,proof.readTime))return false;
+    return Object.keys(proof).length===(bound?8:7)+(proof.proofVersion===2?1:0);
 }
 function bindingText(proof,payloadDigest,identity){
-    return JSON.stringify([proof.proofVersion,proof.root,proof.readTime,proof.count,paths.map(path=>proof.coverage[path]),proof.sourceDigest,proof.catalogCacheDigest,payloadDigest,identity.revision,identity.localCommitId]);
+    const fields=[proof.proofVersion,proof.root,proof.readTime,proof.count,paths.map(path=>proof.coverage[path]),
+        proof.sourceDigest,proof.catalogCacheDigest,payloadDigest,identity.revision,identity.localCommitId];
+    // V1 remains verifiable as a historical local receipt only; it never
+    // proves that a distributed generation control was absent.
+    if(proof.proofVersion===2)fields.push([proof.generationControl.document,proof.generationControl.readTime,proof.generationControl.exists]);
+    return JSON.stringify(fields);
 }
 export async function bindCoherentSourceProof(proof,payloadDigest,uid,identity){
     if(!valid(identity?.revision)||!valid(identity?.localCommitId)||!validCoherentSourceProof(proof,uid,{bound:false})||!/^[a-f0-9]{64}$/.test(payloadDigest||''))
@@ -103,11 +110,11 @@ export async function captureCoherentPrimaryPlan({projectId,identity,getUser,isI
     if(!readCurrent())throw fail('primary-source-context-changed');
     const cache=catalogCache(owner.ownerUid);
     const captured=await capturePrimarySourceFromServer({projectId,uid:owner.ownerUid,getUser,isCurrent:readCurrent,
-        ...(fetcher?{fetcher}:{}),pageSize:25});
+        ...(fetcher?{fetcher}:{}),pageSize:25,includePrimaryControl:true});
     if(!readCurrent())throw fail('primary-source-context-changed');
     const root='projects/'+projectId+'/databases/(default)/documents/users/'+owner.ownerUid;
     const projected=projectPrimarySource(captured,{root});
-    const proof={proofVersion:1,root,readTime:projected.source.readTime,count:projected.source.count,
+    const proof={proofVersion:2,root,readTime:projected.source.readTime,count:projected.source.count,generationControl:captured.generationControl,
         coverage:projected.source.coverage,sourceDigest:await digestPrimarySourceText(projected.source.encoded),
         catalogCacheDigest:await digestPrimarySourceText(cacheText(cache))};
     if(!validCoherentSourceProof(proof,owner.ownerUid,{bound:false}))throw fail('primary-source-proof-invalid');

@@ -85,3 +85,35 @@ test('a complete source exceeding the cumulative wire budget never returns a par
     await expect(capturePrimarySourceFromServer({...options,maxWireBytes:180})).rejects.toMatchObject({code:'source-wire-budget'});
     expect(fetcher).toHaveBeenCalledTimes(2);
 });
+const controlPath=root+'/primaryControlV1/control';
+test('actual source read can require explicit absence of the generation control at the same clock',async()=>{
+ const captured=await capturePrimarySourceFromServer({...options,includePrimaryControl:true});
+ expect(captured.generationControl).toEqual({document:controlPath,readTime:time,exists:false});
+ expect(fetcher).toHaveBeenCalledTimes(11);
+ const [,init]=fetcher.mock.calls[1];
+ expect(JSON.parse(init.body)).toEqual({documents:[controlPath],readTime:time});
+});
+test.each([
+ [{missing:root+'/different/control',readTime:time}],
+ [{missing:controlPath,readTime:'2026-12-21T12:34:56.123457Z'}],
+ [{missing:controlPath,readTime:time,found:{}}],
+ [{missing:controlPath,readTime:time},{missing:controlPath,readTime:time}]
+].map(body=>[body]))('a control absence is not inferred from a contradictory response',async body=>{
+ fetcher.mockResolvedValueOnce(response([{readTime:time}])).mockResolvedValueOnce(response(body));
+ await expect(capturePrimarySourceFromServer({...options,includePrimaryControl:true})).rejects.toThrow();
+ expect(fetcher).toHaveBeenCalledTimes(2);
+});
+test('a present control stops legacy source capture, rather than reading the old collections',async()=>{
+ const fields={active:{stringValue:'g-demo'},activeKind:{stringValue:'replace'},target:{stringValue:''},operation:{stringValue:'op-demo'},
+   revision:{integerValue:'2'},kind:{stringValue:'replace'},phase:{stringValue:'idle'},hash:{stringValue:'a'.repeat(64)},count:{integerValue:'1'},result:{stringValue:'committed'}};
+ fetcher.mockResolvedValueOnce(response([{readTime:time}])).mockResolvedValueOnce(response([{readTime:time,
+   found:{name:controlPath,fields,createTime:time,updateTime:time}}]));
+ await expect(capturePrimarySourceFromServer({...options,includePrimaryControl:true})).rejects.toMatchObject({code:'primary-generation-source-review'});
+ expect(fetcher).toHaveBeenCalledTimes(2);
+});
+
+test('a denied control read cannot be inferred as legacy or read the old source',async()=>{
+ fetcher.mockResolvedValueOnce(response([{readTime:time}])).mockResolvedValueOnce({status:403,ok:false,redirected:false});
+ await expect(capturePrimarySourceFromServer({...options,includePrimaryControl:true})).rejects.toThrow();
+ expect(fetcher).toHaveBeenCalledTimes(2);
+});
