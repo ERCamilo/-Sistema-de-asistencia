@@ -1,6 +1,15 @@
 {
-  "version": "1.7.288",
+  "version": "1.7.289",
   "changelog": [
+    {
+      "version": "1.7.289",
+      "date": "2027-01-01",
+      "title": "Comprobante de origen de la descarga (laboratorio)",
+      "items": [
+        "La evidencia experimental vincula cuenta, generación, registros, recibos y propuesta local con la futura operación exacta y el catálogo original.",
+        "La captura se invalida si cambia el contexto y no se puede consumir por la ruta antigua. Todavía no se reemplazan datos del dispositivo."
+      ]
+    },
     {
       "version": "1.7.288",
       "date": "2027-01-01",
@@ -871,17 +880,6 @@
       "items": [
         "El paso 4 de nómina muestra las advertencias en una columna Estado, separada del nombre del empleado.",
         "En celular, cada advertencia tiene su propia fila; los empleados sin advertencias conservan la tarjeta compacta."
-      ]
-    },
-    {
-      "version": "1.7.136",
-      "date": "2026-11-13",
-      "title": "Préstamos de nómina ordenados",
-      "items": [
-        "El paso 4 de nómina ordena los empleados por número de ficha.",
-        "Busca por nombre o número y filtra el listado por líder que paga, posición y cobros seleccionados.",
-        "Los filtros conservan los cobros, los totales y las ediciones. Quita los filtros para usar acciones en grupo sin afectar empleados ocultos.",
-        "En celular, Atrás y Continuar quedan fijos sobre la navegación y se adaptan al teclado, sin ocultar el final del contenido."
       ]
     }
   ]
