@@ -354,6 +354,65 @@ function renderListHeader(mode) {
     </div>`;
 }
 
+function buildListCardSubAndMeta({ loans = [], loan = null, concept = '', status = '', loanCount = 0, isRefi = false, refiDate = '', createdFromList = '', modified = 0, now = Date.now(), settled = false }) {
+    const startKey = loan && isValidIsoDateKey(loan.startDate)
+        ? loan.startDate.slice(0, 10)
+        : (createdFromList || '');
+    const parts = [];
+    if (startKey) parts.push(dmy(startKey));
+    if (loan) {
+        const voice = isVoiceLoan(loan, concept);
+        const rawConcept = String(concept || loan?.concept || '').trim();
+        if (!voice && rawConcept && rawConcept.toLowerCase() !== 'préstamo' && rawConcept.toLowerCase() !== 'prestamo') {
+            parts.push(escapeHTML(rawConcept));
+        }
+    } else if (loanCount > 0) {
+        parts.push(pl(loanCount, 'préstamo'));
+    }
+    if (settled || status === LOAN_STATUS.PAID) parts.push('saldado');
+    let sub = parts.join(' · ');
+    if (isRefi) sub += `${sub ? ' ' : ''}${refiBadge(refiDate)}`;
+
+    const voice = loan ? isVoiceLoan(loan, concept) : loans.some(l => isVoiceLoan(l));
+    const created = loan
+        ? loanCreatedInfo(loan, concept)
+        : (loans.map(l => loanCreatedInfo(l)).find(info => info.dateKey) || { dateKey: '', time12: '' });
+    const createdLabel = `${voice ? 'Voz' : 'Creado'} ${created.dateKey ? dmy(created.dateKey) : '—'}`;
+    const modLabel = modifiedText(modified, now);
+    const meta = `${createdLabel} | ${modLabel}`;
+    return { sub, meta };
+}
+
+function buildDayCardTooltip(day, { excludeRefinanced = false, now = Date.now() } = {}) {
+    const loans = (day.items || []).map(x => x.item?.loan).filter(Boolean);
+    const d = listDates(loans);
+    const modBase = modifiedText(d.modified, now);
+    const modTime = d.modified ? formatTsTime12(d.modified) : '';
+    const modLine = modBase === '—' || !modTime || /(am|pm)$/i.test(modBase) ? modBase : `${modBase} ${modTime}`;
+    const dayTitle = day.dayKey === 'sin-fecha'
+        ? 'Sin fecha'
+        : `${dmy(day.dayKey)}${day.weekday ? ` (${day.weekday})` : ''}`;
+    const totalDue = round2(safeNum(day.totalPrincipal) + safeNum(day.totalInterest));
+    const lines = [
+        `Día: ${dayTitle}`,
+        `Empleados: ${day.employeeCount}`,
+        `Préstamos: ${day.loanCount}`,
+        `Monto prestado (capital): ${formatCurrency(day.totalPrincipal)}`,
+        `Interés total: ${formatCurrency(day.totalInterest)}`,
+        `Total a devolver/pagar: ${formatCurrency(totalDue)}`
+    ];
+    if (day.refiCount > 0) {
+        if (excludeRefinanced) {
+            lines.push(`Refinanciados: ${day.refiCount} (excluidos del total)`);
+        } else {
+            lines.push(`Refinanciados: ${day.refiCount}${day.refiInterest > 0 ? ` · +${formatCurrency(day.refiInterest)} refi` : ''}`);
+        }
+    }
+    lines.push(`Última modificación: ${modLine}`);
+    lines.push(`Modificaciones: ${countLoanModifications(loans)}`);
+    return lines.join('\n');
+}
+
 /** Lista en una sola tarjeta con cabecera y marca morada visible de refinanciado. */
 export function PortfolioList(items, { employees = [], filterView = 'active', displayMode = 'grouped', search = '', hasFilters = false, now = Date.now() } = {}) {
     if (!items.length) {
@@ -369,9 +428,18 @@ export function PortfolioList(items, { employees = [], filterView = 'active', di
             const loan = item.loan;
             const totalCap = loan ? loanTotalsForDay(loan, item).principal : round2(loans.reduce((t, l) => t + loanTotalsForDay(l, item).principal, 0));
             const totalInt = loan ? loanTotalsForDay(loan, item).interest : round2(loans.reduce((t, l) => t + loanTotalsForDay(l, item).interest, 0));
-            const sub = loan
-                ? buildLoanCardSub({ loan, concept: item.concept, status: item.status, isRefi: d.hasRefi, refiDate: d.refi })
-                : `Creado ${dmy(d.created)} · ${pl(item.loanCount, 'préstamo')}${d.hasRefi ? ` ${refiBadge(d.refi)}` : ''}`;
+            const { sub, meta } = buildListCardSubAndMeta({
+                loans,
+                loan,
+                concept: item.concept,
+                status: item.status,
+                loanCount: item.loanCount,
+                isRefi: d.hasRefi,
+                refiDate: d.refi,
+                createdFromList: d.created,
+                modified: d.modified,
+                now
+            });
             const tip = buildLoanCardTooltip({
                 loans,
                 loan,
@@ -387,7 +455,7 @@ export function PortfolioList(items, { employees = [], filterView = 'active', di
             return `<div class="lp-emp${d.hasRefi ? ' is-refinanced' : ''}" role="button" tabindex="0" data-app-fn="selectLoansEmployee" data-arg="${escapeAttr(item.employeeId)}" title="${escapeAttr(tip)}">
                 <span class="lp-av">${escapeHTML(item.number || '?')}</span>
                 <span class="lp-who2"><b>${escapeHTML(item.name || '')}${item.active === false ? '<span class="lp-tag">inactivo</span>' : ''}</b><small>${sub}</small></span>
-                <span class="lp-bal"><b>${formatCurrency(item.totalBalance)}</b><small title="Última modificación">${modifiedText(d.modified, now)}</small></span>
+                <span class="lp-bal"><b>${formatCurrency(item.totalBalance)}</b><small>${escapeHTML(meta)}</small></span>
             </div>`;
         }).join('')}
     </div>`;
@@ -419,8 +487,9 @@ export function PortfolioDayList(items, { months: precomputedMonths = null, sear
                             ? `<small class="lp-day-refi">↻ +${formatCurrency(day.refiInterest)} refi (${day.refiCount})</small>`
                             : `<small class="lp-day-refi">↻ ${pl(day.refiCount, 'refinanciado')}</small>`)
                     : '';
+                const dayTip = buildDayCardTooltip(day, { excludeRefinanced, now });
                 return `<div class="lp-day${isOpen ? ' is-open' : ''}${hasRefi && !excludeRefinanced ? ' is-refinanced' : ''}">
-                    <button type="button" class="lp-day__head" data-app-fn="lpToggleDay" data-arg="${escapeAttr(day.dayKey)}" aria-expanded="${isOpen}"${isOpen ? ` aria-controls="${escapeAttr(bodyId)}"` : ''}>
+                    <button type="button" class="lp-day__head" data-app-fn="lpToggleDay" data-arg="${escapeAttr(day.dayKey)}" aria-expanded="${isOpen}"${isOpen ? ` aria-controls="${escapeAttr(bodyId)}"` : ''} title="${escapeAttr(dayTip)}">
                         <span class="lp-day__date"><b>${escapeHTML(day.dayNum)}</b>${day.weekday ? `<small>${escapeHTML(day.weekday)}</small>` : ''}</span>
                         <span class="lp-day__cell lp-day__cell--emps" data-label="Empleados">${pl(day.employeeCount, 'empleado')}</span>
                         <span class="lp-day__cell" data-label="Préstamos">${pl(day.loanCount, 'préstamo')}</span>
@@ -468,11 +537,32 @@ export function PortfolioSettled(list, { open = false, employees = [], now = Dat
     return `<div class="lp-settled">
         <button type="button" data-app-fn="toggleInactiveHistory" aria-expanded="${open}"><span>Cuentas saldadas (${list.total})</span><span>${open ? 'Ocultar' : 'Mostrar'}</span></button>
         ${open ? (list.items.length ? `<div class="lp-emps">${list.items.map(emp => {
-            const d = listDates((byId.get(String(emp.employeeId))?.loans || []).filter(loan => loan.status !== LOAN_STATUS.WRITTEN_OFF));
-            return `<div class="lp-emp${d.hasRefi ? ' is-refinanced' : ''}" role="button" tabindex="0" data-app-fn="selectLoansEmployee" data-arg="${escapeAttr(emp.employeeId)}">
+            const loans = (byId.get(String(emp.employeeId))?.loans || []).filter(loan => loan.status !== LOAN_STATUS.WRITTEN_OFF);
+            const d = listDates(loans);
+            const { sub, meta } = buildListCardSubAndMeta({
+                loans,
+                loanCount: emp.loanCount,
+                isRefi: d.hasRefi,
+                refiDate: d.refi,
+                createdFromList: d.created,
+                modified: d.modified,
+                now,
+                settled: true
+            });
+            const tip = buildLoanCardTooltip({
+                loans,
+                principal: emp.totalPaid,
+                interest: 0,
+                totalDue: emp.totalPaid,
+                isRefi: d.hasRefi,
+                refiDate: d.refi,
+                modified: d.modified,
+                now
+            });
+            return `<div class="lp-emp${d.hasRefi ? ' is-refinanced' : ''}" role="button" tabindex="0" data-app-fn="selectLoansEmployee" data-arg="${escapeAttr(emp.employeeId)}" title="${escapeAttr(tip)}">
                 <span class="lp-av">${escapeHTML(emp.number || '?')}</span>
-                <span class="lp-who2"><b>${escapeHTML(emp.name || '')}</b><small>Creado ${dmy(d.created)}${d.hasRefi ? ` ${refiBadge(d.refi)}` : ''} · ${pl(emp.loanCount, 'préstamo')} · saldado</small></span>
-                <span class="lp-bal"><b class="is-paid">${formatCurrency(emp.totalPaid)}</b><small>${modifiedText(d.modified, now)}</small></span>
+                <span class="lp-who2"><b>${escapeHTML(emp.name || '')}</b><small>${sub}</small></span>
+                <span class="lp-bal"><b class="is-paid">${formatCurrency(emp.totalPaid)}</b><small>${escapeHTML(meta)}</small></span>
             </div>`;
         }).join('')}</div>` : '<div class="lp-emps"><div class="lp-emp is-empty">Ninguna cuenta saldada coincide.</div></div>') : ''}
     </div>`;

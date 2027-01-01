@@ -1,6 +1,15 @@
 {
-  "version": "1.7.264",
+  "version": "1.7.265",
   "changelog": [
+    {
+      "version": "1.7.265",
+      "date": "2027-01-01",
+      "title": "Fechas ordenadas en tarjetas y tooltip detallado en resumen Por día",
+      "items": [
+        "En las vistas «Por empleado», «Por préstamo» y cuentas saldadas, debajo del nombre se muestra la fecha del préstamo y debajo del monto se muestra «(Voz/Creado) dd/mm/aaaa | última modificación».",
+        "Las tarjetas resumen de cada día en la vista «Por día» ahora muestran también el tooltip detallado (día, empleados, préstamos, capital, interés, total, refinanciados, última modificación en 12 h y cantidad de modificaciones)."
+      ]
+    },
     {
       "version": "1.7.264",
       "date": "2027-01-01",
@@ -911,16 +920,6 @@
         "Activa en Ajustes → Pruebas «Enderezar facturas»: la cámara busca las cuatro esquinas del papel y lo deja recto aunque lo hayas tomado girado o en ángulo.",
         "Ante la duda no toca la foto, y si el papel ya está recto tampoco; no se aplica a la factura larga ni a las fotos de la galería.",
         "El diagnóstico de la cámara cuenta cuántas fotos se enderezaron y cuánto se inclinaban."
-      ]
-    },
-    {
-      "version": "1.7.123",
-      "date": "2026-11-02",
-      "title": "Fotos de facturas más nítidas y fechas coherentes",
-      "items": [
-        "La fecha de la factura es siempre la de emisión: la lista, el orden, los avisos y el Excel muestran la misma. Las facturas que ya tenían dos fechas distintas las muestran y te dejan elegir cuál es la correcta.",
-        "La cámara enfoca de forma continua, enfoca donde tocas el visor y avisa en el momento si la foto salió borrosa u oscura. Puedes activar en Ajustes → Pruebas el recorte automático del fondo de la factura.",
-        "El lector entiende las fechas como día/mes/año y copia los montos tal como están impresos."
       ]
     }
   ]

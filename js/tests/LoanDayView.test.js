@@ -326,6 +326,58 @@ describe('Endgame Ronda 1 — TDD (Rojo -> Fix -> Verde)', () => {
         expect(tip).toContain('Fecha del préstamo: 03/12/2026');
         expect(tip).toContain('Modificaciones: 0');
     });
+
+    test('en tarjetas que no son Por día: fecha del préstamo bajo el nombre y (Voz/Creado) fecha | última mod. bajo el monto', () => {
+        const voiceItem = makeItem({
+            id: 'v2',
+            empId: 'e34',
+            name: 'Andres Sanchez',
+            number: '034',
+            principal: 5000,
+            interestRate: 30,
+            startDate: '2026-12-01',
+            refiAmount: 250
+        });
+        voiceItem.concept = 'voice - el 16/11/2026 a las 15:06';
+        voiceItem.loan.concept = 'voice - el 16/11/2026 a las 15:06';
+        voiceItem.loan.updatedAt = Date.parse('2026-12-29T12:00:00Z');
+
+        const html = PortfolioList([voiceItem], {
+            displayMode: 'individual',
+            now: Date.parse('2026-12-31T12:00:00Z')
+        });
+        document.body.innerHTML = html;
+        const row = document.querySelector('.lp-emp');
+        expect(row.querySelector('.lp-who2 small').textContent.replace(/\s+/g, ' ').trim()).toBe('01/12/2026 ↻ Refi');
+        expect(row.querySelector('.lp-bal small').textContent.trim()).toBe('Voz 16/11/2026 | 29/12/2026');
+    });
+
+    test('las tarjetas de revisión Por día (.lp-day__head) muestran tooltip detallado con totales y última modificación 12h', () => {
+        const sample = [
+            makeItem({ id: 'd1', empId: 'e1', name: 'Ana', number: '10', principal: 1000, interestRate: 10, startDate: '2026-12-04' }),
+            makeItem({ id: 'd2', empId: 'e2', name: 'Luis', number: '12', principal: 2000, interestRate: 10, startDate: '2026-12-04', refiAmount: 50 })
+        ];
+        sample[0].loan.updatedAt = Date.parse('2026-12-29T14:30:00Z');
+        sample[0].loan.edits = [{ id: 'ed1', at: Date.parse('2026-12-29T14:30:00Z') }];
+
+        const html = PortfolioDayList(sample, {
+            openDays: {},
+            excludeRefinanced: false,
+            now: Date.parse('2026-12-31T12:00:00Z')
+        });
+        document.body.innerHTML = html;
+        const head = document.querySelector('.lp-day__head');
+        const tip = head.getAttribute('title');
+        expect(tip).toContain('Día: 04/12/2026');
+        expect(tip).toContain('Empleados: 2');
+        expect(tip).toContain('Préstamos: 2');
+        expect(tip).toContain('Monto prestado (capital): $3,000.00');
+        expect(tip).toContain('Interés total: $350.00');
+        expect(tip).toContain('Total a devolver/pagar: $3,350.00');
+        expect(tip).toContain('Refinanciados: 1');
+        expect(tip).toMatch(/Última modificación: .+ \d{1,2}:\d{2}(am|pm)/);
+        expect(tip).toContain('Modificaciones: 1');
+    });
 });
 
 
