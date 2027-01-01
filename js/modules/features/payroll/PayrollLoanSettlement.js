@@ -984,7 +984,7 @@ function inspectBatchEvidence(id, linked, lineage, incoming = null) {
         collectHistoricalPayrollSelections(rows, totalField, employeeField, detailsField, label, lines,
             {amount, validId, fail, omittedSelections});
     const fingerprintLines = new Map();
-    const fingerprintData = readHistoricalPayrollFingerprint(fingerprint);
+    const fingerprintData = readHistoricalPayrollFingerprint(fingerprint, fail);
     if (fingerprintData) {
         expectedPerLoan.push(collectSelected(fingerprintData.rows, 'loans', 'employeeId', 'loanDetails', 'huella', fingerprintLines));
         for (const field of ['periodStart','periodEnd']) compareMeta(field,fingerprintData[field]);

@@ -193,7 +193,7 @@ function review(entries, known, resolution, lineage) {
     const fail = reason => { throw new Error(reason); };
     try {
         const fingerprint = collectHistoricalPayrollFingerprint(entries.map(({payment}) => payment), null, fail);
-        const data = readHistoricalPayrollFingerprint(fingerprint);
+        const data = readHistoricalPayrollFingerprint(fingerprint, fail);
         if (data) {
             addPeriod(data.periodStart, data.periodEnd);
             amountSources.unshift({rows: data.rows, fields: {

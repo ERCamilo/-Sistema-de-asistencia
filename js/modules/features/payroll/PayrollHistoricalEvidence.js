@@ -25,11 +25,36 @@ export function collectHistoricalPayrollFingerprint(payments, incomingFingerprin
     return [...fingerprints][0];
 }
 
-export function readHistoricalPayrollFingerprint(fingerprint) {
+export function readHistoricalPayrollFingerprint(fingerprint, fail) {
+    // Only genuinely opaque legacy tokens may lack a structured breakdown.
+    // All historical canonical writers emitted an object with rows, loans and
+    // loanDetails. A truncated/malformed JSON manifest is NOT an opaque token:
+    // fail closed rather than silently discarding the remaining evidence.
+    const serialized = text(fingerprint).trim();
+    if (!serialized || !/^[{\[]/.test(serialized)) return null;
     let data;
-    try { data = JSON.parse(fingerprint); } catch { return null; }
-    return Array.isArray(data?.rows) && data.rows.length &&
-        data.rows.every(row => Array.isArray(row?.loanDetails)) ? data : null;
+    try {
+        data = JSON.parse(serialized);
+    } catch {
+        fail('huella estructurada ilegible o incompleta');
+    }
+    if (!data || typeof data !== 'object' || Array.isArray(data)
+        || !Array.isArray(data.rows) || !data.rows.length) {
+        fail('huella estructurada sin filas válidas');
+    }
+    for (const row of data.rows) {
+        if (!row || typeof row !== 'object' || Array.isArray(row)
+            || !Array.isArray(row.loanDetails)
+            || !['string', 'number'].includes(typeof row.employeeId)
+            || (typeof row.employeeId === 'number' && !Number.isSafeInteger(row.employeeId))
+            || typeof row.loans !== 'number' || !Number.isFinite(row.loans) || row.loans < 0
+            || !Number.isSafeInteger(Math.round(row.loans * 100))
+            || Math.abs(row.loans * 100 - Math.round(row.loans * 100)) > 1e-6
+            || (row.loans > 0 && !text(row.employeeId).trim())) {
+            fail('huella estructurada con desglose financiero incompleto o inválido');
+        }
+    }
+    return data;
 }
 
 // Older opaque fingerprints and absent optional reference amounts are allowed.
