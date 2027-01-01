@@ -36,8 +36,8 @@ function freeze(value){
     }
     return value;
 }
-export function createPrimarySourceQueryReader({root,readTime,request,isCurrent}={}){
-    encodePrimarySourceDocuments([],{root});
+export function createPrimarySourceQueryReader({root,readTime,request,isCurrent,generation=null}={}){
+    encodePrimarySourceDocuments([],{root,generation});
     const expectedTime=timestampKey(readTime,6);
     const database=root.split('/documents/users/')[0];
     if(typeof request!=='function'||typeof isCurrent!=='function')fail('missing-source-transport');

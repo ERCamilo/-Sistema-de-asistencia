@@ -114,8 +114,17 @@ function decodeValue(value,depth){
     default: return {[tag]:v};
     }
 }
-function checkRoot(root){
-    if(typeof root!=='string'||!/^projects\/[^/]+\/databases\/[^/]+\/documents\/users\/[^/]+$/.test(root))fail('explicit source root required');
+function checkRoot(root,generation=null){
+    if(generation===null){
+        if(typeof root!=='string'||!/^projects\/[^/]+\/databases\/[^/]+\/documents\/users\/[^/]+$/.test(root))fail('explicit source root required');
+        return VERSION;
+    }
+    // Explicitly different namespace and envelope version. A caller using
+    // the legacy codec/projection cannot interpret a versioned capture.
+    if(typeof generation!=='string'||!/^g-[A-Za-z0-9_-]{1,64}$/.test(generation)||
+        typeof root!=='string'||!/^projects\/[A-Za-z0-9_-]{1,128}\/databases\/\(default\)\/documents\/users\/[A-Za-z0-9_-]{1,128}\/primaryGenerationsV1\/g-[A-Za-z0-9_-]{1,64}$/.test(root)||
+        !root.endsWith('/primaryGenerationsV1/'+generation))fail('explicit versioned source root required');
+    return 2;
 }
 function checkName(name,root){
     if(typeof name!=='string'||!name.startsWith(root+'/'))fail('different source root');
@@ -124,8 +133,8 @@ function checkName(name,root){
         (path[0]==='data'&&!['current','settings'].includes(path[1]))||
         (path[0]==='projectRegistryV1'&&path[1]!=='default'))fail('unrecognized primary source path');
 }
-export function encodePrimarySourceDocuments(documents,{root}={}){
-    checkRoot(root);
+export function encodePrimarySourceDocuments(documents,{root,generation=null}={}){
+    const version=checkRoot(root,generation);
     if(!Array.isArray(documents)||Object.keys(documents).length!==documents.length)fail('expected document array');
     const seen=new Set();
     const entries=Array.from(documents,document=>{
@@ -137,13 +146,13 @@ export function encodePrimarySourceDocuments(documents,{root}={}){
             own(document,'createTime')?timestamp(document.createTime):null,
             own(document,'updateTime')?timestamp(document.updateTime):null];
     }).sort((a,b)=>sortKeys(a[0],b[0]));
-    return JSON.stringify([VERSION,root,entries]);
+    return JSON.stringify([version,root,entries]);
 }
-export function decodePrimarySourceDocuments(encoded,{root}={}){
-    checkRoot(root);
+export function decodePrimarySourceDocuments(encoded,{root,generation=null}={}){
+    const version=checkRoot(root,generation);
     if(typeof encoded!=='string')fail('expected canonical text');
     const parsed=JSON.parse(encoded);
-    if(!Array.isArray(parsed)||parsed.length!==3||parsed[0]!==VERSION||parsed[1]!==root||!Array.isArray(parsed[2]))
+    if(!Array.isArray(parsed)||parsed.length!==3||parsed[0]!==version||parsed[1]!==root||!Array.isArray(parsed[2]))
         fail('unrecognized source envelope');
     const docs=parsed[2].map(entry=>{
         if(!Array.isArray(entry)||entry.length!==4)fail('invalid document entry');
@@ -152,6 +161,6 @@ export function decodePrimarySourceDocuments(encoded,{root}={}){
             ...(createTime===null?{}:{createTime}),...(updateTime===null?{}:{updateTime})};
     });
     // Reject invalid, duplicate, ambiguous, noncanonical or out-of-scope data.
-    if(encodePrimarySourceDocuments(docs,{root})!==encoded)fail('noncanonical source envelope');
+    if(encodePrimarySourceDocuments(docs,{root,generation})!==encoded)fail('noncanonical source envelope');
     return docs;
 }
