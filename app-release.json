@@ -1,6 +1,14 @@
 {
-  "version": "1.7.265",
+  "version": "1.7.266",
   "changelog": [
+    {
+      "version": "1.7.266",
+      "date": "2027-01-01",
+      "title": "Base experimental de protección entre dispositivos",
+      "items": [
+        "Prueba aislada de cómo conservar los cambios pendientes de un dispositivo antiguo y detectar una nueva versión de los datos antes de sincronizar. No activa ni cambia la sincronización, restauración o reglas de Firebase de producción."
+      ]
+    },
     {
       "version": "1.7.265",
       "date": "2027-01-01",
@@ -907,15 +915,6 @@
       "title": "La dirección de tu aplicación",
       "items": [
         "Consulta la dirección actual y el origen de conexión de SA en Ajustes → General, también desde la app instalada."
-      ]
-    },
-    {
-      "version": "1.7.118",
-      "date": "2026-10-28",
-      "title": "NFC sin inicio de sesión",
-      "items": [
-        "Activa y prueba la asociación de tarjetas desde Pruebas sin iniciar sesión en Google.",
-        "El webhook recibe los datos del empleado y la tarjeta sin token ni UID de cuenta Firebase; la configuración queda en este navegador."
       ]
     }
   ]
