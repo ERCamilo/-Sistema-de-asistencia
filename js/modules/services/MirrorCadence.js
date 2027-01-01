@@ -36,6 +36,7 @@ export function createMirrorCadence({
     let lastEmissionAt = null;
     let pendingSnapshot;
     let hasPending = false;
+    let activeEmissions = 0;
     let timer = null;
 
     const cancelTimer = () => {
@@ -50,7 +51,13 @@ export function createMirrorCadence({
         pendingSnapshot = undefined;
         hasPending = false;
         lastEmissionAt = now();
-        return Promise.resolve(emit(snapshot)).then(() => true);
+        activeEmissions += 1;
+        try {
+            return Promise.resolve(emit(snapshot)).then(() => true).finally(() => { activeEmissions -= 1; });
+        } catch (error) {
+            activeEmissions -= 1;
+            throw error;
+        }
     };
 
     const scheduleTrailing = () => {
@@ -65,6 +72,7 @@ export function createMirrorCadence({
     };
 
     return {
+        get hasPendingWork() { return hasPending || activeEmissions > 0; },
         offer(snapshot, { force = false } = {}) {
             pendingSnapshot = snapshot;
             hasPending = true;

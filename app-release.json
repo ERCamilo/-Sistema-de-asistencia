@@ -1,6 +1,14 @@
 {
-  "version": "1.7.268",
+  "version": "1.7.270",
   "changelog": [
+    {
+      "version": "1.7.270",
+      "date": "2027-01-01",
+      "title": "Base interna de restauración local atómica",
+      "items": [
+        "Prepara y verifica una ruta aún no habilitada para reemplazar los datos principales en una sola operación local, conservar las colas originales y comprobar un recibo de restauración. No cambia el flujo de restauración que usan los usuarios ni activa nuevas reglas de Firebase."
+      ]
+    },
     {
       "version": "1.7.268",
       "date": "2027-01-01",
@@ -908,15 +916,6 @@
       "title": "La dirección de tu aplicación",
       "items": [
         "Consulta la dirección actual y el origen de conexión de SA en Ajustes → General, también desde la app instalada."
-      ]
-    },
-    {
-      "version": "1.7.118",
-      "date": "2026-10-28",
-      "title": "NFC sin inicio de sesión",
-      "items": [
-        "Activa y prueba la asociación de tarjetas desde Pruebas sin iniciar sesión en Google.",
-        "El webhook recibe los datos del empleado y la tarjeta sin token ni UID de cuenta Firebase; la configuración queda en este navegador."
       ]
     }
   ]

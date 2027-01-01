@@ -28,10 +28,12 @@ import {
     captureBackupDatasetRead,
     beginDataOperation,
     endDataOperation,
+    captureAtomicDownloadAdmission,
+    finalizeAtomicCloudDownload,
     endLocalDataWipe,
     purgeAllPendingCloudWrites
 } from './PersistenceService.js';
-import { announceDatasetReplaced, isLocalWipeGenerationStale, readDatasetReplacement, isCloudDownloadFenced, cloudDownloadFenceMatches, isCloudDownloadStale } from './CrossTabDatasetGuard.js';
+import { announceDatasetReplaced, isLocalWipeGenerationStale, readDatasetReplacement, isCloudDownloadFenced, cloudDownloadFenceMatches, isCloudDownloadStale, confirmedCloudDownloadRevision } from './CrossTabDatasetGuard.js';
 import { getLocalOwnerUid, getLocalOwnerRevision } from './LocalDataOwner.js';
 import { pauseCloudUpload, isDownloadPaused } from './SyncPauseService.js';
 import FirebaseService from './FirebaseService.js';
@@ -44,7 +46,8 @@ import { Leader } from '../features/employees/Leader.js';
 import { sanitizeExportConfig } from './ExportConfigSanitizer.js';
 import { mergeBackupAttendance } from './UnifiedBackupBuilder.js';
 import { captureEntityProjectScope } from '../features/projects/EntityProjectScope.js';
-import { dedupKeyForRecord } from './RecordKey.js';
+import { primaryCloudIdentitiesAreDistinct } from './PrimaryCloudIdentity.js';
+import { captureLocalCloudDownload, commitLocalCloudDownload, verifyLocalCloudCommit, primaryEmbeddedFinanceMatches } from './PrimaryCloudLocalCommit.js';
 
 // Metadata del doc espejo que NUNCA debe filtrarse al state (el flujo viejo
 // hacía Object.assign(state, cloudState) y arrastraba estos campos).
@@ -136,7 +139,7 @@ function staleOperation(partial = false, snapshotId = null) {
     return {ok:false,reason:partial?'account-changed-partial':'account-changed', ...(partial ? {snapshotId} : {})};
 }
 
-async function withDatasetOperationLock(deps,operation,{ requireOwner = false, allowUnclaimedOwner=false, allowDownloadRecovery=false,protectFinancialQueue=false,allowPrimaryRebuild=false } = {}) {
+async function withDatasetOperationLock(deps,operation,{ requireOwner = false, allowUnclaimedOwner=false, allowDownloadRecovery=false,protectFinancialQueue=false,allowPrimaryRebuild=false,preservePendingLocal=false } = {}) {
     if(isLocalWipeGenerationStale())return {ok:false,reason:'stale-local-dataset'};
     const context=deps.confirmedContext ?? captureCloudOperationContext();
     if(isCloudDownloadStale()&&(!allowDownloadRecovery||!cloudDownloadFenceMatches(context.marker,context)))return {ok:false,reason:'local-download-recovery-required'};
@@ -159,9 +162,14 @@ async function withDatasetOperationLock(deps,operation,{ requireOwner = false, a
                 try{if(!await canDiscard())return {ok:false,reason:'protected-financial-pending'};}catch(error){return {ok:false,reason:'protected-financial-pending',error};}
                 if(!contextCurrent(context))return staleOperation();
             }
+            let admission=null;
+            if(preservePendingLocal){
+                admission=(deps.captureAdmission??captureAtomicDownloadAdmission)();
+                if(typeof admission!=='function'||!admission())return {ok:false,reason:'primary-local-pending'};
+            }
             entered=true;
-            beginDataOperation();
-            try{return await operation(context);}finally{endDataOperation();}
+            beginDataOperation({preservePending:preservePendingLocal});
+            try{return await operation(context,admission);}finally{endDataOperation();}
         }
         return locks.request(names[index],{mode:'exclusive',ifAvailable:true},async lock=>{
             if(!lock)return {ok:false,reason:index===0?'dataset-replacement-busy':'sync-operation-busy'};
@@ -213,6 +221,14 @@ export async function replaceLocalWithCloud(deps = {}) {
     return withDatasetOperationLock(deps,context=>_replaceLocalWithCloud(deps,context),{requireOwner:true,allowUnclaimedOwner:deps.allowUnclaimedOwner===true,allowDownloadRecovery:true,protectFinancialQueue:true});
 }
 
+/** Candidate atomic route, not connected to the normal app entry point yet.
+ * Source capture/financial policy/old-device coordination are required before
+ * rollout. Synthetic entry tests exercise the actual local transaction. */
+export async function replaceLocalWithCloudAtomic(deps={}){
+    return withDatasetOperationLock(deps,(context,admission)=>_replaceLocalWithCloud(deps,context,{admission}),
+        {requireOwner:true,allowDownloadRecovery:true,preservePendingLocal:true});
+}
+
 function cloudSchema(cloud){
     return typeof cloud?.settings?.schemaVersion==='number'?cloud.settings.schemaVersion:
         (typeof cloud?.schemaVersion==='number'?cloud.schemaVersion:0);
@@ -236,52 +252,7 @@ function completeCloudAttendance(cloud,granular){
     if(Object.keys(granular).length)throw new Error('Hay dos versiones del historial de la nube que requieren revisión');
     return inline;
 }
-// A complete download must be representable without silently choosing between
-// records. This guard intentionally does not merge, repair or infer identities.
-function validCloudAttendanceDate(value){
-    if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value)||value.startsWith('0000-'))return false;
-    const date=new Date(value+'T00:00:00.000Z');
-    // Date normalizes some impossible days; only accept the exact calendar key.
-    return Number.isFinite(date.getTime())&&date.toISOString().slice(0,10)===value;
-}
-function primaryCloudIdentitiesAreDistinct({employees,positions,leaders,attendance},scope){
-    const validId=value=>((typeof value==='string'&&value.trim()!=='')||
-        (typeof value==='number'&&Number.isFinite(value)&&value!==0));
-    for(const records of [employees,positions,leaders]){
-        const ids=new Set();
-        for(const record of records){
-            if(!record||typeof record!=='object'||!validId(record.id))return false;
-            const id=String(record.id).trim();
-            if(ids.has(id))return false;
-            ids.add(id);
-        }
-    }
-    // The full-state transaction deduplicates leaders by their scoped ficha.
-    // Capture the same scope used by the eventual write.
-    const leaderKeys=new Set();
-    for(const leader of leaders){
-        const key=dedupKeyForRecord(leader,scope);
-        if(!key||leaderKeys.has(key))return false;
-        leaderKeys.add(key);
-    }
-    const identities=new Set(),storageKeys=new Set();
-    for(const [key,record] of Object.entries(attendance)){
-        if(!record||typeof record!=='object'||!validId(record.employeeId)||
-            !validCloudAttendanceDate(record.date))return false;
-        const identity=`${record.employeeId}-${record.date}`;
-        const legacyIdentity=`${record.employeeId}_${record.date}`;
-        if(key!==identity&&key!==legacyIdentity)return false;
-        // saveState spreads the embedded key over the map key; allow genuine
-        // legacy separators but not a key belonging to another jornada.
-        const storageKey=Object.hasOwn(record,'key')?record.key:key;
-        if(storageKey!==identity&&storageKey!==legacyIdentity)return false;
-        if(identities.has(identity)||storageKeys.has(storageKey))return false;
-        identities.add(identity);storageKeys.add(storageKey);
-    }
-    return true;
-}
-
-async function _replaceLocalWithCloud(deps, context) {
+async function _replaceLocalWithCloud(deps, context, atomic=null) {
     const {
         fetchFullState = () => FirebaseService.getFullState(),
         loadEmployees = () => EmployeeRepository.loadAll(),
@@ -301,7 +272,31 @@ async function _replaceLocalWithCloud(deps, context) {
     } = deps;
 
     // ── 1. FETCH PRIMERO — nada local se toca hasta tener TODO el reemplazo ──
-    let cloudState, employees, positions, leaders, attendance, entityScope, prepared, cleanCloud;
+    let cloudState, employees, positions, leaders, attendance, entityScope, prepared, cleanCloud, localPlan;
+    const admission=atomic?.admission;
+    const ownerIdentity={ownerUid:context.owner,revision:context.ownerRevision};
+    const atomicOwnerCurrent=()=>!!context.auth?.expectedUid&&FirebaseService.isOperationIdentityCurrent(context.auth)&&
+        context.owner===getLocalOwnerUid()&&context.ownerRevision===getLocalOwnerRevision()&&!isLocalWipeGenerationStale()&&
+        context.remoteEpoch===readCloudOperationEpoch(context.auth.expectedUid)&&
+        !readCloudOperationRecovery(context.auth.expectedUid)&&!isPrimaryEraseHeld(context.auth.expectedUid);
+    const atomicContextCurrent=(token=context.marker)=>atomicOwnerCurrent()&&token!==undefined&&readDatasetReplacement()===token;
+    let localDB=deps.localDB;
+    if(atomic){
+        if(!admission()||!atomicContextCurrent())return {ok:false,reason:'primary-local-pending'};
+        try{
+            if(!localDB){await indexedDBService.init();localDB=indexedDBService.db;}
+            if(isCloudDownloadFenced(context.marker)){
+                const bound=JSON.parse(context.marker).downloadContext;
+                // Only a receipt from a prior operation of this route can be
+                // recovered, never a legacy partial wipe or a different owner.
+                if(typeof bound?.localCommitId!=='string'||!bound.localCommitId)
+                    return {ok:false,reason:'local-download-recovery-required'};
+                return finishAtomicReceipt(context.marker,bound);
+            }
+            localPlan=await captureLocalCloudDownload({db:localDB,identity:ownerIdentity,
+                isCurrent:()=>admission()&&atomicContextCurrent()});
+        }catch(error){return {ok:false,reason:error?.code||'primary-local-unavailable'};}
+    }
     try {
         cloudState = await fetchFullState();
         if(!contextCurrent(context))return staleOperation();
@@ -359,12 +354,77 @@ async function _replaceLocalWithCloud(deps, context) {
         if(!primaryCloudIdentitiesAreDistinct(prepared,entityScope)){
             return {ok:false,reason:'cloud-primary-identity-conflict'};
         }
+        if(atomic&&!primaryEmbeddedFinanceMatches(employees,prepared.employees)){
+            return {ok:false,reason:'primary-financial-review-required'};
+        }
     } catch (error) {
         console.error('❌ replaceLocalWithCloud: fallo leyendo la nube (no se tocó nada local):', error);
         return { ok: false, reason: 'fetch-failed', error };
     }
 
-    return applyLockedReplacement();
+    return atomic?applyAtomicReplacement():applyLockedReplacement();
+
+    async function applyAtomicReplacement(){
+        // Do not present a completed download if any local work appeared
+        // during the cloud read or while the original baseline was captured.
+        if(!admission()||!atomicContextCurrent())return {ok:false,reason:'primary-local-pending'};
+        let localCommitId;
+        try{localCommitId=(deps.makeLocalCommitId??(()=>globalThis.crypto.randomUUID()))();}catch(_){}
+        if(typeof localCommitId!=='string'||!localCommitId)return {ok:false,reason:'dataset-marker-failed'};
+        let token;
+        const downloadContext={uid:context.auth.expectedUid,owner:context.owner,revision:context.ownerRevision,localCommitId};
+        if(!announceDatasetReplaced('cloud-download-preparing',{expectedReplacementToken:context.marker,downloadContext,onPublished:v=>{token=v;}}))
+            return {ok:false,reason:'dataset-marker-failed'};
+        const current=()=>admission()&&atomicContextCurrent(token);
+        const subscribe=onStale=>{
+            const check=()=>{if(!current())onStale();};
+            globalThis.addEventListener?.('storage',check);
+            const unsubscribe=FirebaseService.onAuthStateChanged?.(check);
+            return ()=>{globalThis.removeEventListener?.('storage',check);if(typeof unsubscribe==='function')unsubscribe();};
+        };
+        // No destructive prewipe, no purge, no dropping ordinary queues.
+        const outcome=await commitLocalCloudDownload({plan:localPlan,prepared,entityScope,
+            cloudDownloadToken:token,isCurrent:current,subscribe});
+        if(outcome.committed===false){
+            if(atomicContextCurrent(token)){
+                // Rollback is proven; cancel preparation without changing the
+                // cloud download revision. Do not discard any late intent.
+                if(!announceDatasetReplaced('cloud-download-cancelled',{expectedReplacementToken:token}))
+                    return {ok:false,reason:'local-download-recovery-required',committed:false};
+            }
+            return {ok:false,reason:outcome.reason,committed:false};
+        }
+        // A committed or uncertain transaction must keep its receipt/fence.
+        if(!outcome.ok||!current())return {ok:false,reason:'local-download-recovery-required',committed:outcome.committed};
+        return finishAtomicReceipt(token,downloadContext,outcome.receipt);
+    }
+
+    async function finishAtomicReceipt(initialToken,downloadContext,expectedReceipt=null){
+        let token=initialToken;
+        const current=()=>admission()&&atomicContextCurrent(token);
+        const verified=await verifyLocalCloudCommit({db:localDB,identity:ownerIdentity,cloudDownloadToken:token,isCurrent:current});
+        if(!verified.verified||!current()||(expectedReceipt&&verified.receipt.payloadDigest!==expectedReceipt.payloadDigest))
+            return {ok:false,reason:'local-download-recovery-required',committed:expectedReceipt?true:null};
+        const receipt=verified.receipt;
+        if(JSON.parse(token).reason!=='cloud-download-in-progress'||!confirmedCloudDownloadRevision(token)){
+            // Rotate the local fallback generation only after a durable commit,
+            // binding the follow-up marker to the same receipt operation ID.
+            if(!announceDatasetReplaced('cloud-download-in-progress',{expectedReplacementToken:token,downloadContext,onPublished:v=>{token=v;}}))
+                return {ok:false,reason:'local-download-recovery-required',committed:true};
+        }
+        if(!current()||!confirmedCloudDownloadRevision(token))
+            return {ok:false,reason:'local-download-recovery-required',committed:true};
+        const afterRotation=await verifyLocalCloudCommit({db:localDB,identity:ownerIdentity,cloudDownloadToken:token,isCurrent:current});
+        if(!afterRotation.verified||!current()||!confirmedCloudDownloadRevision(token)||afterRotation.receipt.payloadDigest!==receipt.payloadDigest)
+            return {ok:false,reason:'local-download-recovery-required',committed:true};
+        // Finalize only the verified local operation. The existing marker
+        // fences modern local writers. Old-device/server protection is a
+        // separate admission requirement before enabling this candidate.
+        if(!finalizeAtomicCloudDownload(token,()=>admission()&&atomicOwnerCurrent()))
+            return {ok:false,reason:'local-download-recovery-required',committed:true};
+        reload();
+        return {ok:true,committed:true};
+    }
 
     async function applyLockedReplacement() {
         if(!contextCurrent(context))return staleOperation();
