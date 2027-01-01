@@ -1,6 +1,15 @@
 {
-  "version": "1.7.283",
+  "version": "1.7.284",
   "changelog": [
+    {
+      "version": "1.7.284",
+      "date": "2027-01-01",
+      "title": "Validación del catálogo (laboratorio)",
+      "items": [
+        "Una propuesta interna distingue cambios cosméticos de datos de sueldos y asignaciones. Conserva completos los paquetes mixtos o dudosos para revisión.",
+        "No conecta un nuevo servidor, no confirma envíos ni activa la nueva sincronización."
+      ]
+    },
     {
       "version": "1.7.283",
       "date": "2027-01-01",
@@ -880,16 +889,6 @@
         "Elige primero al exportar si los puestos de préstamo van en filas separadas o en la fila principal del empleado.",
         "Identifica el trabajo prestado con celdas amarillas y notas con los puestos, las horas y el líder al que se descuenta.",
         "Consulta los días negativos por fecha en el apartado de descuentos del líder, conservando un solo ajuste monetario."
-      ]
-    },
-    {
-      "version": "1.7.131",
-      "date": "2026-11-11",
-      "title": "Líder visible en cada tramo de nómina",
-      "items": [
-        "El desglose de nómina muestra a qué equipo pertenece cada tramo y quién lo paga cuando es otro líder.",
-        "Los días de un mismo puesto y líder se muestran en una sola línea.",
-        "El editor del empleado avisa si hay días del período con un líder anterior y permite pasarlos al actual, para todo el período o desde una fecha."
       ]
     }
   ]
