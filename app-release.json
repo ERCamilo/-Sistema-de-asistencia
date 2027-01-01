@@ -1,6 +1,15 @@
 {
-  "version": "1.7.280",
+  "version": "1.7.281",
   "changelog": [
+    {
+      "version": "1.7.281",
+      "date": "2027-01-01",
+      "title": "Contenido original verificable (interno)",
+      "items": [
+        "La validación interna permite comprobar la fecha, obra, clave del empleado y contenido exacto de una asistencia antes de preparar una intención de escritura. Conserva las horas y metadatos originales y rechaza contenidos ambiguos.",
+        "Sigue inactiva. La autorización del servidor, la comprobación del catálogo y el envío definitivo no se habilitan con este cambio."
+      ]
+    },
     {
       "version": "1.7.280",
       "date": "2027-01-01",
@@ -891,16 +900,6 @@
         "La nómina separa el descuento opcional del líder de los salarios, préstamos y ajustes personales.",
         "Las asistencias conservan sus condiciones y los reportes muestran el reparto sin duplicar pagos.",
         "Los días y horas de cada puesto se cargan desde el período de la obra, con estado de carga y reintento."
-      ]
-    },
-    {
-      "version": "1.7.128",
-      "date": "2026-11-07",
-      "title": "Asociaciones NFC más claras",
-      "items": [
-        "Volver a consultar una tarjeta comprueba su disponibilidad actual después de un conflicto.",
-        "Los avisos distinguen una tarjeta ocupada de un empleado que ya tiene otra tarjeta y orientan cómo continuar.",
-        "El editor conserva completos los nombres con comillas y muestra literalmente las notas del empleado."
       ]
     }
   ]
