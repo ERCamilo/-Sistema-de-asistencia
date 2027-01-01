@@ -1,6 +1,14 @@
 {
-  "version": "1.7.264",
+  "version": "1.7.265",
   "changelog": [
+    {
+      "version": "1.7.265",
+      "date": "2026-12-31",
+      "title": "Validación compartida de abonos históricos",
+      "items": [
+        "Al recuperar préstamos de una obra se comprueban los importes individuales mediante las huellas y referencias históricas del lote, aunque el total de la nómina coincida. Se respetan las selecciones originales de préstamos y se bloquean contradicciones sin modificar los datos."
+      ]
+    },
     {
       "version": "1.7.264",
       "date": "2026-12-31",
@@ -909,16 +917,6 @@
       "items": [
         "Activa y prueba la asociación de tarjetas desde Pruebas sin iniciar sesión en Google.",
         "El webhook recibe los datos del empleado y la tarjeta sin token ni UID de cuenta Firebase; la configuración queda en este navegador."
-      ]
-    },
-    {
-      "version": "1.7.117",
-      "date": "2026-10-28",
-      "title": "Asociación de tarjetas NFC en prueba",
-      "items": [
-        "Activa la asociación NFC desde Pruebas y abre el lector en el editor de cada empleado.",
-        "Elige el webhook de Test, Producción o uno personalizado para consultar y registrar tarjetas.",
-        "Revisa empleado, UID y destino antes de guardar; los registros requieren confirmación del webhook y conservan la solicitud al reintentar."
       ]
     }
   ]

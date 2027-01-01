@@ -1,4 +1,8 @@
 import { buildLoanPaymentLineage, loanPaymentEntries } from '../loans/LoanPaymentLineage.js';
+import {
+    collectHistoricalPayrollFingerprint, readHistoricalPayrollFingerprint,
+    collectHistoricalPayrollSelections, verifyHistoricalPayrollReferenceAmount
+} from '../payroll/PayrollHistoricalEvidence.js';
 
 // Review each settlement once. Never derive historical ownership from today's roster.
 const key = value => String(value ?? '').trim();
@@ -37,7 +41,7 @@ function sameAmounts(expected, actual) {
 
 // Historical snapshots can lack a breakdown. Verify every available amount
 // without inferring a missing amount from today's loans or employee roster.
-function reviewAmounts(rows, fields, byEmployee, byLoan) {
+function reviewAmounts(rows, fields, byEmployee, byLoan, omittedSelections) {
     const expected = new Map();
     const detailed = new Map();
     const records = list(rows);
@@ -51,17 +55,31 @@ function reviewAmounts(rows, fields, byEmployee, byLoan) {
         if (!sameAmounts(expected, byEmployee)) return { problem: 'Los importes por empleado no coinciden.' };
     }
     if (fields.details) {
-        for (const row of records) {
-            const details = list(row?.[fields.details]);
-            if (!details.some(detail => hasAmount(detail, 'selectedAmount'))) continue;
-            const employeeId = key(row?.[fields.id]);
-            if (!employeeId) return { problem: 'El desglose de importes por préstamo no identifica al empleado.' };
-            if (!detailed.has(employeeId)) detailed.set(employeeId, new Map());
-            for (const detail of details) {
-                if (!addAmount(detailed.get(employeeId), key(detail?.loanId), cents(detail?.selectedAmount, true))) {
-                    return { problem: 'El desglose de importes por préstamo es incompleto o inválido.' };
+        // Legacy rows can omit details entirely; validate every available
+        // selection using exactly the same semantics as settlement.
+        const fail = reason => { throw new Error(reason); };
+        const amount = value => {
+            const n = cents(value, true);
+            if (!Number.isSafeInteger(n)) fail('importe inválido');
+            return n;
+        };
+        try {
+            for (const row of records) {
+                const details = list(row?.[fields.details]);
+                if (!fields.complete && !details.some(detail => hasAmount(detail, 'selectedAmount')
+                    || Array.isArray(detail?.selectedCharges))) continue;
+                const employeeId = key(row?.[fields.id]);
+                if (!employeeId) fail('empleado sin identificar');
+                const amounts = collectHistoricalPayrollSelections([row], fields.amount, fields.id, fields.details,
+                    'desglose por préstamo', new Map(), {amount, validId, fail, normalizeId: key, omittedSelections});
+                if (!detailed.has(employeeId)) detailed.set(employeeId, new Map());
+                for (const [tuple, value] of amounts) {
+                    const [, loanId] = JSON.parse(tuple);
+                    if (!addAmount(detailed.get(employeeId), loanId, value)) fail('importe inválido');
                 }
             }
+        } catch (error) {
+            return { problem: 'El desglose de importes por préstamo es incompleto o inválido: ' + error.message };
         }
         for (const [employeeId, amounts] of detailed) {
             if (!sameAmounts(amounts, byLoan.get(employeeId) || new Map())) {
@@ -141,7 +159,7 @@ function review(entries, known, resolution, lineage) {
             problem ||= 'El abono identifica a otro empleado o préstamo.';
         }
         const employeeId = key(employee.id), loanId = key(loan.id), value = cents(p.amount);
-        ids.set(pid, {employeeId, loanId});
+        ids.set(pid, {employeeId, loanId, value});
         employees.add(employeeId);
         amount += value;
         if (!byLoan.has(employeeId)) byLoan.set(employeeId, new Map());
@@ -170,6 +188,21 @@ function review(entries, known, resolution, lineage) {
             }
         }
     }
+    // A compact fingerprint is not just a deduplication token: canonical
+    // writer fingerprints preserve individual historical deductions.
+    const fail = reason => { throw new Error(reason); };
+    try {
+        const fingerprint = collectHistoricalPayrollFingerprint(entries.map(({payment}) => payment), null, fail);
+        const data = readHistoricalPayrollFingerprint(fingerprint);
+        if (data) {
+            addPeriod(data.periodStart, data.periodEnd);
+            amountSources.unshift({rows: data.rows, fields: {
+                id: 'employeeId', amount: 'loans', details: 'loanDetails', complete: true
+            }});
+        }
+    } catch (error) {
+        problem ||= 'El lote contiene huellas contradictorias o inválidas: ' + error.message;
+    }
     for (const closure of resolution.evidence) {
         if (closure.status !== 'closed') problem ||= 'El cierre del lote no está confirmado o fue anulado.';
         const owner = key(closure.projectId);
@@ -192,11 +225,20 @@ function review(entries, known, resolution, lineage) {
         if (refs.length !== ids.size || refs.some(ref => !validRef(ref))
             || new Set(refs.map(r => key(r?.paymentId))).size !== ids.size || refs.some(r => {
             const linked = ids.get(key(r?.paymentId));
-            return !linked || linked.employeeId !== key(r?.employeeId) || linked.loanId !== key(r?.loanId);
+            if (!linked || linked.employeeId !== key(r?.employeeId) || linked.loanId !== key(r?.loanId)) return true;
+            try {
+                verifyHistoricalPayrollReferenceAmount(r, [linked.value], value => {
+                    const n = cents(value, true);
+                    if (!Number.isSafeInteger(n)) fail('importe inválido');
+                    return n;
+                }, fail);
+                return false;
+            } catch { return true; }
         })) problem ||= 'Las referencias del lote no coinciden con los préstamos.';
     }
+    const omittedSelections = new Map();
     for (const {rows, fields} of amountSources) {
-        const result = reviewAmounts(rows, fields, byEmployee, byLoan);
+        const result = reviewAmounts(rows, fields, byEmployee, byLoan, omittedSelections);
         if (result.problem) problem ||= result.problem;
         else {
             employeeEvidence ||= result.employeeEvidence;
