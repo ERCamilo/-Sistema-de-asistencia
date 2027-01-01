@@ -1,6 +1,15 @@
 {
-  "version": "1.7.271",
+  "version": "1.7.272",
   "changelog": [
+    {
+      "version": "1.7.272",
+      "date": "2027-01-01",
+      "title": "Fuente coherente para restauración interna",
+      "items": [
+        "Prepara una sola copia comprobada de los datos principales de Firebase, valida que sus campos y relaciones sobrevivan a la carga habitual y liga su confirmación a un recibo durable. Si la copia está incompleta o no puede verificarse, la ruta interna se detiene sin reemplazarla.",
+        "La ruta de restauración atómica sigue inactiva: es un candidato de revisión y no modifica el flujo de producción ni las reglas de Firebase."
+      ]
+    },
     {
       "version": "1.7.271",
       "date": "2027-01-01",
@@ -907,16 +916,6 @@
         "Prueba la pantalla nueva de Caja chica desde Ajustes → Pruebas: saldo y botón de foto arriba, gastos en tarjetas con su estado y el editor de la factura junto a la foto.",
         "Marca tú mismo dónde está cada dato en la foto, y descarga o comparte la foto de la factura.",
         "Las fotos tomadas con la cámara llegan al lector de facturas con su tipo de archivo correcto, para que lea mejor."
-      ]
-    },
-    {
-      "version": "1.7.120",
-      "date": "2026-10-30",
-      "title": "Actualizaciones con progreso visible",
-      "items": [
-        "Sigue la descarga y la instalación con animaciones y un conteo cuando está disponible.",
-        "Al abrir la versión nueva, una confirmación animada te devuelve a tu trabajo.",
-        "Los reintentos y la reparación conservan tus datos, fotos y comprobantes."
       ]
     }
   ]
