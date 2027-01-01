@@ -1,14 +1,23 @@
 {
-  "version": "1.7.268",
+  "version": "1.7.269",
   "changelog": [
     {
-      "version": "1.7.268",
+      "version": "1.7.269",
       "date": "2027-01-01",
       "title": "Obra e importes históricos de nóminas verificables",
       "items": [
         "La recuperación respeta la obra histórica declarada en la huella y conserva el origen de los abonos del mismo lote, incluso cuando un abono compacto no contiene su propia obra.",
         "Comprueba cada importe del resumen compacto de préstamos antes de recuperar, no solo la suma. Si el lote presenta contradicciones se conservan los datos y los pendientes sin cambios.",
         "Comprueba cierres, períodos, referencias, selecciones de préstamos y evidencia por empleado antes de recuperar; las consolidaciones separadas conservan sus movimientos. Las huellas estructuradas incompletas o contradictorias quedan pendientes de revisión, manteniendo la compatibilidad con huellas antiguas opacas."
+      ]
+    },
+    {
+      "version": "1.7.268",
+      "date": "2027-01-01",
+      "title": "Comprobación antes de reemplazar datos locales",
+      "items": [
+        "Antes de descargar y reemplazar, SA comprueba que las identidades de empleados, puestos, líderes y jornadas no sean contradictorias. Si encuentra duplicados incompatibles, fechas inválidas o una copia que no se puede preparar, no inicia el borrado local.",
+        "La información preparada se guarda sin volver a leer los registros de origen y la pantalla muestra los nuevos datos después de que termina el guardado. No cambia cálculos de nómina, préstamos, Caja Chica ni las reglas de Firebase."
       ]
     },
     {
@@ -909,15 +918,6 @@
       "title": "La dirección de tu aplicación",
       "items": [
         "Consulta la dirección actual y el origen de conexión de SA en Ajustes → General, también desde la app instalada."
-      ]
-    },
-    {
-      "version": "1.7.118",
-      "date": "2026-10-28",
-      "title": "NFC sin inicio de sesión",
-      "items": [
-        "Activa y prueba la asociación de tarjetas desde Pruebas sin iniciar sesión en Google.",
-        "El webhook recibe los datos del empleado y la tarjeta sin token ni UID de cuenta Firebase; la configuración queda en este navegador."
       ]
     }
   ]

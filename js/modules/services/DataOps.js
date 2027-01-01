@@ -44,6 +44,7 @@ import { Leader } from '../features/employees/Leader.js';
 import { sanitizeExportConfig } from './ExportConfigSanitizer.js';
 import { mergeBackupAttendance } from './UnifiedBackupBuilder.js';
 import { captureEntityProjectScope } from '../features/projects/EntityProjectScope.js';
+import { dedupKeyForRecord } from './RecordKey.js';
 
 // Metadata del doc espejo que NUNCA debe filtrarse al state (el flujo viejo
 // hacía Object.assign(state, cloudState) y arrastraba estos campos).
@@ -235,6 +236,51 @@ function completeCloudAttendance(cloud,granular){
     if(Object.keys(granular).length)throw new Error('Hay dos versiones del historial de la nube que requieren revisión');
     return inline;
 }
+// A complete download must be representable without silently choosing between
+// records. This guard intentionally does not merge, repair or infer identities.
+function validCloudAttendanceDate(value){
+    if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value)||value.startsWith('0000-'))return false;
+    const date=new Date(value+'T00:00:00.000Z');
+    // Date normalizes some impossible days; only accept the exact calendar key.
+    return Number.isFinite(date.getTime())&&date.toISOString().slice(0,10)===value;
+}
+function primaryCloudIdentitiesAreDistinct({employees,positions,leaders,attendance},scope){
+    const validId=value=>((typeof value==='string'&&value.trim()!=='')||
+        (typeof value==='number'&&Number.isFinite(value)&&value!==0));
+    for(const records of [employees,positions,leaders]){
+        const ids=new Set();
+        for(const record of records){
+            if(!record||typeof record!=='object'||!validId(record.id))return false;
+            const id=String(record.id).trim();
+            if(ids.has(id))return false;
+            ids.add(id);
+        }
+    }
+    // The full-state transaction deduplicates leaders by their scoped ficha.
+    // Capture the same scope used by the eventual write.
+    const leaderKeys=new Set();
+    for(const leader of leaders){
+        const key=dedupKeyForRecord(leader,scope);
+        if(!key||leaderKeys.has(key))return false;
+        leaderKeys.add(key);
+    }
+    const identities=new Set(),storageKeys=new Set();
+    for(const [key,record] of Object.entries(attendance)){
+        if(!record||typeof record!=='object'||!validId(record.employeeId)||
+            !validCloudAttendanceDate(record.date))return false;
+        const identity=`${record.employeeId}-${record.date}`;
+        const legacyIdentity=`${record.employeeId}_${record.date}`;
+        if(key!==identity&&key!==legacyIdentity)return false;
+        // saveState spreads the embedded key over the map key; allow genuine
+        // legacy separators but not a key belonging to another jornada.
+        const storageKey=Object.hasOwn(record,'key')?record.key:key;
+        if(storageKey!==identity&&storageKey!==legacyIdentity)return false;
+        if(identities.has(identity)||storageKeys.has(storageKey))return false;
+        identities.add(identity);storageKeys.add(storageKey);
+    }
+    return true;
+}
+
 async function _replaceLocalWithCloud(deps, context) {
     const {
         fetchFullState = () => FirebaseService.getFullState(),
@@ -249,13 +295,13 @@ async function _replaceLocalWithCloud(deps, context) {
         // saveState hace put() (upsert) y registros viejos que sobrevivieron a
         // un wipe parcial se MEZCLARÍAN con el dataset de la nube (merge
         // disfrazado de reemplazo).
-        persistState = (raw,replacementGuard,cloudDownloadToken) => indexedDBService.saveState(raw, { clearFirst: true,replacementGuard,cloudDownloadToken }),
+        persistState = (raw,replacementGuard,cloudDownloadToken,entityScope) => indexedDBService.saveState(raw, { clearFirst: true,replacementGuard,cloudDownloadToken,entityScope }),
         endWipe = endLocalDataWipe,
         reload = () => location.reload()
     } = deps;
 
     // ── 1. FETCH PRIMERO — nada local se toca hasta tener TODO el reemplazo ──
-    let cloudState, employees, positions, leaders, attendance;
+    let cloudState, employees, positions, leaders, attendance, entityScope, prepared, cleanCloud;
     try {
         cloudState = await fetchFullState();
         if(!contextCurrent(context))return staleOperation();
@@ -287,6 +333,32 @@ async function _replaceLocalWithCloud(deps, context) {
             return { ok: false, reason: 'attendance-read-failed' };
         }
         attendance=completeCloudAttendance(cloudState,attendance);
+        entityScope=captureEntityProjectScope();
+        if(!primaryCloudIdentitiesAreDistinct({employees,positions,leaders,attendance},entityScope)){
+            return {ok:false,reason:'cloud-primary-identity-conflict'};
+        }
+
+        // Prepare the exact serialized payload before any marker, purge or
+        // wipe. Constructors and serialization must not be allowed to fail
+        // for the first time after destruction; later awaits cannot change it.
+        cleanCloud={...cloudState};
+        MIRROR_METADATA_FIELDS.forEach(f=>delete cleanCloud[f]);
+        delete cleanCloud.employees;
+        delete cleanCloud.positions;
+        delete cleanCloud.leaders;
+        delete cleanCloud.attendance;
+        sanitizeExportConfig(cleanCloud);
+        cleanCloud=JSON.parse(JSON.stringify(cleanCloud));
+        prepared=JSON.parse(JSON.stringify({
+            employees:employees.map(e=>e instanceof Employee?e:new Employee(e)),
+            positions:positions.map(p=>p instanceof Position?p:new Position(p)),
+            leaders:leaders.map(l=>l instanceof Leader?l:new Leader(l)),
+            attendance,
+            settings:Object.hasOwn(cleanCloud,'settings')?cleanCloud.settings:state.settings
+        }));
+        if(!primaryCloudIdentitiesAreDistinct(prepared,entityScope)){
+            return {ok:false,reason:'cloud-primary-identity-conflict'};
+        }
     } catch (error) {
         console.error('❌ replaceLocalWithCloud: fallo leyendo la nube (no se tocó nada local):', error);
         return { ok: false, reason: 'fetch-failed', error };
@@ -347,31 +419,6 @@ async function _replaceLocalWithCloud(deps, context) {
                 console.warn('⚠️ replaceLocalWithCloud: wipe parcial (se continúa):', wipeResult.errors);
             }
 
-            // Aplicar el estado de la nube — campos de datos, sin metadata del doc.
-            const cleanCloud = { ...cloudState };
-            MIRROR_METADATA_FIELDS.forEach(f => delete cleanCloud[f]);
-            delete cleanCloud.employees;
-            delete cleanCloud.positions;
-            delete cleanCloud.leaders;
-            delete cleanCloud.attendance;
-            // H-05 A5: ingress legacy — nube puede traer exportConfig transitorio, sanear antes de aplicar
-            sanitizeExportConfig(cleanCloud);
-
-            // batchSetState: convención del repo para mutaciones múltiples — un
-            // solo render agendado al cerrar, con la coherencia TOTAL (Familia
-            // 6a: invalidateAllStats + rebuild sin argumento) DENTRO del batch,
-            // así ningún repintado puede leer el índice/stats viejos contra la
-            // asistencia nueva en la ventana del await de persistState.
-            stateManager.batchSetState(() => {
-                Object.assign(state, cleanCloud);
-                state.employees = employees.map(e => e instanceof Employee ? e : new Employee(e));
-                state.positions = positions.map(p => p instanceof Position ? p : new Position(p));
-                state.leaders = leaders.map(l => l instanceof Leader ? l : new Leader(l));
-                state.attendance = attendance;
-                invalidateAllStats();
-                buildAttendanceIndex();
-            });
-
             // Persistencia DIRECTA (no saveApplicationData: está bloqueado por el
             // guard U2, y es correcto — no hay nada que encolar hacia la nube,
             // la nube ES la fuente).
@@ -381,14 +428,22 @@ async function _replaceLocalWithCloud(deps, context) {
                 const unsub=FirebaseService.onAuthStateChanged?.(check);
                 return ()=>{globalThis.removeEventListener?.('storage',check);if(typeof unsub==='function')unsub();};
             }};
-            const persisted=await persistState(JSON.parse(JSON.stringify({
-                employees: state.employees, positions: state.positions,
-                leaders: state.leaders, attendance: state.attendance,
-                settings: state.settings
-            })),replacementGuard,replacementToken);
+            const persisted=await persistState(prepared,replacementGuard,replacementToken,entityScope);
 
             if(!contextCurrent(context,replacementToken)){endWipe();return staleOperation(true);}
             if(persisted===false || persisted?.deduplicated>0 || persisted?.orphanWritesSkipped>0)throw new Error('No se confirmó el reemplazo local completo');
+            // Only publish the prepared data to the UI after durable success.
+            attendance=prepared.attendance;
+            stateManager.batchSetState(() => {
+                Object.assign(state, cleanCloud);
+                state.employees=prepared.employees.map(e=>new Employee(e));
+                state.positions=prepared.positions.map(p=>new Position(p));
+                state.leaders=prepared.leaders.map(l=>new Leader(l));
+                state.attendance = attendance;
+                state.settings=prepared.settings;
+                invalidateAllStats();
+                buildAttendanceIndex();
+            });
             advanceDatasetEpoch('full-replace', { expectedReplacementToken: replacementToken });
             if(isCloudDownloadFenced()){endWipe();return {ok:false,reason:'local-download-recovery-required'};}
             reload();
