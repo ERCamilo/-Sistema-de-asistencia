@@ -46,16 +46,17 @@ export const DETACHED_RESTORE_CHOICE = Object.freeze({
 
 /** Marca activa o null. Nunca lanza. */
 export function getDetachedRestore() {
-    if (typeof localStorage === 'undefined') return null;
     try {
+        if (typeof localStorage === 'undefined') return null;
         const raw = localStorage.getItem(DETACHED_RESTORE_LS_KEY);
-        if (!raw) return null;
+        if (raw === null) return null;
         const parsed = JSON.parse(raw);
-        return parsed && typeof parsed === 'object' ? parsed : null;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
     } catch (_) {
-        // Una marca ilegible sigue siendo una marca: mejor preguntar de más.
-        return { restoredAt: 0, previousUid: null, hasPettyCash: true, unreadable: true };
+        // Una marca ilegible (o inaccesible) sigue siendo una marca.
     }
+    // Solo la ausencia comprobada permite continuar sin preguntar.
+    return { restoredAt: 0, previousUid: null, hasPettyCash: true, unreadable: true };
 }
 
 /**
