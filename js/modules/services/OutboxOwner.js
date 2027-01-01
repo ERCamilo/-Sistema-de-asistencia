@@ -1,5 +1,5 @@
 import { getLocalOwnerUid, getLocalOwnerRevision, ensureLocalOwnerRevision, LOCAL_OWNER_LS_KEY } from './LocalDataOwner.js';
-import { readDatasetReplacement, ensureDatasetReplacement, isDatasetReplacementReady, isLocalWipeGenerationStale, DATASET_REPLACED_LS_KEY } from './CrossTabDatasetGuard.js';
+import { readDatasetReplacement, ensureDatasetReplacement, isDatasetReplacementReady, isLocalWipeGenerationStale, isCloudDownloadStale, DATASET_REPLACED_LS_KEY } from './CrossTabDatasetGuard.js';
 
 // La identidad de los datos de esta pestaña queda fijada hasta validar otro login.
 // Leer localStorage para reasignarla en cada escritura mezclaría pestañas.
@@ -75,7 +75,7 @@ export function captureLocalRestoreIdentity() {
 export function captureOutboxDataset() {
     const generation = datasetGeneration;
     const owner = datasetUid;
-    return () => !isLocalWipeGenerationStale() && generation === datasetGeneration && owner === datasetUid
+    return () => !isLocalWipeGenerationStale() && !isCloudDownloadStale() && generation === datasetGeneration && owner === datasetUid
         && (!readSession || (!!owner && owner === getLocalOwnerUid() && !explicitLogout
             && (!readSession() || readSession() === owner)));
 }
@@ -88,7 +88,7 @@ export function captureBackupDatasetGeneration() {
     const localOwner = getLocalOwnerUid();
     const revision = getLocalOwnerRevision();
     const replacement = readDatasetReplacement();
-    return () => generation === datasetGeneration && owner === datasetUid
+    return () => !isCloudDownloadStale() && generation === datasetGeneration && owner === datasetUid
         && uid === (readSession?.() || null) && localOwner === getLocalOwnerUid()
         && owner === localOwner && !!revision && revision === datasetOwnerRevision
         && revision === getLocalOwnerRevision()
@@ -148,7 +148,7 @@ export function noteBackupDatasetReplacement(token) {
 }
 
 export function canDrainOwner() {
-    if (isLocalWipeGenerationStale()) return false;
+    if (isLocalWipeGenerationStale()||isCloudDownloadStale()) return false;
     if (!readSession) return true;
     return !!admitted && admitted === readSession() && admitted === getLocalOwnerUid();
 }

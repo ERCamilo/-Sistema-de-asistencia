@@ -150,7 +150,7 @@ function normalizeAttendanceEntries(entries) {
  * Both stores use one employee/date identity. Conflicting effective project
  * owners cannot be represented safely in a single portable key.
  */
-function mergeBackupAttendance(memory, records, scope) {
+export function mergeBackupAttendance(memory, records, scope) {
     if (!Array.isArray(records)) throw new Error('Respuesta inválida al leer la asistencia local.');
     const local = normalizeAttendanceEntries(Object.entries(memory));
     const durable = normalizeAttendanceEntries(records.map(record => {

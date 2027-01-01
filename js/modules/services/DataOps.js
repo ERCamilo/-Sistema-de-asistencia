@@ -1,3 +1,5 @@
+import {readCloudOperationRecovery,beginCloudOperationRecovery,advanceCloudOperationRecovery,finishCloudOperationRecovery,isCloudOperationEpochStale,readCloudOperationEpoch,adoptCloudOperationEpoch,isPrimaryEraseHeld,clearPrimaryEraseHoldAfterVerifiedReplacement} from './CloudOperationRecovery.js';
+import { MAIN_OUTBOX_LOCK } from './CrossTabLock.js';
 /**
  * 🔁 DataOps.js (Fase 0.5, U4-U5)
  *
@@ -23,13 +25,15 @@ import { wipeMainLocalTraces } from './LocalWipeService.js';
 // purgePending/pauseUpload eran complejidad innecesaria, no evitaban ciclo.
 import {
     advanceDatasetEpoch,
+    captureBackupDatasetRead,
     beginDataOperation,
     endDataOperation,
     endLocalDataWipe,
     purgeAllPendingCloudWrites
 } from './PersistenceService.js';
-import { announceDatasetReplaced, isLocalWipeGenerationStale } from './CrossTabDatasetGuard.js';
-import { pauseCloudUpload } from './SyncPauseService.js';
+import { announceDatasetReplaced, isLocalWipeGenerationStale, readDatasetReplacement, isCloudDownloadFenced, cloudDownloadFenceMatches, isCloudDownloadStale } from './CrossTabDatasetGuard.js';
+import { getLocalOwnerUid, getLocalOwnerRevision } from './LocalDataOwner.js';
+import { pauseCloudUpload, isDownloadPaused } from './SyncPauseService.js';
 import FirebaseService from './FirebaseService.js';
 import { EmployeeRepository } from './EmployeeRepository.js';
 import { PositionRepository } from './PositionRepository.js';
@@ -38,6 +42,8 @@ import { Employee } from '../features/employees/Employee.js';
 import { Position } from '../features/employees/Position.js';
 import { Leader } from '../features/employees/Leader.js';
 import { sanitizeExportConfig } from './ExportConfigSanitizer.js';
+import { mergeBackupAttendance } from './UnifiedBackupBuilder.js';
+import { captureEntityProjectScope } from '../features/projects/EntityProjectScope.js';
 
 // Metadata del doc espejo que NUNCA debe filtrarse al state (el flujo viejo
 // hacía Object.assign(state, cloudState) y arrastraba estos campos).
@@ -67,29 +73,183 @@ const MIRROR_METADATA_FIELDS = ['updatedAt', 'lastDevice', 'lastChangedBy', 'dev
  * }} deps
  * @returns {Promise<{ok: boolean, reason?: string, error?: *}>}
  */
-export async function replaceLocalWithCloud(deps = {}) {
-    if(isLocalWipeGenerationStale())return {ok:false,reason:'stale-local-dataset'};
-    beginDataOperation();
-    try {
-        return await _replaceLocalWithCloud(deps);
-    } finally {
-        endDataOperation();
-    }
+// One non-waiting exclusive lock shared by browser tabs and explicit local
+// reset. Acquire BEFORE the read/snapshot, hold until the operation settles.
+// A caller without the native lock cannot start a destructive operation.
+export function captureCloudOperationContext() {
+    const identity=FirebaseService.captureOperationIdentity();
+    return Object.freeze({
+        auth: identity,
+        remoteEpoch:readCloudOperationEpoch(identity?.expectedUid),
+        owner: getLocalOwnerUid(),
+        ownerRevision: getLocalOwnerRevision(),
+        marker: readDatasetReplacement()
+    });
 }
 
-async function _replaceLocalWithCloud(deps = {}) {
+function contextCurrent(context, marker = context.marker) {
+    return !!context.auth?.expectedUid && FirebaseService.isOperationIdentityCurrent(context.auth)
+        && context.owner === getLocalOwnerUid() && context.ownerRevision === getLocalOwnerRevision()
+        && (!context.owner || !!context.ownerRevision)
+        && marker !== undefined && readDatasetReplacement() === marker
+        && !isLocalWipeGenerationStale();
+}
+
+export function isCloudOperationContextCurrent(context) {
+    return !!context && contextCurrent(context) && context.remoteEpoch!==undefined && context.remoteEpoch===readCloudOperationEpoch(context.auth.expectedUid) && (!context.owner || context.owner===context.auth.expectedUid);
+}
+
+// Bind asynchronous ingress to the generation in which it was admitted.
+export function isIncomingCloudApplyCurrent(context) {
+    return !!context?.owner&&context.owner===context.auth?.expectedUid&&!!context.ownerRevision
+        &&isCloudOperationContextCurrent(context)&&!isDownloadPaused();
+}
+// Shared admission prevents an in-flight mirror migration or post-apply
+// persistence from overlapping an exclusive destructive dataset operation.
+export async function runIncomingCloudApply(context,apply,{locks=globalThis.navigator?.locks,propagate=false}={}) {
+    const run=async()=>{
+        if(!isIncomingCloudApplyCurrent(context))return false;
+        await apply();
+        return true;
+    };
+    if(typeof locks?.request!=='function')return run();
+    // Wait for an ordinary sync already in flight; dropping the first mirror
+    // callback during startup could otherwise leave a fresh browser empty.
+    // The generation is checked again after acquiring the lock.
+    try{return await locks.request('sa-restore-main-dataset-v1',{mode:'shared'},async lock=>lock?run():false);}
+    catch(error){if(propagate)throw error;console.warn('No se pudo aplicar el cambio remoto:',error);return false;}
+}
+
+// The UI may acknowledge a manually reviewed record, never a currently
+// running operation. No cloud write, data loss claim, or auto-recovery here.
+export async function acknowledgeReviewedCloudOperation(context,receipt,{locks=globalThis.navigator?.locks}={}) {
+    if(receipt?.status!=='pending'||!isCloudOperationContextCurrent(context)||typeof locks?.request!=='function')return false;
+    try{
+        return await locks.request('sa-restore-main-dataset-v1',{mode:'exclusive',ifAvailable:true},async lock=>{
+            if(!lock||!isCloudOperationContextCurrent(context))return false;
+            return finishCloudOperationRecovery(context.auth.expectedUid,receipt);
+        });
+    }catch(_){return false;}
+}
+function staleOperation(partial = false, snapshotId = null) {
+    return {ok:false,reason:partial?'account-changed-partial':'account-changed', ...(partial ? {snapshotId} : {})};
+}
+
+async function withDatasetOperationLock(deps,operation,{ requireOwner = false, allowUnclaimedOwner=false, allowDownloadRecovery=false,protectFinancialQueue=false,allowPrimaryRebuild=false } = {}) {
+    if(isLocalWipeGenerationStale())return {ok:false,reason:'stale-local-dataset'};
+    const context=deps.confirmedContext ?? captureCloudOperationContext();
+    if(isCloudDownloadStale()&&(!allowDownloadRecovery||!cloudDownloadFenceMatches(context.marker,context)))return {ok:false,reason:'local-download-recovery-required'};
+    if(!contextCurrent(context) || context.remoteEpoch===undefined || context.remoteEpoch!==readCloudOperationEpoch(context.auth.expectedUid) || (requireOwner && context.owner !== context.auth.expectedUid && !((allowUnclaimedOwner||allowDownloadRecovery&&cloudDownloadFenceMatches(context.marker,context))&&context.owner===null)))return staleOperation();
+    const locks=deps.locks??globalThis.navigator?.locks;
+    if(typeof locks?.request!=='function')return {ok:false,reason:'dataset-lock-unavailable'};
+    // No waiting while holding any lock: a queue flight already in progress
+    // must finish first. Keep the same locks until the entire operation settles.
+    const names=['sa-restore-main-dataset-v1',MAIN_OUTBOX_LOCK];
+    let entered=false;
+    const acquire=async index=>{
+        if(index===names.length){
+            if(!contextCurrent(context)||context.remoteEpoch!==readCloudOperationEpoch(context.auth.expectedUid))return staleOperation();
+            const recovery=readCloudOperationRecovery(context.auth.expectedUid);
+            if(recovery)return {ok:false,reason:'cloud-recovery-required',recovery};
+            if(isCloudOperationEpochStale(context.auth.expectedUid))return {ok:false,reason:'cloud-operation-reload-required'};
+            if(!allowPrimaryRebuild&&isPrimaryEraseHeld(context.auth.expectedUid))return {ok:false,reason:'primary-erase-rebuild-required'};
+            if(protectFinancialQueue){
+                const canDiscard=deps.canDiscardMainQueue??(()=>indexedDBService.mainQueueDestructionAllowed());
+                try{if(!await canDiscard())return {ok:false,reason:'protected-financial-pending'};}catch(error){return {ok:false,reason:'protected-financial-pending',error};}
+                if(!contextCurrent(context))return staleOperation();
+            }
+            entered=true;
+            beginDataOperation();
+            try{return await operation(context);}finally{endDataOperation();}
+        }
+        return locks.request(names[index],{mode:'exclusive',ifAvailable:true},async lock=>{
+            if(!lock)return {ok:false,reason:index===0?'dataset-replacement-busy':'sync-operation-busy'};
+            if(!contextCurrent(context))return staleOperation();
+            return acquire(index+1);
+        });
+    };
+    try{return await acquire(0);}
+    catch(error){return {ok:false,reason:entered?'operation-failed':'dataset-lock-unavailable',error};}
+}
+// Explicit non-destructive sync operations must share admission with the
+// destructive data actions. The operation receives a live guard for every
+// subsequent read/application/write boundary.
+export async function runManualCloudSync(operation,deps={}){
+    return withDatasetOperationLock(deps,async context=>{
+        const assertCurrent=()=>{
+            if(!isCloudOperationContextCurrent(context)||readCloudOperationRecovery(context.auth.expectedUid))throw new Error('La cuenta o sus datos cambiaron durante la sincronización');
+        };
+        assertCurrent();
+        const value=await operation(assertCurrent);
+        assertCurrent();
+        return {ok:true,value};
+    },{requireOwner:true});
+}
+// Snapshot restoration enqueues and drains the ordinary main outbox, so it
+// holds only the dataset lock, not the main-outbox lock (no nested deadlock).
+// Explicit protected snapshot recovery may restore locally while a receipt
+// pauses cloud writes, without acknowledging that receipt automatically.
+export async function runSnapshotRestoreOperation(context,snapshotId,operation,{locks=globalThis.navigator?.locks}={}){
+    const current=()=>isCloudOperationContextCurrent(context)&&context.owner===context.auth.expectedUid&&!isCloudDownloadStale();
+    if(!current()||typeof locks?.request!=='function')return {ok:false,reason:'snapshot-restore-unavailable'};
+    try{
+        return await locks.request('sa-restore-main-dataset-v1',{mode:'exclusive',ifAvailable:true},async lock=>{
+            if(!lock)return {ok:false,reason:'dataset-replacement-busy'};
+            if(!current())return staleOperation();
+            const receipt=readCloudOperationRecovery(context.auth.expectedUid);
+            if(receipt&&(receipt.status!=='pending'||receipt.snapshotId&&receipt.snapshotId!==snapshotId))return {ok:false,reason:'cloud-recovery-required'};
+            if(!receipt&&isCloudOperationEpochStale(context.auth.expectedUid))return {ok:false,reason:'cloud-operation-reload-required'};
+            const assertCurrent=()=>{
+                const now=readCloudOperationRecovery(context.auth.expectedUid);
+                if(!current()||now?.id!==receipt?.id)throw new Error('Cambió la cuenta o la operación de recuperación');
+            };
+            assertCurrent();await operation(assertCurrent);assertCurrent();
+            return {ok:true};
+        });
+    }catch(error){return {ok:false,reason:'snapshot-restore-failed',error};}
+}
+export async function replaceLocalWithCloud(deps = {}) {
+    return withDatasetOperationLock(deps,context=>_replaceLocalWithCloud(deps,context),{requireOwner:true,allowUnclaimedOwner:deps.allowUnclaimedOwner===true,allowDownloadRecovery:true,protectFinancialQueue:true});
+}
+
+function cloudSchema(cloud){
+    return typeof cloud?.settings?.schemaVersion==='number'?cloud.settings.schemaVersion:
+        (typeof cloud?.schemaVersion==='number'?cloud.schemaVersion:0);
+}
+function authoritativeCloudSettings(cloud,granular){
+    const schema=cloudSchema(cloud);
+    if(schema>=4){
+        if(!granular?.settings || typeof granular.settings!=='object'||Array.isArray(granular.settings)||cloudSchema(granular)<4)
+            throw new Error('No se pudo verificar la configuración de la nube');
+        return granular.settings;
+    }
+    if(granular!==null)throw new Error('La configuración de la nube tiene una migración incompleta');
+    return cloud?.settings;
+}
+function completeCloudAttendance(cloud,granular){
+    if(!granular||typeof granular!=='object'||Array.isArray(granular))throw new Error('No se pudo verificar el historial de la nube');
+    const inline=cloud?.attendance;
+    if(inline==null)return granular;
+    if(typeof inline!=='object'||Array.isArray(inline))throw new Error('Historial antiguo inválido');
+    if(!Object.keys(inline).length)return granular;
+    if(Object.keys(granular).length)throw new Error('Hay dos versiones del historial de la nube que requieren revisión');
+    return inline;
+}
+async function _replaceLocalWithCloud(deps, context) {
     const {
         fetchFullState = () => FirebaseService.getFullState(),
         loadEmployees = () => EmployeeRepository.loadAll(),
         loadPositions = () => PositionRepository.loadAll(),
         loadLeaders = () => LeaderRepository.loadAll(),
-        fetchAllAttendance = () => FirebaseService.getAllAttendance(),
-        wipeLocal = () => wipeMainLocalTraces(),
+        fetchAllAttendance = () => FirebaseService.getAllAttendance({strict:true}),
+        loadSettings = () => FirebaseService.getSettings(),
+        purgeBeforeWipe = cloudDownloadToken=>purgeAllPendingCloudWrites({cloudDownloadToken,protectFinancial:true}),
+        wipeLocal = (isCurrent,cloudDownloadToken) => wipeMainLocalTraces({isCurrent,cloudDownloadToken,skipPurge:true}),
         // JD-F7: clearFirst — el wipe previo es best-effort; sin clearFirst,
         // saveState hace put() (upsert) y registros viejos que sobrevivieron a
         // un wipe parcial se MEZCLARÍAN con el dataset de la nube (merge
         // disfrazado de reemplazo).
-        persistState = (raw) => indexedDBService.saveState(raw, { clearFirst: true }),
+        persistState = (raw,replacementGuard,cloudDownloadToken) => indexedDBService.saveState(raw, { clearFirst: true,replacementGuard,cloudDownloadToken }),
         endWipe = endLocalDataWipe,
         reload = () => location.reload()
     } = deps;
@@ -98,66 +258,73 @@ async function _replaceLocalWithCloud(deps = {}) {
     let cloudState, employees, positions, leaders, attendance;
     try {
         cloudState = await fetchFullState();
+        if(!contextCurrent(context))return staleOperation();
         if (!cloudState) return { ok: false, reason: 'no-cloud-data' };
+        const granularSettings=await loadSettings();
+        if(!contextCurrent(context))return staleOperation();
+        const settings=authoritativeCloudSettings(cloudState,granularSettings);
+        if(settings!==undefined)cloudState={...cloudState,settings};
 
-        const sv = (typeof cloudState.settings?.schemaVersion === 'number')
-            ? cloudState.settings.schemaVersion
-            : (typeof cloudState.schemaVersion === 'number' ? cloudState.schemaVersion : 0);
-
-        if (sv >= 2) {
-            employees = await loadEmployees();
-            // En modo REEMPLAZO, null (fallo de lectura) ABORTA — no es "[]".
-            if (!Array.isArray(employees)) return { ok: false, reason: 'entity-read-failed' };
-        } else {
-            employees = cloudState.employees || [];
-        }
-
-        if (sv >= 3) {
-            positions = await loadPositions();
-            leaders = await loadLeaders();
-            if (!Array.isArray(positions) || !Array.isArray(leaders)) {
-                return { ok: false, reason: 'entity-read-failed' };
-            }
-        } else {
-            positions = cloudState.positions || [];
-            leaders = cloudState.leaders || [];
-        }
+        const sv=cloudSchema(cloudState);
+        const granularEmployees=await loadEmployees();
+        if(!contextCurrent(context))return staleOperation();
+        const granularPositions=await loadPositions();
+        if(!contextCurrent(context))return staleOperation();
+        const granularLeaders=await loadLeaders();
+        if(!contextCurrent(context))return staleOperation();
+        if(![granularEmployees,granularPositions,granularLeaders].every(Array.isArray))
+            return {ok:false,reason:'entity-read-failed'};
+        if((sv<2&&granularEmployees.length)||(sv<3&&(granularPositions.length||granularLeaders.length)))
+            return {ok:false,reason:'mixed-cloud-schema'};
+        employees=sv>=2?granularEmployees:(cloudState.employees||[]);
+        positions=sv>=3?granularPositions:(cloudState.positions||[]);
+        leaders=sv>=3?granularLeaders:(cloudState.leaders||[]);
+        if(![employees,positions,leaders].every(Array.isArray))return {ok:false,reason:'entity-read-failed'};
 
         attendance = await fetchAllAttendance();
-        if (!attendance || typeof attendance !== 'object') {
+        if(!contextCurrent(context))return staleOperation();
+        if (!attendance || typeof attendance !== 'object' || Array.isArray(attendance)) {
             return { ok: false, reason: 'attendance-read-failed' };
         }
+        attendance=completeCloudAttendance(cloudState,attendance);
     } catch (error) {
         console.error('❌ replaceLocalWithCloud: fallo leyendo la nube (no se tocó nada local):', error);
         return { ok: false, reason: 'fetch-failed', error };
     }
 
-    const locks = globalThis.navigator?.locks;
-    if (typeof locks?.request !== 'function') return { ok: false, reason: 'dataset-lock-unavailable' };
-    try {
-        return await locks.request('sa-restore-main-dataset-v1', { mode: 'exclusive', ifAvailable: true }, async lock => {
-            if (!lock) return { ok: false, reason: 'dataset-replacement-busy' };
-            return applyLockedReplacement();
-        });
-    } catch (error) {
-        return { ok: false, reason: 'dataset-lock-unavailable', error };
-    }
+    return applyLockedReplacement();
 
     async function applyLockedReplacement() {
-        if(isLocalWipeGenerationStale())return {ok:false,reason:'stale-local-dataset'};
+        if(!contextCurrent(context))return staleOperation();
         // Fence the complete replacement before the first destructive await.
         // A freshly opened tab must also refuse a backup while the stores may
         // be only partially replaced. If publication fails, nothing was erased.
         let replacementToken;
-        if (!announceDatasetReplaced('replace-in-progress', { onPublished: token => { replacementToken = token; } })) {
-            return { ok: false, reason: 'dataset-marker-failed' };
+        const recovering=isCloudDownloadFenced(context.marker);
+        const downloadContext={uid:context.auth.expectedUid,owner:context.owner,revision:context.ownerRevision};
+        // First publish a non-revision-changing preparation fence. All newer
+        // clients stop writing; the atomic financial check/purge cannot race
+        // a new ordinary write. A blocker leaves primary data unchanged.
+        if (!context.ownerRevision || !announceDatasetReplaced('cloud-download-preparing', { expectedReplacementToken:context.marker,downloadContext,onPublished: token => { replacementToken = token; } })) {
+            return {ok:false,reason:'dataset-marker-failed'};
+        }
+        let purged=false;
+        try{purged=await purgeBeforeWipe(replacementToken);}catch(_){}
+        if(!contextCurrent(context,replacementToken))return staleOperation(true);
+        if(purged!==true){
+            advanceDatasetEpoch(recovering?'cloud-download-failed':'cloud-download-cancelled',{expectedReplacementToken:replacementToken});
+            return {ok:false,reason:'protected-financial-pending'};
+        }
+        if(!announceDatasetReplaced('cloud-download-in-progress',{expectedReplacementToken:replacementToken,downloadContext,onPublished:token=>{replacementToken=token;}})){
+            return {ok:false,reason:'dataset-marker-failed'};
         }
 
         // ── 2. Wipe local + aplicar + persistir. Desde acá el guard de wipe (U2)
         //       bloquea todo guardado implícito; si algo falla, endWipe() lo
         //       libera para que la sesión no quede muda hasta el F5. ─────────────
         try {
-            const wipeResult = await wipeLocal();
+            const wipeResult = await wipeLocal(()=>contextCurrent(context,replacementToken),replacementToken);
+            if(!contextCurrent(context,replacementToken)){endWipe();return staleOperation(true);}
             if (!wipeResult.ok) {
                 // JD-F10: el outbox tiene DOS vías de purga (la explícita y el
                 // clearAll de IndexedDB, que también vacía mainSyncOutbox). Si
@@ -173,7 +340,7 @@ async function _replaceLocalWithCloud(deps = {}) {
                     console.error('❌ replaceLocalWithCloud: el outbox no pudo purgarse por ninguna vía — se aborta:', wipeResult.errors);
                     // Partial wipe is not a complete dataset; keep file backups
                     // fenced until a successful explicit replacement.
-                    advanceDatasetEpoch('replace-failed', { expectedReplacementToken: replacementToken });
+                    advanceDatasetEpoch('cloud-download-failed', { expectedReplacementToken: replacementToken });
                     endWipe();
                     return { ok: false, reason: 'wipe-failed', errors: wipeResult.errors };
                 }
@@ -208,13 +375,22 @@ async function _replaceLocalWithCloud(deps = {}) {
             // Persistencia DIRECTA (no saveApplicationData: está bloqueado por el
             // guard U2, y es correcto — no hay nada que encolar hacia la nube,
             // la nube ES la fuente).
-            await persistState(JSON.parse(JSON.stringify({
+            const replacementGuard={isCurrent:()=>contextCurrent(context,replacementToken),subscribe(onStale){
+                const check=()=>{if(!contextCurrent(context,replacementToken))onStale();};
+                globalThis.addEventListener?.('storage',check);
+                const unsub=FirebaseService.onAuthStateChanged?.(check);
+                return ()=>{globalThis.removeEventListener?.('storage',check);if(typeof unsub==='function')unsub();};
+            }};
+            const persisted=await persistState(JSON.parse(JSON.stringify({
                 employees: state.employees, positions: state.positions,
                 leaders: state.leaders, attendance: state.attendance,
                 settings: state.settings
-            })));
+            })),replacementGuard,replacementToken);
 
+            if(!contextCurrent(context,replacementToken)){endWipe();return staleOperation(true);}
+            if(persisted===false || persisted?.deduplicated>0 || persisted?.orphanWritesSkipped>0)throw new Error('No se confirmó el reemplazo local completo');
             advanceDatasetEpoch('full-replace', { expectedReplacementToken: replacementToken });
+            if(isCloudDownloadFenced()){endWipe();return {ok:false,reason:'local-download-recovery-required'};}
             reload();
             return { ok: true };
         } catch (error) {
@@ -224,8 +400,9 @@ async function _replaceLocalWithCloud(deps = {}) {
             // vacío + sesión activa dispara la re-adopción normal de la nube — la
             // recarga ES la recuperación. endWipe antes por si reload es no-op
             // (tests/entornos raros): la sesión no debe quedar muda.
+            if(!contextCurrent(context,replacementToken)){endWipe();return staleOperation(true);}
             console.error('❌ replaceLocalWithCloud: fallo aplicando el reemplazo — se recarga para re-adoptar la nube:', error);
-            advanceDatasetEpoch('replace-failed', { expectedReplacementToken: replacementToken });
+            advanceDatasetEpoch('cloud-download-failed', { expectedReplacementToken: replacementToken });
             endWipe();
             reload();
             return { ok: false, reason: 'apply-failed', error };
@@ -258,47 +435,67 @@ export const MAIN_DATA_COLLECTIONS = ['employees', 'positions', 'leaders', 'atte
  * @returns {Promise<{skipped: boolean}>}
  */
 export async function snapshotCloudBeforeDestroy(deps = {}) {
+    const context=deps.context;
+    const assertCurrent=()=>{if(context && !contextCurrent(context))throw new Error("Cambió la cuenta durante el respaldo");};
+    assertCurrent();
     const {
         fetchFullState = () => FirebaseService.getFullState(),
-        fetchAllAttendance = () => FirebaseService.getAllAttendance(),
-        loadEmployees = () => EmployeeRepository.loadAll(),
+        fetchAllAttendance = () => FirebaseService.getAllAttendance({strict:true}),
+        loadSettings = () => FirebaseService.getSettings(),
+        loadEmployees = () => EmployeeRepository.loadAll({includeDeleted:true}),
         loadPositions = () => PositionRepository.loadAll(),
         loadLeaders = () => LeaderRepository.loadAll(),
-        snapshot = (data, type, reason) => FirebaseService.createSnapshot(data, type, reason)
+        snapshot = (data, type, reason) => FirebaseService.createSnapshot(data, type, reason, {expectedIdentity:context?.auth})
     } = deps;
 
     const cloud = await fetchFullState();
-    if (!cloud) return { skipped: true };
-
-    const sv = (typeof cloud.settings?.schemaVersion === 'number')
-        ? cloud.settings.schemaVersion
-        : (typeof cloud.schemaVersion === 'number' ? cloud.schemaVersion : 0);
-
-    let employees = cloud.employees || [];
-    let positions = cloud.positions || [];
-    let leaders = cloud.leaders || [];
-    if (sv >= 2) {
-        employees = await loadEmployees();
-        if (!Array.isArray(employees)) throw new Error('backup-read-failed: employees');
-    }
-    if (sv >= 3) {
-        positions = await loadPositions();
-        leaders = await loadLeaders();
-        if (!Array.isArray(positions) || !Array.isArray(leaders)) {
-            throw new Error('backup-read-failed: positions/leaders');
+    assertCurrent();
+    const granularSettings=await loadSettings();assertCurrent();
+    if (!cloud) {
+        // A missing mirror can coexist with granular records (for example,
+        // after an interrupted old replacement). It is not proof of emptiness.
+        const employees = await loadEmployees(); assertCurrent();
+        const positions = await loadPositions(); assertCurrent();
+        const leaders = await loadLeaders(); assertCurrent();
+        const attendance = await fetchAllAttendance(); assertCurrent();
+        if (![employees,positions,leaders].every(Array.isArray)
+            || !attendance || typeof attendance !== 'object' || Array.isArray(attendance)) {
+            throw new Error('backup-read-failed: missing mirror');
         }
+        if(granularSettings!==null || employees.length || positions.length || leaders.length || Object.keys(attendance).length) {
+            throw new Error('backup-read-failed: missing mirror with granular data');
+        }
+        return { skipped: true };
     }
-    const attendance = await fetchAllAttendance();
+
+    const sv=cloudSchema(cloud);
+    const settings=authoritativeCloudSettings(cloud,granularSettings);
+    const granularEmployees=await loadEmployees();assertCurrent();
+    const granularPositions=await loadPositions();assertCurrent();
+    const granularLeaders=await loadLeaders();assertCurrent();
+    if(![granularEmployees,granularPositions,granularLeaders].every(Array.isArray))throw new Error('backup-read-failed: entities');
+    // A partially migrated collection may contain additional financial data.
+    // Refuse to call its old inline mirror a complete backup.
+    if((sv<2&&granularEmployees.length)||(sv<3&&(granularPositions.length||granularLeaders.length)))
+        throw new Error('backup-read-failed: incomplete schema migration');
+    const employees=sv>=2?granularEmployees:(cloud.employees||[]);
+    const positions=sv>=3?granularPositions:(cloud.positions||[]);
+    const leaders=sv>=3?granularLeaders:(cloud.leaders||[]);
+    if(![employees,positions,leaders].every(Array.isArray))throw new Error('backup-read-failed: legacy entities');
+    const rawAttendance=await fetchAllAttendance();assertCurrent();
+    const attendance=completeCloudAttendance(cloud,rawAttendance);
 
     // R2-1: tipo 'pre-restore' (protegido) — con 'auto' este respaldo era
     // borrable por eraseCloudData({alsoSnapshots}) y por 'Borrar Todos los
     // Autos'. Una red de seguridad borrable no es una red de seguridad.
-    await snapshot(
-        { ...cloud, employees, positions, leaders, attendance: attendance || {} },
+    const id = await snapshot(
+        { ...cloud, settings, employees, positions, leaders, attendance },
         'pre-restore',
         'pre-replace-cloud-backup'
     );
-    return { skipped: false };
+    assertCurrent();
+    if(context && !id) throw new Error("No se confirmó el respaldo");
+    return { skipped: false, ...(id ? {id} : {}) };
 }
 
 /**
@@ -329,22 +526,18 @@ export async function snapshotCloudBeforeDestroy(deps = {}) {
  * @returns {Promise<{ok: boolean, reason?: string, error?: *}>}
  */
 export async function replaceCloudWithLocal(deps = {}) {
-    if(isLocalWipeGenerationStale())return {ok:false,reason:'stale-local-dataset'};
-    beginDataOperation();
-    try {
-        return await _replaceCloudWithLocal(deps);
-    } finally {
-        endDataOperation();
-    }
+    return withDatasetOperationLock(deps,context=>_replaceCloudWithLocal(deps,context),{requireOwner:true,protectFinancialQueue:true,allowPrimaryRebuild:true});
 }
 
-async function _replaceCloudWithLocal(deps = {}) {
+async function _replaceCloudWithLocal(deps, context) {
     const {
-        createSafetySnapshot = () => snapshotCloudBeforeDestroy(),
-        purgePending = () => purgeAllPendingCloudWrites(),
-        deleteCloud = (collections) => FirebaseService.deleteCloudData({ collections }),
-        uploadFullState = (frozenState) => FirebaseService.saveFullState(frozenState),
-        uploadHistory = (frozenAttendance) => FirebaseService.syncHistory(frozenAttendance)
+        captureRead = captureBackupDatasetRead,
+        readAttendanceRecords = () => indexedDBService.getAll('attendance'),
+        createSafetySnapshot = () => snapshotCloudBeforeDestroy({context}),
+        purgePending = () => purgeAllPendingCloudWrites({protectFinancial:true}),
+        deleteCloud = (collections) => FirebaseService.deleteCloudData({ collections, expectedIdentity:context.auth,operationId:recovery.id }),
+        uploadFullState = (frozenState) => FirebaseService.saveFullState(frozenState,{expectedIdentity:context.auth,operationId:recovery.id}),
+        uploadHistory = (frozenAttendance) => FirebaseService.syncHistory(frozenAttendance,{expectedIdentity:context.auth,wholeAccountReplacement:true,operationId:recovery.id})
     } = deps;
 
     // 🧊 JD-F1 (CRÍTICO): FOTO CONGELADA de lo que se va a subir, capturada
@@ -357,10 +550,27 @@ async function _replaceCloudWithLocal(deps = {}) {
     // completo es síncrono y un valor no serializable lanzaba ANTES del try
     // de la función; la promesa rechazaba y el caller (sin try/catch) dejaba
     // el loader colgado para siempre en una operación destructiva.
-    let frozen;
+    const sourceSignature=()=>{
+        const {lastCloudSavedAt:_,...settings}=state.settings||{};
+        return JSON.stringify({employees:state.employees,positions:state.positions,leaders:state.leaders,attendance:state.attendance,settings,tempAssignments:state.tempAssignments,dayHoursConfig:state.dayHoursConfig});
+    };
+    let frozen, assertRead, original, initialDurable;
+    const durableSignature=records=>JSON.stringify([...records].sort((a,b)=>String(a?.key).localeCompare(String(b?.key))));
+    const durableUnchanged=async()=>{const rows=await readAttendanceRecords();assertRead();return durableSignature(rows)===initialDurable;};
     try {
+        assertRead = captureRead();
+        assertRead();
+        const scope=captureEntityProjectScope();
+        const records=await readAttendanceRecords();
+        assertRead();
+        if(!contextCurrent(context))return staleOperation();
+        const afterScope=captureEntityProjectScope();
+        if(scope.enabled!==afterScope.enabled || scope.defaultProjectId!==afterScope.defaultProjectId)throw new Error('Cambió el catálogo de obras');
+        original=sourceSignature();
+        initialDurable=durableSignature(records);
+        const attendance=mergeBackupAttendance(state.attendance||{},records,scope);
         frozen = JSON.parse(JSON.stringify({
-            ...state,
+            ...state, attendance,
             snapshots: undefined, isLoadingSnapshots: undefined, currentUser: undefined
         }));
         // H-05 A5: egress local→cloud — exportConfig transitorio nunca a la nube
@@ -370,51 +580,75 @@ async function _replaceCloudWithLocal(deps = {}) {
         return { ok: false, reason: 'freeze-failed', error };
     }
 
+    let backup;
     try {
-        await createSafetySnapshot();
+        backup = await createSafetySnapshot();
+        if(!contextCurrent(context))return staleOperation();
+        assertRead();
+        if(sourceSignature()!==original || !await durableUnchanged() || !contextCurrent(context) || sourceSignature()!==original)return {ok:false,reason:'source-changed'};
     } catch (error) {
         console.error('❌ replaceCloudWithLocal: snapshot de seguridad falló — se aborta sin tocar la nube:', error);
         return { ok: false, reason: 'snapshot-failed', error };
     }
 
+    let recovery;
+    const uid=context.auth.expectedUid;
+    try{
+        if(!contextCurrent(context))return staleOperation();
+        recovery=beginCloudOperationRecovery(uid,{kind:'replace',snapshotId:backup?.id??null});
+    }catch(error){return {ok:false,reason:'recovery-record-failed',error};}
     try {
-        if(isLocalWipeGenerationStale())return {ok:false,reason:'stale-local-dataset'};
+        if(!contextCurrent(context))return staleOperation(true,backup?.id);
         const purged=await purgePending();
-        if(isLocalWipeGenerationStale()||purged===false)return {ok:false,reason:'purge-failed'};
+        if(!contextCurrent(context))return staleOperation(true,backup?.id);
+        if(purged===false)return {ok:false,reason:'purge-failed',needsRecovery:true};
     } catch (error) {
         // La purga legacy no puede fallar; el outbox reporta con boolean. Un
         // throw acá sería excepcional — mejor abortar que arriesgar un drain
         // stale sobre la nube recién reemplazada.
         console.error('❌ replaceCloudWithLocal: purga de pendientes falló:', error);
-        return { ok: false, reason: 'purge-failed', error };
+        return { ok: false, reason: 'purge-failed', error,needsRecovery:true };
     }
 
     try {
-        if(isLocalWipeGenerationStale())return {ok:false,reason:'stale-local-dataset'};
-        await deleteCloud(MAIN_DATA_COLLECTIONS);
+        if(!contextCurrent(context))return staleOperation(true,backup?.id);
+        assertRead();
+        if(sourceSignature()!==original || !await durableUnchanged() || !contextCurrent(context) || sourceSignature()!==original)return {ok:false,reason:'source-changed',needsRecovery:true};
+        recovery=advanceCloudOperationRecovery(uid,recovery,'delete');
+        if(await deleteCloud(MAIN_DATA_COLLECTIONS)===false)throw new Error('No se confirmó el borrado');
+        if(!contextCurrent(context))return staleOperation(true,backup?.id);
     } catch (error) {
         console.error('❌ replaceCloudWithLocal: borrado de nube falló — no se sube nada sobre un borrado a medias:', error);
-        return { ok: false, reason: 'delete-failed', error };
+        if(!contextCurrent(context))return staleOperation(true,backup?.id);
+        return { ok: false, reason: 'delete-failed', error,needsRecovery:true,snapshotId:backup?.id??null };
     }
 
     try {
-        await uploadFullState(frozen);
-        await uploadHistory(frozen.attendance || {});
+        recovery=advanceCloudOperationRecovery(uid,recovery,'upload-state');
+        if(await uploadFullState(frozen)===false)throw new Error('No se confirmó la subida principal');
+        if(!contextCurrent(context))return staleOperation(true,backup?.id);
+        recovery=advanceCloudOperationRecovery(uid,recovery,'upload-history');
+        if(await uploadHistory(frozen.attendance || {})===false)throw new Error('No se confirmó el historial');
+        if(!contextCurrent(context))return staleOperation(true,backup?.id);
+        if(sourceSignature()!==original || !await durableUnchanged() || !contextCurrent(context) || sourceSignature()!==original)return {ok:false,reason:'source-changed-partial',needsRecovery:true,snapshotId:backup?.id??null};
+        if(!clearPrimaryEraseHoldAfterVerifiedReplacement(uid,recovery))return {ok:false,reason:'recovery-record-failed',needsRecovery:true};
+        if(!finishCloudOperationRecovery(uid,recovery)||!adoptCloudOperationEpoch(uid,recovery.id))return {ok:false,reason:'recovery-record-failed',needsRecovery:true};
         return { ok: true };
     } catch (error) {
         console.error('❌ replaceCloudWithLocal: la subida falló — tus datos locales están intactos; reintentá la operación:', error);
-        return { ok: false, reason: 'upload-failed', error };
+        if(!contextCurrent(context))return staleOperation(true,backup?.id);
+        return { ok: false, reason: 'upload-failed', error,needsRecovery:true,snapshotId:backup?.id??null };
     }
 }
 
 /**
- * Borra TODOS los datos de la nube — el "Borrar Nube" honesto.
+ * Borra únicamente los datos principales de la nube.
  *
  * Agujeros del flujo viejo que este contrato cierra:
  *   - Sin purga previa, los pendientes del outbox/colas legacy drenaban en
  *     el próximo save/online/login y RE-CREABAN datos en la nube recién
  *     borrada ("la nube no se borra de verdad").
- *   - No ofrecía borrar snapshots ni pausar la subida — sin pausa, el
+ *   - No ofrecía pausar la subida — sin pausa, el
  *     próximo guardado ordinario re-sube el estado local completo (por
  *     diseño del save loop; la UI debe decirlo y ofrecer la pausa).
  *
@@ -428,32 +662,33 @@ async function _replaceCloudWithLocal(deps = {}) {
  * @returns {Promise<{ok: boolean, reason?: string, error?: *, deleted?: number}>}
  */
 export async function eraseCloudData(options = {}, deps = {}) {
-    if(isLocalWipeGenerationStale())return {ok:false,reason:'stale-local-dataset'};
-    beginDataOperation();
-    try {
-        return await _eraseCloudData(options, deps);
-    } finally {
-        endDataOperation();
-    }
+    if(options.alsoSnapshots)return {ok:false,reason:'unsupported-snapshot-delete'};
+    return withDatasetOperationLock(deps,context=>_eraseCloudData(options,deps,context),{requireOwner:true,protectFinancialQueue:true});
 }
 
-async function _eraseCloudData(options = {}, deps = {}) {
+async function _eraseCloudData(options, deps, context) {
     const {
-        purgePending = () => purgeAllPendingCloudWrites(),
-        deleteCloud = () => FirebaseService.deleteCloudData(),
-        deleteSnapshotsOfType = (type) => FirebaseService.deleteSnapshotsByType(type),
+        purgePending = () => purgeAllPendingCloudWrites({protectFinancial:true}),
+        deleteCloud = () => FirebaseService.deleteCloudData({collections:MAIN_DATA_COLLECTIONS,expectedIdentity:context.auth,operationId:recovery.id}),
         pauseUpload = () => pauseCloudUpload('Nube borrada por el usuario.')
     } = deps;
 
     // Purga PRIMERO: un flush disparado durante el borrado (online/login)
     // subiría pendientes viejos a la nube recién vaciada.
+    let recovery;
+    const uid=context.auth.expectedUid;
+    try{
+        if(!contextCurrent(context))return staleOperation();
+        recovery=beginCloudOperationRecovery(uid,{kind:'erase'});
+    }catch(error){return {ok:false,reason:'recovery-record-failed',error};}
     try {
-        if(isLocalWipeGenerationStale())return {ok:false,reason:'stale-local-dataset'};
+        if(!contextCurrent(context))return staleOperation(true);
         const purged=await purgePending();
-        if(isLocalWipeGenerationStale()||purged===false)return {ok:false,reason:'purge-failed'};
+        if(!contextCurrent(context))return staleOperation(true);
+        if(purged===false)return {ok:false,reason:'purge-failed',needsRecovery:true};
     } catch (error) {
         console.error('❌ eraseCloudData: purga de pendientes falló:', error);
-        return { ok: false, reason: 'purge-failed', error };
+        return { ok: false, reason: 'purge-failed', error,needsRecovery:true };
     }
 
     // JD-F8: la pausa va ANTES del borrado, no después. El borrado recorre
@@ -463,32 +698,28 @@ async function _eraseCloudData(options = {}, deps = {}) {
     // la pausa QUEDA puesta: es el estado más seguro tras una operación
     // destructiva fallida, y reanudar es un click.
     if (options.pauseUpload) {
-        try { await pauseUpload(); } catch (e) { console.warn('⚠️ eraseCloudData: no se pudo pausar la subida:', e); }
+        try {
+            if(await pauseUpload()===false)return {ok:false,reason:'pause-failed',needsRecovery:true};
+        } catch (error) { return {ok:false,reason:'pause-failed',error,needsRecovery:true}; }
     }
 
     let deleted;
     try {
-        if(isLocalWipeGenerationStale())return {ok:false,reason:'stale-local-dataset'};
+        if(!contextCurrent(context))return staleOperation(true);
+        recovery=advanceCloudOperationRecovery(uid,recovery,'delete');
         const r = await deleteCloud();
+        if(r===false)throw new Error('No se confirmó el borrado');
+        if(!contextCurrent(context))return staleOperation(true);
         deleted = r?.deleted;
     } catch (error) {
         console.error('❌ eraseCloudData: borrado de nube falló:', error);
-        return { ok: false, reason: 'delete-failed', error };
+        if(!contextCurrent(context))return staleOperation(true);
+        return { ok: false, reason: 'delete-failed', error,needsRecovery:true };
     }
 
-    // Los snapshots son la red de seguridad: sólo se borran si el usuario lo
-    // pidió explícitamente, y sólo tras un borrado principal exitoso. La capa
-    // de abajo (deleteSnapshotsByType) respeta protegidos y pre-restore.
-    if (options.alsoSnapshots) {
-        try {
-            await deleteSnapshotsOfType('auto');
-            await deleteSnapshotsOfType('manual');
-        } catch (error) {
-            console.warn('⚠️ eraseCloudData: los datos se borraron pero los snapshots no:', error);
-            return { ok: false, reason: 'snapshots-failed', error, deleted };
-        }
-    }
-
+    // Snapshots, payroll history and Caja Chica are deliberately outside
+    // the primary erase path. Their deletion requires a separate workflow.
+    if(!finishCloudOperationRecovery(uid,recovery)||!adoptCloudOperationEpoch(uid,recovery.id))return {ok:false,reason:'recovery-record-failed',needsRecovery:true};
     return { ok: true, deleted };
 }
 

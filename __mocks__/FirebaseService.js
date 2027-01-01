@@ -2,6 +2,8 @@
  * Mock for FirebaseService.js
  */
 const FirebaseService = {
+    captureOperationIdentity: jest.fn(() => Object.freeze({expectedUid:'A',expectedGeneration:0})),
+    isOperationIdentityCurrent: jest.fn(identity => identity?.expectedUid === 'A' && identity?.expectedGeneration === 0),
     saveFullState: jest.fn().mockResolvedValue(undefined),
     loadFullState: jest.fn().mockResolvedValue(null),
     saveDailyAttendance: jest.fn().mockResolvedValue(undefined),

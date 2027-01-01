@@ -1,3 +1,4 @@
+import {readCloudOperationRecovery,isPrimaryEraseHeld} from './CloudOperationRecovery.js';
 /**
  * 🧹 LocalWipeService.js (Fase 0.5, U3)
  *
@@ -28,9 +29,9 @@ import { clearVoiceLocalData } from '../features/voice/VoiceStore.js';
 import { VOICE_ENDPOINT_PREFIX } from '../features/voice/VoiceCore.js';
 import { indexedDBService } from './IndexedDBService.js';
 import { storageService } from './StorageService.js';
-import { clearLocalOwnership, LOCAL_OWNER_LS_KEY, getLocalOwnerRevision } from './LocalDataOwner.js';
+import { clearLocalOwnership, LOCAL_OWNER_LS_KEY, getLocalOwnerRevision, getLocalOwnerUid } from './LocalDataOwner.js';
 import { EMPLOYEE_MERGE_REGISTRY_KEY } from '../features/employees/EmployeeMergeRegistry.js';
-import { announceDatasetReplaced, readDatasetReplacement, canBeginExplicitLocalWipe, isLocalWipeGenerationStale, ownsActiveLocalWipe,clearLocalStorageRevision,localStorageFamilyIsEmpty } from './CrossTabDatasetGuard.js';
+import { announceDatasetReplaced, readDatasetReplacement, canBeginExplicitLocalWipe, isLocalWipeGenerationStale, ownsActiveLocalWipe,isCloudDownloadFenced,clearLocalStorageRevision,localStorageFamilyIsEmpty } from './CrossTabDatasetGuard.js';
 import { beginLocalDataWipe, purgeAllPendingCloudWrites } from './PersistenceService.js';
 import { CANONICAL_CACHE_PREFIX, ALIAS_CACHE_PREFIX } from '../features/projects/ProjectRegistry.js';
 
@@ -198,6 +199,7 @@ export async function wipeLocalDataset({locks=globalThis.navigator?.locks,
         return await locks.request('sa-restore-main-dataset-v1',{mode:'exclusive',ifAvailable:true},async lock=>{
             if(!lock)return failure('wipe-lock','busy');
             if(!current())return failure('wipe-context','stale');
+            if(isCloudDownloadFenced()||readCloudOperationRecovery(getLocalOwnerUid())||isPrimaryEraseHeld(getLocalOwnerUid()))return failure('wipe-cloud-recovery','review-required');
             let admitted;
             try{admitted=await verifyClients();}catch(_){return failure('wipe-client','worker-unavailable');}
             if(admitted?.ok!==true)return failure('wipe-client',admitted?.reason||'worker-unavailable');
@@ -257,17 +259,21 @@ export async function wipeLocalDataset({locks=globalThis.navigator?.locks,
  */
 export async function wipeMainLocalTraces(deps = {}) {
     const {
+        isCurrent = () => true,
+        cloudDownloadToken,
+        skipPurge=false,
         beginWipe = beginLocalDataWipe,
         purgePendingCloudWrites = purgeAllPendingCloudWrites,
-        clearMainStorage = () => storageService.clear(),
-        clearStore = (store) => indexedDBService.clear(store)
+        clearMainStorage = () => storageService.clear({cloudDownloadToken}),
+        clearStore = (store) => indexedDBService.clear(store,{cloudDownloadToken})
     } = deps;
     const errors = [];
-    if(isLocalWipeGenerationStale())return {ok:false,errors:[{step:'wipe-context',error:'stale'}]};
+    if(isLocalWipeGenerationStale() || !isCurrent())return {ok:false,errors:[{step:'wipe-context',error:'stale'}]};
     const attempt = async (step, fn) => {
-        if(isLocalWipeGenerationStale()){errors.push({step,error:'stale-wipe-context'});return;}
+        if(isLocalWipeGenerationStale() || !isCurrent()){errors.push({step,error:'stale-wipe-context'});return;}
         try {
             const result = await fn();
+            if(!isCurrent()){errors.push({step,error:"stale-wipe-context"});return;}
             if (result === false) errors.push({ step, error: 'reported-false' });
         } catch (error) {
             console.warn(`⚠️ wipeMainLocalTraces: paso "${step}" falló:`, error);
@@ -275,14 +281,15 @@ export async function wipeMainLocalTraces(deps = {}) {
         }
     };
     await attempt('begin-wipe', () => beginWipe());
-    if(isLocalWipeGenerationStale())return {ok:false,errors:[{step:'wipe-context',error:'stale'}]};
-    await attempt('purge-pending-cloud-writes', () => purgePendingCloudWrites());
+    if(isLocalWipeGenerationStale() || !isCurrent())return {ok:false,errors:[{step:'wipe-context',error:'stale'}]};
+    if(!skipPurge)await attempt('purge-pending-cloud-writes', () => purgePendingCloudWrites({cloudDownloadToken}));
     await attempt('clear-main-storage', () => clearMainStorage());
     // MC1: also purge prefix caches here (safe global purge, keeps unrelated LS keys)
     await attempt('localStorage:prefix-canonical-alias', () => {
         purgePrefixCaches([CANONICAL_CACHE_PREFIX, ALIAS_CACHE_PREFIX]);
     });
     for (const store of ['employees', 'positions', 'leaders', 'attendance', 'settings', 'sync_queue', 'mainSyncOutbox']) {
+        if(skipPurge&&store==='mainSyncOutbox')continue;
         await attempt('clear-indexeddb', () => clearStore(store));
     }
     return { ok: errors.length === 0, errors };

@@ -85,16 +85,19 @@ testRunner.addSuite("FirebaseService — Contrato deleteCloudData (C1)", {
         );
     },
 
-    "deleteCloudData borra las subcolecciones de entidades y caja chica"() {
+    "deleteCloudData borra únicamente las subcolecciones principales"() {
         const block = FIREBASE_SRC.match(/async\s+deleteCloudData\s*\([\s\S]*?\n\s{4}\}/);
         testRunner.assert(!!block, 'deleteCloudData debe existir');
-        ['employees', 'positions', 'leaders', 'attendance', 'projects', 'cashPeriods', 'pettyCash']
+        ['employees', 'positions', 'leaders', 'attendance']
             .forEach(col => {
                 testRunner.assert(
                     new RegExp(`['"]${col}['"]`).test(block[0]),
                     `deleteCloudData debe vaciar la subcolección ${col}`
                 );
             });
+        for(const col of ['projects','cashPeriods','pettyCash','payrollClosures']) {
+            testRunner.assert(!new RegExp(`['"]${col}['"]`).test(block[0]),'No debe borrar el dominio independiente '+col);
+        }
     },
 
     "deleteCloudData NO toca los snapshots (red de seguridad)"() {

@@ -1,3 +1,4 @@
+import './helpers/installDataOpsWebLocks.js';
 /**
  * 🧪 DataOpsEraseCloudTests (Fase 0.5, U6)
  *
@@ -40,13 +41,13 @@ testRunner.addSuite("DataOps — eraseCloudData (Fase 0.5, U6)", {
             'la purga va primero: un flush disparado durante el borrado subiría pendientes viejos a la nube recién vaciada');
     },
 
-    async "borra TODAS las colecciones (sin lista acotada — a diferencia de Subir y Reemplazar)"() {
+    async "borrado principal usa una sola llamada al adaptador acotado"() {
         const deps = makeDeps();
 
         await eraseCloudData({}, deps);
 
         testRunner.assertEquals(deps.deleteCloud.mock.calls[0].length, 0,
-            'debe llamar deleteCloud() sin acotar — Borrar Nube es el borrado completo');
+            'la lista acotada se fija en el adaptador por defecto');
     },
 
     async "sin opciones, NO toca los snapshots ni pausa la subida"() {
@@ -59,14 +60,12 @@ testRunner.addSuite("DataOps — eraseCloudData (Fase 0.5, U6)", {
         testRunner.assertEquals(deps.pauseUpload.mock.calls.length, 0);
     },
 
-    async "alsoSnapshots: borra los snapshots auto Y manuales (los protegidos los respeta la capa de abajo)"() {
+    async "alsoSnapshots: rechaza mezclar borrado de respaldos con los datos principales"() {
         const deps = makeDeps();
-
-        await eraseCloudData({ alsoSnapshots: true }, deps);
-
-        const types = deps.deleteSnapshotsOfType.mock.calls.map(c => c[0]).sort();
-        testRunner.assertEquals(types.join(','), 'auto,manual',
-            'debe borrar ambos tipos — deleteSnapshotsByType ya ignora protegidos y pre-restore');
+        const result=await eraseCloudData({alsoSnapshots:true},deps);
+        testRunner.assertEquals(result.reason,'unsupported-snapshot-delete');
+        testRunner.assertEquals(deps.deleteCloud.mock.calls.length,0);
+        testRunner.assertEquals(deps.deleteSnapshotsOfType.mock.calls.length,0);
     },
 
     async "pauseUpload: la pausa corre ANTES del borrado — sin ventana de repoblado (JD-F8)"() {
@@ -95,7 +94,7 @@ testRunner.addSuite("DataOps — eraseCloudData (Fase 0.5, U6)", {
             deleteCloud: jest.fn().mockRejectedValue(new Error('permission-denied'))
         });
 
-        const result = await eraseCloudData({ alsoSnapshots: true, pauseUpload: true }, deps);
+        const result = await eraseCloudData({ pauseUpload: true }, deps);
 
         testRunner.assertEquals(result.ok, false);
         testRunner.assertEquals(result.reason, 'delete-failed');

@@ -103,15 +103,31 @@ testRunner.addSuite('OutgoingConflictModal — decisiones claras y pausa segura'
         });
     },
 
-    async 'una opción exitosa reanuda sólo lo que este flujo pausó'() {
+    async 'una combinación exitosa reanuda sólo lo que este flujo pausó'() {
         reset();
         const controls = createSyncControls({ uploadPaused: true, downloadPaused: false });
-        OutgoingConflictModal.show({ syncControls: controls, onUseCloud: () => true });
+        OutgoingConflictModal.show({ syncControls: controls, onCombine: () => true });
         const modal = document.querySelector('.outgoing-conflict-modal');
-        modal.querySelector('[data-conflict-choice="use-cloud"]').click();
+        modal.querySelector('[data-conflict-choice="combine"]').click();
         modal.querySelector('[data-conflict-action="confirm"]').click();
         await settle();
         testRunner.assertEquals(controls.calls.join(','), 'pause-download,resume-download');
+        reset();
+    },
+
+    async 'usar nube recarga y conserva ambas pausas hasta revisar la copia'() {
+        reset();
+        const controls=createSyncControls();
+        let accepted=0;
+        OutgoingConflictModal.show({syncControls:controls,onUseCloud:()=>{accepted++;return true;}});
+        const modal=document.querySelector('.outgoing-conflict-modal');
+        modal.querySelector('[data-conflict-choice="use-cloud"]').click();
+        testRunner.assert(modal.textContent.includes('SA se recargará'));
+        testRunner.assert(modal.textContent.includes('seguirá pausada'));
+        modal.querySelector('[data-conflict-action="confirm"]').click();
+        await settle();
+        testRunner.assertEquals(accepted,1);
+        testRunner.assertEquals(controls.calls.join(','),'pause-upload,pause-download');
         reset();
     },
 

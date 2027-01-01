@@ -25,8 +25,14 @@ describe('twelve-month attendance retention wiring', () => {
         const loader = PERSISTENCE.match(/createAttendanceRangeLoader\(\{[\s\S]*?\n        }\);/)?.[0] || '';
         expect(loader).toContain('await indexedDBService.getAttendanceByDateRange(startDate, endDate)');
         expect(loader).toContain('FirebaseService.getAttendanceRange(startDate, endDate)');
-        expect(loader).toContain('mergeAttendanceRecords(local, remote)');
-        expect(loader).toMatch(/if \(!Object\.keys\(local\)\.length\) throw error;/);
+        expect(loader).toContain('mergeAttendanceRecords(result.local,result.remote)');
+        expect(loader).toContain('resolveFetchedRange: result=>');
+        expect(loader).toContain('if(!result.remoteCurrent())');
+        expect(loader).toContain('return result.local;');
+        expect(loader).toContain('owner===uid&&!!revision&&localCurrent()');
+        expect(loader).toContain('cloudEpoch===readCloudOperationEpoch(uid)');
+        expect(loader.indexOf('await indexedDBService.getAttendanceByDateRange')).toBeLessThan(loader.indexOf('await FirebaseService.getAttendanceRange'));
+        expect(loader).toMatch(/if \(remoteCurrent\(\)&&!Object\.keys\(local\)\.length\) throw error;/);
         const method = IDB.match(/async getAttendanceByDateRange\([\s\S]*?\n    }/)?.[0] || '';
         expect(method).toContain(".index('date')");
         expect(method).toContain('IDBKeyRange.bound(startDate, endDate)');

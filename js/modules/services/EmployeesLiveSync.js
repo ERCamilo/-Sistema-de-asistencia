@@ -41,7 +41,7 @@ export const EmployeesLiveSync = {
      * @returns {boolean} true si se creó una suscripción (o ya había una),
      *   false si los argumentos no eran válidos.
      */
-    start({ subscribe, onApply, onConflict } = {}) {
+    start({ subscribe, onApply, onConflict, captureContext = () => true, canApply = () => true } = {}) {
         if (typeof subscribe !== 'function' || typeof onApply !== 'function') {
             return false;
         }
@@ -65,10 +65,9 @@ export const EmployeesLiveSync = {
         const finish = generation => {
             applying = false;
             if (active && queued !== null) {
-                const { employees } = queued;
+                const { employees, context } = queued;
                 queued = null;
-                apply(employees);
-                return;
+                if(canApply(context)){apply(employees,context);return;}
             }
             if (typeof window !== 'undefined') {
                 setTimeout(() => {
@@ -76,17 +75,17 @@ export const EmployeesLiveSync = {
                 }, ECHO_GUARD_MS);
             }
         };
-        const apply = employees => {
-            if (!active) return;
+        const apply = (employees,context) => {
+            if (!active||!canApply(context)) return;
             // A received duplicate fusion may have an asynchronous verified
             // local commit. Snapshots are complete lists: keep the latest
             // while it settles, never start a second absorption mid-save.
-            if (applying) { queued = { employees }; return; }
+            if (applying) { queued = { employees, context }; return; }
             applying = true;
             const generation = ++_echoGuardGeneration;
             if (typeof window !== 'undefined') window._isApplyingRemoteData = true;
             try {
-                const result = onApply(employees);
+                const result = onApply(employees, context);
                 if (result && typeof result.then === 'function') {
                     Promise.resolve(result).then(
                         () => { notifiedConflict = null; },
@@ -99,7 +98,13 @@ export const EmployeesLiveSync = {
             finish(generation);
         };
         try {
-            const unsubscribe = subscribe(apply);
+            const unsubscribe = subscribe(employees=>{
+                if(!active)return;
+                // A snapshot received during a pause is not eligible to be
+                // queued, and one received earlier keeps its original epoch.
+                const context=captureContext();
+                if(canApply(context))apply(employees,context);
+            });
             _unsubscribe = () => {
                 active = false;
                 queued = null;

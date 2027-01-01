@@ -24,7 +24,7 @@
  */
 
 import {captureEmployeeMergeRegistry} from '../features/employees/EmployeeMergeRegistry.js';
-import {isLocalWipeGenerationStale, ownsActiveLocalWipe} from './CrossTabDatasetGuard.js';
+import {isLocalWipeGenerationStale, ownsActiveLocalWipe, isCloudDownloadFenced, isCloudDownloadStale} from './CrossTabDatasetGuard.js';
 
 export const LOCAL_OWNER_LS_KEY = 'asistencia_local_owner_uid';
 const LOCAL_OWNER_REVISION_KEY = 'asistencia_local_owner_revision_v1';
@@ -67,7 +67,7 @@ export function getLocalOwnerUid() {
 
 /** Registra al dueño de los datos locales. Ignora uids falsy. Nunca lanza. */
 export function claimLocalOwnership(uid) {
-    if(isLocalWipeGenerationStale())return false;
+    if(isLocalWipeGenerationStale()||(isCloudDownloadStale()&&getLocalOwnerUid()!==String(uid)))return false;
     if (!uid || typeof localStorage === 'undefined') return;
     try {
         if (getLocalOwnerUid() !== String(uid)) advanceLocalOwnerRevision();
@@ -79,7 +79,7 @@ export function claimLocalOwnership(uid) {
 
 /** Elimina la marca de dueño (llamar al borrar los datos locales). */
 export function clearLocalOwnership() {
-    if(isLocalWipeGenerationStale()&&!ownsActiveLocalWipe())return false;
+    if((isLocalWipeGenerationStale()&&!ownsActiveLocalWipe())||isCloudDownloadStale())return false;
     if (typeof localStorage === 'undefined') return;
     try {
         advanceLocalOwnerRevision();

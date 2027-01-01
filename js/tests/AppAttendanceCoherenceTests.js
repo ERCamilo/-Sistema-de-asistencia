@@ -339,15 +339,18 @@ testRunner.addSuite("app.js — Coherencia de asistencia (contrato, Fase 4 Paso 
         // (validateDataIntegrity() ahora es async) — el anchor debe reflejar el
         // `async` para seguir acotando el mismo bloque.
         const body = between('onInitialLoad: async (allAttendance) =>', 'onModified:');
-        // Cap 5800 (era 4900, antes 3900): R2 reubicó el reset de
+        // Cap 6500: la admisión por generación de nube añade otro guard de entrada y salida.
+        // Antes 5800 (era 4900, antes 3900): R2 reubicó el reset de
         // _isApplyingRemoteData al final del callback y R3 sumó el re-armado
         // del watchdog antes del await (+comentarios explicativos). Medido:
         // 5530 — el cap deja ~5% de margen, consistente con el estilo de esta
         // familia de guards (crecer exige tocar este número a conciencia).
         // El contrato real (TOTAL + orden) lo cubren las aserciones de abajo.
-        testRunner.assert(body.length > 0 && body.length < 5800, 'el cuerpo de onInitialLoad debe acotarse bien');
+        testRunner.assert(body.length > 0 && body.length < 6500, 'el cuerpo de onInitialLoad debe acotarse bien');
         testRunner.assert(body.includes('invalidateAllStats()'), 'debe limpiar todas las stats (bulk)');
         testRunner.assert(TOTAL_REBUILD.test(body), 'debe reconstruir el índice TOTAL (sin argumento)');
+        testRunner.assert(body.includes('runIncomingCloudApply(zonalContext'), 'debe proteger el tramo asíncrono con el lock del dataset');
+        testRunner.assert(body.includes('canApplyZonal()&&!window._isApplyingRemoteData'), 'el timer antiguo no debe re-subir tras cambiar la generación');
         // Orden: coherencia DESPUÉS de validateDataIntegrity (que muta in-place) y ANTES del render.
         const vdiIdx = body.indexOf("await validateDataIntegrity('zonal-initial')");
         const cohIdx = body.search(/invalidateAllStats\(\)/);

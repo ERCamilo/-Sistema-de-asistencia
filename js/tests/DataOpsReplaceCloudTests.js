@@ -1,3 +1,4 @@
+import './helpers/installDataOpsWebLocks.js';
 /**
  * 🧪 DataOpsReplaceCloudTests (Fase 0.5, U5)
  *
@@ -24,6 +25,7 @@ import { replaceCloudWithLocal, snapshotCloudBeforeDestroy, MAIN_DATA_COLLECTION
 
 function makeDeps(overrides = {}) {
     return {
+        captureRead: () => () => {},
         createSafetySnapshot: jest.fn().mockResolvedValue(undefined),
         purgePending: jest.fn().mockResolvedValue(true),
         deleteCloud: jest.fn().mockResolvedValue({ deleted: 3 }),
@@ -128,7 +130,8 @@ testRunner.addSuite("DataOps — replaceCloudWithLocal (Fase 0.5, U5)", {
 
             const result = await replaceCloudWithLocal(deps);
 
-            testRunner.assertEquals(result.ok, true);
+            testRunner.assertEquals(result.ok, false);
+            testRunner.assertEquals(result.reason, 'source-changed-partial');
             const uploadedState = deps.uploadFullState.mock.calls[0][0];
             testRunner.assert(uploadedState && uploadedState.employees?.length === 1,
                 'uploadFullState debe recibir la foto congelada pre-borrado, no el state vivo vaciado por el eco');
@@ -197,7 +200,7 @@ testRunner.addSuite("DataOps — snapshotCloudBeforeDestroy (JD-F2, CRÍTICO)", 
         const deps = {
             fetchFullState: jest.fn().mockResolvedValue({ settings: { schemaVersion: 0, businessName: 'NUBE SA' }, employees: [{ id: 'eCloud' }], positions: [], leaders: [] }),
             fetchAllAttendance: jest.fn().mockResolvedValue({ 'eCloud-2026-07-01': { present: true } }),
-            loadEmployees: jest.fn(), loadPositions: jest.fn(), loadLeaders: jest.fn(),
+            loadEmployees: jest.fn().mockResolvedValue([]), loadPositions: jest.fn().mockResolvedValue([]), loadLeaders: jest.fn().mockResolvedValue([]),
             snapshot
         };
 
@@ -248,8 +251,8 @@ testRunner.addSuite("DataOps — snapshotCloudBeforeDestroy (JD-F2, CRÍTICO)", 
         const snapshot = jest.fn();
         const result = await snapshotCloudBeforeDestroy({
             fetchFullState: jest.fn().mockResolvedValue(null),
-            fetchAllAttendance: jest.fn(), loadEmployees: jest.fn(),
-            loadPositions: jest.fn(), loadLeaders: jest.fn(), snapshot
+            fetchAllAttendance: jest.fn().mockResolvedValue({}), loadEmployees: jest.fn().mockResolvedValue([]),
+            loadPositions: jest.fn().mockResolvedValue([]), loadLeaders: jest.fn().mockResolvedValue([]), snapshot
         });
 
         testRunner.assertEquals(result.skipped, true);

@@ -15,6 +15,7 @@
 
 export const DATASET_REPLACED_LS_KEY = 'asistencia_dataset_replaced_v1';
 const LOCAL_WIPE_REVISION_KEY='asistencia_local_wipe_revision_v1';
+const CLOUD_DOWNLOAD_REVISION_KEY='asistencia_cloud_download_revision_v1';
 
 const TAB_ID_KEY = Symbol.for('sa.crossTabDatasetGuard.tabId');
 const tabId = globalThis[TAB_ID_KEY]
@@ -38,10 +39,40 @@ function hasValidReplacementToken(raw) {
         && typeof info.reason === 'string' && Number.isFinite(info.at);
 }
 
-const IN_PROGRESS_REASONS=['replace-in-progress','local-wipe-in-progress'];
+const IN_PROGRESS_REASONS=['replace-in-progress','local-wipe-in-progress','cloud-download-in-progress','cloud-download-preparing'];
+const CLOUD_DOWNLOAD_REASONS=['cloud-download-preparing','cloud-download-in-progress','cloud-download-failed'];
+export function isCloudDownloadFenced(raw=readDatasetReplacement()){
+    return hasValidReplacementToken(raw)&&CLOUD_DOWNLOAD_REASONS.includes(parse(raw).reason);
+}
+export function cloudDownloadFenceOwner(raw=readDatasetReplacement()){
+    return isCloudDownloadFenced(raw)?parse(raw).downloadContext?.uid??null:null;
+}
+export function cloudDownloadFenceMatches(raw,context){
+    if(!isCloudDownloadFenced(raw))return false;
+    const owner=parse(raw).downloadContext;
+    return !!owner&&owner.uid===context?.auth?.expectedUid&&owner.owner===context.owner&&owner.revision===context.ownerRevision;
+}
 const LOCAL_WIPE_FENCE_REASONS=['local-wipe-in-progress','local-wipe-failed'];
 export function isFencedLocalWipe(raw) {
     return hasValidReplacementToken(raw)&&LOCAL_WIPE_FENCE_REASONS.includes(parse(raw).reason);
+}
+function readCloudDownloadRevision(storage,raw){
+    try{
+        const target=storage??globalThis.localStorage;
+        const replacement=raw===undefined?readDatasetReplacement():raw;
+        return target?.getItem(CLOUD_DOWNLOAD_REVISION_KEY)||parse(replacement)?.cloudDownloadRevision||null;
+    }catch(_){return undefined;}
+}
+const cloudDownloadBootRevision=readCloudDownloadRevision();
+export function isCloudDownloadStale(){
+    const raw=readDatasetReplacement();
+    return isCloudDownloadFenced(raw)||readCloudDownloadRevision(undefined,raw)!==cloudDownloadBootRevision;
+}
+export function ownsActiveCloudDownload(token){
+    const raw=readDatasetReplacement(),info=parse(raw);
+    return typeof token==='string'&&raw===token&&isCloudDownloadFenced(raw)
+        &&['cloud-download-preparing','cloud-download-in-progress'].includes(info.reason)&&info.tab===tabId
+        &&readCloudDownloadRevision(undefined,raw)===(info.cloudDownloadRevision??null);
 }
 // A dedicated opaque reset revision survives subsequent replacements and
 // prevents an already-loaded tab from rejoining a newly wiped dataset even
@@ -62,22 +93,25 @@ const bootedDuringLocalWipe=isFencedLocalWipe(localWipeBootMarker);
 // the new dataset never reads a previous generation's shared fallback.
 export function localWipeRevisionForPage(){return localWipeBootRevision;}
 const WIPE_KEY_SUFFIX=':wipe:';
+const DOWNLOAD_KEY_SUFFIX=':download:';
 export function localStorageKeyForRevision(base,revision=localWipeBootRevision){
     if(revision===undefined)throw Error('No se pudo verificar la revisión local');
-    return revision===null?base:base+WIPE_KEY_SUFFIX+encodeURIComponent(revision);
+    if(cloudDownloadBootRevision===undefined)throw Error('No se pudo verificar la revisión de descarga');
+    const resetKey=revision===null?base:base+WIPE_KEY_SUFFIX+encodeURIComponent(revision);
+    return cloudDownloadBootRevision===null?resetKey:resetKey+DOWNLOAD_KEY_SUFFIX+encodeURIComponent(cloudDownloadBootRevision);
 }
 function storageFamilyKeys(base,storage){
     const keys=[];
     for(let i=0;i<storage.length;i++){
         const key=storage.key(i);
-        if(key===base||key?.startsWith(base+WIPE_KEY_SUFFIX))keys.push(key);
+        if(key===base||key?.startsWith(base+WIPE_KEY_SUFFIX)||key?.startsWith(base+DOWNLOAD_KEY_SUFFIX)||key?.startsWith(base+':cloud:'))keys.push(key);
     }
     return keys;
 }
 export function localStorageFamilyIsEmpty(base,storage=globalThis.localStorage){
     return storageFamilyKeys(base,storage).length===0;
 }
-export function clearLocalStorageRevision(base,{explicitLocalWipe=false,storage=globalThis.localStorage}={}){
+export function clearLocalStorageRevision(base,{explicitLocalWipe=false,cloudDownloadToken,storage=globalThis.localStorage}={}){
     // Removing every old generation is reserved for a user-confirmed full
     // wipe holding its durable fence. An ordinary old tab can never remove
     // the successor key even if the fence changes at removeItem.
@@ -88,10 +122,10 @@ export function clearLocalStorageRevision(base,{explicitLocalWipe=false,storage=
         }
         return ownsActiveLocalWipe()&&localStorageFamilyIsEmpty(base,storage);
     }
-    assertLocalWipeCurrent();
+    assertLocalWipeCurrent({cloudDownloadToken});
     const key=localStorageKeyForRevision(base);
     storage.removeItem(key);
-    return !isLocalWipeGenerationStale()&&storage.getItem(key)===null;
+    return !isLocalWipeGenerationStale()&&(!isCloudDownloadStale()||ownsActiveCloudDownload(cloudDownloadToken))&&storage.getItem(key)===null;
 }
 
 export function isLocalWipeGenerationStale(){
@@ -106,7 +140,7 @@ export function ownsActiveLocalWipe(){
 }
 export function canBeginExplicitLocalWipe(){
     const raw=readDatasetReplacement(),info=parse(raw);
-    if(raw===undefined)return false;
+    if(raw===undefined||isCloudDownloadStale()&&!isCloudDownloadFenced(raw))return false;
     if(!isLocalWipeGenerationStale())return true;
     // A stale tab after a completed reset has no authority to delete its
     // successor dataset. Only the tab owning a still-pending reset, or a
@@ -114,7 +148,9 @@ export function canBeginExplicitLocalWipe(){
     return isFencedLocalWipe(raw)&&(info.tab===tabId||
         (bootedDuringLocalWipe && readLocalWipeRevision(undefined,raw)===localWipeBootRevision));
 }
-export function assertLocalWipeCurrent({explicitLocalWipe=false}={}){
+export function assertLocalWipeCurrent({explicitLocalWipe=false,cloudDownloadToken}={}){
+    if(isCloudDownloadStale()&&!ownsActiveCloudDownload(cloudDownloadToken))
+        throw Object.assign(new Error('La descarga local está incompleta o cambió en otra pestaña. Revisa la recuperación.'),{code:'stale-intent'});
     if(isLocalWipeGenerationStale()&&!(explicitLocalWipe&&ownsActiveLocalWipe()))
         throw Object.assign(new Error('Los datos locales se están borrando o cambiaron en otra pestaña. Recarga antes de continuar.'),{code:'stale-intent'});
 }
@@ -128,23 +164,25 @@ export function assertLocalWipeTransaction(tx,options){
 // A legacy emergency copy belongs to a pre-reset dataset. Tag newly saved
 // fallbacks in the same JSON record so a read never adopts an older revision.
 const FALLBACK_REVISION_FIELD='__saLocalWipeRevision';
+const FALLBACK_DOWNLOAD_FIELD='__saCloudDownloadRevision';
 export function tagLocalFallback(serialized,revision){
     if(revision===undefined)throw Error('No se pudo verificar la revisión local');
-    if(revision===null)return serialized;
+    if(cloudDownloadBootRevision===undefined)throw Error('No se pudo verificar la revisión de descarga');
+    if(revision===null&&cloudDownloadBootRevision===null)return serialized;
     const data=JSON.parse(serialized);
     if(!data||typeof data!=='object'||Array.isArray(data))throw Error('Formato de respaldo local inválido');
-    return JSON.stringify({...data,[FALLBACK_REVISION_FIELD]:revision});
+    return JSON.stringify({...data,[FALLBACK_REVISION_FIELD]:revision,[FALLBACK_DOWNLOAD_FIELD]:cloudDownloadBootRevision});
 }
 export function decodeLocalFallback(serialized){
-    if(isLocalWipeGenerationStale())return null;
+    if(isLocalWipeGenerationStale()||isCloudDownloadStale())return null;
     const data=JSON.parse(serialized),revision=currentLocalWipeRevision();
-    if(revision===undefined||(data?.[FALLBACK_REVISION_FIELD]??null)!==revision)return null;
-    if(data&&typeof data==='object')delete data[FALLBACK_REVISION_FIELD];
+    if(revision===undefined||(data?.[FALLBACK_REVISION_FIELD]??null)!==revision||(data?.[FALLBACK_DOWNLOAD_FIELD]??null)!==cloudDownloadBootRevision)return null;
+    if(data&&typeof data==='object'){delete data[FALLBACK_REVISION_FIELD];delete data[FALLBACK_DOWNLOAD_FIELD];}
     return data;
 }
 
 export function isFencedReplacement(raw) {
-    return hasValidReplacementToken(raw) && ['replace-in-progress', 'replace-failed',...LOCAL_WIPE_FENCE_REASONS].includes(parse(raw).reason);
+    return hasValidReplacementToken(raw) && ['replace-in-progress', 'replace-failed',...LOCAL_WIPE_FENCE_REASONS,...CLOUD_DOWNLOAD_REASONS].includes(parse(raw).reason);
 }
 
 export function isDatasetReplacementReady(raw) {
@@ -159,7 +197,7 @@ export function ensureDatasetReplacement() {
 }
 
 /** Anuncia a las otras pestañas que el dataset local fue reemplazado. Nunca lanza. */
-export function announceDatasetReplaced(reason = 'replace', { storage, now = Date.now(), onPublished, expectedReplacementToken } = {}) {
+export function announceDatasetReplaced(reason = 'replace', { storage, now = Date.now(), onPublished, expectedReplacementToken, downloadContext } = {}) {
     let previous, publishedFence=false;
     try {
         storage=storage??globalThis.localStorage;
@@ -171,18 +209,41 @@ export function announceDatasetReplaced(reason = 'replace', { storage, now = Dat
         // A partial explicit reset may only be retried by the explicit reset
         // itself, not released by a main-only restore that preserves other stores.
         if (isFencedLocalWipe(previous) && reason === 'replace-in-progress') return false;
+        if(!isCloudDownloadFenced(previous)&&readCloudDownloadRevision(storage,previous)!==cloudDownloadBootRevision)return false;
+        if(isCloudDownloadFenced(previous)){
+            // Only a specifically verified cloud download can retry or close
+            // its fence. Generic file restore and ordinary reset must not
+            // silently bless a partially adopted dataset.
+            if(expectedReplacementToken!==previous || !['cloud-download-preparing','cloud-download-in-progress','cloud-download-failed','cloud-download-cancelled','full-replace'].includes(reason))return false;
+            if(reason==='cloud-download-cancelled'&&(parse(previous).reason!=='cloud-download-preparing'||parse(previous).downloadRecovering===true))return false;
+            const bound=parse(previous).downloadContext;
+            if(['cloud-download-preparing','cloud-download-in-progress'].includes(reason) && JSON.stringify(downloadContext)!==JSON.stringify(bound))return false;
+            if(reason==='cloud-download-failed')downloadContext=bound;
+        }
+        if(['cloud-download-preparing','cloud-download-in-progress'].includes(reason)&&(!downloadContext?.uid||!downloadContext.revision))return false;
+        if(reason==='cloud-download-failed'&&!isCloudDownloadFenced(previous))return false;
+        if(isFencedLocalWipe(previous)&&['cloud-download-preparing','cloud-download-in-progress'].includes(reason))return false;
         if (isFencedReplacement(previous) && !IN_PROGRESS_REASONS.includes(reason)
             && expectedReplacementToken !== previous) return false;
         const nonce=Math.random().toString(36).slice(2);
+        const cloudDownloadRevision=reason==='cloud-download-in-progress'?tabId+':'+nonce:readCloudDownloadRevision(storage,previous);
         const localWipeRevision=reason==='local-wipe-in-progress' ? tabId+':'+nonce : readLocalWipeRevision(storage,previous);
         const token = JSON.stringify({
             at: now,
             tab: tabId,
             reason: String(reason || 'replace'),
             nonce,
-            ...(localWipeRevision?{localWipeRevision}:{})
+            ...(localWipeRevision?{localWipeRevision}:{}),
+            ...(cloudDownloadRevision?{cloudDownloadRevision}:{}),
+            ...(downloadContext&&CLOUD_DOWNLOAD_REASONS.includes(reason)?{downloadContext,downloadRecovering:isCloudDownloadFenced(previous)&&(parse(previous).reason!=='cloud-download-preparing'||parse(previous).downloadRecovering===true)}:{})
         });
         storage.setItem(DATASET_REPLACED_LS_KEY, token);
+        if(CLOUD_DOWNLOAD_REASONS.includes(reason)&&storage.getItem(DATASET_REPLACED_LS_KEY)!==token)return false;
+        if(reason==='cloud-download-in-progress'){
+            publishedFence=true;
+            storage.setItem(CLOUD_DOWNLOAD_REVISION_KEY,cloudDownloadRevision);
+            if(storage.getItem(CLOUD_DOWNLOAD_REVISION_KEY)!==cloudDownloadRevision)return false;
+        }
         // Publish the full fence first, then persist its revision separately
         // before giving the caller permission to start destructive work.
         if(reason==='local-wipe-in-progress'){

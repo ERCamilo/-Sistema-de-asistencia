@@ -1,4 +1,4 @@
-import {isLocalWipeGenerationStale, ownsActiveLocalWipe, currentLocalWipeRevision, localWipeRevisionForPage, localStorageKeyForRevision, clearLocalStorageRevision, tagLocalFallback, decodeLocalFallback} from './CrossTabDatasetGuard.js';
+import {isLocalWipeGenerationStale, isCloudDownloadStale, ownsActiveLocalWipe, currentLocalWipeRevision, localWipeRevisionForPage, localStorageKeyForRevision, clearLocalStorageRevision, tagLocalFallback, decodeLocalFallback} from './CrossTabDatasetGuard.js';
 import icons from '../ui/IconSystem.js';
 import { Notification } from '../components/Notification.js';
 
@@ -26,7 +26,7 @@ export class StorageService {
     // window.debug — en producción exponían tamaños de datos en máquinas
     // compartidas y ensuciaban la consola. Los errores se siguen reportando.
     save(data) {
-        if(isLocalWipeGenerationStale())return false;
+        if(isLocalWipeGenerationStale()||isCloudDownloadStale())return false;
         if (!this.isAvailable) {
             console.error(`${icons.get('info')} LocalStorage NO disponible`);
             if (window.debug) window.debug.warn(`${icons.get('info')} LocalStorage no disponible - datos no guardados`);
@@ -39,9 +39,9 @@ export class StorageService {
             const serialized = tagLocalFallback(JSON.stringify(data),revision);
             // Serialization can be slow or invoke a getter: a different tab
             // may have completed reset while it ran. Recheck before writing.
-            if(isLocalWipeGenerationStale()||currentLocalWipeRevision()!==revision)return false;
+            if(isLocalWipeGenerationStale()||isCloudDownloadStale()||currentLocalWipeRevision()!==revision)return false;
             localStorage.setItem(key, serialized);
-            if(isLocalWipeGenerationStale())return false;
+            if(isLocalWipeGenerationStale()||isCloudDownloadStale())return false;
 
             // Verificar que se guardó
             const verification = localStorage.getItem(key);
@@ -71,7 +71,7 @@ export class StorageService {
         }
 
         try {
-            if(isLocalWipeGenerationStale())return null;
+            if(isLocalWipeGenerationStale()||isCloudDownloadStale())return null;
             const serialized = localStorage.getItem(localStorageKeyForRevision(this.storageKey));
             if (!serialized) return null;
 
@@ -86,12 +86,12 @@ export class StorageService {
     }
 
     // Limpiar datos
-    clear({explicitLocalWipe=false}={}) {
+    clear({explicitLocalWipe=false,cloudDownloadToken}={}) {
         if(isLocalWipeGenerationStale()&&!(explicitLocalWipe&&ownsActiveLocalWipe()))return false;
         if (!this.isAvailable) return false;
 
         try {
-            const cleared=clearLocalStorageRevision(this.storageKey,{explicitLocalWipe});
+            const cleared=clearLocalStorageRevision(this.storageKey,{explicitLocalWipe,cloudDownloadToken});
             if (window.debug) window.debug.log(`${icons.get('info')} Datos eliminados de localStorage`);
             return cleared;
         } catch (e) {
@@ -135,7 +135,7 @@ export class StorageService {
     getSize() {
         if (!this.isAvailable) return 0;
 
-        if(isLocalWipeGenerationStale())return 0;
+        if(isLocalWipeGenerationStale()||isCloudDownloadStale())return 0;
         const data = localStorage.getItem(localStorageKeyForRevision(this.storageKey));
         return data ? new Blob([data]).size : 0;
     }

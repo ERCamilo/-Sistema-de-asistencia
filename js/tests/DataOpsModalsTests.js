@@ -147,15 +147,15 @@ testRunner.addSuite("Cableado U7b — los 4 handlers usan el modal rico con su f
             'reemplazar la nube es destructivo — debe exigir confirmación tipeada');
     },
 
-    "Borrar Nube usa flow delete-cloud con checkboxes de snapshots y pausa en UN solo modal"() {
+    "Borrar datos principales usa flow delete-cloud, pausa y conserva snapshots en un modal"() {
         const idx = APP_SRC.indexOf('deleteCloudData: async () =>');
         testRunner.assert(idx !== -1, 'debe existir App.Sync.deleteCloudData');
         const block = APP_SRC.slice(idx, idx + 3000);
         testRunner.assert(/confirmDataOperation\s*\(/.test(block), 'debe usar el modal rico');
         testRunner.assert(/delete-cloud/.test(block), 'flujo visual: nube ✕');
         testRunner.assert(/BORRAR NUBE/.test(block), 'la confirmación tipeada se conserva');
-        testRunner.assert(/alsoSnapshots/.test(block) && /pauseUpload/.test(block),
-            'las opciones van como checkboxes del MISMO modal, no como diálogos encadenados');
+        testRunner.assert(!/alsoSnapshots/.test(block) && /pauseUpload/.test(block),
+            'la pausa se confirma en el mismo modal; los respaldos se conservan y gestionan por separado');
     },
 
     "Borrar Local (DataService.reset) usa flow delete-local"() {

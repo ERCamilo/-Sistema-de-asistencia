@@ -152,8 +152,8 @@ testRunner.addSuite("ReplaceCloud — saveSettings acepta force:true y omite el 
         const b = saveSettingsBlockFromSrc();
         testRunner.assert(!!b, 'saveSettings debe existir');
         testRunner.assert(
-            /async\s+saveSettings\s*\(\s*settingsMap\s*,\s*\{\s*force\s*=\s*false\s*\}\s*=\s*\{\s*\}\s*\)/.test(b[0]),
-            'saveSettings debe declarar la firma async saveSettings(settingsMap, { force = false } = {})'
+            /async\s+saveSettings\s*\(\s*settingsMap\s*,\s*\{\s*force\s*=\s*false\s*,\s*expectedIdentity\s*=\s*null\s*,\s*operationId\s*=\s*null\s*\}\s*=\s*\{\s*\}\s*\)/.test(b[0]),
+            'saveSettings debe declarar la firma de fuerza explícita más identidad y registro de operación opcionales'
         );
     },
 
@@ -204,7 +204,7 @@ testRunner.addSuite("ReplaceCloud — app.js outgoing-conflict preserves non-pri
 
     "outgoing-conflict device path calls replaceCloudWithLocal"() {
         const block = APP_SRC.match(
-            /sync:outgoing-conflict[\s\S]{0,5000}/
+            /function _initOutgoingConflictGuard\(\)[\s\S]*?(?=async function initializeApp)/
         );
         testRunner.assert(
             !!block && /replaceCloudWithLocal/.test(block[0]),

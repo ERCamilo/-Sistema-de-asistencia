@@ -64,14 +64,14 @@ testRunner.addSuite("R4 — guard de tamaño del doc espejo (1MB)", {
 testRunner.addSuite("R4 — saveFullState cablea el guard antes del setDoc", {
 
     "saveFullState llama a checkMirrorDocSize"() {
-        const block = FB_SRC.match(/async saveFullState\s*\([\s\S]{0,8000}?\n {4}\}/);
+        const block = FB_SRC.match(/async saveFullState\s*\([\s\S]*?\n {4}\}/);
         testRunner.assert(!!block, 'saveFullState debe existir');
         testRunner.assert(/checkMirrorDocSize\s*\(/.test(block[0]),
             'saveFullState debe consultar checkMirrorDocSize (R4)');
     },
 
     "el guard va ANTES del setDoc del doc espejo (gatea el write)"() {
-        const block = FB_SRC.match(/async saveFullState\s*\([\s\S]{0,8000}?\n {4}\}/);
+        const block = FB_SRC.match(/async saveFullState\s*\([\s\S]*?\n {4}\}/);
         testRunner.assert(!!block, 'saveFullState debe existir');
         const guardIdx = block[0].indexOf('checkMirrorDocSize');
         const setDocIdx = block[0].indexOf('setDoc(');
@@ -94,7 +94,7 @@ testRunner.addSuite("R4 — saveFullState cablea el guard antes del setDoc", {
 testRunner.addSuite("R4/JD — saveFullState: guard solo legacy + settings + eventBus seguro", {
 
     "el size-check solo corre para cuentas legacy/no-migradas (JD#8)"() {
-        const block = FB_SRC.match(/async saveFullState\s*\([\s\S]{0,8000}?\n {4}\}/);
+        const block = FB_SRC.match(/async saveFullState\s*\([\s\S]*?\n {4}\}/);
         testRunner.assert(!!block, 'saveFullState debe existir');
         testRunner.assert(/if\s*\(\s*!isMigratedEmployees\s*\)[\s\S]{0,260}?checkMirrorDocSize/.test(block[0]),
             'checkMirrorDocSize debe correr sólo si !isMigratedEmployees (evita doble serialize en cuentas migradas) — JD#8');
