@@ -79,7 +79,7 @@ export function confirmedCloudDownloadRevision(raw,storage=globalThis.localStora
 // A failed final marker publication may leave no readable marker. Restore
 // only our exact previous fence, never a valid competing operation, and only
 // while its separately published generation is still the verified one.
-export function retainAtomicDownloadFence(raw,storage=globalThis.localStorage){
+export function retainAtomicDownloadFence(raw,storage=globalThis.localStorage,expectedReadyToken){
     try{
         const info=parse(raw);
         if(!isCloudDownloadFenced(raw)||info.reason!=='cloud-download-in-progress'||
@@ -87,7 +87,7 @@ export function retainAtomicDownloadFence(raw,storage=globalThis.localStorage){
             storage.getItem(CLOUD_DOWNLOAD_REVISION_KEY)!==info.cloudDownloadRevision)return false;
         const current=storage.getItem(DATASET_REPLACED_LS_KEY);
         if(current===raw)return true;
-        if(hasValidReplacementToken(current))return false;
+        if(hasValidReplacementToken(current)&&!matchesOwnUnconfirmedReady(current,expectedReadyToken,info,storage))return false;
         storage.setItem(DATASET_REPLACED_LS_KEY,raw);
         return storage.getItem(DATASET_REPLACED_LS_KEY)===raw;
     }catch(_){return false;}
@@ -106,7 +106,14 @@ export function getPrimaryCommitStartupHold(){return primaryCommitStartupHold;}
 
 // Read-only or restorative startup check; never replace a valid competing
 // marker. The caller already matched the receipt to the local owner.
-export function restoreReceiptStartupFence(raw,expectedRevision,storage=globalThis.localStorage){
+function matchesOwnUnconfirmedReady(current,expectedReadyToken,fenced,storage){
+    const info=parse(current);
+    return typeof expectedReadyToken==='string'&&current===expectedReadyToken&&isDatasetReplacementReady(current)&&
+        info.reason==='full-replace'&&typeof fenced.downloadContext?.localCommitId==='string'&&
+        info.atomicCommitId===fenced.downloadContext.localCommitId&&
+        confirmedCloudDownloadRevision(current,storage)===fenced.cloudDownloadRevision;
+}
+export function restoreReceiptStartupFence(raw,expectedRevision,storage=globalThis.localStorage,expectedReadyToken){
     try{
         const info=parse(raw);
         if(!isCloudDownloadFenced(raw)||!['cloud-download-preparing','cloud-download-in-progress'].includes(info.reason)||
@@ -114,7 +121,7 @@ export function restoreReceiptStartupFence(raw,expectedRevision,storage=globalTh
             storage.getItem(CLOUD_DOWNLOAD_REVISION_KEY)!==expectedRevision)return false;
         const marker=storage.getItem(DATASET_REPLACED_LS_KEY);
         if(marker===raw)return true;
-        if(hasValidReplacementToken(marker))return false;
+        if(hasValidReplacementToken(marker)&&!matchesOwnUnconfirmedReady(marker,expectedReadyToken,info,storage))return false;
         storage.setItem(DATASET_REPLACED_LS_KEY,raw);
         return storage.getItem(DATASET_REPLACED_LS_KEY)===raw;
     }catch(_){return false;}

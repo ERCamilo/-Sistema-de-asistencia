@@ -30,10 +30,11 @@ import {
     endDataOperation,
     captureAtomicDownloadAdmission,
     finalizeAtomicCloudDownload,
+    finishConfirmedAtomicCloudDownload,
     endLocalDataWipe,
     purgeAllPendingCloudWrites
 } from './PersistenceService.js';
-import { announceDatasetReplaced, isLocalWipeGenerationStale, readDatasetReplacement, isCloudDownloadFenced, cloudDownloadFenceMatches, isCloudDownloadStale, confirmedCloudDownloadRevision, getPrimaryCommitStartupHold } from './CrossTabDatasetGuard.js';
+import { announceDatasetReplaced, isLocalWipeGenerationStale, readDatasetReplacement, isCloudDownloadFenced, cloudDownloadFenceMatches, isCloudDownloadStale, confirmedCloudDownloadRevision, getPrimaryCommitStartupHold, retainAtomicDownloadFence, setPrimaryCommitStartupHold } from './CrossTabDatasetGuard.js';
 import { getLocalOwnerUid, getLocalOwnerRevision } from './LocalDataOwner.js';
 import { pauseCloudUpload, isDownloadPaused } from './SyncPauseService.js';
 import FirebaseService from './FirebaseService.js';
@@ -47,7 +48,11 @@ import { sanitizeExportConfig } from './ExportConfigSanitizer.js';
 import { mergeBackupAttendance } from './UnifiedBackupBuilder.js';
 import { captureEntityProjectScope } from '../features/projects/EntityProjectScope.js';
 import { primaryCloudIdentitiesAreDistinct } from './PrimaryCloudIdentity.js';
-import { captureLocalCloudDownload, commitLocalCloudDownload, verifyLocalCloudCommit, primaryEmbeddedFinanceMatches, sealLocalCloudCommit } from './PrimaryCloudLocalCommit.js';
+import { captureLocalCloudDownload, commitLocalCloudDownload, verifyLocalCloudCommit, sealLocalCloudCommit, preflightCoherentLocalCloudDownload, confirmCoherentCloudPublication } from './PrimaryCloudLocalCommit.js';
+
+import {captureCoherentPrimaryPlan} from './PrimaryCoherentSourcePlan.js';
+import {auth} from '../data/firebase.js';
+import {firebaseConfig} from '../config/Config.js';
 
 // Metadata del doc espejo que NUNCA debe filtrarse al state (el flujo viejo
 // hacía Object.assign(state, cloudState) y arrastraba estos campos).
@@ -273,10 +278,12 @@ async function _replaceLocalWithCloud(deps, context, atomic=null) {
     } = deps;
 
     // ── 1. FETCH PRIMERO — nada local se toca hasta tener TODO el reemplazo ──
-    let cloudState, employees, positions, leaders, attendance, entityScope, prepared, cleanCloud, localPlan;
+    let cloudState, employees, positions, leaders, attendance, entityScope, prepared, cleanCloud, localPlan, sourcePlan;
     const admission=atomic?.admission;
     const ownerIdentity={ownerUid:context.owner,revision:context.ownerRevision};
-    const atomicOwnerCurrent=()=>!!context.auth?.expectedUid&&FirebaseService.isOperationIdentityCurrent(context.auth)&&
+    const originalSourceUser=atomic?auth.currentUser:null;
+    const sourceRoot=atomic?'projects/'+firebaseConfig.projectId+'/databases/(default)/documents/users/'+context.auth?.expectedUid:null;
+    const atomicOwnerCurrent=()=>!!originalSourceUser&&auth.currentUser===originalSourceUser&&!!context.auth?.expectedUid&&FirebaseService.isOperationIdentityCurrent(context.auth)&&
         context.owner===getLocalOwnerUid()&&context.ownerRevision===getLocalOwnerRevision()&&!isLocalWipeGenerationStale()&&
         context.remoteEpoch===readCloudOperationEpoch(context.auth.expectedUid)&&
         !readCloudOperationRecovery(context.auth.expectedUid)&&!isPrimaryEraseHeld(context.auth.expectedUid);
@@ -297,6 +304,15 @@ async function _replaceLocalWithCloud(deps, context, atomic=null) {
             localPlan=await captureLocalCloudDownload({db:localDB,identity:ownerIdentity,
                 isCurrent:()=>admission()&&atomicContextCurrent()});
         }catch(error){return {ok:false,reason:error?.code||'primary-local-unavailable'};}
+        try{
+            sourcePlan=await captureCoherentPrimaryPlan({projectId:firebaseConfig.projectId,identity:ownerIdentity,
+                getUser:()=>auth.currentUser,isIdentityCurrent:()=>admission()&&atomicOwnerCurrent(),
+                isReadCurrent:()=>admission()&&atomicContextCurrent(),fetcher:deps.sourceFetcher});
+            entityScope=captureEntityProjectScope();
+            preflightCoherentLocalCloudDownload({plan:localPlan,sourcePlan,entityScope,
+                isCurrent:()=>admission()&&atomicContextCurrent()});
+        }catch(error){return {ok:false,reason:error?.code||'primary-source-unavailable'};}
+        return applyAtomicReplacement();
     }
     try {
         cloudState = await fetchFullState();
@@ -355,15 +371,12 @@ async function _replaceLocalWithCloud(deps, context, atomic=null) {
         if(!primaryCloudIdentitiesAreDistinct(prepared,entityScope)){
             return {ok:false,reason:'cloud-primary-identity-conflict'};
         }
-        if(atomic&&!primaryEmbeddedFinanceMatches(employees,prepared.employees)){
-            return {ok:false,reason:'primary-financial-review-required'};
-        }
     } catch (error) {
         console.error('❌ replaceLocalWithCloud: fallo leyendo la nube (no se tocó nada local):', error);
         return { ok: false, reason: 'fetch-failed', error };
     }
 
-    return atomic?applyAtomicReplacement():applyLockedReplacement();
+    return applyLockedReplacement();
 
     async function applyAtomicReplacement(){
         // Do not present a completed download if any local work appeared
@@ -373,7 +386,7 @@ async function _replaceLocalWithCloud(deps, context, atomic=null) {
         try{localCommitId=(deps.makeLocalCommitId??(()=>globalThis.crypto.randomUUID()))();}catch(_){}
         if(typeof localCommitId!=='string'||!localCommitId)return {ok:false,reason:'dataset-marker-failed'};
         let token;
-        const downloadContext={uid:context.auth.expectedUid,owner:context.owner,revision:context.ownerRevision,localCommitId};
+        const downloadContext={uid:context.auth.expectedUid,owner:context.owner,revision:context.ownerRevision,localCommitId,sourceRequired:true};
         if(!announceDatasetReplaced('cloud-download-preparing',{expectedReplacementToken:context.marker,downloadContext,onPublished:v=>{token=v;}}))
             return {ok:false,reason:'dataset-marker-failed'};
         const current=()=>admission()&&atomicContextCurrent(token);
@@ -384,7 +397,7 @@ async function _replaceLocalWithCloud(deps, context, atomic=null) {
             return ()=>{globalThis.removeEventListener?.('storage',check);if(typeof unsubscribe==='function')unsubscribe();};
         };
         // No destructive prewipe, no purge, no dropping ordinary queues.
-        const outcome=await commitLocalCloudDownload({plan:localPlan,prepared,entityScope,
+        const outcome=await commitLocalCloudDownload({plan:localPlan,sourcePlan,entityScope,
             cloudDownloadToken:token,isCurrent:current,subscribe});
         if(outcome.committed===false){
             if(atomicContextCurrent(token)){
@@ -403,7 +416,7 @@ async function _replaceLocalWithCloud(deps, context, atomic=null) {
     async function finishAtomicReceipt(initialToken,downloadContext,expectedReceipt=null){
         let token=initialToken;
         const current=()=>admission()&&atomicContextCurrent(token);
-        const verified=await verifyLocalCloudCommit({db:localDB,identity:ownerIdentity,cloudDownloadToken:token,isCurrent:current});
+        const verified=await verifyLocalCloudCommit({db:localDB,identity:ownerIdentity,cloudDownloadToken:token,isCurrent:current,requireCoherentSource:true,sourceRoot});
         if(!verified.verified||!current()||(expectedReceipt&&verified.receipt.payloadDigest!==expectedReceipt.payloadDigest))
             return {ok:false,reason:'local-download-recovery-required',committed:expectedReceipt?true:null};
         const receipt=verified.receipt;
@@ -415,15 +428,25 @@ async function _replaceLocalWithCloud(deps, context, atomic=null) {
         }
         if(!current()||!confirmedCloudDownloadRevision(token))
             return {ok:false,reason:'local-download-recovery-required',committed:true};
-        const afterRotation=await verifyLocalCloudCommit({db:localDB,identity:ownerIdentity,cloudDownloadToken:token,isCurrent:current});
+        const afterRotation=await verifyLocalCloudCommit({db:localDB,identity:ownerIdentity,cloudDownloadToken:token,isCurrent:current,requireCoherentSource:true,sourceRoot});
         if(!afterRotation.verified||!current()||!confirmedCloudDownloadRevision(token)||afterRotation.receipt.payloadDigest!==receipt.payloadDigest)
             return {ok:false,reason:'local-download-recovery-required',committed:true};
         // Finalize only the verified local operation. The existing marker
         // fences modern local writers. Old-device/server protection is a
         // separate admission requirement before enabling this candidate.
-        const seal=await sealLocalCloudCommit({db:localDB,identity:ownerIdentity,cloudDownloadToken:token,isCurrent:current});
-        if(!seal.ok||!current()||!finalizeAtomicCloudDownload(token,()=>admission()&&atomicOwnerCurrent(),seal.receipt))
+        const seal=await sealLocalCloudCommit({db:localDB,identity:ownerIdentity,cloudDownloadToken:token,isCurrent:current,requireCoherentSource:true,sourceRoot});
+        if(!seal.ok||!current())return {ok:false,reason:'local-download-recovery-required',committed:true};
+        const ownerCurrent=()=>admission()&&atomicOwnerCurrent();
+        const published=finalizeAtomicCloudDownload(token,ownerCurrent,seal.receipt);
+        if(typeof published!=='string')return {ok:false,reason:'local-download-recovery-required',committed:true};
+        const confirmation=await confirmCoherentCloudPublication({db:localDB,sealed:seal.receipt,token:published,isOwnerCurrent:ownerCurrent});
+        if(!confirmation.ok||!finishConfirmedAtomicCloudDownload(published,ownerCurrent,confirmation.receipt)){
+            if(atomicOwnerCurrent()){
+                setPrimaryCommitStartupHold({blocked:true,reason:'primary-receipt-pending',localCommitId:seal.receipt.localCommitId});
+                retainAtomicDownloadFence(token,undefined,published);
+            }
             return {ok:false,reason:'local-download-recovery-required',committed:true};
+        }
         reload();
         return {ok:true,committed:true};
     }

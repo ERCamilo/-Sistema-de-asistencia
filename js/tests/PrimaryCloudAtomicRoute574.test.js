@@ -4,20 +4,24 @@ import { webcrypto } from 'crypto';
 import { TextEncoder } from 'util';
 import { IndexedDBService } from 'actual/services/IndexedDBService.js';
 import { replaceLocalWithCloudAtomic } from '../modules/services/DataOps.js';
-import { claimLocalOwnership, clearLocalOwnership } from '../modules/services/LocalDataOwner.js';
+import { claimLocalOwnership, clearLocalOwnership,getLocalOwnerUid,getLocalOwnerRevision } from '../modules/services/LocalDataOwner.js';
 import { bindAuthOwner, resumeForOwner } from '../modules/services/OutboxOwner.js';
-import { isCloudDownloadFenced, readDatasetReplacement, DATASET_REPLACED_LS_KEY } from '../modules/services/CrossTabDatasetGuard.js';
+import { isCloudDownloadFenced, readDatasetReplacement, DATASET_REPLACED_LS_KEY,setPrimaryCommitStartupHold } from '../modules/services/CrossTabDatasetGuard.js';
+import { inspectPrimaryCommitStartup,classifyPrimaryCommitStartup } from '../modules/services/PrimaryReceiptStartup.js';
 import { PRIMARY_CLOUD_COMMIT_RECEIPT_KEY } from '../modules/services/PrimaryCloudLocalCommit.js';
 import { state,stateManager } from '../modules/core/AppState.js';
+import {auth} from '../modules/data/firebase.js';
+import {firebaseConfig} from '../modules/config/Config.js';
 
 if(!globalThis.structuredClone)globalThis.structuredClone=x=>JSON.parse(JSON.stringify(x));
 if(!globalThis.TextEncoder)globalThis.TextEncoder=TextEncoder;
 if(!globalThis.crypto.subtle)Object.defineProperty(globalThis.crypto,'subtle',{value:webcrypto.subtle,configurable:true});
 const old={key:'old-2025-09-01',employeeId:'old',date:'2025-09-01',hoursWorked:8};
-const fresh={key:'new-2025-09-01',employeeId:'new',date:'2025-09-01',hoursWorked:5};
-let db,saved;
+const fresh={key:'old-2025-09-01',employeeId:'old',date:'2025-09-01',hoursWorked:5};
+let db,saved,previousUser;
 beforeEach(async()=>{
     saved={isDataLoaded:state.isDataLoaded,useIndexedDB:state.useIndexedDB,employees:state.employees,attendance:state.attendance,settings:state.settings};
+    setPrimaryCommitStartupHold(null);previousUser=auth.currentUser;auth.currentUser={uid:'A',getIdToken:async()=> 'fictional-token'};
     localStorage.clear();claimLocalOwnership('A');bindAuthOwner(()=> 'A');resumeForOwner('A');
     stateManager.silentSetState({isDataLoaded:true,useIndexedDB:true,employees:[{id:'old'}],attendance:{[old.key]:old},settings:{schemaVersion:0}});
     db=new IndexedDBService('primary-cloud-atomic-route-'+Math.random());await db.init();
@@ -26,39 +30,70 @@ beforeEach(async()=>{
     await db.update('settings',{key:'other-setting',value:123});
     await db.update('pettyCashMovements',{id:'cash',amount:12});
 });
-afterEach(()=>{jest.restoreAllMocks();db.db.close();stateManager.silentSetState(saved);clearLocalOwnership();bindAuthOwner(undefined);localStorage.clear();});
+afterEach(()=>{jest.restoreAllMocks();setPrimaryCommitStartupHold(null);auth.currentUser=previousUser;db.db.close();stateManager.silentSetState(saved);clearLocalOwnership();bindAuthOwner(undefined);localStorage.clear();});
+const time='2026-12-21T12:34:56.123456Z';
+const root='projects/'+firebaseConfig.projectId+'/databases/(default)/documents/users/A';
+const wire=value=>{
+    if(value===null)return {nullValue:null};
+    if(Array.isArray(value))return {arrayValue:{values:value.map(wire)}};
+    if(typeof value==='object')return {mapValue:{fields:Object.fromEntries(Object.entries(value).map(([k,v])=>[k,wire(v)]))}};
+    if(typeof value==='number')return Number.isInteger(value)?{integerValue:String(value)}:{doubleValue:value};
+    if(typeof value==='boolean')return {booleanValue:value};
+    return {stringValue:value};
+};
+const document=(path,value)=>({name:root+'/'+path,createTime:time,updateTime:time,fields:wire(value).mapValue.fields});
+const response=body=>({status:200,ok:true,redirected:false,json:async()=>body});
+function docs({employee={id:'old',name:'Nuevo'},attendance=fresh,settings={schemaVersion:0,businessName:'Nuevo'}}={}){
+    return [document('data/current',{settings,employees:[{updatedAt:123,hireDate:'2025-01-01',createdDate:'2025-01-01T00:00:00Z',...employee}],positions:[],leaders:[]}),
+        document('attendance/'+attendance.date,{date:attendance.date,records:{[attendance.key]:attendance}})];
+}
+function transport(documents,observe=async()=>{}){
+    return jest.fn(async(target,init)=>{
+        const query=JSON.parse(init.body);
+        await observe(query);
+        if(target.endsWith(':batchGet')){
+            const found=documents.find(doc=>doc.name===query.documents[0]);
+            return response([found?{found,readTime:time}:{missing:query.documents[0],readTime:time}]);
+        }
+        const prefix=root+'/'+query.structuredQuery.from[0].collectionId+'/';
+        const rows=documents.filter(d=>d.name.startsWith(prefix)).sort((a,b)=>a.name.localeCompare(b.name));
+        const cursor=query.structuredQuery.startAt?.values[0]?.referenceValue;
+        const page=rows.filter(d=>!cursor||d.name>cursor).slice(0,query.structuredQuery.limit);
+        return response(page.length?page.map(document=>({document,readTime:time})):[{readTime:time}]);
+    });
+}
 function deps(){
-    return {localDB:db.db,fetchFullState:jest.fn(async()=>({settings:{schemaVersion:0,businessName:'Nuevo'},employees:[{id:'new',name:'Nuevo'}]})),
-        loadSettings:async()=>null,loadEmployees:async()=>[],loadPositions:async()=>[],loadLeaders:async()=>[],
-        fetchAllAttendance:async()=>({[fresh.key]:fresh}),makeLocalCommitId:()=> 'fixture-atomic-route',
+    return {localDB:db.db,sourceFetcher:transport(docs()),fetchFullState:jest.fn(async()=>null),
+        loadSettings:jest.fn(),loadEmployees:jest.fn(),loadPositions:jest.fn(),loadLeaders:jest.fn(),
+        fetchAllAttendance:jest.fn(),makeLocalCommitId:()=> 'fixture-atomic-route',
         purgeBeforeWipe:jest.fn(),wipeLocal:jest.fn(),persistState:jest.fn(),reload:jest.fn(),endWipe:jest.fn()};
 }
 test('actual atomic candidate route commits primary dataset, verifies receipt and only then reloads',async()=>{
     const d=deps();
     expect(await replaceLocalWithCloudAtomic(d)).toEqual({ok:true,committed:true});
     expect(d.reload).toHaveBeenCalledTimes(1);
+    expect(d.sourceFetcher).toHaveBeenCalledTimes(10);expect(d.fetchFullState).not.toHaveBeenCalled();
     expect(d.purgeBeforeWipe).not.toHaveBeenCalled();expect(d.wipeLocal).not.toHaveBeenCalled();expect(d.persistState).not.toHaveBeenCalled();
     expect(await db.getAll('attendance')).toEqual([expect.objectContaining(fresh)]);
     expect(await db.get('settings','other-setting')).toEqual({key:'other-setting',value:123});
     expect(await db.get('pettyCashMovements','cash')).toEqual(expect.objectContaining({amount:12}));
-    expect(await db.get('settings',PRIMARY_CLOUD_COMMIT_RECEIPT_KEY)).toMatchObject({localCommitId:'fixture-atomic-route',ownerUid:'A'});
+    expect(await db.get('settings',PRIMARY_CLOUD_COMMIT_RECEIPT_KEY)).toMatchObject({localCommitId:'fixture-atomic-route',ownerUid:'A',sourceProof:{root,readTime:time,count:2,sourceDigest:expect.stringMatching(/^[a-f0-9]{64}$/)}});
     expect(isCloudDownloadFenced()).toBe(false);
 });
 test('pending durable queue blocks route before source read, with prior attendance and row preserved',async()=>{
     await db.update('mainSyncOutbox',{kind:'daily',status:'pending',payload:{keep:true}});
     const before=await db.getAll('mainSyncOutbox'),d=deps(),marker=readDatasetReplacement();
     expect(await replaceLocalWithCloudAtomic(d)).toMatchObject({ok:false,reason:'primary-local-pending'});
-    expect(d.fetchFullState).not.toHaveBeenCalled();expect(d.reload).not.toHaveBeenCalled();
+    expect(d.sourceFetcher).not.toHaveBeenCalled();expect(d.fetchFullState).not.toHaveBeenCalled();expect(d.reload).not.toHaveBeenCalled();
     expect(await db.getAll('mainSyncOutbox')).toEqual(before);
     expect(await db.getAll('attendance')).toEqual([expect.objectContaining(old)]);
     expect(readDatasetReplacement()).toBe(marker);
 });
 test('a later durable edit while the source is read is preserved and preparation cancelled',async()=>{
     const d=deps();
-    d.fetchAllAttendance=async()=>{
-        await db.update('attendance',{...old,hoursWorked:9});
-        return {[fresh.key]:fresh};
-    };
+    d.sourceFetcher=transport(docs(),async query=>{
+        if(query.structuredQuery?.from[0].collectionId==='attendance')await db.update('attendance',{...old,hoursWorked:9});
+    });
     expect(await replaceLocalWithCloudAtomic(d)).toMatchObject({ok:false,committed:false,reason:'primary-baseline-changed'});
     expect(await db.get('attendance',old.key)).toEqual(expect.objectContaining({hoursWorked:9}));
     expect(await db.get('settings',PRIMARY_CLOUD_COMMIT_RECEIPT_KEY)).toBeFalsy();
@@ -67,7 +102,7 @@ test('a later durable edit while the source is read is preserved and preparation
 test('a failure during the write restores the whole old dataset and cancels uncommitted preparation',async()=>{
     const d=deps(),native=IDBObjectStore.prototype.add;
     jest.spyOn(IDBObjectStore.prototype,'add').mockImplementation(function(value,...rest){
-        if(this.name==='attendance'&&value?.employeeId==='new')throw Error('fictional storage failure');
+        if(this.name==='attendance'&&value?.employeeId==='old')throw Error('fictional storage failure');
         return native.call(this,value,...rest);
     });
     expect(await replaceLocalWithCloudAtomic(d)).toMatchObject({ok:false,committed:false});
@@ -80,13 +115,13 @@ test('a failure during the write restores the whole old dataset and cancels unco
 test('a legacy local pending marker blocks before reading or discarding anything',async()=>{
     const d=deps();localStorage.setItem('asistencia_pending_cloud_deletes','fictional-legacy-record');
     expect(await replaceLocalWithCloudAtomic(d)).toMatchObject({ok:false,reason:'primary-local-pending'});
-    expect(d.fetchFullState).not.toHaveBeenCalled();expect(d.reload).not.toHaveBeenCalled();
+    expect(d.sourceFetcher).not.toHaveBeenCalled();expect(d.fetchFullState).not.toHaveBeenCalled();expect(d.reload).not.toHaveBeenCalled();
     expect(localStorage.getItem('asistencia_pending_cloud_deletes')).toBe('fictional-legacy-record');
     expect(await db.getAll('attendance')).toEqual([expect.objectContaining(old)]);
 });
 test('financial evidence not represented by the existing model requires review before preparation',async()=>{
     const d=deps(),before=readDatasetReplacement();
-    d.fetchFullState=async()=>({settings:{schemaVersion:0},employees:[{id:'new',name:'Nuevo',loanAgreements:[{id:'fictional-agreement'}]}]});
+    d.sourceFetcher=transport(docs({employee:{id:'old',name:'Nuevo',loanAgreements:[{id:'fictional-agreement'}]}}));
     expect(await replaceLocalWithCloudAtomic(d)).toMatchObject({ok:false,reason:'primary-financial-review-required'});
     expect(readDatasetReplacement()).toBe(before);
     expect(await db.getAll('attendance')).toEqual([expect.objectContaining(old)]);
@@ -107,7 +142,7 @@ test.each(['cloud-download-in-progress','full-replace'])(
         interrupted.mockRestore();
         const retry=deps();
         expect(await replaceLocalWithCloudAtomic(retry)).toEqual({ok:true,committed:true});
-        expect(retry.fetchFullState).not.toHaveBeenCalled();expect(retry.wipeLocal).not.toHaveBeenCalled();
+        expect(retry.sourceFetcher).not.toHaveBeenCalled();expect(retry.fetchFullState).not.toHaveBeenCalled();expect(retry.wipeLocal).not.toHaveBeenCalled();
         expect(retry.purgeBeforeWipe).not.toHaveBeenCalled();expect(retry.reload).toHaveBeenCalledTimes(1);
         expect(isCloudDownloadFenced()).toBe(false);
     }
@@ -127,7 +162,7 @@ test('a changed record after interrupted finalization cannot be blessed by a ret
     });
     const retry=deps(),before=readDatasetReplacement();
     expect(await replaceLocalWithCloudAtomic(retry)).toMatchObject({ok:false,reason:'local-download-recovery-required'});
-    expect(retry.fetchFullState).not.toHaveBeenCalled();expect(retry.reload).not.toHaveBeenCalled();
+    expect(retry.sourceFetcher).not.toHaveBeenCalled();expect(retry.fetchFullState).not.toHaveBeenCalled();expect(retry.reload).not.toHaveBeenCalled();
     expect(readDatasetReplacement()).toBe(before);
     expect(await db.get('attendance',fresh.key)).toEqual(expect.objectContaining({hoursWorked:7}));
 });
@@ -150,7 +185,7 @@ test('a revision publication interruption never certifies the previous generatio
     expect(final.reason).toBe('full-replace');
     expect(final.cloudDownloadRevision).not.toBe('fictional-previous-revision');
     expect(localStorage.getItem(revisionKey)).toBe(final.cloudDownloadRevision);
-    expect(retry.fetchFullState).not.toHaveBeenCalled();expect(retry.reload).toHaveBeenCalledTimes(1);
+    expect(retry.sourceFetcher).not.toHaveBeenCalled();expect(retry.fetchFullState).not.toHaveBeenCalled();expect(retry.reload).toHaveBeenCalledTimes(1);
 });
 test('an invalid final marker cannot masquerade as a completed publication',async()=>{
     const d=deps(),native=Storage.prototype.setItem;
@@ -170,6 +205,286 @@ test('an invalid final marker cannot masquerade as a completed publication',asyn
     interrupted.mockRestore();
     const retry=deps();
     expect(await replaceLocalWithCloudAtomic(retry)).toEqual({ok:true,committed:true});
-    expect(retry.fetchFullState).not.toHaveBeenCalled();
+    expect(retry.sourceFetcher).not.toHaveBeenCalled();expect(retry.fetchFullState).not.toHaveBeenCalled();
     expect(retry.reload).toHaveBeenCalledTimes(1);
+});
+
+test('coherent source removal of prior employee and history is refused before writing',async()=>{
+    const d=deps(),before=readDatasetReplacement();
+    d.sourceFetcher=transport(docs({employee:{id:'new',name:'Nuevo'},attendance:{...fresh,key:'new-2025-09-01',employeeId:'new'}}));
+    expect(await replaceLocalWithCloudAtomic(d)).toMatchObject({ok:false,reason:'primary-employee-removal-review'});
+    expect(readDatasetReplacement()).toBe(before);
+    expect(await db.get('attendance',old.key)).toMatchObject(old);
+    expect(d.reload).not.toHaveBeenCalled();
+});
+test('a mixed server read-time cannot fall back to the prior incoherent transport',async()=>{
+    const d=deps(),before=readDatasetReplacement();
+    d.sourceFetcher.mockResolvedValueOnce(response([{readTime:time}])).mockResolvedValueOnce(response([{readTime:'2026-12-21T12:34:56.123457Z'}]));
+    expect(await replaceLocalWithCloudAtomic(d)).toMatchObject({ok:false});
+    expect(d.fetchFullState).not.toHaveBeenCalled();
+    expect(d.reload).not.toHaveBeenCalled();expect(readDatasetReplacement()).toBe(before);
+    expect(await db.get('attendance',old.key)).toMatchObject(old);
+});
+function granularDocs({projectName='Obra',employeeExtra={},positionExtra={},leaderExtra={},attendanceExtra={},mirrorShadow=false}={}){
+    const record={...fresh,projectId:'p1',selectedPosition:'pos',...attendanceExtra};
+    return [
+        document('data/current',{settings:{schemaVersion:4},...(mirrorShadow?{employees:[]}:{})}),
+        document('data/settings',{settings:{schemaVersion:4,businessName:'Cloud'}}),
+        document('employees/old',{id:'old',name:'Nuevo',projectId:'p1',positions:['pos'],updatedAt:123,hireDate:'2025-01-01',createdDate:'2025-01-01T00:00:00Z',...employeeExtra}),
+        document('positions/pos',{id:'pos',name:'Puesto',projectId:'p1',leaderId:'leader',updatedAt:123,...positionExtra}),
+        document('leaders/leader',{id:'leader',name:'Líder',projectId:'p1',updatedAt:123,createdDate:'2025-01-01T00:00:00Z',...leaderExtra}),
+        document('attendance/'+record.date,{date:record.date,records:{[record.key]:record}}),
+        document('projectsV1/p1',{id:'p1',name:projectName}),
+        document('projectRegistryV1/default',{canonicalProjectId:'p1'}),
+        document('projectAliasesV1/old-p1',{legacyId:'old-p1',canonicalId:'p1'})
+    ];
+}
+async function setupCatalogFixture(){
+    await db.update('projects',{id:'p1',name:'Obra'});
+    await db.update('employees',{id:'old',name:'Anterior',projectId:'p1',positions:['pos']});
+    await db.update('attendance',{...old,projectId:'p1',selectedPosition:'pos'});
+    await db.update('positions',{id:'pos',name:'Puesto',projectId:'p1'});
+    await db.update('leaders',{id:'leader',name:'Líder',projectId:'p1'});
+    localStorage.setItem('asistencia_canonical_A','p1');localStorage.setItem('asistencia_alias_A_old-p1','p1');
+}
+test('actual granular schema with exact worksite, alias and linked positions preserves raw fields',async()=>{
+    await setupCatalogFixture();
+    const d=deps();
+    d.sourceFetcher=transport(granularDocs({employeeExtra:{notes:'fictional'}}));
+    expect(await replaceLocalWithCloudAtomic(d)).toEqual({ok:true,committed:true});
+    expect(await db.get('employees','old')).toMatchObject({projectId:'p1',notes:'fictional'});
+    expect(await db.get('attendance',old.key)).toMatchObject({projectId:'p1',hoursWorked:5});
+    const receipt=await db.get('settings',PRIMARY_CLOUD_COMMIT_RECEIPT_KEY);
+    expect(receipt.sourceProof).toMatchObject({root,count:9,coverage:{employees:1,attendance:1,projectsV1:1,projectAliasesV1:1}});
+    expect(await db.get('projects','p1')).toMatchObject({name:'Obra'});
+});
+test.each([
+    [{projectName:'Different'},'primary-catalog-review'],
+    [{employeeExtra:{positions:['unknown']}},'primary-position-reference-review'],
+    [{attendanceExtra:{projectId:'other'}},'primary-worksite-review'],
+    [{mirrorShadow:true},'primary-mirror-shadow-review'],
+    [{employeeExtra:{projectId:null}},'primary-worksite-review']
+])('a coherent but unresolved catalog or historical relation cannot modify local data',async (changes,reason)=>{
+    await setupCatalogFixture();
+    const d=deps(),before=readDatasetReplacement();
+    d.sourceFetcher=transport(granularDocs(changes));
+    expect(await replaceLocalWithCloudAtomic(d)).toMatchObject({ok:false,reason});
+    expect(readDatasetReplacement()).toBe(before);
+    expect(await db.get('attendance',old.key)).toMatchObject({hoursWorked:8});
+    expect(d.reload).not.toHaveBeenCalled();
+});
+test('same UID but a replaced authenticated user object cannot authorize the captured source',async()=>{
+    const d=deps(),before=readDatasetReplacement();
+    d.sourceFetcher=transport(docs(),async query=>{
+        if(query.structuredQuery?.from[0].collectionId==='attendance')auth.currentUser={...auth.currentUser};
+    });
+    expect(await replaceLocalWithCloudAtomic(d)).toMatchObject({ok:false});
+    expect(readDatasetReplacement()).toBe(before);expect(d.reload).not.toHaveBeenCalled();
+    expect(await db.get('attendance',old.key)).toMatchObject(old);
+});
+async function interruptGeneration(d){
+    const native=Storage.prototype.setItem;
+    const interruption=jest.spyOn(Storage.prototype,'setItem').mockImplementation(function(k,v){
+        if(k===DATASET_REPLACED_LS_KEY&&JSON.parse(v).reason==='cloud-download-in-progress')throw Error('fictional interruption');
+        return native.call(this,k,v);
+    });
+    expect(await replaceLocalWithCloudAtomic(d)).toMatchObject({ok:false,committed:true});
+    interruption.mockRestore();
+}
+test('a changed catalog cache after commit cannot be certified by recovery',async()=>{
+    await setupCatalogFixture();
+    const d=deps();d.sourceFetcher=transport(granularDocs());
+    await interruptGeneration(d);
+    localStorage.setItem('asistencia_alias_A_old-p1','other');
+    const retry=deps();
+    expect(await replaceLocalWithCloudAtomic(retry)).toMatchObject({ok:false,reason:'local-download-recovery-required'});
+    expect(retry.reload).not.toHaveBeenCalled();expect(retry.sourceFetcher).not.toHaveBeenCalled();expect(isCloudDownloadFenced()).toBe(true);
+});
+test.each(['remove','tamper'])('an absent or modified coherent receipt proof cannot authorize recovery',async mode=>{
+    await interruptGeneration(deps());
+    const receipt=await db.get('settings',PRIMARY_CLOUD_COMMIT_RECEIPT_KEY);
+    if(mode==='remove')delete receipt.sourceProof;
+    else receipt.sourceProof.sourceDigest='a'.repeat(64);
+    await new Promise((resolve,reject)=>{
+        const tx=db.db.transaction(['settings'],'readwrite');
+        tx.objectStore('settings').put(receipt);
+        tx.oncomplete=resolve;tx.onabort=reject;
+    });
+    const retry=deps();
+    expect(await replaceLocalWithCloudAtomic(retry)).toMatchObject({ok:false,reason:'local-download-recovery-required'});
+    expect(retry.reload).not.toHaveBeenCalled();expect(retry.sourceFetcher).not.toHaveBeenCalled();expect(isCloudDownloadFenced()).toBe(true);
+});
+
+test.each([
+    {employeeExtra:{futureField:{text:'fictional'}}},
+    {positionExtra:{futureField:'fictional'}},
+    {leaderExtra:{futureField:'fictional'}},
+    {attendanceExtra:{futureField:'fictional'}},
+    {employeeExtra:{customSalary:0}},
+    {positionExtra:{baseSalary:2,salaryConfig:{amount:3,period:'day',workDays:[]}}},
+    {leaderExtra:{restDayFactor:'1.5'}},
+    {attendanceExtra:{deviceId:'fictional-device'}}
+])('explicit source fields that disappear or change on normal reload/save are refused',async changes=>{
+    await setupCatalogFixture();
+    const d=deps(),before=readDatasetReplacement();
+    d.sourceFetcher=transport(granularDocs(changes));
+    expect(await replaceLocalWithCloudAtomic(d)).toMatchObject({ok:false,reason:'primary-source-model-review'});
+    expect(readDatasetReplacement()).toBe(before);expect(d.reload).not.toHaveBeenCalled();
+    expect(await db.get('attendance',old.key)).toMatchObject({hoursWorked:8});
+});
+test('cache mutation during final marker publication must not announce success',async()=>{
+    await setupCatalogFixture();
+    const d=deps();d.sourceFetcher=transport(granularDocs());
+    const native=Storage.prototype.setItem;
+    const publication=jest.spyOn(Storage.prototype,'setItem').mockImplementation(function(key,value){
+        if(key===DATASET_REPLACED_LS_KEY&&JSON.parse(value).reason==='full-replace')
+            native.call(this,'asistencia_alias_A_old-p1','other');
+        return native.call(this,key,value);
+    });
+    expect(await replaceLocalWithCloudAtomic(d)).toMatchObject({ok:false,committed:true,reason:'local-download-recovery-required'});
+    publication.mockRestore();
+    expect(d.reload).not.toHaveBeenCalled();expect(isCloudDownloadFenced()).toBe(true);
+});
+test('coherent final marker must have a durable confirmed receipt and later routine alias updates are allowed',async()=>{
+    await setupCatalogFixture();
+    const d=deps();d.sourceFetcher=transport(granularDocs());
+    expect(await replaceLocalWithCloudAtomic(d)).toEqual({ok:true,committed:true});
+    const receipt=await db.get('settings',PRIMARY_CLOUD_COMMIT_RECEIPT_KEY);
+    expect(receipt).toMatchObject({status:'published',publishedToken:readDatasetReplacement()});
+    localStorage.setItem('asistencia_alias_A_other','p1');
+    const review=classifyPrimaryCommitStartup({receipt,marker:readDatasetReplacement(),
+        revision:localStorage.getItem('asistencia_cloud_download_revision_v1'),ownerUid:getLocalOwnerUid(),ownerRevision:getLocalOwnerRevision()});
+    expect(review).toMatchObject({blocked:false,state:'ready'});
+});
+test('a coherent ready-looking marker without durable publication confirmation stays fenced on startup',async()=>{
+    const d=deps();expect(await replaceLocalWithCloudAtomic(d)).toEqual({ok:true,committed:true});
+    const receipt={...await db.get('settings',PRIMARY_CLOUD_COMMIT_RECEIPT_KEY),status:'ready-to-publish'};
+    delete receipt.publishedToken;
+    const review=await inspectPrimaryCommitStartup({readReceipt:async()=>receipt});
+    expect(review).toMatchObject({blocked:true,fenceRestored:true});
+    expect(isCloudDownloadFenced()).toBe(true);
+});
+
+test('failure of the durable publication confirmation leaves a recoverable exact fence',async()=>{
+    const d=deps(),native=IDBObjectStore.prototype.put;
+    const interrupted=jest.spyOn(IDBObjectStore.prototype,'put').mockImplementation(function(value,...rest){
+        if(this.name==='settings'&&value?.key===PRIMARY_CLOUD_COMMIT_RECEIPT_KEY&&value.status==='published')
+            throw Error('fictional receipt disk failure');
+        return native.call(this,value,...rest);
+    });
+    expect(await replaceLocalWithCloudAtomic(d)).toMatchObject({ok:false,committed:true,reason:'local-download-recovery-required'});
+    expect(d.reload).not.toHaveBeenCalled();expect(isCloudDownloadFenced()).toBe(true);
+    expect(await db.get('settings',PRIMARY_CLOUD_COMMIT_RECEIPT_KEY)).toMatchObject({status:'ready-to-publish'});
+    interrupted.mockRestore();
+    const retry=deps();
+    expect(await replaceLocalWithCloudAtomic(retry)).toEqual({ok:true,committed:true});
+    expect(retry.sourceFetcher).not.toHaveBeenCalled();expect(retry.reload).toHaveBeenCalledTimes(1);
+    expect(await db.get('settings',PRIMARY_CLOUD_COMMIT_RECEIPT_KEY)).toMatchObject({status:'published'});
+});
+test('if storage prevents reverting the unconfirmed ready marker, startup restores the exact fence rather than enabling sync',async()=>{
+    await setupCatalogFixture();
+    const d=deps(),native=Storage.prototype.setItem;
+    d.sourceFetcher=transport(granularDocs());
+    let sawReady=false;
+    const interrupted=jest.spyOn(Storage.prototype,'setItem').mockImplementation(function(key,value){
+        if(key===DATASET_REPLACED_LS_KEY){
+            const reason=JSON.parse(value).reason;
+            if(reason==='full-replace'){
+                sawReady=true;native.call(this,'asistencia_alias_A_old-p1','other');
+            }
+            if(sawReady&&reason==='cloud-download-in-progress')throw Error('fictional storage failure');
+        }
+        return native.call(this,key,value);
+    });
+    expect(await replaceLocalWithCloudAtomic(d)).toMatchObject({ok:false,committed:true,reason:'local-download-recovery-required'});
+    expect(d.reload).not.toHaveBeenCalled();
+    expect(JSON.parse(readDatasetReplacement()).reason).toBe('full-replace');
+    interrupted.mockRestore();
+    const receipt=await db.get('settings',PRIMARY_CLOUD_COMMIT_RECEIPT_KEY);
+    expect(receipt.status).toBe('ready-to-publish');
+    const review=await inspectPrimaryCommitStartup({readReceipt:async()=>receipt});
+    expect(review).toMatchObject({blocked:true,fenceRestored:true});
+    expect(readDatasetReplacement()).toBe(receipt.sealedToken);
+});
+test('a source without explicit historical dates or freshness is not stamped as a new edit by hydration',async()=>{
+    await setupCatalogFixture();
+    const d=deps(),before=readDatasetReplacement();
+    d.sourceFetcher=transport(granularDocs({employeeExtra:{updatedAt:0}}));
+    expect(await replaceLocalWithCloudAtomic(d)).toMatchObject({ok:false,reason:'primary-source-model-review'});
+    expect(readDatasetReplacement()).toBe(before);
+});
+test.each([
+    ['p1','Puésto'],
+    ['p2','Puesto']
+])('duplicate normalized position name is not silently merged during a later startup (%s)',async(projectId,name)=>{
+    await setupCatalogFixture();
+    const documents=granularDocs();
+    if(projectId==='p2'){
+        await db.update('projects',{id:'p2',name:'Otra obra'});
+        documents.push(document('projectsV1/p2',{id:'p2',name:'Otra obra'}));
+    }
+    documents.push(document('positions/pos2',{id:'pos2',name,projectId,updatedAt:123,hourlyRate:7}));
+    const d=deps(),before=readDatasetReplacement();d.sourceFetcher=transport(documents);
+    expect(await replaceLocalWithCloudAtomic(d)).toMatchObject({ok:false,reason:'primary-position-name-review'});
+    expect(readDatasetReplacement()).toBe(before);expect(await db.get('attendance',old.key)).toMatchObject({hoursWorked:8});
+    expect(d.reload).not.toHaveBeenCalled();
+});
+test('active leader from a different worksite cannot be silently remapped at startup',async()=>{
+    await setupCatalogFixture();
+    await db.update('projects',{id:'p2',name:'Otra obra'});
+    const documents=granularDocs({positionExtra:{leaderId:'leader2',crossProjectLeaderId:'leader'}});
+    documents.push(document('projectsV1/p2',{id:'p2',name:'Otra obra'}),
+        document('leaders/leader2',{id:'leader2',name:'Otro líder',projectId:'p2',updatedAt:123,createdDate:'2025-01-01T00:00:00Z'}));
+    const d=deps(),before=readDatasetReplacement();d.sourceFetcher=transport(documents);
+    expect(await replaceLocalWithCloudAtomic(d)).toMatchObject({ok:false,reason:'primary-cross-project-leader-review'});
+    expect(readDatasetReplacement()).toBe(before);expect(d.reload).not.toHaveBeenCalled();
+});
+async function completedAndPendingViews(){
+    expect(await replaceLocalWithCloudAtomic(deps())).toEqual({ok:true,committed:true});
+    const published=await db.get('settings',PRIMARY_CLOUD_COMMIT_RECEIPT_KEY);
+    const pending={...published,status:'ready-to-publish'};delete pending.publishedToken;
+    return {published,pending,ready:readDatasetReplacement()};
+}
+test('startup re-reads an unconfirmed receipt inside the shared dataset operation lock',async()=>{
+    const {published,pending,ready}=await completedAndPendingViews();
+    const readReceipt=jest.fn().mockResolvedValueOnce(pending).mockResolvedValueOnce(published);
+    const locks={request:jest.fn(async(name,options,callback)=>callback({name,mode:'exclusive'}))};
+    const review=await inspectPrimaryCommitStartup({readReceipt,locks});
+    expect(locks.request).toHaveBeenCalledWith('sa-restore-main-dataset-v1',{mode:'exclusive',ifAvailable:true},expect.any(Function));
+    expect(readReceipt).toHaveBeenCalledTimes(2);
+    expect(review).toMatchObject({blocked:false,state:'ready'});expect(readDatasetReplacement()).toBe(ready);
+});
+test.each(['busy','unavailable'])('startup never restores an unconfirmed ready marker without the operation lock (%s)',async mode=>{
+    const {pending,ready}=await completedAndPendingViews();
+    const readReceipt=jest.fn(async()=>pending);
+    const locks=mode==='busy'?{request:jest.fn(async(name,options,callback)=>callback(null))}:null;
+    const review=await inspectPrimaryCommitStartup({readReceipt,locks});
+    expect(review).toMatchObject({blocked:true,fenceRestored:false});
+    expect(readReceipt).toHaveBeenCalledTimes(1);expect(readDatasetReplacement()).toBe(ready);
+});
+test('startup does not accept a structurally valid but wrongly bound published source proof',async()=>{
+    const {published,ready}=await completedAndPendingViews();
+    const damaged={...published,sourceProof:{...published.sourceProof,sourceDigest:'a'.repeat(64)}};
+    const review=await inspectPrimaryCommitStartup({readReceipt:async()=>damaged});
+    expect(review).toMatchObject({blocked:true,reason:'primary-receipt-invalid'});
+    expect(readDatasetReplacement()).toBe(ready);
+});
+test.each(['settings-only','leader-only','position-only'])('a source with no employees (%s) is held before destructive preparation until ordinary startup supports it',async mode=>{
+    await new Promise((resolve,reject)=>{
+        const tx=db.db.transaction(['employees','attendance'],'readwrite');
+        tx.objectStore('employees').clear();tx.objectStore('attendance').clear();
+        tx.oncomplete=resolve;tx.onabort=reject;
+    });
+    stateManager.silentSetState({employees:[],attendance:{}});
+    const d=deps(),before=readDatasetReplacement();
+    d.sourceFetcher=transport([document('data/current',{
+        settings:{schemaVersion:0,businessName:'Fictional empty roster'},
+        employees:[],
+        positions:mode==='position-only'?[{id:'position-only',name:'Position',updatedAt:123}]:[],
+        leaders:mode==='leader-only'?[{id:'leader-only',name:'Leader',updatedAt:123,createdDate:'2025-01-01T00:00:00Z'}]:[]
+    })]);
+    expect(await replaceLocalWithCloudAtomic(d)).toMatchObject({ok:false,reason:'primary-empty-roster-review'});
+    expect(readDatasetReplacement()).toBe(before);expect(d.reload).not.toHaveBeenCalled();
+    expect(await db.get('settings','app')).toEqual({key:'app',businessName:'Anterior'});
+    expect(await db.get('settings',PRIMARY_CLOUD_COMMIT_RECEIPT_KEY)).toBeFalsy();
 });

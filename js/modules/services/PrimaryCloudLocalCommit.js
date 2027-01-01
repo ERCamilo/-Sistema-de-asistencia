@@ -6,6 +6,7 @@
  */
 import { capturePrimaryLocalBaseline, PRIMARY_LOCAL_BASELINE_STORES } from './PrimaryLocalBaseline.js';
 import { primaryCloudIdentitiesAreDistinct } from './PrimaryCloudIdentity.js';
+import {readCoherentPrimaryPlan,assertCoherentPrimaryRelations,assertCoherentModelRepresentation,bindCoherentSourceProof,verifyCoherentSourceProof} from './PrimaryCoherentSourcePlan.js';
 import { getLocalOwnerUid, getLocalOwnerRevision } from './LocalDataOwner.js';
 import { ownsActiveCloudDownload, cloudDownloadFenceMatches, isCloudDownloadFenced, readDatasetReplacement, confirmedCloudDownloadRevision } from './CrossTabDatasetGuard.js';
 
@@ -13,7 +14,8 @@ export const PRIMARY_CLOUD_COMMIT_RECEIPT_KEY='primaryCloudLocalCommitReceiptV1'
 const stores=Object.keys(PRIMARY_LOCAL_BASELINE_STORES);
 const targets=['employees','positions','leaders','attendance'];
 const handles=new WeakMap();
-const sealedReceipts=new WeakSet();
+const sealedReceipts=new WeakMap();
+const publishedReceipts=new WeakMap();
 const fail=code=>Object.assign(new Error('Local cloud download: '+code),{code});
 const map=x=>x!==null&&typeof x==='object'&&!Array.isArray(x);
 const text=x=>typeof x==='string'&&x.length>0;
@@ -131,25 +133,47 @@ async function digestRows(rows){
     return Array.from(new Uint8Array(digest),x=>x.toString(16).padStart(2,'0')).join('');
 }
 
+// Preliminary check is performed before publishing the destructive marker.
+export function preflightCoherentLocalCloudDownload({plan,sourcePlan,entityScope,isCurrent}={}){
+    const entry=handles.get(plan);
+    if(!entry||!owns(entry.owner)||typeof isCurrent!=='function'||!isCurrent())throw fail('primary-context-changed');
+    const source=readCoherentPrimaryPlan(sourcePlan,entry.owner);
+    assertCoherentPrimaryRelations(source.plan,entry.baseline,entityScope);
+    const rows=prepareRows(source.plan.prepared,entityScope);
+    if(!primaryEmbeddedFinanceMatches(entry.baseline.stores.employees.map(row=>row.value),rows.employees))
+        throw fail('primary-financial-review-required');
+    assertCoherentModelRepresentation(source.plan.prepared);
+}
+
 // onabort is the only definitive proof an opened transaction did not commit.
 // An uncertain/post-commit context change must leave the caller's fence held.
-export async function commitLocalCloudDownload({plan,prepared,entityScope,cloudDownloadToken,isCurrent,subscribe,timeoutMs=15000}={}){
+export async function commitLocalCloudDownload({plan,prepared,sourcePlan,entityScope,cloudDownloadToken,isCurrent,subscribe,timeoutMs=15000}={}){
     const entry=handles.get(plan);
     if(!entry)return result('primary-invalid-plan');
     handles.delete(plan);
     const {db,owner,baseline}=entry;
-    const current=()=>fenceIsCurrent(owner,cloudDownloadToken,isCurrent);
+    let source=null;
+    const current=()=>fenceIsCurrent(owner,cloudDownloadToken,isCurrent)&&(!source||source.stillCurrent());
     if(!current())return result('primary-context-changed');
     if(!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>60000)return result('primary-invalid-plan');
     let rows,receipt;
     try{
-        rows=prepareRows(prepared,entityScope);
+        const sourceRequired=JSON.parse(cloudDownloadToken).downloadContext?.sourceRequired===true;
+        if(sourceRequired||sourcePlan){
+            if(prepared!==undefined)throw fail('primary-source-substitution');
+            source=readCoherentPrimaryPlan(sourcePlan,owner,{consume:true});
+            assertCoherentPrimaryRelations(source.plan,baseline,entityScope);
+        }
+        rows=prepareRows(source?source.plan.prepared:prepared,entityScope);
         if(!primaryEmbeddedFinanceMatches(baseline.stores.employees.map(row=>row.value),rows.employees))
             return result('primary-financial-review-required');
+        if(source)assertCoherentModelRepresentation(source.plan.prepared);
         const payloadDigest=await digestRows(rows);
+        const sourceProof=source?await bindCoherentSourceProof(source.plan.proof,payloadDigest,owner.ownerUid,{revision:owner.revision,localCommitId:operationFromFence(cloudDownloadToken)}):null;
         receipt={key:PRIMARY_CLOUD_COMMIT_RECEIPT_KEY,status:'local-committed',ownerUid:owner.ownerUid,
             revision:owner.revision,replacementToken:cloudDownloadToken,
             localCommitId:operationFromFence(cloudDownloadToken),payloadDigest,
+            ...(sourceProof?{sourceProof}:{}),
             counts:Object.fromEntries(targets.map(name=>[name,rows[name].length]))};
     }catch(error){return result(error?.code||'primary-plan-unavailable');}
     if(!current())return result('primary-context-changed');
@@ -272,10 +296,11 @@ function recheckBaseline(db,baseline,current,timeoutMs){
 // Read-only recovery: a freshly opened page can inspect a prior commit while
 // the exact owner-bound preparation marker remains visible. A receipt is not
 // permission to finalize a marker, write to the cloud or discard a later row.
-async function verifyLocalCloudCommitEvidence({db,identity,cloudDownloadToken,isCurrent,maxRows=100000,timeoutMs=15000}={}){
+async function verifyLocalCloudCommitEvidence({db,identity,cloudDownloadToken,isCurrent,maxRows=100000,timeoutMs=15000,requireCoherentSource=false,sourceRoot}={}){
     const owner=Object.freeze({ownerUid:identity?.ownerUid,revision:identity?.revision});
+    let sourceCacheCurrent=()=>true;
     const current=()=>{
-        try{return owns(owner)&&typeof isCurrent==='function'&&isCurrent(owner)===true&&
+        try{return sourceCacheCurrent()&&owns(owner)&&typeof isCurrent==='function'&&isCurrent(owner)===true&&
             readDatasetReplacement()===cloudDownloadToken&&isCloudDownloadFenced(cloudDownloadToken)&&
             cloudDownloadFenceMatches(cloudDownloadToken,{auth:{expectedUid:owner.ownerUid},owner:owner.ownerUid,ownerRevision:owner.revision});}
         catch(_){return false;}
@@ -291,7 +316,7 @@ async function verifyLocalCloudCommitEvidence({db,identity,cloudDownloadToken,is
             (text(receipt?.localCommitId)&&operationFromFence(cloudDownloadToken)===receipt.localCommitId&&
             operationFromFence(receipt.replacementToken)===receipt.localCommitId&&
             cloudDownloadFenceMatches(receipt.replacementToken,{auth:{expectedUid:owner.ownerUid},owner:owner.ownerUid,ownerRevision:owner.revision}));
-        if(!receipt||!['local-committed','ready-to-publish'].includes(receipt.status)||receipt.ownerUid!==owner.ownerUid||
+        if(!receipt||!['local-committed','ready-to-publish','published'].includes(receipt.status)||receipt.ownerUid!==owner.ownerUid||
             receipt.revision!==owner.revision||!sameOperation||
             !/^[a-f0-9]{64}$/.test(receipt.payloadDigest||''))return {verified:false,reason:'primary-receipt-mismatch'};
         if(baseline.stores.mainSyncOutbox.length||baseline.stores.sync_queue.length)
@@ -309,9 +334,15 @@ async function verifyLocalCloudCommitEvidence({db,identity,cloudDownloadToken,is
         const digest=await digestRows(rows);
         if(!current())return {verified:false,reason:'primary-context-changed'};
         if(digest!==receipt.payloadDigest)return {verified:false,reason:'primary-receipt-mismatch'};
+        const sourceRequired=requireCoherentSource||JSON.parse(cloudDownloadToken).downloadContext?.sourceRequired===true;
+        if(sourceRequired||receipt.sourceProof){
+            const guard=await verifyCoherentSourceProof(receipt.sourceProof,digest,owner.ownerUid,sourceRoot,{revision:owner.revision,localCommitId:receipt.localCommitId});
+            if(!guard)return {verified:false,reason:'primary-source-proof-invalid'};
+            sourceCacheCurrent=guard;
+        }
         if(!await recheckBaseline(db,baseline,current,timeoutMs))return {verified:false,reason:'primary-baseline-changed'};
         if(!current())return {verified:false,reason:'primary-context-changed'};
-        return {verified:true,snapshotOnly:true,receipt,baseline,owner,current};
+        return {verified:true,snapshotOnly:true,receipt,baseline,owner,current,sourceCacheCurrent};
     }catch(error){return {verified:false,reason:error?.code||'primary-receipt-unavailable'};}
 }
 
@@ -324,7 +355,7 @@ export async function verifyLocalCloudCommit(options){
 /** A verified seal is an in-memory capability bound to the durable receipt
  * and its exact in-progress generation, not a caller-supplied object. */
 export function isSealedCloudCommitReceipt(receipt,token){
-    return !!receipt&&sealedReceipts.has(receipt)&&receipt.status==='ready-to-publish'&&
+    return !!receipt&&sealedReceipts.has(receipt)&&sealedReceipts.get(receipt).current()&&receipt.status==='ready-to-publish'&&
         receipt.sealedToken===token&&receipt.sealedRevision===confirmedCloudDownloadRevision(token)&&
         receipt.localCommitId===operationFromFence(token);
 }
@@ -343,7 +374,8 @@ export async function sealLocalCloudCommit(options={}){
     const {baseline,receipt}=evidence;
     const current=()=>evidence.current()&&confirmedCloudDownloadRevision(cloudDownloadToken)===revision;
     if(!current()||receipt.localCommitId!==operation)return {ok:false,sealed:false,reason:'primary-context-changed'};
-    const sealed=Object.freeze({...receipt,status:'ready-to-publish',sealedRevision:revision,sealedToken:cloudDownloadToken,
+    const {publishedToken:_previousPublication,...unsealed}=receipt;
+    const sealed=Object.freeze({...unsealed,status:'ready-to-publish',sealedRevision:revision,sealedToken:cloudDownloadToken,
         counts:Object.freeze({...receipt.counts})});
     return new Promise(resolve=>{
         let tx,done=false,timer,uncertainTimer,problem=null,pending=stores.length;
@@ -363,7 +395,7 @@ export async function sealLocalCloudCommit(options={}){
         tx.onerror=()=>{problem=problem||'primary-transaction-failed';};
         tx.oncomplete=()=>{
             if(problem||!current()){finish({ok:false,sealed:true,receipt:sealed,reason:problem||'primary-context-changed'});return;}
-            sealedReceipts.add(sealed);
+            sealedReceipts.set(sealed,{current,sourceCacheCurrent:evidence.sourceCacheCurrent,baseline,owner:evidence.owner});
             finish({ok:true,sealed:true,receipt:sealed});
         };
         timer=setTimeout(()=>{
@@ -388,6 +420,80 @@ export async function sealLocalCloudCommit(options={}){
                         if(!row||!same(cursor.primaryKey,row.key)||!same(cursor.value,row.value)){
                             abort('primary-baseline-changed');return;
                         }
+                        cursor.continue();
+                    }catch(_){abort('primary-read-failed');}
+                };
+            }
+        }catch(_){abort('primary-read-failed');}
+    });
+}
+
+
+// Unlike the prepublication guard, this cache comparison survives the exact
+// intended marker transition. It is not permission to replace another marker.
+export function isSealedCoherentSourceCurrent(receipt){
+    const capability=sealedReceipts.get(receipt);
+    try{return !!capability&&!!receipt.sourceProof&&owns(capability.owner)&&capability.sourceCacheCurrent();}
+    catch(_){return false;}
+}
+function readyPublicationMatches(receipt,token){
+    try{
+        const info=JSON.parse(token);
+        return info.reason==='full-replace'&&info.atomicCommitId===receipt.localCommitId&&
+            confirmedCloudDownloadRevision(token)===receipt.sealedRevision;
+    }catch(_){return false;}
+}
+export function isConfirmedCoherentPublication(receipt,token){
+    try{return !!receipt&&receipt.status==='published'&&receipt.publishedToken===token&&
+        publishedReceipts.has(receipt)&&publishedReceipts.get(receipt)()&&readyPublicationMatches(receipt,token);}
+    catch(_){return false;}
+}
+// A ready-looking localStorage marker is insufficient: the coherent route
+// records a separate durable publication confirmation only after the exact
+// marker exists and the original catalog remains verified. Fresh startup
+// holds ready-to-publish receipts until this transaction succeeds.
+export async function confirmCoherentCloudPublication({db,sealed,token,isOwnerCurrent,timeoutMs=15000}={}){
+    const capability=sealedReceipts.get(sealed);
+    const current=()=>{
+        try{return !!capability&&typeof isOwnerCurrent==='function'&&isOwnerCurrent()===true&&
+            isSealedCoherentSourceCurrent(sealed)&&readyPublicationMatches(sealed,token);}
+        catch(_){return false;}
+    };
+    if(!current())return {ok:false,reason:'primary-publication-context-changed'};
+    const published=Object.freeze({...sealed,status:'published',publishedToken:token});
+    const {baseline}=capability;
+    return new Promise(resolve=>{
+        let tx,done=false,timer,uncertainTimer,problem=null,pending=stores.length;
+        function finish(value){if(done)return;done=true;clearTimeout(timer);clearTimeout(uncertainTimer);resolve(value);}
+        function abort(reason){problem=problem||reason;try{tx.abort();}catch(_){}}
+        function check(){if(done)return false;if(!current()){abort('primary-publication-context-changed');return false;}return !problem;}
+        function verified(){
+            if(--pending||!check())return;
+            try{tx.objectStore('settings').put(published).addEventListener('success',check,{once:true});}
+            catch(_){abort('primary-publication-receipt-failed');}
+        }
+        try{tx=db.transaction(stores,'readwrite');}catch(_){finish({ok:false,reason:'primary-transaction-unavailable'});return;}
+        tx.onabort=()=>finish({ok:false,reason:problem||'primary-transaction-aborted'});
+        tx.onerror=()=>{problem=problem||'primary-transaction-failed';};
+        tx.oncomplete=()=>{
+            if(problem||!current()){finish({ok:false,reason:problem||'primary-publication-context-changed'});return;}
+            publishedReceipts.set(published,current);finish({ok:true,receipt:published});
+        };
+        timer=setTimeout(()=>{abort('primary-transaction-timeout');uncertainTimer=setTimeout(()=>finish({ok:false,reason:'primary-transaction-uncertain'}),1000);},timeoutMs);
+        try{
+            for(const name of stores){
+                const store=tx.objectStore(name);
+                if(store.keyPath!==PRIMARY_LOCAL_BASELINE_STORES[name]){abort('primary-schema-mismatch');return;}
+                const expected=baseline.stores[name];let index=0;
+                const request=store.openCursor();
+                request.onsuccess=()=>{
+                    try{
+                        if(!check())return;
+                        const cursor=request.result;
+                        if(!cursor){if(index!==expected.length){abort('primary-baseline-changed');return;}verified();return;}
+                        const row=expected[index++];
+                        const value=name==='settings'&&row?.key===PRIMARY_CLOUD_COMMIT_RECEIPT_KEY?sealed:row?.value;
+                        if(!row||!same(cursor.primaryKey,row.key)||!same(cursor.value,value)){abort('primary-baseline-changed');return;}
                         cursor.continue();
                     }catch(_){abort('primary-read-failed');}
                 };

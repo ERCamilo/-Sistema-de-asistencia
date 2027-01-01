@@ -53,7 +53,7 @@ import { Position } from '../features/employees/Position.js';
 import { Leader } from '../features/employees/Leader.js';
 import { Attendance } from '../features/attendance/Attendance.js';
 import { getDemoSeed, assertSafeToLoadDemoData } from '../data/DemoSeed.js';
-import { isSealedCloudCommitReceipt, PRIMARY_CLOUD_COMMIT_RECEIPT_KEY } from './PrimaryCloudLocalCommit.js';
+import { isSealedCloudCommitReceipt, isSealedCoherentSourceCurrent, isConfirmedCoherentPublication, PRIMARY_CLOUD_COMMIT_RECEIPT_KEY } from './PrimaryCloudLocalCommit.js';
 import { inspectPrimaryCommitStartup } from './PrimaryReceiptStartup.js';
 import { announceDatasetReplaced, DATASET_REPLACED_LS_KEY, isLocalWipeGenerationStale, ownsActiveLocalWipe, currentLocalWipeRevision,localStorageKeyForRevision,clearLocalStorageRevision, isCloudDownloadFenced, isCloudDownloadStale, readDatasetReplacement, localStorageFamilyIsEmpty, confirmedCloudDownloadRevision, retainAtomicDownloadFence, setPrimaryCommitStartupHold } from './CrossTabDatasetGuard.js';
 
@@ -147,14 +147,28 @@ export function finalizeAtomicCloudDownload(expectedToken,isOwnerCurrent,sealedR
         });
         if(announced&&published&&isOwnerCurrent()&&
             confirmedCloudDownloadRevision(published)===revision&&JSON.parse(published).reason==='full-replace'&&
-            JSON.parse(published).atomicCommitId===sealedReceipt.localCommitId){
+            JSON.parse(published).atomicCommitId===sealedReceipt.localCommitId&&
+            (!sealedReceipt.sourceProof||isSealedCoherentSourceCurrent(sealedReceipt))){
+            if(sealedReceipt.sourceProof)return published; // durable confirmation still required
             noteBackupDatasetReplacement(published);
             setPrimaryCommitStartupHold(null);
             return true;
         }
-        if(isOwnerCurrent())retainAtomicDownloadFence(expectedToken);
+        if(isOwnerCurrent()){
+            if(sealedReceipt?.sourceProof)setPrimaryCommitStartupHold({blocked:true,reason:'primary-receipt-pending',localCommitId:sealedReceipt.localCommitId});
+            retainAtomicDownloadFence(expectedToken,undefined,published);
+        }
     }catch(_){}
     return false;
+}
+
+export function finishConfirmedAtomicCloudDownload(token,isOwnerCurrent,receipt){
+    try{
+        if(typeof isOwnerCurrent!=='function'||!isOwnerCurrent()||!isConfirmedCoherentPublication(receipt,token))return false;
+        noteBackupDatasetReplacement(token);
+        setPrimaryCommitStartupHold(null);
+        return true;
+    }catch(_){return false;}
 }
 
 function isDatasetMutationIsolationInProgress() {
