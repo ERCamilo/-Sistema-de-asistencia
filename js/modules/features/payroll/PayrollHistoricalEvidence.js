@@ -115,3 +115,58 @@ export function collectHistoricalPayrollSelections(rows, totalField, employeeFie
     }
     return amounts;
 }
+
+
+// A recovered canonical fingerprint still describes the original worksite.
+// Only a consistent trail on every root and an exact retained original header
+// justify that historical/current owner difference.
+export function hasHistoricalPayrollRecovery(entries, batchId, fingerprint, from) {
+    return Boolean(from && batchId && entries.length
+        && entries.every(({ payment, loan }) =>
+            payment.projectRecovery
+            && text(payment.projectRecovery.originalProjectId ?? loan.projectRecovery?.originalProjectId) === from
+            && payment.payrollProjectId && payment.payrollProjectId === payment.projectId)
+        && entries.some(({ payment }) => {
+            const original = payment.projectRecovery?.originalBatchSnapshot;
+            return original?.id === batchId && original.projectId === from
+                && original.previewFingerprint === fingerprint;
+        }));
+}
+
+const sameLines = (a, b) => a.length === b.length && a.every((n, i) => n === b[i]);
+const sortedLines = values => [...values].sort((a, b) => a - b);
+
+// Compact employee summaries intentionally omit loan IDs. Preserve ordered
+// selection evidence where it exists and compare the individual amounts as a
+// multiset against actual roots (never only the employee or batch total).
+export function collectHistoricalPayrollCompactSummary(employees, previewLines, fingerprintLines, summaryLines,
+    { amount, validId, fail, normalizeId = text }) {
+    if (employees == null) return null;
+    if (!Array.isArray(employees)) fail('desglose de empleados malformado');
+    if (!employees.length) return null;
+    const rows = new Map();
+    for (const row of employees) {
+        const employeeId = normalizeId(row?.employeeId);
+        if (!validId(row?.employeeId) || rows.has(employeeId)) fail('desglose de empleados contradictorio');
+        const paymentAmount = amount(row.paymentAmount);
+        rows.set(employeeId, paymentAmount);
+        if (row.loans === undefined) continue;
+        if (!Array.isArray(row.loans)) fail('desglose de préstamos malformado');
+        const lines = row.loans.map(loan => amount(loan?.amount));
+        const expectedLines = previewLines.get(employeeId) ?? fingerprintLines.get(employeeId);
+        if (lines.some(n => !n) || lines.reduce((sum, n) => sum + n, 0) !== paymentAmount
+            || (expectedLines && !sameLines(lines, expectedLines))) fail('importe del desglose de préstamos');
+        const amounts = sortedLines(lines);
+        if (summaryLines.has(employeeId) && !sameLines(amounts, summaryLines.get(employeeId))) {
+            fail('desgloses de préstamos contradictorios');
+        }
+        summaryLines.set(employeeId, amounts);
+    }
+    return rows;
+}
+
+export function verifyHistoricalPayrollSummaryLines(summaryLines, paidLines, fail) {
+    for (const [employeeId, lines] of summaryLines) {
+        if (!sameLines(lines, sortedLines(paidLines.get(employeeId) || []))) fail('importe del desglose de préstamos');
+    }
+}

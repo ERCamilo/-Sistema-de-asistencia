@@ -1,7 +1,8 @@
 import { buildLoanPaymentLineage, loanPaymentEntries } from '../loans/LoanPaymentLineage.js';
 import {
     collectHistoricalPayrollFingerprint, readHistoricalPayrollFingerprint,
-    collectHistoricalPayrollSelections, verifyHistoricalPayrollReferenceAmount
+    collectHistoricalPayrollSelections, verifyHistoricalPayrollReferenceAmount, hasHistoricalPayrollRecovery,
+    collectHistoricalPayrollCompactSummary, verifyHistoricalPayrollSummaryLines
 } from '../payroll/PayrollHistoricalEvidence.js';
 
 // Review each settlement once. Never derive historical ownership from today's roster.
@@ -43,7 +44,7 @@ function sameAmounts(expected, actual) {
 // without inferring a missing amount from today's loans or employee roster.
 function reviewAmounts(rows, fields, byEmployee, byLoan, omittedSelections) {
     const expected = new Map();
-    const detailed = new Map();
+    const detailed = new Map(), lines = new Map();
     const records = list(rows);
     const employeeEvidence = records.some(row => hasAmount(row, fields.amount));
     if (employeeEvidence) {
@@ -71,7 +72,7 @@ function reviewAmounts(rows, fields, byEmployee, byLoan, omittedSelections) {
                 const employeeId = key(row?.[fields.id]);
                 if (!employeeId) fail('empleado sin identificar');
                 const amounts = collectHistoricalPayrollSelections([row], fields.amount, fields.id, fields.details,
-                    'desglose por préstamo', new Map(), {amount, validId, fail, normalizeId: key, omittedSelections});
+                    'desglose por préstamo', lines, {amount, validId, fail, normalizeId: key, omittedSelections});
                 if (!detailed.has(employeeId)) detailed.set(employeeId, new Map());
                 for (const [tuple, value] of amounts) {
                     const [, loanId] = JSON.parse(tuple);
@@ -87,7 +88,7 @@ function reviewAmounts(rows, fields, byEmployee, byLoan, omittedSelections) {
             }
         }
     }
-    return { employeeEvidence, detailed: new Set(detailed.keys()) };
+    return { employeeEvidence, detailed: new Set(detailed.keys()), lines };
 }
 
 export function payrollOwner(payment) {
@@ -110,7 +111,9 @@ function review(entries, known, resolution, lineage) {
     const owners = new Set(), ids = new Map(), employees = new Set();
     const starts = new Set(), ends = new Set();
     const counts = new Set(), totals = new Set(), people = new Set(), headers = [];
-    const byEmployee = new Map(), byLoan = new Map(), amountSources = [];
+    const byEmployee = new Map(), byLoan = new Map(), paidLines = new Map(), amountSources = [];
+    const compactSummaries = [], previewLines = new Map();
+    let fingerprintLines = new Map(), historicalProjectId = '';
     let unassigned = 0, amount = 0, problem = resolution.problem, employeeEvidence = false;
     const detailedEmployees = new Set();
     function addPeriod(start, end) {
@@ -163,6 +166,8 @@ function review(entries, known, resolution, lineage) {
         employees.add(employeeId);
         amount += value;
         if (!byLoan.has(employeeId)) byLoan.set(employeeId, new Map());
+        if (!paidLines.has(employeeId)) paidLines.set(employeeId, []);
+        paidLines.get(employeeId).push(value);
         if (!addAmount(byEmployee, employeeId, value) || !addAmount(byLoan.get(employeeId), loanId, value)) {
             problem ||= 'El lote contiene un importe de abono inválido.';
         }
@@ -177,8 +182,8 @@ function review(entries, known, resolution, lineage) {
         for (const value of [p.payrollBatchTotal, header?.total]) if (value != null) totals.add(cents(value));
         for (const value of [p.payrollBatchEmployeeCount, header?.employeeCount]) if (value != null) people.add(count(value));
         if (header) {
-            amountSources.push({rows: header.employees, fields: {id: 'employeeId', amount: 'paymentAmount'}});
-            amountSources.push({rows: header.previewRows, fields: {id: '_employeeId', amount: '_loans', details: '_loanDetails'}});
+            compactSummaries.push(header);
+            amountSources.push({header, rows: header.previewRows, fields: {id: '_employeeId', amount: '_loans', details: '_loanDetails'}});
             if (Object.hasOwn(header, 'paymentRefs')) {
                 if (!Array.isArray(header.paymentRefs)) problem ||= 'Las referencias del lote no son válidas.';
                 else {
@@ -196,7 +201,19 @@ function review(entries, known, resolution, lineage) {
         const data = readHistoricalPayrollFingerprint(fingerprint, fail);
         if (data) {
             addPeriod(data.periodStart, data.periodEnd);
-            amountSources.unshift({rows: data.rows, fields: {
+            if (!optionalId(data.projectId)) fail('obra histórica inválida');
+            historicalProjectId = key(data.projectId);
+            if (historicalProjectId && !hasHistoricalPayrollRecovery(entries, resolution.batchId, fingerprint, historicalProjectId)) {
+                // A canonical original worksite is ownership evidence, even
+                // when other metadata has been lost. A recovered batch may
+                // retain its original fingerprint only with a proven trail.
+                if (known.has(historicalProjectId)) owners.add(historicalProjectId);
+                if (entries.some(({payment}) => [payment.payrollProjectId, payment.projectId,
+                    payment.payrollBatchSnapshot?.projectId].some(value => key(value) && key(value) !== historicalProjectId))) {
+                    problem ||= 'La obra histórica de la huella contradice la propiedad del lote.';
+                }
+            }
+            amountSources.unshift({fingerprint: true, rows: data.rows, fields: {
                 id: 'employeeId', amount: 'loans', details: 'loanDetails', complete: true
             }});
         }
@@ -237,13 +254,37 @@ function review(entries, known, resolution, lineage) {
         })) problem ||= 'Las referencias del lote no coinciden con los préstamos.';
     }
     const omittedSelections = new Map();
-    for (const {rows, fields} of amountSources) {
+    for (const {rows, fields, header, fingerprint} of amountSources) {
         const result = reviewAmounts(rows, fields, byEmployee, byLoan, omittedSelections);
         if (result.problem) problem ||= result.problem;
         else {
             employeeEvidence ||= result.employeeEvidence;
+            if (header) previewLines.set(header, result.lines);
+            if (fingerprint) fingerprintLines = result.lines;
             for (const employeeId of result.detailed) detailedEmployees.add(employeeId);
         }
+    }
+    // Read every compact loan line even without IDs or a canonical fingerprint.
+    // Use the settlement validator's exact ordering and multiset rules.
+    try {
+        const summaryLines = new Map();
+        const amount = value => {
+            const n = cents(value, true);
+            if (!Number.isSafeInteger(n)) fail('importe inválido');
+            return n;
+        };
+        for (const header of compactSummaries) {
+            const expected = collectHistoricalPayrollCompactSummary(header.employees,
+                previewLines.get(header) || new Map(), fingerprintLines, summaryLines,
+                {amount, validId, fail, normalizeId: key});
+            if (expected) {
+                if (!sameAmounts(expected, byEmployee)) fail('importe por empleado');
+                employeeEvidence = true;
+            }
+        }
+        verifyHistoricalPayrollSummaryLines(summaryLines, paidLines, fail);
+    } catch (error) {
+        problem ||= 'El resumen histórico de préstamos no coincide: ' + error.message;
     }
     if (owners.size > 1) problem ||= 'El lote tiene obras contradictorias.';
     // Legacy direct references predate the batch manifest. Their complete historical
@@ -258,7 +299,7 @@ function review(entries, known, resolution, lineage) {
     }
     return { count: entries.length, expected: counts.size === 1 && Number.isSafeInteger([...counts][0]) ? [...counts][0] : null,
         unassigned, projectId: owners.size === 1 ? [...owners][0] : '', problem,
-        closureId: key(resolution.closure?.id),
+        closureId: key(resolution.closure?.id), historicalProjectId,
         amountEvidence: [...byEmployee.keys()].every(id => detailedEmployees.has(id)) && byEmployee.size ? 'loan'
             : employeeEvidence ? 'employee' : 'total' };
 }

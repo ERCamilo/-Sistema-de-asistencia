@@ -12,7 +12,8 @@ import { buildLoanPaymentLineage } from '../loans/LoanPaymentLineage.js';
 import {
     collectHistoricalPayrollFingerprint, readHistoricalPayrollFingerprint,
     collectHistoricalPayrollSelections, verifyHistoricalPayrollReferenceAmount,
-    sameHistoricalPayrollCharge
+    sameHistoricalPayrollCharge, hasHistoricalPayrollRecovery,
+    collectHistoricalPayrollCompactSummary, verifyHistoricalPayrollSummaryLines
 } from './PayrollHistoricalEvidence.js';
 import { buildPayrollClosureSnapshot, canonicalProjectId } from './PayrollClosure.js';
 import { assertTandaBBlockedWhenScoped } from '../../config/TandaBGate.js';
@@ -991,19 +992,10 @@ function inspectBatchEvidence(id, linked, lineage, incoming = null) {
         // Recovery moves ownership but retains the exact preview of the old project.
         // Require the original header and recovery trail on every payment.
         const from = text(fingerprintData.projectId);
-        const recovered = from && linked.length && linked.every(({ payment, loan }) =>
-            payment.projectRecovery && text(payment.projectRecovery.originalProjectId ?? loan.projectRecovery?.originalProjectId) === from &&
-            payment.payrollProjectId && payment.payrollProjectId === payment.projectId
-        ) && linked.some(({ payment }) => {
-            const original = payment.projectRecovery?.originalBatchSnapshot;
-            return original?.id === id && original.projectId === from &&
-                original.previewFingerprint === fingerprint;
-        });
+        const recovered = hasHistoricalPayrollRecovery(linked, id, fingerprint, from);
         if (!recovered) compareMeta('projectId', fingerprintData.projectId);
     }
     const refAmounts = new Map(), summaryLines = new Map();
-    const sameLines = (a, b) => a.length === b.length && a.every((n, i) => n === b[i]);
-    const sorted = values => [...values].sort((a, b) => a - b);
     for (const header of headers) {
         if (typeof header !== 'object' || Array.isArray(header)) fail('cabecera inválida');
         if (header.id != null && (typeof header.id !== 'string' || (header.id.trim() && text(header.id) !== id))) fail('identificador de lote');
@@ -1036,32 +1028,9 @@ function inspectBatchEvidence(id, linked, lineage, incoming = null) {
                 expectedPerLoan.push(collectSelected(header.previewRows, '_loans', '_employeeId', '_loanDetails', 'vista previa', previewLines));
             }
         }
-        if (header.employees != null) {
-            if (!Array.isArray(header.employees)) fail('desglose de empleados malformado');
-            if (header.employees.length) {
-                const rows = new Map();
-                for (const row of header.employees) {
-                    if (!validId(row?.employeeId) || rows.has(text(row.employeeId))) fail('desglose de empleados contradictorio');
-                    const employeeId = text(row.employeeId);
-                    const paymentAmount = amount(row.paymentAmount);
-                    rows.set(employeeId, paymentAmount);
-                    // Compact summaries omit loan IDs. The writer preserves the
-                    // order of selected loans, whereas payment refs can reorder.
-                    if (row.loans === undefined) continue;
-                    if (!Array.isArray(row.loans)) fail('desglose de préstamos malformado');
-                    const lines = row.loans.map(loan => amount(loan?.amount));
-                    const expectedLines = previewLines.get(employeeId) ?? fingerprintLines.get(employeeId);
-                    if (lines.some(n => !n) || lines.reduce((sum, n) => sum + n, 0) !== paymentAmount ||
-                        (expectedLines && !sameLines(lines, expectedLines))) fail('importe del desglose de préstamos');
-                    const amounts = sorted(lines);
-                    if (summaryLines.has(employeeId) && !sameLines(amounts, summaryLines.get(employeeId))) {
-                        fail('desgloses de préstamos contradictorios');
-                    }
-                    summaryLines.set(employeeId, amounts);
-                }
-                expectedPerEmployee.push(rows);
-            }
-        }
+        const summary = collectHistoricalPayrollCompactSummary(header.employees, previewLines,
+            fingerprintLines, summaryLines, {amount, validId, fail});
+        if (summary) expectedPerEmployee.push(summary);
     }
     if (counts.size > 1 || totals.size > 1 || employeeCounts.size > 1) fail('totales o recuentos contradictorios');
     if (expectedPerLoan.some(rows=>!sameMap(rows,expectedPerLoan[0])) ||
@@ -1078,9 +1047,7 @@ function inspectBatchEvidence(id, linked, lineage, incoming = null) {
         if (employeeCounts.size && !employeeCounts.has(perEmployee.size)) fail('recuento de empleados');
         if (expectedPerLoan.some(rows=>!sameMap(rows,perLoan))) fail('importe por préstamo');
         if (expectedPerEmployee.some(rows=>!sameMap(rows,perEmployee))) fail('importe por empleado');
-        for (const [employeeId, lines] of summaryLines) {
-            if (!sameLines(lines, sorted(paidLines.get(employeeId) || []))) fail('importe del desglose de préstamos');
-        }
+        verifyHistoricalPayrollSummaryLines(summaryLines, paidLines, fail);
     }
     const leaves = [], seen = new Set();
     for (const [k,ref] of expected || []) {

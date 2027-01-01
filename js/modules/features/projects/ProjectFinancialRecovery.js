@@ -211,7 +211,11 @@ export function planFinancialRecovery({
                     }
                     if (orphan(previous) || repairOwner || !same(patched, payment)) {
                         patched.projectRecovery = patched.projectRecovery || {
-                            originalProjectId: previous ?? null, originalClosureId: payment.payrollClosureId ?? null,
+                            // A compact sibling can omit its own scope. The verified
+                            // canonical batch provides the origin, while paymentLink
+                            // below retains the exact missing/raw ownership fields.
+                            originalProjectId: previous || (repairBatch ? batch.historicalProjectId : '') || null,
+                            originalClosureId: payment.payrollClosureId ?? null,
                             originalBatchSnapshot: copy(payment.payrollBatchSnapshot) || null, recoveredAt: timestamp
                         };
                         if (repairOwner && kind === 'loans' && (payment.source === 'payroll' || batch)) {
