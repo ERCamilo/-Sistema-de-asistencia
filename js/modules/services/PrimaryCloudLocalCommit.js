@@ -7,12 +7,13 @@
 import { capturePrimaryLocalBaseline, PRIMARY_LOCAL_BASELINE_STORES } from './PrimaryLocalBaseline.js';
 import { primaryCloudIdentitiesAreDistinct } from './PrimaryCloudIdentity.js';
 import { getLocalOwnerUid, getLocalOwnerRevision } from './LocalDataOwner.js';
-import { ownsActiveCloudDownload, cloudDownloadFenceMatches, isCloudDownloadFenced, readDatasetReplacement } from './CrossTabDatasetGuard.js';
+import { ownsActiveCloudDownload, cloudDownloadFenceMatches, isCloudDownloadFenced, readDatasetReplacement, confirmedCloudDownloadRevision } from './CrossTabDatasetGuard.js';
 
 export const PRIMARY_CLOUD_COMMIT_RECEIPT_KEY='primaryCloudLocalCommitReceiptV1';
 const stores=Object.keys(PRIMARY_LOCAL_BASELINE_STORES);
 const targets=['employees','positions','leaders','attendance'];
 const handles=new WeakMap();
+const sealedReceipts=new WeakSet();
 const fail=code=>Object.assign(new Error('Local cloud download: '+code),{code});
 const map=x=>x!==null&&typeof x==='object'&&!Array.isArray(x);
 const text=x=>typeof x==='string'&&x.length>0;
@@ -271,7 +272,7 @@ function recheckBaseline(db,baseline,current,timeoutMs){
 // Read-only recovery: a freshly opened page can inspect a prior commit while
 // the exact owner-bound preparation marker remains visible. A receipt is not
 // permission to finalize a marker, write to the cloud or discard a later row.
-export async function verifyLocalCloudCommit({db,identity,cloudDownloadToken,isCurrent,maxRows=100000,timeoutMs=15000}={}){
+async function verifyLocalCloudCommitEvidence({db,identity,cloudDownloadToken,isCurrent,maxRows=100000,timeoutMs=15000}={}){
     const owner=Object.freeze({ownerUid:identity?.ownerUid,revision:identity?.revision});
     const current=()=>{
         try{return owns(owner)&&typeof isCurrent==='function'&&isCurrent(owner)===true&&
@@ -290,7 +291,7 @@ export async function verifyLocalCloudCommit({db,identity,cloudDownloadToken,isC
             (text(receipt?.localCommitId)&&operationFromFence(cloudDownloadToken)===receipt.localCommitId&&
             operationFromFence(receipt.replacementToken)===receipt.localCommitId&&
             cloudDownloadFenceMatches(receipt.replacementToken,{auth:{expectedUid:owner.ownerUid},owner:owner.ownerUid,ownerRevision:owner.revision}));
-        if(!receipt||receipt.status!=='local-committed'||receipt.ownerUid!==owner.ownerUid||
+        if(!receipt||!['local-committed','ready-to-publish'].includes(receipt.status)||receipt.ownerUid!==owner.ownerUid||
             receipt.revision!==owner.revision||!sameOperation||
             !/^[a-f0-9]{64}$/.test(receipt.payloadDigest||''))return {verified:false,reason:'primary-receipt-mismatch'};
         if(baseline.stores.mainSyncOutbox.length||baseline.stores.sync_queue.length)
@@ -310,6 +311,87 @@ export async function verifyLocalCloudCommit({db,identity,cloudDownloadToken,isC
         if(digest!==receipt.payloadDigest)return {verified:false,reason:'primary-receipt-mismatch'};
         if(!await recheckBaseline(db,baseline,current,timeoutMs))return {verified:false,reason:'primary-baseline-changed'};
         if(!current())return {verified:false,reason:'primary-context-changed'};
-        return {verified:true,snapshotOnly:true,receipt};
+        return {verified:true,snapshotOnly:true,receipt,baseline,owner,current};
     }catch(error){return {verified:false,reason:error?.code||'primary-receipt-unavailable'};}
+}
+
+
+export async function verifyLocalCloudCommit(options){
+    const evidence=await verifyLocalCloudCommitEvidence(options);
+    return evidence.verified?{verified:true,snapshotOnly:true,receipt:evidence.receipt}:evidence;
+}
+
+/** A verified seal is an in-memory capability bound to the durable receipt
+ * and its exact in-progress generation, not a caller-supplied object. */
+export function isSealedCloudCommitReceipt(receipt,token){
+    return !!receipt&&sealedReceipts.has(receipt)&&receipt.status==='ready-to-publish'&&
+        receipt.sealedToken===token&&receipt.sealedRevision===confirmedCloudDownloadRevision(token)&&
+        receipt.localCommitId===operationFromFence(token);
+}
+
+/** Seal only the receipt, in a second compare-and-write transaction while
+ * the owner-bound protection is still held. Startup can distinguish a
+ * committed-but-not-published download from a completed one. */
+export async function sealLocalCloudCommit(options={}){
+    const {db,cloudDownloadToken,timeoutMs=15000}=options;
+    const revision=confirmedCloudDownloadRevision(cloudDownloadToken);
+    const operation=operationFromFence(cloudDownloadToken);
+    if(!revision||!operation||JSON.parse(cloudDownloadToken).reason!=='cloud-download-in-progress')
+        return {ok:false,sealed:false,reason:'primary-receipt-generation-unverified'};
+    const evidence=await verifyLocalCloudCommitEvidence(options);
+    if(!evidence.verified)return {ok:false,sealed:false,reason:evidence.reason};
+    const {baseline,receipt}=evidence;
+    const current=()=>evidence.current()&&confirmedCloudDownloadRevision(cloudDownloadToken)===revision;
+    if(!current()||receipt.localCommitId!==operation)return {ok:false,sealed:false,reason:'primary-context-changed'};
+    const sealed=Object.freeze({...receipt,status:'ready-to-publish',sealedRevision:revision,sealedToken:cloudDownloadToken,
+        counts:Object.freeze({...receipt.counts})});
+    return new Promise(resolve=>{
+        let tx,done=false,timer,uncertainTimer,problem=null,pending=stores.length;
+        function finish(value){if(done)return;done=true;clearTimeout(timer);clearTimeout(uncertainTimer);resolve(value);}
+        function abort(reason){
+            problem=problem||reason;
+            try{tx.abort();}catch(_){}
+        }
+        function check(){if(done)return false;if(!current()){abort('primary-context-changed');return false;}return !problem;}
+        function verified(){
+            if(--pending||!check())return;
+            try{tx.objectStore('settings').put(sealed).addEventListener('success',check,{once:true});}
+            catch(_){abort('primary-receipt-seal-failed');}
+        }
+        try{tx=db.transaction(stores,'readwrite');}catch(_){finish({ok:false,sealed:false,reason:'primary-transaction-unavailable'});return;}
+        tx.onabort=()=>finish({ok:false,sealed:false,reason:problem||'primary-transaction-aborted'});
+        tx.onerror=()=>{problem=problem||'primary-transaction-failed';};
+        tx.oncomplete=()=>{
+            if(problem||!current()){finish({ok:false,sealed:true,receipt:sealed,reason:problem||'primary-context-changed'});return;}
+            sealedReceipts.add(sealed);
+            finish({ok:true,sealed:true,receipt:sealed});
+        };
+        timer=setTimeout(()=>{
+            abort('primary-transaction-timeout');
+            uncertainTimer=setTimeout(()=>finish({ok:false,sealed:null,reason:'primary-transaction-uncertain'}),1000);
+        },timeoutMs);
+        try{
+            for(const name of stores){
+                const store=tx.objectStore(name);
+                if(store.keyPath!==PRIMARY_LOCAL_BASELINE_STORES[name]){abort('primary-schema-mismatch');return;}
+                const expected=baseline.stores[name];let index=0;
+                const request=store.openCursor();
+                request.onsuccess=()=>{
+                    try{
+                        if(!check())return;
+                        const cursor=request.result;
+                        if(!cursor){
+                            if(index!==expected.length){abort('primary-baseline-changed');return;}
+                            verified();return;
+                        }
+                        const row=expected[index++];
+                        if(!row||!same(cursor.primaryKey,row.key)||!same(cursor.value,row.value)){
+                            abort('primary-baseline-changed');return;
+                        }
+                        cursor.continue();
+                    }catch(_){abort('primary-read-failed');}
+                };
+            }
+        }catch(_){abort('primary-read-failed');}
+    });
 }
