@@ -53,7 +53,7 @@ import { Position } from '../features/employees/Position.js';
 import { Leader } from '../features/employees/Leader.js';
 import { Attendance } from '../features/attendance/Attendance.js';
 import { getDemoSeed, assertSafeToLoadDemoData } from '../data/DemoSeed.js';
-import { announceDatasetReplaced, DATASET_REPLACED_LS_KEY, isLocalWipeGenerationStale, ownsActiveLocalWipe, currentLocalWipeRevision,localStorageKeyForRevision,clearLocalStorageRevision, isCloudDownloadFenced, isCloudDownloadStale, readDatasetReplacement } from './CrossTabDatasetGuard.js';
+import { announceDatasetReplaced, DATASET_REPLACED_LS_KEY, isLocalWipeGenerationStale, ownsActiveLocalWipe, currentLocalWipeRevision,currentStableCloudDownloadRevision,localStorageKeyForRevision,clearLocalStorageRevision, isCloudDownloadFenced, isCloudDownloadStale, readDatasetReplacement } from './CrossTabDatasetGuard.js';
 
 // ⚡ Debounce de guardado: colapsa llamadas rápidas en un solo guardado
 let _saveDebounceTimer = null;
@@ -2343,10 +2343,15 @@ export async function prepareDataForNewAccount() {
 /**
  * 💾 SISTEMA DE AUTO-BACKUP (sessionStorage)
  */
+function sessionBackupGenerationCurrent(wipeRevision,cloudDownloadRevision){
+    return wipeRevision!==undefined&&cloudDownloadRevision!==undefined&&
+        !isLocalWipeGenerationStale()&&!isCloudDownloadStale()&&
+        currentLocalWipeRevision()===wipeRevision&&currentStableCloudDownloadRevision()===cloudDownloadRevision;
+}
 export function createAutoBackup() {
     if(isLocalWipeGenerationStale()||isCloudDownloadStale())return false;
-    const wipeRevision=currentLocalWipeRevision();
-    if(wipeRevision===undefined)return false;
+    const wipeRevision=currentLocalWipeRevision(),cloudDownloadRevision=currentStableCloudDownloadRevision();
+    if(!sessionBackupGenerationCurrent(wipeRevision,cloudDownloadRevision))return false;
     try {
         // 🔒 Redactar campos financieros/PII: el auto-backup es una red de
         // emergencia que puede quedar legible en sessionStorage en un equipo
@@ -2355,7 +2360,7 @@ export function createAutoBackup() {
         const backupData = {
             version: '1.0.0',
             timestamp: new Date().toISOString(),
-            localWipeRevision:wipeRevision,
+            localWipeRevision:wipeRevision,cloudDownloadRevision,
             data: redactSensitiveBackup({
                 employees: state.employees,
                 positions: state.positions,
@@ -2364,8 +2369,10 @@ export function createAutoBackup() {
                 settings: state.settings
             })
         };
-        if(isLocalWipeGenerationStale()||isCloudDownloadStale())return false;
-        sessionStorage.setItem('attendance-backup', JSON.stringify(backupData));
+        const serialized=JSON.stringify(backupData);
+        if(!sessionBackupGenerationCurrent(wipeRevision,cloudDownloadRevision))return false;
+        sessionStorage.setItem('attendance-backup', serialized);
+        if(!sessionBackupGenerationCurrent(wipeRevision,cloudDownloadRevision))return false;
     } catch (error) {
         // L8: con estados grandes el backup completo puede exceder la cuota de
         // sessionStorage (~5 MB). Antes el catch genérico lo tragaba EN SILENCIO
@@ -2379,7 +2386,7 @@ export function createAutoBackup() {
                     version: '1.0.0',
                     timestamp: new Date().toISOString(),
                     reduced: true,
-                    localWipeRevision:wipeRevision,
+                    localWipeRevision:wipeRevision,cloudDownloadRevision,
                     data: redactSensitiveBackup({
                         employees: state.employees,
                         positions: state.positions,
@@ -2387,8 +2394,10 @@ export function createAutoBackup() {
                         settings: state.settings
                     })
                 };
-                if(isLocalWipeGenerationStale()||isCloudDownloadStale())return false;
-                sessionStorage.setItem('attendance-backup', JSON.stringify(reduced));
+                const serialized=JSON.stringify(reduced);
+                if(!sessionBackupGenerationCurrent(wipeRevision,cloudDownloadRevision))return false;
+                sessionStorage.setItem('attendance-backup', serialized);
+                if(!sessionBackupGenerationCurrent(wipeRevision,cloudDownloadRevision))return false;
                 console.warn('⚠️ Auto-backup: cuota de sessionStorage excedida — se guardó un respaldo REDUCIDO (sin asistencia).');
                 return;
             } catch (_) { /* ni el reducido cupo: cae al reporte de abajo */ }
@@ -2403,13 +2412,21 @@ export function restoreAutoBackup() {
         const backup = sessionStorage.getItem('attendance-backup');
         if (backup) {
             const parsed = JSON.parse(backup);
-            const wipeRevision=currentLocalWipeRevision();
+            const wipeRevision=currentLocalWipeRevision(),cloudDownloadRevision=currentStableCloudDownloadRevision();
+            // If either protection is unverifiable, preserve the stored
+            // emergency copy and do not apply it to the newly loaded state.
+            if(!sessionBackupGenerationCurrent(wipeRevision,cloudDownloadRevision))return false;
             // sessionStorage is per-tab and survives reload. A completed
             // device reset must not adopt another tab's older emergency copy.
-            if(wipeRevision===undefined||(parsed.localWipeRevision??null)!==wipeRevision){
+            if((parsed.localWipeRevision??null)!==wipeRevision){
                 sessionStorage.removeItem('attendance-backup');
                 return false;
             }
+            // Older copies without a download tag are admissible only when
+            // the verified current generation still has no cloud download.
+            // Keep a mismatched cloud copy quarantined in sessionStorage;
+            // never silently adopt it into a different dataset.
+            if((parsed.cloudDownloadRevision??null)!==cloudDownloadRevision)return false;
             if (parsed.data && state.employees.length === 0) {
                 // JD#2: reinflar por constructor ANTES del Object.assign. El
                 // auto-backup viene REDACTADO (sin loans/advances/positionSalaries/
@@ -2430,11 +2447,22 @@ export function restoreAutoBackup() {
                 if (Array.isArray(d.leaders)) {
                     d.leaders = d.leaders.map(l => l instanceof Leader ? l : new Leader(l));
                 }
+                const previous=Object.fromEntries(Object.keys(d).map(key=>[key,state[key]]));
+                if(!sessionBackupGenerationCurrent(wipeRevision,cloudDownloadRevision))return false;
                 Object.assign(state, d);
                 // Bulk replace → explicit coherence (this site had NONE before, and
                 // Object.assign bypasses the proxy): total index rebuild + stats clear.
                 invalidateAllStats();
                 buildAttendanceIndex();
+                if(!sessionBackupGenerationCurrent(wipeRevision,cloudDownloadRevision)){
+                    // The guard changed during the synchronous application.
+                    // Keep the prior in-memory references and never report
+                    // success for the old generation.
+                    stateManager.batchSetState(raw=>{Object.assign(raw,previous);});
+                    invalidateAllStats();
+                    buildAttendanceIndex();
+                    return false;
+                }
                 NotificationSystem.success('✅ Sesión anterior restaurada');
                 return true;
             }
