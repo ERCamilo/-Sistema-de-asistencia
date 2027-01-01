@@ -234,6 +234,40 @@ async function run() {
                     if(!q.resumeForOwner(id)) throw Error('login');
                 }
             };
+            // Real IndexedDB + Web Locks; intentionally transient pause
+            // after employees are sent but before the closure is dispatched.
+            window.beginInterruptedPayrollBundle=async()=>{
+                login('A');
+                const row={key:'synthetic-bundle-574',ownerUid:'A',kind:'payrollClosureBundle',
+                    status:'pending',ts:100,revision:'rev1',schemaVersion:4,attempts:2,
+                    employees:[{id:'e1',loans:[{id:'l1',payments:[{id:'p1',amount:250}]}]}],
+                    closure:{id:'c1',periodEnd:'2026-12-15'}};
+                await db.update('mainSyncOutbox',row);
+                let pause=false,first=true;
+                const sent=[],acks=[];
+                const guards={hasSession:()=>!!uid,isApplyingRemote:()=>false,
+                    isPaused:()=>{if(!pause)return false;queueMicrotask(()=>{pause=false});return true;},
+                    savePayrollEmployees:async()=>{sent.push('employees');if(first){first=false;pause=true;}},
+                    savePayrollClosure:async()=>sent.push('closure'),
+                    onCloudResult:ok=>acks.push(ok)};
+                const started=Date.now();
+                await q.flush(guards);
+                window.awaitPayrollBundleRetry=async()=>{
+                    while((await allRows()).length && Date.now()-started<12000)
+                        await new Promise(r=>setTimeout(r,100));
+                    return {sent,acks,remaining:(await allRows()).length,wait:Date.now()-started};
+                };
+                return {expected:row,remaining:await allRows(),sent:sent.slice(),acks:acks.slice()};
+            };
+            window.reopenInterruptedPayrollBundle=async()=>{
+                login('A');
+                const sent=[],acks=[];
+                const before=await allRows();
+                await q.flush({hasSession:()=>!!uid,isApplyingRemote:()=>false,isPaused:()=>false,
+                    savePayrollEmployees:async()=>sent.push('employees'),
+                    savePayrollClosure:async()=>sent.push('closure'),onCloudResult:ok=>acks.push(ok)});
+                return {before,sent,acks,remaining:await allRows()};
+            };
             window.send=async()=>{
                 const sent=[];
                 await q.flush({hasSession:()=>!!uid,isPaused:()=>false,isApplyingRemote:()=>false,
@@ -422,6 +456,32 @@ async function run() {
         const retry=await open();
         assert.deepEqual(await retry.evaluate(()=>probeCashAck(false)),{actions:[],remaining:[]});
         console.log('PASS retiro abortado, reapertura sin reenvío ni borrado obsoleto');
+        await ctx.close();
+        ctx=await browser.createBrowserContext();
+        const bundleTab=await open();
+        const partial=await bundleTab.evaluate(()=>beginInterruptedPayrollBundle());
+        assert.deepEqual(partial.sent,['employees']);
+        assert.deepEqual(partial.acks,[]);
+        assert.deepEqual(partial.remaining,[partial.expected]);
+        const automatic=await bundleTab.evaluate(()=>awaitPayrollBundleRetry());
+        assert.deepEqual(automatic.sent,['employees','employees','closure']);
+        assert.deepEqual(automatic.acks,[true]);
+        assert.equal(automatic.remaining,0);
+        assert.ok(automatic.wait>=5000);
+        console.log('PASS pausa breve de nómina conserva paquete y reintenta sin falso éxito');
+        await ctx.close();
+        ctx=await browser.createBrowserContext();
+        const beforeReload=await open();
+        const durable=await beforeReload.evaluate(()=>beginInterruptedPayrollBundle());
+        assert.deepEqual(durable.remaining,[durable.expected]);
+        await beforeReload.close();
+        const afterReload=await open();
+        const replay=await afterReload.evaluate(()=>reopenInterruptedPayrollBundle());
+        assert.deepEqual(replay.before,[durable.expected]);
+        assert.deepEqual(replay.sent,['employees','closure']);
+        assert.deepEqual(replay.acks,[true]);
+        assert.deepEqual(replay.remaining,[]);
+        console.log('PASS paquete de nómina parcial conserva datos exactos tras cerrar y reabrir');
     } finally { await browser.close(); }
 }
 run().catch(e=>{console.error(e);process.exitCode=1;});

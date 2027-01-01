@@ -1,6 +1,14 @@
 {
-  "version": "1.7.262",
+  "version": "1.7.263",
   "changelog": [
+    {
+      "version": "1.7.263",
+      "date": "2026-12-31",
+      "title": "Envíos de nómina interrumpidos más seguros",
+      "items": [
+        "Si la sincronización se pausa entre enviar los datos de empleados y publicar el cierre de nómina, SA conserva el paquete pendiente completo. No muestra éxito ni elimina el envío antes de confirmar ambas partes. Si la pausa ya terminó, reintenta automáticamente sin consumir un intento de error."
+      ]
+    },
     {
       "version": "1.7.262",
       "date": "2026-12-31",
@@ -912,16 +920,6 @@
         "Consulta el estado y el error de cada envío desde Voz → Grabaciones, y reintenta uno o todos los pendientes.",
         "Los envíos solicitados sin conexión se retoman en la misma cuenta y obra; los resultados conservan tus ediciones para revisión.",
         "Los reintentos conservan el identificador de la grabación y evitan envíos simultáneos, también entre pestañas."
-      ]
-    },
-    {
-      "version": "1.7.115",
-      "date": "2026-10-27",
-      "title": "Voz reconoce la posición como pista",
-      "items": [
-        "Las posiciones mencionadas ayudan a ordenar empleados con nombres parecidos, incluyendo posiciones secundarias.",
-        "Los conflictos entre nombre, número y posición requieren selección; puedes ignorar una pista equivocada.",
-        "Cambiar de empleado conserva el monto, la tasa, las fechas y la nota del préstamo."
       ]
     }
   ]
