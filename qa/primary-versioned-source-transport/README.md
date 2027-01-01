@@ -1,0 +1,9 @@
+# S.3G.3: bounded authenticated-shaped versioned source transport
+
+Inactive read-only entry point for future integration. Captures a single original user identity, obtains its token without persisting or logging it, and permits exactly one unpinned control clock observation. All subsequent documented primary generation queries, original reservation, singleton reads and attendance receipt reads are fixed-path and bound to that snapshot time and account. No arbitrary read API, fallback, redirect, cross-generation query, or anonymous request is introduced.
+
+Response data is read through a bounded stream, counting actual cumulative bytes and chunks before decoding and parsing, including responses without Content-Length. Each request has a deadline; the overall deadline covers the full receipt/projection sequence. Changed authenticated user object, context, timeout, malformed response, inconsistent control or budget failure holds the read with no partial usable result. Provider errors are mapped to safe codes without echoing request data or tokens.
+
+The native test maps the production-shaped URL and synthetic token to the **loopback Firestore emulator only**. It reads a real trusted synthetic attendance transaction, observes a later pointer change while keeping the original historical snapshot, verifies the receipt/projection, and proves real streamed data stops at the configured byte budget and on same-UID user-object replacement. No production authentication was exercised, no normal app caller imports this entry, no data is written or adopted, no queue operation is retired, and production rules/configuration are unchanged.
+
+Future deployment needs generation-aware durable adoption, finance/worksite validation, actual app transport integration and explicit rollout approval.

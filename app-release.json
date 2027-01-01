@@ -1,6 +1,15 @@
 {
-  "version": "1.7.287",
+  "version": "1.7.288",
   "changelog": [
+    {
+      "version": "1.7.288",
+      "date": "2027-01-01",
+      "title": "Lectura acotada y coherente (laboratorio)",
+      "items": [
+        "La nueva lectura experimental conserva una sola cuenta y un instante verificado, con límites de tamaño, solicitudes y tiempo. Si cambia el contexto, se detiene sin mezclar datos.",
+        "La prueba utiliza únicamente cuentas simuladas y el emulador. No activa la sincronización ni reemplaza datos reales."
+      ]
+    },
     {
       "version": "1.7.287",
       "date": "2027-01-01",
@@ -873,16 +882,6 @@
         "Busca por nombre o número y filtra el listado por líder que paga, posición y cobros seleccionados.",
         "Los filtros conservan los cobros, los totales y las ediciones. Quita los filtros para usar acciones en grupo sin afectar empleados ocultos.",
         "En celular, Atrás y Continuar quedan fijos sobre la navegación y se adaptan al teclado, sin ocultar el final del contenido."
-      ]
-    },
-    {
-      "version": "1.7.135",
-      "date": "2026-11-13",
-      "title": "SplitX: importes compatibles",
-      "items": [
-        "Aplica la corrección de importes a centavos al copiar, descargar o enviar la nómina a SplitX.",
-        "Las sesiones de la versión de prueba anterior reciben el aviso de actualización. Después de actualizar, vuelve a generar el JSON para usar la corrección.",
-        "Se conservan los valores originales y se avisa si redondear cada pago produce una diferencia en el total para efectivo."
       ]
     }
   ]
