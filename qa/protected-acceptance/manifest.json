@@ -1,0 +1,49 @@
+{
+  "schema": 1,
+  "overlay": [
+    "package.json",
+    "package-lock.json",
+    "jest.config.js",
+    "jest.setup.js",
+    "babel.config.json",
+    "jest.emulator.config.cjs",
+    "__mocks__/DataService.js",
+    "__mocks__/FirebaseService.js",
+    "__mocks__/IndexedDBService.js",
+    "__mocks__/firebase-data.js",
+    "js/tests/CloudReconcilePost440.test.js",
+    "js/tests/MainSyncDailyBatch.test.js",
+    "js/tests/emulator/ProjectPayrollConfigOrigin.emulator.test.js",
+    "js/tests/emulator/firebase-emulator-shim.js",
+    "scripts/check-mini-review-layout.cjs"
+  ],
+  "files": {
+    "__mocks__/DataService.js": "8c8707a073b129deb8f509b8a7932990be688313803aa4ad40b2c83b84e5aba2",
+    "__mocks__/FirebaseService.js": "8d7768e7645be44a7338350b9856b7ef0f1895e025e8d0919b2b51132ea79ca0",
+    "__mocks__/IndexedDBService.js": "0e82cf859a42c2425161c63741521913cd929414e1c5449916fe550007c1cf32",
+    "__mocks__/firebase-data.js": "c8b3d5c17cc70992e7e0ffabf759047bb492f9fe83800797c71355f6e8e323e7",
+    "babel.config.json": "8fb9d4a804e8dd5da4d40b25f5fa8c0f720eda829de8dee55edfd47d3c252b3e",
+    "jest.config.js": "fd36b445d2621823208fab949ea7c2facb8a7d5a8902a38226fa403014b9c2b3",
+    "jest.emulator.config.cjs": "a2ca835295b8ea6f8ddaf53f9760f7d3de7f9fc15bf02d8d477f2944a53ab53c",
+    "jest.setup.js": "081371468e694433d748c1d212b4df2add8b41c09b7de3b062c237a3ee429552",
+    "js/tests/CloudReconcilePost440.test.js": "80fcc58dc2ceb3f53f052c69c2b840ca059f9e28daaadeb7cc90223dd8dd2f8c",
+    "js/tests/MainSyncDailyBatch.test.js": "643f992c3f68acb56bd659cd22b2d8924a1a24cd65e74c730d7e219d04996e73",
+    "js/tests/emulator/ProjectPayrollConfigOrigin.emulator.test.js": "1f7a36e309db7107f804b47ddff0f1e16e01da1161bed590ae00c89fbde98d3f",
+    "js/tests/emulator/firebase-emulator-shim.js": "b2df48042336b7048daabe7b1487b6f4b0ded4dc9cf9a3807ab9f644c1a6c8a4",
+    "package-lock.json": "6bc2b0f099674b056f51bbb3e9eeb99f1257dd2adc2ddf135ff80f25f1ec0fc9",
+    "package.json": "f4492488dac2132b523f3ece0005e848079c2d6d0387d92f5334cd5b48ce7b9f",
+    "qa/protected-acceptance/guard.py": "50af41f3032cd2381553c73e70ef72e8d4847910f26b79c0a61d55f540f73848",
+    "qa/protected-acceptance/sdk/package-lock.json": "304f16607920c807e02c25b39bbd0a432c61cdd73300247b5d19431854b04d30",
+    "qa/protected-acceptance/sdk/package.json": "3fb4b8df7440a9150c402c0ee9127ced3675156b1ddb2ff69ae1225621083e16",
+    "scripts/check-mini-review-layout.cjs": "48dec18220e098ed57d3f286369fafbd03ce9e8b9de01e4a2c1535676f1df244"
+  },
+  "suites": {
+    "jest": {
+      "js/tests/CloudReconcilePost440.test.js": 8,
+      "js/tests/MainSyncDailyBatch.test.js": 8
+    },
+    "emulator": {
+      "js/tests/emulator/ProjectPayrollConfigOrigin.emulator.test.js": 7
+    }
+  }
+}
