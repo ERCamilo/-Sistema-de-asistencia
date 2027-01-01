@@ -21,6 +21,7 @@ import { nextEntryState } from './SyncErrorClassifier.js';
 import { createCrossTabLock, MAIN_OUTBOX_LOCK } from './CrossTabLock.js';
 
 const OUTBOX = 'mainSyncOutbox';
+const INCOMPLETE_CLOUD_CALL = Symbol('incomplete-cloud-call');
 
 // Judgment Day #1 (CRÍTICO): flush() se dispara desde guardado normal, 'online'
 // y login/retry manual — pueden coincidir en el tiempo. Sin este guard, dos
@@ -181,7 +182,10 @@ function _resolveCloudCall(entry, guards, canContinue) {
                 throw new TypeError('Payroll employee sync guard is required');
             }
             await guards.savePayrollEmployees(entry.employees || [], schemaVersion);
-            if (!canContinue()) return;
+            // Returning normally here would acknowledge a bundle whose
+            // closure was never sent if the temporary pause clears before
+            // flush() resumes. Report incompletion independently of guards.
+            if (!canContinue()) return INCOMPLETE_CLOUD_CALL;
             await guards.savePayrollClosure(entry.closure);
         };
     }
@@ -541,7 +545,15 @@ export const MainSyncStore = {
                     if (!cloudCall) continue; // diferido (watermark/schemaVersion) — no es un fallo
 
                     try {
-                        await cloudCall();
+                        const outcome=await cloudCall();
+                        if (outcome===INCOMPLETE_CLOUD_CALL) {
+                            // No error, no attempt consumed, no successful ack.
+                            // When the transient pause already cleared, use
+                            // the existing retry timer; otherwise normal
+                            // connection/resume lifecycle will drain later.
+                            if (canContinue()) scheduleRetry(Date.now()+5000,guards,generationAtStart);
+                            break;
+                        }
                         if (!canContinue()) break;
                         if (entry.kind === 'payrollClosureBundle' && entry.revision) {
                             const removed = await indexedDBService.atomicMutate(OUTBOX, entry.key, current => {
