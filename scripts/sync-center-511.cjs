@@ -9,6 +9,8 @@ const {outputFiles} = buildSync({stdin:{resolveDir:process.cwd(),contents:`
     import {retryFeedback} from './js/modules/services/SaveOutcomeNotifier.js';
     import {refreshQueueView} from './js/modules/services/SyncQueueView.js';
     import {confirmDataOperation} from './js/modules/ui/DataOpsModals.js';
+    import {isPrimaryEraseHeld,readCloudOperationRecovery,beginCloudOperationRecovery,advanceCloudOperationRecovery} from './js/modules/services/CloudOperationRecovery.js';
+    import {isCloudDownloadFenced} from './js/modules/services/CrossTabDatasetGuard.js';
     const legacySession=confirm=>({confirm});
     const reviewLegacy=async()=>({days:['2026-12-14']});
     const recoverDay=async(api,day)=>{
@@ -25,11 +27,17 @@ const {outputFiles} = buildSync({stdin:{resolveDir:process.cwd(),contents:`
     const uploadPendingReceipts=async()=>{},drainPendingReceiptDeletes=async()=>{};
     const retryFailedCloudSync=async()=>{window.totals={pending:0,failed:0,unassigned:0};return {...window.totals,verified:true,confirmed:3}};
     window.currentUser={uid:'A',displayName:'Prueba'};
+    const auth={currentUser:window.currentUser};
     window.totals={pending:2,failed:1,unassigned:3};
     ${src.slice(src.indexOf('let badgeQueue;'),src.indexOf('window.renderSyncStatusBadgeForHeader ='))}
     ${modal}
     document.body.innerHTML=SyncCenterModal();
     window.readQueue=readBadgeQueue;
+    window.testPrimaryEraseRecovery=()=>{
+        const receipt=beginCloudOperationRecovery('A',{kind:'erase',snapshotId:'synthetic-snapshot'});
+        advanceCloudOperationRecovery('A',receipt,'delete');
+        document.body.innerHTML=SyncCenterModal();
+    };
 `},bundle:true,write:false});
 (async()=>{
     const browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN||'/snap/bin/chromium'});
@@ -37,7 +45,9 @@ const {outputFiles} = buildSync({stdin:{resolveDir:process.cwd(),contents:`
         for (const width of [320,390,1440]) {
             const page=await browser.newPage();
             await page.setViewport({width,height:780});
-            await page.setContent('<style>*{box-sizing:border-box;font-family:Arial}</style><body></body>');
+            await page.setRequestInterception(true);
+            page.on('request',r=>r.respond({contentType:'text/html',body:'<style>*{box-sizing:border-box;font-family:Arial}</style><body></body>'}));
+            await page.goto('http://127.0.0.1:8123/');
             await page.addStyleTag({path:'css/header.css'});
             await page.evaluate(outputFiles[0].text);
             await page.waitForSelector('[data-sync-outbox] button:not([hidden])',{timeout:3000});
@@ -106,5 +116,16 @@ const {outputFiles} = buildSync({stdin:{resolveDir:process.cwd(),contents:`
         await target.waitForFunction(()=>window.readQueue().unknown &&
             document.querySelector('[data-sync-outbox]').textContent.includes('Estado desconocido'),{polling:50,timeout:5000});
         console.log('PASS otra pestaña actualiza sin foco y un error de lectura invalida el indicador');
+        // Isolated synthetic browser origin: use the real recovery module, not a stub.
+        const recovery=await target.evaluate(()=>{
+            const before=document.body.innerText;
+            window.testPrimaryEraseRecovery();
+            return {before,after:document.body.innerText,rebuild:!!document.querySelector('[role=alert] [data-app-fn=syncCenterUploadToCloud]'),review:!!document.querySelector('[role=alert] [data-app-fn=reviewCloudOperationRecovery]')};
+        });
+        assert.doesNotMatch(recovery.before,/Descarga protegida tras borrar la nube/);
+        assert.match(recovery.after,/Descarga protegida tras borrar la nube/);
+        assert.match(recovery.after,/Operación de nube sin confirmar/);
+        assert.ok(recovery.rebuild && recovery.review);
+        console.log('PASS recuperación real de borrado principal visible en Centro de sincronización');
     } finally {await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1});
