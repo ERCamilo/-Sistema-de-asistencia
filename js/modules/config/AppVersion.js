@@ -1,6 +1,7 @@
 // Release logic: pure data and injected IO, without browser globals.
-const APP_VERSION = '1.7.265';
+const APP_VERSION = '1.7.266';
 const FULL_CHANGELOG = [
+    {"version":"1.7.266","date":"2027-01-01","title":"Base experimental de protección entre dispositivos","items":["Prueba aislada de cómo conservar los cambios pendientes de un dispositivo antiguo y detectar una nueva versión de los datos antes de sincronizar. No activa ni cambia la sincronización, restauración o reglas de Firebase de producción."]},
     {"version":"1.7.265","date":"2027-01-01","title":"Base experimental de restauración local atómica","items":["Valida una captura de datos coherente y ensaya su adopción local sin borrar previamente los cambios pendientes. La prueba aislada comprueba el recibo durable y evita referencias contradictorias de empleados, puestos y líderes. No activa ni modifica las restauraciones o la sincronización de SA."]},
     {"version":"1.7.264","date":"2027-01-01","title":"Base de captura coherente de datos principales","items":["Prepara y prueba una lectura completa en un mismo instante de los datos principales de la nube, antes de una futura restauración protegida. Es una base técnica inactiva: no cambia guardados, restauraciones ni sincronización de SA."]},
     {"version":"1.7.263","date":"2026-12-31","title":"Envíos de nómina interrumpidos más seguros","items":["Si la sincronización se pausa entre enviar los datos de empleados y publicar el cierre de nómina, SA conserva el paquete pendiente completo. No muestra éxito ni elimina el envío antes de confirmar ambas partes. Si la pausa ya terminó, reintenta automáticamente sin consumir un intento de error."]},
