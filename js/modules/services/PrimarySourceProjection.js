@@ -3,6 +3,7 @@
  * source surface into a proposed local state. Raw wire evidence is retained
  * intact. This is neither a source authorization nor an adoption permit.
  */
+import {verifyVersionedAttendanceSource} from './PrimaryVersionedAttendanceEvidence.js';
 import {decodePrimarySourceDocuments} from './PrimarySourceDocumentCodec.js';
 import {unpackEmployeeFingerprints} from './EmployeeFingerprintCodec.js';
 import {normalizeEmployeePhotoField} from '../features/employees/Employee.js';
@@ -78,14 +79,14 @@ function wireEntity(document){
     if(row.id!==pathId)throw fail('contradictory-entity-id');
     return row;
 }
-function attendanceRows(entries){
+function attendanceRows(entries,{versioned=false}={}){
     const rows=[],seen=new Set();
     for(const [day,key,value] of entries){
         if(!plain(value)||!id(value.employeeId)||!date(day)||(value.date!=null&&value.date!==day))
             throw fail('contradictory-attendance-date');
         const canonical=value.employeeId+'-'+day,legacy=value.employeeId+'_'+day;
-        if((key!==canonical&&key!==legacy)||seen.has(canonical)||
-           (own(value,'key')&&value.key!==canonical&&value.key!==legacy))
+        if((key!==canonical&&(versioned||key!==legacy))||seen.has(canonical)||
+           (versioned&&value.date!==day)||(own(value,'key')&&value.key!==canonical&&(versioned||value.key!==legacy)))
             throw fail('contradictory-attendance-key');
         seen.add(canonical);
         rows.push({...value,key:canonical,date:day});
@@ -124,10 +125,11 @@ function projectCatalog(groups){
     if(registry&&(!projectId(registry.canonicalProjectId)||!projectIds.has(registry.canonicalProjectId)))throw fail('contradictory-project-registry');
     return {projects,payrollConfigs,aliases,registry};
 }
-export function projectPrimarySource(source,{root}={}){
+function projectSourceRows(source,{root,generation=null,receipts=null}={}){
+    const versioned=generation!==null;
     if(!source||typeof root!=='string'||source.root!==root||typeof source.encoded!=='string')throw fail('different-source');
     const readTime=timeKey(source.readTime,6);
-    const docs=decodePrimarySourceDocuments(source.encoded,{root});
+    const docs=decodePrimarySourceDocuments(source.encoded,{root,generation});
     const groups=Object.fromEntries(paths.map(path=>[path,[]]));
     for(const doc of docs){
         const p=doc.name.slice(root.length+1),name=own(groups,p)?p:p.split('/')[0];
@@ -141,7 +143,8 @@ export function projectPrimarySource(source,{root}={}){
     if(!mirror)throw fail('missing-mirror');
     const mirrorSettings=own(mirror,'settings')?fields(rawMap(mirror.settings)):null;
     const version=mirrorSettings?.schemaVersion??(own(mirror,'schemaVersion')?logical(mirror.schemaVersion):0);
-    if(!Number.isInteger(version)||version<0||version>4)throw fail('unsupported-schema');
+    if(!Number.isInteger(version)||version<0||version>4||(versioned&&version!==4))throw fail('unsupported-schema');
+    if(versioned&&own(mirror,'schemaVersion')&&logical(mirror.schemaVersion)!==4)throw fail('mixed-settings-schema');
     const standalone=groups['data/settings'][0]?.fields;
     let settings;
     if(version===4){
@@ -158,7 +161,10 @@ export function projectPrimarySource(source,{root}={}){
     for(const kind of entityPaths){
         const granular=version>=(kind==='employees'?2:3);
         if(!granular&&groups[kind].length)throw fail('mixed-entity-schema');
-        if(granular&&own(mirror,kind))shadows.push(kind); // legacy mirror can retain stale arrays after merge.
+        if(granular&&own(mirror,kind)){
+            if(versioned&&requireArray(logical(mirror[kind])).length)throw fail('versioned-inline-entity-review');
+            shadows.push(kind);
+        } // legacy mirror can retain stale arrays after merge.
         const rows=granular?groups[kind].map(wireEntity):requireArray(own(mirror,kind)?logical(mirror[kind]):null);
         const mapped=uniqueEntity(rows,kind);
         records[kind]=mapped.rows;
@@ -168,20 +174,39 @@ export function projectPrimarySource(source,{root}={}){
     for(const doc of groups.attendance){
         const day=doc.name.split('/').at(-1),f=doc.fields||{};
         if(!date(day)||(own(f,'date')&&logical(f.date)!==day)||
-           Object.keys(f).some(k=>!['date','records'].includes(k)&&!metadata.has(k))||!own(f,'records'))
+           Object.keys(f).some(k=>!['date','records'].includes(k)&&!metadata.has(k)&&!(versioned&&k==='_primaryIntent'))||!own(f,'records'))
             throw fail('invalid-attendance-document');
         for(const [key,value] of Object.entries(fields(rawMap(f.records))))daily.push([day,key,value]);
     }
     const inline=own(mirror,'attendance')?requireMap(logical(mirror.attendance)):{};
     // A verified empty granular document is still an attendance source.
     // Never revive nonempty legacy inline rows based on an empty record map.
-    if(Object.keys(inline).length&&groups.attendance.length)throw fail('mixed-attendance-sources');
-    records.attendance=attendanceRows(daily.length?daily:Object.entries(inline).map(([key,val])=>[val?.date,key,val]));
+    if(Object.keys(inline).length&&(versioned||groups.attendance.length))throw fail('mixed-attendance-sources');
+    records.attendance=attendanceRows(daily.length?daily:Object.entries(inline).map(([key,val])=>[val?.date,key,val]),{versioned});
     records.settings=[{...settings,key:'app'}];
     const catalog=projectCatalog(groups);
     const sourceEvidence=Object.freeze({root,readTime:source.readTime,count:docs.length,
-        coverage:Object.freeze(Object.fromEntries(paths.map(p=>[p,groups[p].length]))),encoded:source.encoded});
+        coverage:Object.freeze(Object.fromEntries(paths.map(p=>[p,groups[p].length]))),encoded:source.encoded,
+        ...(versioned?{sourceKind:'versioned',generation,accountRoot:source.accountRoot,generationControl:source.generationControl,reservation:source.reservation,receipts,writeAuthorized:false,adoptionAuthorized:false}:{})});
     // Mirror shadows/metadata and other top-level fields are not durable app
     // rows in this projection. They remain recoverable in the raw evidence.
-    return {source:sourceEvidence,schemaVersion:version,records,catalog,tombstoneIds,mirrorEntityShadows:shadows};
+    return {source:sourceEvidence,schemaVersion:version,records,catalog,tombstoneIds,mirrorEntityShadows:shadows,
+        ...(versioned?{writeAuthorized:false,adoptionAuthorized:false}:{})};
+}
+
+// Legacy consumers keep the existing synchronous namespace and behavior.
+export function projectPrimarySource(source,{root}={}){
+    return projectSourceRows(source,{root});
+}
+function freezeProjection(value){
+    if(value&&typeof value==='object'&&!Object.isFrozen(value)){Object.values(value).forEach(freezeProjection);Object.freeze(value);}
+    return value;
+}
+// Explicit versioned entry: marked days require matching server receipt
+// evidence before any logical projection. The raw proof remains attached.
+export async function projectVersionedPrimarySource({source,request,isCurrent,maxReceipts,batchSize}={}){
+    const verified=await verifyVersionedAttendanceSource({source,request,isCurrent,maxReceipts,batchSize});
+    let current=false;try{current=isCurrent()===true;}catch(_){}
+    if(!current)throw fail('versioned-evidence-context-review');
+    return freezeProjection(projectSourceRows(verified.source,{root:verified.source.root,generation:verified.source.generation,receipts:verified.receipts}));
 }
