@@ -36,13 +36,8 @@ function decodeFields(value){
     })));
 }
 const checkCurrent=fn=>{try{return typeof fn==='function'&&fn()===true;}catch(_){return false;}};
-export async function readPrimaryGenerationControlAtSnapshot({root,readTime,request,isCurrent}={}){
-    if(typeof root!=='string'||!rootPattern.test(root)||typeof request!=='function'||!checkCurrent(isCurrent))
-        throw fail('primary-control-context-unverified');
+function decodeObservation(root,readTime,observation){
     const expectedTime=timeKey(readTime,6),document=root+'/'+PRIMARY_GENERATION_CONTROL_PATH;
-    const database=root.split('/documents/users/')[0];
-    const observation=await request({path:database+'/documents:batchGet',body:{documents:[document],readTime}});
-    if(!checkCurrent(isCurrent))throw fail('primary-control-context-changed');
     if(observation?.status!==200||observation.server!==true||!Array.isArray(observation.body)||observation.body.length!==1)
         throw fail('primary-control-unverified');
     const row=observation.body[0];
@@ -57,7 +52,37 @@ export async function readPrimaryGenerationControlAtSnapshot({root,readTime,requ
         throw fail('primary-control-unverified');
     return Object.freeze({document,readTime,exists:true,data:decodeFields(found.fields)});
 }
+function checkRequest(root,request,isCurrent){
+    if(typeof root!=='string'||!rootPattern.test(root)||typeof request!=='function'||!checkCurrent(isCurrent))
+        throw fail('primary-control-context-unverified');
+}
+export async function readPrimaryGenerationControlAtSnapshot({root,readTime,request,isCurrent}={}){
+    checkRequest(root,request,isCurrent);
+    timeKey(readTime,6);
+    const document=root+'/'+PRIMARY_GENERATION_CONTROL_PATH;
+    const database=root.split('/documents/users/')[0];
+    const observation=await request({path:database+'/documents:batchGet',body:{documents:[document],readTime}});
+    if(!checkCurrent(isCurrent))throw fail('primary-control-context-changed');
+    return decodeObservation(root,readTime,observation);
+}
+// Unpinned means a new server observation, not the historical adoption
+// snapshot. A missing document must be explicit in a successful batchGet.
+export async function readFreshPrimaryGenerationControl({root,request,isCurrent}={}){
+    checkRequest(root,request,isCurrent);
+    const document=root+'/'+PRIMARY_GENERATION_CONTROL_PATH;
+    const database=root.split('/documents/users/')[0];
+    const observation=await request({path:database+'/documents:batchGet',body:{documents:[document]}});
+    if(!checkCurrent(isCurrent))throw fail('primary-control-context-changed');
+    return decodeObservation(root,observation?.body?.[0]?.readTime,observation);
+}
 export function isVerifiedLegacyControlEvidence(evidence,root,readTime){
     return plain(evidence)&&Object.keys(evidence).length===3&&
         evidence.document===root+'/'+PRIMARY_GENERATION_CONTROL_PATH&&evidence.readTime===readTime&&evidence.exists===false;
+}
+
+// A new observation must be newer than the durable origin. Compare the
+// canonical fractional timestamp, not browser wall clock or Date's ms
+// precision. Equal evidence conservatively requires another observation.
+export function isNewerPrimaryControlReadTime(fresh,original){
+    try{return timeKey(fresh,6)>timeKey(original,6);}catch(_){return false;}
 }

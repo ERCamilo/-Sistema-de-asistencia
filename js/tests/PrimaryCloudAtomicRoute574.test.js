@@ -762,3 +762,115 @@ test('a newly captured durable queue intent retains the verified original genera
     } finally { freshDb.db.close(); }
  });
 });
+
+async function withFreshProtectedIntent(work,{unverified=false}={}){
+ expect(await replaceLocalWithCloudAtomic(deps())).toEqual({ok:true,committed:true});
+ await freshDurableAdmission(async({read,admission,token,freshAuth})=>{
+    const observed=await read();expect(observed.ok).toBe(true);
+    const {IndexedDBService:FreshDB}=await import('actual/services/IndexedDBService.js');
+    const {createPrimaryGenerationIntentOutbox}=await import('../modules/services/PrimaryGenerationIntentOutbox.js');
+    const {comparePrimaryIntentWithFreshServer}=await import('../modules/services/PrimaryIntentGenerationComparison.js');
+    const freshDb=new FreshDB(db.dbName);await freshDb.init();
+    try{
+       const queue=createPrimaryGenerationIntentOutbox({service:freshDb,admission});
+       const handle=queue.capture({token,binding:unverified?undefined:observed.binding,
+          entry:{kind:'daily',dateKey:'2026-12-10',records:{fixture:{hoursWorked:7}},ts:123,status:'pending'},
+          intentId:'intent-fresh-comparison'});
+       expect(await queue.append(handle)).toMatchObject({ok:true,committed:true});
+       const rows=await freshDb.getAll('mainSyncOutbox');expect(rows).toHaveLength(1);const key=rows[0].key;
+       const controlName=root+'/primaryControlV1/control',readTime='2027-01-01T12:00:00.123456Z';
+       const response=body=>({status:200,ok:true,redirected:false,json:async()=>body});
+       const missing=()=>response([{missing:controlName,readTime}]);
+       const compare=opts=>comparePrimaryIntentWithFreshServer({service:freshDb,key,projectId:firebaseConfig.projectId,
+          admission,token,getUser:()=>freshAuth.currentUser,...opts});
+       await work({compare,missing,response,controlName,readTime,freshDb,freshAuth,key,rows});
+    }finally{freshDb.db.close();}
+ });
+}
+test('fresh original-generation match compares a real durable row and receipt without consuming or authorizing it',async()=>{
+ await withFreshProtectedIntent(async({compare,missing,readTime,freshDb,rows})=>{
+    const fetcher=jest.fn(async()=>missing());
+    expect(await compare({fetcher})).toEqual({matches:true,reason:'original-generation-matches',readTime,writeAuthorized:false});
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(await freshDb.getAll('mainSyncOutbox')).toEqual(rows);
+ });
+});
+test('an unverified original intent is held without reading server or relabeling',async()=>{
+ await withFreshProtectedIntent(async({compare,freshDb,rows})=>{
+    const fetcher=jest.fn();
+    expect(await compare({fetcher})).toMatchObject({matches:false,reason:'original-intent-needs-review',writeAuthorized:false});
+    expect(fetcher).not.toHaveBeenCalled();expect(await freshDb.getAll('mainSyncOutbox')).toEqual(rows);
+ },{unverified:true});
+});
+test('a changed remote generation does not turn legacy original into a permitted new send',async()=>{
+ await withFreshProtectedIntent(async({compare,response,controlName,readTime,freshDb,rows})=>{
+    const fields={active:{stringValue:'g-fixture'},activeKind:{stringValue:'replace'},target:{stringValue:''},
+       operation:{stringValue:'op-fixture'},revision:{integerValue:'2'},kind:{stringValue:'replace'},phase:{stringValue:'idle'},
+       hash:{stringValue:'a'.repeat(64)},count:{integerValue:'1'},result:{stringValue:'committed'}};
+    const fetcher=jest.fn(async()=>response([{found:{name:controlName,fields,createTime:readTime,updateTime:readTime},readTime}]));
+    expect(await compare({fetcher})).toMatchObject({matches:false,reason:'server-generation-needs-review',writeAuthorized:false});
+    expect(fetcher).toHaveBeenCalledTimes(1);expect(await freshDb.getAll('mainSyncOutbox')).toEqual(rows);
+ });
+});
+test('an old native client row change during the read prevents a matching comparison from certifying stale content',async()=>{
+ await withFreshProtectedIntent(async({compare,missing,freshDb,key,rows})=>{
+    const fetcher=jest.fn(async()=>{
+       await new Promise((resolve,reject)=>{
+          const tx=freshDb.db.transaction(['mainSyncOutbox'],'readwrite');
+          const altered={...rows[0],originalEntry:{...rows[0].originalEntry,records:{fixture:{hoursWorked:99}}}};
+          tx.objectStore('mainSyncOutbox').put(altered);
+          tx.oncomplete=resolve;tx.onabort=reject;
+       });
+       return missing();
+    });
+    expect(await compare({fetcher})).toMatchObject({matches:false,reason:'original-intent-changed',writeAuthorized:false});
+    expect((await freshDb.get('mainSyncOutbox',key)).originalEntry.records.fixture.hoursWorked).toBe(99);
+ });
+});
+test('same-UID session replacement during server request leaves original intent intact',async()=>{
+ await withFreshProtectedIntent(async({compare,missing,freshAuth,freshDb,rows})=>{
+    expect(await compare({fetcher:async()=>{freshAuth.currentUser={...freshAuth.currentUser};return missing();}}))
+       .toMatchObject({matches:false,reason:'primary-fresh-context-changed',writeAuthorized:false});
+    expect(await freshDb.getAll('mainSyncOutbox')).toEqual(rows);
+ });
+});
+
+test('a receipt rewritten during fresh server comparison is not accepted even if the queued row is unchanged',async()=>{
+ await withFreshProtectedIntent(async({compare,missing,freshDb,rows})=>{
+    const receipt=await freshDb.get('settings',PRIMARY_CLOUD_COMMIT_RECEIPT_KEY);
+    const fetcher=jest.fn(async()=>{
+       await new Promise((resolve,reject)=>{
+          const tx=freshDb.db.transaction(['settings'],'readwrite');
+          tx.objectStore('settings').put({...receipt,counts:{...receipt.counts,attendance:999}});
+          tx.oncomplete=resolve;tx.onabort=reject;
+       });
+       return missing();
+    });
+    expect(await compare({fetcher})).toMatchObject({matches:false,reason:'local-binding-changed',writeAuthorized:false});
+    expect(await freshDb.getAll('mainSyncOutbox')).toEqual(rows);
+ });
+});
+test('unavailable fresh server response never silently permits the original queue row',async()=>{
+ await withFreshProtectedIntent(async({compare,freshDb,rows})=>{
+    expect(await compare({fetcher:async()=>({status:403,ok:false,redirected:false})}))
+       .toEqual({matches:false,reason:'primary-fresh-unavailable',writeAuthorized:false});
+    expect(await freshDb.getAll('mainSyncOutbox')).toEqual(rows);
+ });
+});
+
+test('fresh control evidence must be strictly newer than durable adoption with exact microsecond ordering',async()=>{
+ await withFreshProtectedIntent(async({compare,response,controlName,freshDb,rows})=>{
+    const receipt=await freshDb.get('settings',PRIMARY_CLOUD_COMMIT_RECEIPT_KEY);
+    const original=receipt.sourceProof.readTime;
+    const micro=Number(original.slice(-7,-1));expect(micro).toBeGreaterThan(0);expect(micro).toBeLessThan(999999);
+    const offset=delta=>original.slice(0,-7)+String(micro+delta).padStart(6,'0')+'Z';
+    for(const time of [offset(-1),original]){
+       expect(await compare({fetcher:async()=>response([{missing:controlName,readTime:time}])}))
+          .toEqual({matches:false,reason:'server-observation-not-newer',writeAuthorized:false});
+    }
+    const newer=offset(1);
+    expect(await compare({fetcher:async()=>response([{missing:controlName,readTime:newer}])}))
+       .toEqual({matches:true,reason:'original-generation-matches',readTime:newer,writeAuthorized:false});
+    expect(await freshDb.getAll('mainSyncOutbox')).toEqual(rows);
+ });
+});

@@ -14,6 +14,7 @@ import {readCloudOperationRecovery,readCloudOperationEpoch,isCloudOperationEpoch
 
 let instanceSerial=0;
 const verifiedAdmissions=new WeakSet();
+const admittedUsers=new WeakMap();
 const valid=value=>typeof value==='string'&&value.length>0;
 export function createPrimaryDeviceAdmission({readUser,authService=FirebaseService}={}){
     const instance=++instanceSerial;
@@ -52,6 +53,7 @@ export function createPrimaryDeviceAdmission({readUser,authService=FirebaseServi
             if(!verify(hold))return null;
             const token=Object.freeze({identity});
             captures.set(token,hold);
+            admittedUsers.set(token,user);
             return token;
         }catch(_){return null;}
     }
@@ -65,5 +67,12 @@ export function createPrimaryDeviceAdmission({readUser,authService=FirebaseServi
 // the local session admission only, never the remote generation or a permit.
 export function ownsPrimaryDeviceAdmissionToken(admission,token){
     try{return !!admission&&verifiedAdmissions.has(admission)&&admission.isCurrent(token)===true;}
+    catch(_){return false;}
+}
+
+// Compare against the actual user object captured by the admission. A
+// caller presenting a different object with the same UID is not equivalent.
+export function isPrimaryDeviceAdmissionUser(admission,token,user){
+    try{return !!user&&ownsPrimaryDeviceAdmissionToken(admission,token)&&admittedUsers.get(token)===user;}
     catch(_){return false;}
 }
