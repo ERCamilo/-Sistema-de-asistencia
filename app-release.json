@@ -11,6 +11,14 @@
       ]
     },
     {
+      "version": "1.7.263",
+      "date": "2026-12-31",
+      "title": "Envíos de nómina interrumpidos más seguros",
+      "items": [
+        "Si la sincronización se pausa entre enviar los datos de empleados y publicar el cierre de nómina, SA conserva el paquete pendiente completo. No muestra éxito ni elimina el envío antes de confirmar ambas partes. Si la pausa ya terminó, reintenta automáticamente sin consumir un intento de error."
+      ]
+    },
+    {
       "version": "1.7.262",
       "date": "2026-12-31",
       "title": "Protección al reemplazar o borrar datos principales",
@@ -911,16 +919,6 @@
         "Activa la asociación NFC desde Pruebas y abre el lector en el editor de cada empleado.",
         "Elige el webhook de Test, Producción o uno personalizado para consultar y registrar tarjetas.",
         "Revisa empleado, UID y destino antes de guardar; los registros requieren confirmación del webhook y conservan la solicitud al reintentar."
-      ]
-    },
-    {
-      "version": "1.7.116",
-      "date": "2026-10-27",
-      "title": "Retoma tus audios pendientes",
-      "items": [
-        "Consulta el estado y el error de cada envío desde Voz → Grabaciones, y reintenta uno o todos los pendientes.",
-        "Los envíos solicitados sin conexión se retoman en la misma cuenta y obra; los resultados conservan tus ediciones para revisión.",
-        "Los reintentos conservan el identificador de la grabación y evitan envíos simultáneos, también entre pestañas."
       ]
     }
   ]
