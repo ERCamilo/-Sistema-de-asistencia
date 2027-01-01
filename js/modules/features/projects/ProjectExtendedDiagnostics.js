@@ -1,3 +1,4 @@
+import { indexPayrollBatchClosures, payrollOwner, reviewPayrollPayments } from './PayrollPaymentReview.js';
 /** Read-only diagnostics. Financial snapshots and embedded plans are never rewritten. */
 import { recoveredClosureSources } from './ProjectFinancialRecovery.js';
 import { isPayrollAdjustmentInstallmentPlan } from '../payroll/PayrollAdjustmentInstallmentPlan.js';
@@ -10,6 +11,7 @@ export function diagnoseExtendedProjectData(data = {}, projects = []) {
     const employeeIds = new Set(employees.map(employee => id(employee.id)).filter(Boolean));
     const issues = [];
     const recovered = recoveredClosureSources(data.payrollClosures);
+    const batches = reviewPayrollPayments(employees, known, indexPayrollBatchClosures(data.payrollClosures, recovered));
     const closures = new Map(list(data.payrollClosures).map(closure => [id(closure.id), closure]));
     const ownershipReason = record => !id(record.projectId) ? 'Sin obra asignada'
         : !known.has(id(record.projectId)) ? 'La obra de origen no está disponible' : '';
@@ -42,11 +44,25 @@ export function diagnoseExtendedProjectData(data = {}, projects = []) {
                 if (!reason && id(plan.projectId) !== id(employee.projectId)) reason = 'La obra del plan no coincide con la del empleado';
                 if (id(plan.employeeId) && id(plan.employeeId) !== id(employee.id)) reason = 'El empleado del plan no coincide con su registro';
                 const historicalReasons = new Set();
+                const disputed = [];
                 for (const movement of list(plan.history)) {
                     if (movement.source !== 'payroll' && !id(movement.payrollClosureId)) continue;
                     const closure = closures.get(id(movement.payrollClosureId));
                     if (!id(movement.payrollClosureId)) historicalReasons.add('Un movimiento de nómina no identifica su cierre');
                     else if (!closure) historicalReasons.add('Un cierre del historial no está disponible localmente; comprueba la sincronización o el respaldo');
+                    else if (closure.status === 'voided' && !movement.voided && !movement.voidedAt
+                        && movement.action === 'applied') {
+                        const details = kind === 'deductions' ? 'deductionDetails' : 'bonusDetails';
+                        const matches = list(closure.rows).filter(r => id(employee.id) && id(r.employeeId) === id(employee.id))
+                            .flatMap(r => list(r[details])).filter(d => id(plan.id) && id(d.planId) === id(plan.id)
+                                && id(movement.sequence) && id(d.sequence) === id(movement.sequence));
+                        disputed.push({
+                            period: [closure.periodStart, closure.periodEnd].filter(Boolean).join(' — '),
+                            amount: id(movement.amount),
+                            recorded: matches.length === 1 ? id(matches[0].amount) : ''
+                        });
+                        historicalReasons.add('Hay una cuota aplicada en un cierre anulado');
+                    }
                     else if (id(closure.projectId) !== id(plan.projectId)) historicalReasons.add('La obra de un cierre del historial no coincide con la del plan');
                 }
                 const ownershipProblem = Boolean(reason);
@@ -58,7 +74,8 @@ export function diagnoseExtendedProjectData(data = {}, projects = []) {
                     issues[issues.length - 1].planSelection = { employeeId: id(employee.id), kind, planId: id(plan.id) };
                     // Solo historial (p. ej. un cierre que llega sincronizando): se
                     // informa, pero no es una asignación pendiente.
-                    if (!ownershipProblem) issues[issues.length - 1].informational = true;
+                    if (disputed.length) issues[issues.length - 1].disputed = disputed;
+                    if (!ownershipProblem && !disputed.length) issues[issues.length - 1].informational = true;
                 }
             }
         }
@@ -67,12 +84,25 @@ export function diagnoseExtendedProjectData(data = {}, projects = []) {
     for (const employee of employees) {
         for (const loan of list(employee.loans)) {
             for (const [index, payment] of list(loan.payments).entries()) {
-                if (payment.source !== 'payroll' && !payment.payrollProjectId && !payment.payrollBatchId) continue;
-                const projectId = id(payment.payrollProjectId || payment.payrollBatchSnapshot?.projectId);
-                if (!known.has(projectId)) add('payments', id(employee.id) + ':' + id(loan.id) + ':' + (payment.id || index),
+                const batch = batches.forPayment(employee.id, loan.id, payment.id);
+                if (payment.source !== 'payroll' && !payment.payrollProjectId && !payment.payrollBatchId
+                    && !payment.payrollClosureId && !payment.payrollBatchSnapshot && !batch) continue;
+                const projectId = payrollOwner(payment);
+                if (known.has(projectId)) continue;
+                add('payments', id(employee.id) + ':' + id(loan.id) + ':' + (payment.id || index),
                     [employee.number, employee.name, payment.date || 'Pago de préstamo'].filter(Boolean).join(' · '),
                     projectId ? 'La obra original del pago no está disponible' : 'El pago de nómina no identifica su obra',
                     projectId);
+                const issue = issues[issues.length - 1];
+                if (batch) {
+                    const {closureId, ...summary} = batch;
+                    issue.batchReview = summary;
+                    issue.paymentClosureMissing = !closureId;
+                }
+                issue.paymentEmployeeId = id(employee.id);
+                issue.paymentAmount = id(payment.amount);
+                issue.paymentPeriod = [payment.payrollPeriodStart, payment.payrollPeriodEnd].filter(Boolean).join(' — ');
+                if (!batch) issue.paymentClosureMissing = !closures.has(id(payment.payrollClosureId));
             }
         }
     }

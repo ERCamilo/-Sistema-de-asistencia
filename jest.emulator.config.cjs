@@ -19,6 +19,7 @@ const extraModules = process.env.SA_EMULATOR_NODE_MODULES
 module.exports = {
     rootDir: __dirname,
     testEnvironment: 'node',
+    setupFiles: ['<rootDir>/js/tests/emulator/setup-node-browser-exports.cjs'],
     transform: { '^.+\\.js$': 'babel-jest' },
     moduleNameMapper: {
         '(^|/)data/firebase\\.js$': '<rootDir>/js/tests/emulator/firebase-emulator-shim.js'

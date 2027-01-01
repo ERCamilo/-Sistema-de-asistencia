@@ -1,6 +1,16 @@
 {
-  "version": "1.7.261",
+  "version": "1.7.270",
   "changelog": [
+    {
+      "version": "1.7.270",
+      "date": "2027-01-01",
+      "title": "Recuperación financiera con obra e importes históricos verificables",
+      "items": [
+        "La recuperación respeta la obra histórica de los préstamos y abonos y conserva el origen de los movimientos, incluso en lotes compactos.",
+        "Comprueba importes individuales, cierres, períodos y referencias antes de recuperar. Si existen contradicciones, mantiene los datos y los pendientes intactos.",
+        "Conserva las consolidaciones separadas, rechaza huellas estructuradas inconsistentes y mantiene la compatibilidad con registros antiguos."
+      ]
+    },
     {
       "version": "1.7.261",
       "date": "2026-12-31",
@@ -913,16 +923,6 @@
         "Prueba la pantalla nueva de Caja chica desde Ajustes → Pruebas: saldo y botón de foto arriba, gastos en tarjetas con su estado y el editor de la factura junto a la foto.",
         "Marca tú mismo dónde está cada dato en la foto, y descarga o comparte la foto de la factura.",
         "Las fotos tomadas con la cámara llegan al lector de facturas con su tipo de archivo correcto, para que lea mejor."
-      ]
-    },
-    {
-      "version": "1.7.120",
-      "date": "2026-10-30",
-      "title": "Actualizaciones con progreso visible",
-      "items": [
-        "Sigue la descarga y la instalación con animaciones y un conteo cuando está disponible.",
-        "Al abrir la versión nueva, una confirmación animada te devuelve a tu trabajo.",
-        "Los reintentos y la reparación conservan tus datos, fotos y comprobantes."
       ]
     }
   ]
