@@ -1,3 +1,4 @@
+import {PRIMARY_GENERATION_INTENT_KIND,isProtectedPrimaryIntent,isKnownPrimaryOriginalKind} from './PrimaryGenerationIntentKind.js';
 import {readCloudOperationRecovery,isCloudOperationEpochStale,cloudOperationEpochForPage,legacyDeleteStorageBase} from './CloudOperationRecovery.js';
 import {isLocalWipeGenerationStale,localStorageKeyForRevision} from './CrossTabDatasetGuard.js';
 import {
@@ -135,8 +136,8 @@ async function _coalesce(stamp, kind, buildEntry, selectStale) {
     const admitted=()=>!readCloudOperationRecovery(stamp.ownerUid)&&!isCloudOperationEpochStale(stamp.ownerUid);
     if(!admitted())throw new Error('La nube está en recuperación o cambió el conjunto de datos');
     return await indexedDBService.coalesceMainQueue(kind, (rows, current, last) => {
-        const all = rows.filter(entry => belongsToDataset(entry, stamp));
-        const currentOwned = current.filter(entry => belongsToDataset(entry, stamp));
+        const all = rows.filter(entry => belongsToDataset(entry, stamp) && !isProtectedPrimaryIntent(entry));
+        const currentOwned = current.filter(entry => belongsToDataset(entry, stamp) && !isProtectedPrimaryIntent(entry));
         const stale = selectStale(all, currentOwned, currentOwned.includes(last) ? last : undefined);
         return stale === null ? null : {entry:buildEntry(), remove:stale};
     }, () => generation === _enqueueGeneration&&admitted());
@@ -151,6 +152,7 @@ async function _coalesce(stamp, kind, buildEntry, selectStale) {
  *   diferir esta entrada (dejarla pending sin tocarla ni contarla como fallo).
  */
 function _resolveCloudCall(entry, guards, canContinue) {
+    if (isProtectedPrimaryIntent(entry)) return null;
     if (entry.kind === 'mirror') {
         const localTs = entry.snapshot?.settings?.localUpdatedAt || 0;
         // Diferir, NO es un fallo: la nube ya tiene algo más nuevo que este
@@ -223,6 +225,11 @@ export const MAX_DAILY_BATCH = 20;
  * otras entradas de la cola (p.ej. un empleado que debe subir antes que su
  * asistencia). Sin guard de lote ⇒ grupo vacío (camino de a una).
  */
+function validProtectedDailyDate(dateKey){
+    if(typeof dateKey!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)||dateKey.startsWith('0000'))return false;
+    const date=new Date(dateKey+'T00:00:00Z');
+    return Number.isFinite(date.getTime())&&date.toISOString().slice(0,10)===dateKey;
+}
 function _dailyBatchAt(pending, start, guards) {
     if (typeof guards.saveDailyBatch !== 'function') return [];
     const group = [];
@@ -230,7 +237,7 @@ function _dailyBatchAt(pending, start, guards) {
     for (let i = start; i < pending.length && group.length < MAX_DAILY_BATCH; i++) {
         const entry = pending[i];
         if (entry?.retryAt > Date.now()) break;
-        if (!entry || entry.kind !== 'daily' || !entry.dateKey || dates.has(entry.dateKey)) break;
+        if (!entry || isProtectedPrimaryIntent(entry) || entry.kind !== 'daily' || !entry.dateKey || dates.has(entry.dateKey)) break;
         dates.add(entry.dateKey);
         group.push(entry);
     }
@@ -515,7 +522,7 @@ export const MainSyncStore = {
                     && canDrainOwner() && !readCloudOperationRecovery(ownerStamp().ownerUid) && !isCloudOperationEpochStale(ownerStamp().ownerUid) && guards.hasSession() && !guards.isPaused() && !guards.isApplyingRemote();
                 const all = await _getAll();
                 const pending = all
-                    .filter(e => e && e.status === 'pending')
+                    .filter(e => e && e.status === 'pending' && !isProtectedPrimaryIntent(e))
                     .sort((a, b) => (a.key || 0) - (b.key || 0));
 
                 // Subida agrupada: fechas de asistencia consecutivas en la cola
@@ -549,7 +556,12 @@ export const MainSyncStore = {
                         if (retryOneByOneUntil < index) {
                             for (const e of group) {
                                 if (!canContinue()) return false;
-                                try { await indexedDBService.delete(OUTBOX,e.key); }
+                                try {
+                                    if(await indexedDBService.delete(OUTBOX,e.key)===false){
+                                        if(canContinue())scheduleRetry(Date.now()+5000,guards,generationAtStart);
+                                        return false;
+                                    }
+                                }
                                 catch (error) {
                                     if (canContinue()) {
                                         guards.onCloudResult(false,error,e);
@@ -580,7 +592,7 @@ export const MainSyncStore = {
                         if (!canContinue()) break;
                         if (entry.kind === 'payrollClosureBundle' && entry.revision) {
                             const removed = await indexedDBService.atomicMutate(OUTBOX, entry.key, current => {
-                                const same = canContinue() && current?.revision === entry.revision
+                                const same = canContinue() && !isProtectedPrimaryIntent(current) && current?.revision === entry.revision
                                     && current.ownerUid === entry.ownerUid;
                                 return {write:false, remove:same, value:same};
                             });
@@ -589,7 +601,10 @@ export const MainSyncStore = {
                                 break;
                             }
                         } else {
-                            await indexedDBService.delete(OUTBOX,entry.key);
+                            if(await indexedDBService.delete(OUTBOX,entry.key)===false){
+                                if(canContinue())scheduleRetry(Date.now()+5000,guards,generationAtStart);
+                                break;
+                            }
                             if (!canContinue()) break;
                         }
                         // El 3er argumento (entry) es sólo CONTEXTO para que el caller
@@ -613,7 +628,7 @@ export const MainSyncStore = {
                             next.retryAt = next.status === 'pending'
                                 ? Date.now() + retryDelays[next.attempts - 1] : 0;
                             const saved = await indexedDBService.atomicMutate(OUTBOX, entry.key, current => {
-                                if (!canContinue() || !current || current.status !== 'pending' ||
+                                if (!canContinue() || !current || isProtectedPrimaryIntent(current) || current.status !== 'pending' ||
                                     current.ownerUid !== entry.ownerUid || current.ts !== entry.ts || current.revision !== entry.revision) {
                                     return {write:false, value:null};
                                 }
@@ -660,11 +675,23 @@ export const MainSyncStore = {
      */
     async getUnconfirmedDailyDateKeys() {
         // Una fecha sin dueño verificable tampoco se puede descartar.
-        const all = (await _readMatching('kind', ['daily'])).filter(e => !e?.ownerUid || belongsToDataset(e));
-        return new Set(
-            all.filter(e => e && e.kind === 'daily' && (e.status === 'pending' || e.status === 'dead'))
-               .map(e => e.dateKey)
-        );
+        const all = (await _readMatching('kind', ['daily', PRIMARY_GENERATION_INTENT_KIND])).filter(e => !e?.ownerUid || belongsToDataset(e));
+        const dates = new Set();
+        for (const entry of all) {
+            if (!entry || !['pending','dead'].includes(entry.status)) continue;
+            const protectedRow=isProtectedPrimaryIntent(entry);
+            let source=entry;
+            if (entry.kind===PRIMARY_GENERATION_INTENT_KIND) {
+                if (!isKnownPrimaryOriginalKind(entry.originalKind)||entry.originalEntry?.kind!==entry.originalKind)
+                    throw Error('No se puede verificar la fecha de una operación protegida');
+                source=entry.originalEntry;
+            }
+            if(source.kind!=='daily')continue;
+            if(protectedRow&&!validProtectedDailyDate(source.dateKey))
+                throw Error('No se puede verificar la fecha de una operación protegida');
+            dates.add(source.dateKey);
+        }
+        return dates;
     },
 
     /**
@@ -701,13 +728,13 @@ export const MainSyncStore = {
         const all = await _getAll();
         let revived = 0;
         for (const e of all) {
-            if (!e || e.status !== 'dead') continue;
+            if (!e || e.status !== 'dead' || isProtectedPrimaryIntent(e)) continue;
             try {
                 const reset = {status:'pending', attempts:0, lastError:null, retryAt:0};
                 if (e.ownerUid) {
                     const saved = await indexedDBService.atomicMutate(OUTBOX, e.key, current => {
                         if (generation !== _purgeGeneration || !canDrainOwner() ||
-                            current?.status !== 'dead' || current.ownerUid !== e.ownerUid || current.ts !== e.ts || current.revision !== e.revision) {
+                            isProtectedPrimaryIntent(current) || current?.status !== 'dead' || current.ownerUid !== e.ownerUid || current.ts !== e.ts || current.revision !== e.revision) {
                             return {write:false, value:null};
                         }
                         return {write:true, value:{...current, ...reset}};

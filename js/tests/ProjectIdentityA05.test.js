@@ -340,7 +340,8 @@ describe('A0.5 ProjectIdentity — flag OFF parity + offline + registry + adopti
         expect(bBefore).toBeNull();
         // Simulate wipeAllLocalTraces effect: clear LS pointers that are in LOCAL_TRACE_KEYS
         const { wipeAllLocalTraces } = await import('actual/services/LocalWipeService.js');
-        await wipeAllLocalTraces();
+        const result=await wipeAllLocalTraces({verifyNoProtectedIntents:async()=>(await svc.getAll('mainSyncOutbox')).length===0,clearIndexedDB:()=>svc.clearAll({explicitLocalWipe:true})});
+        expect(result.ok).toBe(true);
         expect(localStorage.getItem(DEFAULT_PROJECT_LS_KEY)).toBeNull();
         expect(localStorage.getItem(ACTIVE_PROJECT_LS_KEY)).toBeNull();
         expect(localStorage.getItem('migration.projectAdoption.v1')).toBeNull();
@@ -443,7 +444,13 @@ describe('A0.5 ProjectIdentity — flag OFF parity + offline + registry + adopti
         expect(await ProjectRegistry.resolveCanonicalAlias('uid-A', 'PRJ-OLD1')).toBe('PRJ-CANON-A');
         // 2) wipe
         const { wipeAllLocalTraces } = await import('actual/services/LocalWipeService.js');
-        await wipeAllLocalTraces();
+        // This test models a completed wipe, not an unconfirmed mock clear.
+        const {svc}=makeHarness(DB_PREFIX+'wipe-cache-confirmed');
+        await svc.init();
+        try {
+            const result=await wipeAllLocalTraces({verifyNoProtectedIntents:async()=>(await svc.getAll('mainSyncOutbox')).length===0,clearIndexedDB:()=>svc.clearAll({explicitLocalWipe:true})});
+            expect(result.ok).toBe(true);
+        }finally{svc.db.close();}
         // 3) prefix keys gone, unrelated stays
         expect(localStorage.getItem('asistencia_canonical_uid-A')).toBeNull();
         expect(localStorage.getItem('asistencia_alias_uid-A_PRJ-OLD1')).toBeNull();
