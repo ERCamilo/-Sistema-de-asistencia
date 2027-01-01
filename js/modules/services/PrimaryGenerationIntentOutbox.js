@@ -8,6 +8,13 @@ import {indexedDBService} from './IndexedDBService.js';
 import {ownsPrimaryDeviceAdmissionToken} from './PrimaryDeviceAdmission.js';
 import {isDurablePrimaryGenerationBindingCurrent} from './PrimaryDurableGenerationBinding.js';
 import {PRIMARY_GENERATION_INTENT_KIND,isKnownPrimaryOriginalKind} from './PrimaryGenerationIntentKind.js';
+// Only the actual capture can mint this capability, and only while its
+// own append is in flight with the original admission still current.
+// The storage boundary can ask but not manufacture an admission.
+const admittedRows=new WeakMap();
+export function isAdmittedPrimaryIntentAppend(row){
+    try{return admittedRows.get(row)?.()===true;}catch(_){return false;}
+}
 const fail=code=>Object.assign(Error('Primary generation intent: '+code),{code});
 const own=(o,k)=>Object.prototype.hasOwnProperty.call(o,k);
 const validId=x=>typeof x==='string'&&/^intent-[A-Za-z0-9_-]{1,96}$/.test(x);
@@ -83,7 +90,9 @@ export function createPrimaryGenerationIntentOutbox({service=indexedDBService,ad
         const handle=Object.freeze({stamp});
         const row=Object.freeze({kind:PRIMARY_GENERATION_INTENT_KIND,ownerUid:identity.ownerUid,
             status:'pending',ts:originalEntry.ts,originalKind:originalEntry.kind,originalEntry,primaryIntent:stamp});
-        handles.set(handle,{token,row,busy:false,used:false});
+        const captured={token,row,busy:false,used:false};
+        admittedRows.set(row,()=>captured.busy&&!captured.used&&current(token));
+        handles.set(handle,captured);
         return handle;
     }
     async function append(handle){

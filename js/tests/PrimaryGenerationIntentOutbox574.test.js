@@ -36,6 +36,12 @@ afterEach(()=>{
  jest.restoreAllMocks();MainSyncStore.bumpGeneration();db.db.close();peer.db.close();
  auth.currentUser=null;clearLocalOwnership();localStorage.clear();
 });
+function rawFixturePut(row){
+ return new Promise((resolve,reject)=>{
+   const tx=db.db.transaction([OUTBOX],'readwrite'),request=tx.objectStore(OUTBOX).put(row);
+   tx.oncomplete=()=>resolve(request.result);tx.onabort=()=>reject(tx.error||Error('fixture abort'));
+ });
+}
 function captured(entry=body(),intentId='intent-example',binding){
  return queue.capture({token,entry,intentId,binding});
 }
@@ -92,7 +98,7 @@ test('legacy flush sends only ordinary work, keeps protected pending visible, an
  expect(await db.getAll(OUTBOX)).toEqual([expect.objectContaining({kind:PRIMARY_GENERATION_INTENT_KIND,primaryIntent:{...captured(body(),'intent-temp').stamp,intentId:'intent-protected'}})]);
 });
 test('a protected ordinary-kind lookalike is neither coalesced, sent, nor discarded',async()=>{
- await db.update(OUTBOX,{ownerUid:owner,kind:'daily',dateKey:date,records:{fixture:{hoursWorked:4}},status:'pending',ts:1,primaryIntent:{malformed:true}});
+ await rawFixturePut({ownerUid:owner,kind:'daily',dateKey:date,records:{fixture:{hoursWorked:4}},status:'pending',ts:1,primaryIntent:{malformed:true}});
  await MainSyncStore.enqueueDaily(date,{fixture:{hoursWorked:6}},null);
  let rows=await db.getAll(OUTBOX);
  expect(rows.filter(r=>r.primaryIntent)).toHaveLength(1);
@@ -114,7 +120,7 @@ test('the shared outbox clear and explicit generic all-store clear cannot silent
  expect(await db.getAll(OUTBOX)).toEqual(before);
 });
 test('malformed protected attendance date must not authorize tombstone cleanup',async()=>{
- await db.update(OUTBOX,{ownerUid:owner,kind:PRIMARY_GENERATION_INTENT_KIND,originalKind:'daily',originalEntry:{kind:'daily'},status:'pending',ts:1,primaryIntent:{}});
+ await rawFixturePut({ownerUid:owner,kind:PRIMARY_GENERATION_INTENT_KIND,originalKind:'daily',originalEntry:{kind:'daily'},status:'pending',ts:1,primaryIntent:{}});
  await expect(MainSyncStore.getUnconfirmedDailyDateKeys()).rejects.toThrow();
  expect((await db.getAll(OUTBOX))).toHaveLength(1);
 });
@@ -127,7 +133,7 @@ test('concurrent reuse of one intent ID for distinct payloads commits exactly on
  expect((await db.getAll(OUTBOX))).toHaveLength(1);
 });
 test('protected dead rows do not get revived by legacy retry',async()=>{
- await db.update(OUTBOX,{kind:PRIMARY_GENERATION_INTENT_KIND,ownerUid:owner,status:'dead',ts:1,primaryIntent:{fixture:true}});
+ await rawFixturePut({kind:PRIMARY_GENERATION_INTENT_KIND,ownerUid:owner,status:'dead',ts:1,primaryIntent:{fixture:true}});
  const before=await db.getAll(OUTBOX);
  expect(await MainSyncStore.requeueDeadEntries()).toBe(0);
  expect(await db.getAll(OUTBOX)).toEqual(before);
@@ -149,7 +155,7 @@ test('an impossible protected daily date refuses to certify cleanup',async()=>{
 test('legacy bundle ACK cannot remove a row marked protected while the submission was in flight',async()=>{
  const key=await db.update(OUTBOX,{kind:'payrollClosureBundle',ownerUid:owner,revision:'fictional-bundle',schemaVersion:4,employees:[],status:'pending',ts:1,closureId:'fictional',closure:{id:'fictional'}});
  const g=guards();
- g.savePayrollClosure.mockImplementation(async()=>{const row=await db.get(OUTBOX,key);await db.update(OUTBOX,{...row,primaryIntent:{fixture:true}});return true;});
+ g.savePayrollClosure.mockImplementation(async()=>{const row=await db.get(OUTBOX,key);await rawFixturePut({...row,primaryIntent:{fixture:true}});return true;});
  await MainSyncStore.flush(g);
  expect(await db.get(OUTBOX,key)).toMatchObject({primaryIntent:{fixture:true}});
  expect(g.onCloudResult).not.toHaveBeenCalledWith(true,null,expect.anything());
@@ -157,7 +163,7 @@ test('legacy bundle ACK cannot remove a row marked protected while the submissio
 test('ordinary daily ACK refused by storage cannot report success for a now protected row',async()=>{
  const key=await db.update(OUTBOX,{...body(),ownerUid:owner});
  const g=guards();
- g.saveDaily.mockImplementation(async()=>{const row=await db.get(OUTBOX,key);await db.update(OUTBOX,{...row,primaryIntent:{fixture:true}});return true;});
+ g.saveDaily.mockImplementation(async()=>{const row=await db.get(OUTBOX,key);await rawFixturePut({...row,primaryIntent:{fixture:true}});return true;});
  await MainSyncStore.flush(g);
  expect(await db.get(OUTBOX,key)).toMatchObject({primaryIntent:{fixture:true}});
  expect(g.onCloudResult).not.toHaveBeenCalledWith(true,null,expect.anything());
@@ -180,7 +186,7 @@ test('explicit wipe refuses protected rows before touching independent storage',
 test('protected row appearing during failed legacy submission is neither retired nor reclassified',async()=>{
  const key=await db.update(OUTBOX,{...body(),ownerUid:owner});
  const g=guards();g.saveDaily.mockImplementation(async()=>{
-   const row=await db.get(OUTBOX,key);await db.update(OUTBOX,{...row,primaryIntent:{fixture:true}});throw Error('fictional temporary failure');
+   const row=await db.get(OUTBOX,key);await rawFixturePut({...row,primaryIntent:{fixture:true}});throw Error('fictional temporary failure');
  });
  await MainSyncStore.flush(g);
  expect(await db.get(OUTBOX,key)).toMatchObject({...body(),primaryIntent:{fixture:true}});

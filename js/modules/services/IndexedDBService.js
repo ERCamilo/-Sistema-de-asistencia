@@ -1,4 +1,4 @@
-import {isProtectedPrimaryIntent} from './PrimaryGenerationIntentKind.js';
+import {PRIMARY_GENERATION_INTENT_KIND,isProtectedPrimaryIntent} from './PrimaryGenerationIntentKind.js';
 import {assertLocalWipeCurrent, assertLocalWipeTransaction, decodeLocalFallback, localStorageKeyForRevision} from './CrossTabDatasetGuard.js';
 import { SA_AUDIT_STORE, pendingSaAudit, buildSaAuditEvent, completeSaAudit } from '../features/audit/SaMutationAudit.js';
 import { generateUUID } from '../utils/Helpers.js';
@@ -47,6 +47,38 @@ function discardableMainQueueRow(row){
     return !!row && !isProtectedPrimaryIntent(row) && ['mirror','daily','entities','settings','delete'].includes(row.kind)
         && ['pending','dead'].includes(row.status) && row.source!=='ownership-repair'
         && !(row.kind==='delete'&&(row.deletedAt!=null||row.mergedIntoId));
+}
+
+function protectedQueueWriteError(){
+    return Object.assign(new Error('La operación protegida debe revisarse antes de modificarla'),{code:'primary-intent-write-protected'});
+}
+
+// Use a read inside the caller's own readwrite transaction. A separate
+// preflight would let another connection replace a row between read and put.
+function putOrdinaryMainQueueRow(store,row,abort,onPut=()=>{}){
+    try{
+        if(isProtectedPrimaryIntent(row))throw protectedQueueWriteError();
+        const put=()=>{try{onPut(store.put(row));}catch(error){abort(error);}};
+        if(row.key===undefined){put();return;}
+        const read=store.get(row.key);
+        read.onsuccess=()=>{
+            if(isProtectedPrimaryIntent(read.result)){abort(protectedQueueWriteError());return;}
+            put();
+        };
+    }catch(error){abort(error);}
+}
+
+// Explicit and generated auto-increment keys must be written in input
+// order. Do not schedule unkeyed puts ahead of a prior keyed read/put.
+function putOrdinaryMainQueueRows(store,rows,abort){
+    let index=0;
+    const next=()=>{
+        if(index===rows.length)return;
+        putOrdinaryMainQueueRow(store,rows[index++],abort,request=>{
+            request.onsuccess=next;
+        });
+    };
+    next();
 }
 
 function isSaveStateOwnedStore(storeName) {
@@ -441,6 +473,16 @@ export class IndexedDBService {
             this._watchPrimaryWriteTransaction(transaction,[storeName]);
             assertLocalWipeTransaction(transaction);
             const store = transaction.objectStore(storeName);
+            if(storeName==='mainSyncOutbox'){
+                let failure,result;
+                const abort=error=>{failure=error;try{transaction.abort();}catch(_){reject(error);}};
+                transaction.onabort=()=>reject(failure||transaction.error||Error('Outbox transaction aborted'));
+                transaction.oncomplete=()=>resolve(result);
+                putOrdinaryMainQueueRow(store,this._serializeForIDB(data),abort,request=>{
+                    request.onsuccess=()=>{result=request.result;};
+                });
+                return;
+            }
             const request = store.put(this._serializeForIDB(data));
             // #511: el put puede tener éxito y la transacción abortar después.
             // La cola retira la versión anterior solo tras confirmar el commit.
@@ -511,6 +553,8 @@ export class IndexedDBService {
 
     // La baja necesita leer la versión previa dentro del mismo bloqueo de escritura.
     async commitPettyCash(storeName, entry, mirror, valid) {
+        if(!['pettyCashProjects','pettyCashPeriods','pettyCashMovements'].includes(storeName))
+            throw new TypeError('Unsupported cash collection');
         const task = this._serializeForIDB(entry);
         const replica = this._serializeForIDB(mirror);
         await this.init();
@@ -595,13 +639,22 @@ export class IndexedDBService {
             assertLocalWipeCurrent();
             const transaction = this.db.transaction(storeNames, 'readwrite');
             assertLocalWipeTransaction(transaction);
+            let failure;
+            const abort=error=>{failure ||= error;try{transaction.abort();}catch(_){reject(failure);}};
             transaction.oncomplete = () => resolve(true);
             transaction.onerror = () => reject(
-                transaction.error || new Error('Atomic IndexedDB update failed')
+                failure || transaction.error || new Error('Atomic IndexedDB update failed')
             );
             transaction.onabort = transaction.onerror;
-            entries.forEach(entry => transaction.objectStore(entry.storeName)
-                .put(this._serializeForIDB(entry.data)));
+            try{
+                const queueRows=[];
+                for(const entry of entries){
+                    const row=this._serializeForIDB(entry.data);
+                    if(entry.storeName==='mainSyncOutbox')queueRows.push(row);
+                    else transaction.objectStore(entry.storeName).put(row);
+                }
+                if(queueRows.length)putOrdinaryMainQueueRows(transaction.objectStore('mainSyncOutbox'),queueRows,abort);
+            }catch(error){abort(error);}
         });
         });
     }
@@ -868,8 +921,9 @@ export class IndexedDBService {
             const transaction = this.db.transaction(stores, 'readwrite');
             assertLocalWipeTransaction(transaction);
             const store = transaction.objectStore(storeName);
-            let count = 0;
-            transaction.onabort = () => reject(transaction.error || new Error('Guardado cancelado'));
+            let count = 0,failure;
+            const abort=error=>{failure=error;try{transaction.abort();}catch(_){reject(error);}};
+            transaction.onabort = () => reject(failure || transaction.error || new Error('Guardado cancelado'));
             transaction.oncomplete = () => {
                 if (queue) intent.committed = true;
                 if (intent?.loan) intent.loan.committed = true;
@@ -885,6 +939,11 @@ export class IndexedDBService {
                 // El último valor local y la tarea salen de la misma copia serializada.
                 // Las lecturas y los put comparten transacción para excluir otra pestaña.
                 const write = (target, rows, plan) => {
+                    if(target.name==='mainSyncOutbox'){
+                        if(plan)throw Error('No se admite una cola como registro de origen');
+                        putOrdinaryMainQueueRows(target,rows.map(row=>this._serializeForIDB(row)),abort);
+                        return;
+                    }
                     const byKey = new Map();
                     for (const record of rows) {
                         const row = this._serializeForIDB(record);
@@ -913,6 +972,7 @@ export class IndexedDBService {
                     if (!plan) return;
                     const outbox = transaction.objectStore('mainSyncOutbox');
                     for (const entry of plan.entries) {
+                        if(isProtectedPrimaryIntent(entry))throw protectedQueueWriteError();
                         if (entry.kind === 'daily') {
                             const payload = {};
                             for (const key of Object.keys(entry.records)) {
@@ -938,8 +998,7 @@ export class IndexedDBService {
                 count = records.length;
                 if (intent?.loan) write(transaction.objectStore('employees'), intent.employees, intent.loan);
             } catch (error) {
-                transaction.abort();
-                reject(error);
+                abort(failure||error);
             }
         });
         });
@@ -957,14 +1016,25 @@ export class IndexedDBService {
             const transaction = this.db.transaction([storeName], 'readwrite');
             assertLocalWipeTransaction(transaction);
             const store = transaction.objectStore(storeName);
+            let failure;
             transaction.oncomplete = () => resolve(keys.length);
             transaction.onerror = () => reject(
                 transaction.error || new Error(`Batch delete failed for ${storeName}`)
             );
             transaction.onabort = () => reject(
-                transaction.error || new Error(`Batch delete aborted for ${storeName}`)
+                failure || transaction.error || new Error(`Batch delete aborted for ${storeName}`)
             );
-            keys.forEach(key => store.delete(key));
+            if(storeName==='mainSyncOutbox'){
+                for(const key of keys){
+                    const read=store.get(key);
+                    read.onsuccess=()=>{
+                        if(isProtectedPrimaryIntent(read.result)){
+                            failure=protectedQueueWriteError();transaction.abort();return;
+                        }
+                        store.delete(key);
+                    };
+                }
+            }else keys.forEach(key => store.delete(key));
         });
         });
     }
@@ -1001,14 +1071,19 @@ export class IndexedDBService {
 
             request.onsuccess = () => {
                 try {
+                    const protectedOriginal=storeName==='mainSyncOutbox'&&isProtectedPrimaryIntent(request.result);
                     result = mutator(request.result);
                     if (!result || typeof result.write !== 'boolean' || !('value' in result)) {
                         throw new TypeError('atomicMutate mutator must return { write, value }');
                     }
+                    if(protectedOriginal&&(result.remove===true||result.write))throw protectedQueueWriteError();
                     if (result.remove === true && !result.write) {
                         store.delete(key);
                     } else if (result.write) {
-                        store.put(this._serializeForIDB(result.value));
+                        const row=this._serializeForIDB(result.value);
+                        if(storeName==='mainSyncOutbox'){
+                            putOrdinaryMainQueueRow(store,row,error=>{mutationError=error;transaction.abort();});
+                        }else store.put(row);
                     }
                 } catch (error) {
                     mutationError = error;
@@ -1052,25 +1127,34 @@ export class IndexedDBService {
             const request = primaryStore.get(key);
             let result;
             let mutationError = null;
+            const abort=error=>{mutationError ||= error;try{transaction.abort();}catch(_){reject(mutationError);}};
 
             request.onsuccess = () => {
                 try {
+                    const protectedOriginal=storeName==='mainSyncOutbox'&&isProtectedPrimaryIntent(request.result);
                     result = mutator(request.result);
                     if (!result || typeof result.write !== 'boolean' || !('value' in result)) {
                         throw new TypeError('atomicMutateWithBatches mutator must return { write, value }');
                     }
+                    if(protectedOriginal&&result.write)throw protectedQueueWriteError();
+                    const queueRows=[];
+                    const put=(target,value)=>{
+                        const row=this._serializeForIDB(value);
+                        if(target.name==='mainSyncOutbox')queueRows.push(row);
+                        else target.put(row);
+                    };
                     if (result.write) {
-                        primaryStore.put(this._serializeForIDB(result.value));
+                        put(primaryStore,result.value);
                         for (const batch of validBatches) {
                             const relatedStore = transaction.objectStore(batch.storeName);
                             for (const record of batch.records) {
-                                relatedStore.put(this._serializeForIDB(record));
+                                put(relatedStore,record);
                             }
                         }
+                        if(queueRows.length)putOrdinaryMainQueueRows(transaction.objectStore('mainSyncOutbox'),queueRows,abort);
                     }
                 } catch (error) {
-                    mutationError = error;
-                    transaction.abort();
+                    abort(error);
                 }
             };
             request.onerror = () => {
@@ -1141,6 +1225,13 @@ export class IndexedDBService {
         if (typeof kind !== 'string' || !kind || typeof planner !== 'function') {
             throw new TypeError('Consolidación de cola inválida');
         }
+        // Ordinary queue work must not initialize the inactive producer.
+        // Resolve the read-only predicate before opening the transaction,
+        // avoiding a startup module cycle and awaits inside IndexedDB.
+        const isAdmittedPrimaryIntentAppend=kind===PRIMARY_GENERATION_INTENT_KIND
+            ? (await import('./PrimaryGenerationIntentOutbox.js')).isAdmittedPrimaryIntentAppend
+            : ()=>false;
+        if (!isCurrent()) throw new Error('Cambió la sesión durante la consolidación');
         await this.init();
         if (!isCurrent()) throw new Error('Cambió la sesión durante la consolidación');
         const observed = await this.readMainQueueIndex('kind', [kind]);
@@ -1201,6 +1292,7 @@ export class IndexedDBService {
                         const plan = planner(eligible, rows, lastOfQueue);
                         if (plan === null) return;
                         if (!plan?.entry || plan.entry.kind !== kind || 'key' in plan.entry ||
+                            (isProtectedPrimaryIntent(plan.entry)&&!(kind===PRIMARY_GENERATION_INTENT_KIND&&isAdmittedPrimaryIntentAppend(plan.entry))) ||
                             !Array.isArray(plan.remove) || Array.from(plan.remove).some(row => !eligibleSet.has(row) || isProtectedPrimaryIntent(row))) {
                             throw new TypeError('Plan de consolidación inválido');
                         }
