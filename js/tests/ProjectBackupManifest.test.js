@@ -315,8 +315,8 @@ describe('F1.9 S1 applyBackupData semantics preserved (default-preserve, no wide
         expect(block).toMatch(/state\.settings\s*=\s*data\.settings/);
         expect(block).toMatch(/state\.employees\s*=\s*data\.employees/);
         expect(block).toMatch(/\{\s*clearFirst:\s*true,\s*\.\.\.closureOptions\s*\}/);
-        expect(block).toMatch(/saveToIndexedDB\(saveOptions\)/);
-        expect(block).toMatch(/PettyCashStore\.applyRemote/);
+        expect(block).toMatch(/saveToIndexedDB\(\{ \.\.\.saveOptions, pettyCash: null, pettyCashRestore \}\)/);
+        expect(block).toMatch(/PettyCashStore\.prepareLocalRestore/);
         expect(block).toMatch(/preparePettyCashBackupForRestore/);
         // Project surface is adopted only through the validated FULL preflight
         // (catalog + payroll configs + unscoped binding), never read ad hoc.

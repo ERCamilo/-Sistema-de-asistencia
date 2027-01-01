@@ -95,7 +95,14 @@ function loadDevice(name) {
         APP_CONFIG.PETTY_CASH_MIRROR_URL = 'https://mirror.invalid/petty-cash-movement';
         const { PettyCashStore } = require('../modules/features/pettycash/PettyCashStore.js');
         const { PettyCashRepository } = require('../modules/services/PettyCashRepository.js');
-        device = { name, db, store: PettyCashStore, repo: PettyCashRepository, unsubscribe: [] };
+        const { bindAuthOwner, resumeForOwner } = require('../modules/services/OutboxOwner.js');
+        const { claimLocalOwnership } = require('../modules/services/LocalDataOwner.js');
+        const bindOwner = () => {
+            claimLocalOwnership(UID);
+            bindAuthOwner(() => cloud().auth.currentUser?.uid || null);
+            resumeForOwner(UID);
+        };
+        device = { name, db, store: PettyCashStore, repo: PettyCashRepository, unsubscribe: [], bindOwner };
     });
     return device;
 }
@@ -117,9 +124,9 @@ async function local(device, collection) {
 
 // Ruta FILE (app.js applyBackupData): aplicar en local y encolar según la opción.
 async function restoreFile(device, backup, mode) {
-    await device.store.applyRemote('projects', backup.projects);
-    await device.store.applyRemote('periods', backup.periods);
-    await device.store.applyRemote('movements', backup.movements);
+    const pettyCashRestore = device.store.prepareLocalRestore(backup);
+    await device.db.saveState({ employees: [], positions: [], leaders: [], attendance: {}, settings: null },
+        { clearFirst: true, pettyCashRestore, entityScope: { enabled: false } });
     if (mode !== 'none') await device.store.enqueueRestored(backup, { mode, awaitFlush:true });
 }
 
@@ -153,6 +160,7 @@ describe('Caja Chica: restauración y sincronización multi-dispositivo', () => 
             device.db.db?.close();
         });
         delete global.fetch;
+        localStorage.removeItem('asistencia_local_owner_uid');
     });
 
     async function seedCloud(movements) {
@@ -192,6 +200,26 @@ describe('Caja Chica: restauración y sincronización multi-dispositivo', () => 
         expect(pick(await local(deviceC, 'movements'))).toEqual(expected);
         deviceC.unsubscribe.forEach(fn => fn());
         deviceC.db.db.close();
+    });
+
+    test('FILE autenticado: commit local y cola atómicos antes del eco en dos dispositivos', async () => {
+        await seedCloud([movement('m2', 5000, 250)]);
+        deviceA.bindOwner();
+        listen(deviceA); listen(deviceB); await settle();
+        const backup = { projects: [PROJECT], periods: [PERIOD],
+            movements: [movement('m1', 2000, 100), movement('m2', 3000, 999)] };
+        const restore = deviceA.store.prepareLocalRestore(backup, { cloudMode: 'merge' });
+        await deviceA.db.saveState({ employees: [], positions: [], leaders: [], attendance: {}, settings: null },
+            { clearFirst: true, pettyCashRestore: restore, entityScope: { enabled: false } });
+        const queue = await deviceA.db.getAll('pettyCashOutbox');
+        expect(queue.find(item => item.id === 'm1')).toMatchObject({ ownerUid: UID, status: 'pending' });
+        expect((await local(deviceA, 'movements')).map(item => [item.id, item.amount])).toEqual([['m1', 100], ['m2', 250]]);
+        await deviceA.store.flush(); await settle();
+        const expected = [['m1', 100], ['m2', 250]];
+        const pick = list => list.map(item => [item.id, item.amount]).sort();
+        expect(pick(cloudItems('pettyCash'))).toEqual(expected);
+        expect(pick(await local(deviceB, 'movements'))).toEqual(expected);
+        expect(await deviceA.db.getAll('pettyCashOutbox')).toEqual([]);
     });
 
     test('sin la cola, el primer snapshot borraba lo restaurado (comportamiento anterior)', async () => {

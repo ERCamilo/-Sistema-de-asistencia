@@ -224,7 +224,7 @@ export function SettingsDataTab(context) {
                                     <div class="stg-danger-zone-title">ELIMINAR DATOS DE LA NUBE</div>
                                     <div class="stg-danger-zone-desc">Borra permanentemente tu respaldo en Google/Firebase. El teléfono no se verá afectado.</div>
                                 </div>
-                                <button type="button" data-settings-action="delete-cloud-data" class="btn-danger" style="white-space: nowrap; padding: 10px 20px; background: none; border: 1px solid #ef4444; color: #ef4444;">Borrar Nube</button>
+                                <button type="button" data-settings-action="delete-cloud-data" class="btn-danger" style="white-space: nowrap; padding: 10px 20px; background: none; border: 1px solid #ef4444; color: #ef4444;">Borrar datos principales</button>
                             </div>
                             
                             <!-- Limpieza de Historial Masiva -->

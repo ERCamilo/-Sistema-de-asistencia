@@ -1,0 +1,200 @@
+<!doctype html><meta charset="utf-8"><script type="module">
+const query = new URLSearchParams(location.search);
+// The runner substitutes its private ephemeral loopback origin and nonce.
+// The file itself cannot run if opened from a normal SA web origin, and
+// nothing imports application modules until the boundary has been checked.
+const expectedOrigin = '__SA571_ORIGIN__';
+const expectedRun = '__SA571_RUN__';
+if (location.origin !== expectedOrigin || location.hostname !== '127.0.0.1' ||
+    !location.port || !/^[0-9a-f]{48}$/.test(expectedRun) || query.get('run') !== expectedRun) {
+    window.result = { error: 'Diagnostic fixture is not running in its isolated harness.' };
+    throw Error(window.result.error);
+}
+const { state } = await import('/js/modules/core/AppState.js');
+const { default: db } = await import('/js/modules/services/IndexedDBService.js');
+const { createLoan, recordPayment } = await import('/js/modules/features/loans/LoansService.js');
+const { getAccountSummary } = await import('/js/modules/features/loans/LoanAccount.js');
+const { Employee } = await import('/js/modules/features/employees/Employee.js');
+const { mergeDuplicateEmployees, absorbIncomingMergeMarkers, persistIncomingDuplicateResolution,
+    persistDuplicateResolution, purgeMergedEmployeesFromLocalStore } = await import('/js/modules/features/employees/EmployeeDuplicateService.js');
+const { mergeIncomingEmployees } = await import('/js/modules/services/EmployeesIncomingMerge.js');
+const { mergedTargetOf, withoutMergedAway, rememberEmployeeMerge } = await import('/js/modules/features/employees/EmployeeMergeRegistry.js');
+const { loadApplicationData, saveApplicationData, beginLocalDataWipe, createAutoBackup, restoreAutoBackup, enqueueCloudEmployeeDelete } = await import('/js/modules/services/PersistenceService.js');
+const { claimLocalOwnership, getLocalOwnerUid, clearLocalOwnership } = await import('/js/modules/services/LocalDataOwner.js');
+const { wipeAllLocalTraces, wipeLocalDataset:actualWipeLocalDataset, captureExplicitLocalWipeContext } = await import('/js/modules/services/LocalWipeService.js');
+
+const {readDatasetReplacement,isFencedLocalWipe,localStorageKeyForRevision}=await import('/js/modules/services/CrossTabDatasetGuard.js');
+// Deliberate synthetic bypass of the sole-client admission so the lower-level
+// D6 guards can be exercised with two live fixture pages. The worker protocol
+// itself is tested separately, never with real user data.
+const wipeLocalDataset=(options={})=>actualWipeLocalDataset({verifyClients:async()=>({ok:true,controller:'synthetic'}),verifyPrimaryEmpty:()=>db.isEmptyAfterLocalWipe(),...options});
+const mode = query.get('mode'), date = query.get('date');
+const clone = value => JSON.parse(JSON.stringify(value));
+const matchingLoans = employee => (employee?.loans || []).filter(l => l.principal === 123 && (l.payments || []).some(p => p.amount === 20));
+const hasLoan = employee => matchingLoans(employee).length > 0;
+function financialCounts(employees) {
+    const loans = employees.flatMap(matchingLoans);
+    const payments=loans.flatMap(l=>(l.payments||[]).filter(p=>p.amount===20 && !p.voided && !p.voidedAt));
+    return { loanCount:loans.length, paymentCount:payments.length,
+        loanIds:loans.map(l=>l.id).sort(), paymentIds:payments.map(p=>p.id).sort(),
+        balance:employees.filter(hasLoan).reduce((n,e)=>n+getAccountSummary(e).balance,0) };
+}
+const sourceId = 'probe-source', masterId = 'probe-master';
+const oldKey = sourceId + '-' + date, newKey = masterId + '-' + date;
+async function snapshot() {
+    const raw = await db.getAll('employees');
+    const source = raw.find(e => e.id === sourceId);
+    const master = raw.find(e => e.id === masterId);
+    const visible = withoutMergedAway(raw);
+    const queue = await db.getAll('mainSyncOutbox');
+    const fallback = JSON.parse(localStorage.getItem(localStorageKeyForRevision('asistencia-data')) || 'null');
+    const sourceAttendance = await db.get('attendance', oldKey);
+    const masterAttendance = await db.get('attendance', newKey);
+    return {
+        owner:getLocalOwnerUid(), rawIds:raw.map(e=>e.id).sort(), rawFinancial:financialCounts(raw),
+        marker: mergedTargetOf(sourceId), sourceDurable: Boolean(source),
+        sourceLoan: hasLoan(source), masterLoan: hasLoan(master),
+        visibleLoan: visible.some(hasLoan), visibleFinancial:financialCounts(visible),
+        fallbackLoan: (fallback?.employees || []).some(hasLoan),
+        sourceHours: sourceAttendance?.hoursWorked || 0,
+        sourcePresent: Boolean(sourceAttendance?.present && !sourceAttendance?.deletedAt),
+        masterHours: masterAttendance?.hoursWorked || 0,
+        masterPresent: Boolean(masterAttendance?.present && !masterAttendance?.deletedAt),
+        queueKinds: queue.map(x => x.kind).sort(),
+        sourceMergeTombstone:queue.some(x=>x.kind==='delete' && x.entity==='employee' && x.id===sourceId && x.mergedIntoId===masterId && Number.isFinite(x.deletedAt))
+    };
+}
+try {
+    await db.init();
+    if(mode==='wipe-with-held-owner'){
+        if(getLocalOwnerUid()!=='fictional-owner-A')throw Error('Wrong synthetic owner');
+        const wipe=await wipeLocalDataset({wipe:()=>wipeAllLocalTraces({clearOwnership:async()=>{
+            window.result={held:true,afterRegistry:await snapshot()};
+            await new Promise(resolve=>{window.releaseOwnerClear=resolve;});
+            clearLocalOwnership();return getLocalOwnerUid()===null;
+        }})});
+        window.finished={wipe,after:await snapshot(),fenced:isFencedLocalWipe(readDatasetReplacement())};
+    } else if(mode==='hold-wipe-lock'){
+        if(getLocalOwnerUid()!=='fictional-owner-A')throw Error('Wrong synthetic owner');
+        void navigator.locks.request('sa-restore-main-dataset-v1',{mode:'exclusive'},async lock=>{
+            window.result={holding:Boolean(lock)};
+            await new Promise(resolve=>{window.releaseFixtureLock=resolve;});
+        });
+    } else if (['wipe','wipe-failure','wipe-lock-busy'].includes(mode)) {
+        const before=await snapshot();
+        if(before.owner!=='fictional-owner-A' || !before.masterLoan) throw Error('Refusing wipe outside synthetic owner-A fixture');
+        const wipe=mode==='wipe-failure'
+            ? await wipeLocalDataset({wipe:()=>wipeAllLocalTraces({clearIndexedDB:async()=>false})})
+            : await wipeLocalDataset();
+        const after=await snapshot();
+        window.result={before,after,wipe,fenced:isFencedLocalWipe(readDatasetReplacement())};
+    } else if(mode==='auto-backup-read'){
+        const raw=await db.getAll('employees');
+        const restored=restoreAutoBackup();
+        window.result={rawIds:raw.map(e=>e.id),restored,visibleIds:state.employees.map(e=>e.id),backup:sessionStorage.getItem('attendance-backup')};
+    } else if (mode === 'read') {
+        const beforeBoot = await snapshot();
+        const loaded = await loadApplicationData();
+        window.result = { ...beforeBoot, loaded, bootVisibleLoan: state.employees.some(hasLoan),
+            bootVisibleIds: state.employees.map(e => e.id).sort(), bootFinancial:financialCounts(state.employees),
+            bootAttendanceCopies:state.employees.filter(e=>{
+                const a=state.attendance[e.id + '-' + date];
+                return a?.present && !a.deletedAt && a.hoursWorked===8;
+            }).length,
+            bootAttendanceWithLoan: state.employees.some(e => {
+                const a=state.attendance[e.id + '-' + date];
+                return hasLoan(e) && a?.present && !a.deletedAt && a.hoursWorked===8;
+            }) };
+    } else {
+        if(['owner-A-stale','owner-A-auto-backup'].includes(mode)||query.get('owner')==='fictional-owner-A') claimLocalOwnership('fictional-owner-A');
+        if(mode==='owner-B-seed'){
+            if((await db.getAll('employees')).length || getLocalOwnerUid()!==null) throw Error('Owner-B fixture requires empty dataset');
+            claimLocalOwnership('fictional-owner-B');
+        }
+        const master = { id:masterId, name:'Prueba A', number:'031', loans:[], updatedAt:1 };
+        const source = { id:sourceId, name:'Prueba B', number:'004', loans:[], updatedAt:1 };
+        const loan = createLoan(source, { principal:123, interestRate:0, startDate:date });
+        recordPayment(source, loan.id, { amount:20, date });
+        const attendance = { key:oldKey, employeeId:sourceId, date, present:true, hoursWorked:8, updatedAt:10 };
+        state.employees=[master,source];state.positions=[];state.leaders=[];state.attendance={[oldKey]:attendance};
+        state.useIndexedDB=true;state.isDataLoaded=true;
+        await db.batchUpdate('employees',[clone(master),clone(source)]);
+        await db.batchUpdate('attendance',[clone(attendance)]);
+        const before = await snapshot();
+        if(mode==='owner-A-auto-backup'){
+            createAutoBackup();window.result={before,backup:!!sessionStorage.getItem('attendance-backup')};
+        } else if(mode==='owner-A-stale'){
+            const delayedContext=captureExplicitLocalWipeContext();
+            window.tryDelayedReset=async()=>({confirmed:await wipeLocalDataset({context:delayedContext}),direct:await wipeLocalDataset(),after:await snapshot()});
+            window.tryStaleMutations=async()=>{
+                beginLocalDataWipe();
+                const merged=mergeDuplicateEmployees({masterId,duplicateIds:[sourceId]});
+                const marker=rememberEmployeeMerge(sourceId,masterId,Date.now());
+                let written;
+                try{await db.batchUpdate('employees',[clone(source)]);written=true;}catch(_){written=false;}
+                return {merged,marker,written,after:await snapshot()};
+            };
+            window.startStaleSave=async()=>{
+                const actual=db.saveState.bind(db);
+                db.saveState=async(...args)=>{
+                    window.saveEntered=true;db.saveState=actual;
+                    await new Promise(resolve=>{window.releaseStaleSave=resolve;});
+                    return actual(...args);
+                };
+                let result;
+                try{result=await saveApplicationData({immediate:true,localOnly:true,requireLocalSuccess:true});}
+                catch(error){result={localOk:false,error:String(error?.message||error)};}
+                window.saved={result,after:await snapshot()};
+            };
+            window.result={before,seeded:true};
+        } else if(mode==='owner-B-seed'){
+            window.result={before,seeded:true};
+        } else {
+        let failed = false, removed = null, saveAttempts = 0;
+        if (mode === 'manual-cut' || mode === 'manual-purge-before-save' || mode === 'incoming-cut') {
+            // Hold the actual local save at its entry point. The browser is
+            // later closed, or a second tab boots, without committing it.
+            db.saveState = () => { saveAttempts++; return new Promise(() => {}); };
+        }
+        if (mode === 'manual-failure' || mode === 'manual-both-fail' || mode === 'incoming-failure') {
+            db.saveState = async () => { saveAttempts++; throw new Error('synthetic storage failure'); };
+        }
+        if (mode === 'manual-both-fail') {
+            const setItem = Storage.prototype.setItem;
+            Storage.prototype.setItem = function(key, value) {
+                if (key === 'asistencia-data') throw new DOMException('synthetic quota failure', 'QuotaExceededError');
+                return setItem.call(this, key, value);
+            };
+        }
+        if (mode.startsWith('manual')) {
+            const result = mergeDuplicateEmployees({ masterId, duplicateIds:[sourceId] });
+            if (result.merged !== 1) throw Error('Fixture did not merge');
+            if (mode === 'manual-purge-before-save') removed = await purgeMergedEmployeesFromLocalStore();
+            if (mode === 'manual-success' || mode === 'manual-failure' || mode === 'manual-both-fail') {
+                try { await persistDuplicateResolution({ immediate:true, localOnly:true }); } catch (_) { failed=true; }
+            }
+        } else {
+            window._isApplyingRemoteData=true;
+            const resolution=absorbIncomingMergeMarkers([
+                {...clone(master),updatedAt:Date.now()+1000000},
+                {id:sourceId,mergedIntoId:masterId,deletedAt:10,updatedAt:10}
+            ]);
+            state.employees=mergeIncomingEmployees(state.employees,resolution.incoming).map(e=>new Employee(e));
+            if (mode === 'incoming-cut') {
+                // Start the real caller's save, then cut while its IDB write
+                // is withheld. No need to omit a production call.
+                void persistIncomingDuplicateResolution(resolution).catch(()=>{});
+                const deadline=Date.now()+5000;
+                while(!saveAttempts && Date.now()<deadline) await new Promise(r=>setTimeout(r,10));
+                if(!saveAttempts) throw Error('Incoming save did not enter the held IDB write');
+            }
+            if (mode === 'incoming-failure' || mode === 'incoming-success') {
+                try { await persistIncomingDuplicateResolution(resolution); } catch (_) { failed=true; }
+            }
+        }
+        const after = await snapshot();
+        window.result={before,after,failed,removed,saveAttempts,ramMasterLoan:hasLoan(state.employees.find(e=>e.id===masterId))};
+        }
+    }
+} catch (e) { window.result={error:e.message,stack:e.stack}; }
+</script>

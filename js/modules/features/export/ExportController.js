@@ -1,3 +1,4 @@
+import { assertBackupBlobCurrent } from '../../services/UnifiedBackupBuilder.js';
 import { parsePortableBackup } from '../../services/PortableBackupCodec.js';
 import { decodeBackupFileBytes } from '../../services/SnapshotCodec.js';
 import { getActivePayrollSettings } from '../payroll/ActivePayrollSettings.js';
@@ -265,6 +266,7 @@ export function performDownload() {
     const data = state.exportMenuData;
     if (!data.blob) return;
     try {
+        assertBackupBlobCurrent(data.blob);
         state.isExporting = true;
         render();
 
@@ -281,7 +283,8 @@ export function performDownload() {
         closeExportMenuHandler();
     } catch (error) {
         console.error('Error descargando:', error);
-        notify('❌ Error al descargar', 'error');
+        if (error?.code === 'BACKUP_DATASET_CHANGED') closeExportMenuHandler();
+        notify(error?.code === 'BACKUP_DATASET_CHANGED' ? error.message : '❌ Error al descargar', 'error');
     } finally {
         state.isExporting = false;
         render();
@@ -294,6 +297,7 @@ export async function performShare() {
     const data = state.exportMenuData;
     if (!data.blob) return;
     try {
+        assertBackupBlobCurrent(data.blob);
         state.isExporting = true;
         render();
 
@@ -307,7 +311,8 @@ export async function performShare() {
     } catch (error) {
         if (error.name !== 'AbortError') {
             console.error('Error compartiendo:', error);
-            notify('❌ Error al compartir', 'error');
+            if (error?.code === 'BACKUP_DATASET_CHANGED') closeExportMenuHandler();
+            notify(error?.code === 'BACKUP_DATASET_CHANGED' ? error.message : '❌ Error al compartir', 'error');
         }
     } finally {
         state.isExporting = false;
@@ -324,6 +329,7 @@ export async function shareExportFull() {
         return;
     }
     try {
+        assertBackupBlobCurrent(data.blob);
         state.isExporting = true;
         render();
 
@@ -340,6 +346,7 @@ export async function shareExportFull() {
         const { text } = await decodeBackupFileBytes(buffer);
         const jsonText = JSON.stringify(parsePortableBackup(text));
 
+        assertBackupBlobCurrent(data.blob);
         const copied = await copyTextToClipboard(jsonText);
         if (!copied) throw new Error('copy failed');
 
@@ -347,7 +354,8 @@ export async function shareExportFull() {
         closeExportMenuHandler();
     } catch (error) {
         console.error('Error copiando FULL:', error);
-        notify('❌ Error al copiar datos FULL', 'error');
+        if (error?.code === 'BACKUP_DATASET_CHANGED') closeExportMenuHandler();
+        notify(error?.code === 'BACKUP_DATASET_CHANGED' ? error.message : '❌ Error al copiar datos FULL', 'error');
     } finally {
         state.isExporting = false;
         render();

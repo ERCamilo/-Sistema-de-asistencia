@@ -49,10 +49,11 @@ describe('restauración FILE: caja chica y reemplazo de nube', () => {
         expect(body.indexOf('if (!ok) return false;')).toBeLessThan(body.indexOf('await onRestored()'));
     });
 
-    test('applyBackupData encola solo tras aplicar la caja chica en local', () => {
+    test('applyBackupData prepara cola atómica y solo drena tras el commit local', () => {
         const block = SRC.match(/async function applyBackupData[\s\S]*?\n\}/)[0];
-        const applied = block.indexOf("applyRemote('movements'");
-        const queued = block.indexOf('PettyCashStore.enqueueRestored(');
+        const applied = block.indexOf("durableCommitted = true;");
+        const queued = block.indexOf('pettyCashRestore.flushCommittedQueue()');
+        expect(block.indexOf('cloudMode: pettyCashCloud')).toBeLessThan(applied);
         expect(applied).toBeGreaterThan(-1);
         expect(queued).toBeGreaterThan(applied);
     });
@@ -73,7 +74,7 @@ describe('restauración FILE: caja chica y reemplazo de nube', () => {
         const helper = SRC.match(/async function passDetachedRestoreGate\(user, isCurrent\) \{[\s\S]*?\n\}/)[0];
         expect(helper).toMatch(/askDetachedRestoreChoice\(/);
         expect(helper).toMatch(/upload: async \(\) => \{[\s\S]*claimLocalOwnership\(user\.uid\);[\s\S]*initProjectsInfrastructure\(\{ uid: user\.uid \}\)[\s\S]*prepared = true;[\s\S]*uploadDetachedRestoreToAccount\(\)/);
-        expect(helper).toMatch(/useCloud: \(\) => replaceLocalWithCloud\(\)/);
+        expect(helper).toMatch(/useCloud: \(\) => replaceLocalWithCloud\(\{confirmedContext,allowUnclaimedOwner:true\}\)/);
         expect(helper).toMatch(/return \{ proceed: gate\.proceed && isCurrent\(\), prepared \};/);
     });
 

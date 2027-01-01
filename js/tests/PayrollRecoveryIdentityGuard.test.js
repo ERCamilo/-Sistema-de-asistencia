@@ -78,3 +78,22 @@ test.each(['foreign','ambiguous'])('late missing link to an existing recovered c
     }
     rejected(f);
 });
+
+test('a matching compact fingerprint reference remains valid in historical recovery', () => {
+    const f = fixture();
+    f.payment.payrollPreviewFingerprintRef = 'batch';
+    expect(planFinancialRecovery(f.input).closures).toHaveLength(1);
+});
+test.each(['payroll', 'manual'])('cross-batch fingerprint claim by a %s payment prevents recovery of both affected lots', source => {
+    const f = fixture();
+    // An unselected employee must not make a contradictory claim invisible.
+    f.input.employees.push({ id: 'other-e', projectId: 'B', loans: [{ id: 'other-loan', projectId: 'B',
+        payments: [{ id: 'conflicting', source, amount: 25, projectId: 'B',
+            payrollBatchId: 'other', payrollPreviewFingerprintRef: 'batch' }] }] });
+    rejected(f);
+});
+test.each(['other', ['batch'], 123])('rejects invalid or contradictory fingerprint reference %p', ref => {
+    const f = fixture();
+    f.payment.payrollPreviewFingerprintRef = ref;
+    rejected(f);
+});

@@ -12,7 +12,8 @@ const CHOICES = {
         sections: [
             ['Se reemplazarán', 'Empleados, cargos, responsables, asistencia y ajustes guardados en este dispositivo.'],
             ['Se conservarán', 'Caja Chica, comprobantes y cierres de nómina guardados en este dispositivo.'],
-            ['Se perderán', 'Los cambios de esos datos que todavía estén solo en este dispositivo.']
+            ['Se perderán', 'Los cambios de esos datos que todavía estén solo en este dispositivo.'],
+            ['Al finalizar', 'SA se recargará. La sincronización seguirá pausada para comprobar los datos; puedes reanudarla desde el Centro de sincronización.']
         ],
         callback: 'onUseCloud', confirm: 'Sí, usar los datos de la nube'
     },
@@ -136,12 +137,16 @@ export const OutgoingConflictModal = {
             if (action === 'back') return renderSelector();
             if (action === 'cancel') return close(true);
             if (action === 'confirm' && selected) {
-                const callback = options[selected.callback];
+                const callbackName = selected.callback;
+                const callback = options[callbackName];
                 close(false);
                 if (typeof callback !== 'function') return;
                 try {
                     const result = await callback();
                     if (result === false || result?.ok === false) return;
+                    // A successful cloud download invalidates this page and
+                    // reloads it; never resume from an obsolete dataset.
+                    if(callbackName==='onUseCloud'&&!options.preview)return;
                     await resumeFlowPauses(options.syncControls, pausedByFlow);
                 } catch (error) {
                     options.onFailure?.(error);

@@ -1,3 +1,4 @@
+import './helpers/installDataOpsWebLocks.js';
 import {
     beginDataOperation,
     endDataOperation,
@@ -44,6 +45,7 @@ testRunner.addSuite('PersistenceService — guard común de DataOps (Change B / 
         };
 
         await replaceCloudWithLocal({
+            captureRead:()=>()=>{},
             createSafetySnapshot: jest.fn(async () => check('replace-cloud')),
             purgePending: jest.fn().mockResolvedValue(true),
             deleteCloud: jest.fn().mockResolvedValue({ deleted: 0 }),
@@ -57,6 +59,14 @@ testRunner.addSuite('PersistenceService — guard común de DataOps (Change B / 
             deleteCloud: jest.fn().mockResolvedValue({ deleted: 0 })
         });
         testRunner.assertEquals(isDataOperationInProgress(), false, 'eraseCloudData debe liberar el guard');
+        // The deliberate erase holds inbound reconciliation until a verified
+        // primary rebuild. Rebuild under the same operation admission first.
+        const rebuilt=await replaceCloudWithLocal({
+            captureRead:()=>()=>{},createSafetySnapshot:async()=>({skipped:true}),
+            purgePending:async()=>true,deleteCloud:async()=>({deleted:0}),
+            uploadFullState:async()=>true,uploadHistory:async()=>true
+        });
+        testRunner.assertEquals(rebuilt.ok,true,'el hold del borrado se libera solo tras reconstrucción confirmada');
 
         await replaceLocalWithCloud({
             fetchFullState: jest.fn(async () => {
@@ -78,6 +88,7 @@ testRunner.addSuite('PersistenceService — guard común de DataOps (Change B / 
 
     async 'libera el guard aunque una operación falle'() {
         await replaceCloudWithLocal({
+            captureRead:()=>()=>{},
             createSafetySnapshot: jest.fn().mockRejectedValue(new Error('offline'))
         });
         testRunner.assertEquals(isDataOperationInProgress(), false,

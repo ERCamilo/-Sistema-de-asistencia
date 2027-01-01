@@ -126,3 +126,18 @@ test('an in-flight body cannot emit progress after preparation has already faile
  expect([...f.values.keys()].some(name=>name.includes('-prepared-'))).toBe(false);
  expect(f.self.skipWaiting).not.toHaveBeenCalled();
 });
+
+test('explicit reset worker proof requires one unpinned requester on matching selected shell',async()=>{
+ const f=fixture();await seed(f);
+ const ready=await f.message({type:'PREPARE_APP_UPDATE',version:VERSION,token:'reset-proof',force:true});
+ f.clients([{id:'old-tab',url:SCOPE}]);
+ await f.message({type:'ACTIVATE_APP_UPDATE',version:VERSION,cacheName:ready.cacheName,previousCacheName:'asistencia-vOLD'});
+ const request={type:'CHECK_LOCAL_RESET_CLIENTS',protocol:1,version:VERSION};
+ expect(await f.message(request,'old-tab')).toMatchObject({ok:false,reason:'worker-version'}); // old pinned shell
+ f.clients([{id:'new-tab',url:SCOPE},{id:'uncontrolled-old-tab',url:SCOPE+'legacy.html'}]);
+ expect(await f.message(request,'new-tab')).toMatchObject({ok:false,reason:'other-clients'});
+ f.clients([{id:'new-tab',url:SCOPE}]);
+ expect(await f.message(request,'new-tab')).toMatchObject({ok:true,protocol:1,version:VERSION,clientCount:1});
+ expect(await f.message({...request,version:'1.0.0'},'new-tab')).toMatchObject({ok:false,reason:'worker-version'});
+ expect(await f.message(request,'absent')).toMatchObject({ok:false,reason:'worker-version'});
+});

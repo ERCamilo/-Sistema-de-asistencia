@@ -77,7 +77,8 @@ export function payrollOwner(payment) {
 }
 
 export function needsPaymentRecovery(payment, known) {
-    const payroll = payment.source === 'payroll' || payment.payrollProjectId || payment.payrollBatchId || payment.payrollBatchSnapshot || payment.payrollClosureId;
+    const payroll = payment.source === 'payroll' || payment.payrollProjectId || payment.payrollBatchId
+        || payment.payrollPreviewFingerprintRef || payment.payrollBatchSnapshot || payment.payrollClosureId;
     return !known.has(payroll ? payrollOwner(payment) : key(payment.projectId));
 }
 
@@ -109,6 +110,14 @@ function review(entries, known, resolution, lineage) {
         if (![p.employeeId, p.loanId, p.payrollBatchId, p.payrollClosureId, header?.id, header?.closureId,
             p.projectId, p.payrollProjectId, header?.projectId, loan.projectId].every(optionalId)) {
             problem ||= 'El abono contiene identificadores no válidos.';
+        }
+        const fingerprintRef = p.payrollPreviewFingerprintRef;
+        // A compact reference is a claim, not a substitute for a real batch ID.
+        // Reject contradictory or malformed claims before certifying recovery.
+        if (fingerprintRef != null && fingerprintRef !== '' && (
+            typeof fingerprintRef !== 'string' || !key(fingerprintRef)
+            || key(fingerprintRef) !== key(p.payrollBatchId))) {
+            problem ||= 'El abono contiene una referencia de huella de otro lote o no válida.';
         }
         if (header != null && (typeof header !== 'object' || Array.isArray(header))) {
             problem ||= 'La cabecera del lote no es válida.';
@@ -273,7 +282,14 @@ export function reviewPayrollPayments(employees, known, batchClosures = indexPay
     // Connected components join only explicit identities (batch, canonical closure,
     // exact employee/loan/payment tuple). Never infer a link by amount or date.
     const entries = loanPaymentEntries(employees);
-    const lineage = buildLoanPaymentLineage(entries);
+    // During worksite recovery the employee has already been assigned to the
+    // destination, while the historical loans and payments still belong to the
+    // original worksite. Use the employee's exact identity, not their current
+    // roster worksite, when checking the historical payment lineage. All actual
+    // loan/payment ownership, closure and amount checks remain in the validator.
+    const lineage = buildLoanPaymentLineage(entries.map(entry => ({
+        ...entry, employee: { id: entry.employee.id }
+    })));
     const nodes = new Map();
     const node = (type, id) => JSON.stringify([type, id]);
     function root(tag) {
@@ -309,7 +325,11 @@ export function reviewPayrollPayments(employees, known, batchClosures = indexPay
         const {employee, loan, payment} = entry;
         const tuple = paymentKey(employee.id, loan.id, payment.id);
         const inverse = [...(batchClosures.byPayment.get(tuple) || [])];
-        const batchIds = [payment.payrollBatchId, payment.payrollBatchSnapshot?.id].map(key).filter(Boolean);
+        // Like the settlement guard, secondary claims join every affected
+        // component even if the payment has a different primary batch ID.
+        const batchIds = [payment.payrollBatchId, payment.payrollBatchSnapshot?.id,
+            typeof payment.payrollPreviewFingerprintRef === 'string' ? payment.payrollPreviewFingerprintRef : '']
+            .map(key).filter(Boolean);
         const refs = [payment.payrollClosureId, payment.payrollBatchSnapshot?.closureId].map(key).filter(Boolean);
         const direct = refs.flatMap(ref => [...(batchClosures.byReference.get(ref) || [])]);
         // Conversion descendants are representations, not another historical abono.

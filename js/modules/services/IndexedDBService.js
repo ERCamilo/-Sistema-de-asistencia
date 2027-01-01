@@ -1,3 +1,4 @@
+import {assertLocalWipeCurrent, assertLocalWipeTransaction, decodeLocalFallback, localStorageKeyForRevision} from './CrossTabDatasetGuard.js';
 import { SA_AUDIT_STORE, pendingSaAudit, buildSaAuditEvent, completeSaAudit } from '../features/audit/SaMutationAudit.js';
 import { generateUUID } from '../utils/Helpers.js';
 import { payrollClosureRestoreOptions, resolveRestoredPayrollClosure } from '../features/payroll/PayrollClosureBackup.js';
@@ -38,8 +39,40 @@ const SAVE_STATE_OWNED_STORES = new Set([
     'employees', 'positions', 'leaders', 'attendance', 'settings'
 ]);
 
+// A primary-data replacement may discard ordinary mirror/attendance changes
+// after explicit confirmation; never silently discard an independent ledger,
+// closure, merge, historical repair or an unknown intent.
+function discardableMainQueueRow(row){
+    return !!row && ['mirror','daily','entities','settings','delete'].includes(row.kind)
+        && ['pending','dead'].includes(row.status) && row.source!=='ownership-repair'
+        && !(row.kind==='delete'&&(row.deletedAt!=null||row.mergedIntoId));
+}
+
 function isSaveStateOwnedStore(storeName) {
     return SAVE_STATE_OWNED_STORES.has(storeName);
+}
+
+// Conservative equality of persisted queue data. Treat unfamiliar structured
+// clones, cycles and deep values as different instead of discarding an intent.
+function sameQueueData(a, b, depth = 0, seenA = new WeakSet(), seenB = new WeakSet()) {
+    if (Object.is(a, b)) return true;
+    if (depth >= 64 || !a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+    const tag = Object.prototype.toString.call(a);
+    if (tag !== Object.prototype.toString.call(b)) return false;
+    if (tag === '[object Date]') return Object.is(Date.prototype.getTime.call(a), Date.prototype.getTime.call(b));
+    if (tag !== '[object Object]' && tag !== '[object Array]') return false;
+    if (seenA.has(a) || seenB.has(b)) return false;
+    seenA.add(a); seenB.add(b);
+    if (Array.isArray(a) && a.length !== b.length) return false;
+    const keys = Object.keys(a), other = Object.keys(b);
+    return keys.length === other.length && keys.every((key, i) =>
+        key === other[i] && sameQueueData(a[key], b[key], depth + 1, seenA, seenB));
+}
+
+function sameQueueIntent(a, b) {
+    const {key: aKey, ts: aTs, ...aData} = a;
+    const {key: bKey, ts: bTs, ...bData} = b;
+    return sameQueueData(aData, bData);
 }
 
 export class IndexedDBService {
@@ -369,7 +402,9 @@ export class IndexedDBService {
         await this.init();
         if (isSaveStateOwnedStore(storeName) && this._isDatasetEpochStale()) return undefined;
         return new Promise((resolve, reject) => {
+            assertLocalWipeCurrent();
             const transaction = this.db.transaction([storeName], 'readwrite');
+            assertLocalWipeTransaction(transaction);
             const store = transaction.objectStore(storeName);
             const request = store.put(this._serializeForIDB(data));
             // #511: el put puede tener éxito y la transacción abortar después.
@@ -387,6 +422,57 @@ export class IndexedDBService {
         });
     }
 
+    /** Explicit FILE restore queue: replacement and cloud intent are indivisible.
+     * A stale account/dataset aborts the whole transaction, without changing other restores. */
+    async enqueueRestoredPettyCash(tasks, { isCurrent, subscribe, matchesOwner, replace = false }) {
+        const staleError = () => new Error('Cambió la cuenta o los datos durante la cola de restauración');
+        await this.init();
+        if (!isCurrent()) throw staleError();
+        const names = { projects: 'pettyCashProjects', periods: 'pettyCashPeriods', movements: 'pettyCashMovements' };
+        return new Promise((resolve, reject) => {
+            assertLocalWipeCurrent();
+            const tx = this.db.transaction([...Object.values(names), 'pettyCashOutbox'], 'readwrite');
+            assertLocalWipeTransaction(tx);
+            const outbox = tx.objectStore('pettyCashOutbox');
+            const result = { queued: 0, skipped: 0 };
+            let failure;
+            const abort = error => {
+                failure = error;
+                try { tx.abort(); } catch (_) { /* already completing */ }
+            };
+            const unsubscribe = subscribe?.(() => abort(staleError())) || (() => {});
+            const assertCurrent = () => { if (!isCurrent()) throw staleError(); };
+            const guard = req => {
+                req.addEventListener('success', () => { if (!isCurrent()) abort(staleError()); }, { once: true });
+                return req;
+            };
+            tx.oncomplete = () => { unsubscribe(); resolve(result); };
+            tx.onabort = () => { unsubscribe(); reject(failure || tx.error || new Error('Cola de restauración abortada')); };
+            tx.onerror = () => { failure = failure || tx.error; };
+            try {
+                assertCurrent();
+                const pending = guard(outbox.getAll());
+                pending.onsuccess = () => {
+                    try {
+                        assertCurrent();
+                        const queued = new Set((pending.result || [])
+                            .filter(entry => ['pending', 'dead'].includes(entry?.status) && matchesOwner(entry))
+                            .map(entry => JSON.stringify([entry.col, String(entry.id)])));
+                        for (const task of tasks) {
+                            assertCurrent();
+                            const key = JSON.stringify([task.col, String(task.id)]);
+                            if (queued.has(key)) { result.skipped++; continue; }
+                            if (replace) guard(tx.objectStore(names[task.col]).put(this._serializeForIDB(task.data)));
+                            guard(outbox.add(this._serializeForIDB(task)));
+                            queued.add(key);
+                            result.queued++;
+                        }
+                    } catch (error) { abort(error); }
+                };
+            } catch (error) { abort(error); }
+        });
+    }
+
     // La baja necesita leer la versión previa dentro del mismo bloqueo de escritura.
     async commitPettyCash(storeName, entry, mirror, valid) {
         const task = this._serializeForIDB(entry);
@@ -397,7 +483,9 @@ export class IndexedDBService {
             const stores = [storeName,'pettyCashOutbox'];
             if (replica) stores.push('pettyCashMirrorOutbox');
             if (task.receiptToken) stores.push('pettyCashReceipts');
+            assertLocalWipeCurrent();
             const tx = this.db.transaction(stores,'readwrite');
+            assertLocalWipeTransaction(tx);
             tx.oncomplete = () => resolve(true);
             tx.onabort = () => reject(tx.error || Error('Caja chica sin confirmar'));
             if (task.receiptToken) {
@@ -440,7 +528,9 @@ export class IndexedDBService {
     async retireCashGroup(entries, valid) {
         await this.init();
         return new Promise((resolve,reject) => {
+            assertLocalWipeCurrent();
             const tx = this.db.transaction(['pettyCashOutbox'],'readwrite');
+            assertLocalWipeTransaction(tx);
             const store = tx.objectStore('pettyCashOutbox');
             tx.oncomplete = () => resolve(true);
             tx.onabort = () => reject(tx.error || Error('Cierre de caja pendiente'));
@@ -465,7 +555,9 @@ export class IndexedDBService {
         await this.init();
         return new Promise((resolve, reject) => {
             const storeNames = [...new Set(entries.map(entry => entry.storeName))];
+            assertLocalWipeCurrent();
             const transaction = this.db.transaction(storeNames, 'readwrite');
+            assertLocalWipeTransaction(transaction);
             transaction.oncomplete = () => resolve(true);
             transaction.onerror = () => reject(
                 transaction.error || new Error('Atomic IndexedDB update failed')
@@ -513,7 +605,9 @@ export class IndexedDBService {
         if (!txId || !dataUrl) return;
         await this.init();
         return new Promise((resolve, reject) => {
+            assertLocalWipeCurrent();
             const tx = this.db.transaction(['pettyCashReceipts'], 'readwrite');
+            assertLocalWipeTransaction(tx);
             const req = tx.objectStore('pettyCashReceipts').put({ txId, dataUrl, status, createdAt: Date.now() });
             req.onsuccess = () => resolve(true);
             req.onerror = () => reject(req.error);
@@ -548,7 +642,9 @@ export class IndexedDBService {
     async _mutateReceipt(txId, mutate) {
         await this.init();
         return new Promise((resolve,reject) => {
+            assertLocalWipeCurrent();
             const tx = this.db.transaction(['pettyCashReceipts'],'readwrite');
+            assertLocalWipeTransaction(tx);
             const store = tx.objectStore('pettyCashReceipts');
             const read = store.get(txId);
             let result;
@@ -637,7 +733,9 @@ export class IndexedDBService {
         if (!txId) return;
         await this.init();
         return new Promise((resolve, reject) => {
+            assertLocalWipeCurrent();
             const tx = this.db.transaction(['pettyCashReceipts'], 'readwrite');
+            assertLocalWipeTransaction(tx);
             const req = tx.objectStore('pettyCashReceipts').delete(txId);
             req.onsuccess = () => resolve(true);
             req.onerror = () => reject(req.error);
@@ -727,7 +825,9 @@ export class IndexedDBService {
                 if (candidates.size) stores.push(SA_AUDIT_STORE);
             }
             const captured = [];
+            assertLocalWipeCurrent();
             const transaction = this.db.transaction(stores, 'readwrite');
+            assertLocalWipeTransaction(transaction);
             const store = transaction.objectStore(storeName);
             let count = 0;
             transaction.onabort = () => reject(transaction.error || new Error('Guardado cancelado'));
@@ -812,7 +912,9 @@ export class IndexedDBService {
         await this.init();
         if (isSaveStateOwnedStore(storeName) && this._isDatasetEpochStale()) return 0;
         return new Promise((resolve, reject) => {
+            assertLocalWipeCurrent();
             const transaction = this.db.transaction([storeName], 'readwrite');
+            assertLocalWipeTransaction(transaction);
             const store = transaction.objectStore(storeName);
             transaction.oncomplete = () => resolve(keys.length);
             transaction.onerror = () => reject(
@@ -846,7 +948,9 @@ export class IndexedDBService {
         }
         await this.init();
         return new Promise((resolve, reject) => {
+            assertLocalWipeCurrent();
             const transaction = this.db.transaction([storeName], 'readwrite');
+            assertLocalWipeTransaction(transaction);
             const store = transaction.objectStore(storeName);
             const request = store.get(key);
             let result;
@@ -896,7 +1000,9 @@ export class IndexedDBService {
         await this.init();
         return new Promise((resolve, reject) => {
             const storeNames = [...new Set([storeName, ...validBatches.map(batch => batch.storeName)])];
+            assertLocalWipeCurrent();
             const transaction = this.db.transaction(storeNames, 'readwrite');
+            assertLocalWipeTransaction(transaction);
             const primaryStore = transaction.objectStore(storeName);
             const request = primaryStore.get(key);
             let result;
@@ -932,6 +1038,178 @@ export class IndexedDBService {
             transaction.onabort = () => reject(
                 mutationError || transaction.error || new Error(`Atomic batch mutation aborted for ${storeName}`)
             );
+        });
+    }
+
+    /**
+     * Exact queue selection over the existing V23 kind/status indexes.
+     * Multi-value queries share ONE readonly snapshot and preserve primary
+     * key order. Older stores without the index get a filtered full read;
+     * storage errors/aborts never return a misleading empty selection.
+     */
+    async readMainQueueIndex(indexName, values) {
+        const selection = Array.isArray(values) ? Array.from(values) : [];
+        if (!['kind', 'status'].includes(indexName) ||
+            !selection.length || selection.some(value => typeof value !== 'string' || !value)) {
+            throw new TypeError('Selección de cola inválida');
+        }
+        const unique = [...new Set(selection)];
+        await this.init();
+        return new Promise((resolve, reject) => {
+            const tx = this.db.transaction(['mainSyncOutbox'], 'readonly');
+            const store = tx.objectStore('mainSyncOutbox');
+            const candidate = store.indexNames.contains(indexName) ? store.index(indexName) : null;
+            // A legacy index with the right NAME is not proof of the right
+            // definition, or the right primary-key field. Do not interpret a
+            // malformed index as an empty queue or sort on the wrong key.
+            const index = store.keyPath === 'key' && store.autoIncrement &&
+                candidate?.keyPath === indexName && !candidate.multiEntry && !candidate.unique
+                ? candidate : null;
+            const requests = index ? unique.map(value => index.getAll(value)) : [store.getAll()];
+            let readError = null;
+            for (const request of requests) {
+                request.onerror = () => { readError = request.error; };
+            }
+            tx.onabort = () => reject(readError || tx.error || new Error('Lectura de cola cancelada'));
+            tx.onerror = () => reject(readError || tx.error || new Error('No se pudo consultar la cola'));
+            tx.oncomplete = () => {
+                try {
+                    const rows = requests.flatMap(request => request.result || [])
+                        .filter(row => unique.includes(row?.[indexName]));
+                    if (index && unique.length > 1) rows.sort((a, b) => indexedDB.cmp(a.key, b.key));
+                    resolve(rows);
+                } catch (error) { reject(error); }
+            };
+        });
+    }
+
+    /**
+     * Observe candidates, then revalidate and replace in ONE readwrite
+     * transaction. Concurrent distinct snapshots are not assumed to contain
+     * each other's edits. The planner may retire only unchanged observed rows;
+     * it sees all current rows separately to detect equivalent deletions.
+     * Never report success before the durable commit.
+     */
+    async coalesceMainQueue(kind, planner, isCurrent = () => true) {
+        if (typeof kind !== 'string' || !kind || typeof planner !== 'function') {
+            throw new TypeError('Consolidación de cola inválida');
+        }
+        await this.init();
+        if (!isCurrent()) throw new Error('Cambió la sesión durante la consolidación');
+        const observed = await this.readMainQueueIndex('kind', [kind]);
+        if (!isCurrent()) throw new Error('Cambió la sesión durante la consolidación');
+        const primitiveKeys = new Map(observed.filter(row => typeof row.key === 'string' || typeof row.key === 'number')
+            .map(row => [row.key, row]));
+        const findObserved = row => typeof row.key === 'string' || typeof row.key === 'number'
+            ? primitiveKeys.get(row.key)
+            : observed.find(old => indexedDB.cmp(old.key, row.key) === 0);
+        return new Promise((resolve, reject) => {
+            assertLocalWipeCurrent();
+            const tx = this.db.transaction(['mainSyncOutbox'], 'readwrite');
+            assertLocalWipeTransaction(tx);
+            const store = tx.objectStore('mainSyncOutbox');
+            let failure = null;
+            let queued = false;
+            const abort = err => {
+                failure = err;
+                try { tx.abort(); } catch (_) { /* already aborted */ }
+            };
+            const assertCurrent = () => {
+                if (!isCurrent()) throw new Error('Cambió la sesión durante la consolidación');
+            };
+            const watch = request => {
+                request.onerror = () => { failure = request.error; };
+                request.onsuccess = () => {
+                    try { assertCurrent(); } catch (error) { abort(error); }
+                };
+            };
+            tx.onabort = () => reject(failure || tx.error || new Error('Consolidación de cola cancelada'));
+            tx.onerror = () => { if (!failure) failure = tx.error; };
+            tx.oncomplete = () => resolve(queued);
+            try {
+                // Noncanonical primary keys cannot be safely retired by row.key.
+                // Fail closed for writes; readMainQueueIndex still supports legacy reads.
+                if (store.keyPath !== 'key' || !store.autoIncrement) {
+                    throw new Error('Clave de cola incompatible; no se modificaron los pendientes');
+                }
+                const candidate = store.indexNames.contains('kind') ? store.index('kind') : null;
+                const index = candidate?.keyPath === 'kind' && !candidate.multiEntry && !candidate.unique
+                    ? candidate : null;
+                // Globally last primary key, without cloning unrelated payloads.
+                // A nonnumeric last key cannot certify enqueue chronology.
+                let lastKey;
+                const last = store.openKeyCursor(null, 'prev');
+                last.onerror = () => { failure = last.error; };
+                last.onsuccess = () => { lastKey = last.result?.primaryKey; };
+                const request = index ? index.getAll(kind) : store.getAll();
+                request.onerror = () => { failure = request.error; };
+                request.onsuccess = () => {
+                    try {
+                        assertCurrent();
+                        const rows = (request.result || []).filter(row => row?.kind === kind);
+                        const eligible = rows.filter(row => sameQueueData(findObserved(row), row));
+                        const eligibleSet = new Set(eligible);
+                        const lastOfQueue = typeof lastKey === 'number'
+                            ? rows.find(row => Object.is(row.key, lastKey)) : undefined;
+                        const plan = planner(eligible, rows, lastOfQueue);
+                        if (plan === null) return;
+                        if (!plan?.entry || plan.entry.kind !== kind || 'key' in plan.entry ||
+                            !Array.isArray(plan.remove) || Array.from(plan.remove).some(row => !eligibleSet.has(row))) {
+                            throw new TypeError('Plan de consolidación inválido');
+                        }
+                        const next = this._serializeForIDB(plan.entry);
+                        // A→B→A is not A,B. Never skip a repeated intent if a
+                        // different operation of ANY kind is between the two.
+                        if (lastOfQueue && !eligibleSet.has(lastOfQueue) &&
+                            sameQueueIntent(lastOfQueue, next)) return;
+                        // add rather than put: an unrelated row can never be overwritten.
+                        watch(store.add(next));
+                        for (const row of new Set(plan.remove)) watch(store.delete(row.key));
+                        queued = true;
+                    } catch (error) { abort(error); }
+                };
+            } catch (error) { abort(error); }
+        });
+    }
+
+    async mainQueueDestructionAllowed(){
+        await this.init();
+        return new Promise((resolve,reject)=>{
+            const tx=this.db.transaction(['mainSyncOutbox'],'readonly');
+            let allowed=true;
+            tx.onabort=()=>reject(tx.error||new Error('No se pudo revisar la cola principal'));
+            tx.oncomplete=()=>resolve(allowed);
+            const request=tx.objectStore('mainSyncOutbox').openCursor();
+            request.onsuccess=()=>{
+                const cursor=request.result;if(!cursor)return;
+                if(!discardableMainQueueRow(cursor.value)){allowed=false;return;}
+                cursor.continue();
+            };
+        });
+    }
+
+    async clearMainQueueForDataOperation({cloudDownloadToken}={}){
+        await this.init();
+        return new Promise((resolve,reject)=>{
+            assertLocalWipeCurrent({cloudDownloadToken});
+            const tx=this.db.transaction(['mainSyncOutbox'],'readwrite');
+            assertLocalWipeTransaction(tx,{cloudDownloadToken});
+            const store=tx.objectStore('mainSyncOutbox');
+            let blocked=false,error=null;
+            tx.onabort=()=>blocked?resolve(false):reject(error||tx.error||new Error('No se confirmó la purga protegida'));
+            tx.oncomplete=()=>resolve(true);
+            const request=store.openCursor();
+            request.onsuccess=()=>{
+                try{
+                    assertLocalWipeCurrent({cloudDownloadToken});
+                    const cursor=request.result;
+                    if(cursor){
+                        if(!discardableMainQueueRow(cursor.value)){blocked=true;tx.abort();return;}
+                        cursor.continue();return;
+                    }
+                    store.clear();
+                }catch(e){error=e;try{tx.abort();}catch(_){}}
+            };
         });
     }
 
@@ -1032,7 +1310,9 @@ export class IndexedDBService {
         await this.init();
         if (isSaveStateOwnedStore(storeName) && this._isDatasetEpochStale()) return false;
         return new Promise((resolve, reject) => {
+            assertLocalWipeCurrent();
             const transaction = this.db.transaction([storeName], 'readwrite');
+            assertLocalWipeTransaction(transaction);
             const store = transaction.objectStore(storeName);
             const request = store.delete(key);
             if (['mainSyncOutbox','pettyCashOutbox','pettyCashMirrorOutbox'].includes(storeName)) {
@@ -1045,30 +1325,63 @@ export class IndexedDBService {
         });
     }
 
-    async clear(storeName) {
+    async clear(storeName,{explicitLocalWipe=false,cloudDownloadToken}={}) {
         if (isSaveStateOwnedStore(storeName) && this._isDatasetEpochStale()) return false;
         await this.init();
         if (isSaveStateOwnedStore(storeName) && this._isDatasetEpochStale()) return false;
         return new Promise((resolve, reject) => {
+            assertLocalWipeCurrent({explicitLocalWipe,cloudDownloadToken});
             const transaction = this.db.transaction([storeName], 'readwrite');
+            assertLocalWipeTransaction(transaction,{explicitLocalWipe,cloudDownloadToken});
             const store = transaction.objectStore(storeName);
             const request = store.clear();
-            request.onsuccess = () => resolve(true);
+            transaction.oncomplete = () => resolve(true);
+            transaction.onabort = () => reject(transaction.error || request.error || new Error('Borrado local cancelado'));
             request.onerror = () => reject(request.error);
         });
     }
 
-    async clearAll() {
+    async isEmptyAfterLocalWipe(){
+        assertLocalWipeCurrent({explicitLocalWipe:true});
         await this.init();
-        // 🧹 H2: limpiar TODO lo que exista en la DB, no una lista hardcodeada.
-        // La lista vieja omitía los stores de caja chica (v9/v10): "Borrar
-        // Información Local" dejaba movimientos financieros y fotos de
-        // comprobantes en el dispositivo.
+        assertLocalWipeCurrent({explicitLocalWipe:true});
+        const stores=Array.from(this.db.objectStoreNames);
+        return new Promise((resolve,reject)=>{
+            const tx=this.db.transaction(stores,'readonly');
+            let empty=true;
+            tx.onabort=()=>reject(tx.error||new Error('No se pudo verificar el borrado'));
+            tx.onerror=()=>reject(tx.error||new Error('No se pudo verificar el borrado'));
+            tx.oncomplete=()=>{
+                try{assertLocalWipeCurrent({explicitLocalWipe:true});resolve(empty);}catch(error){reject(error);}
+            };
+            for(const name of stores){
+                const request=tx.objectStore(name).count();
+                request.onsuccess=()=>{if(request.result!==0)empty=false;};
+            }
+        });
+    }
+
+    async clearAll({explicitLocalWipe=false}={}) {
+        await this.init();
+        // Explicit local reset: all stores commit or abort together. The
+        // request's success event does not prove the transaction committed.
+        if (this._isDatasetEpochStale()) return false;
         const stores = Array.from(this.db.objectStoreNames);
-        const promises = stores.map(store => this.clear(store));
-        await Promise.all(promises);
-        console.log(`🧹 IndexedDB: ${stores.length} store(s) limpiados (${stores.join(', ')})`);
-        return true;
+        return new Promise((resolve,reject)=>{
+            assertLocalWipeCurrent({explicitLocalWipe});
+            const tx=this.db.transaction(stores,'readwrite');
+            assertLocalWipeTransaction(tx,{explicitLocalWipe});
+            let failure;
+            tx.onabort=()=>reject(failure||tx.error||new Error('Borrado local cancelado'));
+            tx.onerror=()=>{failure ||= tx.error;};
+            tx.oncomplete=()=>resolve(true);
+            try {
+                for(const name of stores){
+                    const request=tx.objectStore(name).clear();
+                    request.onerror=()=>{failure ||= request.error;};
+                }
+            }catch(error){failure=error;try{tx.abort();}catch(_){reject(error);}}
+        });
     }
 
     async query(storeName, indexName, value) {
@@ -1182,7 +1495,9 @@ export class IndexedDBService {
             throw staleError();
         }
         return new Promise((resolve, reject) => {
+            assertLocalWipeCurrent();
             const tx = this.db.transaction([storeName, 'pettyCashOutbox'], 'readwrite');
+            assertLocalWipeTransaction(tx);
             const store = tx.objectStore(storeName);
             let local, queued, result, failure;
             let pending = 2;
@@ -1240,7 +1555,14 @@ export class IndexedDBService {
         await this.init();
         const ownStores = ['employees', 'positions', 'leaders', 'attendance', 'settings', 'sync_queue']
             .filter(name => this.db.objectStoreNames.contains(name));
-        const pettyCash = options.pettyCash || state?.pettyCash;
+        const cashRestore = options.pettyCashRestore;
+        const replacementGuard=options.replacementGuard;
+        const guards=[cashRestore,replacementGuard].filter(Boolean);
+        const current=()=>guards.every(guard=>guard.isCurrent());
+        const staleRestore = () => Object.assign(new Error('Cambió la cuenta o los datos durante la restauración local'), { code: 'stale-session' });
+        if (!current()) throw staleRestore();
+        const pettyCash = cashRestore?.data ?? (Object.prototype.hasOwnProperty.call(options, 'pettyCash')
+            ? options.pettyCash : state?.pettyCash);
         const pettyCashStores = ['pettyCashProjects', 'pettyCashPeriods', 'pettyCashMovements'];
         const cashStores = pettyCash && typeof pettyCash === 'object'
             ? pettyCashStores.filter(name => this.db.objectStoreNames.contains(name))
@@ -1256,7 +1578,8 @@ export class IndexedDBService {
         const storesToReplace = [...ownStores, ...cashStores, ...projectStores];
         const { payrollClosures = [] } = payrollClosureRestoreOptions(options);
         // Cierres históricos: unir por identidad, nunca borrar los que faltan en el archivo.
-        const transactionStores = [...storesToReplace, ...(payrollClosures.length ? ['payrollClosures'] : [])];
+        const transactionStores = [...storesToReplace, ...(payrollClosures.length ? ['payrollClosures'] : []),
+            ...(cashRestore ? ['pettyCashOutbox'] : [])];
 
         const empMap = new Map();
         (state.employees || []).forEach(employee => {
@@ -1309,17 +1632,38 @@ export class IndexedDBService {
         });
 
         return new Promise((resolve, reject) => {
+            assertLocalWipeCurrent(options);
+            if(!current())throw staleRestore();
             const tx = this.db.transaction(transactionStores, 'readwrite');
+            assertLocalWipeTransaction(tx,options);
             let operationError = null;
             let settled = false;
+            const abortStale = () => {
+                operationError = staleRestore();
+                try { tx.abort(); } catch (_) { /* already completing */ }
+            };
+            const subscriptions=guards.map(guard=>guard.subscribe?.(abortStale)).filter(fn=>typeof fn==='function');
+            const unsubscribe=()=>subscriptions.forEach(fn=>fn());
+            const assertCurrent = () => {
+                if (!current()) throw staleRestore();
+            };
+            const guardRequest = req => {
+                if (guards.length) req.addEventListener('success', () => {
+                    if (!current()) abortStale();
+                }, { once: true });
+                return req;
+            };
             const fail = () => {
                 if (settled) return;
                 settled = true;
+                unsubscribe();
                 reject(operationError || tx.error || new Error('Atomic full-state replacement failed'));
             };
             tx.oncomplete = () => {
                 if (settled) return;
                 settled = true;
+                unsubscribe();
+                if(!current()){reject(staleRestore());return;}
                 stats.employees = empMap.size;
                 stats.positions = (state.positions || []).length;
                 stats.leaders = leaderMap.size;
@@ -1340,19 +1684,21 @@ export class IndexedDBService {
             tx.onerror = fail;
             tx.onabort = fail;
             try {
-                storesToReplace.forEach(name => tx.objectStore(name).clear());
+                assertCurrent();
+                storesToReplace.filter(name => !cashRestore || !cashStores.includes(name)).forEach(name => guardRequest(tx.objectStore(name).clear()));
                 const putAll = (storeName, records) => {
                     if (!storesToReplace.includes(storeName)) return;
                     const store = tx.objectStore(storeName);
-                    records.forEach(record => store.put(this._serializeForIDB(record)));
+                    records.forEach(record => guardRequest(store.put(this._serializeForIDB(record))));
                 };
                 for (const closure of payrollClosures) {
                     const store = tx.objectStore('payrollClosures');
-                    const request = store.get(closure.id);
+                    const request = guardRequest(store.get(closure.id));
                     request.onsuccess = () => {
                         try {
+                            assertCurrent();
                             const merged = resolveRestoredPayrollClosure(request.result, closure);
-                            if (merged.write) store.put(this._serializeForIDB(merged.value));
+                            if (merged.write) guardRequest(store.put(this._serializeForIDB(merged.value)));
                         } catch (error) {
                             operationError = error;
                             try { tx.abort(); } catch (_) { fail(); }
@@ -1365,23 +1711,56 @@ export class IndexedDBService {
                 putAll('attendance', attendance);
                 if (attendance.length === 0 && storesToReplace.includes('attendance')) {
                     const store = tx.objectStore('attendance');
-                    store.put({ key: '__full_replace_write_probe__' });
-                    store.delete('__full_replace_write_probe__');
+                    guardRequest(store.put({ key: '__full_replace_write_probe__' }));
+                    guardRequest(store.delete('__full_replace_write_probe__'));
                 }
                 if (storesToReplace.includes('settings')) {
                     const store = tx.objectStore('settings');
-                    if (state.settings) store.put(this._serializeForIDB({ ...state.settings, key: 'app' }));
+                    if (state.settings) guardRequest(store.put(this._serializeForIDB({ ...state.settings, key: 'app' })));
                     if (protectedKeys.size > 0) {
-                        store.put(this._serializeForIDB({
+                        guardRequest(store.put(this._serializeForIDB({
                             key: ATTENDANCE_RECOVERY_PROTECTION_KEY,
                             version: 1,
                             source: 'full-import',
                             createdAt: Number(options.recoveryProtectionCreatedAt) || Date.now(),
                             recordKeys: [...protectedKeys]
-                        }));
+                        })));
                     }
                 }
-                if (pettyCash) {
+                if (cashRestore) {
+                    const queued = guardRequest(tx.objectStore('pettyCashOutbox').getAll());
+                    queued.onsuccess = () => {
+                        try {
+                            assertCurrent();
+                            for (const [index, col] of ['projects', 'periods', 'movements'].entries()) {
+                                const name = pettyCashStores[index];
+                                const store = tx.objectStore(name);
+                                const local = guardRequest(store.getAll());
+                                local.onsuccess = () => {
+                                    try {
+                                        assertCurrent();
+                                        const merged = cashRestore.merge(col, local.result, queued.result);
+                                        const prepared = cashRestore.queueForCollection
+                                            ? cashRestore.queueForCollection(col, merged, queued.result)
+                                            : { records: merged, tasks: [] };
+                                        assertCurrent();
+                                        guardRequest(store.clear());
+                                        putAll(name, prepared.records);
+                                        for (const task of prepared.tasks) {
+                                            guardRequest(tx.objectStore('pettyCashOutbox').add(this._serializeForIDB(task)));
+                                        }
+                                    } catch (error) {
+                                        operationError = error;
+                                        try { tx.abort(); } catch (_) { fail(); }
+                                    }
+                                };
+                            }
+                        } catch (error) {
+                            operationError = error;
+                            try { tx.abort(); } catch (_) { fail(); }
+                        }
+                    };
+                } else if (pettyCash) {
                     putAll('pettyCashProjects', pettyCash.projects || []);
                     putAll('pettyCashPeriods', pettyCash.periods || []);
                     putAll('pettyCashMovements', pettyCash.movements || []);
@@ -1406,6 +1785,7 @@ export class IndexedDBService {
      * @param {Object} options - Opciones (ej. { clearFirst: false })
      */
     async saveState(state, options = {}) {
+        assertLocalWipeCurrent(options);
         const stats = { employees: 0, positions: 0, leaders: 0, attendance: 0, deduplicated: 0, orphanWritesSkipped: 0 };
         const orphanWriteExclusions = { employees: new Set(), positions: new Set(), leaders: new Set(), attendance: new Set() };
         const writable = (storeName, keyOf) => record => !orphanWriteExclusions[storeName].has(keyOf(record));
@@ -1806,17 +2186,21 @@ export class IndexedDBService {
     // Migrar desde localStorage
     async migrateFromLocalStorage(storageKey = 'asistencia-data') {
         try {
-            const oldData = localStorage.getItem(storageKey);
+            assertLocalWipeCurrent();
+            const key=localStorageKeyForRevision(storageKey),backupKey=localStorageKeyForRevision(storageKey+'-backup');
+            const oldData = localStorage.getItem(key);
             if (!oldData) return false;
 
-            const parsed = JSON.parse(oldData);
+            const parsed = decodeLocalFallback(oldData);
+            if(!parsed)return false;
             const data = parsed.data || parsed;
 
             // Usamos saveState para asegurar que la deduplicación proactiva se aplique
             // El formato de data de localStorage coincide con el que espera saveState
             await this.saveState(data, { clearFirst: true });
-
-            localStorage.setItem(storageKey + '-backup', oldData);
+            assertLocalWipeCurrent();
+            localStorage.setItem(backupKey, oldData);
+            assertLocalWipeCurrent();
             return true;
         } catch (error) {
             console.error('❌ Error en migración:', error);

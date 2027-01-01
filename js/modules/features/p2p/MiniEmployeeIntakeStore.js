@@ -1,3 +1,4 @@
+import {assertLocalWipeCurrent, assertLocalWipeTransaction} from '../../services/CrossTabDatasetGuard.js';
 import { SA_AUDIT_STORE, createCommittedSaAuditEvent } from '../audit/SaMutationAudit.js';
 import indexedDBService from '../../services/IndexedDBService.js';
 import { state, stateManager } from '../../core/AppState.js';
@@ -178,7 +179,9 @@ export class MiniEmployeeIntakeStore {
     }
     transaction(stores,work,mode='readwrite') {
         return new Promise((resolve,reject)=>{
+            if(mode==='readwrite')assertLocalWipeCurrent();
             const tx=this.dbService.db.transaction(stores,mode);let value, failure;
+            if(mode==='readwrite')assertLocalWipeTransaction(tx);
             tx.oncomplete=()=>resolve(value);
             tx.onabort=tx.onerror=()=>reject(failure || tx.error || new Error('No se pudo guardar el personal.'));
             const abort=error=>{failure=error;try{tx.abort();}catch(_){reject(error);}};

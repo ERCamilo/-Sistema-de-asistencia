@@ -32,11 +32,12 @@ function fingerprintEvidence(payment) {
     const conflict = invalidValue(payment?.payrollPreviewFingerprint)
         || invalidValue(payment?.payrollPreviewFingerprintRef)
         || invalidValue(snapshot?.previewFingerprint)
+        || invalidValue(snapshot?.id)
         || (snapshot != null && (typeof snapshot !== 'object' || Array.isArray(snapshot)))
         || (!!ref && ref !== batchId)
         || (!!snapshotId && snapshotId !== batchId)
         || (!!direct && !!fromSnap && direct !== fromSnap);
-    return { batchId, value: direct || fromSnap, conflict };
+    return { batchId, ref, value: direct || fromSnap, conflict };
 }
 
 function getHeaderFingerprint(payment) {
@@ -70,7 +71,8 @@ export function hasPayrollFingerprintConflict(payment, batchHeaderFingerprints =
 export function resolvePaymentPreviewFingerprint(payment, batchHeaderFingerprints = new Map()) {
     const evidence = fingerprintEvidence(payment);
     if (!evidence.batchId || hasPayrollFingerprintConflict(payment, batchHeaderFingerprints)) return '';
-    return evidence.value || text(batchHeaderFingerprints.get(evidence.batchId));
+    if (evidence.value) return evidence.value;
+    return evidence.ref === evidence.batchId ? text(batchHeaderFingerprints.get(evidence.ref)) : '';
 }
 
 /**
@@ -130,12 +132,8 @@ export function deduplicatePayrollFingerprintsInEmployees(employees = []) {
         for (const entry of group) {
             if (entry === header) continue;
             const currentFp = text(entry.payment.payrollPreviewFingerprint);
-            if (!currentFp) {
-                if (!text(entry.payment.payrollPreviewFingerprintRef)) {
-                    entry.payment.payrollPreviewFingerprintRef = batchId;
-                }
-                continue;
-            }
+            // El lote por sí solo no demuestra que este abono compartía la huella.
+            if (!currentFp) continue;
             // Seguridad estricta: jamás borrar si el contenido difiere del cabecera.
             if (currentFp !== canonicalFp) continue;
 

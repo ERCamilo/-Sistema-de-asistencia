@@ -62,3 +62,19 @@ test('a real cancellation of the original payroll payment is still rejected',()=
     Object.assign(root,{voided:true,voidedAt:150000,voidReason:'cancelled'});
     expect(()=>recover(f)).toThrow(/anulaciones/i);
 });
+
+test.each(['loan', 'payment', 'payrollProject'])('historical conversion still rejects contradictory %s ownership after reassignment', kind => {
+    const f = make();
+    f.emp.projectId = 'missing';
+    for (const loan of f.emp.loans) loan.projectId = 'missing';
+    undoConsolidation(f.emp, f.c.id);
+    const part = activeParts(f.a, f.b)[0];
+    const owner = f.emp.loans.find(loan => loan.payments.includes(part));
+    if (kind === 'loan') owner.projectId = 'foreign';
+    else if (kind === 'payment') part.projectId = 'foreign';
+    else part.payrollProjectId = 'foreign';
+    f.emp.projectId = 'A';
+    const before = JSON.stringify(f.emp);
+    expect(() => recover(f)).toThrow(/lote de abonos|linaje|obra/i);
+    expect(JSON.stringify(f.emp)).toBe(before);
+});

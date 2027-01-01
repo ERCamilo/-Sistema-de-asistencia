@@ -1,3 +1,4 @@
+import {isLocalWipeGenerationStale} from './CrossTabDatasetGuard.js';
 import { state, buildAttendanceIndex, invalidateAllStats } from '../core/AppState.js';
 import storageService from './StorageService.js';
 import indexedDBService from './IndexedDBService.js';
@@ -16,7 +17,8 @@ import icons from '../ui/IconSystem.js';
 // DataService → LocalWipeService → PersistenceService → DataService es
 // seguro: todas las referencias cruzadas ocurren dentro de funciones, nunca
 // durante la evaluación del módulo.
-import { wipeAllLocalTraces } from './LocalWipeService.js';
+import { localWipeFailureMessage } from './LocalWipeClientAdmission.js';
+import { wipeLocalDataset, captureExplicitLocalWipeContext } from './LocalWipeService.js';
 // Fase 0.5 (U7): modal rico con flujo visual de iconos para las operaciones
 // de datos — la confirmación dice EXACTAMENTE qué va a pasar.
 import { confirmDataOperation } from '../ui/DataOpsModals.js';
@@ -30,6 +32,7 @@ export class DataService {
 
     // Guardar todo el estado
     saveAll() {
+        if(isLocalWipeGenerationStale())return false;
         const data = {
             employees: this.state.employees,
             positions: this.state.positions,
@@ -147,11 +150,13 @@ export class DataService {
         // borrados pendientes sobrevivía en localStorage y ejecutaba borrados
         // EN LA NUBE tras el re-login. wipeAllLocalTraces() purga todo
         // pendiente antes de limpiar.
+        const wipeContext=captureExplicitLocalWipeContext();
         const confirmed = await confirmDataOperation({
             title: '🗑️ Borrar Información Local',
             flow: 'delete-local',
             bullets: [
                 'Se elimina TODO lo de este dispositivo: empleados, asistencias, ajustes y subidas pendientes.',
+                'Cierra las demás pestañas y ventanas de SA y usa la versión actualizada de la aplicación.',
                 'Los datos en la nube NO se tocan.',
                 'Lo que aún no se subió a la nube se pierde definitivamente.',
                 'Si mantienes la sesión iniciada, al recargar se descargará de nuevo lo que haya en la nube.'
@@ -165,9 +170,11 @@ export class DataService {
         // (U2), purga pendientes hacia la nube (U1) y limpia localStorage
         // completo + sessionStorage + IndexedDB + propiedad del dispositivo.
         // Best-effort: un fallo parcial se loguea y se sigue.
-        const result = await wipeAllLocalTraces();
+        const result = await wipeLocalDataset({context:wipeContext});
         if (!result.ok) {
-            console.warn('⚠️ Borrado local parcial:', result.errors);
+            console.warn('⚠️ Borrado local incompleto:', result.errors);
+            Notification.error(localWipeFailureMessage(result));
+            return false;
         }
 
         console.log('✅ Borrado local completo');

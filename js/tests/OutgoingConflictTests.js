@@ -113,7 +113,7 @@ testRunner.addSuite("OutgoingConflict — app.js (source checks)", {
     },
 
     "app.js routes outgoing conflicts through the dedicated modal"() {
-        const block = APP_SRC.match(/sync:outgoing-conflict[\s\S]{0,5000}/);
+        const block = APP_SRC.match(/function _initOutgoingConflictGuard\(\)[\s\S]*?(?=async function initializeApp)/);
         testRunner.assert(
             !!block && /OutgoingConflictModal\.show/.test(block[0]),
             'outgoing-conflict handler must show the dedicated conflict modal'
@@ -121,7 +121,7 @@ testRunner.addSuite("OutgoingConflict — app.js (source checks)", {
     },
 
     "the handler exposes cloud, merge, and device actions without replaceCloudFull"() {
-        const block = APP_SRC.match(/sync:outgoing-conflict[\s\S]{0,5000}/);
+        const block = APP_SRC.match(/function _initOutgoingConflictGuard\(\)[\s\S]*?(?=async function initializeApp)/);
         testRunner.assert(
             !!block && /onUseCloud/.test(block[0]) && /onCombine/.test(block[0]) && /onUseDevice/.test(block[0]),
             'handler must expose the three explicit conflict actions'
@@ -136,14 +136,13 @@ testRunner.addSuite("OutgoingConflict — app.js (source checks)", {
         );
     },
 
-    "usar nube actualiza la pantalla sin programar una recarga"() {
+    "usar nube delega la recarga a DataOps y no deja abierta una página obsoleta"() {
         const block = APP_SRC.match(/onUseCloud\s*:[\s\S]{0,1800}onCombine\s*:/);
-        testRunner.assert(!!block, 'debe existir la acción usar nube');
-        testRunner.assert(
-            /replaceLocalWithCloud\(\{\s*reload:\s*\(\)\s*=>\s*render\(\)\s*\}\)/.test(block[0]),
-            'usar nube debe actualizar la pantalla sin navegar antes de reanudar la sincronización'
-        );
-        testRunner.assert(!/location\.reload/.test(block[0]), 'usar nube no debe programar una recarga');
+        testRunner.assert(!!block,'debe existir la acción usar nube');
+        testRunner.assert(/replaceLocalWithCloud\(\{\s*confirmedContext\s*\}\)/.test(block[0]),'usar nube debe emplear la recarga normal de DataOps');
+        testRunner.assert(!/reload:\s*\(\)\s*=>\s*render/.test(block[0]),'no debe permitir seguir editando la página anterior');
+        const dataOps=fs.readFileSync(path.resolve(__dirname,'../modules/services/DataOps.js'),'utf8');
+        testRunner.assert(/reload = \(\) => location\.reload\(\)/.test(dataOps),'la operación debe recargar la página al finalizar');
     },
 
     "handler clears _outgoingConflictReviewPending after responding"() {

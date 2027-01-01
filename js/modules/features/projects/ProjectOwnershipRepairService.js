@@ -1,3 +1,4 @@
+import {assertLocalWipeCurrent, assertLocalWipeTransaction} from '../../services/CrossTabDatasetGuard.js';
 import { ownerStamp } from '../../services/OutboxOwner.js';
 import { planFinancialRecovery } from './ProjectFinancialRecovery.js';
 import { reviewFinancialPlanRepair } from './ProjectFinancialPlanRepair.js';
@@ -959,7 +960,9 @@ function applyFieldScopedMemoryUpdate(memoryUpdate) {
 function runReadWriteTransaction(db, storeNames, planFn, { fullRead = [] } = {}) {
     return new Promise((resolve, reject) => {
         const stores = [...new Set(storeNames)];
+        assertLocalWipeCurrent();
         const tx = db.transaction(stores, 'readwrite');
+        assertLocalWipeTransaction(tx);
         const reads = {};
         let settled = false;
         let pending = stores.length;

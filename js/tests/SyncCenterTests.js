@@ -77,7 +77,7 @@ testRunner.addSuite('SyncCenter — simplificado con los 2 toggles a la vista', 
 
     'los 2 toggles de pausa siguen visibles (no van a "avanzado")'() {
         const idx = APP_SRC.indexOf('function SyncCenterModal');
-        const body = APP_SRC.slice(idx, idx + 7000);
+        const body = APP_SRC.slice(idx, APP_SRC.indexOf('function AttendanceTab()', idx));
         testRunner.assert(body.includes('syncCenterTogglePause'), 'toggle de subida visible');
         testRunner.assert(body.includes('syncCenterToggleDownloadPause'), 'toggle de descarga visible');
         // Compactos: en una fila de 2 columnas.
@@ -88,19 +88,20 @@ testRunner.addSuite('SyncCenter — simplificado con los 2 toggles a la vista', 
 
     'lo peligroso/raro va bajo "Opciones avanzadas" (fold nativo <details>)'() {
         const idx = APP_SRC.indexOf('function SyncCenterModal');
-        const body = APP_SRC.slice(idx, idx + 7000);
+        const body = APP_SRC.slice(idx, APP_SRC.indexOf('function AttendanceTab()', idx));
         testRunner.assert(/<details/.test(body) && /Opciones avanzadas/.test(body),
             'debe existir el fold de opciones avanzadas');
         // Subir/Descargar (reemplazos de dirección, peligrosos) van adentro del fold.
         const detailsIdx = body.indexOf('<details');
-        const uploadIdx = body.indexOf('syncCenterUploadToCloud');
+        const uploadIdx = body.indexOf("action('syncCenterUploadToCloud'",detailsIdx);
+        testRunner.assert(body.indexOf('Reponer en la nube') < detailsIdx, 'la acción específica de recuperación debe quedar visible sólo con la protección activa');
         testRunner.assert(detailsIdx !== -1 && uploadIdx > detailsIdx,
             '"Subir a la nube" (peligroso) debe quedar dentro de Opciones avanzadas');
     },
 
     'la acción primaria es Sincronizar ahora'() {
         const idx = APP_SRC.indexOf('function SyncCenterModal');
-        const body = APP_SRC.slice(idx, idx + 7000);
+        const body = APP_SRC.slice(idx, APP_SRC.indexOf('function AttendanceTab()', idx));
         const syncNowIdx = body.indexOf('syncCenterSyncNow');
         const detailsIdx = body.indexOf('<details');
         testRunner.assert(syncNowIdx !== -1 && (detailsIdx === -1 || syncNowIdx < detailsIdx),

@@ -42,11 +42,11 @@ testRunner.addSuite("PersistenceService — resiliencia de almacenamiento (H5)",
         // En el camino de migración (hasDataInLS + isSupported) debe limpiarse
         // la clave vieja para que un futuro desalojo de IDB no resucite datos
         // congelados de meses atrás.
-        const migrationBlock = PERSISTENCE_SRC.match(/migrated-to-idb[\s\S]{0,600}/);
-        testRunner.assert(!!migrationBlock, 'el flujo de migración debe existir');
+        const migrationBlock = PERSISTENCE_SRC.match(/const legacyKey=localStorageKeyForRevision\('asistencia-data'\);[\s\S]{0,1400}/);
+        testRunner.assert(!!migrationBlock, 'el flujo de migración debe capturar la clave de esta revisión');
         testRunner.assert(
-            /storageService\.clear\s*\(|dataService\.storage\.clear\s*\(|removeItem\(\s*['"]asistencia-data['"]/.test(PERSISTENCE_SRC),
-            'tras la migración exitosa debe eliminarse la copia legacy de localStorage'
+            /await indexedDBService\.saveState\(state\);[\s\S]*?isLocalWipeGenerationStale\(\)[\s\S]*?localStorage\.removeItem\(legacyKey\)/.test(migrationBlock[0]),
+            'eliminar sólo la clave migrada después del commit y al comprobar que la revisión sigue vigente'
         );
     }
 

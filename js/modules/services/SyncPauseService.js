@@ -1,3 +1,6 @@
+import {isCloudDownloadStale} from './CrossTabDatasetGuard.js';
+import { auth } from '../data/firebase.js';
+import { readCloudOperationRecovery,isCloudOperationEpochStale,isPrimaryEraseHeld } from './CloudOperationRecovery.js';
 /**
  * ⏸️ SyncPauseService.js (cloud-upload pause feature)
  *
@@ -72,15 +75,17 @@ async function _getSave() {
 }
 
 function _writePausedFlag(paused) {
-    if (typeof localStorage === 'undefined') return;
+    if (typeof localStorage === 'undefined') return false;
     try {
         if (paused) {
             localStorage.setItem(_PAUSE_LS_KEY, 'true');
         } else {
             localStorage.removeItem(_PAUSE_LS_KEY);
         }
+        return localStorage.getItem(_PAUSE_LS_KEY)===(paused?'true':null);
     } catch (e) {
         console.warn('⚠️ No se pudo persistir el estado de pausa local:', e);
+        return false;
     }
 }
 
@@ -102,7 +107,10 @@ function _writeDownloadPausedFlag(paused) {
  * Reads only from localStorage — never from Firebase-synced state. Safe to
  * call before state is fully loaded.
  */
+export function isCloudRecoveryPending() { return isCloudDownloadStale() || !!readCloudOperationRecovery(auth?.currentUser?.uid) || isCloudOperationEpochStale(auth?.currentUser?.uid); }
+
 export function isSyncPaused() {
+    if(isCloudRecoveryPending())return true;
     if (typeof localStorage === 'undefined') return false;
     try {
         return localStorage.getItem(_PAUSE_LS_KEY) === 'true';
@@ -117,8 +125,9 @@ export function isSyncPaused() {
  * a page refresh and is never pushed to the cloud.
  */
 export async function pauseCloudUpload(reason = 'Usuario solicitó pausar la sincronización') {
-    _writePausedFlag(true);
+    const paused=_writePausedFlag(true);
     console.warn(`⏸️ Sincronización de subida a la nube PAUSADA (solo este dispositivo). Motivo: ${reason}`);
+    return paused;
 }
 
 /**
@@ -126,7 +135,8 @@ export async function pauseCloudUpload(reason = 'Usuario solicitó pausar la sin
  * to Firestore so any changes made while paused are reflected in the cloud.
  */
 export async function resumeCloudUpload() {
-    _writePausedFlag(false);
+    if(isCloudRecoveryPending())return false;
+    if(!_writePausedFlag(false))return false;
     console.log('▶️ Sincronización de subida a la nube REANUDADA. Re-subiendo estado local a la nube...');
     const save = await _getSave();
     save({ force: true, immediate: true });
@@ -137,6 +147,7 @@ export async function resumeCloudUpload() {
  * Reads only from localStorage — never from Firebase-synced state.
  */
 export function isDownloadPaused() {
+    if(isCloudRecoveryPending()||isPrimaryEraseHeld(auth?.currentUser?.uid))return true;
     if (typeof localStorage === 'undefined') return false;
     try {
         return localStorage.getItem(_DOWNLOAD_PAUSE_LS_KEY) === 'true';
@@ -159,6 +170,7 @@ export async function pauseCloudDownload(reason = 'Usuario solicitó pausar la d
  * re-sync (e.g. syncFirebaseNow) so data missed during the pause is applied.
  */
 export async function resumeCloudDownload() {
+    if(isCloudRecoveryPending()||isPrimaryEraseHeld(auth?.currentUser?.uid))return false;
     _writeDownloadPausedFlag(false);
     console.log('▶️ Descarga de datos de la nube REANUDADA...');
 }

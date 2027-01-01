@@ -1,22 +1,77 @@
 {
-  "version": "1.7.243",
+  "version": "1.7.264",
   "changelog": [
     {
-      "version": "1.7.243",
-      "date": "2026-12-27",
-      "title": "Cierres históricos y períodos de abonos verificados",
+      "version": "1.7.264",
+      "date": "2026-12-31",
+      "title": "Recuperación verificable de préstamos y abonos",
       "items": [
-        "La recuperación guiada verifica el cierre por el identificador del lote o por el vínculo explícito del abono, incluyendo el cierre original y la identidad recuperada; bloquea referencias, importes, estados y obras contradictorios.",
-        "Contrasta los períodos de todos los abonos del lote y de la cabecera con el cierre disponible. Conserva la información histórica incompleta sin inventar datos. Integra las optimizaciones recientes de huellas de nómina."
+        "Al recuperar una obra, se comprueban los cierres, períodos, importes y referencias históricas de cada lote. Las consolidaciones separadas conservan sus movimientos, y las referencias contradictorias bloquean la recuperación sin cambiar saldos.",
+        "El diagnóstico distingue los datos que requieren revisión y conserva los abonos asociados a un cierre recuperado."
       ]
     },
     {
-      "version": "1.7.242",
-      "date": "2026-12-27",
-      "title": "Recuperación guiada de nómina y préstamos",
+      "version": "1.7.262",
+      "date": "2026-12-31",
+      "title": "Protección al reemplazar o borrar datos principales",
       "items": [
-        "Recupera la obra de abonos, ajustes y cierres históricos sin duplicar importes ni modificar los originales, con confirmación y auditoría.",
-        "La revisión de lotes contrasta los importes por empleado y préstamo con la evidencia histórica disponible; bloquea discrepancias aunque el total coincida y avisa cuando solo pudo verificar el total."
+        "Antes de reemplazar datos de la nube o del equipo se verifica la cuenta, el respaldo y los cambios pendientes. Las operaciones incompletas mantienen una protección recuperable; no se informa éxito antes de guardar.",
+        "Al borrar los datos principales de la nube se protege la copia local hasta reponerla y verificarla. Caja Chica, comprobantes, cierres y respaldos quedan fuera de este borrado. Se requiere cerrar las demás pestañas y no usar otros dispositivos durante la operación."
+      ]
+    },
+    {
+      "version": "1.7.261",
+      "date": "2026-12-31",
+      "title": "Borrado local y cambio de cuenta más seguros",
+      "items": [
+        "Se comprueba que el borrado local se haya completado antes de liberar los datos de la cuenta anterior y sus marcas de fichas fusionadas. Si se interrumpe, se informa el problema y se mantiene la sincronización pausada hasta reintentar.",
+        "El borrado requiere una pestaña de SA con la versión actualizada y que las demás estén cerradas. Las copias locales se separan por revisión para no recuperar ni sobrescribir datos anteriores. Si no se puede confirmar el borrado se explica qué hacer. No se borran datos de Firebase."
+      ]
+    },
+    {
+      "version": "1.7.260",
+      "date": "2026-12-31",
+      "title": "Protección de cuotas, abonos y cierres de nómina",
+      "items": [
+        "Los pagos que llegan por partes se pueden completar sin duplicar abonos. Se conservan los descuentos de nóminas anteriores.",
+        "Al repetir o anular una nómina, se comprueban los importes de cada préstamo y se avisa si un pago apunta a varios cierres.",
+        "Al separar o volver a agrupar préstamos, se protegen los abonos y ajustes registrados desde otro equipo. Los grupos que necesitan revisión se muestran juntos.",
+        "Al cerrar y reabrir una nómina de obra, se comprueban las cuotas de descuentos antes de cambiar los saldos.",
+        "Antes de unir fichas recibidas se comprueban los conflictos financieros, para no ocultar préstamos que aún no se han guardado en el empleado principal.",
+        "Al sincronizar separaciones y restauraciones de préstamos se comprueba la evidencia de los movimientos y se impide aceptar abonos incompatibles de otros equipos.",
+        "Cuando falta un préstamo de origen o se repite su identificador, la consolidación queda pendiente de revisión sin cambiar el saldo."
+      ]
+    },
+    {
+      "version": "1.7.259",
+      "date": "2026-12-30",
+      "title": "Cambios pendientes más seguros",
+      "items": [
+        "La cola local de sincronización guarda la versión nueva y retira las versiones anteriores en una sola operación. Si se interrumpe el guardado, conserva los pendientes anteriores; solo evita duplicar guardados idénticos cuando se puede comprobar su orden y conserva los cambios distintos o intercalados. No modifica nóminas, respaldos, formato de datos ni cálculos."
+      ]
+    },
+    {
+      "version": "1.7.258",
+      "date": "2026-12-30",
+      "title": "Consultas de sincronización más rápidas",
+      "items": [
+        "Las búsquedas locales de operaciones pendientes consultan solo el tipo o estado requerido, evitando cargar nóminas y datos no relacionados al registrar asistencia u otros cambios. Se conservan los datos, el orden de envío, los pendientes, las copias antiguas y la misma base local."
+      ]
+    },
+    {
+      "version": "1.7.257",
+      "date": "2026-12-30",
+      "title": "Restauración local segura de Caja Chica",
+      "items": [
+        "Los respaldos normales y compactos recuperan los proyectos, períodos y movimientos de Caja Chica aun sin conexión ni sesión. Se guardan junto con los datos principales; un fallo revierte toda la restauración sin informar éxito. Se conservan los registros locales fuera de respaldos parciales, los borradores y las operaciones pendientes."
+      ]
+    },
+    {
+      "version": "1.7.256",
+      "date": "2026-12-30",
+      "title": "Respaldo completo de asistencia histórica",
+      "items": [
+        "Los respaldos manuales y el menú Exportar datos incluyen las jornadas antiguas que siguen guardadas localmente aunque no estén cargadas en pantalla. Conservan las ediciones más recientes, las marcas eliminadas, las obras y los conteos reales; si no se puede leer la asistencia completa no se descarga un respaldo presentado como completo."
       ]
     },
     {
@@ -866,68 +921,6 @@
         "Consulta el estado y el error de cada envío desde Voz → Grabaciones, y reintenta uno o todos los pendientes.",
         "Los envíos solicitados sin conexión se retoman en la misma cuenta y obra; los resultados conservan tus ediciones para revisión.",
         "Los reintentos conservan el identificador de la grabación y evitan envíos simultáneos, también entre pestañas."
-      ]
-    },
-    {
-      "version": "1.7.115",
-      "date": "2026-10-27",
-      "title": "Voz reconoce la posición como pista",
-      "items": [
-        "Las posiciones mencionadas ayudan a ordenar empleados con nombres parecidos, incluyendo posiciones secundarias.",
-        "Los conflictos entre nombre, número y posición requieren selección; puedes ignorar una pista equivocada.",
-        "Cambiar de empleado conserva el monto, la tasa, las fechas y la nota del préstamo."
-      ]
-    },
-    {
-      "version": "1.7.114",
-      "date": "2026-10-27",
-      "title": "Actualiza cuando estés listo",
-      "items": [
-        "La nueva versión se prepara en segundo plano y espera tu confirmación para guardar y reiniciar.",
-        "Si la descarga se interrumpe, puedes reintentar o recargar sin quedar esperando indefinidamente.",
-        "Reparar interfaz renueva los archivos de la aplicación y conserva tus datos, fotos y comprobantes."
-      ]
-    },
-    {
-      "version": "1.7.111",
-      "date": "2026-10-27",
-      "title": "Tu audio, sin perder el hilo",
-      "items": [
-        "Voz avisa cuando detecta silencio o volumen muy bajo y permite escuchar, repetir o enviar de todos modos.",
-        "Vuelve a Voz con Atrás después de abrir préstamos o registrar un gasto, conservando el estado de la operación.",
-        "Al regresar, las operaciones completadas se muestran como registradas y no vuelven a enviarse."
-      ]
-    },
-    {
-      "version": "1.7.110",
-      "date": "2026-10-26",
-      "title": "Tu espacio de Voz",
-      "items": [
-        "Abre el nuevo modal de Voz desde General para configurar reconocimiento y captura.",
-        "Consulta, agrega, edita y elimina pronunciaciones de cada empleado.",
-        "Escucha y gestiona las grabaciones de esta obra sin modificar sus préstamos."
-      ]
-    },
-    {
-      "version": "1.7.109",
-      "date": "2026-10-24",
-      "title": "Sincronización de obras más segura",
-      "items": [
-        "Evita mezclar obras al cambiar de cuenta o cerrar sesión.",
-        "Protege las horas editadas y los ajustes de nómina frente a respuestas atrasadas.",
-        "Mantiene la selección de obra y bloquea la sincronización durante una restauración pendiente.",
-        "Evita que una escritura antigua sobrescriba cambios más recientes de otro dispositivo."
-      ]
-    },
-    {
-      "version": "1.7.108",
-      "date": "2026-10-24",
-      "title": "Puestos semanales y reportes por empleado",
-      "items": [
-        "Cambiar el puesto desde la vista semanal asigna las horas del día al puesto elegido y elimina el desglose anterior.",
-        "El cambio se guarda para la fecha editada y actualiza los cálculos de asistencia y nómina.",
-        "Marca «Solo empleados seleccionados» para consultar y exportar el sueldo de una o varias personas con los filtros de líder y puestos.",
-        "Para corregir un día guardado con un desglose anterior, vuelve a elegir su puesto y actualiza la vista previa de Nómina."
       ]
     }
   ]

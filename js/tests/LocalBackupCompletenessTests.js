@@ -14,7 +14,7 @@
  * Contratos:
  *   - window.exportData incluye pettyCash (leída de PettyCashStore, no del
  *     state de UI) y saneada (sin fotos/form).
- *   - applyBackupData restaura pettyCash vía PettyCashStore.applyRemote.
+ *   - applyBackupData restaura pettyCash vía restauración local atómica.
  *   - saveState({clearFirst}) no toca los stores de caja chica.
  *   - exportDB (dump completo de IndexedDB) incluye los stores de caja chica.
  */
@@ -51,8 +51,8 @@ testRunner.addSuite("Backups locales — caja chica incluida (M3)", {
         const block = APP_SRC.match(/async function applyBackupData[\s\S]*?\n\}/);
         testRunner.assert(!!block, 'applyBackupData debe existir');
         testRunner.assert(
-            /PettyCashStore\.applyRemote/.test(block[0]),
-            'debe escribir los stores de caja chica vía PettyCashStore.applyRemote'
+            /PettyCashStore\.prepareLocalRestore/.test(block[0]) && /saveToIndexedDB\(\{ \.\.\.saveOptions, pettyCash: null, pettyCashRestore \}\)/.test(block[0]),
+            'debe escribir los stores de caja chica vía restauración local atómica'
         );
     },
 

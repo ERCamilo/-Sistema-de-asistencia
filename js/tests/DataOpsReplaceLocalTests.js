@@ -1,3 +1,4 @@
+import './helpers/installDataOpsWebLocks.js';
 /**
  * 🧪 DataOpsReplaceLocalTests (Fase 0.5, U4)
  *
@@ -205,9 +206,10 @@ testRunner.addSuite("DataOps — replaceLocalWithCloud (Fase 0.5, U4)", {
         } finally { restoreState(snap); }
     },
 
-    async "cuenta legacy (schemaVersion < 2): entidades salen del doc espejo, sin tocar los repos per-doc"() {
+    async "cuenta legacy (schemaVersion < 2): verifica subcolecciones vacías antes de adoptar el espejo"() {
         const snap = snapshotState();
         const deps = makeDeps({
+            loadEmployees: jest.fn().mockResolvedValue([]), loadPositions: jest.fn().mockResolvedValue([]), loadLeaders: jest.fn().mockResolvedValue([]),
             fetchFullState: jest.fn().mockResolvedValue({
                 settings: { schemaVersion: 0 },
                 employees: [{ id: 'eL1', name: 'Legacy Emp', positions: [] }],
@@ -219,7 +221,7 @@ testRunner.addSuite("DataOps — replaceLocalWithCloud (Fase 0.5, U4)", {
             const result = await replaceLocalWithCloud(deps);
 
             testRunner.assertEquals(result.ok, true);
-            testRunner.assertEquals(deps.loadEmployees.mock.calls.length, 0, 'cuenta legacy no lee subcolecciones');
+            testRunner.assertEquals(deps.loadEmployees.mock.calls.length, 1, 'cuenta legacy verifica que la colección granular no contiene datos omitidos');
             testRunner.assertEquals(state.employees[0].id, 'eL1', 'empleados inline del doc espejo');
         } finally { restoreState(snap); }
     }
@@ -228,7 +230,7 @@ testRunner.addSuite("DataOps — replaceLocalWithCloud (Fase 0.5, U4)", {
 
 testRunner.addSuite("app.js — mensajería honesta por reason (ronda 2)", {
 
-    "wipe-failed tiene mensaje propio y dispara un guardado de re-asentado (R2-2)"() {
+    "wipe-failed tiene mensaje propio y mantiene protección sin escribir estado parcial"() {
         // Sin entrada propia, 'wipe-failed' caía al genérico "tus datos
         // locales quedaron intactos" — impreciso: el wipe parcial YA corrió
         // (la clave principal de localStorage puede estar borrada). El state
@@ -239,11 +241,11 @@ testRunner.addSuite("app.js — mensajería honesta por reason (ronda 2)", {
         const path = require('path');
         const appSource = fs.readFileSync(path.resolve(__dirname, '../app.js'), 'utf8');
         const idx = appSource.indexOf('downloadFromCloud: async () =>');
-        const block = appSource.slice(idx, idx + 5000);
+        const block = appSource.slice(idx, appSource.indexOf('uploadToCloud: async () =>',idx));
         testRunner.assert(/'wipe-failed'\s*:/.test(block),
             'msgByReason debe tener entrada propia para wipe-failed');
-        testRunner.assert(/wipe-failed[\s\S]{0,600}saveApplicationData\s*\(/.test(block),
-            'tras un wipe-failed debe dispararse un guardado para re-asentar localStorage/IndexedDB desde la memoria');
+        testRunner.assert(!/result.reason\s*===\s*'wipe-failed'[\s\S]{0,600}saveApplicationData\s*\(/.test(block),
+            'tras un wipe-failed no debe escribir automáticamente datos posiblemente parciales');
     },
 
     "restoreSnapshot restaura también leaders y reinstancia las clases (R2-3)"() {

@@ -1,10 +1,11 @@
+import {readCloudOperationRecovery,isCloudOperationEpochStale,isPrimaryEraseHeld} from './modules/services/CloudOperationRecovery.js';
 import { APP_VERSION } from './modules/config/AppVersion.js';
 import { openFirebaseDiagnostics } from './modules/features/diagnostics/FirebaseDiagnosticsPanel.js';
 import { downloadFirestoreTracking, firestoreTracker } from './modules/services/diagnostics/FirestoreTracking.js';
 import { startAppUpdates } from './modules/ui/AppUpdates.js';
 import { readPayrollClosuresForBackup, payrollClosureRestoreOptions } from './modules/features/payroll/PayrollClosureBackup.js';
-import { beginFullImportIsolation, endFullImportIsolation, resumeSuspendedSaveOptions, beginLocalDataWipe, isLocalDataWipeInProgress } from './modules/services/PersistenceService.js';
-import { installCrossTabDatasetGuard } from './modules/services/CrossTabDatasetGuard.js';
+import { captureBackupDatasetRead, beginFullImportIsolation, endFullImportIsolation, resumeSuspendedSaveOptions, beginLocalDataWipe, isLocalDataWipeInProgress, stampDatasetEpochOptions } from './modules/services/PersistenceService.js';
+import { installCrossTabDatasetGuard, readDatasetReplacement, isFencedReplacement, isFencedLocalWipe, isLocalWipeGenerationStale, isCloudDownloadFenced, isCloudDownloadStale, cloudDownloadFenceOwner } from './modules/services/CrossTabDatasetGuard.js';
 import FirebaseService from './modules/services/FirebaseService.js';
 import { saveApplicationData, saveToIndexedDB, loadApplicationData, validateDataIntegrity, prepareDataForNewAccount, createAutoBackup, restoreAutoBackup, sanitizePositions, purgeMergedPositionsFromLocalStore, loadDemoDataIntoDB, drainMainSyncOutboxUntilEmpty, retryFailedCloudSync, ensureAttendanceRange } from './modules/services/PersistenceService.js';
 import { hydrateApplicationAndInitializeWeather } from './modules/core/StartupOrchestrator.js';
@@ -52,7 +53,7 @@ import { initProjectsInfrastructure } from './modules/features/projects/Projects
 import { stopProjectCatalogLiveSync } from './modules/features/projects/ProjectCatalogSync.js';
 import { getActivePayrollSettings, getActiveDayHours } from './modules/features/payroll/ActivePayrollSettings.js';
 import { computeAttendanceDetailEarnings, resolveAttendanceDetailRange } from './modules/features/attendance/AttendanceDetailEarnings.js';
-import { absorbIncomingMergeMarkers, persistDuplicateResolution } from './modules/features/employees/EmployeeDuplicateService.js';
+import { absorbIncomingMergeMarkers, persistIncomingDuplicateResolution } from './modules/features/employees/EmployeeDuplicateService.js';
 import { resetEntityScope, getScopedSidebarCounters } from './modules/features/projects/EntityProjectScope.js';
 import { canDrainOwner } from './modules/services/OutboxOwner.js';
 import { reviewLegacy, recoverDay } from './modules/services/LegacyAttendanceRecovery.js';
@@ -81,11 +82,12 @@ import { openVoiceAccountPaymentDraft, registerNewAccountLoan, laUseClassicView,
 import { getAccountPayPeriods } from './modules/features/loans/LoanAccountView.js';
 import { previousVoiceInterest } from './modules/features/voice/VoiceLoanDraft.js';
 import { _payrollClosureRepositoryInternals } from './modules/features/payroll/PayrollClosureRepository.js';
-import { sanitizePettyCashForSnapshot, preparePettyCashBackupForRestore } from './modules/services/SnapshotSanitizer.js';
+import { sanitizePettyCashForSnapshot, preparePettyCashBackupForRestore, assertFilePettyCashShape } from './modules/services/SnapshotSanitizer.js';
 import { sanitizeExportConfig } from './modules/services/ExportConfigSanitizer.js';
 import { buildProjectBackupManifest, diagnoseProjectBackup } from './modules/services/ProjectBackupManifest.js';
 import {
     buildUnifiedBackupSnapshot,
+    registerBackupBlobGuard,
     formatUnifiedBackupFilename,
     createBackupBlob,
     evaluatePettyCashExportWarning,
@@ -176,10 +178,11 @@ import { formatCurrency } from './modules/utils/Formatters.js';
 import { IndexedDBService, indexedDBService } from './modules/services/IndexedDBService.js';
 import { StorageService } from './modules/services/StorageService.js';
 import { DataService } from './modules/services/DataService.js';
-import { replaceLocalWithCloud, replaceCloudWithLocal, eraseCloudData } from './modules/services/DataOps.js';
+import { replaceLocalWithCloud, replaceCloudWithLocal, eraseCloudData, captureCloudOperationContext, acknowledgeReviewedCloudOperation, isCloudOperationContextCurrent, isIncomingCloudApplyCurrent, runIncomingCloudApply, runManualCloudSync, runSnapshotRestoreOperation } from './modules/services/DataOps.js';
 import { DETACHED_RESTORE_LS_KEY, getDetachedRestore, markDetachedRestore, runDetachedRestoreLoginGate } from './modules/services/DetachedRestoreGuard.js';
 import { askDetachedRestoreChoice } from './modules/ui/DetachedRestoreChoiceModal.js';
-import { wipeAllLocalTraces } from './modules/services/LocalWipeService.js';
+import { localWipeFailureMessage } from './modules/services/LocalWipeClientAdmission.js';
+import { wipeLocalDataset, captureExplicitLocalWipeContext } from './modules/services/LocalWipeService.js';
 import { confirmDataOperation } from './modules/ui/DataOpsModals.js';
 import { ValidationService } from './modules/services/ValidationService.js';
 import { ComponentBase } from './modules/components/ComponentBase.js';
@@ -621,15 +624,64 @@ Object.entries(EmployeesUI).forEach(([key, value]) => {
 // ============================================
 // ☁️ HANDLERS DE SINCRONIZACIÓN (Encapsulados en window.App.Sync)
 // ============================================
+async function reviewCloudRecoveryIfNeeded({allowLocalDownload=false,allowPrimaryRebuild=false,allowOutboundResume=false}={}) {
+    if(isCloudDownloadStale()&&!isCloudDownloadFenced()){showNotification('Los datos se reemplazaron en otra pestaña. Recarga SA antes de continuar.','warning',10000);return true;}
+    if(!allowLocalDownload&&isCloudDownloadFenced()){showNotification('La descarga anterior quedó incompleta. Reintenta Descargar y Reemplazar antes de sincronizar o editar.','warning',10000);return true;}
+    const context=captureCloudOperationContext();
+    const pending=readCloudOperationRecovery(context.auth?.expectedUid);
+    if(!pending){
+        if(isCloudOperationEpochStale(context.auth?.expectedUid)){showNotification('Otra operación cambió la nube. Recarga SA antes de sincronizar.','warning',10000);return true;}
+        if(isPrimaryEraseHeld(context.auth?.expectedUid)&&!allowPrimaryRebuild&&!allowOutboundResume){showNotification('La descarga está protegida tras el borrado. Reponer los datos desde este dispositivo con Subir y Reemplazar permite reactivarla sin perder registros locales.','warning',12000);return true;}
+        return false;
+    }
+    if(pending.status!=='pending'){
+        showNotification('No se pudo leer el registro de una operación de nube anterior. Conserva tus datos y respaldos; solicita ayuda antes de continuar.', 'error', 10000);
+        return true;
+    }
+    const phase={
+        purge:'Preparación de envíos pendientes',
+        delete:'Borrado de datos en la nube',
+        'upload-state':'Subida de empleados, cargos y ajustes',
+        'upload-history':'Subida de asistencia',
+        'delete-snapshots':'Borrado de respaldos'
+    }[pending.stage];
+    const accepted=await confirmDataOperation({
+        title:'Operación de nube sin confirmar',
+        flow:'device-to-cloud',
+        bullets:[
+            'La operación anterior quedó abierta. La sincronización normal de esta cuenta está pausada en este navegador para proteger tus datos.',
+            'Última etapa: '+phase+'.',
+            pending.snapshotId
+                ? 'Respaldo protegido: '+pending.snapshotId+'. Puedes localizarlo en Gestión de versiones.'
+                : 'No hay un respaldo nuevo identificado en este aviso. Comprueba los respaldos protegidos que ya tengas.',
+            'Primero verifica tus datos y conserva una copia. Si necesitas recuperar información, revisa el respaldo en Gestión de versiones.',
+            'Cerrar el aviso desbloquea la sincronización y las operaciones normales; NO significa que la información se haya recuperado automáticamente.'
+        ],
+        requireTyping:'REVISADO',
+        confirmText:'He revisado, cerrar aviso',
+        cancelText:'Mantener protección'
+    });
+    if(accepted!==null){
+        const ok=await acknowledgeReviewedCloudOperation(context,pending);
+        showNotification(ok?'Aviso cerrado. Recarga cuando estés listo para volver a sincronizar.':'La operación sigue activa o cambió la cuenta. Se mantuvo la protección.',ok?'info':'warning',10000);
+        render();
+    }
+    return true;
+}
+window.reviewCloudOperationRecovery=reviewCloudRecoveryIfNeeded;
+
 window.App.Sync = {
     syncNow: async () => {
+        if(await reviewCloudRecoveryIfNeeded())return;
         if (!window.currentUser) {
             showNotification('⚠️ Debes iniciar sesión con Google primero para sincronizar', 'warning');
             return;
         }
         try {
+            const coordinated=await runManualCloudSync(async assertCurrent=>{
             const expectedUid = window.currentUser.uid;
             const verifyOwner = () => {
+                assertCurrent();
                 if (!canDrainOwner() || auth.currentUser?.uid !== expectedUid) {
                     throw new Error('La cuenta cambió durante la sincronización');
                 }
@@ -663,7 +715,7 @@ window.App.Sync = {
                     invalidateAllStats();
                     buildAttendanceIndex();
                 });
-                await saveToIndexedDB();
+                if(await saveToIndexedDB()===false)throw new Error('No se confirmó el guardado local');
             }
 
             // 2. PUSH: Subir el estado combinado resultante a Firebase
@@ -675,6 +727,7 @@ window.App.Sync = {
             }
 
             const totals = await MainSyncStore.summary();
+            verifyOwner();
             if (totals.pending || totals.failed || totals.unassigned) {
                 stateManager.batchSetState(() => {
                     state.syncStatus = 'idle';
@@ -688,6 +741,11 @@ window.App.Sync = {
             SyncStatus.markSynced();    // apaga el spinner → ✓ al día
             showNotification('✅ Sincronización completa (datos combinados y actualizados)', 'success');
             render();
+            });
+            if(!coordinated.ok){
+                if(coordinated.error)throw coordinated.error;
+                showNotification('Hay otra operación de datos activa o pendiente de revisión. Intenta de nuevo al terminar.','warning');
+            }
         } catch (e) {
             console.error('Error en syncNow:', e);
             state.syncStatus = 'error';
@@ -698,19 +756,28 @@ window.App.Sync = {
     },
 
     syncHistory: async () => {
+        if(await reviewCloudRecoveryIfNeeded())return;
         if (!window.currentUser) {
             showNotification('⚠️ Debes iniciar sesión con Google primero', 'warning');
             return;
         }
         try {
+            const coordinated=await runManualCloudSync(async assertCurrent=>{
             state.syncStatus = 'syncing';
             render();
             showNotification('🚀 Iniciando sincronización masiva...', 'info');
-            await FirebaseService.syncHistory(state.attendance);
+            if(await FirebaseService.syncHistory(state.attendance)===false)throw new Error('No se confirmó el envío');
+            assertCurrent();
             if (state.settingsActiveTab === 'data') state.snapshots = await FirebaseService.listSnapshots();
+            assertCurrent();
             state.syncStatus = 'synced';
-            showNotification('✅ Todo el historial ha sido sincronizado', 'success');
+            showNotification('✅ Historial disponible sincronizado para el alcance seleccionado', 'success');
             render();
+            });
+            if(!coordinated.ok){
+                if(coordinated.error)throw coordinated.error;
+                showNotification('Hay otra operación de datos activa o pendiente de revisión. Intenta de nuevo al terminar.','warning');
+            }
         } catch (e) {
             state.syncStatus = 'error';
             showNotification('❌ Error en sincronización de historial', 'error');
@@ -719,6 +786,7 @@ window.App.Sync = {
     },
 
     createSnapshot: async (type = 'manual', reason = null) => {
+        if(isCloudDownloadStale()){showNotification('La descarga local quedó incompleta. No se puede crear un respaldo certificado; termina la recuperación.','warning');return;}
         try {
             showNotification('📸 Creando snapshot...', 'info');
             await FirebaseService.createSnapshot(state, type, reason);
@@ -744,6 +812,8 @@ window.App.Sync = {
     // + reload dejaba una carrera con el pagehide. Todo eso vive ahora en
     // DataOps con su propio contrato de tests (DataOpsReplaceLocalTests).
     downloadFromCloud: async () => {
+        if(await reviewCloudRecoveryIfNeeded({allowLocalDownload:true}))return;
+        const confirmedContext = captureCloudOperationContext();
         // Antes de reemplazar, se intenta subir lo pendiente: una fusión o un
         // cambio que aún no llegó a la nube se perdería con la descarga (caso
         // #004 Wilmer, 2026-09-29).
@@ -751,7 +821,7 @@ window.App.Sync = {
         let uploading;
         try {
             const before = await MainSyncStore.summary({forReplacement:true});
-            if (before.pending) {
+            if (before.pending && !isCloudDownloadFenced()) {
                 uploading = showNotification('Subiendo cambios antes de descargar…', 'loading');
                 await drainMainSyncOutboxUntilEmpty();
             }
@@ -767,6 +837,7 @@ window.App.Sync = {
             else showNotification(message, 'error');
             return;
         }
+        if(!isCloudOperationContextCurrent(confirmedContext)){showNotification('La cuenta cambió. Vuelve a abrir el reemplazo.','warning');return;}
         const confirmed = await confirmDataOperation({
             title: '⚠️ Descargar y Reemplazar',
             flow: 'cloud-to-device',
@@ -784,7 +855,7 @@ window.App.Sync = {
         });
         if (confirmed === null) return;
         const loader = showNotification('📥 Descargando datos de la nube...', 'loading');
-        const result = await replaceLocalWithCloud();
+        const result = await replaceLocalWithCloud({confirmedContext});
         // Nota: en éxito nunca llegamos acá — replaceLocalWithCloud recarga la
         // página. Todo lo de abajo es manejo de fallo (sin tocar nada local).
         if (result.ok) return;
@@ -794,22 +865,29 @@ window.App.Sync = {
         // para re-adoptar la nube, así que este código casi nunca corre para
         // ese caso; si corre (reload bloqueado), el mensaje debe ser honesto.
         const msgByReason = {
+            'account-changed': 'La cuenta o los datos cambiaron mientras confirmabas. No se reemplazó nada. Abre la operación de nuevo.',
+            'account-changed-partial': '⚠️ Se interrumpió el reemplazo local después de iniciarlo. No continúes editando. Vuelve a la cuenta original y verifica el respaldo antes de reintentar.',
             'no-cloud-data': 'ℹ️ No se encontraron datos en la nube',
-            'apply-failed': '⚠️ Los datos locales se borraron pero el reemplazo no terminó. Recarga la página para descargar la nube.',
+            'dataset-lock-unavailable': 'Este navegador no pudo asegurar el reemplazo entre pestañas. Actualízalo o usa otro navegador; no se borró nada.',
+            'local-download-recovery-required':'Hay una descarga anterior incompleta. Vuelve a Descargar y Reemplazar para recuperar los datos locales.',
+            'protected-financial-pending':'Hay movimientos financieros o cierres pendientes que deben conservarse. Completa o revisa esos envíos antes de reemplazar los datos. No se borró el conjunto principal.',
+            'primary-erase-rebuild-required':'La descarga está protegida tras borrar los datos principales. Usa Subir y Reemplazar para reponerlos desde este equipo antes de volver a descargar.',
+            'cloud-operation-reload-required':'Otra operación cambió la nube. Recarga SA antes de continuar.',
+            'cloud-recovery-required': 'Hay una operación anterior sin revisar. Abre el Centro de sincronización para ver el aviso.',
+            'recovery-record-failed': 'No se pudo confirmar el registro de protección. Revisa el estado antes de repetir la operación.',
+            'sync-operation-busy': 'Hay cambios enviándose a la nube en este dispositivo. Espera a que terminen y vuelve a intentarlo.',
+            'dataset-replacement-busy': 'Otra pestaña está reemplazando los datos. Espera a que termine y vuelve a intentarlo; no se borró nada.',
+            'dataset-marker-failed': 'No se pudo asegurar el reemplazo entre pestañas. Libera espacio o cierra otras pestañas y vuelve a intentarlo; no se borró nada.',
+            'apply-failed': '⚠️ Los datos locales se borraron pero el reemplazo no terminó. Recarga la página y reintenta Descargar y Reemplazar antes de crear un respaldo.',
             // R2-2: en wipe-failed el borrado parcial YA corrió (la clave
             // principal de localStorage puede estar borrada), pero el state en
             // memoria sigue intacto y el guardado quedó reactivado.
-            'wipe-failed': '⚠️ No se pudo preparar el dispositivo — no se aplicó nada de la nube. Tus datos siguen cargados y se re-guardan ahora.'
+            'wipe-failed': '⚠️ La descarga quedó incompleta. No edites ni envíes estos datos. Reintenta Descargar y Reemplazar para recuperar el conjunto local.'
         };
         const msg = msgByReason[result.reason]
             || '❌ No se pudo descargar de la nube. Tus datos locales quedaron intactos.';
         loader.update({ message: msg, type: result.reason === 'no-cloud-data' ? 'info' : 'error', closable: true, duration: 10000 });
-        if (result.reason === 'wipe-failed') {
-            // R2-2: re-asentar localStorage/IndexedDB desde la memoria YA — no
-            // esperar a que el usuario haga otro cambio para recuperar el
-            // almacenamiento parcialmente borrado.
-            saveApplicationData({ skipValidation: true });
-        }
+
     },
 
     // Fase 0.5 (U5): delega en DataOps.replaceCloudWithLocal — reemplazo REAL.
@@ -819,13 +897,16 @@ window.App.Sync = {
     // dataset principal → subida completa. Caja chica no se toca (tiene su
     // propio sync). Ver DataOpsReplaceCloudTests.
     uploadToCloud: async () => {
+        if(await reviewCloudRecoveryIfNeeded({allowPrimaryRebuild:true}))return;
+        const confirmedContext = captureCloudOperationContext();
         const confirmed = await confirmDataOperation({
             title: '⚠️ Subir y Reemplazar',
             flow: 'device-to-cloud',
             bullets: [
                 'Se borran los empleados, cargos, líderes y asistencia DE LA NUBE.',
                 'Se reemplazan por lo que hay en este dispositivo, tal cual está.',
-                'Antes se guarda un snapshot de seguridad en la nube (recuperable).',
+                'Antes se guarda un respaldo protegido de los datos principales que se reemplazarán.',
+                'Los cierres de nómina y Caja Chica se conservan: no forman parte de esta sustitución.',
                 'La caja chica no se toca (tiene su propia sincronización).'
             ],
             requireTyping: 'REEMPLAZAR NUBE',
@@ -834,18 +915,31 @@ window.App.Sync = {
         });
         if (confirmed === null) return;
         const loader = showNotification('📤 Reemplazando datos en la nube...', 'loading');
-        const result = await replaceCloudWithLocal();
+        const result = await replaceCloudWithLocal({confirmedContext});
         if (result.ok) {
-            loader.update({ message: '✅ La nube ahora es una copia exacta de este dispositivo', type: 'success', duration: 6000 });
+            loader.update({ message: '✅ Empleados, cargos, líderes, asistencia y ajustes reemplazados. Caja Chica y cierres se conservaron.', type: 'success', duration: 6000 });
             render();
             return;
         }
         const msgByReason = {
+            'account-changed': 'La cuenta o los datos cambiaron. No se borró la nube. Abre la operación de nuevo.',
+            'account-changed-partial': '⚠️ El reemplazo de la nube se interrumpió después de empezar. Vuelve a la cuenta original y verifica el respaldo protegido antes de reintentar. No se completó el reemplazo.',
+            'local-download-recovery-required':'Hay una descarga anterior incompleta. Vuelve a Descargar y Reemplazar para recuperar los datos locales.',
+            'protected-financial-pending':'Hay movimientos financieros o cierres pendientes que deben conservarse. Completa o revisa esos envíos antes de reemplazar los datos. No se borró el conjunto principal.',
+            'primary-erase-rebuild-required':'La descarga está protegida tras borrar los datos principales. Usa Subir y Reemplazar para reponerlos desde este equipo antes de volver a descargar.',
+            'cloud-operation-reload-required':'Otra operación cambió la nube. Recarga SA antes de continuar.',
+            'cloud-recovery-required': 'Hay una operación anterior sin revisar. Abre el Centro de sincronización para ver el aviso.',
+            'recovery-record-failed': 'No se pudo confirmar el registro de protección. Revisa el estado antes de repetir la operación.',
+            'sync-operation-busy': 'Hay cambios enviándose a la nube en este dispositivo. Espera a que terminen y vuelve a intentarlo.',
+            'dataset-replacement-busy': 'Hay otra operación de datos en curso. Espera a que termine.',
+            'dataset-lock-unavailable': 'No se pudo proteger la operación entre pestañas. Actualiza el navegador.',
+            'source-changed-partial': 'Los datos locales cambiaron durante el reemplazo. Se conservó el aviso y el respaldo; compara lo local y la nube antes de continuar.',
+            'source-changed': 'Los datos locales cambiaron durante la preparación. No se inició un nuevo borrado de la nube; revisa el aviso antes de volver a intentarlo.',
             'freeze-failed': '❌ No se pudo preparar la copia de tus datos — no se tocó la nube. Reintenta; si persiste, exporta un backup.',
             'snapshot-failed': '❌ No se pudo crear el snapshot de seguridad — no se tocó la nube. Reintenta más tarde.',
             'purge-failed': '❌ No se pudieron purgar las subidas pendientes — no se tocó la nube.',
-            'delete-failed': '❌ No se pudo limpiar la nube — no se subió nada. Tus datos locales están intactos.',
-            'upload-failed': '⚠️ La nube se limpió pero la subida falló. Tus datos locales están intactos: reintenta esta misma opción para completar el reemplazo.'
+            'delete-failed': '⚠️ No se confirmó el borrado. Puede haber quedado incompleto. Revisa el aviso y el respaldo protegido en el Centro de sincronización.',
+            'upload-failed': '⚠️ El reemplazo quedó incompleto. Revisa el aviso y el respaldo protegido antes de volver a intentarlo.'
         };
         loader.update({
             message: msgByReason[result.reason] || '❌ Error al reemplazar la nube. Tus datos locales están intactos.',
@@ -858,42 +952,55 @@ window.App.Sync = {
     // datos en la nube recién borrada) y no avisaba que, con la subida
     // activa, el próximo guardado re-sube el estado local completo.
     deleteCloudData: async () => {
+        if(await reviewCloudRecoveryIfNeeded())return;
+        const confirmedContext = captureCloudOperationContext();
         const choice = await confirmDataOperation({
-            title: '🚨 Borrar datos de la nube',
+            title: '🚨 Borrar datos principales de la nube',
             flow: 'delete-cloud',
             bullets: [
-                'Se eliminan TODOS tus datos en la nube (empleados, asistencia, caja chica).',
+                'Se eliminan empleados, cargos, líderes, asistencia y ajustes de la nube.',
                 'Tus datos locales NO se tocan.',
                 'Si la subida sigue activa, el próximo guardado volverá a subir lo de este dispositivo.',
-                'Los respaldos protegidos se conservan siempre.'
+                'Caja Chica, comprobantes, cierres de nómina y respaldos se conservan; esta opción no los borra.'
             ],
             checkboxes: [
-                { id: 'alsoSnapshots', label: 'Borrar también los respaldos (snapshots) — son tu red de seguridad', checked: false },
-                { id: 'pauseUpload', label: 'Pausar la subida para que la nube quede vacía hasta que yo reanude', checked: false }
+                { id: 'pauseUpload', label: 'Pausar la subida de datos principales hasta que yo reanude', checked: false }
             ],
             requireTyping: 'BORRAR NUBE',
             confirmText: 'Borrar nube',
             cancelText: 'Cancelar'
         });
         if (choice === null) return;
-        const { alsoSnapshots, pauseUpload } = choice;
+        const { pauseUpload } = choice;
 
         const loader = showNotification('🗑️ Borrando datos remotos...', 'loading');
-        const result = await eraseCloudData({ alsoSnapshots, pauseUpload });
+        const result = await eraseCloudData({ pauseUpload },{confirmedContext});
         if (result.ok) {
             loader.update({
                 message: pauseUpload
-                    ? '✅ Nube eliminada. Subida en pausa: la nube quedará vacía hasta que reanudes.'
-                    : '✅ Nube eliminada. El próximo guardado volverá a subir tus datos locales.',
+                    ? '✅ Datos principales borrados. Subida en pausa y descarga protegida hasta que repongas tus datos.'
+                    : '✅ Datos principales borrados. La descarga queda protegida hasta reponer tus datos desde este equipo.',
                 type: 'success', duration: 8000
             });
             render();
             return;
         }
         const msgByReason = {
+            'account-changed': 'La cuenta o los datos cambiaron. No se borró la nube. Abre la operación de nuevo.',
+            'account-changed-partial': '⚠️ El borrado se interrumpió después de empezar. No se confirmó que haya terminado. Vuelve a la cuenta original para revisar sus datos.',
+            'local-download-recovery-required':'Hay una descarga anterior incompleta. Vuelve a Descargar y Reemplazar para recuperar los datos locales.',
+            'protected-financial-pending':'Hay movimientos financieros o cierres pendientes que deben conservarse. Completa o revisa esos envíos antes de reemplazar los datos. No se borró el conjunto principal.',
+            'primary-erase-rebuild-required':'La descarga está protegida tras borrar los datos principales. Usa Subir y Reemplazar para reponerlos desde este equipo antes de volver a descargar.',
+            'cloud-operation-reload-required':'Otra operación cambió la nube. Recarga SA antes de continuar.',
+            'cloud-recovery-required': 'Hay una operación anterior sin revisar. Abre el Centro de sincronización para ver el aviso.',
+            'recovery-record-failed': 'No se pudo confirmar el registro de protección. Revisa el estado antes de repetir la operación.',
+            'sync-operation-busy': 'Hay cambios enviándose a la nube en este dispositivo. Espera a que terminen y vuelve a intentarlo.',
+            'dataset-replacement-busy': 'Hay otra operación de datos en curso. Espera a que termine.',
+            'dataset-lock-unavailable': 'No se pudo proteger la operación entre pestañas. Actualiza el navegador.',
+            'pause-failed':'No se pudo confirmar la pausa de subida. No se inició el borrado de la nube.',
             'purge-failed': '❌ No se pudieron purgar las subidas pendientes — no se borró la nube.',
-            'delete-failed': '❌ Error al borrar los datos de la nube.',
-            'snapshots-failed': '⚠️ Los datos se borraron, pero los respaldos no. Puedes borrarlos desde Gestión de versiones.'
+            'delete-failed': '⚠️ No se confirmó que el borrado terminara. Revisa el aviso en el Centro de sincronización.',
+            'unsupported-snapshot-delete':'Gestiona los respaldos por separado; no se tocaron datos.'
         };
         loader.update({ message: msgByReason[result.reason] || '❌ Error al borrar datos', type: 'error', closable: true, duration: 10000 });
     }
@@ -2177,11 +2284,14 @@ window.changeSettingsTab = async (tab) => {
 //      seguridad) y luego aplicar.
 window.restoreSnapshot = async (snapshotId) => {
     if (!window.currentUser) return;
+    const confirmedContext=captureCloudOperationContext();
+    if(!isCloudOperationContextCurrent(confirmedContext)||isCloudDownloadStale()){showNotification('Termina la descarga local y verifica tu cuenta antes de restaurar una versión.','warning');return;}
 
     let snapshot;
     try {
         Notification.info('⏳ Cargando snapshot para comparar...', 0);
         snapshot = await FirebaseService.getSnapshot(snapshotId);
+        if(!isCloudOperationContextCurrent(confirmedContext))throw new Error('Cambió la cuenta durante la lectura');
         Notification.clearAll();
     } catch (e) {
         Notification.clearAll();
@@ -2200,6 +2310,7 @@ window.restoreSnapshot = async (snapshotId) => {
     SnapshotDiffModal.show(snapshot.state, state, {
         snapshotMeta: snapshot.metadata || {},
         onRestore: async () => {
+            const coordinated=await runSnapshotRestoreOperation(confirmedContext,snapshotId,async assertCurrent=>{
             // 🛡️ Pausar la DESCARGA durante toda la restauración (incidente
             // 2026-07-11): LiveSync reemplaza los catálogos ENTEROS con la
             // lista de la nube, y un eco a mitad de aplicación pisaría lo
@@ -2218,7 +2329,9 @@ window.restoreSnapshot = async (snapshotId) => {
 
                 // 1. Snapshot de seguridad ANTES de aplicar el cambio.
                 try {
-                    await FirebaseService.createSnapshot(state, 'pre-restore', 'pre-restore');
+                    assertCurrent();
+                    await FirebaseService.createSnapshot(state, 'pre-restore', 'pre-restore',{expectedIdentity:confirmedContext.auth});
+                    assertCurrent();
                 } catch (snapErr) {
                     // Honestidad (incidente 2026-07-11): esto fallaba en
                     // silencio mientras la UI decía "Creando red de
@@ -2228,6 +2341,7 @@ window.restoreSnapshot = async (snapshotId) => {
                     // CORS/bucket). Se pregunta; abortar no pierde nada.
                     console.warn('⚠️ No se pudo crear el snapshot pre-restore:', snapErr);
                     Notification.clearAll();
+                    assertCurrent();
                     const proceedWithoutNet = await Modal.confirm({
                         title: '⚠️ Sin red de seguridad',
                         message: 'No se pudo crear el punto de restauración previo (respaldo de seguridad). ' +
@@ -2237,6 +2351,7 @@ window.restoreSnapshot = async (snapshotId) => {
                         cancelText: 'Cancelar',
                         type: 'danger'
                     });
+                    assertCurrent();
                     if (!proceedWithoutNet) {
                         stateManager.batchSetState(() => {
                             state.isLoadingSnapshots = false;
@@ -2260,6 +2375,7 @@ window.restoreSnapshot = async (snapshotId) => {
                 // flujo de restauración vivo nunca los leía. Y reinstanciar
                 // las clases: los objetos planos del snapshot rompen los
                 // métodos de Employee/Position/Leader en el resto de la app.
+                assertCurrent();
                 // H-05 A5: sanitize legacy snapshot ingress before prepare
                 if (snapshot.state && typeof snapshot.state === 'object') sanitizeExportConfig(snapshot.state);
                 const prepared = prepareRestoredState(snapshot.state);
@@ -2295,7 +2411,9 @@ window.restoreSnapshot = async (snapshotId) => {
                 // awaitOutboxEnqueue: sin esto las encoladas son fire-and-forget
                 // y el sondeo de abajo puede ver el outbox "vacío" antes de que
                 // se escriban (Judgment Day: drenado en falso).
-                await saveApplicationData({ immediate: true, dateKeys: prepared.dateKeys, awaitOutboxEnqueue: true });
+                const saved=await saveApplicationData({ immediate: true, dateKeys: prepared.dateKeys, awaitOutboxEnqueue: true });
+                assertCurrent();
+                if(!saved?.localOk)throw new Error('No se pudo confirmar el guardado local de la versión');
 
                 // 4. Drenar el outbox HASTA VACIARLO antes de reanudar la
                 // descarga, para que la nube ya tenga el estado restaurado
@@ -2304,10 +2422,11 @@ window.restoreSnapshot = async (snapshotId) => {
                 // drenado interno del guardado está en vuelo. Si no se vacía
                 // (offline/cuota), el outbox es durable y reintenta solo — se
                 // AVISA en vez de mentir con un éxito pleno.
-                const _drained = await drainMainSyncOutboxUntilEmpty({ maxAttempts: 24, delayMs: 500 });
+                const _drained = saved.cloudRequested&&!isSyncPaused()&&await drainMainSyncOutboxUntilEmpty({ maxAttempts: 24, delayMs: 500 });
+                assertCurrent();
 
                 Notification.clearAll();
-                if (_drained) {
+                if (_drained && saved.queuedOffline!==false && !readCloudOperationRecovery(auth.currentUser?.uid)) {
                     Notification.success('✅ Sistema restaurado con éxito', 5000);
                 } else if (SYNC_PAUSE_ENABLED && isSyncPaused()) {
                     // Con la subida pausada el flush no corre nunca: sin este
@@ -2333,11 +2452,13 @@ window.restoreSnapshot = async (snapshotId) => {
                 state.isLoadingSnapshots = false;
                 render();
             } finally {
-                if (!_wasDownloadPaused) {
+                if (!_wasDownloadPaused && isCloudOperationContextCurrent(confirmedContext)) {
                     resumeCloudDownload();
                     clearRestoreDownloadPause();
                 }
             }
+            });
+            if(!coordinated.ok)showNotification('No se pudo confirmar la restauración. Revisa la cuenta y las operaciones pendientes antes de repetirla.','warning',10000);
         }
     });
 };
@@ -4018,10 +4139,17 @@ window.setEmployeeFilter = (filter) => {
 // ═══════════════════════════════════════════════════════════
 
 window.uploadToCloud = async function () {
+    if(await reviewCloudRecoveryIfNeeded())return;
     const loading = showNotification('📤 Sincronizando historial...', 'loading');
     try {
-        await FirebaseService.syncHistory(state.attendance);
-        await FirebaseService.saveFullState(state);
+        const coordinated=await runManualCloudSync(async assertCurrent=>{
+            assertCurrent();
+            if(await FirebaseService.syncHistory(state.attendance)===false)throw new Error('No se confirmó el historial');
+            assertCurrent();
+            if(await FirebaseService.saveFullState(state)===false)throw new Error('No se confirmó el estado');
+            assertCurrent();
+        });
+        if(!coordinated.ok){if(coordinated.error)throw coordinated.error;showNotification('Hay otra operación de datos activa o pendiente de revisión.','warning');return;}
         showNotification('✅ Historial y estado sincronizados', 'success');
     } catch (e) {
         console.error('Error al subir a la nube:', e);
@@ -4032,6 +4160,8 @@ window.uploadToCloud = async function () {
 };
 
 window.downloadFromCloud = async function () {
+    if(await reviewCloudRecoveryIfNeeded())return;
+    const confirmedContext=captureCloudOperationContext();
     const confirm = await Modal.confirm({
         title: 'Descargar de la nube',
         message: '¿Descargar datos de la nube? Esto fusionará los datos remotos con los locales.',
@@ -4042,7 +4172,9 @@ window.downloadFromCloud = async function () {
 
     const loading = showNotification('📥 Descargando datos...', 'loading');
     try {
+        const coordinated=await runManualCloudSync(async assertCurrent=>{
         const remoteState = await FirebaseService.getFullState();
+        assertCurrent();
         if (remoteState) {
             // Fusión simple de metadatos (evitar duplicados por ID)
             const dedup = (arr) => arr ? [...new Map(arr.map(item => [item.id, item])).values()] : [];
@@ -4062,13 +4194,16 @@ window.downloadFromCloud = async function () {
                 remoteEmployees = (await EmployeeRepository.loadAll()) ?? [];
                 remotePositions = (sv >= 3) ? ((await PositionRepository.loadAll()) ?? []) : (remoteState.positions || []);
                 remoteLeaders   = (sv >= 3) ? ((await LeaderRepository.loadAll())   ?? []) : (remoteState.leaders || []);
-                if (state.settings && typeof state.settings === 'object') state.settings.schemaVersion = sv;
+
             } else {
                 remoteEmployees = remoteState.employees || [];
                 remotePositions = remoteState.positions || [];
                 remoteLeaders   = remoteState.leaders || [];
             }
 
+            const remoteAttendance = await FirebaseService.getAllAttendance();
+            assertCurrent();
+            if(sv>=2&&state.settings&&typeof state.settings==='object')state.settings.schemaVersion=sv;
             state.employees = dedup([...state.employees, ...remoteEmployees]);
             state.positions = dedup([...state.positions, ...remotePositions]);
             state.leaders = dedup([...state.leaders, ...remoteLeaders]);
@@ -4079,18 +4214,21 @@ window.downloadFromCloud = async function () {
             if (typeof Leader !== 'undefined') state.leaders = state.leaders.map(l => l instanceof Leader ? l : new Leader(l));
 
             // Cargar historial completo
-            const remoteAttendance = await FirebaseService.getAllAttendance();
             state.attendance = mergeAttendanceRecords(state.attendance, remoteAttendance); // U3: merge LWW por-registro
             // Merge de fechas/empleados arbitrarios → coherencia total antes del render().
             invalidateAllStats();
             buildAttendanceIndex();
 
             render();
-            await saveApplicationData();
+            if(await saveToIndexedDB()===false)throw new Error('No se confirmó el guardado local');
+            assertCurrent();
+            saveApplicationData();
             showNotification('✅ Datos descargados y fusionados', 'success');
         } else {
             showNotification('ℹ️ No hay datos en la nube para descargar', 'info');
         }
+        },{confirmedContext});
+        if(!coordinated.ok){if(coordinated.error)throw coordinated.error;showNotification('Hay otra operación de datos activa o pendiente de revisión.','warning');}
     } catch (e) {
         console.error('Error al descargar de la nube:', e);
         showNotification('❌ Error al descargar datos', 'error');
@@ -5435,10 +5573,11 @@ window.syncCenterLogout = async () => {
 // desactiva la pausa, y deja el modal abierto para que el usuario vea el
 // nuevo estado reflejado inmediatamente en el switch.
 window.syncCenterTogglePause = async () => {
+    if(await reviewCloudRecoveryIfNeeded({allowOutboundResume:true}))return;
     try {
         if (isSyncPaused()) {
-            await resumeCloudUpload();
-            showNotification('▶️ Subida a la nube reanudada. Sincronizando…', 'success');
+            if(await resumeCloudUpload()===false){showNotification('No se pudo confirmar la reanudación. Revisa la protección de datos.','warning');return;}
+            showNotification(isPrimaryEraseHeld(auth.currentUser?.uid)?'Subida reanudada. La descarga permanece protegida hasta reponer los datos principales.':'▶️ Subida a la nube reanudada. Sincronizando…','info');
         } else {
             await pauseCloudUpload('Usuario activó la pausa desde el centro de sincronización.');
             showNotification('⏸️ Subida a la nube pausada. Tus cambios quedan solo en este equipo.', 'info');
@@ -5451,6 +5590,7 @@ window.syncCenterTogglePause = async () => {
 };
 
 window.syncCenterToggleDownloadPause = async () => {
+    if(await reviewCloudRecoveryIfNeeded())return;
     try {
         if (isDownloadPaused()) {
             await resumeCloudDownload();
@@ -5753,6 +5893,19 @@ function SyncCenterModal() {
                     <button type="button" hidden data-app-fn="syncCenterRetryFailed">Reintentar envíos fallidos</button>
                     <button type="button" hidden data-app-fn="syncCenterReviewLegacy">Revisar asistencia antigua</button>
                 </div>
+
+                ${isPrimaryEraseHeld(auth.currentUser?.uid)?`
+                    <div class="sync-center-status-line" role="alert"><strong>Descarga protegida tras borrar la nube</strong><span>Los registros locales se conservan. Repón los datos principales para volver a descargar.</span><button type="button" data-app-fn="syncCenterUploadToCloud">Reponer en la nube</button></div>
+                `:''}
+                ${isCloudDownloadFenced()?`
+                    <div class="sync-center-status-line" role="alert"><strong>Descarga local incompleta</strong><span>Reintenta la descarga antes de editar o sincronizar.</span><button type="button" data-app-fn="syncCenterDownloadFromCloud">Reintentar descarga</button></div>
+                ` : ''}
+                ${readCloudOperationRecovery(auth.currentUser?.uid)?`
+                    <div class="sync-center-status-line" role="alert">
+                        <strong>Operación de nube sin confirmar</strong>
+                        <span>Revisa el aviso antes de volver a sincronizar.</span>
+                        <button type="button" data-app-fn="reviewCloudOperationRecovery">Revisar operación</button>
+                    </div>`:''}
 
                 <div class="sync-pause-switches compact">
                     <button type="button"
@@ -6194,10 +6347,16 @@ window.updateInstallPWAButton = function () {
 
 window.downloadBackupNow = async function (options = {}) {
     try {
+        const assertCurrent = captureBackupDatasetRead();
+        assertCurrent();
         const buildSnapshot = () => buildUnifiedBackupSnapshot({
             state,
+            assertCurrent,
+            readAttendanceRecords: () => indexedDBService.getAll('attendance'),
+            readMemoryState: () => state,
             readPayrollClosures: () => readPayrollClosuresForBackup(indexedDBService),
-            readPettyCash: () => PettyCashStore.loadLocal(),
+            readPettyCash: () => PettyCashStore.loadLocal({ strict: true }),
+            readPettyCashCoverage: readPettyCashBackupCoverage,
             sanitizePettyCash: sanitizePettyCashForSnapshot,
             attachPettyCashCoverage: attachPettyCashBackupCoverage,
             attachProjectBackup: maybeAttachProjectBackup,
@@ -6215,6 +6374,7 @@ window.downloadBackupNow = async function (options = {}) {
                 else Notification.info?.(msg);
             }
         });
+        assertCurrent();
         if (!resolved.ok) return;
 
         const shouldCompress = typeof options?.compress === 'boolean'
@@ -6224,6 +6384,7 @@ window.downloadBackupNow = async function (options = {}) {
             compress: shouldCompress,
             deduplicateFingerprints: prefersDeduplicatedBackup()
         });
+        assertCurrent();
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
 
@@ -6246,7 +6407,7 @@ window.downloadBackupNow = async function (options = {}) {
         debug.log('💾 Backup manual creado');
     } catch (error) {
         debug.error('❌ Error creando backup:', error);
-        const message = error instanceof BackupIncompleteError
+        const message = error instanceof BackupIncompleteError || error?.code === 'BACKUP_DATASET_CHANGED'
             ? `❌ ${error.message}`
             : '❌ Error al crear backup';
         Notification.error(message);
@@ -6528,10 +6689,10 @@ async function maybeAttachProjectBackup(exportData) {
     try { defaultId = localStorage.getItem('asistencia_default_project_id'); } catch (_) { /* stay null */ }
     try { activeId = localStorage.getItem('asistencia_active_project_id'); } catch (_) { /* stay null */ }
     const manifest = buildProjectBackupManifest({
-        employees: state.employees,
-        positions: state.positions,
-        leaders: state.leaders,
-        attendance: state.attendance,
+        employees: exportData.data.employees,
+        positions: exportData.data.positions,
+        leaders: exportData.data.leaders,
+        attendance: exportData.data.attendance,
         projects: projectsForBackup,
         projectPayrollConfigs: configsForBackup,
         defaultProjectId: defaultId,
@@ -6543,10 +6704,7 @@ async function maybeAttachProjectBackup(exportData) {
     exportData.data.projectBackup = manifest;
 }
 
-function attachPettyCashBackupCoverage(exportData, pettyCashBackup) {
-    const coverage = typeof window.getPettyCashBackupCoverage === 'function'
-        ? window.getPettyCashBackupCoverage()
-        : null;
+function attachPettyCashBackupCoverage(exportData, pettyCashBackup, coverage) {
     if (!pettyCashBackup || !coverage) return;
     exportData.data.pettyCashCoverage = coverage;
     if (auth?.currentUser && coverage.mode === 'partial-remote') {
@@ -6554,6 +6712,12 @@ function attachPettyCashBackupCoverage(exportData, pettyCashBackup) {
     } else if (auth?.currentUser && coverage.mode !== 'verified-complete') {
         showNotification('⚠️ Respaldo con copia local de Caja Chica (abre Caja Chica para verificar la nube).', 'warning');
     }
+}
+
+function readPettyCashBackupCoverage() {
+    return typeof window.getPettyCashBackupCoverage === 'function'
+        ? window.getPettyCashBackupCoverage()
+        : { mode: 'local-only', uid: auth?.currentUser?.uid || null };
 }
 
 function showPettyCashBackupChoiceModal(warning, { canSync = false } = {}, partialLabel = 'Exportar copia parcial') {
@@ -6647,20 +6811,17 @@ async function resolvePettyCashBeforeBackup(initialSnapshot, buildSnapshot, {
 
 window.exportData = async function (options = {}) {
     try {
+        const assertCurrent = captureBackupDatasetRead();
+        assertCurrent();
         const buildSnapshot = () => buildUnifiedBackupSnapshot({
             // Contrato base: settings: state.settings, pettyCash y delega superficie Multiobra al helper.
-            state: {
-                settings: state.settings,
-                positions: state.positions,
-                employees: state.employees,
-                leaders: state.leaders,
-                attendance: state.attendance,
-                tempAssignments: state.tempAssignments || [],
-                dayHoursConfig: state.dayHoursConfig || {}
-            },
+            assertCurrent,
+            readAttendanceRecords: () => indexedDBService.getAll('attendance'),
+            readMemoryState: () => state,
             readPayrollClosures: () => readPayrollClosuresForBackup(indexedDBService),
             // 💵 M3: lee la verdad durable de pettyCash desde PettyCashStore (no de state.pettyCash)
-            readPettyCash: () => PettyCashStore.loadLocal(),
+            readPettyCash: () => PettyCashStore.loadLocal({ strict: true }),
+            readPettyCashCoverage: readPettyCashBackupCoverage,
             sanitizePettyCash: sanitizePettyCashForSnapshot,
             attachPettyCashCoverage: attachPettyCashBackupCoverage,
             // F1.9 S1: superficie project-aware aditiva, solo ON (helper retorna sin claves si OFF).
@@ -6676,6 +6837,7 @@ window.exportData = async function (options = {}) {
             partialLabel: 'Exportar copia parcial',
             notify: showNotification
         });
+        assertCurrent();
         if (!resolved.ok) return;
 
         // Crear blob (.json.gz por defecto, o .json si el switch de compatibilidad está activo)
@@ -6686,6 +6848,7 @@ window.exportData = async function (options = {}) {
             compress: shouldCompress,
             deduplicateFingerprints: prefersDeduplicatedBackup()
         });
+        assertCurrent();
 
         // Generar nombre de archivo
         const filename = formatUnifiedBackupFilename({
@@ -6697,6 +6860,7 @@ window.exportData = async function (options = {}) {
             deduplicated
         });
 
+        registerBackupBlobGuard(blob, assertCurrent);
         // Mostrar menú de exportar
         showExportMenu({
             filename: filename,
@@ -6707,7 +6871,7 @@ window.exportData = async function (options = {}) {
 
     } catch (error) {
         console.error('Error exportando datos:', error);
-        const message = error instanceof BackupIncompleteError
+        const message = error instanceof BackupIncompleteError || error?.code === 'BACKUP_DATASET_CHANGED'
             ? `❌ ${error.message}`
             : '❌ Error al exportar datos';
         showNotification(message, 'error');
@@ -6732,16 +6896,34 @@ window.createFirebaseSnapshot = async function (type = 'auto', reason = null) {
  * 🛠️ Aplica los datos de un backup al estado actual y guarda localmente
  */
 async function applyBackupData(importedData, { pettyCashCloud = 'none', onProjectChoiceRetry = null } = {}) {
-    let previous = null, suspendedSaveOptions = null, isolationActive = false, durableCommitted = false;
+    let previous = null, suspendedSaveOptions = null, isolationActive = false, durableCommitted = false, pettyCashRestore = null;
     try {
         const data = importedData.data;
         const closureOptions = payrollClosureRestoreOptions(data);
+        const hasPettyCash = Object.prototype.hasOwnProperty.call(data, 'pettyCash');
+        if (hasPettyCash) assertFilePettyCashShape(data.pettyCash);
+        const preparedPettyCash = hasPettyCash ? preparePettyCashBackupForRestore(data.pettyCash) : null;
+        const coverageMode = data.pettyCashCoverage?.mode || null;
+        const partialCoverage = Boolean(coverageMode && coverageMode !== 'verified-complete');
+        const restoreEpoch = stampDatasetEpochOptions({});
+        pettyCashRestore = preparedPettyCash
+            ? PettyCashStore.prepareLocalRestore(preparedPettyCash.pettyCash, {
+                retainLocal: partialCoverage,
+                cloudMode: pettyCashCloud,
+                isDatasetCurrent: () => !isLocalDataWipeInProgress() && restoreEpoch.__datasetEpochRef.value === restoreEpoch.__datasetEpoch
+            }) : null;
+        const assertRestoreCurrent = () => {
+            if (pettyCashRestore && !pettyCashRestore.isCurrent()) {
+                throw new Error('Cambió la cuenta o los datos antes de restaurar Caja Chica');
+            }
+        };
         // Obras: mismo preflight que FULL, antes de tocar nada. Adopta el
         // catálogo y la config de nómina del respaldo y asigna los datos sin
         // obra; sin esto la config se perdía y los projectId del respaldo
         // quedaban huérfanos en un dispositivo que no conocía la obra.
         const previousProjectPointers = readRestoreProjectPointers();
         const projects = await prepareRestoreProjectSurface(data);
+        assertRestoreCurrent();
         suspendedSaveOptions = beginFullImportIsolation();
         isolationActive = true;
         previous = { settings: state.settings, employees: state.employees, positions: state.positions,
@@ -6784,7 +6966,9 @@ async function applyBackupData(importedData, { pettyCashCloud = 'none', onProjec
         const saveOptions = projects
             ? { clearFirst: true, ...closureOptions, projectSurface: projects, entityScope: projects.incomingScope }
             : { clearFirst: true, ...closureOptions };
-        if (!await saveToIndexedDB(saveOptions)) {
+        // Explicitly exclude any stale UI cache when the backup has no cash surface.
+        assertRestoreCurrent();
+        if (!await saveToIndexedDB({ ...saveOptions, pettyCash: null, pettyCashRestore })) {
             throw new Error('No se pudo restaurar el respaldo; se conservaron los datos anteriores.');
         }
         durableCommitted = true;
@@ -6797,24 +6981,12 @@ async function applyBackupData(importedData, { pettyCashCloud = 'none', onProjec
         // (clearFirst ya no los toca) — no se destruye lo que el archivo no
         // puede restaurar.
         let pettyCashRestoreWarning = null;
-        if (data.pettyCash && typeof data.pettyCash === 'object') {
+        if (preparedPettyCash) {
             try {
-                const preparedPettyCash = preparePettyCashBackupForRestore(data.pettyCash);
-                const coverageMode = data.pettyCashCoverage?.mode || null;
-                const partialCoverage = Boolean(coverageMode && coverageMode !== 'verified-complete');
-                const localRestoreScope = partialCoverage ? { retainLocal: true } : {};
-                await PettyCashStore.applyRemote('projects', preparedPettyCash.pettyCash.projects, localRestoreScope);
-                await PettyCashStore.applyRemote('periods', preparedPettyCash.pettyCash.periods, localRestoreScope);
-                await PettyCashStore.applyRemote('movements', preparedPettyCash.pettyCash.movements, localRestoreScope);
-                // Sin cola, el primer snapshot de la nube borraba lo restaurado que
-                // la nube no tenía. 'merge' conserva lo más reciente de la nube;
-                // 'replace' hace ganar al respaldo. 'none' = solo este dispositivo.
-                const effectivePettyCashCloud = (pettyCashCloud === 'replace' && partialCoverage)
-                    ? 'merge'
-                    : pettyCashCloud;
-                if (effectivePettyCashCloud === 'merge' || effectivePettyCashCloud === 'replace') {
-                    await PettyCashStore.enqueueRestored(preparedPettyCash.pettyCash, { mode: effectivePettyCashCloud });
-                }
+                // FILE local cash and requested verified-owner queue committed
+                // together. Detached mode never queues. Only drain after commit;
+                // a failed network attempt leaves the real durable queue intact.
+                await pettyCashRestore.flushCommittedQueue();
                 if (pettyCashCloud === 'replace' && partialCoverage) {
                     pettyCashRestoreWarning = 'Respaldo parcial de Caja Chica: se aplicó en modo fusión para proteger periodos no incluidos.';
                 } else if (preparedPettyCash.unrecoverableReceiptCount > 0) {
@@ -6823,7 +6995,7 @@ async function applyBackupData(importedData, { pettyCashCloud = 'none', onProjec
                 console.log('💵 Caja chica restaurada desde el backup');
             } catch (e) {
                 console.warn('⚠️ No se pudo restaurar la caja chica del backup:', e);
-                pettyCashRestoreWarning = 'No se pudo restaurar Caja Chica; los datos principales sí fueron restaurados.';
+                pettyCashRestoreWarning = 'Caja Chica y su cola se guardaron localmente; no pudo iniciarse la sincronización.';
             }
         }
 
@@ -6835,14 +7007,22 @@ async function applyBackupData(importedData, { pettyCashCloud = 'none', onProjec
 
         return true;
     } catch (error) {
-        if (!durableCommitted && previous) {
+        const stillCurrent = !pettyCashRestore || pettyCashRestore.isLocalDatasetCurrent();
+        if (!durableCommitted && previous && !stillCurrent) {
+            // The prior memory may belong to a different dataset now.
+            // Block implicit saves before releasing the isolation, including
+            // the pagehide flush during reload. An already-active wipe or
+            // inter-tab replacement owns its own reload/completion.
+            if (!isLocalDataWipeInProgress()) reloadStaleTab('Los datos o la cuenta cambiaron durante la restauración. Recargando los datos guardados…');
+        }
+        if (!durableCommitted && previous && stillCurrent) {
             stateManager.batchSetState(() => Object.assign(stateManager.getState(), previous));
             invalidateAllStats();
             buildAttendanceIndex();
             render();
         }
         if (isolationActive) endFullImportIsolation({ commit: false });
-        if (!durableCommitted) resumeSuspendedSaveOptions(suspendedSaveOptions);
+        if (!durableCommitted && stillCurrent) resumeSuspendedSaveOptions(suspendedSaveOptions);
         if (handleRestoreProjectChoiceRequired(error, onProjectChoiceRetry)) {
             showNotification('Hay datos sin obra asignada. Elige una obra para continuar la restauración.', 'warning');
             return false;
@@ -6922,14 +7102,43 @@ let _detachedDecisionPending = false;
 // M2 (dos pestañas): si otra pestaña reemplazó el dataset o ya resolvió la
 // restauración desconectada, esta pestaña tiene en memoria datos anteriores.
 // Se bloquean los guardados implícitos (también el pagehide) y se recarga.
+let _staleTabReloadTimer = null;
+let _staleTabReloading = false;
 function reloadStaleTab(message) {
     beginLocalDataWipe();
+    // Storage events are asynchronous; the shared fence can already exist
+    // before onReplacing arrives, or change after this timer was scheduled.
+    const replacementBlocksReload = () => {
+        const raw = readDatasetReplacement();
+        return raw === undefined || isFencedReplacement(raw);
+    };
+    const waitForReplacement = () => {
+        if (_staleTabReloadTimer !== null) clearTimeout(_staleTabReloadTimer);
+        _staleTabReloadTimer = null;
+        try { showNotification('Se están reemplazando los datos en otra pestaña. Espera a que termine o reintenta allí si falló.', 'info'); } catch (_) { /* noop */ }
+    };
+    if (replacementBlocksReload()) {
+        waitForReplacement();
+        return;
+    }
+    if (_staleTabReloadTimer !== null || _staleTabReloading) return;
     try { showNotification(message, 'info'); } catch (_) { /* noop */ }
-    setTimeout(() => location.reload(), 50);
+    _staleTabReloadTimer = setTimeout(() => {
+        _staleTabReloadTimer = null;
+        if (replacementBlocksReload()) {
+            waitForReplacement();
+            return;
+        }
+        _staleTabReloading = true;
+        location.reload();
+    }, 50);
 }
 if (typeof window !== 'undefined') {
     installCrossTabDatasetGuard({
         onReplaced: () => reloadStaleTab('Los datos se restauraron en otra pestaña. Recargando esta…'),
+        // The callback may itself be late: re-read the current marker and
+        // cancel any scheduled reload while shared replacement is fenced.
+        onReplacing: () => reloadStaleTab('Los datos se restauraron en otra pestaña. Recargando esta…'),
         detachedKey: DETACHED_RESTORE_LS_KEY,
         isDetachedDecisionPending: () => _detachedDecisionPending,
         onDetachedDecidedElsewhere: () => reloadStaleTab('La restauración ya se resolvió en otra pestaña. Recargando esta…')
@@ -6958,6 +7167,7 @@ async function passDetachedRestoreGate(user, isCurrent) {
     const marker = getDetachedRestore();
     if (!marker) return { proceed: true, prepared: false };
     let prepared = false;
+    const confirmedContext = captureCloudOperationContext();
     const gate = await runDetachedRestoreLoginGate({
         user,
         marker,
@@ -6979,7 +7189,7 @@ async function passDetachedRestoreGate(user, isCurrent) {
             if (!MainSyncStore.resumeForOwner(user.uid)) return { ok: false };
             return uploadDetachedRestoreToAccount();
         },
-        useCloud: () => replaceLocalWithCloud(),
+        useCloud: () => replaceLocalWithCloud({confirmedContext,allowUnclaimedOwner:true}),
         logout: async () => {
             await FirebaseService.logout();
             window.currentUser = null;
@@ -8246,13 +8456,14 @@ function _initOutgoingConflictGuard() {
             : 'desconocida';
 
         const finishReview = () => { state._outgoingConflictReviewPending = false; };
+        const confirmedContext = captureCloudOperationContext();
         const conflictDialog = OutgoingConflictModal.show({
             detail: `La nube tiene datos más nuevos que este dispositivo (última actualización: ${cloudDate}).`,
             syncControls: { isSyncPaused, isDownloadPaused, pauseCloudUpload, pauseCloudDownload, resumeCloudUpload, resumeCloudDownload },
             onCancel: finishReview,
             onUseCloud: async () => {
                 try {
-                    const result = await replaceLocalWithCloud({ reload: () => render() });
+                    const result = await replaceLocalWithCloud({ confirmedContext });
                     if (!result.ok) {
                         showNotification('❌ No se pudieron usar los datos de la nube. La sincronización sigue pausada. Pulsa el botón de tu cuenta, arriba a la derecha, para reanudarla.', 'error');
                         return false;
@@ -8265,6 +8476,7 @@ function _initOutgoingConflictGuard() {
             },
             onCombine: async () => {
                 try {
+                    const coordinated=await runManualCloudSync(async assertCurrent=>{
                     const result = await mergeMainDataFromCloud({
                         state,
                         fetchFullState: () => FirebaseService.getFullState(),
@@ -8277,6 +8489,7 @@ function _initOutgoingConflictGuard() {
                         mergeLeaders: mergeIncomingLeaders,
                         mergeAttendance: mergeAttendanceRecords
                     });
+                    assertCurrent();
                     if (!result.ok) {
                         showNotification('❌ No se pudieron combinar los datos. La sincronización sigue pausada. Pulsa el botón de tu cuenta, arriba a la derecha, para reanudarla.', 'error');
                         return false;
@@ -8289,11 +8502,15 @@ function _initOutgoingConflictGuard() {
                         invalidateAllStats();
                         buildAttendanceIndex();
                     });
-                    await saveToIndexedDB();
+                    if(await saveToIndexedDB()===false)throw new Error('No se confirmó el guardado local');
+                    assertCurrent();
                     saveApplicationData({ force: true });
                     render();
                     showNotification('✅ Los datos se combinaron. Caja Chica y cierres de nómina no cambiaron.', 'success');
                     return true;
+                    },{confirmedContext});
+                    if(!coordinated.ok){if(coordinated.error)throw coordinated.error;showNotification('Hay otra operación de datos activa o pendiente de revisión.','warning');return false;}
+                    return coordinated.value===true;
                 } catch (error) {
                     showNotification('❌ No se pudieron combinar los datos. La sincronización sigue pausada. Pulsa el botón de tu cuenta, arriba a la derecha, para reanudarla.', 'error');
                     return false;
@@ -8304,7 +8521,7 @@ function _initOutgoingConflictGuard() {
                 // reemplazo explícito para que no resurja el conflicto resuelto.
                 resetOutgoingWatermark(state, outgoingWatermarkCache, state.settings?.localUpdatedAt || 0);
                 try {
-                    const result = await replaceCloudWithLocal();
+                    const result = await replaceCloudWithLocal({confirmedContext});
                     showNotification(
                         result.ok
                             ? '✅ Los datos de este dispositivo ahora reemplazan los de la nube.'
@@ -8398,6 +8615,7 @@ function _initOutgoingConflictGuard() {
         // 1. Cargar datos de forma asíncrona (AWAIT CRÍTICO) y, solo después,
         // iniciar el clima sin bloquear el resto de la secuencia de arranque.
         debug.log('📂 Cargando datos...');
+        if(isLocalWipeGenerationStale())beginLocalDataWipe();
         await hydrateApplicationAndInitializeWeather({
             loadApplicationData,
             initializeWeatherAfterHydration,
@@ -8412,7 +8630,7 @@ function _initOutgoingConflictGuard() {
         // arranque. Se elige AWAIT (no fire-and-forget) para orden determinista:
         // el default existe antes de que cualquier código post-hydrate pregunte
         // por el proyecto activo.
-        await initProjectsInfrastructure();
+        if(!isCloudDownloadStale())await initProjectsInfrastructure();
         const voiceRetentionUpgradeContext = captureVoiceRetentionUpgradeContext();
         startAppUpdates();
         voiceRetentionUpgradePrompt = createVoiceRetentionUpgradePrompt({
@@ -8497,6 +8715,7 @@ function _initOutgoingConflictGuard() {
         //   - Cerrar sesión y dejar lo local intacto.
         async function handleLocalOwnerMismatch(user, isCurrent = () => true) {
             console.warn('🔐 Datos locales pertenecen a otra cuenta. Sincronización bloqueada hasta resolver.');
+            const wipeContext=captureExplicitLocalWipeContext();
             const wipeAndContinue = await Modal.confirm({
                 title: '🔐 Este dispositivo tiene datos de otra cuenta',
                 message:
@@ -8523,12 +8742,15 @@ function _initOutgoingConflictGuard() {
                 // de la cuenta vieja con auth.currentUser ya apuntando a la
                 // nueva. wipeAllLocalTraces cubre ambas cosas + el manifiesto
                 // completo (la pausa de subida heredada, caché de caja chica…).
-                const wipeResult = await wipeAllLocalTraces();
+                const wipeResult = await wipeLocalDataset({context:wipeContext});
                 if (!isCurrent()) return false;
                 if (!wipeResult.ok) {
-                    console.warn('⚠️ Wipe de cambio de cuenta parcial:', wipeResult.errors);
+                    console.warn('⚠️ Wipe de cambio de cuenta incompleto:', wipeResult.errors);
+                    showNotification(localWipeFailureMessage(wipeResult), 'error');
+                    return false;
                 }
-                claimLocalOwnership(user.uid);
+                // The new dataset belongs to the next freshly loaded session.
+                // This page has the old wipe revision and must not claim it.
                 showNotification('🧹 Datos locales borrados. Cargando los datos de tu cuenta...', 'info');
                 setTimeout(() => location.reload(), 900);
             } else {
@@ -8590,6 +8812,38 @@ function _initOutgoingConflictGuard() {
 
                 showNotification(`✅ Sesión iniciada como ${user.email}`, 'success');
 
+                // A reset interrupted by a close/reload must not authorize
+                // a different account to adopt a partially cleared dataset.
+                if(isLocalWipeGenerationStale()){
+                    beginLocalDataWipe();
+                    stateManager.batchSetState(() => {
+                        state.syncStatus = 'error';
+                    });
+                    const message=isFencedLocalWipe(readDatasetReplacement())
+                        ? 'El borrado local quedó incompleto. En Ajustes, vuelve a usar Borrar Información Local. La sincronización está pausada.'
+                        : 'Los datos locales se borraron en otra pestaña. Recarga para trabajar con tu cuenta.';
+                    showNotification(message, 'error',10000);
+                    return;
+                }
+
+                if(isCloudDownloadStale()&&!isCloudDownloadFenced()){
+                    showNotification('Los datos se reemplazaron en otra pestaña. Recarga antes de sincronizar.','warning',10000);return;
+                }
+                if(isCloudDownloadFenced()){
+                    stateManager.batchSetState(() => {
+                        state.syncStatus = 'error';
+                    });
+                    const owner=cloudDownloadFenceOwner();
+                    if(owner!==user.uid){
+                        showNotification('La descarga incompleta pertenece a otra cuenta. Inicia sesión con la cuenta que la comenzó.','warning',12000);
+                        await FirebaseService.logout();
+                        return;
+                    }
+                    showNotification('La descarga anterior quedó incompleta. Reintenta Descargar y Reemplazar desde el Centro de sincronización.','warning',12000);
+                    render();
+                    return;
+                }
+
                 // 🔐 C2 (Auditoría 2026-06-09): guard de propiedad de los datos
                 // locales. Si este dispositivo tiene datos de OTRA cuenta, NO
                 // arrancar ninguna sincronización: la "migración inicial" de
@@ -8601,6 +8855,14 @@ function _initOutgoingConflictGuard() {
                     await handleLocalOwnerMismatch(user, _isCurrentAuthCallback);
                     if (!_isCurrentAuthCallback()) return;
                     return; // El flujo continúa tras el wipe+reload o el logout.
+                }
+                if(readCloudOperationRecovery(user.uid)){
+                    stateManager.batchSetState(() => {
+                        state.syncStatus = 'error';
+                    });
+                    showNotification('Hay una operación de nube sin confirmar. La sincronización de esta cuenta sigue pausada; abre el Centro de sincronización para revisarla.','warning',12000);
+                    render();
+                    return;
                 }
                 // M2: restauración sin sesión pendiente → decidir antes de sincronizar.
                 const _restoreGate = await passDetachedRestoreGate(user, _isCurrentAuthCallback);
@@ -8628,19 +8890,21 @@ function _initOutgoingConflictGuard() {
                             (async () => {
                                 try {
                                     if (!isCurrent()) return;
+                                    await runManualCloudSync(async assertCurrent=>{
                                     const cloudData = await FirebaseService.getFullState();
-                                    if (!isCurrent()) return;
+                                    assertCurrent();if (!isCurrent()) return;
                                     // Si no hay datos en la nube pero sí locales, migramos de inmediato
                                     if (!cloudData && (state.employees.length > 0 || state.positions.length > 0)) {
                                         debug.log('🚀 Migrando datos locales a la nube (Primera vez)...');
-                                        await FirebaseService.saveFullState(state);
-                                        if (!isCurrent()) return;
+                                        if(await FirebaseService.saveFullState(state)===false)throw new Error('No se confirmó la migración');
+                                        assertCurrent();if (!isCurrent()) return;
                                         if (Object.keys(state.attendance).length > 0) {
-                                            await FirebaseService.syncHistory(state.attendance);
-                                            if (!isCurrent()) return;
+                                            if(await FirebaseService.syncHistory(state.attendance)===false)throw new Error('No se confirmó la asistencia');
+                                            assertCurrent();if (!isCurrent()) return;
                                         }
                                         showNotification('✅ Datos migrados a la nube', 'success');
                                     }
+                                    });
                                 } catch (e) {
                                     if (isCurrent()) console.error('Error en migración inicial:', e);
                                 }
@@ -8664,7 +8928,9 @@ function _initOutgoingConflictGuard() {
                 if (typeof _mirrorUnsub === 'function') { try { _mirrorUnsub(); } catch (_) {} }
                 // Suscribirse a cambios en el estado (Mirror Sync)
                 _mirrorUnsub = FirebaseService.subscribeToChanges(async (remoteData) => {
-                    if (!_isCurrentAuthCallback()) return;
+                    const incomingContext=captureCloudOperationContext();
+                    const canApplyIncoming=()=>_isCurrentAuthCallback()&&isIncomingCloudApplyCurrent(incomingContext);
+                    if (!canApplyIncoming()) return;
                     debug.log('📡 Cambio detectado en la nube...');
 
                     // 🛡️ Guardar el timestamp de la nube para que _executeSave pueda
@@ -8703,8 +8969,8 @@ function _initOutgoingConflictGuard() {
                         //     sobrescribe a ciegas por reloj).
                         if (!window._forceSyncTimer) {
                             window._forceSyncTimer = setTimeout(() => {
-                                saveApplicationData();
                                 window._forceSyncTimer = null;
+                                if(canApplyIncoming())saveApplicationData();
                             }, 1000);
                         }
                         return; // Ignorar estos datos obsoletos para no destruir el state local
@@ -8740,11 +9006,13 @@ function _initOutgoingConflictGuard() {
                                     },
                                     onRejectAndPause: () => {
                                         window._pendingIncomingReview = false;
+                                        if(!canApplyIncoming())return;
                                         debug.log('⏸️ Cambios remotos rechazados. Subida a la nube pausada hasta que el usuario reanude.');
                                         pauseCloudUpload('Se rechazaron cambios entrantes significativos de la nube.');
                                     },
                                     onRejectAndReupload: () => {
                                         window._pendingIncomingReview = false;
+                                        if(!canApplyIncoming())return;
                                         debug.log('🔄 Cambios remotos rechazados. Re-subiendo estado local a la nube.');
                                         if (typeof saveApplicationData === 'function') {
                                             saveApplicationData({ force: true });
@@ -8775,6 +9043,9 @@ function _initOutgoingConflictGuard() {
                     // Cuerpo del apply real, extraído como función local para que
                     // tanto el flujo silencioso como el modal puedan invocarlo.
                     async function applyRemoteData() {
+                    if(!canApplyIncoming())return;
+                    return runIncomingCloudApply(incomingContext,async()=>{
+                    if(!canApplyIncoming())return;
 
                     // H-05 A5: ingress mirror — sanear exportConfig transitorio legacy antes de aplicar
                     if (remoteData && typeof remoteData === 'object') sanitizeExportConfig(remoteData);
@@ -8811,7 +9082,7 @@ function _initOutgoingConflictGuard() {
                         loadPositions: (rd) => FirebaseService.loadPositionsIfMigrated(rd),
                         loadLeaders: (rd) => FirebaseService.loadLeadersIfMigrated(rd)
                     });
-                    if (!_isCurrentAuthCallback()) {
+                    if (!canApplyIncoming()) {
                         if (_applyOwner === _authStartupGuard.getGeneration()) {
                             window._isApplyingRemoteData = false;
                             window._pendingRemoteSave = false;
@@ -8864,9 +9135,11 @@ function _initOutgoingConflictGuard() {
                     if (state.settings.schemaVersion >= 2) {
                         EmployeesLiveSync.start({
                             subscribe: (cb) => EmployeeRepository.subscribe(cb),
+                            captureContext: captureCloudOperationContext,
+                            canApply: context => _isCurrentAuthCallback()&&isIncomingCloudApplyCurrent(context),
                             onConflict: error => showNotification(error.message, 'error', 12000),
-                            onApply: (emps) => {
-                                if (isDownloadPaused()) { debug.log('⏸️ Descarga pausada — LiveSync empleados ignorado.'); return; }
+                            onApply: (emps,context) => runIncomingCloudApply(context,async()=>{
+                                if (!_isCurrentAuthCallback()||!isIncomingCloudApplyCurrent(context))return;
                                 // Fase 2 U2: fusión por-registro en vez de reemplazo mayorista —
                                 // un cambio remoto a OTRO empleado ya no pisa ediciones locales
                                 // (préstamos, adelantos, etc.) todavía no subidas. Ver
@@ -8874,23 +9147,36 @@ function _initOutgoingConflictGuard() {
                                 // de borrado remoto.
                                 // Copias ya fusionadas (lápida con mergedIntoId o registro
                                 // local): se unen a su empleado en vez de volver como nuevas.
-                                const { incoming, absorbed } = absorbIncomingMergeMarkers(emps || []);
-                                const merged = mergeIncomingEmployees(state.employees, incoming);
-                                if (absorbed > 0) persistDuplicateResolution().catch(e => console.warn('⚠️ No se pudo guardar la fusión recibida:', e));
-                                state.employees = (typeof Employee !== 'undefined')
-                                    ? merged.map(e => e instanceof Employee ? e : new Employee(e))
-                                    : merged;
-                                debug.log(`📡 LiveSync: aplicada lista de ${state.employees.length} empleado(s) desde la nube (merge por-registro)`);
-                                if (typeof render === 'function') render();
-                                void employeePhotoService.reconcileEmployeePhotoSignals(state.employees)
-                                    .then(results => {
-                                        const changed = results.some(result =>
-                                            result.status === 'fulfilled'
-                                            && ['updated', 'deleted'].includes(result.value?.status)
-                                        );
-                                        if (changed && typeof render === 'function') render();
-                                    });
-                            }
+                                const resolution = absorbIncomingMergeMarkers(emps || []);
+                                const { incoming, absorbed } = resolution;
+                                try {
+                                    const merged = mergeIncomingEmployees(state.employees, incoming);
+                                    state.employees = (typeof Employee !== 'undefined')
+                                        ? merged.map(e => e instanceof Employee ? e : new Employee(e))
+                                        : merged;
+                                } catch (error) {
+                                    resolution.onPersistenceFailure?.();
+                                    throw error;
+                                }
+                                // Apply the final employee list before its
+                                // local-only commit; LiveSync serializes this
+                                // promise against subsequent snapshots.
+                                const durableFusion = absorbed > 0 ? persistIncomingDuplicateResolution(resolution) : null;
+                                const finish = () => {
+                                    debug.log(`📡 LiveSync: aplicada lista de ${state.employees.length} empleado(s) desde la nube (merge por-registro)`);
+                                    if (typeof render === 'function') render();
+                                    void employeePhotoService.reconcileEmployeePhotoSignals(state.employees)
+                                        .then(results => {
+                                            const changed = results.some(result =>
+                                                result.status === 'fulfilled'
+                                                && ['updated', 'deleted'].includes(result.value?.status)
+                                            );
+                                            if (changed && typeof render === 'function') render();
+                                        });
+                                };
+                                if (durableFusion) await durableFusion;
+                                if(_isCurrentAuthCallback()&&isIncomingCloudApplyCurrent(context))finish();
+                            },{propagate:true})
                         });
                     }
 
@@ -8941,12 +9227,17 @@ function _initOutgoingConflictGuard() {
                     _applyMirrorTimer = setTimeout(async () => {
                         if (_applyOwner !== _authStartupGuard.getGeneration()) return;
                         window._isApplyingRemoteData = false;
+                        if(!canApplyIncoming()){
+                            window._pendingRemoteSave=false;
+                            return;
+                        }
+                        try{await runIncomingCloudApply(incomingContext,async()=>{
+                        if(!canApplyIncoming())return;
                         if (window._pendingRemoteSave) {
                             window._pendingRemoteSave = false;
-                            saveToIndexedDB()
-                                .then(() => purgeMergedPositionsFromLocalStore())
-                                .catch(e => console.warn('⚠️ Error persistiendo datos remotos localmente:', e));
+                            if(await saveToIndexedDB()!==false&&canApplyIncoming())await purgeMergedPositionsFromLocalStore();
                         }
+                        if(!canApplyIncoming())return;
 
                         // 🛡️ POST-SYNC INTEGRITY GUARD (2026-05-20)
                         // The cloud copy may contain orphans (refs to deleted positions/leaders)
@@ -8960,10 +9251,11 @@ function _initOutgoingConflictGuard() {
                         // sin converger demasiadas rondas seguidas (episodio registrado
                         // en el ErrorLog). Una ronda con 0 correcciones lo resetea.
                         const remoteFixes = await validateDataIntegrity('post-mirror');
-                        if (recordSanitizeRound(remoteFixes)) {
+                        if (canApplyIncoming()&&recordSanitizeRound(remoteFixes)) {
                             debug.log(`🛡️ Mirror sync: ${remoteFixes} orphan(s) sanitized after remote apply`);
                             saveApplicationData({ force: true, diagnosticReason: 'post-integrity' });
                         }
+                        });}catch(e){console.warn('⚠️ Error persistiendo datos remotos localmente:',e);}
                     }, 500);
 
                     // El roster cloud puede llegar después del boot local.
@@ -8972,6 +9264,7 @@ function _initOutgoingConflictGuard() {
                     const beforePending = getProjectReconciliationSnapshot().employeeRows
                         .map(row => row.id + ':' + row.status).join('|');
                     await refreshProjectReconciliationSnapshot();
+                    if(!canApplyIncoming())return;
                     const afterPending = getProjectReconciliationSnapshot().employeeRows
                         .map(row => row.id + ':' + row.status).join('|');
                     if (!isInitialLoad && beforePending !== afterPending) render();
@@ -9011,6 +9304,7 @@ function _initOutgoingConflictGuard() {
                             }
                         }
                     }
+                    });
                     } // ← cierra applyRemoteData()
                 });
 
@@ -9022,6 +9316,7 @@ function _initOutgoingConflictGuard() {
                 // ocurre DENTRO de FirebaseService.subscribeToSettings, mismo
                 // criterio que subscribeToChanges.
                 _settingsUnsub = FirebaseService.subscribeToSettings((settingsDoc) => {
+                    if(isDownloadPaused())return;
                     if (!_isCurrentAuthCallback()) return;
                     if (!settingsDoc) return;
                     debug.log('📡 Cambio detectado en settings (doc per-registro)...');
@@ -9078,11 +9373,14 @@ function _initOutgoingConflictGuard() {
                         // callback pasa a async/await. subscribeToAttendanceZonal invoca
                         // onInitialLoad(allAttendance) fire-and-forget (no espera su retorno).
                         onInitialLoad: async (allAttendance) => {
-                            if (!_isCurrentAuthCallback()) return;
-                            if (isDownloadPaused()) {
+                            const zonalContext=captureCloudOperationContext();
+                            const canApplyZonal=()=>_isCurrentAuthCallback()&&isIncomingCloudApplyCurrent(zonalContext);
+                            if (!canApplyZonal()) {
                                 debug.log('⏸️ Descarga pausada — carga inicial de asistencia ignorada.');
                                 return;
                             }
+                            return runIncomingCloudApply(zonalContext,async()=>{
+                            if(!canApplyZonal())return;
                             window._isApplyingRemoteData = true;
                             armApplyingFlagWatchdog(); // R3: red de seguridad si el flush no corre
 
@@ -9119,7 +9417,7 @@ function _initOutgoingConflictGuard() {
                             // fix R2 cerró. Re-armar acá le da presupuesto completo.
                             armApplyingFlagWatchdog();
                             const attendanceFixes = await validateDataIntegrity('zonal-initial');
-                            if (!_isCurrentAuthCallback()) {
+                            if (!canApplyZonal()) {
                                 window._isApplyingRemoteData = false;
                                 return;
                             }
@@ -9127,7 +9425,7 @@ function _initOutgoingConflictGuard() {
                                 debug.log(`🛡️ Zonal initial load: ${attendanceFixes} orphan(s) sanitized in attendance`);
                                 // Use a one-tick delay so the flag clears first via BatchedSaver
                                 setTimeout(() => {
-                                    if (!window._isApplyingRemoteData) {
+                                    if (canApplyZonal()&&!window._isApplyingRemoteData) {
                                         saveApplicationData({ force: true, diagnosticReason: 'post-integrity' });
                                     }
                                 }, 600);
@@ -9158,6 +9456,7 @@ function _initOutgoingConflictGuard() {
                             }
 
                             if (!isInitialLoad) render();
+                            });
                         },
                         onModified: (dateKey, records) => {
                             if (!_isCurrentAuthCallback()) return;

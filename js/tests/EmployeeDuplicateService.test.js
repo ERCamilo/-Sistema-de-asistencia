@@ -26,7 +26,7 @@ describe('EmployeeDuplicateService', () => {
         localStorage.removeItem(EMPLOYEE_MERGE_REGISTRY_KEY);
         enqueued = [];
         jest.spyOn(MainSyncStore, 'enqueueDelete').mockImplementation(async (entity, id, v, opts = {}) => { enqueued.push({ entity, id, ...opts }); });
-        jest.spyOn(persistence, 'saveApplicationData').mockResolvedValue(undefined);
+        jest.spyOn(persistence, 'saveApplicationData').mockResolvedValue({localOk:true});
         indexedDBService.delete.mockClear();
         state.employees = [
             { id: 'emp-31', number: '031', name: 'Wilmer Exilien', projectId: 'PRJ-a', loans: [{ id: 'L1', amount: 100 }] },
