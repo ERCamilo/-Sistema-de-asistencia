@@ -28,8 +28,8 @@ function positive(n,limit){return Number.isSafeInteger(n)&&n>0&&n<=limit;}
  * Failed/partial reads throw; no partial result is returned.
  */
 export async function capturePrimarySource({root,readTime,readPage,readDocument,isCurrent,
-    pageSize=100,maxPages=10000,maxDocuments=100000}={}){
-    encodePrimarySourceDocuments([],{root}); // validate explicit root before any read.
+    pageSize=100,maxPages=10000,maxDocuments=100000,generation=null}={}){
+    encodePrimarySourceDocuments([],{root,generation}); // validate explicit root before any read.
     const time=timeKey(readTime,6);
     if(typeof readPage!=='function'||typeof readDocument!=='function'||typeof isCurrent!=='function'||
         !positive(pageSize,300)||!positive(maxPages,10000)||!positive(maxDocuments,100000))
@@ -58,8 +58,8 @@ export async function capturePrimarySource({root,readTime,readPage,readDocument,
         if(documents.length>=maxDocuments)throw error('capture-document-limit');
         // Snapshot now before another asynchronous page can mutate the adapter's
         // response object, validating full raw content without projecting SA state.
-        const encoded=encodePrimarySourceDocuments([doc],{root});
-        const [copy]=decodePrimarySourceDocuments(encoded,{root});
+        const encoded=encodePrimarySourceDocuments([doc],{root,generation});
+        const [copy]=decodePrimarySourceDocuments(encoded,{root,generation});
         seen.add(copy.name);documents.push(copy);
     }
     check();
@@ -94,7 +94,8 @@ export async function capturePrimarySource({root,readTime,readPage,readDocument,
         else throw error('unverified-singleton');
     }
     check();
-    const encoded=encodePrimarySourceDocuments(documents,{root});
+    const encoded=encodePrimarySourceDocuments(documents,{root,generation});
     check();
-    return Object.freeze({root,readTime,count:documents.length,coverage:Object.freeze(coverage),encoded});
+    return Object.freeze({root,readTime,count:documents.length,coverage:Object.freeze(coverage),encoded,
+        ...(generation===null?{}:{generation})});
 }

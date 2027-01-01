@@ -1,6 +1,15 @@
 {
-  "version": "1.7.285",
+  "version": "1.7.286",
   "changelog": [
+    {
+      "version": "1.7.286",
+      "date": "2027-01-01",
+      "title": "Lectura coherente de la generación (laboratorio)",
+      "items": [
+        "Una captura experimental mantiene todos los registros en el mismo instante del servidor y la misma generación, incluso si después se modifica el contenido o se publica otra versión.",
+        "No mezcla datos antiguos y nuevos, no cambia la ruta de lectura normal ni adopta datos en el dispositivo."
+      ]
+    },
     {
       "version": "1.7.285",
       "date": "2027-01-01",
@@ -878,16 +887,6 @@
         "Desmarca empleados de un reporte sin desactivarlos ni modificar sus asistencias. Las exclusiones se separan por obra, período y líder.",
         "La exportación a SplitX respeta el filtro y los empleados incluidos, conservando los descuentos entre líderes fuera de los pagos individuales.",
         "Los importes para SplitX se expresan a centavos como se muestran por empleado en SA; el JSON conserva el cálculo original y se avisa si difiere el total por redondeo."
-      ]
-    },
-    {
-      "version": "1.7.133",
-      "date": "2026-11-12",
-      "title": "Confirmaciones NFC más claras",
-      "items": [
-        "El lector muestra cuatro estados visuales persistentes con iconos: tarjeta disponible, asociación confirmada, tarjeta del mismo empleado y tarjeta ocupada por otro.",
-        "El éxito solo aparece tras confirmación válida del servidor; el editor preserva el borrador y no duplica solicitudes.",
-        "Se unifica el icono NFC regular en Ajustes, editor y lector; los mensajes y botones son accesibles en móvil y escritorio."
       ]
     }
   ]
