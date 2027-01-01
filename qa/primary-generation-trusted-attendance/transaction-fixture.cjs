@@ -8,6 +8,7 @@ const project='demo-sa-primary-generation',host=process.env.FIRESTORE_EMULATOR_H
 assert.equal(host,'127.0.0.1:9187');
 const base='projects/'+project+'/databases/(default)/documents',url='http://'+host+'/v1/'+base;
 const accounts=new Set(['fixture-transaction-a','fixture-transaction-b','fixture-transaction-race']);
+const catalogAccounts=new Set(['fixture-catalog-a','fixture-catalog-b','fixture-catalog-race']);
 const endpoint=new Set([':beginTransaction',':batchGet',':commit',':rollback']);
 let requests=0;
 const file=name=>pathToFileURL(path.resolve(__dirname,'../../js/modules/services',name+'.js')).href;
@@ -200,13 +201,120 @@ async function executeFixtureTransaction({canonical,digest},authenticatedFixture
  }finally{if(transaction&&!acknowledged)await rollback(transaction);}
 }
 async function seedFixture(uid,relativeRows){
- if(!accounts.has(uid)||!Array.isArray(relativeRows)||relativeRows.some(([p])=>!p.startsWith(uidPath(uid)+'/')))throw Error('fixture account only');
+ if((!accounts.has(uid)&&!catalogAccounts.has(uid))||!Array.isArray(relativeRows)||relativeRows.some(([p])=>!p.startsWith(uidPath(uid)+'/')))throw Error('fixture account only');
  const writes=relativeRows.map(([relative,data])=>({update:{name:full(relative),fields:wireFields(data)}}));
  const result=await request(':commit',{writes});
  assert.equal(result.status,200);return result.body;
 }
 async function inspectFixture(uid,relative){
- if(!accounts.has(uid)||!relative.startsWith(uidPath(uid)+'/'))throw Error('fixture account only');
+ if((!accounts.has(uid)&&!catalogAccounts.has(uid))||!relative.startsWith(uidPath(uid)+'/'))throw Error('fixture account only');
  return (await readBatch([relative]))[relative];
 }
-module.exports={executeFixtureTransaction,seedFixture,inspectFixture,requestCount:()=>requests};
+// Catalog-only receipt experiment. This is a separate synthetic contract,
+// not an active owner rule or a newly installed server endpoint.
+const cosmeticFields={positions:['color','icon'],leaders:['icon','phone','email','notes']};
+function catalogReceiptMatches(data,stamp,scope,reservation,digest,maxChanges){
+ return exactKeys(data,['intentId','kind','projectId','generation','revision','operation','payloadDigest','changeCount','committedAt'])&&
+   data.intentId===stamp.intentId&&data.kind==='catalog-cosmetic'&&data.projectId===scope.projectId&&
+   data.generation===stamp.generation&&data.revision===stamp.controlRevision&&data.payloadDigest===digest&&
+   exactKeys(reservation,['generation','revision','operation'])&&reservation.generation===stamp.generation&&
+   reservation.revision===stamp.controlRevision&&typeof reservation.operation==='string'&&
+   /^op-[A-Za-z0-9_-]{1,64}$/.test(reservation.operation)&&data.operation===reservation.operation&&
+   Number.isSafeInteger(data.changeCount)&&data.changeCount>=0&&data.changeCount<=maxChanges&&!!normalizeTime(data.committedAt);
+}
+async function executeCatalogFixtureTransaction({canonical,digest},authenticatedFixtureOwner,{onPrepared,afterCommit}={}){
+ if(!catalogAccounts.has(authenticatedFixtureOwner))return status('held','fixture-authentication-required');
+ const planner=await import(file('PrimaryCatalogIntentPlan')),codec=await import(file('PrimaryIntentCanonicalCodec'));
+ const verified=await planner.verifyPrimaryCatalogIntent({canonical,digest,expectedOwnerUid:authenticatedFixtureOwner});
+ if(!verified.ok)return status('held',verified.reason);
+ const envelope=codec.decodePrimaryCanonicalValue(verified.canonical),entry=envelope.originalEntry,stamp=envelope.primaryIntent;
+ const count=entry.positions.length+entry.leaders.length;
+ if(count>100)return status('held','fixture-catalog-budget');
+ const uid=authenticatedFixtureOwner,gRoot=generationPath(uid,stamp.generation),control=controlPath(uid),
+   receipt=receiptPath(uid,stamp.intentId),project=gRoot+'/projectsV1/'+entry.scope.projectId,
+   registry=gRoot+'/projectRegistryV1/default';
+ const docPath=(kind,id)=>gRoot+'/'+kind+'/'+id;
+ let transaction,acknowledged=false,attemptedCommit=false;
+ try{
+   const start=await request(':beginTransaction',{options:{readWrite:{}}});
+   if(start.status!==200||typeof start.body?.transaction!=='string'||!start.body.transaction)
+     return status('held','transaction-unavailable');
+   transaction=start.body.transaction;
+   const first=await readBatch([control,gRoot,receipt],transaction);
+   const prior=first[receipt];
+   if(prior.exists){
+     if(!catalogReceiptMatches(prior.data,stamp,entry.scope,first[gRoot].data,digest,count))
+       return status('held','catalog-receipt-conflict');
+     // The immutable old reservation is required even after rotation. No
+     // write/retirement is inferred from an unrelated or missing receipt.
+     return Object.freeze({ok:true,status:'already-recorded',fixtureOnly:true,changeCount:prior.data.changeCount});
+   }
+   const targets=Object.keys(cosmeticFields).flatMap(kind=>entry[kind].map(record=>docPath(kind,record.id)));
+   const rest=await readBatch([registry,project,...targets],transaction);
+   if(!rest[registry].exists||!Object.prototype.hasOwnProperty.call(rest[registry].data,'canonicalProjectId'))
+     return status('held','catalog-trusted-scope-review');
+   const observed={ownerUid:uid,control:first[control].data,reservation:first[gRoot].data,
+      project:rest[project].data,defaultProjectId:rest[registry].data.canonicalProjectId,
+      receipt:{intentId:stamp.intentId,exists:false,data:null},positions:{},leaders:{}};
+   for(const kind of Object.keys(cosmeticFields)){
+     observed[kind]=Object.fromEntries(entry[kind].filter(record=>rest[docPath(kind,record.id)].exists)
+       .map(record=>[record.id,rest[docPath(kind,record.id)].data]));
+   }
+   const planned=await planner.prepareTrustedPrimaryCatalogPlan({canonical:verified.canonical,digest:verified.digest,
+      authenticatedOwnerUid:uid,observed});
+   if(!planned.ok)return status('held',planned.reason);
+   if(!['proposed','unchanged'].includes(planned.status)||planned.writeAuthorized!==false||
+      planned.digest!==digest||typeof planned.canonicalChanges!=='string')return status('held','catalog-plan-unverified');
+   const changes=codec.decodePrimaryCanonicalValue(planned.canonicalChanges),writes=[];
+   if(!exactKeys(changes,['positions','leaders']))return status('held','catalog-plan-unverified');
+   for(const kind of Object.keys(cosmeticFields)){
+     if(!Array.isArray(changes[kind]))return status('held','catalog-plan-unverified');
+     const seen=new Set();
+     for(const next of changes[kind]){
+       const original=entry[kind].find(record=>record.id===next.id),target=docPath(kind,next.id),previous=rest[target];
+       if(seen.has(next.id)||!original||!previous?.exists||codec.encodePrimaryCanonicalValue(original)!==codec.encodePrimaryCanonicalValue(next))
+         return status('held','catalog-plan-unverified');
+       seen.add(next.id);
+       const fields=Object.keys(next).filter(key=>codec.encodePrimaryCanonicalValue(next[key])!==codec.encodePrimaryCanonicalValue(previous.data[key]));
+       if(!fields.includes('updatedAt')||fields.length<2||fields.some(key=>!['updatedAt',...cosmeticFields[kind]].includes(key)))
+         return status('held','catalog-plan-unverified');
+       // Patch only the reviewed cosmetic fields and numeric revision. No
+       // full replacement or marker insertion into salary/history records.
+       const updates=Object.fromEntries(fields.map(key=>[key,next[key]]));
+       writes.push({update:{name:full(target),fields:wireFields(updates)},updateMask:{fieldPaths:fields},
+          currentDocument:{updateTime:previous.updateTime}});
+     }
+   }
+   if((planned.status==='unchanged'&&writes.length!==0)||(planned.status==='proposed'&&writes.length===0)||writes.length>count)
+     return status('held','catalog-plan-unverified');
+   const evidence={intentId:stamp.intentId,kind:'catalog-cosmetic',projectId:entry.scope.projectId,
+      generation:stamp.generation,revision:stamp.controlRevision,operation:first[gRoot].data.operation,payloadDigest:digest,changeCount:writes.length};
+   writes.push({update:{name:full(receipt),fields:wireFields(evidence)},
+      updateTransforms:[{fieldPath:'committedAt',setToServerValue:'REQUEST_TIME'}],currentDocument:{exists:false}});
+   if(typeof onPrepared==='function')await onPrepared(); // isolated concurrency fixture only
+   attemptedCommit=true;
+   const committed=await request(':commit',{writes,transaction});
+   if(committed.status===409||committed.body?.error?.status==='ABORTED')return status('retry-required','transaction-conflict');
+   if(committed.status!==200){
+      if([400,401,403,404,412].includes(committed.status))return status('held','transaction-rejected');
+      return status('commit-unverified','commit-outcome-unknown');
+   }
+   acknowledged=true;
+   if(typeof afterCommit==='function')await afterCommit();
+   const results=committed.body?.writeResults,receiptResult=results?.[writes.length-1],receiptTime=receiptResult?.transformResults?.[0]?.timestampValue;
+   if(!normalizeTime(committed.body?.commitTime)||results?.length!==writes.length||
+      results.some(result=>!normalizeTime(result?.updateTime))||!normalizeTime(receiptTime))
+      return status('commit-unverified','commit-response-unverified');
+   const confirmed=(await readBatch([receipt]))[receipt];
+   if(!confirmed.exists||!catalogReceiptMatches(confirmed.data,stamp,entry.scope,first[gRoot].data,digest,count)||
+      Object.entries(evidence).some(([key,value])=>confirmed.data[key]!==value)||
+      normalizeTime(confirmed.data.committedAt)!==normalizeTime(receiptTime)||
+      normalizeTime(confirmed.updateTime)!==normalizeTime(receiptResult.updateTime))
+      return status('commit-unverified','receipt-unverified');
+   return Object.freeze({ok:true,status:'committed',fixtureOnly:true,changeCount:evidence.changeCount,
+      commitTime:committed.body.commitTime,receiptTime});
+ }catch(_){
+   return status(attemptedCommit?'commit-unverified':'held',attemptedCommit?'commit-outcome-unknown':'transaction-unavailable');
+ }finally{if(transaction&&!acknowledged)await rollback(transaction);}
+}
+module.exports={executeFixtureTransaction,executeCatalogFixtureTransaction,seedFixture,inspectFixture,requestCount:()=>requests};

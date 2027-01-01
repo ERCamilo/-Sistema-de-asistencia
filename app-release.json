@@ -1,6 +1,15 @@
 {
-  "version": "1.7.284",
+  "version": "1.7.285",
   "changelog": [
+    {
+      "version": "1.7.285",
+      "date": "2027-01-01",
+      "title": "Guardado verificable del catálogo (laboratorio)",
+      "items": [
+        "La prueba interna conserva salarios, horarios, asignaciones e historiales al guardar cambios cosméticos y su comprobante en una sola transacción del emulador.",
+        "Si se pierde la respuesta, el reintento verifica el comprobante original sin repetir cambios. No se ha activado la nueva sincronización."
+      ]
+    },
     {
       "version": "1.7.284",
       "date": "2027-01-01",
@@ -879,16 +888,6 @@
         "El lector muestra cuatro estados visuales persistentes con iconos: tarjeta disponible, asociación confirmada, tarjeta del mismo empleado y tarjeta ocupada por otro.",
         "El éxito solo aparece tras confirmación válida del servidor; el editor preserva el borrador y no duplica solicitudes.",
         "Se unifica el icono NFC regular en Ajustes, editor y lector; los mensajes y botones son accesibles en móvil y escritorio."
-      ]
-    },
-    {
-      "version": "1.7.132",
-      "date": "2026-11-12",
-      "title": "Posiciones de préstamo en Excel",
-      "items": [
-        "Elige primero al exportar si los puestos de préstamo van en filas separadas o en la fila principal del empleado.",
-        "Identifica el trabajo prestado con celdas amarillas y notas con los puestos, las horas y el líder al que se descuenta.",
-        "Consulta los días negativos por fecha en el apartado de descuentos del líder, conservando un solo ajuste monetario."
       ]
     }
   ]
