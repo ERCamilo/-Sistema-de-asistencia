@@ -1,12 +1,14 @@
 # Experimental voice engine comparator — no release
 
-Base: main 8eff4313 (SA 1.7.273). Preview label 1.7.275, test-only; this does not reserve the next production release version. Developer mode.
+Base: main 8eff4313 (SA 1.7.273). Preview label 1.7.276, test-only; this does not reserve the next production release version. Developer mode.
 In SA: Settings → Tests → Motor de voz experimental → Abrir prueba de voz; alternatively Settings → General → Voice → Settings → Test tools → Compare TinyASR and Gemini. The comparison lab remains independent. The switch described below also controls the normal voice microphone.
 Record or select a **fictitious** clip (≤60 s, ≤10 MiB); choose Local or
 Gemini and press the corresponding explicit button. Both results stay visible
-for the same clip, with elapsed time and transcribed text. The local engine
-only transcribes; Gemini additionally identifies intent using the existing
-authenticated webhook contract. The lab neither persists audio/results nor
+for the same clip, with elapsed time, transcript, intent and structured JSON.
+TinyASR transcribes and the shared deterministic local interpreter extracts
+fields; Gemini uses the existing authenticated webhook contract. In the lab,
+edit or paste a fictitious transcript and choose Interpretar texto localmente
+to test the same interpreter without recording or contacting the cloud. The lab neither persists audio/results nor
 creates business drafts or calls business-operation adapters. Closing clears
 all test data and aborts outstanding work. Gemini is never an automatic
 fallback; an explicit send is required. No request beyond the existing
@@ -46,7 +48,7 @@ See scripts/check-voice-tinyasr.cjs for reproduction with another consented or
 public test recording. Do not upload actual employee or financial recordings
 to the comparison service. No audio fixtures are committed.
 
-## Normal voice commands (1.7.275; experimental branch only)
+## Normal voice commands (1.7.276; experimental branch only)
 
 Enable Voice in Settings → General → Voice, then go to Settings → Tests →
 Motor de voz experimental → **Usar TinyASR para órdenes de voz**.
@@ -62,6 +64,8 @@ Examples of the limited Spanish grammar:
 - Busca a Juan Pérez / Busca empleado número 125.
 - Abre la asistencia de Juan Pérez / Abre los préstamos de Juan Pérez.
 - Crea un préstamo de mil quinientos pesos a Juan Pérez.
+- Préstamo Ana 500 pesos / Préstamo 500 pesos Ana / Ponle un préstamo a Ana 500 pesos.
+- Abono Ana doscientos cincuenta pesos.
 - Registra un abono de 250 pesos a Juan Pérez en efectivo.
 - Crea una nota para Juan Pérez que diga No vino hoy.
 - Registra gasto de caja chica de 350 pesos para transporte.
@@ -78,3 +82,5 @@ Limitations: the local language grammar is intentionally narrower than Gemini; a
 recognition of domain names and amounts, mobile memory and low-end device
 performance remain pilot acceptance criteria. The displayed transcript must
 be reviewed before any financial confirmation.
+
+Compact commands require a unique employee/amount split. Negation, unclear amounts, multiple actions and unsupported terms are not guessed. No second language model is downloaded; the interpreter is a domain-specific grammar, not general Gemini-equivalent reasoning.

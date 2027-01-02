@@ -47,6 +47,16 @@ const server=http.createServer((req,res)=>{
         assert.equal(normal.transcript,online.result.transcript);
         assert.equal(typeof normal.intent,'string');assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
         console.log('NORMAL VOICE OFFLINE',JSON.stringify({transcript:normal.transcript,intent:normal.intent,needsReview:normal.needsReview}),'remote=0 external=0');
+        const compact=await page.evaluate(async()=>{
+            lab.dialog.querySelector('[data-lab-text]').value='prestamo Ana 500 pesos';
+            await lab.perform('interpret');
+            return lab.typedResult;
+        });
+        assert.equal(compact.result.intent,'crear_prestamo');
+        assert.equal(compact.result.employee.spokenName,'ana');
+        assert.equal(compact.result.extracted.amount,500);assert.equal(compact.result.needsReview,true);
+        assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
+        console.log('COMPACT ORDER OFFLINE',JSON.stringify({intent:compact.result.intent,employee:compact.result.employee,amount:compact.result.extracted.amount,needsReview:compact.result.needsReview}),'remote=0 external=0');
         await context.close();
     }finally{await browser?.close();server.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

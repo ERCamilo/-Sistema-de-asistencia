@@ -55,13 +55,15 @@ export function parseVoiceMoney(text) {
     else if (/^[a-z ]+$/.test(value)) amount=integerWords(value.split(' '));
     return Number.isFinite(amount) && amount>0 && amount<=999999999.99 ? amount:null;
 }
-const actionWords=/\b(?:crea|crear|registra|registrar|coloca|colocar|agrega|agregar|busca|buscar|abre|abrir|anota|anotar|haz|hacer|localiza|muestra)\b/;
+const actionWords=/\b(?:crea|crear|creale|registra|registrar|registrale|coloca|colocar|colocale|pon|ponle|agrega|agregar|agregale|busca|buscar|buscame|busqueme|abre|abrir|abreme|anota|anotar|anotale|haz|hacer|hazle|dale|presta|prestale|prestarle|abona|abonale|abonarle|localiza|encuentra|encuentrame|muestra|muestrame)\b/;
 const negate=/\b(?:no|nunca|jamas|cancelar|cancela|evita|evitar)\b/;
 const bodyName = input => {
-    const n=clean(input).replace(/^(?:al?\s+)?(?:empleado\s+)?/,'').trim();
+    const n=clean(input).replace(/^(?:al?\s+)?(?:el\s+)?(?:empleado\s+)?(?:llamad[oa]\s+)?/,'').trim();
     const number=n.match(/^(?:numero\s+|no\.\s*|#\s*)?(\d{1,12})$/);
     if(number) return {spokenName:null,spokenNumber:number[1]};
-    if(!/^[\p{L}]+(?:[ -][\p{L}]+){0,7}$/u.test(n) || actionWords.test(n) || negate.test(n) || /\b(?:y|o|con|sin|por|al|para|pesos|prestamo|abono|cuota|cuotas|interes|intereses|tasa|plazo|ciento|efectivo|transferencia|nomina|gasto|nota|ayer|hoy|manana|mil|millones?)\b/.test(n) || n.split(' ').some(t=>own(small,t)||own(tens,t)||own(hundreds,t))) return null;
+    const spoken=n.match(/^numero\s+([a-z ]+)$/);
+    if(spoken){const value=integerWords(spoken[1].split(' '));if(Number.isSafeInteger(value)&&value>0)return {spokenName:null,spokenNumber:String(value)};}
+    if(!/^[\p{L}]+(?:[ -][\p{L}]+){0,7}$/u.test(n) || actionWords.test(n) || negate.test(n) || /\b(?:y|o|con|sin|por|al|para|pesos|prestamo|abono|cuota|cuotas|interes|intereses|tasa|plazo|ciento|aproximadamente|aproximado|aproximada|casi|quizas|tal vez|pico|como|menos|mas|maximo|minimo|negativo|negativa|entre|hasta|sobre|cerca|efectivo|transferencia|nomina|gasto|nota|ayer|hoy|manana|mil|millones?)\b/.test(n) || /\b(?:de|del|la|las|los|el)$/.test(n) || n.split(' ').some(t=>own(small,t)||own(tens,t)||own(hundreds,t))) return null;
     return {spokenName:n,spokenNumber:null};
 };
 const emptyEmployee=()=>({spokenName:null,spokenNumber:null});
@@ -70,17 +72,52 @@ const review=issue('LOCAL_REVIEW','Motor local experimental: comprueba el emplea
 const unknown=(text,message,code='UNCLEAR_INTENT')=>({transcript:text,intent:'desconocida',employee:emptyEmployee(),needsReview:true,issues:[issue(code,message)],loan:null});
 const base=(text,intent,employee=emptyEmployee(),financial=false)=>({transcript:text,intent,employee,needsReview:financial,issues:financial?[review]:[],loan:null});
 const verb='(?:crea|crear|registra|registrar|coloca|colocar|agrega|agregar|haz|hacer|anota|anotar)';
+// Try explicit connectors first. Compact orders are accepted only if every
+// token belongs to precisely one unambiguous employee/amount pair.
+// A bare numeric employee ID needs an explicit connector or "número".
 function moneyEmployee(body) {
-    // Only two explicit and unambiguous grammars. Other words belong in the editable form.
+    const candidates=[];
+    const add=(amountText,employeeText,{compact=false}={})=>{
+        const amount=parseVoiceMoney(amountText),employee=bodyName(employeeText);
+        if(amount===null||!employee)return;
+        if(compact&&employee.spokenNumber&&!/^(?:a(?:l)?\s+|para\s+)?(?:el\s+)?(?:(?:empleado\s+)?numero\s+|#\s*)/u.test(employeeText))return;
+        if(!candidates.some(v=>v.amount===amount&&v.employee.spokenName===employee.spokenName&&v.employee.spokenNumber===employee.spokenNumber))candidates.push({amount,employee});
+    };
     const m=body.match(/^(?:de\s+)?(.+?)\s+(?:a|al|para)\s+(.+)$/);
-    if(m){const amount=parseVoiceMoney(m[1]), employee=bodyName(m[2]);if(amount!==null&&employee)return {amount,employee};}
+    if(m)add(m[1],m[2]);
     const n=body.match(/^(?:a|al|para)\s+(.+)\s+(?:de|por)\s+(.+)$/);
-    if(n){const amount=parseVoiceMoney(n[2]),employee=bodyName(n[1]);if(amount!==null&&employee)return {amount,employee};}
-    return null;
+    if(n)add(n[2],n[1]);
+    if(candidates.length)return candidates.length===1?candidates[0]:null;
+    const compact=body.replace(/^(?:de\s+|a\s+|al\s+|para\s+)/,'').trim();
+    // Delimited employee then amount (or the reverse), without connectors:
+    // "préstamo Erlin 500 pesos", "abono 250 pesos Erlin".
+    const words=compact.split(' ');
+    if(words.length>40)return null;
+    for(let i=1;i<words.length;i++){
+        const left=words.slice(0,i).join(' '),right=words.slice(i).join(' ');
+        add(right,left,{compact:true});
+        add(left,right,{compact:true});
+    }
+    return candidates.length===1?candidates[0]:null;
+}
+function canonicalCommand(text) {
+    let command=clean(text).replace(/^[¿¡]+|[.!?¿¡]+$/g,'').trim();
+    // Only discard recognized polite framing, never arbitrary words or negation.
+    for(let i=0;i<3;i++)command=command.replace(/^(?:por favor[,:]?\s+|sa[,:]?\s+|(?:quiero|necesito)\s+(?:que\s+)?)/,'');
+    command=command.replace(/[,\s]+por favor$/,'').trim();
+    // Keep decimal commas; pause commas merely separate spoken clauses.
+    command=command.replace(/,\s+/g,' ');
+    command=command.replace(/^(?:prestale|prestarle|presta)\s+/,'prestamo ').replace(/^(?:abonale|abonarle|abona)\s+/,'abono ');
+    command=command.replace(/^(?:creale|registrale|colocale|ponle|pon|agregale|hazle|dale|anotale)\s+/,'registra ');
+    command=command.replace(/^(?:buscame|busqueme|encuentrame)\s+/,'busca ').replace(/^abreme\s+/,'abre ').replace(/^muestrame\s+/,'muestra ');
+    // Put the explicit operation before the employee in either word order.
+    const reordered=command.match(/^((?:crea|crear|registra|registrar|coloca|colocar|agrega|agregar|haz|hacer|anota|anotar))\s+(?:a|al|para)\s+(.+?)\s+(?:un\s+)?(prestamo|abono)\s+(?:de\s+|por\s+)?(.+)$/);
+    if(reordered)command=reordered[1]+' '+reordered[3]+' a '+reordered[2]+' de '+reordered[4];
+    return command;
 }
 export function interpretLocalVoice(transcript, requestId) {
     const text=String(transcript||'').slice(0,16000).trim();
-    const raw=clean(text).replace(/[.!?]+$/,'').replace(/^(?:por favor[,:]?\s+|sa[,:]?\s+)/,'');
+    const raw=canonicalCommand(text);
     let result;
     // An explicit note delimiter permits a negation inside the dictated content,
     // but never multiple interpreted commands before that delimiter.
@@ -95,7 +132,7 @@ export function interpretLocalVoice(transcript, requestId) {
     if(!result && negate.test(raw)) result=unknown(text,'La instrucción contiene una negación o cancelación. No se preparó una operación.','NEGATED');
     if(!result && (actionWords.test(raw.replace(actionWords,'')) || /\b(?:y luego|ademas|tambien|despues)\b/.test(raw))) result=unknown(text,'Se detectaron varias instrucciones. Dicta una operación por vez.','MULTIPLE_ACTIONS');
     if(!result) {
-        const search=raw.match(/^(?:busca|buscar|localiza|encuentra|muestra)\s+(?:a\s+|al\s+)?(?:el\s+)?(?:empleado\s+)?(.+)$/);
+        const search=raw.match(/^(?:busca|buscar|localiza|encuentra|muestra)\s+(?:a\s+|al\s+)?(?:el\s+|un\s+)?(?:empleado\s+)?(.+)$/);
         const navigation=raw.match(/^(?:abre|abrir|muestra|ver)\s+(?:la\s+|los\s+)?(asistencia|prestamos)\s+(?:de|del|a|al)\s+(.+)$/);
         if(navigation) {const employee=bodyName(navigation[2]); if(employee) result=base(text,navigation[1]==='asistencia'?'abrir_asistencia':'abrir_prestamos',employee);}
         else if(search){const employee=bodyName(search[1]); if(employee) result=base(text,'buscar_empleado',employee);}

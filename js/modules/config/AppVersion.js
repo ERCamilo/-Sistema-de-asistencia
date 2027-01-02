@@ -1,6 +1,7 @@
 // Release logic: pure data and injected IO, without browser globals.
-const APP_VERSION = '1.7.275';
+const APP_VERSION = '1.7.276';
 const FULL_CHANGELOG = [
+    { version: '1.7.276', date: '2027-01-02', title: 'Interpretación local de órdenes compactas', items: ['TinyASR ahora interpreta expresiones como préstamo Ana 500 pesos o abono Ana 250 pesos con el mismo contrato estructurado del asistente.', 'El laboratorio compara la intención, los campos y el JSON, y permite probar texto sin enviar audio ni crear operaciones.'] },
     { version: '1.7.275', date: '2027-01-02', title: 'Órdenes de voz local — prueba', items: ['El selector de Tests permite utilizar TinyASR en las órdenes del asistente habitual, sin enviar esos audios a Gemini.', 'Búsquedas y preparación de operaciones financieras con confirmación humana; piloto independiente de producción.'] },
     { version: '1.7.274', date: '2027-01-02', title: 'Laboratorio experimental de voz local', items: ['En Configuración → Tests puedes comparar TinyASR local y Gemini usando una misma grabación ficticia. El motor local se descarga al utilizarlo y no envía audio.', 'Esta prueba no registra operaciones ni altera el flujo habitual de voz. Su publicación se limita a la rama experimental.'] },
     {"version":"1.7.273","date":"2027-01-01","title":"Respaldo de emergencia ligado a la restauración actual","items":["Evita recuperar automáticamente empleados o registros de una copia temporal de sesión anterior a una descarga y reemplazo de Firebase. Los respaldos completos y reducidos identifican la misma revisión de datos; si esta no puede comprobarse, la recuperación se detiene sin aplicar la copia.","No cambia nómina, préstamos, Caja Chica, reglas de Firebase ni habilita la ruta atómica experimental."]},

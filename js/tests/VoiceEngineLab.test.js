@@ -58,3 +58,28 @@ test('worker termination on cancellation, with no remote fallback', async () => 
     const controller=new AbortController(); const pending=transcribeTinyASR(new Float32Array([0]),{WorkerClass:FakeWorker,signal:controller.signal}); controller.abort();
     await expect(pending).rejects.toMatchObject({name:'AbortError'}); expect(instance.terminate).toHaveBeenCalledTimes(1);
 });
+
+test('audio lab uses the same structured local result as the ordinary microphone', async()=>{
+    const {remote,getToken,adapter}=fixture({local:async()=>({transcript:'prestamo erlin 500 pesos',inferenceMs:12})});
+    lab.setAudio(audio());await lab.perform('run');
+    expect(lab.results.local.response).toMatchObject({ok:true,schemaVersion:1,result:{
+        intent:'crear_prestamo',employee:{spokenName:'erlin'},extracted:{amount:500},needsReview:true
+    }});
+    expect(lab.dialog.querySelector('[data-lab-text]').value).toBe('prestamo erlin 500 pesos');
+    expect(lab.dialog.querySelector('details pre').textContent).toContain('"amount": 500');
+    expect(remote).not.toHaveBeenCalled();expect(getToken).not.toHaveBeenCalled();expect(adapter.onLoan).not.toHaveBeenCalled();
+});
+test('manual transcript correction produces an isolated JSON, without recording or cloud calls', async()=>{
+    const {local,remote,decode,getToken,adapter}=fixture();
+    lab.dialog.querySelector('[data-lab-text]').value='Abono Erlin 250 pesos';
+    await lab.perform('interpret');
+    expect(lab.typedResult).toMatchObject({result:{intent:'registrar_abono',employee:{spokenName:'erlin'},payment:{amount:250},needsReview:true}});
+    const json=JSON.parse(lab.dialog.querySelector('[data-lab-typed-result] pre').textContent);
+    expect(json.result.payment.amount).toBe(250);
+    expect(lab.results).toEqual({});expect(local).not.toHaveBeenCalled();expect(decode).not.toHaveBeenCalled();
+    expect(remote).not.toHaveBeenCalled();expect(getToken).not.toHaveBeenCalled();expect(adapter.onPaymentDraft).not.toHaveBeenCalled();
+    lab.dialog.querySelector('[data-lab-text]').value='Otro texto';
+    lab.dialog.querySelector('[data-lab-text]').dispatchEvent(new Event('input',{bubbles:true}));
+    expect(lab.typedResult).toBeNull();expect(lab.dialog.querySelector('[data-lab-typed-result]').textContent).toBe('');
+    lab.close();expect(lab.typedResult).toBeNull();
+});

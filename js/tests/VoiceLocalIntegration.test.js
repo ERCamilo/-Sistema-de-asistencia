@@ -64,3 +64,16 @@ test('the ordinary microphone freezes its engine at capture start, not completio
     expect(await store.local.get(uid,ui.record.requestId)).toBeDefined();expect(await store.cloud.get(uid,ui.record.requestId)).toBeUndefined();
     expect(global.fetch).not.toHaveBeenCalled();
 });
+
+test('compact spoken order prepares the exact employee/amount in the normal loan review',async()=>{
+    setVoiceEngine(uid,'local');
+    ui.adapter.getEmployees=()=>[{id:'e',name:'Erlin',number:'1'}];
+    ui.adapter.processLocalVoice.mockImplementation(async record=>interpretLocalVoice('prestamo erlin 500 pesos',record.requestId));
+    await store.put(sample(localId,{voiceEngine:'local'}));ui.record=await store.get(uid,localId);
+    await ui.process();await ui.routeResult();
+    expect(ui.record.result).toMatchObject({intent:'crear_prestamo',employee:{spokenName:'erlin'},extracted:{amount:500}});
+    expect(ui.view).toBe('employees');expect(ui.record.selectedEmployeeId).toBeFalsy();
+    await ui.selectEmployee(ui.adapter.getEmployees()[0]);
+    expect(ui.view).toBe('loan');expect(ui.record.draft.principal).toBe(500);
+    expect(ui.adapter.onLoan).not.toHaveBeenCalled();expect(global.fetch).not.toHaveBeenCalled();
+});

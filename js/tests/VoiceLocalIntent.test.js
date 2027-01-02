@@ -41,3 +41,38 @@ test('local processor calls decoder and speech recognizer, then existing intent 
     expect(decode).toHaveBeenCalledWith(audio);expect(transcribe).toHaveBeenCalledWith(pcm,expect.any(Object));
     await expect(processLocalVoiceRecord({...record,requestId:'cloud'},{decode,transcribe})).rejects.toThrow('motor local');
 });
+
+describe('regression: spoken compact commands and everyday Spanish',()=>{
+    test.each([
+        ['prestamo erlin 500 pesos','crear_prestamo','erlin',500],
+        ['Préstamo, Erlin, quinientos pesos.','crear_prestamo','erlin',500],
+        ['préstamo 500 pesos Erlin','crear_prestamo','erlin',500],
+        ['Regístrale a Juan Pérez un préstamo de quinientos pesos','crear_prestamo','juan perez',500],
+        ['Ponle un préstamo a Juan 500 pesos','crear_prestamo','juan',500],
+        ['Préstale a Juan quinientos pesos','crear_prestamo','juan',500],
+        ['Por favor, quiero que le haga un préstamo a Juan de 500 pesos','desconocida',null,null],
+        ['Abono Erlin 250 pesos','registrar_abono','erlin',250],
+        ['Abónale a Juan doscientos cincuenta pesos en efectivo','registrar_abono','juan',250],
+        ['Búscame a Juan Pérez','buscar_empleado','juan perez',null],
+        ['¿Puedes buscar Juan?','desconocida',null,null],
+        ['Busca empleado llamado Juan Pérez','buscar_empleado','juan perez',null],
+        ['Préstamo Juan de la Cruz quinientos pesos','crear_prestamo','juan de la cruz',500],
+        ['Préstamo empleado número 125 500 pesos','crear_prestamo',null,500],
+        ['Préstamo 125 500 pesos','desconocida',null,null],
+        ['Préstamo Juan 500 pesos 600','desconocida',null,null],
+        ['Préstamo Juan menos 500 pesos','desconocida',null,null],
+        ['Préstamo Juan aproximadamente 500 pesos','desconocida',null,null],
+        ['Préstamo Juan y Pedro 500 pesos','desconocida',null,null],
+        ['No le pongas préstamo a Juan 500 pesos','desconocida',null,null],
+        ['Préstamo Juan 500 pesos y abónale 200','desconocida',null,null],
+        ['Préstamo Juan al veinte por ciento 500 pesos','desconocida',null,null]
+    ])('%s',(text,intent,name,amount)=>{
+        const result=interpret(text),facts=voiceFacts(result);
+        expect(result.intent).toBe(intent);expect(facts.spokenName).toBe(name);expect(facts.amount).toBe(amount);
+        if(amount!==null)expect(result.needsReview).toBe(true);
+    });
+    test('spoken employee number is explicit',()=>{
+        expect(interpret('Busca empleado número ciento veinticinco')).toMatchObject({intent:'buscar_empleado',employee:{spokenNumber:'125'}});
+        expect(interpret('Préstamo empleado número 125 500 pesos')).toMatchObject({employee:{spokenNumber:'125'}});
+    });
+});
