@@ -1,6 +1,15 @@
 {
-  "version": "1.7.273",
+  "version": "1.7.274",
   "changelog": [
+    {
+      "version": "1.7.274",
+      "date": "2027-01-02",
+      "title": "Laboratorio experimental de voz local",
+      "items": [
+        "En Configuración → Tests puedes comparar TinyASR local y Gemini usando una misma grabación ficticia. El motor local se descarga al utilizarlo y no envía audio.",
+        "Esta prueba no registra operaciones ni altera el flujo habitual de voz. Su publicación se limita a la rama experimental."
+      ]
+    },
     {
       "version": "1.7.273",
       "date": "2027-01-01",
@@ -909,16 +918,6 @@
         "Prueba la pantalla nueva de Caja chica desde Ajustes → Pruebas: saldo y botón de foto arriba, gastos en tarjetas con su estado y el editor de la factura junto a la foto.",
         "Marca tú mismo dónde está cada dato en la foto, y descarga o comparte la foto de la factura.",
         "Las fotos tomadas con la cámara llegan al lector de facturas con su tipo de archivo correcto, para que lea mejor."
-      ]
-    },
-    {
-      "version": "1.7.120",
-      "date": "2026-10-30",
-      "title": "Actualizaciones con progreso visible",
-      "items": [
-        "Sigue la descarga y la instalación con animaciones y un conteo cuando está disponible.",
-        "Al abrir la versión nueva, una confirmación animada te devuelve a tu trabajo.",
-        "Los reintentos y la reparación conservan tus datos, fotos y comprobantes."
       ]
     }
   ]

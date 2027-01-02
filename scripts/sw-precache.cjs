@@ -95,6 +95,10 @@ function collectPrecacheAssets(root) {
         }
     }
 
+    // The optional model itself is never precached; only the small worker bridge
+    // must remain reachable after the user installs or updates SA.
+    addFromRoot('./assets/voice-tinyasr/worker.js');
+
     if (fs.existsSync(path.join(root, 'app-release.json'))) assets.add('./app-release.json');
     return [...assets].sort();
 }

@@ -1554,6 +1554,11 @@ voicePettyCash = new VoicePettyCashUI({
 }).mount();
 
 window.playVoiceLoanAudio = (employeeId, requestId) => voiceMvp.run(() => voiceMvp.playLoanAudio(employeeId, requestId));
+window.openVoiceEngineLab = () => voiceSettings.run(async () => {
+    if (!isDeveloperMode()) return;
+    await voiceSettings.open('config');
+    await voiceSettings.action('engine-lab');
+});
 window.openVoiceSettings = (initial = 'home') => voiceSettings.run(() => voiceSettings.open(typeof initial === 'string' ? initial : 'home'));
 window.openVoiceAudioStorage = () => voiceSettings.run(() => voiceSettings.open('recordings'));
 

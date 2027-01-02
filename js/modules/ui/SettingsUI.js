@@ -72,6 +72,7 @@ const _SETTINGS_ACTION_MAP = {
     'refresh-device-diagnostics': () => refreshDeviceSettingsDiagnostics(),
     'manage-voice-audio': () => window.openVoiceAudioStorage?.(),
     'open-voice-settings': () => window.openVoiceSettings?.(),
+    'open-voice-engine-lab': () => window.openVoiceEngineLab?.(),
     // Cambiar de sub-pestaña re-renderiza el formulario desde state y pisa el
     // draft: con draft sucio se pregunta antes (guardSettingsDraftOnLeave).
     'change-settings-tab': (tab) => guardSettingsDraftOnLeave({

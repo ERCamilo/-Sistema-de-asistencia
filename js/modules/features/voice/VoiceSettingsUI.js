@@ -4,6 +4,7 @@ import { DOMDiff } from '../../utils/DOMDiff.js';
 import { normalizeVoiceName, voiceAutoMatchLevel } from './VoiceMatching.js';
 import { voiceRetentionPolicy, voiceRetentionLabel, isValidVoiceRetentionChoice } from './VoiceRetention.js';
 import { voiceAliasCollisions, voiceRecordingInfo, voiceProjectKey, voiceBytes } from './VoiceSettingsData.js';
+import { VoiceEngineLab } from './VoiceEngineLab.js';
 import { VoiceSettingsConfigView } from './VoiceSettingsConfigView.js';
 import { VoiceSettingsAliasesView, VoiceSettingsPersonView, VoiceSettingsAliasEditView } from './VoiceSettingsAliasesView.js';
 import { VoiceSettingsRecordingsView, VoiceSettingsAudioView, VoiceSettingsRetentionView, voiceExpiryText } from './VoiceSettingsRecordingsView.js';
@@ -101,6 +102,7 @@ export class VoiceSettingsUI {
         this.dialog.dataset.historyReturn = 'on';
     }
     close() {
+        this.engineLab?.close(); this.engineLab = null;
         if (this.dialog?.dataset) { delete this.dialog.dataset.historyLayer; delete this.dialog.dataset.historyReturn; }
         this.generation++; this.readEpoch++; this.busy = false; this.confirmation = null;
         for (const cancel of [...this.readCancels]) cancel();
@@ -190,6 +192,12 @@ export class VoiceSettingsUI {
         if (!this.sameContext()) { this.close(); return; }
         if (action === 'back') { this.back(); return; }
         if (action === 'retry') { this.error = ''; await this.refresh(); return; }
+        if (action === 'engine-lab') {
+            if (!this.adapter.isDeveloper?.()) return;
+            const generation = this.generation; this.guard(generation);
+            this.engineLab?.close();
+            this.engineLab = new VoiceEngineLab(this.adapter, { guard: () => { this.guard(generation); if (!this.adapter.isDeveloper?.()) throw Error('La prueba requiere modo desarrollador.'); } }).open(); return;
+        }
         if (action === 'config') { this.navigate('config'); return; }
         if (['setting','precision','ambiguous'].includes(action)) {
             const settings = this.adapter.getSettings() || {};

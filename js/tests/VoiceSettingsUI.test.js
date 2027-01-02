@@ -133,3 +133,18 @@ test('an audio expiring while its player is open stops playback and revokes its 
     const now=Date.now();jest.spyOn(Date,'now').mockReturnValue(now+2*VOICE_DAY);await ui.refresh();
     expect(ui.view).toBe('recordings');expect(ui.audioURL).toBeNull();expect(URL.revokeObjectURL).toHaveBeenCalled();
 });
+
+test('developer voice lab opens from configuration and closes on work change', async()=>{
+    const {adapter,setScope}=await fixture();
+    await ui.action('config');
+    expect(ui.dialog.querySelector('[data-vs-action=engine-lab]')).not.toBeNull();
+    await ui.action('engine-lab');
+    expect(ui.engineLab.dialog.open).toBe(true);
+    expect(ui.engineLab.mode).toBe('local');
+    setScope({enabled:true,projectId:'other'});
+    expect(ui.engineLab).toBeNull();
+    adapter.isDeveloper=()=>false;
+    await ui.open('config');
+    expect(ui.dialog.querySelector('[data-vs-action=engine-lab]')).toBeNull();
+    await ui.action('engine-lab'); expect(ui.engineLab).toBeNull();
+});

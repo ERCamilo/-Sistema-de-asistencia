@@ -229,7 +229,7 @@ export function SettingsTestsTab(context) {
     const state = context?.state || {};
     const splitxActiveUrl = state.settings?.splitxUrl || 'https://splitx.erlin.do';
 
-    const experiments = `${SettingsNfcReadTestCard(NfcSettingsFields())}${newBottomNavCard(state.settings)}${newReceiptCameraCard(state.settings)}${receiptCamera21Card(state.settings)}${receiptAutoCropCard(state.settings)}${receiptStraightenCard(state.settings)}${newPettyCashScreenCard(state.settings)}${pettyCashReadConfidenceCard(state.settings)}`;
+    const experiments = `<section class="stg-card" aria-labelledby="voice-engine-test-title" style="margin-bottom:20px;"><h3 id="voice-engine-test-title">Motor de voz experimental</h3><p>Compara TinyASR local y Gemini con la misma grabación ficticia. No registra operaciones.</p><button type="button" class="btn btn-secondary" data-settings-action="open-voice-engine-lab">Abrir prueba de voz</button></section>${SettingsNfcReadTestCard(NfcSettingsFields())}${newBottomNavCard(state.settings)}${newReceiptCameraCard(state.settings)}${receiptCamera21Card(state.settings)}${receiptAutoCropCard(state.settings)}${receiptStraightenCard(state.settings)}${newPettyCashScreenCard(state.settings)}${pettyCashReadConfidenceCard(state.settings)}`;
     const diagnostics = `            <div class="stg-header" style="margin-bottom: 20px;">
                 <div>
                     <h3>Pruebas del Sistema</h3>
