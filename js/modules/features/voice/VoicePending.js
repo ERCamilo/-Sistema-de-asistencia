@@ -1,3 +1,4 @@
+import { isLocalVoiceRecord } from './VoiceEnginePreference.js';
 import { voiceAudioExpiry } from './VoiceRetention.js';
 import { VOICE_LIMITS } from './VoiceCore.js';
 
@@ -24,7 +25,7 @@ export function voiceCanProcess(record, policy, now = Date.now()) {
 // Retrying never reconstructs the recording's original date/time context.
 export function voiceRequestDescriptor(record) {
     const context = Object.fromEntries(Object.entries(record.context || {}).sort(([a], [b]) => a.localeCompare(b)));
-    return JSON.stringify([context, record.mimeType, record.fileName, record.fileBase64 || null, record.audio?.size, record.audio?.type]);
+    return JSON.stringify([context, record.mimeType, record.fileName, record.fileBase64 || null, record.audio?.size, record.audio?.type, ...(isLocalVoiceRecord(record)?['local-tinyasr']:[])]);
 }
 export async function voiceRequestSignature(record) {
     const header = voiceRequestDescriptor(record);

@@ -23,7 +23,7 @@ const server=http.createServer((req,res)=>{
         // Use the actual SA service worker, which caches the tiny worker bridge but not the models.
         await page.evaluate(async()=>{const reg=await navigator.serviceWorker.register('/sw.js');await Promise.race([navigator.serviceWorker.ready,new Promise((_,reject)=>setTimeout(()=>reject(Error('Service worker unavailable: '+(reg.installing?.state||reg.waiting?.state||'none'))),45000))]);});
         await page.waitForFunction(()=>!!navigator.serviceWorker.controller,{timeout:60000});console.log('SW READY');
-        await page.evaluate(async()=>{const r=await fetch('/fixture.wav');lab.setAudio(await r.blob());});
+        await page.evaluate(async()=>{const r=await fetch('/fixture.wav');window.smokeAudio=await r.blob();lab.setAudio(window.smokeAudio);});
         await page.click('[data-lab=run]');console.log('TRANSCRIBING');
         await page.waitForFunction(()=>!lab.busy,{timeout:180000});
         const online=await page.evaluate(()=>({result:lab.results.local,status:lab.status,remoteCalls:window.remoteCalls,cache:[]}));
@@ -31,12 +31,22 @@ const server=http.createServer((req,res)=>{
         assert.equal(online.remoteCalls,0);
         const cache=await page.evaluate(async()=>{const c=await caches.open('sa-tinyasr-pilot-82df8aaa');return (await c.keys()).map(r=>new URL(r.url).pathname);});
         assert.equal(cache.length,4);console.log('ONLINE',JSON.stringify(online.result),'cached=',cache.length);
+        await page.evaluate(async()=>{await import('/js/modules/features/voice/VoiceLocalProcessing.js');});
         await page.setOfflineMode(true);
         await page.click('[data-lab=run]'); await page.waitForFunction(()=>!lab.busy,{timeout:180000});
         const offline=await page.evaluate(()=>({result:lab.results.local,status:lab.status,remoteCalls:window.remoteCalls}));
         assert(offline.status.startsWith('Prueba finalizada'),offline.status);
         assert.equal(offline.result.transcript,online.result.transcript);assert.equal(offline.remoteCalls,0);assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
         console.log('OFFLINE',JSON.stringify(offline.result),'remote=0 external=0');
+        const normal=await page.evaluate(async()=>{
+            // Same decoder/worker/intent path as a captured normal voice clip.
+            const {processLocalVoiceRecord}=await import('/js/modules/features/voice/VoiceLocalProcessing.js');
+            const audio=window.smokeAudio;
+            return processLocalVoiceRecord({requestId:'asr-local:smoke',voiceEngine:'local',audio});
+        });
+        assert.equal(normal.transcript,online.result.transcript);
+        assert.equal(typeof normal.intent,'string');assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
+        console.log('NORMAL VOICE OFFLINE',JSON.stringify({transcript:normal.transcript,intent:normal.intent,needsReview:normal.needsReview}),'remote=0 external=0');
         await context.close();
     }finally{await browser?.close();server.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

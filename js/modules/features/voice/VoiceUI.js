@@ -10,7 +10,8 @@ import { VoiceAliasView, needsVoiceAliasPrompt } from './VoiceAliasView.js';
 import { pickAutomaticVoiceMatch } from './VoiceMatching.js';
 import { VoiceAudioView } from './VoiceAudioView.js';
 import { voiceRetentionPolicy, voiceStoredAudioPolicy, voiceAudioExpiry, VOICE_AUDIO_BUDGET, VOICE_RETENTION_OPTIONS, isValidVoiceRetentionChoice, voiceRetentionParts } from './VoiceRetention.js';
-import { VoiceStore } from './VoiceStore.js';
+import { VoiceEngineStore } from './VoiceStore.js';
+import { getVoiceEngine, isLocalVoiceRecord, localVoiceRequestId, isVoiceEngineStorageKey } from './VoiceEnginePreference.js';
 import { VoiceRecorder } from './VoiceRecorder.js';
 import { voiceAudioNeedsReview } from './VoiceAudioQuality.js';
 import { VoiceReturnView } from './VoiceReturnView.js';
@@ -53,7 +54,7 @@ function patchVoiceNode(current, next) {
 }
 
 export class VoiceMvpUI {
-    constructor(adapter, { store = new VoiceStore(), recorderFactory = options => new VoiceRecorder(options), feedback = null, mediaDevices = globalThis.navigator?.mediaDevices } = {}) {
+    constructor(adapter, { store = new VoiceEngineStore(), recorderFactory = options => new VoiceRecorder(options), feedback = null, mediaDevices = globalThis.navigator?.mediaDevices } = {}) {
         this.adapter = adapter; this.store = store; this.recorderFactory = recorderFactory; this.mediaDevices = mediaDevices;
         // Sound + vibration cues (settings.voiceFeedback, on by default).
         this.feedback = feedback || createVoiceFeedback({ isEnabled: () => this.adapter.getSettings?.()?.voiceFeedback !== false });
@@ -127,6 +128,14 @@ export class VoiceMvpUI {
             if (!uid || (this.returnIdentity && uid !== this.returnIdentity.uid) || (this.record && uid !== this.record.uid) || (this.recording && uid !== this.recordingUid) || (this.processingRecord && uid !== this.processingRecord.uid)) { pauseVoiceProcessing(this); this.close(); this.record = null; }
             if (uid && !previousUid) this.onOnline?.();
         });
+        this.onEngineChanged = event => {
+            if (event.type === 'storage' && !isVoiceEngineStorageKey(event.key)) return;
+            const uid=this.adapter.getUser()?.uid;
+            if(uid && getVoiceEngine(uid)==='local' && this.processingRecord && !isLocalVoiceRecord(this.processingRecord)) pauseVoiceProcessing(this);
+            if(this.dialog.open && !this.busy) this.render();
+        };
+        window.addEventListener('storage',this.onEngineChanged);
+        window.addEventListener('sa:voice-engine-changed',this.onEngineChanged);
         this.onOnline = () => { if (this.processingFlight) { this.resumeAfterFlight = true; return; } this.resumePending({ automatic: true }).catch(() => {}); };
         this.onOffline = () => { if (this.dialog.open) this.render(); };
         window.addEventListener('online', this.onOnline); window.addEventListener('offline', this.onOffline);
@@ -207,6 +216,7 @@ export class VoiceMvpUI {
         if (!record || record.uid !== identity.uid || record.projectKey !== identity.projectKey) throw Error('Este borrador pertenece a otra cuenta o proyecto. Vuelve a abrir Voz.');
         return identity;
     }
+    voiceEngine() { return getVoiceEngine(this.adapter.getUser()?.uid); }
     endpoint() {
         if (this.testEndpointUid === this.identity().uid) return VOICE_TEST_ENDPOINT;
         const saved = localStorage.getItem(`${VOICE_ENDPOINT_PREFIX}${this.identity().uid}`);
@@ -439,6 +449,7 @@ export class VoiceMvpUI {
         if (this.record.completedAction) throw Error('Esta grabación ya tiene una operación registrada.');
         if (voiceHardBlocked(this.record.result)) { this.view = 'audio'; return; }
         if (!this.record.manualIntent && isVoiceIntentUnclear(this.record.result)) {
+            if(isLocalVoiceRecord(this.record)){this.view='intent';return;}
             const suggested = suggestedVoiceIntent({ ...this.record.result, extracted: { ...voiceFacts(this.record.result), ...this.record.mention } }, this.adapter.getSettings?.()?.voiceAmbiguousAction || 'loan');
             if (!suggested) { this.view = 'intent'; return; }
             this.record.manualIntent = suggested; await this.save(); await this.refreshMatches();
@@ -457,6 +468,7 @@ export class VoiceMvpUI {
             return;
         }
         if (!this.selected()) {
+            if (isLocalVoiceRecord(this.record) && ['crear_prestamo','registrar_abono','crear_nota'].includes(this.effectiveResult()?.intent)) { this.view='employees'; this.allEmployees=true; return; }
             if (this.employeeResolution?.record === this.record && this.employeeResolution.precision !== this.adapter.getSettings?.()?.voiceMatchPrecision) await this.refreshMatches();
             const match = this.employeeResolution?.record === this.record ? this.employeeResolution.automatic : pickAutomaticVoiceMatch(this.rankedMatches || this.matches, this.adapter.getSettings?.()?.voiceMatchPrecision);
             // Conflicting name/number must be resolved by the user, even when the number is exact.
@@ -661,13 +673,13 @@ export class VoiceMvpUI {
             if (this.dialog?.dataset) { delete this.dialog.dataset.historyLayer; delete this.dialog.dataset.historyReturn; }
             if (this.record && !this.record.completedLoanId && !voiceKeepPending(this.record)) { this.record.discarded = true; await this.store.remove?.(this.record.uid, this.record.requestId); }
             this.record = null; if (this.dialog.open) this.dialog.close();
-            const identity = this.identity(); this.message = ''; this.recordingUid = identity.uid; this.recording = true; this.setCaptureState('arming');
+            const identity = this.identity(), engine=this.voiceEngine(); this.message = ''; this.recordingUid = identity.uid; this.recording = true; this.setCaptureState('arming');
             this.recordLevels = [];
             this.recorder = this.recorderFactory({ onLevel: level => { this.wave?.style.setProperty('--voice-level', String(level)); if (this.recording) this.recordLevels.push(level); }, onError: error => { this.recording = false; this.held = false; this.showWave(false); this.feedback.play('error'); this.setCaptureState('idle'); this.message = error.message; this.view = 'audio'; this.render(); if (!this.dialog.open) this.dialog.showModal(); }, onComplete: captured => this.run(async () => {
                 this.recording = false; this.held = false; this.showWave(false); this.feedback.play('stop'); this.setCaptureState('saved'); this.view = 'audio'; this.allEmployees = false;
                 if (this.identity().uid !== identity.uid || this.identity().projectKey !== identity.projectKey) throw Error('Cambió la cuenta o proyecto. Graba nuevamente.');
                 const extension = captured.mimeType.includes('mp4') ? 'm4a' : captured.mimeType.includes('ogg') ? 'ogg' : 'webm';
-                this.record = { ...identity, ...captured, levels: this.recordLevels.slice(0,800), requestId: crypto.randomUUID(), createdAt: Date.now(), fileName: `voice.${extension}`, context: createVoiceContext(), result: null, draft: null, mention: {}, dirty: false };
+                this.record = { ...identity, ...captured, levels: this.recordLevels.slice(0,800), voiceEngine: engine, requestId: engine === 'local' ? localVoiceRequestId(crypto.randomUUID()) : crypto.randomUUID(), createdAt: Date.now(), fileName: `voice.${extension}`, context: createVoiceContext(), result: null, draft: null, mention: {}, dirty: false };
                 const capturedRecord = this.record;
                 try { await this.save(); this.history = await this.store.list(identity.uid, identity.projectKey); this.message = 'Audio guardado en este dispositivo. Listo para procesar.'; }
                 catch (error) { capturedRecord.unsaved = true; throw error; }
@@ -988,5 +1000,5 @@ export class VoiceMvpUI {
         if (!audio.voiceBound) { for (const event of ['play','pause','ended','timeupdate','loadedmetadata']) audio.addEventListener(event,update); audio.voiceBound = true; }
         update();
     }
-    destroy() { this.destroyed = true; pauseVoiceProcessing(this); window.removeEventListener('online', this.onOnline); window.removeEventListener('offline', this.onOffline); this.holdGuard?.end(); this.releaseWarm(); clearTimeout(this.revealTimer); document.removeEventListener('click', this.onStorageRetry); clearTimeout(this.savedTimer); clearInterval(this.clockTimer); this.feedback.close(); this.processingController?.abort(); clearTimeout(this.retryTimer); clearInterval(this.maintenanceTimer); window.removeEventListener('blur', this.onBlur); window.removeEventListener('keydown', this.onKey); document.removeEventListener('visibilitychange', this.onVisibility); this.wave?.remove(); this.recorder?.cancel(); this.unsubscribe?.(); this.unsubscribeScope?.(); this.unsubscribeEnabled?.(); window.removeEventListener('sa:voice-wipe', this.onWipe); window.removeEventListener('sa:voice-audio-discarded', this.onDiscardedAudio); if (this.audioURL) URL.revokeObjectURL(this.audioURL); this.store.close(); this.dialog.remove(); this.launcher.remove(); }
+    destroy() { window.removeEventListener('storage',this.onEngineChanged); window.removeEventListener('sa:voice-engine-changed',this.onEngineChanged); this.destroyed = true; pauseVoiceProcessing(this); window.removeEventListener('online', this.onOnline); window.removeEventListener('offline', this.onOffline); this.holdGuard?.end(); this.releaseWarm(); clearTimeout(this.revealTimer); document.removeEventListener('click', this.onStorageRetry); clearTimeout(this.savedTimer); clearInterval(this.clockTimer); this.feedback.close(); this.processingController?.abort(); clearTimeout(this.retryTimer); clearInterval(this.maintenanceTimer); window.removeEventListener('blur', this.onBlur); window.removeEventListener('keydown', this.onKey); document.removeEventListener('visibilitychange', this.onVisibility); this.wave?.remove(); this.recorder?.cancel(); this.unsubscribe?.(); this.unsubscribeScope?.(); this.unsubscribeEnabled?.(); window.removeEventListener('sa:voice-wipe', this.onWipe); window.removeEventListener('sa:voice-audio-discarded', this.onDiscardedAudio); if (this.audioURL) URL.revokeObjectURL(this.audioURL); this.store.close(); this.dialog.remove(); this.launcher.remove(); }
 }

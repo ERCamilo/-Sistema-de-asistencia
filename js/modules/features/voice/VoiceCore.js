@@ -1,3 +1,4 @@
+import { isLocalVoiceRecord } from './VoiceEnginePreference.js';
 import { validVoiceDate } from './VoiceActionDrafts.js';
 
 export { normalizeVoiceName, resolveVoiceEmployees } from './VoiceMatching.js';
@@ -108,6 +109,7 @@ export async function voiceBase64(blob) {
 }
 
 export async function sendVoiceRecording({ url, record, getToken, fetchImpl = globalThis.fetch, timeoutMs = 90000, externalSignal = null, origin = globalThis.location?.origin }) {
+    if (isLocalVoiceRecord(record)) throw Object.assign(Error('Una grabación local nunca se envía a Gemini.'),{code:'LOCAL_ONLY'});
     if (!isVoiceEndpointAllowed(url, origin)) throw Error('Usa HTTPS o el endpoint Tailscale de desarrollo desde http://127.0.0.1:8080.');
     if (record.audio && (record.audio.size > VOICE_LIMITS.maxBytes || record.durationMs > VOICE_LIMITS.maxDurationMs)) throw Error('El audio supera el límite de 60 segundos o 10 MiB.');
     const fileBase64 = record.fileBase64 || await voiceBase64(record.audio);

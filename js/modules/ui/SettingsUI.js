@@ -1,3 +1,4 @@
+import { getVoiceEngine, setVoiceEngine } from '../features/voice/VoiceEnginePreference.js';
 import { openWhatsNew, checkAppUpdates, openInterfaceRepair } from './AppUpdates.js';
 import { DateUtils } from '../utils/DateUtils.js';
 import icons from './IconSystem.js';
@@ -440,9 +441,17 @@ async function _handleEmployeeFingerprintPackingSwitch(target, row) {
     }
 }
 
+function _handleVoiceLocalEngineSwitch(target, row) {
+    const uid=auth.currentUser?.uid;
+    try { if(!isDeveloperMode()) throw Error('La opción requiere modo desarrollador.'); setVoiceEngine(uid,target.checked?'local':'gemini'); }
+    catch(error) { target.checked=getVoiceEngine(uid)==='local'; window.showNotification?.(error.message||'No se pudo cambiar el motor.','warning'); }
+    row.classList.toggle('is-active',target.checked); row.setAttribute('aria-checked',String(target.checked));
+}
+
 function _handleSettingsSwitch(target) {
     const row = target.closest('.stg-switch-row');
     if (!row) return;
+    if (target.id === 'voiceLocalEngineTest') return _handleVoiceLocalEngineSwitch(target, row);
     if (target.id === 'employeeFingerprintPackingTest') return _handleEmployeeFingerprintPackingSwitch(target, row);
     if (target.id === 'revisionesCrossProjectTest') {
         const requested = target.checked;

@@ -1,3 +1,4 @@
+import { getVoiceEngine } from './VoiceEnginePreference.js';
 import { VoiceRecorder } from './VoiceRecorder.js';
 import { createVoiceContext, normalizeVoiceName, resolveVoiceEmployees, sendVoiceRecording } from './VoiceCore.js';
 import { voiceEmployeeCard, voiceIcon } from './VoiceVisuals.js';
@@ -75,6 +76,7 @@ export class VoiceNameEnrollmentUI {
         if(this.busy || this.recording) return;
         const generation=this.generation;
         if(action==='record') {
+            if(getVoiceEngine(this.identity.uid)==='local') throw Error('En modo local, escribe la variante del nombre. La grabación de ejemplos todavía requiere Gemini.');
             await this.discardAudio();this.guard(generation);this.message='';this.variant='';this.variantDirty=false;this.pendingVariant='';this.transcript='';this.recording=true;this.render();
             const identity={...this.identity};
             this.recorder=this.recorderFactory({
@@ -82,6 +84,7 @@ export class VoiceNameEnrollmentUI {
                 onError:error=>{if(generation===this.generation) {this.recording=false;this.message=error.message;this.render();}},
                 onComplete:captured=>this.run(async()=>{
                     this.guard(generation);this.recording=false;
+                    if(getVoiceEngine(identity.uid)==='local') {this.message='Ejemplo descartado al activar el modo local. Escribe la variante.';this.render();return;}
                     const extension=captured.mimeType.includes('mp4')?'m4a':captured.mimeType.includes('ogg')?'ogg':'webm';
                     const record={...identity,...captured,purpose:'name-example',requestId:crypto.randomUUID(),createdAt:Date.now(),context:createVoiceContext(),fileName:`name.${extension}`};
                     this.record=record;
@@ -95,12 +98,13 @@ export class VoiceNameEnrollmentUI {
             return;
         }
         if(action==='process') {
+            if(getVoiceEngine(this.identity.uid)==='local') throw Error('El modo local no envía ejemplos del nombre a Gemini. Escribe la variante.');
             if(!this.record) throw Error('Graba primero el nombre.');
             if(this.record.retryAt>Date.now()) throw Error('Espera antes de reintentar la transcripción.');
             this.busy=true;this.message='Transcribiendo…';this.render();this.controller=new AbortController();
             const record=this.record;
             try {
-                const result=await sendVoiceRecording({url:this.adapter.getEndpoint(),record,externalSignal:this.controller.signal,getToken:async force=>{this.guard(generation);return this.adapter.getUser().getIdToken(force);}});
+                const result=await sendVoiceRecording({url:this.adapter.getEndpoint(),record,externalSignal:this.controller.signal,getToken:async force=>{this.guard(generation);if(getVoiceEngine(this.identity.uid)==='local')throw Error('Modo local activo.');const token=await this.adapter.getUser().getIdToken(force);this.guard(generation);if(getVoiceEngine(this.identity.uid)==='local')throw Error('Modo local activo.');return token;}});
                 this.guard(generation);
                 this.transcript=result.transcript;
                 const blocked=result.issues.some(x=>/NEGAT|MULTIPLE_ACTIONS/.test(x.code));

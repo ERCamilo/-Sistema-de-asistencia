@@ -1,3 +1,4 @@
+import { isLocalVoiceRequest, isLocalVoiceRecord } from './VoiceEnginePreference.js';
 import { voiceAudioExpiry, voiceStorageStatus, VOICE_AUDIO_BUDGET, VOICE_DAY, VOICE_RETENTION_MAX_DAYS } from './VoiceRetention.js';
 import { normalizeVoiceName } from './VoiceCore.js';
 import { voiceCanProcess, voiceKeepPending, voiceRequestDescriptor, VOICE_PROCESSING_LEASE_MS } from './VoicePending.js';
@@ -232,11 +233,64 @@ export class VoiceStore {
     close() { this.db?.close(); this.db = null; this.opening = null; }
 }
 
+// Local recordings use a separate IndexedDB so a pinned, older SA tab
+// cannot mistake an experimental local clip for a Gemini pending upload.
+export const VOICE_LOCAL_DB = 'sa-voice-local-pilot-v1';
+export class VoiceEngineStore {
+    constructor({ indexedDB = globalThis.indexedDB } = {}) {
+        this.cloud = new VoiceStore({indexedDB});
+        this.local = new VoiceStore({indexedDB,name:VOICE_LOCAL_DB});
+    }
+    forId(id) { return isLocalVoiceRequest(id) ? this.local : this.cloud; }
+    forRecord(record) {
+        if (isLocalVoiceRecord(record) && !isLocalVoiceRequest(record.requestId)) throw Error('Identificador de audio local incompatible.');
+        return this.forId(record.requestId);
+    }
+    async put(record) {
+        const target=this.forRecord(record);
+        if (record.audio) {
+            const existing=await target.get(record.uid,record.requestId);
+            if (record.audio.size>(existing?.audio?.size||0)) {
+                const status=await this.storageStatus();
+                if (status.bytes-(existing?.audio?.size||0)+record.audio.size>VOICE_AUDIO_BUDGET) throw Error('El archivo de voz alcanzó 50 MiB. Elimina audios antes de guardar otra grabación.');
+            }
+        }
+        return target.put(record);
+    }
+    get(uid,id) { return this.forId(id).get(uid,id); }
+    updateRecording(uid,project,id,update,options) { return this.forId(id).updateRecording(uid,project,id,update,options); }
+    claimProcessing(record,...args) { return this.forRecord(record).claimProcessing(record,...args); }
+    finishProcessing(record,...args) { return this.forRecord(record).finishProcessing(record,...args); }
+    remove(uid,id) { return this.forId(id).remove(uid,id); }
+    async list(uid,project) { return (await Promise.all([this.cloud.list(uid,project),this.local.list(uid,project)])).flat().sort((a,b)=>b.createdAt-a.createdAt); }
+    aliases(...args) { return this.cloud.aliases(...args); }
+    saveAlias(...args) { return this.cloud.saveAlias(...args); }
+    editAlias(...args) { return this.cloud.editAlias(...args); }
+    removeAlias(...args) { return this.cloud.removeAlias(...args); }
+    clearAliases(...args) { return this.cloud.clearAliases(...args); }
+    async discardRecordingAudio(uid,project,ids,options) {
+        const rows=await this.list(uid,project);
+        if([...new Set(ids)].some(id=>!rows.some(row=>row.requestId===id)))throw Error('Cambió la lista de audios. Actualízala antes de borrar.');
+        const cloudIds=ids.filter(id=>!isLocalVoiceRequest(id)), localIds=ids.filter(isLocalVoiceRequest);
+        const discarded=await this.cloud.discardRecordingAudio(uid,project,cloudIds,options);
+        return [...discarded,...await this.local.discardRecordingAudio(uid,project,localIds,options)];
+    }
+    async maintain(...args) { await this.cloud.maintain(...args); await this.local.maintain(...args); }
+    async clearAudio(...args) { await this.cloud.clearAudio(...args); await this.local.clearAudio(...args); }
+    async storageStatus() {
+        const [cloud,local]=await Promise.all([this.cloud.storageStatus(),this.local.storageStatus()]);
+        const bytes=cloud.bytes+local.bytes;
+        return {...cloud,bytes,count:cloud.count+local.count,low:cloud.low||local.low||bytes>=VOICE_AUDIO_BUDGET*.8};
+    }
+    close() { this.cloud.close();this.local.close(); }
+}
+
 export async function clearVoiceLocalData(indexedDB = globalThis.indexedDB) {
     // Stop pending recorder/result writes before clearing local MVP stores.
     if (typeof window !== 'undefined') window.dispatchEvent(new Event('sa:voice-wipe'));
     if (!indexedDB) return true;
-    const store = new VoiceStore({ indexedDB });
+    for (const name of ['sa-voice-mvp-v1', VOICE_LOCAL_DB]) {
+    const store = new VoiceStore({ indexedDB, name });
     try {
         const db = await store.open();
         await new Promise((resolve, reject) => {
@@ -244,6 +298,7 @@ export async function clearVoiceLocalData(indexedDB = globalThis.indexedDB) {
             tx.objectStore('recordings').clear(); tx.objectStore('aliases').clear();
             tx.oncomplete = resolve; tx.onerror = tx.onabort = () => reject(Error('No se pudo borrar el archivo local de voz.'));
         });
-        return true;
     } finally { store.close(); }
+    }
+    return true;
 }

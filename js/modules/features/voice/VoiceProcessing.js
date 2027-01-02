@@ -1,3 +1,5 @@
+import { getVoiceEngine, isLocalVoiceRecord } from './VoiceEnginePreference.js';
+import { processLocalVoiceRecord } from './VoiceLocalProcessing.js';
 import { sendVoiceRecording } from './VoiceCore.js';
 import { voiceRetentionPolicy } from './VoiceRetention.js';
 import { voiceCanProcess, voiceHasPendingWork, voiceRequestSignature, VOICE_PROCESSING_LEASE_MS } from './VoicePending.js';
@@ -13,12 +15,14 @@ export function pauseVoiceProcessing(ui) {
 
 export async function processVoiceRecording(ui, record, { background = false } = {}) {
     const epoch = ui.processingEpoch || 0, owner = crypto.randomUUID();
+    const local = isLocalVoiceRecord(record);
     const policy = () => voiceRetentionPolicy(ui.adapter.getSettings?.());
     const guard = () => {
         const identity = ui.identity();
         if (ui.destroyed || record.discarded || epoch !== (ui.processingEpoch || 0) || identity.uid !== record.uid || identity.projectKey !== record.projectKey) throw Error('Envío pausado: cambió la sesión o la obra.');
     };
     guard();
+    if (!local && getVoiceEngine(record.uid)==='local') throw Error('Este audio fue grabado para Gemini. Activa Gemini explícitamente para enviarlo, o graba uno nuevo en modo local.');
     if (record.unsaved) throw Error('Conserva el audio localmente antes de enviarlo.');
     if (record.completedAction || record.completedLoanId || record.completedCashId || record.cashDraft?.pendingMovement) throw Error('Esta grabación ya tiene una operación confirmada o pendiente.');
     if (record.retryAt > Date.now()) throw Error('Espera hasta ' + new Date(record.retryAt).toLocaleTimeString() + ' antes de reintentar.');
@@ -28,8 +32,8 @@ export async function processVoiceRecording(ui, record, { background = false } =
     if (!background) { ui.busy = true; ui.message = 'Procesando la grabación…'; ui.render(); }
     let claimed = false;
     try {
-        if (!background || !record.requestEndpoint) record.requestEndpoint = ui.endpoint();
-        if (offline()) {
+        if (!local && (!background || !record.requestEndpoint)) record.requestEndpoint = ui.endpoint();
+        if (!local && offline()) {
             const queued = ui.store.updateRecording
                 ? await ui.store.updateRecording(record.uid, record.projectKey, record.requestId, current => {
                     if (!voiceCanProcess(current, policy()) || current.processingLease?.until > Date.now()) throw Error('El audio no está disponible o ya se está procesando.');
@@ -49,9 +53,11 @@ export async function processVoiceRecording(ui, record, { background = false } =
             Object.assign(record, current); claimed = true;
         } else record.processingState = 'processing';
         announce(record);
-        const result = await sendVoiceRecording({ url: record.requestEndpoint, record, externalSignal: controller.signal,
+        const result = local ? await (ui.adapter.processLocalVoice || processLocalVoiceRecord)(record, {signal:controller.signal,onProgress:message=>{
+            if (!background && sameRecord(ui,record) && ui.dialog.open) { ui.message=message; ui.render(); }
+        }}) : await sendVoiceRecording({ url: record.requestEndpoint, record, externalSignal: controller.signal,
             getToken: async force => {
-                guard(); const token = await ui.adapter.getUser().getIdToken(force); guard();
+                guard(); if(getVoiceEngine(record.uid)==='local')throw Error('Modo local activo: envío a Gemini cancelado.'); const token = await ui.adapter.getUser().getIdToken(force); guard(); if(getVoiceEngine(record.uid)==='local')throw Error('Modo local activo: envío a Gemini cancelado.');
                 if (claimed) {
                     const renewed = await ui.store.updateRecording(record.uid, record.projectKey, record.requestId, current => {
                         if (current.processingLease?.owner !== owner || current.processingLease.until <= Date.now() || !voiceCanProcess(current, policy())) throw Error('El envío cambió o el audio ya no está disponible.');
@@ -59,7 +65,7 @@ export async function processVoiceRecording(ui, record, { background = false } =
                     }, { guard });
                     if (!renewed) throw Error('El audio fue eliminado.');
                 }
-                guard(); return token;
+                guard(); if(getVoiceEngine(record.uid)==='local')throw Error('Modo local activo: envío a Gemini cancelado.'); return token;
             } });
         guard();
         const apply = current => {
@@ -83,8 +89,8 @@ export async function processVoiceRecording(ui, record, { background = false } =
     } catch (error) {
         const paused = ui.destroyed || epoch !== (ui.processingEpoch || 0) || (() => { try { guard(); return false; } catch (_) { return true; } })();
         const failure = { code: paused ? 'PROCESSING_PAUSED' : error.code || 'ERROR', status: error.status || null,
-            message: paused ? 'Envío pausado. Vuelve a abrir esta grabación para reintentarlo.' : error.message, retryable: paused || !!error.retryable };
-        const waiting = !paused && (offline() || error.code === 'NETWORK_ERROR');
+            message: paused ? 'Envío pausado. Vuelve a abrir esta grabación para reintentarlo.' : error.message, retryable: local || paused || !!error.retryable };
+        const waiting = !local && !paused && (offline() || error.code === 'NETWORK_ERROR');
         const update = current => ({ ...current, processingState: paused ? 'paused' : waiting ? 'queued' : 'error', autoResume: waiting,
             error: failure, retryAt: error.retryAfterMs ? Date.now() + error.retryAfterMs : null });
         let saved = null;
@@ -111,13 +117,14 @@ export async function processVoiceRecording(ui, record, { background = false } =
 }
 
 export async function resumeVoicePending(ui, { automatic = false } = {}) {
-    if (ui.queueFlight || ui.processingFlight || ui.busy || ui.recording || offline() || !ui.store.list) return;
+    if (ui.queueFlight || ui.processingFlight || ui.busy || ui.recording || !ui.store.list) return;
     const identity = ui.identity(), epoch = ui.processingEpoch || 0;
     const valid = () => { const current = ui.identity(); return !ui.destroyed && epoch === (ui.processingEpoch || 0) && current.uid === identity.uid && current.projectKey === identity.projectKey; };
     const run = async () => {
         const records = await ui.store.list(identity.uid, identity.projectKey);
         for (const record of records.slice().reverse()) {
-            if (!valid() || offline() || ui.busy || ui.recording) break;
+            if (!valid() || ui.busy || ui.recording) break;
+            if (!isLocalVoiceRecord(record) && (offline() || getVoiceEngine(record.uid)==='local')) continue;
             if (!voiceHasPendingWork(record) || !voiceCanProcess(record, voiceRetentionPolicy(ui.adapter.getSettings?.()))
                 || record.result && !record.error && record.processingState !== 'queued' && record.processingState !== 'processing'
                 || record.processingLease?.until > Date.now() || record.retryAt > Date.now()

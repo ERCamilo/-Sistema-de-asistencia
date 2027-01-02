@@ -1,3 +1,4 @@
+import { getVoiceEngine } from '../../features/voice/VoiceEnginePreference.js';
 /**
  * SettingsTestsTab.js — Panel de pruebas del sistema en Configuración.
  *
@@ -229,7 +230,8 @@ export function SettingsTestsTab(context) {
     const state = context?.state || {};
     const splitxActiveUrl = state.settings?.splitxUrl || 'https://splitx.erlin.do';
 
-    const experiments = `<section class="stg-card" aria-labelledby="voice-engine-test-title" style="margin-bottom:20px;"><h3 id="voice-engine-test-title">Motor de voz experimental</h3><p>Compara TinyASR local y Gemini con la misma grabación ficticia. No registra operaciones.</p><button type="button" class="btn btn-secondary" data-settings-action="open-voice-engine-lab">Abrir prueba de voz</button></section>${SettingsNfcReadTestCard(NfcSettingsFields())}${newBottomNavCard(state.settings)}${newReceiptCameraCard(state.settings)}${receiptCamera21Card(state.settings)}${receiptAutoCropCard(state.settings)}${receiptStraightenCard(state.settings)}${newPettyCashScreenCard(state.settings)}${pettyCashReadConfidenceCard(state.settings)}`;
+    const localOn = getVoiceEngine(auth.currentUser?.uid)==='local';
+    const experiments = `<section class="stg-card" aria-labelledby="voice-engine-test-title" style="margin-bottom:20px;"><h3 id="voice-engine-test-title">Motor de voz experimental</h3><label class="stg-switch-row ${localOn?'is-active':''}" role="switch" aria-checked="${localOn}"><input type="checkbox" id="voiceLocalEngineTest" ${localOn?'checked':''} ${auth.currentUser?.uid?'':'disabled'}><span class="stg-switch-copy"><strong>Usar TinyASR para órdenes de voz</strong><small>Activado: audio y reconocimiento locales. Desactivado: Gemini. Solo en este dispositivo y cuenta; cada audio conserva su motor.</small></span><span class="stg-switch-track" aria-hidden="true"><span class="stg-switch-handle"></span></span></label><p class="stg-text-secondary">Prueba préstamos, abonos, búsqueda y notas con datos ficticios. Revisa los borradores antes de confirmar.</p><button type="button" class="btn btn-secondary" data-settings-action="open-voice-engine-lab">Abrir prueba de voz</button></section>${SettingsNfcReadTestCard(NfcSettingsFields())}${newBottomNavCard(state.settings)}${newReceiptCameraCard(state.settings)}${receiptCamera21Card(state.settings)}${receiptAutoCropCard(state.settings)}${receiptStraightenCard(state.settings)}${newPettyCashScreenCard(state.settings)}${pettyCashReadConfidenceCard(state.settings)}`;
     const diagnostics = `            <div class="stg-header" style="margin-bottom: 20px;">
                 <div>
                     <h3>Pruebas del Sistema</h3>
