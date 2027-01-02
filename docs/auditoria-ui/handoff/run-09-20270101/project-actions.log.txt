@@ -1,0 +1,3 @@
+PASS 320px: confirmation, cancel/Escape, state transitions, contextual deletion, axe, reduced motion
+PASS 390px: confirmation, cancel/Escape, state transitions, contextual deletion, axe, reduced motion
+PASS 1280px: confirmation, cancel/Escape, state transitions, contextual deletion, axe, reduced motion

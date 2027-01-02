@@ -1,0 +1,22 @@
+
+> test:mini-review-layout
+> node scripts/check-mini-review-layout.cjs
+
+PASS 1440px, perfil true: selector, botones, panel y selección sin solapamiento
+PASS 1440px, perfil false: selector, botones, panel y selección sin solapamiento
+PASS 1024px, perfil true: selector, botones, panel y selección sin solapamiento
+PASS 1024px, perfil false: selector, botones, panel y selección sin solapamiento
+PASS 820px, perfil true: selector, botones, panel y selección sin solapamiento
+PASS 820px, perfil false: selector, botones, panel y selección sin solapamiento
+PASS 640px, perfil true: selector, botones, panel y selección sin solapamiento
+PASS 640px, perfil false: selector, botones, panel y selección sin solapamiento
+PASS 390px, perfil true: selector, botones, panel y selección sin solapamiento
+PASS 390px, perfil false: selector, botones, panel y selección sin solapamiento
+PASS 320px, perfil true: selector, botones, panel y selección sin solapamiento
+PASS 320px, perfil false: selector, botones, panel y selección sin solapamiento
+PASS editor individual 1440×900: texto → comparación compartida → revisión individual → comparación
+PASS editor individual 1024×600 (modal 480px): texto → comparación compartida → revisión individual → comparación
+PASS editor individual 800×500: texto → comparación compartida → revisión individual → comparación
+PASS editor individual 640×600: texto → comparación compartida → revisión individual → comparación
+PASS editor individual 390×844: texto → comparación compartida → revisión individual → comparación
+PASS editor individual 320×640: texto → comparación compartida → revisión individual → comparación
