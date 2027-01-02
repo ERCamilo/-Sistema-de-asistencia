@@ -1,6 +1,15 @@
 {
-  "version": "1.7.269",
+  "version": "1.7.273",
   "changelog": [
+    {
+      "version": "1.7.273",
+      "date": "2027-01-01",
+      "title": "Respaldo de emergencia ligado a la restauración actual",
+      "items": [
+        "Evita recuperar automáticamente empleados o registros de una copia temporal de sesión anterior a una descarga y reemplazo de Firebase. Los respaldos completos y reducidos identifican la misma revisión de datos; si esta no puede comprobarse, la recuperación se detiene sin aplicar la copia.",
+        "No cambia nómina, préstamos, Caja Chica, reglas de Firebase ni habilita la ruta atómica experimental."
+      ]
+    },
     {
       "version": "1.7.269",
       "date": "2027-01-01",
@@ -910,14 +919,6 @@
         "Sigue la descarga y la instalación con animaciones y un conteo cuando está disponible.",
         "Al abrir la versión nueva, una confirmación animada te devuelve a tu trabajo.",
         "Los reintentos y la reparación conservan tus datos, fotos y comprobantes."
-      ]
-    },
-    {
-      "version": "1.7.119",
-      "date": "2026-10-30",
-      "title": "La dirección de tu aplicación",
-      "items": [
-        "Consulta la dirección actual y el origen de conexión de SA en Ajustes → General, también desde la app instalada."
       ]
     }
   ]

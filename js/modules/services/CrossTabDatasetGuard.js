@@ -63,6 +63,22 @@ function readCloudDownloadRevision(storage,raw){
         return target?.getItem(CLOUD_DOWNLOAD_REVISION_KEY)||parse(replacement)?.cloudDownloadRevision||null;
     }catch(_){return undefined;}
 }
+// Session storage survives a page reload. Unlike the permissive runtime
+// reader, an emergency copy needs proof that the separate download revision
+// and the ready marker agree; an interrupted publication is not "no download".
+export function currentStableCloudDownloadRevision(storage){
+    try{
+        storage=storage??globalThis.localStorage;
+        if(!storage)return undefined;
+        const marker=storage.getItem(DATASET_REPLACED_LS_KEY),revision=storage.getItem(CLOUD_DOWNLOAD_REVISION_KEY);
+        if(storage.getItem(DATASET_REPLACED_LS_KEY)!==marker||storage.getItem(CLOUD_DOWNLOAD_REVISION_KEY)!==revision)return undefined;
+        if(marker===null&&revision===null)return null;
+        if(!isDatasetReplacementReady(marker))return undefined;
+        const markerRevision=parse(marker).cloudDownloadRevision??null;
+        if(revision===null&&markerRevision===null)return null;
+        return typeof revision==='string'&&revision.length>0&&revision===markerRevision?revision:undefined;
+    }catch(_){return undefined;}
+}
 const cloudDownloadBootRevision=readCloudDownloadRevision();
 export function isCloudDownloadStale(){
     const raw=readDatasetReplacement();
