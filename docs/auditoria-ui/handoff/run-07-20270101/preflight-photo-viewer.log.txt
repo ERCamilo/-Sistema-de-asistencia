@@ -1,0 +1,7 @@
+
+> test:photo-viewer
+> node scripts/check-photo-viewer.cjs
+
+PASS visor 1440px: descarga fallida, decode real, reintento por teclado, copia visible, foco y URLs
+PASS visor 390px: descarga fallida, decode real, reintento por teclado, copia visible, foco y URLs
+PASS visor 320px: descarga fallida, decode real, reintento por teclado, copia visible, foco y URLs

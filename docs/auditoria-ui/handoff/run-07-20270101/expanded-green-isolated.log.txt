@@ -1,0 +1,18 @@
+
+> test
+> jest --runInBand --silent js/tests/Run7ReviewPhotoRace.test.js
+
+PASS js/tests/Run7ReviewPhotoRace.test.js
+  ✓ control: si permanece en el gasto original, captura y guarda allí (231 ms)
+  ✓ cambio de gasto antes de terminar: no vincular la foto del anterior al nuevo gasto (161 ms)
+  ✓ cruce de obra antes de terminar: no guardar el comprobante del gasto A en obra B (114 ms)
+  ✓ cerrar y reabrir el mismo gasto descarta la selección de archivo de la sesión anterior (120 ms)
+  ✓ otra selección de archivo posterior gana si las dos se procesan fuera de orden (89 ms)
+  ✓ cerrar el periodo mientras se procesa invalida la selección (60 ms)
+  ✓ cambio de cuenta durante el proceso invalida la selección incluso si el estado conserva el mismo gasto (73 ms)
+  ✓ adjuntar un comprobante al gasto actual conserva cambios escritos durante la espera (69 ms)
+
+Test Suites: 1 passed, 1 total
+Tests:       8 passed, 8 total
+Snapshots:   0 total
+Time:        2.201 s

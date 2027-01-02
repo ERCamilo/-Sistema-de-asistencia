@@ -1,0 +1,151 @@
+
+> test
+> jest --runInBand --silent js/tests/Run7ReviewPhotoRace.test.js
+
+FAIL js/tests/Run7ReviewPhotoRace.test.js (5.745 s)
+  ✓ control: si permanece en el gasto original, captura y guarda allí (237 ms)
+  ✕ cambio de gasto antes de terminar: no vincular la foto del anterior al nuevo gasto (167 ms)
+  ✕ cruce de obra antes de terminar: no guardar el comprobante del gasto A en obra B (125 ms)
+  ✕ cerrar y reabrir el mismo gasto descarta la selección de archivo de la sesión anterior (141 ms)
+  ✕ otra selección de archivo posterior gana si las dos se procesan fuera de orden (97 ms)
+  ✕ cerrar el periodo mientras se procesa invalida la selección (69 ms)
+  ✕ cambio de cuenta durante el proceso invalida la selección incluso si el estado conserva el mismo gasto (83 ms)
+  ✕ adjuntar un comprobante al gasto actual conserva cambios escritos durante la espera (69 ms)
+
+  ● cambio de gasto antes de terminar: no vincular la foto del anterior al nuevo gasto
+
+    expect(received).toEqual(expected) // deep equality
+
+    - Expected  - 2
+    + Received  + 4
+
+      Object {
+    -   "installed": null,
+    -   "writes": Array [],
+    +   "installed": "g2",
+    +   "writes": Array [
+    +     "g2",
+    +   ],
+      }
+
+      47 |   await window.pcSaveMovementEdit();
+      48 |   // Los dos datos sirven para diagnosticar el defecto, incluso si la segunda escritura no ocurre.
+    > 49 |   expect({installed,writes:indexedDBService.saveReceiptOriginal.mock.calls.map(x=>x[0])}).toEqual({installed:null,writes:[]});
+         |                                                                                           ^
+      50 | });
+      51 | test('cruce de obra antes de terminar: no guardar el comprobante del gasto A en obra B',async()=>{
+      52 |   const {inFlight}=await choose();window.pcOpenDuplicateReference('g3');await flush();
+
+      at Object.toEqual (js/tests/Run7ReviewPhotoRace.test.js:49:91)
+
+  ● cruce de obra antes de terminar: no guardar el comprobante del gasto A en obra B
+
+    expect(received).toEqual(expected) // deep equality
+
+    - Expected  - 2
+    + Received  + 4
+
+      Object {
+    -   "installed": null,
+    -   "writes": Array [],
+    +   "installed": "g3",
+    +   "writes": Array [
+    +     "g3",
+    +   ],
+      }
+
+      54 |   const installed=state.pettyCash._editPhotoFor;
+      55 |   await window.pcSaveMovementEdit();
+    > 56 |   expect({installed,writes:indexedDBService.saveReceiptOriginal.mock.calls.map(x=>x[0])}).toEqual({installed:null,writes:[]});
+         |                                                                                           ^
+      57 | });
+      58 | test('cerrar y reabrir el mismo gasto descarta la selección de archivo de la sesión anterior',async()=>{
+      59 |   const {inFlight}=await choose();window.pcCancelMovementEdit();window.pcOpenMovement('g1');await flush();
+
+      at Object.toEqual (js/tests/Run7ReviewPhotoRace.test.js:56:91)
+
+  ● cerrar y reabrir el mismo gasto descarta la selección de archivo de la sesión anterior
+
+    expect(received).toBeNull()
+
+    Received: {"ocrMaxWidth": 2400, "originalBlob": {}, "originalLastModified": 1798607301666, "originalName": "g1.jpg", "originalSize": 11, "originalType": "image/jpeg", "pageCount": 1, "previewDataUrl": "data:image/jpeg;base64,QUFB", "processingDataUrl": "data:image/jpeg;base64,QUFB", "processingMimeType": "image/jpeg", "receiptKind": "image"}
+
+      59 |   const {inFlight}=await choose();window.pcCancelMovementEdit();window.pcOpenMovement('g1');await flush();
+      60 |   finish();await inFlight;
+    > 61 |   expect(state.pettyCash._editPhotoCapture).toBeNull();
+         |                                             ^
+      62 | });
+      63 |
+      64 | test('otra selección de archivo posterior gana si las dos se procesan fuera de orden',async()=>{
+
+      at Object.toBeNull (js/tests/Run7ReviewPhotoRace.test.js:61:45)
+
+  ● otra selección de archivo posterior gana si las dos se procesan fuera de orden
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: "g1-new.jpg"
+    Received: "g1.jpg"
+
+      68 |   await flush();const finishNewer=finish;
+      69 |   finishNewer();await later;finishOlder();await inFlight;
+    > 70 |   expect(state.pettyCash._editPhotoCapture.originalName).toBe('g1-new.jpg');
+         |                                                          ^
+      71 | });
+      72 | test('cerrar el periodo mientras se procesa invalida la selección',async()=>{
+      73 |   const {inFlight}=await choose();state.pettyCash.periods[0].status='cerrada';
+
+      at Object.toBe (js/tests/Run7ReviewPhotoRace.test.js:70:58)
+
+  ● cerrar el periodo mientras se procesa invalida la selección
+
+    expect(received).toBeNull()
+
+    Received: {"ocrMaxWidth": 2400, "originalBlob": {}, "originalLastModified": 1798607301890, "originalName": "g1.jpg", "originalSize": 11, "originalType": "image/jpeg", "pageCount": 1, "previewDataUrl": "data:image/jpeg;base64,QUFB", "processingDataUrl": "data:image/jpeg;base64,QUFB", "processingMimeType": "image/jpeg", "receiptKind": "image"}
+
+      73 |   const {inFlight}=await choose();state.pettyCash.periods[0].status='cerrada';
+      74 |   finish();await inFlight;
+    > 75 |   expect(state.pettyCash._editPhotoCapture).toBeNull();
+         |                                             ^
+      76 | });
+      77 | test('cambio de cuenta durante el proceso invalida la selección incluso si el estado conserva el mismo gasto',async()=>{
+      78 |   auth.currentUser={uid:'synthetic-A',getIdToken:async()=> 'synthetic-token-A'};
+
+      at Object.toBeNull (js/tests/Run7ReviewPhotoRace.test.js:75:45)
+
+  ● cambio de cuenta durante el proceso invalida la selección incluso si el estado conserva el mismo gasto
+
+    expect(received).toBeNull()
+
+    Received: {"ocrMaxWidth": 2400, "originalBlob": {}, "originalLastModified": 1798607301973, "originalName": "g1.jpg", "originalSize": 11, "originalType": "image/jpeg", "pageCount": 1, "previewDataUrl": "data:image/jpeg;base64,QUFB", "processingDataUrl": "data:image/jpeg;base64,QUFB", "processingMimeType": "image/jpeg", "receiptKind": "image"}
+
+      79 |   const {inFlight}=await choose();auth.currentUser={uid:'synthetic-B',getIdToken:async()=> 'synthetic-token-B'};
+      80 |   finish();await inFlight;
+    > 81 |   expect(state.pettyCash._editPhotoCapture).toBeNull();
+         |                                             ^
+      82 | });
+      83 | test('adjuntar un comprobante al gasto actual conserva cambios escritos durante la espera',async()=>{
+      84 |   const {inFlight}=await choose();
+
+      at Object.toBeNull (js/tests/Run7ReviewPhotoRace.test.js:81:45)
+
+  ● adjuntar un comprobante al gasto actual conserva cambios escritos durante la espera
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: "Nota escrita mientras procesa"
+    Received: ""
+
+      85 |   document.getElementById('pce-desc').value='Nota escrita mientras procesa';
+      86 |   finish();await inFlight;
+    > 87 |   expect(document.getElementById('pce-desc').value).toBe('Nota escrita mientras procesa');
+         |                                                     ^
+      88 | });
+      89 |
+
+      at Object.toBe (js/tests/Run7ReviewPhotoRace.test.js:87:53)
+
+Test Suites: 1 failed, 1 total
+Tests:       7 failed, 1 passed, 8 total
+Snapshots:   0 total
+Time:        6.135 s
