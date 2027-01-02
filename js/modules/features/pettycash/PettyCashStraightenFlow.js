@@ -86,6 +86,7 @@ function straightenDependencies(deps) {
         notify: () => {},
         repaint: () => {},
         releaseSource: () => {},
+        invalidatePhotoSelection: () => {},
         reloadSource: () => {},
         readDraft: () => ({}),
         createObjectUrl: (blob) => URL.createObjectURL(blob),
@@ -108,6 +109,7 @@ async function applyStraightenedPhoto(d, mov, canvas, corners, found) {
     // Desde aquí no hay nada que pueda fallar a medias: se deja todo en espera de una vez.
     const url = d.createObjectUrl(blob);
     const draft = d.readDraft();
+    d.invalidatePhotoSelection?.();
     d.releaseSource();
     scr._editPhotoCapture = capture;
     scr._editPhotoFor = mov.id;
@@ -174,6 +176,7 @@ function undoStraightenedPhoto(d) {
     scr._editPhotoCapture = null;
     scr._editPhotoFor = null;
     scr._editBoxes = null;
+    d.invalidatePhotoSelection?.();
     d.releaseSource();
     scr._editSource = undefined;
     scr._editorUi = { ...(scr._editorUi || {}), view: null, viewKey: null };

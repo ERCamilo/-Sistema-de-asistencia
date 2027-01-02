@@ -127,8 +127,8 @@ function receiptPhotoStage({ source, isPdf, showBox, found, markOn, field, label
     </div>`;
 }
 
-function viewerHTML(mov, { cerrada, ui, source, sourceError = null, rescan = {} }) {
-    const hasPhoto = !!(mov.hasReceipt || mov.receiptStatus);
+function viewerHTML(mov, { cerrada, ui, source, sourceError = null, rescan = {}, persistedHasPhoto = false }) {
+    const hasPhoto = !!(persistedHasPhoto || mov.receiptStatus || source);
     if (!hasPhoto) {
         return `<div class="pcn-view" data-pcn-view>
             <div class="pcn-win pcn-win--empty" data-pcn-win>
@@ -396,7 +396,7 @@ function renderReceiptEditorMainFields({
             ${closeButtonHTML()}
         </header>
         <div class="pcn-body" data-pcn-split-value="${Math.min(75, Math.max(20, Number(view.split) || 54))}" data-ui-change="pcEditorTouch" data-ui-focusin="pcEditorFocusIn">
-            ${viewerHTML(mov, { cerrada, ui: view, source, sourceError, rescan })}
+            ${viewerHTML(mov, { cerrada, ui: view, source, sourceError, rescan, persistedHasPhoto: !!(movement.hasReceipt || movement.receiptStatus) })}
             <div class="pcn-form">
                 ${datesNoticeHTML(movement, view.draft, cerrada)}
                 ${review.issues.map((i) => issueCardHTML(i, cerrada)).join('')}
