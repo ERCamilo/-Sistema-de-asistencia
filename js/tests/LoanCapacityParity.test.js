@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { state } from '../modules/core/AppState.js';
-import { createLoan, INSTALLMENT_MODE } from '../modules/features/loans/LoansService.js';
+import { createLoan, refinanceLoan, INSTALLMENT_MODE } from '../modules/features/loans/LoansService.js';
 import { renderAccountModal } from '../modules/features/loans/LoanAccountView.js';
 
 function makeEmployee({ biweeklySalary = 10000, loans = [] } = {}) {
@@ -304,6 +304,39 @@ describe('P3 Slice 1 (7C.1.7): paridad del medidor de capacidad de pago en LoanA
         expect(instMeter.textContent).toContain('$2,800');
         expect(instMeter.textContent).toContain('28 %');
         expect(instMeter.querySelector('progress.la-meter__bar--pay')).not.toBeNull();
+
+        // Préstamo originalmente lump pero convertido a cuotas vía replacementTerms:
+        // debe usar su próxima cuota ($1,500) + cargo ($600) = $2,100, NO el saldo completo ($6,000)
+        const empRepl = makeEmployee({ biweeklySalary: 10000 });
+        const lRepl = createLoan(empRepl, {
+            principal: 6000,
+            interestRate: 0,
+            startDate: '2026-09-01',
+            dueDate: '2026-09-20'
+        });
+        refinanceLoan(empRepl, lRepl.id, {
+            basis: 'pending',
+            interestRate: 0,
+            date: '2026-09-20',
+            installmentMode: INSTALLMENT_MODE.INSTALLMENTS,
+            installmentCount: 4,
+            installmentFrequencyWeeks: 2
+        });
+        state.employees = [empRepl];
+        const replBody = renderModal(empRepl, {
+            type: 'refi',
+            period: '2026-10-03',
+            reason: 'payroll_short',
+            charge: 'yes',
+            rate: '10',
+            basis: 'balance',
+            sel: { [lRepl.id]: true },
+            note: ''
+        });
+        const replMeter = replBody.querySelector('.la-meter');
+        expect(replMeter.textContent).toContain('$2,100');
+        expect(replMeter.textContent).toContain('21 %');
+        expect(replMeter.querySelector('progress.la-meter__bar--pay')).not.toBeNull();
     });
 
     test('RefiModal muestra aviso cuando no hay salario base', () => {

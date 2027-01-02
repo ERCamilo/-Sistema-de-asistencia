@@ -616,14 +616,11 @@ function RefiModal(emp, m, { periods, today, summary }) {
     });
     const total = round2(rows.reduce((t, r) => t + r.charge, 0));
     const count = rows.filter(r => r.on).length;
-    const selectedDeduction = round2(rows.filter(r => r.on).reduce((t, r) => {
-        const baseDeduction = r.x.loan.installmentMode === INSTALLMENT_MODE.INSTALLMENTS
-            ? getEmployeeUpcomingDeductions({ loans: [r.x.loan] })
-            : r.x.balance;
-        return t + baseDeduction + r.charge;
-    }, 0));
+    const selectedRows = rows.filter(r => r.on);
+    const selectedUpcomings = selectedRows.map(r => getEmployeeUpcomingDeductions({ loans: [r.x.loan] }));
+    const selectedExisting = round2(selectedUpcomings.reduce((t, v) => t + v, 0));
+    const selectedDeduction = round2(selectedRows.reduce((t, r, i) => t + selectedUpcomings[i] + r.charge, 0));
     const allExisting = getEmployeeUpcomingDeductions(emp);
-    const selectedExisting = round2(rows.filter(r => r.on).reduce((t, r) => t + getEmployeeUpcomingDeductions({ loans: [r.x.loan] }), 0));
     const otherExisting = round2(Math.max(0, allExisting - selectedExisting));
     const refiWeeks = getCalendarPeriodWeeks(state);
     const refiSalary = getEmployeePeriodSalary(emp, refiWeeks, state);
@@ -659,17 +656,23 @@ function RefiModal(emp, m, { periods, today, summary }) {
     ${footer(`Cargo <b class="la-t-refi">${M(total)}</b> · queda <b>${M(summary.balance + total)}</b>`, 'Generar cargo', 'refi', ok, refiHint)}`;
 }
 
+const safePositiveNum = (value) => {
+    const n = Number(value);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+};
+
 function NewLoanModal(emp, m, { periods, today, summary }) {
     const numbers = getLoanNumbers(emp.loans || []);
     const nextNumber = nextLoanNumber(emp.loans) || Math.max(0, ...getLoanNumbers(emp.loans || []).values()) + 1;
-    const amount = Math.max(0, Number(m.amount) || 0);
-    const rate = Math.max(0, Number(m.rate) || 0);
+    const amount = safePositiveNum(m.amount);
+    const rate = safePositiveNum(m.rate);
     const interest = round2(amount * rate / 100);
     const total = round2(amount + interest);
     const count = Math.max(2, Math.round(Number(m.count) || 2));
     const isInstallments = m.plan === 'installments';
     const calendarWeeks = getCalendarPeriodWeeks(state);
-    const frequencyWeeks = isInstallments ? (Number(m.freq) || 2) : calendarWeeks;
+    const rawFreq = Number(m.freq);
+    const frequencyWeeks = isInstallments ? (Number.isFinite(rawFreq) && rawFreq > 0 ? rawFreq : 2) : calendarWeeks;
     const installmentAmount = isInstallments ? round2(total / count) : total;
     const periodSalary = getEmployeePeriodSalary(emp, frequencyWeeks, state);
     const rawExisting = getEmployeeUpcomingDeductions(emp);

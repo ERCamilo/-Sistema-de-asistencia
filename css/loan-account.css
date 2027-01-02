@@ -2,7 +2,7 @@
 /* 🧾 Cuenta de préstamos (ficha del empleado, fase B). Todo bajo .la */
 .la {
     --la-cap: #1fb6ff; --la-int: #ffc61a; --la-refi: #a855f7; --la-pay: #10d98a; --la-payint: #0a8f5b;
-    --la-bad: #ef4444; --la-warn: #fb923c;
+    --la-bad: #ef4444; --la-t-bad: #ff8585; --la-warn: #fb923c;
     --la-surface: #1e293b; --la-surface-2: #172033; --la-app: #0f172a; --la-line: #334155; --la-line-2: #475569;
     --la-text: #f1f5f9; --la-dim: #cbd5e1; --la-faint: #94a3b8;
     max-width: 1000px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; color: var(--la-text);
@@ -11,7 +11,7 @@
 .la-c-cap { background: var(--la-cap); } .la-c-int { background: var(--la-int); } .la-c-refi { background: var(--la-refi); }
 .la-c-pay { background: var(--la-pay); } .la-c-payint { background: var(--la-payint); } .la-c-bad { background: var(--la-bad); } .la-c-warn { background: var(--la-warn); }
 .la-t-cap { color: var(--la-cap); } .la-t-int { color: var(--la-int); } .la-t-refi { color: #c084fc; } .la-t-pay { color: var(--la-pay); }
-.la-t-payint { color: #34d399; } .la-t-bad { color: #ff8585; } .la-t-warn { color: var(--la-warn); } .la-t-faint { color: var(--la-faint); }
+.la-t-payint { color: #34d399; } .la-t-bad { color: var(--la-t-bad); } .la-t-warn { color: var(--la-warn); } .la-t-faint { color: var(--la-faint); }
 
 .la-head { display: flex; align-items: center; gap: 12px; }
 .la-head__who { flex: 1; min-width: 0; }
