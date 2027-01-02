@@ -57,8 +57,25 @@ if (typeof document !== 'undefined' && !globalThis.__loansRoleButtonKeyBound) {
                 : event.key === 'ArrowRight' ? (idx + 1) % tabs.length
                 : (idx - 1 + tabs.length) % tabs.length;
             const next = tabs[nextIdx];
+            const nextId = next.id;
+            const listId = tablist.id;
+            const listAria = tablist.getAttribute('aria-label');
+            const tablistSelector = '.la [role="tablist"], .is-portfolio [role="tablist"], .loans-overview [role="tablist"]';
+            const allLists = [...document.querySelectorAll(tablistSelector)];
+            const sameAriaLists = listAria ? allLists.filter(el => el.getAttribute('aria-label') === listAria) : [];
+            const sameAriaIdx = listAria ? sameAriaLists.indexOf(tablist) : -1;
+            const listIndex = allLists.indexOf(tablist);
             next.focus();
             next.click();
+            if (typeof document !== 'undefined' && (!document.activeElement || document.activeElement === document.body || !document.contains(next))) {
+                const refreshedLists = [...document.querySelectorAll(tablistSelector)];
+                const refreshedList = (listId && document.getElementById(listId))
+                    || (listAria && sameAriaIdx >= 0 ? refreshedLists.filter(el => el.getAttribute('aria-label') === listAria)[sameAriaIdx] : null)
+                    || (listIndex >= 0 ? refreshedLists[listIndex] : null);
+                const refocused = (nextId && document.getElementById(nextId))
+                    || refreshedList?.querySelectorAll('[role="tab"]:not([disabled])')?.[nextIdx];
+                if (refocused && typeof refocused.focus === 'function') refocused.focus();
+            }
             return;
         }
         if (event.key !== 'Enter' && event.key !== ' ') return;

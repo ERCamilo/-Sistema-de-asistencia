@@ -40,8 +40,17 @@ const M = (value, decimals = 2) => {
     const n = Number(value || 0);
     return decimals === 0 ? '$' + Math.round(n).toLocaleString('en-US') : formatCurrency(n);
 };
-const dm = key => (key ? `${String(key).slice(8, 10)}/${String(key).slice(5, 7)}` : '—');
-const dmy = key => (key ? `${String(key).slice(8, 10)}/${String(key).slice(5, 7)}/${String(key).slice(0, 4)}` : '—');
+const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})(?:$|T)/;
+const parseIsoDateParts = (key) => {
+    const m = ISO_DATE_RE.exec(String(key || ''));
+    if (!m) return null;
+    const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+    const dt = new Date(Date.UTC(y, mo - 1, d));
+    if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return null;
+    return m;
+};
+const dm = key => { const m = parseIsoDateParts(key); return m ? `${m[3]}/${m[2]}` : '—'; };
+const dmy = key => { const m = parseIsoDateParts(key); return m ? `${m[3]}/${m[2]}/${m[1]}` : '—'; };
 
 export const REFINANCE_REASON_LABEL = Object.freeze({
     [REFINANCE_REASON.PAYROLL_SHORT]: 'No le alcanzó la nómina',
@@ -828,7 +837,7 @@ function AgreeModal(emp, m, { periods, today, summary, salary, agreement }) {
     <div class="la-md__b">
         <div class="la-row3">${numInput('amount', m.amount, { big: true, label: 'Monto por nómina' })}
             ${future.length ? select('startPayDate', m.startPayDate, 'Desde la nómina', periodOptions(future.slice(0, 4))) : dateInput('startPayDate', m.startPayDate, 'Desde (día de pago)')}
-            <div class="la-fl"><span>Del sueldo</span><span class="la-line">${pct !== null ? `<b class="${pct > 60 ? 'la-t-bad' : pct > 35 ? 'la-t-int' : 'la-t-pay'}">${pct} %</b> de su pago` : '—'}</span></div></div>
+            <div class="la-fl"><span>Del sueldo</span><span class="la-line">${pct !== null ? `<b class="${pct > 50 ? 'la-t-bad' : pct > 30 ? 'la-t-int' : 'la-t-pay'}">${pct} %</b> de su pago` : '—'}</span></div></div>
         <div class="la-chips"><button type="button" data-app-fn="laField" data-arg="amount" data-arg2="${minimum}" title="Cubre todo el interés pendiente">Mínimo sugerido ${M(minimum, 0)}</button>${salary > 0 ? `<button type="button" data-app-fn="laField" data-arg="amount" data-arg2="${Math.round(salary * 0.3 / 100) * 100}">30 % sueldo ${M(Math.round(salary * 0.3 / 100) * 100, 0)}</button>` : ''}<button type="button" data-app-fn="laField" data-arg="amount" data-arg2="${Math.ceil(summary.balance / 4 / 100) * 100}">En 4 nóminas ${M(Math.ceil(summary.balance / 4 / 100) * 100, 0)}</button></div>
         ${amount > 0 && amount < summary.interest ? `<div class="la-warnbox">Sugerencia: el monto no cubre el interés pendiente (${M(summary.interest)}). Se puede guardar igual.</div>` : ''}
         <div class="la-row2b">

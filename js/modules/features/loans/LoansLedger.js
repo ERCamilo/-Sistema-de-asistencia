@@ -276,7 +276,7 @@ function renderLedgerMainContent({
 }) {
     const pUi = ledger.portfolio || {};
     const openDays = pUi.openDays || {};
-    const excludeRefinanced = Boolean(pUi.excludeRefinanced);
+    const excludeRefinanced = Boolean(pUi.excludeRefinanced ?? readLoanUiMemory().excludeRefinanced ?? false);
     const isDay = displayMode === 'day';
     const dayMonths = portfolio && isDay ? groupLoansByDay(sorted, { excludeRefinanced, sortOrder: sortBy === 'assigned' ? sortOrder : 'desc' }) : [];
     const dayKeys = portfolio && isDay ? dayMonths.flatMap(m => m.days.map(d => d.dayKey)) : [];
