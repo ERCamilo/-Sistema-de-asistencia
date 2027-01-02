@@ -605,10 +605,15 @@ function renderCapacityMeter(capacity, { itemLabel = 'nuevo' } = {}) {
         <span class="la-meter__note${noteTone}">${escapeHTML(capacity.warningText)}</span></div>`;
 }
 
+const safePositiveNum = (value) => {
+    const n = Number(value);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+};
+
 function RefiModal(emp, m, { periods, today, summary }) {
     const numbers = getLoanNumbers(emp.loans || []);
     const next = followingPayPeriod(periods, m.period);
-    const refiRate = Math.max(0, Number(m.rate) || 0);
+    const refiRate = safePositiveNum(m.rate);
     const rows = summary.loans.map(x => {
         const on = !!m.sel?.[x.loan.id];
         const base = m.basis === 'capital' ? x.capital : x.balance;
@@ -633,10 +638,10 @@ function RefiModal(emp, m, { periods, today, summary }) {
     });
     const recent = periods.filter(p => p.payDate <= today).slice(-3);
     const noInterest = m.charge === 'no';
-    const ok = m.reason && count > 0 && (noInterest || Number(m.rate) > 0) && (m.reason !== REFINANCE_REASON.OTHER || String(m.note || '').trim().length >= 3);
+    const ok = m.reason && count > 0 && (noInterest || refiRate > 0) && (m.reason !== REFINANCE_REASON.OTHER || String(m.note || '').trim().length >= 3);
     const refiHint = !m.reason ? 'Elige un motivo.'
         : count === 0 ? 'Marca al menos un préstamo.'
-        : !noInterest && !(Number(m.rate) > 0) ? 'Indica un interés mayor a 0 %.'
+        : !noInterest && !(refiRate > 0) ? 'Indica un interés mayor a 0 %.'
         : m.reason === REFINANCE_REASON.OTHER && String(m.note || '').trim().length < 3 ? 'Escribe una nota (mín. 3 letras).' : '';
     return `${head('refi', m.only ? `Refinanciar el préstamo #${numbers.get(m.only)}` : 'Refinanciar lo vencido', 'interés sobre lo que no se cobró')}
     <div class="la-md__b">
@@ -656,11 +661,6 @@ function RefiModal(emp, m, { periods, today, summary }) {
     ${footer(`Cargo <b class="la-t-refi">${M(total)}</b> · queda <b>${M(summary.balance + total)}</b>`, 'Generar cargo', 'refi', ok, refiHint)}`;
 }
 
-const safePositiveNum = (value) => {
-    const n = Number(value);
-    return Number.isFinite(n) && n > 0 ? n : 0;
-};
-
 function NewLoanModal(emp, m, { periods, today, summary }) {
     const numbers = getLoanNumbers(emp.loans || []);
     const nextNumber = nextLoanNumber(emp.loans) || Math.max(0, ...getLoanNumbers(emp.loans || []).values()) + 1;
@@ -668,7 +668,8 @@ function NewLoanModal(emp, m, { periods, today, summary }) {
     const rate = safePositiveNum(m.rate);
     const interest = round2(amount * rate / 100);
     const total = round2(amount + interest);
-    const count = Math.max(2, Math.round(Number(m.count) || 2));
+    const rawCount = Number(m.count);
+    const count = Number.isFinite(rawCount) ? Math.max(2, Math.round(rawCount)) : 2;
     const isInstallments = m.plan === 'installments';
     const calendarWeeks = getCalendarPeriodWeeks(state);
     const rawFreq = Number(m.freq);

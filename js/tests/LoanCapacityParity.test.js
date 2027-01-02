@@ -105,6 +105,23 @@ describe('P3 Slice 1 (7C.1.7): paridad del medidor de capacidad de pago en LoanA
         const roundedMeter = roundedBody.querySelector('.la-meter');
         expect(roundedMeter.textContent).toContain('$2,000');
         expect(roundedMeter.textContent).toContain('20 %');
+
+        // count no finito ('Infinity') debe caer a 2 cuotas ($6,000 / 2 = $3,000 -> 30%)
+        const infCountBody = renderModal(emp, {
+            type: 'loan',
+            amount: '6000',
+            rate: '0',
+            date: '2026-10-03',
+            plan: 'installments',
+            period: '2026-10-03',
+            count: 'Infinity',
+            freq: 2,
+            concept: 'Infinito'
+        });
+        const infCountMeter = infCountBody.querySelector('.la-meter');
+        expect(infCountMeter.textContent).toContain('$3,000');
+        expect(infCountMeter.textContent).toContain('30 %');
+        expect(infCountBody.textContent).not.toContain('Infinity cuotas');
     });
 
     test('NewLoanModal escala deducciones previas cuando freq !== calendarWeeks', () => {
@@ -261,6 +278,21 @@ describe('P3 Slice 1 (7C.1.7): paridad del medidor de capacidad de pago en LoanA
             note: ''
         });
         expect(negBody.querySelector('.la-meter').textContent).toContain('$3,000');
+
+        // Tasa no finita ('Infinity') se acota a 0 y deshabilita Generar cargo
+        const infRateBody = renderModal(emp, {
+            type: 'refi',
+            period: '2026-10-03',
+            reason: 'payroll_short',
+            charge: 'yes',
+            rate: 'Infinity',
+            basis: 'balance',
+            sel: { [l1.id]: true, [l2.id]: false },
+            note: ''
+        });
+        expect(infRateBody.querySelector('.la-meter').textContent).toContain('$3,000');
+        expect(infRateBody.textContent).not.toContain('Infinity');
+        expect(infRateBody.querySelector('.la-btn--refi').hasAttribute('disabled')).toBe(true);
 
         // Ningún préstamo seleccionado (count === 0): solo muestra $3,000 previas sin '+ $0'
         const noneBody = renderModal(emp, {
