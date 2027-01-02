@@ -1,6 +1,16 @@
 {
-  "version": "1.7.298",
+  "version": "1.7.299",
   "changelog": [
+    {
+      "version": "1.7.299",
+      "date": "2027-01-02",
+      "title": "Pulido visual escritorio y móvil de Caja Chica (#563 reconciliado)",
+      "items": [
+        "Muestra el título centrado «Caja chica» en la barra superior de escritorio y oculta el título duplicado debajo.",
+        "Amplía el área del pin en el menú lateral de escritorio y atenúa el resaltado duplicado en favoritas.",
+        "Alinea los colores y cifras tabulares de Caja Chica, hace que los filtros se ajusten en varias filas conservando 44 px táctiles y agrega animaciones respetando movimiento reducido."
+      ]
+    },
     {
       "version": "1.7.298",
       "date": "2027-01-02",
@@ -896,21 +906,6 @@
         "El desglose de nómina muestra a qué equipo pertenece cada tramo y quién lo paga cuando es otro líder.",
         "Los días de un mismo puesto y líder se muestran en una sola línea.",
         "El editor del empleado avisa si hay días del período con un líder anterior y permite pasarlos al actual, para todo el período o desde una fecha."
-      ]
-    },
-    {
-      "version": "1.7.130",
-      "date": "2026-11-10",
-      "title": "Nómina y reportes con el mismo pago para todos",
-      "items": [
-        "Los filtros de puestos respetan el equipo y el pagador guardados en cada tramo de trabajo.",
-        "Los líderes anteriores del período siguen disponibles aunque cambie la asignación del empleado.",
-        "La selección de empleados, los totales y las exportaciones conservan el mismo filtro sin duplicar salarios.",
-        "Los saldos completos entre líderes se identifican al consultar un reporte parcial.",
-        "Un cambio de tarifa o de factor se aplica a todo el período abierto, igual para todos los empleados, y un aviso indica desde qué fecha rige.",
-        "El día libre se paga con el factor del líder; el del puesto solo se usa si el líder no define el suyo.",
-        "El reporte de días valora feriados, días libres y jornadas repartidas entre dos puestos igual que la nómina.",
-        "Al cambiar el líder de un puesto o de un empleado se elige si vale para todo el período abierto o desde una fecha; los días anteriores quedan con el líder anterior."
       ]
     }
   ]

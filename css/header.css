@@ -847,3 +847,36 @@
 .account-avatar-photo[data-photo-loaded] + .account-avatar-initials {
     visibility: hidden;
 }
+
+/* Desktop centered screen title (reconciled from PR #563) */
+.header-screen-title { display: none; }
+
+@media (min-width: 1024px) {
+    .sa-obra .header-content:has(.header-screen-title) {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+        align-items: center;
+        gap: 12px;
+    }
+    .sa-obra .header-left {
+        min-width: 0;
+        justify-self: start;
+    }
+    .sa-obra .header-screen-title {
+        display: block;
+        justify-self: center;
+        max-width: min(36vw, 420px);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font: 700 1.05rem/1.2 system-ui, -apple-system, sans-serif;
+        letter-spacing: -0.01em;
+        color: #f0f6ff;
+        text-align: center;
+        pointer-events: none;
+    }
+    .sa-obra .header-right {
+        justify-self: end;
+    }
+    .sa-obra .sa-context .header-context-sub { display: none; }
+}
