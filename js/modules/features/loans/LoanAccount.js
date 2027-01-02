@@ -351,7 +351,10 @@ export function refinanceAccount(emp, params = {}, options = {}) {
             : REFINANCE_BASES.BALANCE;
     const isPending = basis === REFINANCE_BASES.PENDING;
     const noInterest = isPending || params.noInterest === true;
-    const hasReplacement = params.replacement === true && params.installmentCount != null && Number(params.installmentCount) > 0;
+    const hasReplacement = params.replacement === true;
+    if (hasReplacement && !(Number.isInteger(Number(params.installmentCount)) && Number(params.installmentCount) > 0)) {
+        throw new Error('Indica una cantidad válida de cuotas para el plan de reemplazo');
+    }
     const summary = getAccountSummary(emp, options);
     const ids = Array.isArray(params.loanIds) ? new Set(params.loanIds.map(String)) : null;
     const targets = summary.loans.filter(item => ids

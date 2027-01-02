@@ -98,6 +98,17 @@ describe('P3 Slice 2 (7C.1.8): refinanciamiento contractual en cuotas en LoanAcc
             interestRate: 10
         });
         expect(lumpRes.events[0].replacementTerms).toBeUndefined();
+
+        // replacement=true con installmentCount inválido debe rechazar explícitamente
+        expect(() => refinanceAccount(emp, {
+            loanIds: [l2.id],
+            reason: REFINANCE_REASON.AGREEMENT,
+            date: '2026-10-03',
+            basis: 'balance',
+            interestRate: 10,
+            replacement: true,
+            installmentCount: 0
+        })).toThrow(/cantidad válida de cuotas/);
     });
 
     test('RefiModal permite elegir cuotas y frecuencia, y refleja la cuota real en el medidor de capacidad', () => {
@@ -121,6 +132,7 @@ describe('P3 Slice 2 (7C.1.8): refinanciamiento contractual en cuotas en LoanAcc
         });
         expect(document.body.textContent).toContain('4 cuotas de');
         expect(document.body.textContent).toContain('$2,000');
+        expect(document.body.textContent).toContain('primera cuota el 17/10');
         const meter = document.body.querySelector('.la-meter');
         expect(meter).not.toBeNull();
         expect(meter.textContent).toContain('20 %');

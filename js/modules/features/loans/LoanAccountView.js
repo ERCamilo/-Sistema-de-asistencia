@@ -660,8 +660,14 @@ function RefiModal(emp, m, { periods, today, summary }) {
         : !noInterest && !(refiRate > 0) ? 'Indica un interés mayor a 0 %.'
         : m.reason === REFINANCE_REASON.OTHER && String(m.note || '').trim().length < 3 ? 'Escribe una nota (mín. 3 letras).' : '';
     const refiRowClass = noInterest && m.charge !== 'no' ? 'la-row3' : 'la-row4';
+    const firstDueDate = (() => {
+        const base = parseDate(m.period);
+        if (!base) return '';
+        base.setDate(base.getDate() + refiFreq * 7);
+        return getDateKey(base);
+    })();
     const refiPlanCopy = isInstallments
-        ? `Se reemplaza el plan con ${refiCount} cuotas cada ${refiFreq} semana${refiFreq === 1 ? '' : 's'} desde el <b>${dm(m.period)}</b>${count > 1 ? ` (${count} planes separados · total aprox. por fecha)` : ''}.`
+        ? `Se reemplaza el plan con ${refiCount} cuotas cada ${refiFreq} semana${refiFreq === 1 ? '' : 's'}${firstDueDate ? ` · primera cuota el <b>${dm(firstDueDate)}</b>` : ''}${count > 1 ? ` (${count} planes separados · total aprox. por fecha)` : ''}.`
         : `Pasan a cobrarse en la nómina ${next ? `del <b>${dm(next.payDate)}</b> (${escapeHTML(next.short)})` : 'siguiente'}.`;
     const refiSubmitLabel = isInstallments && noInterest ? 'Crear plan en cuotas' : 'Generar cargo';
     return `${head('refi', m.only ? `Refinanciar el préstamo #${numbers.get(m.only)}` : 'Refinanciar lo vencido', isInstallments ? 'nuevo plan en cuotas' : 'interés sobre lo que no se cobró')}
