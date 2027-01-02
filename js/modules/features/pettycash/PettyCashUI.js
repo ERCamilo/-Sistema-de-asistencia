@@ -2187,7 +2187,7 @@ export function registerPettyCashGlobals() {
     if (!window.__pcEscBound && typeof document !== 'undefined') {
         window.__pcEscBound = true;
         document.addEventListener('keydown', (e) => {
-            if (e.key !== 'Escape') return;
+            if (e.key !== 'Escape' || e.defaultPrevented) return;
             if (!pc()?.editMov) return;
             if (document.querySelector('[data-pcam], [data-modal-overlay], dialog[open], .modal-overlay, .modal-backdrop, .pcn-dialog-overlay, [role="dialog"]:not([data-pcn-side])')) return;
             e.preventDefault();
@@ -3521,10 +3521,9 @@ function registerCashReceiptEditor() {
             d._editPhotoFor = movement.id;
             // Los recuadros del gasto son de la foto vieja: no se dibujan sobre esta otra y, al confirmar, se limpian.
             d._editBoxes = { ocrBoxes: {}, manualBoxes: {} };
-            if (hadStaged || d._editSource) {    // otra foto sustituye a la anterior / invalida carga en vuelo
-                releaseEditorSource();
-                d._editSource = undefined;
-            }
+            // Invalida cualquier carga de foto en vuelo o enderezada anterior.
+            releaseEditorSource();
+            d._editSource = undefined;
             resetInput();
             window.render?.();
         }
@@ -3708,14 +3707,13 @@ function registerCashSaveAndClose() {
                     console.warn('confirm existing receipt after edit', e);
                 }
             }
-            const idx = d.movements.findIndex(m => m.id === updated.id);
-            if (idx >= 0) d.movements[idx] = updated;
-            await persistReviewedMovement(d, updated, period, wasPending);
             if (photoSaveFailed) {
-                persist();
                 window.render?.();
                 return;
             }
+            const idx = d.movements.findIndex(m => m.id === updated.id);
+            if (idx >= 0) d.movements[idx] = updated;
+            await persistReviewedMovement(d, updated, period, wasPending);
             d.editMov = null;
             d._editPhoto = null; d._editPhotoCapture = null; d._editBoxes = null; d._editPhotoFor = null;
             closeEditorState();

@@ -86,7 +86,9 @@ test('pcPhotoEdit descarta la foto si el gasto fue borrado en vivo mientras proc
     expect(state.pettyCash._editPhotoFor).toBeNull();
 });
 
-test('pcSaveMovementEdit mantiene el editor abierto y conserva la foto si falla el guardado local', async () => {
+test('pcSaveMovementEdit mantiene el editor abierto, no confirma el gasto y conserva la foto si falla el guardado local', async () => {
+    state.pettyCash.movements[0].reviewPending = true;
+    state.pettyCash.movements[0].localDraft = true;
     document.body.innerHTML = '<input id="pce-amount" value="100"><input id="pce-date" value="2026-12-01"><input id="pce-desc" value="Compra">';
     state.pettyCash._editPhoto = preview;
     state.pettyCash._editPhotoFor = 'g1';
@@ -97,6 +99,9 @@ test('pcSaveMovementEdit mantiene el editor abierto y conserva la foto si falla 
     expect(state.pettyCash._editPhoto).toBe(preview);
     expect(state.pettyCash._editPhotoCapture).not.toBeNull();
     expect(state.pettyCash._editPhotoFor).toBe('g1');
+    expect(state.pettyCash.movements[0].reviewPending).toBe(true);
+    expect(state.pettyCash.movements[0].localDraft).toBe(true);
+    expect(state.pettyCash.movements[0].hasReceipt).toBe(false);
 });
 
 test('pcEditorKeydown ignora Escape si hay un overlay .pcn-dialog-overlay abierto', () => {
