@@ -21,7 +21,7 @@ import { escapeHTML } from '../../utils/Sanitize.js';
 import { html } from '../../utils/SafeHtml.js';
 import { entityInScope, peekEntityScope } from '../projects/ProjectContext.js';
 import { captureEntityProjectScope } from '../projects/EntityProjectScope.js';
-import { createLoan, validateLoanInput, LOAN_STATUS, INSTALLMENT_MODE, round2 } from './LoansService.js';
+import { createLoan, validateLoanInput, LOAN_STATUS, INSTALLMENT_MODE, VALIDATION, round2 } from './LoansService.js';
 import { findSimilarExistingLoan } from './LoanDuplicateDetector.js';
 import {
     VOID_MODE, REFINANCE_REASON, AGREEMENT_INTEREST, AGREEMENT_NEW_LOANS,
@@ -285,7 +285,7 @@ export function laOpen(type, loanId = null) {
         const sel = {};
         for (const item of summary.loans) sel[item.loan.id] = loan ? item.loan.id === loan.id : (!item.dueDate || item.dueDate <= period);
         const rate = Number((loan || summary.loans[0]?.loan)?.interestRate) || 20;
-        modal = { type, only: loan ? loan.id : null, period, sel, rate, basis: 'balance', reason: '', note: '', plan: 'lump', count: 2, freq: 2 };
+        modal = { type, only: loan ? loan.id : null, period, sel, rate, basis: 'balance', charge: 'yes', reason: '', note: '', plan: 'lump', count: 2, freq: 2 };
     } else if (type === 'loan') {
         const lastRate = Number([...(emp.loans || [])].sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0))[0]?.interestRate);
         modal = { type, amount: '', date: today, rate: Number.isFinite(lastRate) ? lastRate : 20, plan: 'lump', period: next?.payDate || '', count: 4, freq: 2, concept: '' };
@@ -532,18 +532,22 @@ export function laSave() {
         const failed = periods.find(p => p.payDate === m.period);
         const next = followingPayPeriod(periods, m.period);
         const loanIds = Object.entries(m.sel || {}).filter(([, on]) => on).map(([id]) => id);
-        const isPending = m.basis === 'pending';
+        const isPending = m.charge !== 'no' && m.basis === 'pending';
         const isInstallments = isPending || m.plan === 'installments';
         const noInterest = isPending || m.charge === 'no';
         const rawCount = Number(m.count);
         const installmentCount = Number.isFinite(rawCount) ? Math.max(2, Math.round(rawCount)) : 2;
+        if (isInstallments && installmentCount > VALIDATION.MAX_INSTALLMENTS) {
+            alertMsg(`❌ Elige entre 2 y ${VALIDATION.MAX_INSTALLMENTS} cuotas`);
+            return;
+        }
         const rawFreq = Number(m.freq);
-        const installmentFrequencyWeeks = Number.isFinite(rawFreq) && rawFreq > 0 ? rawFreq : 2;
+        const installmentFrequencyWeeks = VALIDATION.ALLOWED_FREQUENCY_WEEKS.includes(rawFreq) ? rawFreq : 2;
         act(emp => refinanceAccount(emp, {
             loanIds,
             interestRate: noInterest ? 0 : money(m.rate),
             noInterest,
-            basis: m.basis,
+            basis: isPending ? 'pending' : (m.charge === 'no' ? 'balance' : m.basis),
             reason: m.reason,
             note: m.note,
             date: m.period,
@@ -554,9 +558,9 @@ export function laSave() {
             createdBy: options().by,
             ...(isInstallments ? { replacement: true, installmentCount, installmentFrequencyWeeks } : {})
         }, options()), r => isPending
-            ? `Nuevo plan en ${installmentCount} cuotas (interés pendiente mantenido)`
+            ? `Nuevo plan en ${installmentCount} cuotas para ${r.events.length} préstamo(s) (interés pendiente mantenido)`
             : isInstallments
-                ? `Refinanciado en ${installmentCount} cuotas (+${r.total.toFixed(2)})`
+                ? `Refinanciado en ${installmentCount} cuotas en ${r.events.length} préstamo(s) (+${r.total.toFixed(2)})`
                 : (m.charge === 'no' ? `${r.events.length} préstamo(s) pasan a la nómina siguiente sin interés` : `Cargo de ${r.total.toFixed(2)} en ${r.events.length} préstamo(s)`));
     } else if (m.type === 'loan') {
         const emp = selectedEmployee();

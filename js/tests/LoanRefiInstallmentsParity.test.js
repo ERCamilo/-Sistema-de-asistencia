@@ -169,4 +169,65 @@ describe('P3 Slice 2 (7C.1.8): refinanciamiento contractual en cuotas en LoanAcc
         expect(ev.replacementTerms.totalDue).toBe(6600);
         expect(ev.replacementTerms.installments).toHaveLength(3);
     });
+
+    test('bloquea count > MAX_INSTALLMENTS (52), normaliza freq inválido y evita trampa charge=no + basis=pending', () => {
+        const emp = makeEmployee();
+        const l1 = createLoan(emp, { principal: 4000, interestRate: 0, startDate: '2026-09-01', dueDate: '2026-09-20' });
+        const l2 = createLoan(emp, { principal: 2000, interestRate: 0, startDate: '2026-09-05', dueDate: '2026-09-20' });
+        state.employees = [emp];
+
+        // count = 53 (> 52) debe deshabilitar el botón y mostrar hint
+        document.body.innerHTML = renderAccountModal(emp, {
+            type: 'refi',
+            period: '2026-10-03',
+            reason: REFINANCE_REASON.AGREEMENT,
+            charge: 'yes',
+            rate: '10',
+            basis: 'balance',
+            plan: 'installments',
+            count: 53,
+            freq: 5,
+            sel: { [l1.id]: true, [l2.id]: true },
+            note: ''
+        });
+        expect(document.body.querySelector('.la-btn--refi').hasAttribute('disabled')).toBe(true);
+        expect(document.body.textContent).toContain('2 y 52 cuotas');
+        // freq inválido (5) debe normalizarse a 2 semanas
+        expect(document.body.textContent).toContain('cada 2 semanas');
+        // múltiples préstamos en cuotas aclara que son planes separados
+        expect(document.body.textContent).toContain('2 planes separados');
+
+        // { charge: 'no', basis: 'pending' } NO debe ocultar el control para salir de charge='no'
+        document.body.innerHTML = renderAccountModal(emp, {
+            type: 'refi',
+            period: '2026-10-03',
+            reason: REFINANCE_REASON.AGREEMENT,
+            charge: 'no',
+            rate: '10',
+            basis: 'pending',
+            plan: 'lump',
+            count: 2,
+            freq: 2,
+            sel: { [l1.id]: true },
+            note: ''
+        });
+        expect(document.body.textContent).toContain('¿Cobrar interés por refinanciar?');
+        // charge='no' + basis='capital' no debe mostrar encabezado 'Capital'
+        document.body.innerHTML = renderAccountModal(emp, {
+            type: 'refi',
+            period: '2026-10-03',
+            reason: REFINANCE_REASON.AGREEMENT,
+            charge: 'no',
+            rate: '10',
+            basis: 'capital',
+            plan: 'installments',
+            count: 4,
+            freq: 2,
+            sel: { [l1.id]: true },
+            note: ''
+        });
+        expect(document.body.querySelector('.la-tbl thead').textContent).toContain('Saldo');
+        expect(document.body.querySelector('.la-tbl thead').textContent).not.toContain('Capital');
+        expect(document.body.querySelector('.la-btn--refi').textContent).toBe('Crear plan en cuotas');
+    });
 });
