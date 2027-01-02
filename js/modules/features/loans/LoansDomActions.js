@@ -43,7 +43,25 @@ registerDelegatedActions('keydown', {
 if (typeof document !== 'undefined' && !globalThis.__loansRoleButtonKeyBound) {
     globalThis.__loansRoleButtonKeyBound = true;
     document.addEventListener('keydown', (event) => {
-        if (event.defaultPrevented || (event.key !== 'Enter' && event.key !== ' ')) return;
+        if (event.defaultPrevented) return;
+        const tab = event.target?.closest?.('[role="tablist"] [role="tab"]');
+        if (tab && tab.closest?.('.la, .is-portfolio, .loans-overview') && ['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) {
+            const tablist = tab.closest('[role="tablist"]');
+            const tabs = [...tablist.querySelectorAll('[role="tab"]:not([disabled])')];
+            if (tabs.length < 2) return;
+            const idx = tabs.indexOf(tab);
+            if (idx === -1) return;
+            event.preventDefault();
+            const nextIdx = event.key === 'Home' ? 0
+                : event.key === 'End' ? tabs.length - 1
+                : event.key === 'ArrowRight' ? (idx + 1) % tabs.length
+                : (idx - 1 + tabs.length) % tabs.length;
+            const next = tabs[nextIdx];
+            next.focus();
+            next.click();
+            return;
+        }
+        if (event.key !== 'Enter' && event.key !== ' ') return;
         if (event.target?.closest?.('button, a, input, select, textarea, summary, [contenteditable="true"]')) return;
         const target = event.target?.closest?.('[role="button"][tabindex="0"]');
         if (!target) return;
@@ -52,4 +70,3 @@ if (typeof document !== 'undefined' && !globalThis.__loansRoleButtonKeyBound) {
         target.click();
     });
 }
-
