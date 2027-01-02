@@ -3,7 +3,7 @@
  */
 import { state } from '../modules/core/AppState.js';
 import { LoanAccountDetail, renderAccountModal } from '../modules/features/loans/LoanAccountView.js';
-import { groupLoansByDay, PortfolioToolbar } from '../modules/features/loans/LoanPortfolioList.js';
+import { groupLoansByDay, PortfolioToolbar, PortfolioList, PortfolioSettled } from '../modules/features/loans/LoanPortfolioList.js';
 import '../modules/features/loans/LoansDomActions.js';
 import { notifyError } from '../modules/features/loans/LoanAccountController.js';
 
@@ -179,5 +179,90 @@ describe('Loans UX & A11y polish', () => {
             window.showAlert = prevAlert;
             window.showNotification = prevNotif;
         }
+    });
+});
+
+describe('Tooltips financieros de LoanPortfolioList (Endgame R1)', () => {
+    test('PortfolioSettled muestra capital e interés reales en lugar de atribuir todo al capital', () => {
+        const emp = makeEmployee({
+            loans: [{
+                id: 'loan-paid',
+                principal: 1000,
+                interestRate: 20,
+                startDate: '2026-12-01',
+                status: 'paid',
+                payments: [{ amount: 1200, date: '2026-12-15' }],
+                refinancings: []
+            }]
+        });
+        document.body.innerHTML = PortfolioSettled(
+            { total: 1, items: [{ employeeId: 'emp-1', name: 'Juan Pérez', number: '101', totalPaid: 1200, loanCount: 1 }] },
+            { open: true, employees: [emp] }
+        );
+        const title = document.querySelector('.lp-emp[title]')?.getAttribute('title') || '';
+        expect(title).toContain('Monto prestado (capital): $1,000.00');
+        expect(title).toContain('Interés: $200.00');
+        expect(title).toContain('Total a devolver/pagar: $1,200.00');
+        expect(title).toContain('Pagado: $1,200.00');
+        expect(title).toContain('Saldo: $0.00');
+    });
+
+    test('PortfolioList conserva Pagado y Saldo en el tooltip', () => {
+        const emp = makeEmployee({
+            loans: [{
+                id: 'loan-1',
+                principal: 1000,
+                interestRate: 10,
+                startDate: '2026-12-10',
+                status: 'active',
+                payments: [{ amount: 300, date: '2026-12-12' }],
+                refinancings: []
+            }]
+        });
+        document.body.innerHTML = PortfolioList(
+            [{
+                employeeId: 'emp-1',
+                name: 'Juan Pérez',
+                number: '101',
+                active: true,
+                status: 'active',
+                loanCount: 1,
+                principal: 1000,
+                totalDue: 1100,
+                totalPaid: 300,
+                totalBalance: 800
+            }],
+            { displayMode: 'grouped', employees: [emp] }
+        );
+        const title = document.querySelector('.lp-emp[title]')?.getAttribute('title') || '';
+        expect(title).toContain('Pagado: $300.00');
+        expect(title).toContain('Saldo: $800.00');
+    });
+
+    test('PortfolioList agrupado no multiplica item.principal cuando un préstamo no tiene principal propio', () => {
+        const emp = makeEmployee({
+            loans: [
+                { id: 'l1', principal: 500, interestRate: 0, startDate: '2026-12-01', status: 'active', payments: [], refinancings: [] },
+                { id: 'l2', principal: NaN, interestRate: 0, startDate: '2026-12-02', status: 'active', payments: [], refinancings: [] }
+            ]
+        });
+        document.body.innerHTML = PortfolioList(
+            [{
+                employeeId: 'emp-1',
+                name: 'Juan Pérez',
+                number: '101',
+                active: true,
+                status: 'active',
+                loanCount: 2,
+                principal: 500,
+                totalDue: 500,
+                totalPaid: 0,
+                totalBalance: 500
+            }],
+            { displayMode: 'grouped', employees: [emp] }
+        );
+        const title = document.querySelector('.lp-emp[title]')?.getAttribute('title') || '';
+        expect(title).toContain('Monto prestado (capital): $500.00');
+        expect(title).toContain('Total a devolver/pagar: $500.00');
     });
 });

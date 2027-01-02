@@ -261,7 +261,7 @@ function buildLoanCardSub({ loan, concept, status, isRefi, refiDate, excluded = 
     return out;
 }
 
-function buildLoanCardTooltip({ loans = [], loan = null, concept = '', principal = 0, interest = 0, totalDue = null, isRefi = false, refiDate = '', modified = 0, now = Date.now(), excluded = false }) {
+function buildLoanCardTooltip({ loans = [], loan = null, concept = '', principal = 0, interest = 0, totalDue = null, paid = null, balance = null, isRefi = false, refiDate = '', modified = 0, now = Date.now(), excluded = false }) {
     const lines = [];
     if (excluded) lines.push('Excluido del total porque fue refinanciado');
     const voice = loans.some(l => isVoiceLoan(l)) || isVoiceLoan(loan, concept);
@@ -283,6 +283,8 @@ function buildLoanCardTooltip({ loans = [], loan = null, concept = '', principal
     lines.push(`Monto prestado (capital): ${formatCurrency(cap)}`);
     lines.push(`Interés: ${formatCurrency(intr)}`);
     lines.push(`Total a devolver/pagar: ${formatCurrency(total)}`);
+    if (paid !== null && Number.isFinite(Number(paid))) lines.push(`Pagado: ${formatCurrency(round2(Number(paid)))}`);
+    if (balance !== null && Number.isFinite(Number(balance))) lines.push(`Saldo: ${formatCurrency(round2(Number(balance)))}`);
     if (isRefi) lines.push(`Refinanciado: ${refiDate ? dmy(refiDate) : 'Sí'}`);
     lines.push(`Última modificación: ${modLine}`);
     lines.push(`Modificaciones: ${countLoanModifications(loans.length ? loans : (loan ? [loan] : []))}`);
@@ -426,8 +428,8 @@ export function PortfolioList(items, { employees = [], filterView = 'active', di
             const loans = loansOf(item, byId, filterView);
             const d = listDates(loans);
             const loan = item.loan;
-            const totalCap = loan ? loanTotalsForDay(loan, item).principal : round2(loans.reduce((t, l) => t + loanTotalsForDay(l, item).principal, 0));
-            const totalInt = loan ? loanTotalsForDay(loan, item).interest : round2(loans.reduce((t, l) => t + loanTotalsForDay(l, item).interest, 0));
+            const totalCap = loan ? loanTotalsForDay(loan, item).principal : round2(loans.reduce((t, l) => t + loanTotalsForDay(l, null).principal, 0));
+            const totalInt = loan ? loanTotalsForDay(loan, item).interest : round2(loans.reduce((t, l) => t + loanTotalsForDay(l, null).interest, 0));
             const { sub, meta } = buildListCardSubAndMeta({
                 loans,
                 loan,
@@ -447,6 +449,8 @@ export function PortfolioList(items, { employees = [], filterView = 'active', di
                 principal: totalCap,
                 interest: totalInt,
                 totalDue: item.totalDue,
+                paid: item.totalPaid,
+                balance: item.totalBalance,
                 isRefi: d.hasRefi,
                 refiDate: d.refi,
                 modified: d.modified,
@@ -549,11 +553,15 @@ export function PortfolioSettled(list, { open = false, employees = [], now = Dat
                 now,
                 settled: true
             });
+            const settledCap = loans.length ? round2(loans.reduce((t, l) => t + loanTotalsForDay(l, null).principal, 0)) : round2(safeNum(emp.totalPaid));
+            const settledInt = loans.length ? round2(loans.reduce((t, l) => t + loanTotalsForDay(l, null).interest, 0)) : 0;
             const tip = buildLoanCardTooltip({
                 loans,
-                principal: emp.totalPaid,
-                interest: 0,
+                principal: settledCap,
+                interest: settledInt,
                 totalDue: emp.totalPaid,
+                paid: emp.totalPaid,
+                balance: 0,
                 isRefi: d.hasRefi,
                 refiDate: d.refi,
                 modified: d.modified,
