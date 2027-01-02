@@ -613,21 +613,35 @@ const safePositiveNum = (value) => {
 function RefiModal(emp, m, { periods, today, summary }) {
     const numbers = getLoanNumbers(emp.loans || []);
     const next = followingPayPeriod(periods, m.period);
-    const refiRate = safePositiveNum(m.rate);
+    const isPending = m.basis === 'pending';
+    const isInstallments = isPending || m.plan === 'installments';
+    const noInterest = isPending || m.charge === 'no';
+    const refiRate = noInterest ? 0 : safePositiveNum(m.rate);
+    const rawCount = Number(m.count);
+    const refiCount = Number.isFinite(rawCount) ? Math.max(2, Math.round(rawCount)) : 2;
+    const rawFreq = Number(m.freq);
+    const refiFreq = Number.isFinite(rawFreq) && rawFreq > 0 ? rawFreq : 2;
     const rows = summary.loans.map(x => {
         const on = !!m.sel?.[x.loan.id];
         const base = m.basis === 'capital' ? x.capital : x.balance;
-        return { x, on, base, charge: on && m.charge !== 'no' ? round2(base * refiRate / 100) : 0 };
+        return { x, on, base, charge: on && !noInterest ? round2(base * refiRate / 100) : 0 };
     });
     const total = round2(rows.reduce((t, r) => t + r.charge, 0));
     const count = rows.filter(r => r.on).length;
     const selectedRows = rows.filter(r => r.on);
     const selectedUpcomings = selectedRows.map(r => getEmployeeUpcomingDeductions({ loans: [r.x.loan] }));
     const selectedExisting = round2(selectedUpcomings.reduce((t, v) => t + v, 0));
-    const selectedDeduction = round2(selectedRows.reduce((t, r, i) => t + selectedUpcomings[i] + r.charge, 0));
+    const selectedNewBalance = round2(selectedRows.reduce((t, r) => t + r.x.balance + r.charge, 0));
+    const selectedDeduction = isInstallments
+        ? round2(selectedNewBalance / refiCount)
+        : round2(selectedRows.reduce((t, r, i) => t + selectedUpcomings[i] + r.charge, 0));
     const allExisting = getEmployeeUpcomingDeductions(emp);
-    const otherExisting = round2(Math.max(0, allExisting - selectedExisting));
-    const refiWeeks = getCalendarPeriodWeeks(state);
+    const rawOtherExisting = round2(Math.max(0, allExisting - selectedExisting));
+    const calendarWeeks = getCalendarPeriodWeeks(state);
+    const refiWeeks = isInstallments ? refiFreq : calendarWeeks;
+    const otherExisting = calendarWeeks > 0 && refiWeeks !== calendarWeeks
+        ? round2(rawOtherExisting * (refiWeeks / calendarWeeks))
+        : rawOtherExisting;
     const refiSalary = getEmployeePeriodSalary(emp, refiWeeks, state);
     const refiCapacity = calculateRepaymentCapacity({
         installmentAmount: selectedDeduction,
@@ -637,28 +651,39 @@ function RefiModal(emp, m, { periods, today, summary }) {
         stateObj: state
     });
     const recent = periods.filter(p => p.payDate <= today).slice(-3);
-    const noInterest = m.charge === 'no';
     const ok = m.reason && count > 0 && (noInterest || refiRate > 0) && (m.reason !== REFINANCE_REASON.OTHER || String(m.note || '').trim().length >= 3);
     const refiHint = !m.reason ? 'Elige un motivo.'
         : count === 0 ? 'Marca al menos un préstamo.'
         : !noInterest && !(refiRate > 0) ? 'Indica un interés mayor a 0 %.'
         : m.reason === REFINANCE_REASON.OTHER && String(m.note || '').trim().length < 3 ? 'Escribe una nota (mín. 3 letras).' : '';
-    return `${head('refi', m.only ? `Refinanciar el préstamo #${numbers.get(m.only)}` : 'Refinanciar lo vencido', 'interés sobre lo que no se cobró')}
+    return `${head('refi', m.only ? `Refinanciar el préstamo #${numbers.get(m.only)}` : 'Refinanciar lo vencido', isInstallments ? 'nuevo plan en cuotas' : 'interés sobre lo que no se cobró')}
     <div class="la-md__b">
         <div class="la-row4">${recent.length ? select('period', m.period, 'Nómina que no alcanzó', periodOptions(recent)) : dateInput('period', m.period, 'Nómina que no alcanzó (día de pago)')}
             ${select('reason', m.reason, 'Motivo *', [{ value: '', label: 'Elige…' }, ...Object.entries(REFINANCE_REASON_LABEL).map(([value, label]) => ({ value, label }))])}
             ${noInterest ? '' : numInput('rate', m.rate, { label: 'Interés %' })}
-            ${noInterest ? '' : select('basis', m.basis, 'Sobre', [{ value: 'balance', label: 'Saldo (con el interés pendiente)' }, { value: 'capital', label: 'Solo capital' }])}</div>
-        <div class="la-fl"><span>¿Cobrar interés por refinanciar?</span>${seg('charge', m.charge || 'yes', [{ value: 'yes', label: 'Sí' }, { value: 'no', label: 'No, solo aplazar' }])}</div>
+            ${m.charge === 'no' ? '' : select('basis', m.basis, 'Sobre', [
+                { value: 'balance', label: 'Saldo (con el interés pendiente)' },
+                { value: 'capital', label: 'Solo capital' },
+                { value: 'pending', label: 'Dejarlo pendiente (cuotas, sin interés nuevo)' }
+            ])}</div>
+        <div class="la-row3">
+            <div class="la-fl"><span>Cómo se cobra</span>${isPending
+                ? '<span class="la-line">Cuotas (interés pendiente)</span>'
+                : seg('plan', isInstallments ? 'installments' : 'lump', [{ value: 'lump', label: 'Pago único' }, { value: 'installments', label: 'Cuotas' }])}</div>
+            ${isInstallments ? numInput('count', m.count, { label: 'Cuotas' }) : '<span></span>'}
+            ${isInstallments ? select('freq', refiFreq, 'Cada', [1, 2, 3, 4].map(w => ({ value: w, label: `${w} semana${w === 1 ? '' : 's'}` }))) : '<span></span>'}
+        </div>
+        ${isInstallments && count > 0 ? `<div class="la-line">${refiCount} cuotas de <b>${M(selectedDeduction)}</b> cada ${refiFreq} semana${refiFreq === 1 ? '' : 's'}</div>` : ''}
+        ${isPending ? '' : `<div class="la-fl"><span>¿Cobrar interés por refinanciar?</span>${seg('charge', m.charge || 'yes', [{ value: 'yes', label: 'Sí' }, { value: 'no', label: 'No, solo aplazar' }])}</div>`}
         <div class="la-tbl"><table><thead><tr><th>${m.only ? 'Solo este préstamo' : 'Incluidos · todo lo vencido'}</th><th>Cobro</th><th>${m.basis === 'capital' ? 'Capital' : 'Saldo'}</th><th>Cargo</th><th>Interés pend.</th></tr></thead><tbody>
             ${rows.map(r => `<tr><td><label class="la-check"><input type="checkbox" ${r.on ? 'checked' : ''} ${m.only ? 'disabled' : ''} data-ui-change="laToggleSel" data-ui-arg="${escapeAttr(r.x.loan.id)}"><b>#${r.x.number}</b> ${dm(r.x.loan.startDate)}</label></td><td>${r.x.dueDate ? dm(r.x.dueDate) : '—'}</td><td>${M(r.base, 0)}</td><td class="la-t-refi">${r.on ? '+' + M(r.charge, 0) : '—'}</td><td>${r.on ? `<span class="la-t-faint">${M(r.x.interest, 0)}</span> → <b class="la-t-int">${M(r.x.interest + r.charge, 0)}</b>` : `<span class="la-t-faint">${M(r.x.interest, 0)}</span>`}</td></tr>`).join('')}
             <tr class="la-tot"><td>${count} préstamo${count === 1 ? '' : 's'}</td><td></td><td>${M(rows.filter(r => r.on).reduce((t, r) => t + r.base, 0), 0)}</td><td class="la-t-refi">+${M(total)}</td><td></td></tr>
         </tbody></table></div>
-        <div class="la-line">Pasan a cobrarse en la nómina ${next ? `del <b>${dm(next.payDate)}</b> (${escapeHTML(next.short)})` : 'siguiente'}.</div>
+        <div class="la-line">${isInstallments ? 'Se reemplaza el plan con cuotas desde' : 'Pasan a cobrarse en'} la nómina ${next ? `del <b>${dm(next.payDate)}</b> (${escapeHTML(next.short)})` : 'siguiente'}.</div>
         ${renderCapacityMeter(refiCapacity, { itemLabel: 'seleccionado' })}
         ${textInput('note', m.note, m.reason === REFINANCE_REASON.OTHER ? 'Nota (obligatoria con «otro motivo»)' : 'Nota (opcional)', 'Ej.: se descontó la mitad por días no trabajados')}
     </div>
-    ${footer(`Cargo <b class="la-t-refi">${M(total)}</b> · queda <b>${M(summary.balance + total)}</b>`, 'Generar cargo', 'refi', ok, refiHint)}`;
+    ${footer(`Cargo <b class="la-t-refi">${M(total)}</b> · queda <b>${M(summary.balance + total)}</b>`, isPending ? 'Crear plan en cuotas' : 'Generar cargo', 'refi', ok, refiHint)}`;
 }
 
 function NewLoanModal(emp, m, { periods, today, summary }) {

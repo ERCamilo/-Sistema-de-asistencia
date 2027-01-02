@@ -1,6 +1,16 @@
 {
-  "version": "1.7.295",
+  "version": "1.7.296",
   "changelog": [
+    {
+      "version": "1.7.296",
+      "date": "2027-01-02",
+      "title": "Refinanciamiento contractual en cuotas en Préstamos (Run 7 P3)",
+      "items": [
+        "Permite refinanciar desde la cuenta en modo «Pago único» o «Cuotas» (cantidad y frecuencia en semanas), guardando el plan de reemplazo contractual igual que la vista clásica.",
+        "Agrega la opción «Dejarlo pendiente (cuotas, sin interés nuevo)» que conserva el interés acumulado sin cobrar recargo adicional.",
+        "Actualiza el medidor de capacidad de pago en la ventana de refinanciamiento para mostrar la cuota real del nuevo plan antes de guardar."
+      ]
+    },
     {
       "version": "1.7.295",
       "date": "2027-01-02",
@@ -904,18 +914,6 @@
         "Volver a consultar una tarjeta comprueba su disponibilidad actual después de un conflicto.",
         "Los avisos distinguen una tarjeta ocupada de un empleado que ya tiene otra tarjeta y orientan cómo continuar.",
         "El editor conserva completos los nombres con comillas y muestra literalmente las notas del empleado."
-      ]
-    },
-    {
-      "version": "1.7.127",
-      "date": "2026-11-05",
-      "title": "Ajustes de Multiobra sin cambios perdidos",
-      "items": [
-        "Dos incrementos rápidos de horas se acumulan correctamente y se conservan las ediciones de fechas distintas.",
-        "Las respuestas atrasadas no reemplazan las horas confirmadas ni se guarda configuración inicial de una cuenta anterior.",
-        "Añadir o quitar feriados conserva los demás feriados y los ajustes recientes de jornada, período de pago y factor de horas extra.",
-        "Guardar opciones predeterminadas de nómina no revierte horas ni feriados ya confirmados.",
-        "Mantiene el archivo de incidencias, los cierres históricos protegidos, la pausa y las confirmaciones visuales de obras."
       ]
     }
   ]

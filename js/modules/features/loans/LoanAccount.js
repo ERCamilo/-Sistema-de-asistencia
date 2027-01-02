@@ -344,7 +344,14 @@ export function refinanceAccount(emp, params = {}, options = {}) {
     if (params.reason === REFINANCE_REASON.OTHER && !hasText(params.note)) throw new Error('Con «otro motivo» la nota es obligatoria');
     if (!ISO_DAY.test(String(params.date || ''))) throw new Error('Indica la nómina que no alcanzó (día de pago)');
     if (params.nextDueDate && !ISO_DAY.test(String(params.nextDueDate))) throw new Error('La nueva nómina de cobro debe ser una fecha');
-    const basis = params.basis === 'capital' ? REFINANCE_BASES.CAPITAL : REFINANCE_BASES.BALANCE;
+    const basis = params.basis === 'pending'
+        ? REFINANCE_BASES.PENDING
+        : params.basis === 'capital'
+            ? REFINANCE_BASES.CAPITAL
+            : REFINANCE_BASES.BALANCE;
+    const isPending = basis === REFINANCE_BASES.PENDING;
+    const noInterest = isPending || params.noInterest === true;
+    const hasReplacement = params.replacement === true && params.installmentCount != null && Number(params.installmentCount) > 0;
     const summary = getAccountSummary(emp, options);
     const ids = Array.isArray(params.loanIds) ? new Set(params.loanIds.map(String)) : null;
     const targets = summary.loans.filter(item => ids
@@ -354,8 +361,8 @@ export function refinanceAccount(emp, params = {}, options = {}) {
     const origin = params.origin || (ids && ids.size === 1 ? MOVEMENT_ORIGIN.DIRECT : MOVEMENT_ORIGIN.ACCOUNT);
     const txId = genId('ACCT');
     const events = withRollback(emp, () => targets.map(item => refinanceLoan(emp, item.loan.id, {
-        interestRate: params.noInterest === true ? 0 : Number(params.interestRate),
-        noInterest: params.noInterest === true,
+        interestRate: noInterest ? 0 : Number(params.interestRate),
+        noInterest,
         basis,
         date: params.date,
         note: params.note || '',
@@ -365,7 +372,12 @@ export function refinanceAccount(emp, params = {}, options = {}) {
         reason: params.reason,
         payrollPeriodStart: params.payrollPeriodStart,
         payrollPeriodEnd: params.payrollPeriodEnd,
-        nextDueDate: params.nextDueDate
+        nextDueDate: params.nextDueDate,
+        ...(hasReplacement ? {
+            replacement: true,
+            installmentCount: Number(params.installmentCount),
+            installmentFrequencyWeeks: Number(params.installmentFrequencyWeeks || 2)
+        } : {})
     }, options)));
     return { accountTxId: txId, events, total: round2(events.reduce((t, e) => t + Number(e.interestAmount || 0), 0)) };
 }
