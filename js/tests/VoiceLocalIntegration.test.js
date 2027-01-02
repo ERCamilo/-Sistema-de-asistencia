@@ -87,3 +87,26 @@ test.each([['gemini',true,false],['local',false,false],['local',true,true]])('li
     expect(typeof callbacks.onLiveStatus==='function').toBe(expected);
     expect(global.fetch).not.toHaveBeenCalled();expect(token).not.toHaveBeenCalled();
 });
+
+test('spoken date and amount survive local processing and employee selection in an editable loan',async()=>{
+    setVoiceEngine(uid,'local');
+    ui.adapter.getEmployees=()=>[{id:'e',name:'Jean-Luc',number:'1'}];
+    ui.adapter.processLocalVoice.mockImplementation(async record=>interpretLocalVoice('Préstamo Jean-Luc cinco mil quinientos pesos el primero de diciembre',record.requestId,record.context));
+    await store.put(sample(localId,{voiceEngine:'local'}));ui.record=await store.get(uid,localId);
+    await ui.process();await ui.routeResult();
+    expect(ui.record.draft).toMatchObject({principal:5500,startDate:'2026-12-01'});
+    expect(ui.record.selectedEmployeeId).toBeFalsy();
+    await ui.selectEmployee(ui.adapter.getEmployees()[0]);
+    expect(ui.record.draft).toMatchObject({principal:5500,startDate:'2026-12-01'});
+    expect(ui.adapter.onLoan).not.toHaveBeenCalled();
+    expect(global.fetch).not.toHaveBeenCalled();
+});
+test('invalid dictated date does not open an alternative action or create a financial draft',async()=>{
+    setVoiceEngine(uid,'local');
+    ui.adapter.processLocalVoice.mockImplementation(async record=>interpretLocalVoice('Préstamo Ana 250 pesos el 31 de febrero',record.requestId,record.context));
+    await store.put(sample(localId,{voiceEngine:'local'}));ui.record=await store.get(uid,localId);
+    await ui.process();await ui.routeResult();
+    expect(ui.record.result.intent).toBe('desconocida');expect(ui.record.draft).toBeNull();expect(ui.view).toBe('audio');
+    await expect(ui.chooseIntent('crear_prestamo')).rejects.toThrow('Aclara');
+    expect(ui.adapter.onLoan).not.toHaveBeenCalled();expect(global.fetch).not.toHaveBeenCalled();
+});

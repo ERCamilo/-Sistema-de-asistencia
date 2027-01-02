@@ -434,7 +434,10 @@ export class VoiceMvpUI {
     async chooseIntent(intent) {
         this.guard();
         if (!['crear_nota', 'registrar_abono', 'crear_prestamo', 'registrar_gasto_caja_chica', 'buscar_empleado'].includes(intent)) throw Error('Selecciona una acción disponible.');
-        if (voiceHardBlocked(this.record.result)) throw Error('La instrucción contiene una negación o varias operaciones. Aclárala antes de registrar.');
+        if (voiceHardBlocked(this.record.result)) {
+            if (this.record.result?.issues?.some(x => x.code === 'LOCAL_INVALID_DATE')) throw Error('Aclara la fecha indicada antes de registrar; no es válida.');
+            throw Error('La instrucción contiene una negación o varias operaciones. Aclárala antes de registrar.');
+        }
         if (this.record.completedAction || this.record.completedLoanId || this.record.completedCashId || this.record.cashDraft?.pendingMovement) throw Error('Esta grabación ya tiene un registro confirmado o pendiente.');
         const facts = voiceFacts(this.record.result);
         if (intent === 'registrar_gasto_caja_chica' && this.record.draft) {
@@ -442,7 +445,7 @@ export class VoiceMvpUI {
             else this.record.cashTransfer = { amount: this.record.draft.principal, note: this.record.draft.concept === [facts.concept, facts.note].filter(Boolean).join(' · ') ? facts.note : this.record.draft.concept || facts.note };
         }
         if (intent === 'crear_prestamo') {
-            this.record.draft ||= completeVoiceLoanDraft({ principal: facts.amount, concept: [facts.concept, facts.note].filter(Boolean).join(' · ') }, this.adapter.getLoanDefaults?.(this.selected()));
+            this.record.draft ||= completeVoiceLoanDraft({ principal: facts.amount, ...(isLocalVoiceRecord(this.record)&&facts.date?{startDate:facts.date}:{}), concept: [facts.concept, facts.note].filter(Boolean).join(' · ') }, this.adapter.getLoanDefaults?.(this.selected()));
             if (this.record.cashDraft) {
                 this.record.draft.principal = this.record.cashDraft.amount;
                 if (!this.record.visitedLoan) this.record.draft.concept = [this.record.cashDraft.concept, this.record.cashDraft.note].filter(Boolean).join(' · ');
@@ -500,7 +503,7 @@ export class VoiceMvpUI {
             this.record.employeeSelection = 'automatic';
             this.applyInitialRate(match.employee); await this.save();
         }
-        if (this.effectiveResult()?.intent === 'crear_prestamo') { this.record.draft ||= completeVoiceLoanDraft({ principal: voiceFacts(this.record.result).amount, concept: voiceFacts(this.record.result).note || voiceFacts(this.record.result).concept }, this.adapter.getLoanDefaults?.(this.selected())); this.record.visitedLoan = true; this.view = 'loan'; return; }
+        if (this.effectiveResult()?.intent === 'crear_prestamo') { this.record.draft ||= completeVoiceLoanDraft({ principal: voiceFacts(this.record.result).amount, ...(isLocalVoiceRecord(this.record)&&voiceFacts(this.record.result).date?{startDate:voiceFacts(this.record.result).date}:{}), concept: voiceFacts(this.record.result).note || voiceFacts(this.record.result).concept }, this.adapter.getLoanDefaults?.(this.selected())); this.record.visitedLoan = true; this.view = 'loan'; return; }
         if (isVoiceFormIntent(this.effectiveResult()?.intent)) { await this.openActionForm(); return; }
         if ((this.record.result.needsReview || this.record.result.issues.length) && !this.record.reviewed) { this.view = 'employees'; return; }
         const action = this.effectiveResult()?.intent === 'abrir_prestamos' ? 'loans' : this.effectiveResult()?.intent === 'abrir_asistencia' || this.effectiveResult()?.intent === 'buscar_empleado' ? 'attendance' : 'profile';
@@ -596,7 +599,7 @@ export class VoiceMvpUI {
     applyResult(result, record = this.record) {
         record.actionDrafts = null; record.cashDraft = null; record.cashTransfer = null; record.manualIntent = null; record.visitedLoan = result.intent === 'crear_prestamo';
         record.result = result; const facts = voiceFacts(result); record.mention = { spokenName: facts.spokenName, spokenNumber: facts.spokenNumber }; record.transcript = result.transcript;
-        record.draft = result.loan || facts.amount != null ? completeVoiceLoanDraft({ ...result.loan, principal: result.loan?.principal ?? facts.amount, concept: result.loan?.concept ?? [facts.concept, facts.note].filter(Boolean).join(' · ') }, this.adapter.getLoanDefaults?.(null)) : null;
+        record.draft = result.loan || facts.amount != null ? completeVoiceLoanDraft({ ...result.loan, principal: result.loan?.principal ?? facts.amount, ...(isLocalVoiceRecord(record)&&result.intent==='crear_prestamo'&&facts.date?{startDate:facts.date}:{}), concept: result.loan?.concept ?? [facts.concept, facts.note].filter(Boolean).join(' · ') }, this.adapter.getLoanDefaults?.(null)) : null;
         record.rateDefault = result.loan?.interestRate == null;
         record.loanDefaultsVersion = 1;
         record.employeeDefaultsApplied = false; record.selectedEmployeeId = null; record.reviewed = false; record.dirty = false; record.pendingResult = null; record.rememberName = false;

@@ -578,6 +578,7 @@ self.SW_PRECACHE_MANIFEST = [
     "./js/modules/utils/RelativeTime.js",
     "./js/modules/utils/SWVersion.js",
     "./js/modules/utils/Sanitize.js",
+    "./js/modules/utils/SpanishText.js",
     "./js/modules/utils/UndoManager.js",
     "./js/modules/utils/WebWorkerPool.js",
     "./js/p2p/MiniEmployeeProposal.js",

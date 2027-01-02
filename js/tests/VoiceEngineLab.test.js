@@ -83,3 +83,11 @@ test('manual transcript correction produces an isolated JSON, without recording 
     expect(lab.typedResult).toBeNull();expect(lab.dialog.querySelector('[data-lab-typed-result]').textContent).toBe('');
     lab.close();expect(lab.typedResult).toBeNull();
 });
+test('lab displays the normalized date and keeps the ISO date in the JSON',async()=>{
+ const {remote,adapter}=fixture();
+ lab.dialog.querySelector('[data-lab-text]').value='Préstamo Ana cinco mil quinientos pesos el primero de diciembre de 2026';
+ await lab.perform('interpret');
+ expect(lab.typedResult.result.extracted).toMatchObject({amount:5500,date:'2026-12-01'});
+ expect(lab.dialog.querySelector('[data-lab-typed-result]').textContent).toContain('01/12/2026');
+ expect(remote).not.toHaveBeenCalled();expect(adapter.onLoan).not.toHaveBeenCalled();
+});

@@ -1,69 +1,17 @@
 import { readVoiceResponse } from './VoiceCore.js';
 
-const clean = text => String(text || '').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/\s+/g,' ').trim();
-const units = {un:1,uno:1,una:1,dos:2,tres:3,cuatro:4,cinco:5,seis:6,siete:7,ocho:8,nueve:9};
-const small = {cero:0,...units,diez:10,once:11,doce:12,trece:13,catorce:14,quince:15,dieciseis:16,diecisiete:17,dieciocho:18,diecinueve:19,veinte:20,veintiun:21,veintiuno:21,veintiuna:21,veintidos:22,veintitres:23,veinticuatro:24,veinticinco:25,veintiseis:26,veintisiete:27,veintiocho:28,veintinueve:29};
-const tens = {treinta:30,cuarenta:40,cincuenta:50,sesenta:60,setenta:70,ochenta:80,noventa:90};
-const hundreds = {cien:100,ciento:100,doscientos:200,doscientas:200,trescientos:300,trescientas:300,cuatrocientos:400,cuatrocientas:400,quinientos:500,quinientas:500,seiscientos:600,seiscientas:600,setecientos:700,setecientas:700,ochocientos:800,ochocientas:800,novecientos:900,novecientas:900};
-const own = (obj,k) => Object.hasOwn(obj,k);
-function under100(tokens) {
-    if (tokens.length === 1 && own(small,tokens[0])) return small[tokens[0]];
-    if (tokens.length === 1 && own(tens,tokens[0])) return tens[tokens[0]];
-    if (tokens.length === 3 && own(tens,tokens[0]) && tokens[1] === 'y' && own(units,tokens[2])) return tens[tokens[0]]+units[tokens[2]];
-    return null;
-}
-function under1000(tokens) {
-    if (!tokens.length) return null;
-    if (own(hundreds,tokens[0])) {
-        if (tokens.length === 1) return hundreds[tokens[0]];
-        if (tokens[0] === 'cien') return null;
-        const tail=under100(tokens.slice(1)); return tail > 0 ? hundreds[tokens[0]]+tail : null;
-    }
-    return under100(tokens);
-}
-function integerWords(tokens) {
-    if (!tokens.length) return null;
-    const million=tokens.findIndex(t=>t==='millon'||t==='millones');
-    if (million>=0) {
-        const lead=under1000(tokens.slice(0,million));
-        if (!(lead>0) || (tokens[million]==='millon')!==(lead===1)) return null;
-        const after=tokens.slice(million+1);
-        if (after.some(t=>t==='millon'||t==='millones')) return null;
-        const rest=after.length ? integerWords(after) : 0;
-        return rest===null || rest>=1000000 ? null : lead*1000000+rest;
-    }
-    const thousand=tokens.indexOf('mil');
-    if (thousand>=0) {
-        if (tokens.slice(thousand+1).includes('mil')) return null;
-        const lead=thousand===0?1:under1000(tokens.slice(0,thousand));
-        const rest=tokens.length===thousand+1?0:under1000(tokens.slice(thousand+1));
-        return lead>0 && rest!==null ? lead*1000+rest : null;
-    }
-    return under1000(tokens);
-}
-export function parseVoiceMoney(text) {
-    let value=clean(text).replace(/^rd\s*\$\s*|^\$\s*/,'').trim();
-    const cents=value.match(/^(.*?)\s+(?:pesos(?: dominicanos)?\s+)?(?:con|y)\s+(.+?)\s+centavos$/);
-    if(cents) {
-        const base=parseVoiceMoney(cents[1]); const tail=integerWords(cents[2].split(' ')) ?? (/^\d{1,2}$/.test(cents[2])?Number(cents[2]):null);
-        return base!==null && Number.isInteger(base) && tail!==null && tail>=0 && tail<100 ? base+tail/100:null;
-    }
-    value=value.replace(/\s+pesos(?: dominicanos)?$/,'').trim();
-    let amount=null;
-    if (/^\d{1,9}(?:[.,]\d{1,2})?$/.test(value)) amount=Number(value.replace(',','.'));
-    else if (/^\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?$/.test(value)) amount=Number(value.replace(/,/g,''));
-    else if (/^[a-z ]+$/.test(value)) amount=integerWords(value.split(' '));
-    return Number.isFinite(amount) && amount>0 && amount<=999999999.99 ? amount:null;
-}
-const actionWords=/\b(?:crea|crear|creale|registra|registrar|registrale|coloca|colocar|colocale|pon|ponle|agrega|agregar|agregale|busca|buscar|buscame|busqueme|abre|abrir|abreme|anota|anotar|anotale|haz|hacer|hazle|dale|presta|prestale|prestarle|abona|abonale|abonarle|localiza|encuentra|encuentrame|muestra|muestrame)\b/;
+import { normalizeSpanishText as clean, parseSpanishInteger, parseVoiceMoney, splitSpanishDateSuffix } from '../../utils/SpanishText.js';
+export { parseVoiceMoney } from '../../utils/SpanishText.js';
+
+const actionWords=/\b(?:crea|crear|creale|registra|registrar|registrale|coloca|colocar|colocale|pon|ponle|agrega|agregar|agregale|busca|buscar|buscame|busqueme|abre|abrir|abreme|anota|anotar|anotale|haz|hacer|hazle|dale|presta|prestale|prestarle|abona|abonale|abonarle|localiza|localizame|encuentra|encuentrame|muestra|muestrame|anade|agrega|aplica)\b/;
 const negate=/\b(?:no|nunca|jamas|cancelar|cancela|evita|evitar)\b/;
 const bodyName = input => {
     const n=clean(input).replace(/^(?:al?\s+)?(?:el\s+)?(?:empleado\s+)?(?:llamad[oa]\s+)?/,'').trim();
     const number=n.match(/^(?:numero\s+|no\.\s*|#\s*)?(\d{1,12})$/);
     if(number) return {spokenName:null,spokenNumber:number[1]};
     const spoken=n.match(/^numero\s+([a-z ]+)$/);
-    if(spoken){const value=integerWords(spoken[1].split(' '));if(Number.isSafeInteger(value)&&value>0)return {spokenName:null,spokenNumber:String(value)};}
-    if(!/^[\p{L}]+(?:[ -][\p{L}]+){0,7}$/u.test(n) || actionWords.test(n) || negate.test(n) || /\b(?:y|o|con|sin|por|al|para|pesos|prestamo|abono|cuota|cuotas|interes|intereses|tasa|plazo|ciento|aproximadamente|aproximado|aproximada|casi|quizas|tal vez|pico|como|menos|mas|maximo|minimo|negativo|negativa|entre|hasta|sobre|cerca|efectivo|transferencia|nomina|gasto|nota|ayer|hoy|manana|mil|millones?)\b/.test(n) || /\b(?:de|del|la|las|los|el)$/.test(n) || n.split(' ').some(t=>own(small,t)||own(tens,t)||own(hundreds,t))) return null;
+    if(spoken){const value=parseSpanishInteger(spoken[1]);if(Number.isSafeInteger(value)&&value>0)return {spokenName:null,spokenNumber:String(value)};}
+    if(!/^[\p{L}]+(?:[ ’'\-][\p{L}]+){0,7}$/u.test(n) || actionWords.test(n) || negate.test(n) || /(?:^| )(?:y|o|con|sin|por|al|para|peso|pesos|numero|prestamo|abono|cuota|cuotas|interes|intereses|tasa|plazo|ciento|aproximadamente|aproximado|aproximada|casi|quizas|tal vez|pico|como|menos|mas|maximo|minimo|negativo|negativa|entre|hasta|sobre|cerca|efectivo|transferencia|nomina|gasto|nota|ayer|hoy|manana|mil|millones?)(?= |$)/.test(n) || /\b(?:de|del|la|las|los|el)$/.test(n) || n.split(' ').some(t=>parseSpanishInteger(t)!==null)) return null;
     return {spokenName:n,spokenNumber:null};
 };
 const emptyEmployee=()=>({spokenName:null,spokenNumber:null});
@@ -83,10 +31,10 @@ function moneyEmployee(body) {
         if(compact&&employee.spokenNumber&&!/^(?:a(?:l)?\s+|para\s+)?(?:el\s+)?(?:(?:empleado\s+)?numero\s+|#\s*)/u.test(employeeText))return;
         if(!candidates.some(v=>v.amount===amount&&v.employee.spokenName===employee.spokenName&&v.employee.spokenNumber===employee.spokenNumber))candidates.push({amount,employee});
     };
-    const m=body.match(/^(?:de\s+)?(.+?)\s+(?:a|al|para)\s+(.+)$/);
-    if(m)add(m[1],m[2]);
-    const n=body.match(/^(?:a|al|para)\s+(.+)\s+(?:de|por)\s+(.+)$/);
-    if(n)add(n[2],n[1]);
+    const forward=body.replace(/^de\s+/,'');
+    for(const m of forward.matchAll(/\s+(?:a|al|para)\s+/g))add(forward.slice(0,m.index),forward.slice(m.index+m[0].length));
+    const reverse=body.match(/^(?:a|al|para)\s+(.+)$/);
+    if(reverse)for(const m of reverse[1].matchAll(/\s+(?:de|por)\s+/g))add(reverse[1].slice(m.index+m[0].length),reverse[1].slice(0,m.index));
     if(candidates.length)return candidates.length===1?candidates[0]:null;
     const compact=body.replace(/^(?:de\s+|a\s+|al\s+|para\s+)/,'').trim();
     // Delimited employee then amount (or the reverse), without connectors:
@@ -107,6 +55,12 @@ function canonicalCommand(text) {
     command=command.replace(/[,\s]+por favor$/,'').trim();
     // Keep decimal commas; pause commas merely separate spoken clauses.
     command=command.replace(/,\s+/g,' ');
+    // Explicit paraphrases only; the ordinary amount/name validation still applies.
+    command=command.replace(/^(?:puedes\s+)?(?:muestrame|mostrarme|muestra|mostrar)\s+la\s+ficha\s+de\s+/,'busca a ');
+    command=command.replace(/^localizame\s+/,'busca ');
+    command=command.replace(/^(?:a|al|para)\s+(.+?)\s+(?:dale|creale|registrale|ponle)\s+(?:un\s+)?(?:nuevo\s+)?prestamo\s+(?:de|por)\s+(.+)$/,'prestamo a $1 por $2');
+    command=command.replace(/^recibi de (.+?) un abono de (.+?)[;,]?\s+registralo$/,'abono a $1 de $2');
+    command=command.replace(/^aplica\s+(.+?)\s+como abono al prestamo de\s+(.+)$/,'abono de $1 a $2');
     command=command.replace(/^(?:prestale|prestarle|presta)\s+/,'prestamo ').replace(/^(?:abonale|abonarle|abona)\s+/,'abono ');
     command=command.replace(/^(?:creale|registrale|colocale|ponle|pon|agregale|hazle|dale|anotale)\s+/,'registra ');
     command=command.replace(/^(?:buscame|busqueme|encuentrame)\s+/,'busca ').replace(/^abreme\s+/,'abre ').replace(/^muestrame\s+/,'muestra ');
@@ -115,41 +69,84 @@ function canonicalCommand(text) {
     if(reordered)command=reordered[1]+' '+reordered[3]+' a '+reordered[2]+' de '+reordered[4];
     return command;
 }
-export function interpretLocalVoice(transcript, requestId) {
+const followingAction=/\b(?:y(?: luego| despues| tambien)?|ademas|tambien|despues)\s+(?:(?:un|una)\s+)?(?:prestamo|abono|nota|gasto|busca|buscar|crear|crea|registra|registrar|pon|ponle|marca|marcar|anota|dale|prestale|abonale|abre|deja|dejale|escribe|escribele|localiza|encuentra)\b/;
+const secondSentence=/(?:[;,!?]|\.(?!\d))\s*(?:(?:un|una)\s+)?(?:prestamo|abono|nota|gasto|busca|buscar|crea|registra|pon|marca|anota|abre|deja|dejale|escribe|escribele|localiza|encuentra)\b/;
+function multipleActions(raw){
+    return followingAction.test(raw)||secondSentence.test(raw)||actionWords.test(raw.replace(actionWords,''))||/\b(?:y luego|ademas|tambien|despues)\b/.test(raw);
+}
+const blockedDate=text=>unknown(text,'La fecha indicada no es válida, es ambigua o no corresponde a la operación. Repite la orden con una fecha exacta.','LOCAL_INVALID_DATE');
+const blockedMultiple=text=>unknown(text,'Se detectaron varias instrucciones. Dicta una operación por vez.','MULTIPLE_ACTIONS');
+function datedResult(result, dateInfo){
+    if(dateInfo.assumedYear)result.issues.push(issue('LOCAL_DATE_ASSUMED_YEAR','Se propuso el año de la fecha más reciente. Comprueba la fecha antes de confirmar.','date'));
+    return result;
+}
+function removePaymentChannel(body){
+    const channels=[[/[,\s]+(?:en efectivo|efectivo)$/,'cash'],[/[,\s]+(?:por transferencia|en transferencia)$/,'transfer'],[/[,\s]+(?:por nomina|en nomina)$/,'payroll']];
+    for(const [pattern,channel] of channels)if(pattern.test(body))return {body:body.replace(pattern,'').trim(),channel};
+    return {body,channel:null};
+}
+export function interpretLocalVoice(transcript, requestId, context = {}) {
     const text=String(transcript||'').slice(0,16000).trim();
-    const raw=canonicalCommand(text);
+    const raw=canonicalCommand(text),referenceDate=context?.localDate;
     let result;
-    // An explicit note delimiter permits a negation inside the dictated content,
-    // but never multiple interpreted commands before that delimiter.
-    const note=raw.match(new RegExp('^'+verb+'\\s+(?:una?\\s+)?nota\\s+(?:a|al|para|de)\\s+(.+?)(?:\\s*:\\s*|\\s+que diga\\s+)(.+)$'));
-    if(note && !negate.test(note[1]) && !actionWords.test(note[1])) {
-        const employee=bodyName(note[1]); if(employee) {
-            const contents=text.match(/\bnota\s+(?:a|al|para|de)\s+.+?(?::\s*|\s+que diga\s+)(.+)$/iu);
-            const original=(contents?.[1] || note[2]).trim().slice(0,2000);
-            result={...base(text,'crear_nota',employee,true),note:{text:original,date:null}};
+    // A note has an explicit boundary. Its literal text (including negations)
+    // is data, but a clearly separate imperative still requires another audio.
+    const note=raw.match(new RegExp('^(?:(?:'+verb+'|deja|dejale|dejar|escribe|escribele|escribir)\\s+)?(?:una?\\s+)?nota\\s+(?:a|al|para|de)\\s+(.+?)(?:\\s*:\\s*|\\s+que diga\\s+|\\s+con el texto\\s+)(.+)$'))
+        ||raw.match(/^en la ficha de (.+?)\s+(?:anade|agrega)\s+(?:esta|una)\s+nota\s*:\s*(.+)$/);
+    if(note&&!negate.test(note[1])&&!actionWords.test(note[1])){
+        const dateInfo=splitSpanishDateSuffix(note[1],referenceDate);
+        const contents=text.match(/\bnota\s+(?:a|al|para|de)\s+.+?(?::\s*|\s+que diga\s+|\s+con el texto\s+)(.+)$/iu)
+            ||text.match(/\ben la ficha de .+?\s+(?:añade|anade|agrega)\s+(?:esta|una)\s+nota\s*:\s*(.+)$/iu);
+        const original=contents?.[1]?.trim();
+        if(dateInfo.invalid)result=blockedDate(text);
+        else if(followingAction.test(note[2])||secondSentence.test(note[2])||original&&secondSentence.test(clean(original)))result=blockedMultiple(text);
+        else {
+            const employee=bodyName(dateInfo.body);
+            if(employee&&original&&original.length<=2000)result=datedResult({...base(text,'crear_nota',employee,true),note:{text:original,date:dateInfo.date}},dateInfo);
         }
     }
-    if(!result && negate.test(raw)) result=unknown(text,'La instrucción contiene una negación o cancelación. No se preparó una operación.','NEGATED');
-    if(!result && (actionWords.test(raw.replace(actionWords,'')) || /\b(?:y luego|ademas|tambien|despues)\b/.test(raw))) result=unknown(text,'Se detectaron varias instrucciones. Dicta una operación por vez.','MULTIPLE_ACTIONS');
-    if(!result) {
+    if(!result&&negate.test(raw))result=unknown(text,'La instrucción contiene una negación o cancelación. No se preparó una operación.','NEGATED');
+    if(!result&&(multipleActions(raw)||secondSentence.test(clean(text))))result=blockedMultiple(text);
+    if(!result){
         const search=raw.match(/^(?:busca|buscar|localiza|encuentra|muestra)\s+(?:a\s+|al\s+)?(?:el\s+|un\s+)?(?:empleado\s+)?(.+)$/);
         const navigation=raw.match(/^(?:abre|abrir|muestra|ver)\s+(?:la\s+|los\s+)?(asistencia|prestamos)\s+(?:de|del|a|al)\s+(.+)$/);
-        if(navigation) {const employee=bodyName(navigation[2]); if(employee) result=base(text,navigation[1]==='asistencia'?'abrir_asistencia':'abrir_prestamos',employee);}
-        else if(search){const employee=bodyName(search[1]); if(employee) result=base(text,'buscar_empleado',employee);}
+        if(navigation){const employee=bodyName(navigation[2]);if(employee)result=base(text,navigation[1]==='asistencia'?'abrir_asistencia':'abrir_prestamos',employee);}
+        else if(search){const employee=bodyName(search[1]);if(employee)result=base(text,'buscar_empleado',employee);}
     }
-    if(!result) {
+    if(!result){
         const loan=raw.match(new RegExp('^(?:'+verb+'\\s+)?(?:un\\s+)?prestamo\\s+(.+)$'));
-        if(loan){const extracted=moneyEmployee(loan[1]);if(extracted) result={...base(text,'crear_prestamo',extracted.employee,true),extracted:{amount:extracted.amount}};}
-        const payment=raw.match(new RegExp('^(?:'+verb+'\\s+)?(?:un\\s+)?abono\\s+(.+)$'));
-        if(!result&&payment) {
-            const channels=[[/[,\s]+(?:en efectivo|efectivo)$/,'cash'],[/[,\s]+(?:por transferencia|en transferencia)$/,'transfer'],[/[,\s]+(?:por nomina|en nomina)$/,'payroll']];
-            let body=payment[1], channel=null;
-            for(const [pattern,choice] of channels) if(pattern.test(body)){body=body.replace(pattern,'').trim();channel=choice;break;}
-            const extracted=moneyEmployee(body);
-            if(extracted) result={...base(text,'registrar_abono',extracted.employee,true),payment:{amount:extracted.amount,channel}};
+        if(loan){
+            const dateInfo=splitSpanishDateSuffix(loan[1],referenceDate);
+            if(dateInfo.invalid)result=blockedDate(text);
+            else {
+                const extracted=moneyEmployee(dateInfo.body);
+                if(extracted)result=datedResult({...base(text,'crear_prestamo',extracted.employee,true),extracted:{amount:extracted.amount,date:dateInfo.date}},dateInfo);
+            }
         }
-        const cash=raw.match(new RegExp('^(?:'+verb+'\\s+)?(?:un\\s+)?gasto\\s+(?:de\\s+)?caja chica\\s+(?:de\\s+)?(.+?)\\s+(?:para|por|en)\\s+(.+)$'));
-        if(!result&&cash){const amount=parseVoiceMoney(cash[1]);const concept=cash[2];if(amount!==null&&concept.length<=2000&&!actionWords.test(concept)&&! /\d|\b(?:pesos|mil|cien|quinientos|doscientos|millones?)\b/.test(concept))result={...base(text,'registrar_gasto_caja_chica',emptyEmployee(),true),extracted:{amount,concept}};}
+        const payment=raw.match(new RegExp('^(?:'+verb+'\\s+)?(?:un\\s+)?abono\\s+(.+)$'));
+        if(!result&&payment){
+            const after=removePaymentChannel(payment[1]);
+            const dateInfo=splitSpanishDateSuffix(after.body,referenceDate);
+            const before=removePaymentChannel(dateInfo.body);
+            if(dateInfo.invalid||dateInfo.date&&referenceDate&&dateInfo.date>referenceDate)result=blockedDate(text);
+            else if(after.channel&&before.channel)result=blockedMultiple(text);
+            else {
+                const extracted=moneyEmployee(before.body);
+                if(extracted)result=datedResult({...base(text,'registrar_abono',extracted.employee,true),payment:{amount:extracted.amount,channel:after.channel||before.channel,date:dateInfo.date}},dateInfo);
+            }
+        }
+        const cash=raw.match(new RegExp('^(?:'+verb+'\\s+)?(?:un\\s+)?gasto\\s+(?:de\\s+)?caja chica\\s+(?:de\\s+)?(.+)$'));
+        if(!result&&cash){
+            const dateInfo=splitSpanishDateSuffix(cash[1],referenceDate);
+            if(dateInfo.invalid||dateInfo.date&&referenceDate&&dateInfo.date>referenceDate)result=blockedDate(text);
+            else {
+                const parts=dateInfo.body.match(/^(.+?)\s+(?:para|por|en)\s+(.+)$/);
+                if(parts){
+                    const amount=parseVoiceMoney(parts[1]),concept=parts[2];
+                    if(amount!==null&&concept.length<=2000&&!actionWords.test(concept)&&! /\d|\b(?:pesos|mil|cien|quinientos|doscientos|millones?|prestamo|abono|nota|gasto)\b/.test(concept))result=datedResult({...base(text,'registrar_gasto_caja_chica',emptyEmployee(),true),extracted:{amount,concept,date:dateInfo.date}},dateInfo);
+                }
+            }
+        }
     }
     result ||= unknown(text,text?'No reconocí una orden local completa. Elige la acción y completa los datos manualmente o repite con una instrucción simple.':'No se reconoció voz. Repite la grabación.');
     return readVoiceResponse({ok:true,schemaVersion:1,requestId,result},requestId);

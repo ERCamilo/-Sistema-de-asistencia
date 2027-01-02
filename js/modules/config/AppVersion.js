@@ -1,6 +1,7 @@
 // Release logic: pure data and injected IO, without browser globals.
-const APP_VERSION = '1.7.277';
+const APP_VERSION = '1.7.298';
 const FULL_CHANGELOG = [
+    { version: '1.7.298', date: '2027-01-02', title: 'Extracción local en español — una orden por audio', items: ['TinyASR interpreta montos en letras, cifras con decimales, fechas dictadas y nombres con guiones o apóstrofes mediante reglas locales.', 'El asistente reutiliza nombres, apodos y pronunciaciones del usuario. Las fechas se proponen para revisión y las órdenes múltiples o fechas inválidas no preparan movimientos.'] },
     { version: '1.7.277', date: '2027-01-02', title: 'Texto en vivo de voz local — prueba', items: ['El nuevo interruptor de Tests muestra una transcripción provisional en la parte superior durante la captura local.', 'Los subtítulos no se almacenan ni ejecutan; la grabación original y su procesamiento definitivo conservan las validaciones existentes.'] },
     { version: '1.7.276', date: '2027-01-02', title: 'Interpretación local de órdenes compactas', items: ['TinyASR ahora interpreta expresiones como préstamo Ana 500 pesos o abono Ana 250 pesos con el mismo contrato estructurado del asistente.', 'El laboratorio compara la intención, los campos y el JSON, y permite probar texto sin enviar audio ni crear operaciones.'] },
     { version: '1.7.275', date: '2027-01-02', title: 'Órdenes de voz local — prueba', items: ['El selector de Tests permite utilizar TinyASR en las órdenes del asistente habitual, sin enviar esos audios a Gemini.', 'Búsquedas y preparación de operaciones financieras con confirmación humana; piloto independiente de producción.'] },

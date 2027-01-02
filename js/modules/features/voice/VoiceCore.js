@@ -93,7 +93,7 @@ export function readVoiceResponse(data, requestId) {
     return { ...actions, transcript: r.transcript, intent: r.intent, employee: { spokenName: r.employee.spokenName, spokenNumber: r.employee.spokenNumber }, loan, ...(pettyCash ? { pettyCash } : {}), ...(extracted ? { extracted } : {}), needsReview: r.needsReview, issues: r.issues.map(x => ({ code: x.code.slice(0, 100), field: x.field, message: x.message.slice(0, 1000) })) };
 }
 
-export const voiceHardBlocked = result => !!result?.issues?.some(x => /NEGAT|MULTIPLE_ACTIONS/.test(x.code));
+export const voiceHardBlocked = result => !!result?.issues?.some(x => /NEGAT|MULTIPLE_ACTIONS|^LOCAL_INVALID_DATE$/.test(x.code));
 export function voiceBlocked(result) {
     return !result || result.intent === 'desconocida' || voiceHardBlocked(result);
 }

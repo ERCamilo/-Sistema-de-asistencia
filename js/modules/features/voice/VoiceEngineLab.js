@@ -15,7 +15,7 @@ export class VoiceEngineLab {
     open() {
         this.guard(); this.dialog = document.createElement('dialog');
         this.dialog.className = 'voice-settings-dialog'; this.dialog.setAttribute('aria-label','Prueba de motores de voz');
-        this.dialog.innerHTML = '<header class="vs-modal-header"><div class="vs-modal-heading"><h2>Prueba de voz</h2><small>Comparación experimental</small></div><button type="button" data-lab="close" aria-label="Cerrar">Cerrar</button></header><div class="vs-modal-body"><p class="vs-help">Usa datos ficticios. La prueba no guarda operaciones ni modifica saldos.</p><div class="vs-segmented" role="group" aria-label="Motor de prueba"><button type="button" class="vs-segment" data-lab="local">Local · TinyASR</button><button type="button" class="vs-segment" data-lab="gemini">Gemini</button></div><p class="vs-help" data-lab-mode></p><div class="vs-control-group"><button type="button" class="vs-setting-row" data-lab="record">Grabar audio</button><label class="vs-setting-row"><span>O elegir audio de prueba</span><input type="file" accept="audio/*" data-lab-file></label></div><audio controls hidden></audio><p role="status" data-lab-status></p><button type="button" class="vs-setting-row" data-lab="run">Procesar</button><div data-lab-results></div><section class="vs-control-group" aria-label="Interpretación de texto"><h3>Probar una orden escrita</h3><p class="vs-help">Corrige la transcripción o escribe una orden ficticia. El intérprete es el mismo que usa el micrófono habitual y no llama a Gemini.</p><label>Texto de la orden<textarea data-lab-text rows="3" maxlength="2000" style="width:100%;box-sizing:border-box" placeholder="Préstamo Ana 500 pesos"></textarea></label><button type="button" class="vs-setting-row" data-lab="interpret">Interpretar texto localmente</button><div data-lab-typed-result></div></section></div>';
+        this.dialog.innerHTML = '<header class="vs-modal-header"><div class="vs-modal-heading"><h2>Prueba de voz</h2><small>Comparación experimental</small></div><button type="button" data-lab="close" aria-label="Cerrar">Cerrar</button></header><div class="vs-modal-body"><p class="vs-help">Usa datos ficticios. La prueba no guarda operaciones ni modifica saldos.</p><div class="vs-segmented" role="group" aria-label="Motor de prueba"><button type="button" class="vs-segment" data-lab="local">Local · TinyASR</button><button type="button" class="vs-segment" data-lab="gemini">Gemini</button></div><p class="vs-help" data-lab-mode></p><div class="vs-control-group"><button type="button" class="vs-setting-row" data-lab="record">Grabar audio</button><label class="vs-setting-row"><span>O elegir audio de prueba</span><input type="file" accept="audio/*" data-lab-file></label></div><audio controls hidden></audio><p role="status" data-lab-status></p><button type="button" class="vs-setting-row" data-lab="run">Procesar</button><div data-lab-results></div><section class="vs-control-group" aria-label="Interpretación de texto"><h3>Probar una orden escrita</h3><p class="vs-help">Corrige la transcripción o escribe una orden ficticia. Dicta una sola operación. El intérprete es el mismo que usa el micrófono habitual y no llama a Gemini.</p><label>Texto de la orden<textarea data-lab-text rows="3" maxlength="2000" style="width:100%;box-sizing:border-box" placeholder="Préstamo Ana 500 pesos"></textarea></label><button type="button" class="vs-setting-row" data-lab="interpret">Interpretar texto localmente</button><div data-lab-typed-result></div></section></div>';
         document.body.append(this.dialog);
         this.dialog.addEventListener('click', event => { const action = event.target.closest('[data-lab]')?.dataset.lab; if (action) this.perform(action); });
         this.dialog.addEventListener('change', event => { if (event.target.hasAttribute('data-lab-file') && event.target.files?.[0]) { try { this.setAudio(event.target.files[0]); } catch (error) { this.status = error.message; this.render(); } } });
@@ -54,7 +54,7 @@ export class VoiceEngineLab {
                 const text=this.dialog.querySelector('[data-lab-text]').value.trim();
                 if(!text){this.status='Escribe o pega una orden de prueba.';this.render();return;}
                 const requestId='asr-local:lab-text:'+crypto.randomUUID();
-                const result=interpretLocalVoice(text,requestId);
+                const result=interpretLocalVoice(text,requestId,createVoiceContext());
                 this.typedResult={ok:true,schemaVersion:1,requestId,result};
                 this.status='Texto interpretado localmente. Ninguna operación fue registrada.';this.render();return;
             }
@@ -70,7 +70,7 @@ export class VoiceEngineLab {
             if (mode === 'local') {
                 const recognized = await this.local(prepared.pcm, { signal, onProgress: message => { if (this.dialog && epoch === this.epoch) { this.status = message; this.render(); } } });
                 check(); inferenceMs=recognized.inferenceMs;
-                result=interpretLocalVoice(recognized.transcript,requestId);
+                result=interpretLocalVoice(recognized.transcript,requestId,this.context);
                 this.typedResult=null;
                 this.dialog.querySelector('[data-lab-text]').value=result.transcript.slice(0,2000);
             } else {
@@ -105,8 +105,9 @@ export class VoiceEngineLab {
         const result=response.result,facts=voiceFacts(result);
         const employee=[facts.spokenName,facts.spokenNumber?('#'+facts.spokenNumber):null].filter(Boolean).join(' · ')||'No identificado';
         const amount=facts.amount==null?'No indicado':new Intl.NumberFormat('es-DO',{style:'currency',currency:'DOP'}).format(facts.amount);
+        const date=facts.date?facts.date.split('-').reverse().join('/'):'No indicada';
         const issues=(result.issues||[]).map(issue=>'<li>'+escapeHTML(issue.message)+'</li>').join('');
-        return '<dl><dt>Intención</dt><dd>'+escapeHTML(result.intent||'desconocida')+'</dd><dt>Empleado</dt><dd>'+escapeHTML(employee)+'</dd><dt>Importe</dt><dd>'+escapeHTML(amount)+'</dd><dt>Revisión requerida</dt><dd>'+(result.needsReview===true?'Sí':result.needsReview===false?'No':'No indicada')+'</dd></dl>'+(issues?'<ul>'+issues+'</ul>':'')+'<details><summary>Ver JSON estructurado</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere">'+escapeHTML(JSON.stringify(response,null,2))+'</pre></details>';
+        return '<dl><dt>Intención</dt><dd>'+escapeHTML(result.intent||'desconocida')+'</dd><dt>Empleado</dt><dd>'+escapeHTML(employee)+'</dd><dt>Importe</dt><dd>'+escapeHTML(amount)+'</dd><dt>Fecha</dt><dd>'+escapeHTML(date)+'</dd><dt>Revisión requerida</dt><dd>'+(result.needsReview===true?'Sí':result.needsReview===false?'No':'No indicada')+'</dd></dl>'+(issues?'<ul>'+issues+'</ul>':'')+'<details><summary>Ver JSON estructurado</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere">'+escapeHTML(JSON.stringify(response,null,2))+'</pre></details>';
     }
     close() {
         this.epoch++; this.controller?.abort(); this.recorder?.cancel(); this.busy = false; this.recording = false;

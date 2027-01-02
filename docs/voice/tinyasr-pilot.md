@@ -125,3 +125,22 @@ contained a wrong loan action. Local grammar stays authoritative.
 Reproduce with the three verified official runtime/model files in an isolated directory: node scripts/check-voice-needle3.cjs /path/to/needle3-files
 Evidence: /tmp/sa-needle3-es-Q2KeFI/spanish-english-schema-results.json
 (A2 temporary directory, not committed binary weights).
+
+## 1.7.298 — intérprete determinista
+
+Alcance: una orden por grabación, sin modelo de interpretación generativo. TinyASR sigue transcribiendo. La extracción se comparte con el laboratorio y el micrófono normal; el motor de coincidencias de SA conserva sus alias y umbrales.
+
+Ejemplos compatibles:
+
+- Préstamo William cinco mil quinientos pesos el primero de diciembre.
+- Abono Jacques 250 pesos en efectivo ayer.
+- Nota para Émilie el primero de diciembre: No vino hoy.
+- Busca a Siobhán O'Connor.
+
+Los números y fechas se normalizan en `js/modules/utils/SpanishText.js`, módulo sin dependencias externas. Una fecha sin año propone la ocurrencia más reciente respecto a la fecha local capturada y avisa para revisión. Abonos y gastos explícitamente futuros, fechas inválidas, cantidades ambiguas y operaciones claramente múltiples se rechazan o dejan sin propuesta. El texto de las notas se conserva con su puntuación y acentos. Una nota requiere un límite explícito (dos puntos, «que diga» o «con el texto»). Los borradores financieros y las notas exigen selección y confirmación humanas; no se realizan escrituras desde el intérprete.
+
+Las operaciones directas de asistencia y la extracción OCR de facturas quedan fuera de esta versión. El módulo de conversión se puede reutilizar después en OCR.
+
+También se admiten frases explícitas como «Localízame a Valeria», «Aplica 250 pesos como abono al préstamo de Jean» y «A Benjamin dale un nuevo préstamo por 950 pesos». No se infiere que «deuda nueva» o «crédito» signifiquen necesariamente préstamo.
+
+Validación sintética de extracción de texto (no mide la transcripción del audio): tras incorporar variantes explícitas, 66/80 órdenes individuales del conjunto de validación previamente examinado coinciden en intención, identidad exacta y datos; 100/100 casos de rechazo pasan. En el conjunto de prueba reservado, con otras estructuras de frase, 0/120 órdenes individuales se reconocieron y 150/150 casos de negación, ambigüedad de identidad, falta de datos u órdenes múltiples se rechazaron o quedaron sin identidad exacta única. No se modificaron las pruebas reservadas para conseguir una puntuación favorable. Estos resultados delimitan el piloto: usar frases de los formatos compatibles y ampliar una acción por vez, no sustituir todavía el intérprete general de Gemini. Los casos de asistencia directa están excluidos de ambas cifras.
