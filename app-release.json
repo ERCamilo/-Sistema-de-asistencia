@@ -1,6 +1,16 @@
 {
-  "version": "1.7.297",
+  "version": "1.7.298",
   "changelog": [
+    {
+      "version": "1.7.298",
+      "date": "2027-01-02",
+      "title": "Limpieza CSS y alineación táctil (Run 7 P5)",
+      "items": [
+        "Elimina reglas CSS heredadas sin uso (.pc-legacy-movement*) y declaraciones duplicadas de min-height en Caja Chica.",
+        "Alinea a 44 px los botones de la barra de herramientas de Préstamos (.lp-seg button y .lp-add) y el botón de foto por voz.",
+        "Limpia el fallback redundante en --la-t-bad y respeta la preferencia de movimiento reducido también en Firefox."
+      ]
+    },
     {
       "version": "1.7.297",
       "date": "2027-01-02",
@@ -901,19 +911,6 @@
         "El día libre se paga con el factor del líder; el del puesto solo se usa si el líder no define el suyo.",
         "El reporte de días valora feriados, días libres y jornadas repartidas entre dos puestos igual que la nómina.",
         "Al cambiar el líder de un puesto o de un empleado se elige si vale para todo el período abierto o desde una fecha; los días anteriores quedan con el líder anterior."
-      ]
-    },
-    {
-      "version": "1.7.129",
-      "date": "2026-11-08",
-      "title": "Líder y pagador por empleado",
-      "items": [
-        "Cada puesto propone su líder y permite cambiarlo solo para ese empleado.",
-        "Equipo y pagador comparten una fila compacta, con ayuda y controles táctiles.",
-        "Las posiciones de préstamo distinguen el equipo del líder que paga el salario completo.",
-        "La nómina separa el descuento opcional del líder de los salarios, préstamos y ajustes personales.",
-        "Las asistencias conservan sus condiciones y los reportes muestran el reparto sin duplicar pagos.",
-        "Los días y horas de cada puesto se cargan desde el período de la obra, con estado de carga y reintento."
       ]
     }
   ]
