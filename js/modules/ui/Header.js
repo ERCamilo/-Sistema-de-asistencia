@@ -50,6 +50,7 @@ const _HEADER_SUBTITLE = {
     'employee-report': 'Reportes',
     'dashboard': 'Reportes',
     'export': 'Nómina',
+    'pettycash': 'Caja chica',
     'settings': 'Ajustes'
 };
 
@@ -135,6 +136,7 @@ export const Header = ({
                             </div>
                         </div>
                     </div>
+                    ${subtitle ? `<span class="header-screen-title" data-header-screen-title>${escapeHTML(subtitle)}</span>` : ''}
                     <div class="header-right">
                         ${(typeof window !== 'undefined' && typeof window.renderSyncStatusBadgeForHeader === 'function')
                             ? window.renderSyncStatusBadgeForHeader()
