@@ -100,6 +100,13 @@ function fileInputs(disabled) {
             <input class="pcn-sr-only" type="file" accept="image/*,application/pdf" data-ui-change="pcPhotoEdit"></label>`;
 }
 
+function safeStageUrl(url) {
+    const raw = String(url || '').trim();
+    if (!raw) return '';
+    if (/^(https?:\/\/|blob:|data:image\/(png|jpeg|jpg|webp|gif);base64,)/i.test(raw)) return raw;
+    return '';
+}
+
 function receiptPhotoStage({ source, isPdf, showBox, found, markOn, field, label, sourceError = null }) {
     if (source === undefined) return '<p class="pcn-msg">Cargando comprobante…</p>';
     if (!source) {
@@ -112,7 +119,7 @@ function receiptPhotoStage({ source, isPdf, showBox, found, markOn, field, label
                     : 'Comprobante no disponible en este momento. Verifica la conexión.';
         return `<div class="pcn-msg pcn-msg-retry"><p class="pcn-msg-text">${msg}</p><button type="button" class="pcn-tool" data-app-fn="pcRetryEditorPhoto">Reintentar</button></div>`;
     }
-    const src = isPdf ? (source.preview || '') : source.url;
+    const src = safeStageUrl(isPdf ? (source.preview || '') : source.url);
     const edit = markOn ? (showBox ? 'adjust' : 'draw') : '';
     return `<div class="pcn-stage" data-pcn-stage data-edit="${edit}" data-key="${esc(field)}"${showBox ? ` data-box="${found.box.join(',')}"` : ''}>
         ${src ? `<img class="pcn-img" src="${esc(src)}" alt="Foto de la factura" draggable="false" decoding="async">` : ''}

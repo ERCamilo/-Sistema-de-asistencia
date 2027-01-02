@@ -2187,9 +2187,9 @@ export function registerPettyCashGlobals() {
     if (!window.__pcEscBound && typeof document !== 'undefined') {
         window.__pcEscBound = true;
         document.addEventListener('keydown', (e) => {
-            if (e.key !== 'Escape') return;
+            if (e.key !== 'Escape' || e.defaultPrevented) return;
             if (!pc()?.editMov) return;
-            if (document.querySelector('[data-pcam], .modal-overlay, .modal-backdrop, [role="dialog"]:not([data-pcn-side])')) return;
+            if (document.querySelector('[data-pcam], [data-modal-overlay], dialog[open], .modal-overlay, .modal-backdrop, .pcn-dialog-overlay, [role="dialog"]:not([data-pcn-side])')) return;
             e.preventDefault();
             window.pcCancelMovementEdit?.();
         });
@@ -3495,23 +3495,25 @@ async function showViewerReceipt({ rec, source, sourceIsPreview, mimeType }) {
 
 function registerCashReceiptEditor() {
     window.pcPhotoEdit = async (input) => {
+        const resetInput = () => { if (input && 'value' in input) { try { input.value = ''; } catch { /* noop */ } } };
         const file = input?.files?.[0];
         const d = pc();
         const movement = editingMovement();
-        if (!file || !movement || movement.periodId !== d.selectedPeriodId) return;
+        if (!file || !movement || movement.periodId !== d.selectedPeriodId) { resetInput(); return; }
         const generation = ++editorPhotoSelectionGeneration;
         const selectedProjectId = d.selectedProjectId;
         const uid = auth?.currentUser?.uid || null;
         const datasetIsCurrent = captureOutboxDataset();
         const stillCurrent = () => state.pettyCash === d && d.editMov === movement.id
             && d.selectedPeriodId === movement.periodId && d.selectedProjectId === selectedProjectId
-            && d.periods.some(period => period.id === movement.periodId && period.status !== 'cerrada')
+            && Array.isArray(d.movements) && d.movements.some(item => item.id === movement.id)
+            && Array.isArray(d.periods) && d.periods.some(period => period.id === movement.periodId && period.status !== 'cerrada')
             && generation === editorPhotoSelectionGeneration && (auth?.currentUser?.uid || null) === uid
             && datasetIsCurrent();
-        if (!stillCurrent()) return;
+        if (!stillCurrent()) { resetInput(); return; }
         try {
             const capture = await prepareReceiptCapture(file);
-            if (!stillCurrent()) return;
+            if (!stillCurrent()) { resetInput(); return; }
             const hadStaged = !!d._editSource?.staged;
             d._editorUi = { ...editorUi(), draft: readEditorDraft(document) };
             d._editPhoto = capture.previewDataUrl;
@@ -3519,13 +3521,14 @@ function registerCashReceiptEditor() {
             d._editPhotoFor = movement.id;
             // Los recuadros del gasto son de la foto vieja: no se dibujan sobre esta otra y, al confirmar, se limpian.
             d._editBoxes = { ocrBoxes: {}, manualBoxes: {} };
-            if (hadStaged) {                      // otra foto sustituye a la enderezada: ya no hay nada que mostrar de ella
-                releaseEditorSource();
-                d._editSource = undefined;
-            }
+            // Invalida cualquier carga de foto en vuelo o enderezada anterior.
+            releaseEditorSource();
+            d._editSource = undefined;
+            resetInput();
             window.render?.();
         }
         catch (e) {
+            resetInput();
             if (!stillCurrent()) return;
             console.warn('prepareReceiptCapture', e);
             Modal.alert({ title: 'Comprobante', message: e.message || 'No se pudo procesar el archivo.' });
@@ -3704,13 +3707,15 @@ function registerCashSaveAndClose() {
                     console.warn('confirm existing receipt after edit', e);
                 }
             }
+            if (photoSaveFailed) {
+                window.render?.();
+                return;
+            }
             const idx = d.movements.findIndex(m => m.id === updated.id);
             if (idx >= 0) d.movements[idx] = updated;
             await persistReviewedMovement(d, updated, period, wasPending);
             d.editMov = null;
-            if (!photoSaveFailed) {
-                d._editPhoto = null; d._editPhotoCapture = null; d._editBoxes = null; d._editPhotoFor = null;
-            }
+            d._editPhoto = null; d._editPhotoCapture = null; d._editBoxes = null; d._editPhotoFor = null;
             closeEditorState();
             persist();
             openNextMovementAfterSave(updated);
