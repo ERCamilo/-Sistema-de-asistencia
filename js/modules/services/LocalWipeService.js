@@ -1,3 +1,4 @@
+import {isProtectedPrimaryIntent} from './PrimaryGenerationIntentKind.js';
 import {readCloudOperationRecovery,isPrimaryEraseHeld} from './CloudOperationRecovery.js';
 /**
  * 🧹 LocalWipeService.js (Fase 0.5, U3)
@@ -14,12 +15,10 @@ import {readCloudOperationRecovery,isPrimaryEraseHeld} from './CloudOperationRec
  *      pagehide del reload) para que nada re-persista a mitad del borrado.
  *   2. purgeAllPendingCloudWrites() — vacía outbox + colas legacy, para que
  *      el próximo login no suba/borre nada de ANTES del borrado.
- *   3. Limpieza de storage: clave principal, manifiesto de claves sueltas,
- *      respaldo de sessionStorage, IndexedDB completo, propiedad local.
+ *   3. Confirmar IndexedDB antes de limpiar otros rastros locales.
  *
- * Best-effort: un paso que falla se registra y se sigue con el resto —
- * abortar a mitad dejaría un estado zombie peor que un borrado parcial
- * reportado. No recarga la página: eso lo decide el caller (la UI).
+ * Si la cola o la limpieza principal se rechazan, detenerse antes de
+ * eliminar otros rastros. Los pasos secundarios siguen reportando fallos parciales. No recarga la página: eso lo decide el caller (la UI).
  */
 
 import { verifyLocalWipeClient } from './LocalWipeClientAdmission.js';
@@ -59,6 +58,19 @@ export const LOCAL_TRACE_KEYS = [
     'asistencia_detached_restore_v1'      // M2: restauración desconectada sin decidir (DetachedRestoreGuard)
 ];
 
+// A protected original intent is not disposable through an ordinary local
+// reset. Check every owner and every kind, including malformed lookalikes.
+async function verifyPrimaryIntentQueueClear(){
+    const rows=await indexedDBService.getAll('mainSyncOutbox');
+    return Array.isArray(rows)&&!rows.some(isProtectedPrimaryIntent);
+}
+async function protectedIntentPreflight(verify){
+    try{return await verify()===true;}catch(_){return false;}
+}
+function protectedIntentFailure(){
+    return {ok:false,stoppedBeforeClear:true,errors:[{step:'protected-primary-intents',error:'review-required'}]};
+}
+
 const SESSION_TRACE_KEYS = [
     'attendance-backup' // auto-backup redactado (salarios/préstamos) de sessionStorage
 ];
@@ -95,6 +107,7 @@ function purgePrefixCaches(prefixes) {
 export async function wipeAllLocalTraces(deps = {}) {
     const {
         beginWipe = beginLocalDataWipe,
+        verifyNoProtectedIntents=verifyPrimaryIntentQueueClear,
         purgePendingCloudWrites = () => purgeAllPendingCloudWrites({explicitLocalWipe:true}),
         clearMainStorage = () => storageService.clear({explicitLocalWipe:true}),
         clearIndexedDB = () => indexedDBService.clearAll({explicitLocalWipe:true}),
@@ -122,12 +135,21 @@ export async function wipeAllLocalTraces(deps = {}) {
         }
     };
 
+    if(!await protectedIntentPreflight(verifyNoProtectedIntents))return protectedIntentFailure();
     // 1. Bloquear guardados implícitos ANTES de tocar nada.
     await attempt('begin-wipe', () => beginWipe());
     if(errors.length)return {ok:false,errors};
 
-    // 2. Purgar pendientes hacia la nube (outbox + colas legacy).
+    // Recheck after the durable fence / scheduling pause, before any
+    // destructive action. Never continue a purge that hasn't committed.
+    if(!await protectedIntentPreflight(verifyNoProtectedIntents))return protectedIntentFailure();
     await attempt('purge-pending-cloud-writes', () => purgePendingCloudWrites());
+    if(errors.length)return {ok:false,errors};
+
+    // Commit the primary-store clear before independent local storage,
+    // session and voice traces; if IDB refuses, those must stay untouched.
+    await attempt('clear-indexeddb', async () => (await clearIndexedDB()) === true);
+    if(errors.length)return {ok:false,errors};
 
     // Stop telemetry before deleting its secret; an in-flight integrity
     // validation must not regenerate the key after local wipe.
@@ -156,10 +178,6 @@ export async function wipeAllLocalTraces(deps = {}) {
         });
     }
 
-    // 3d. IndexedDB completo (todos los stores, incluido el outbox — H2).
-    // The explicit full wipe must have a durable commit, not a
-    // best-effort request acknowledgement or an undefined result.
-    await attempt('clear-indexeddb', async () => (await clearIndexedDB()) === true);
     await attempt('clear-voice-storage', () => clearVoiceStorage());
 
     // 3e. The old dataset can still exist if any step failed. Retain its
@@ -190,7 +208,7 @@ export function captureExplicitLocalWipeContext(){
 }
 export async function wipeLocalDataset({locks=globalThis.navigator?.locks,
     wipe=wipeAllLocalTraces,announce=announceDatasetReplaced,context=captureExplicitLocalWipeContext(),
-    verifyClients=verifyLocalWipeClient,verifyPrimaryEmpty=()=>indexedDBService.isEmptyAfterLocalWipe()}={}) {
+    verifyClients=verifyLocalWipeClient,verifyNoProtectedIntents=verifyPrimaryIntentQueueClear,verifyPrimaryEmpty=()=>indexedDBService.isEmptyAfterLocalWipe()}={}) {
     const failure=(step,error)=>({ok:false,errors:[{step,error}]});
     const current=()=>canBeginExplicitLocalWipe()&&context();
     if(!current())return failure('wipe-context','stale');
@@ -204,6 +222,8 @@ export async function wipeLocalDataset({locks=globalThis.navigator?.locks,
             try{admitted=await verifyClients();}catch(_){return failure('wipe-client','worker-unavailable');}
             if(admitted?.ok!==true)return failure('wipe-client',admitted?.reason||'worker-unavailable');
             // The user may have left the confirmed dataset while the worker replied.
+            if(!current())return failure('wipe-context','stale');
+            if(!await protectedIntentPreflight(verifyNoProtectedIntents))return protectedIntentFailure();
             if(!current())return failure('wipe-context','stale');
             let token;
             if(!announce('local-wipe-in-progress',{onPublished:value=>{token=value;}})||!token)
@@ -263,12 +283,13 @@ export async function wipeMainLocalTraces(deps = {}) {
         cloudDownloadToken,
         skipPurge=false,
         beginWipe = beginLocalDataWipe,
+        verifyNoProtectedIntents=verifyPrimaryIntentQueueClear,
         purgePendingCloudWrites = purgeAllPendingCloudWrites,
         clearMainStorage = () => storageService.clear({cloudDownloadToken}),
         clearStore = (store) => indexedDBService.clear(store,{cloudDownloadToken})
     } = deps;
     const errors = [];
-    if(isLocalWipeGenerationStale() || !isCurrent())return {ok:false,errors:[{step:'wipe-context',error:'stale'}]};
+    if(isLocalWipeGenerationStale() || !isCurrent())return {ok:false,stoppedBeforeClear:true,errors:[{step:'wipe-context',error:'stale'}]};
     const attempt = async (step, fn) => {
         if(isLocalWipeGenerationStale() || !isCurrent()){errors.push({step,error:'stale-wipe-context'});return;}
         try {
@@ -280,9 +301,13 @@ export async function wipeMainLocalTraces(deps = {}) {
             errors.push({ step, error });
         }
     };
+    if(!await protectedIntentPreflight(verifyNoProtectedIntents))return protectedIntentFailure();
     await attempt('begin-wipe', () => beginWipe());
-    if(isLocalWipeGenerationStale() || !isCurrent())return {ok:false,errors:[{step:'wipe-context',error:'stale'}]};
+    if(errors.length)return {ok:false,stoppedBeforeClear:true,errors};
+    if(isLocalWipeGenerationStale() || !isCurrent())return {ok:false,stoppedBeforeClear:true,errors:[{step:'wipe-context',error:'stale'}]};
+    if(!await protectedIntentPreflight(verifyNoProtectedIntents))return protectedIntentFailure();
     if(!skipPurge)await attempt('purge-pending-cloud-writes', () => purgePendingCloudWrites({cloudDownloadToken}));
+    if(errors.length)return {ok:false,stoppedBeforeClear:true,errors};
     await attempt('clear-main-storage', () => clearMainStorage());
     // MC1: also purge prefix caches here (safe global purge, keeps unrelated LS keys)
     await attempt('localStorage:prefix-canonical-alias', () => {

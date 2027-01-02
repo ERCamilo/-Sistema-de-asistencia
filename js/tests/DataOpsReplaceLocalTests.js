@@ -206,6 +206,25 @@ testRunner.addSuite("DataOps — replaceLocalWithCloud (Fase 0.5, U4)", {
         } finally { restoreState(snap); }
     },
 
+    async "una protección de intención o una purga detenida antes de borrar jamás autorizan el reemplazo"() {
+        for(const wipeResult of [
+            {ok:false,errors:[{step:'protected-primary-intents',error:'review-required'}]},
+            {ok:false,stoppedBeforeClear:true,errors:[{step:'purge-pending-cloud-writes',error:'reported-false'}]},
+            {ok:false,stoppedBeforeClear:true,errors:[{step:'begin-wipe',error:'reported-false'}]}
+        ]){
+            const snap=snapshotState();
+            const deps=makeDeps({wipeLocal:jest.fn().mockResolvedValue(wipeResult)});
+            try{
+                const result=await replaceLocalWithCloud(deps);
+                testRunner.assertEquals(result.ok,false,'la protección debe detener la adopción');
+                testRunner.assertEquals(result.reason,'wipe-failed');
+                testRunner.assertEquals(deps.persistState.mock.calls.length,0,'no escribir el dataset nuevo');
+                testRunner.assertEquals(deps.reload.mock.calls.length,0,'no recargar como si hubiera terminado');
+                testRunner.assertEquals(deps.endWipe.mock.calls.length,1);
+            }finally{restoreState(snap);}
+        }
+    },
+
     async "cuenta legacy (schemaVersion < 2): verifica subcolecciones vacías antes de adoptar el espejo"() {
         const snap = snapshotState();
         const deps = makeDeps({

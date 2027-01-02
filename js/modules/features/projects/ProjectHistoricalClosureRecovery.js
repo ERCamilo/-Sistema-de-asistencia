@@ -11,7 +11,7 @@ import { ownerStamp } from '../../services/OutboxOwner.js';
 import indexedDBService from '../../services/IndexedDBService.js';
 import { auth, db, doc, getDocFromServer } from '../../data/firebase.js';
 import { PROJECTS_V1_COLLECTION, ALIASES_V1_COLLECTION, REGISTRY_COLLECTION, REGISTRY_DOC_ID } from './ProjectRegistry.js';
-import { isFullImportIsolationInProgress, isProjectRepairIsolationInProgress } from '../../services/PersistenceService.js';
+import { isFullImportIsolationInProgress, isProjectRepairIsolationInProgress, isDataOperationInProgress, observePrimaryDataWork } from '../../services/PersistenceService.js';
 import { isDetachedRestoreSyncBlocked } from '../../services/DetachedRestoreGuard.js';
 import { buildPayrollClosureId, validatePayrollClosureForScopedWrite } from '../payroll/PayrollClosure.js';
 
@@ -128,7 +128,12 @@ export async function verifyHistoricalClosureSourceInCloud({
 }
 
 /** Atomic local copy + durable outbox. No real cloud or employees touched. */
-export async function saveHistoricalClosureRecovery({
+export async function saveHistoricalClosureRecovery(options={}){
+    // Observe the user's whole operation from before the remote lookup,
+    // even when there is not yet any durable outbox row to detect.
+    return observePrimaryDataWork(()=>saveHistoricalClosureRecoveryInternal(options));
+}
+async function saveHistoricalClosureRecoveryInternal({
     sourceId, targetProjectId, idb = indexedDBService,
     getUid = () => auth?.currentUser?.uid, now = () => Date.now(),
     verifyCloudSource = verifyHistoricalClosureSourceInCloud
@@ -136,7 +141,7 @@ export async function saveHistoricalClosureRecovery({
     const stamp = ownerStamp();
     const expectedUid = id(getUid());
     if (!expectedUid) throw new Error('Inicia sesión antes de recuperar un cierre histórico.');
-    const isolated = () => isFullImportIsolationInProgress()
+    const isolated = () => isDataOperationInProgress() || isFullImportIsolationInProgress()
         || isProjectRepairIsolationInProgress() || isDetachedRestoreSyncBlocked();
     if (isolated()) throw new Error('Termina primero la restauración o reparación pendiente.');
     await idb.init();
@@ -172,6 +177,10 @@ export async function saveHistoricalClosureRecovery({
                 data[name] = event.target.result;
                 if (--remaining !== 0) return;
                 try {
+                    // Opening a readwrite transaction does not mean it has
+                    // acquired the stores yet. Another tab may have published
+                    // a replacement while this transaction was waiting.
+                    assertLocalWipeCurrent();
                     if (id(getUid()) !== expectedUid) throw new Error('La cuenta cambió durante la recuperación.');
                     if (isolated()) throw new Error('La restauración o reparación impide recuperar el cierre ahora.');
                     const sourceLatest = data.payrollClosures.find(row => id(row.id) === id(sourceId));
@@ -184,6 +193,10 @@ export async function saveHistoricalClosureRecovery({
                         projects: data.projects, employees: data.employees,
                         payrollClosures: data.payrollClosures, timestamp: now()
                     });
+                    // Recheck before writing/acknowledging the result.
+                    // A competing replacement can publish while the
+                    // synchronous historical plan is being constructed.
+                    assertLocalWipeCurrent();
                     if (result.created) {
                         tx.objectStore('payrollClosures').put(result.closure);
                         tx.objectStore('mainSyncOutbox').put({

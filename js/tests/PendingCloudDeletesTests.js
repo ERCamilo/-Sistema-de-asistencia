@@ -428,16 +428,19 @@ testRunner.addSuite("PersistenceService — purgeAllPendingCloudWrites (Fase 0.5
         }
     },
 
-    async "si el outbox falla al purgarse, resuelve false pero las colas legacy quedan limpias igual"() {
+    async "si el outbox rechaza la purga, conserva las colas legacy y reporta false"() {
         const clearAllSpy = jest.spyOn(MainSyncStore, 'clearAll').mockResolvedValue(false);
         try {
             enqueueCloudEmployeeDelete('ePurge2');
 
+            const legacyBefore=localStorage.getItem('asistencia_pending_cloud_deletes');
             const ok = await purgeAllPendingCloudWrites();
 
-            testRunner.assertEquals(ok, false, 'debe reportar que la purga fue parcial');
-            testRunner.assertEquals(getPendingCloudDeletes().length, 0,
-                'las colas legacy se limpian aunque el outbox haya fallado — purga best-effort, nunca a medias por orden');
+            testRunner.assertEquals(ok, false, 'debe reportar la purga rechazada');
+            testRunner.assertEquals(getPendingCloudDeletes().length, 1,
+                'las colas legacy se conservan cuando el outbox rechaza antes de borrar');
+            testRunner.assertEquals(localStorage.getItem('asistencia_pending_cloud_deletes'),legacyBefore,
+                'tampoco se debe descartar el respaldo legacy');
         } finally {
             clearAllSpy.mockRestore();
             clearPendingCloudDeletes();
