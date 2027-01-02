@@ -57,8 +57,16 @@ if (typeof document !== 'undefined' && !globalThis.__loansRoleButtonKeyBound) {
                 : event.key === 'ArrowRight' ? (idx + 1) % tabs.length
                 : (idx - 1 + tabs.length) % tabs.length;
             const next = tabs[nextIdx];
+            const nextId = next.id;
+            const listId = tablist.id;
             next.focus();
             next.click();
+            if (typeof document !== 'undefined' && (!document.activeElement || document.activeElement === document.body || !document.contains(next))) {
+                const refocused = (nextId && document.getElementById(nextId))
+                    || (listId && document.getElementById(listId)?.querySelectorAll('[role="tab"]:not([disabled])')?.[nextIdx])
+                    || document.querySelectorAll('.la [role="tab"]:not([disabled]), .is-portfolio [role="tab"]:not([disabled]), .loans-overview [role="tab"]:not([disabled])')[nextIdx];
+                if (refocused && typeof refocused.focus === 'function') refocused.focus();
+            }
             return;
         }
         if (event.key !== 'Enter' && event.key !== ' ') return;

@@ -1,6 +1,16 @@
 {
-  "version": "1.7.296",
+  "version": "1.7.297",
   "changelog": [
+    {
+      "version": "1.7.297",
+      "date": "2027-01-02",
+      "title": "Cierre de paridad y accesibilidad en Préstamos (Run 7 P3)",
+      "items": [
+        "Alinea el indicador de porcentaje de sueldo en «Acuerdo de pago» a los umbrales oficiales (30% óptimo, 50% moderado, >50% riesgo alto).",
+        "Refuerza la validación de fechas ISO en etiquetas de Préstamos y restaura el foco al cambiar de pestaña con el teclado.",
+        "Amplía a 44 px la altura táctil de las pestañas de Préstamos y recuerda localmente el filtro «Excluir refinanciados del total»."
+      ]
+    },
     {
       "version": "1.7.296",
       "date": "2027-01-02",
@@ -904,16 +914,6 @@
         "La nómina separa el descuento opcional del líder de los salarios, préstamos y ajustes personales.",
         "Las asistencias conservan sus condiciones y los reportes muestran el reparto sin duplicar pagos.",
         "Los días y horas de cada puesto se cargan desde el período de la obra, con estado de carga y reintento."
-      ]
-    },
-    {
-      "version": "1.7.128",
-      "date": "2026-11-07",
-      "title": "Asociaciones NFC más claras",
-      "items": [
-        "Volver a consultar una tarjeta comprueba su disponibilidad actual después de un conflicto.",
-        "Los avisos distinguen una tarjeta ocupada de un empleado que ya tiene otra tarjeta y orientan cómo continuar.",
-        "El editor conserva completos los nombres con comillas y muestra literalmente las notas del empleado."
       ]
     }
   ]

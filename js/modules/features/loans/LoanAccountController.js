@@ -786,7 +786,11 @@ export function lpToggleAllDays(expand, keysCsv = '') {
     });
 }
 export function lpToggleExcludeRefi() {
-    portfolioState(p => { p.excludeRefinanced = !p.excludeRefinanced; });
+    portfolioState(p => {
+        const next = !(p.excludeRefinanced ?? readLoanUiMemory().excludeRefinanced ?? false);
+        p.excludeRefinanced = next;
+        saveLoanUiMemory({ excludeRefinanced: next });
+    });
 }
 
 export function laUndoClosure(loanId) { return act(emp => undoLoanClosure(emp, loanId, options()), 'Cierre deshecho'); }
