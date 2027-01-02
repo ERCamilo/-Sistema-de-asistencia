@@ -2,6 +2,9 @@ import { loadPettyCashScreen, PettyCashTab, registerPettyCashGlobals } from '../
 import { state } from '../modules/core/AppState.js';
 import { auth } from '../modules/data/firebase.js';
 import { indexedDBService } from '../modules/services/IndexedDBService.js';
+import { Modal } from '../modules/components/Modal.js';
+import { bindAuthOwner, resumeForOwner, markExplicitLogout } from '../modules/services/OutboxOwner.js';
+import { claimLocalOwnership, clearLocalOwnership } from '../modules/services/LocalDataOwner.js';
 import { createReceiptPreview } from '../modules/features/pettycash/PettyCashPhoto.js';
 jest.mock('../modules/features/pettycash/PettyCashPhoto.js', () => ({
   ...jest.requireActual('../modules/features/pettycash/PettyCashPhoto.js'),
@@ -28,9 +31,21 @@ beforeEach(()=>{
   indexedDBService.updateReceiptJob=jest.fn().mockResolvedValue({});
   indexedDBService.listReceiptJobs=jest.fn().mockResolvedValue([]);
   createReceiptPreview.mockImplementation(()=>new Promise(r=>{finish=()=>r({previewDataUrl:preview,processingDataUrl:preview,pageCount:1})}));
+  jest.spyOn(Modal,'alert').mockResolvedValue(undefined);
   finish=null;
 });
-afterEach(()=>{auth.currentUser=null;state.pettyCash=null;state.settings={};document.body.innerHTML='';delete window.render;createReceiptPreview.mockReset()});
+afterEach(()=>{
+  bindAuthOwner(undefined);
+  markExplicitLogout(false);
+  clearLocalOwnership();
+  auth.currentUser=null;
+  state.pettyCash=null;
+  state.settings={};
+  document.body.innerHTML='';
+  delete window.render;
+  createReceiptPreview.mockReset();
+  jest.restoreAllMocks();
+});
 async function choose(){
   window.pcOpenMovement('g1');await flush();
   const inFlight=window.pcPhotoEdit({files:[file()]});
@@ -90,4 +105,87 @@ test('adjuntar un comprobante al gasto actual conserva cambios escritos durante 
   document.getElementById('pce-desc').value='Nota escrita mientras procesa';
   finish();await inFlight;
   expect(document.getElementById('pce-desc').value).toBe('Nota escrita mientras procesa');
+});
+
+test('ciclo real A → B → A con bindAuthOwner invalida la selección aunque regrese el mismo uid',async()=>{
+  claimLocalOwnership('synthetic-A');
+  auth.currentUser={uid:'synthetic-A',getIdToken:async()=>'synthetic-token-A'};
+  bindAuthOwner(()=>auth.currentUser?.uid||null);
+  resumeForOwner('synthetic-A');
+  const {inFlight}=await choose();
+  claimLocalOwnership('synthetic-B');
+  auth.currentUser={uid:'synthetic-B',getIdToken:async()=>'synthetic-token-B'};
+  resumeForOwner('synthetic-B');
+  claimLocalOwnership('synthetic-A');
+  auth.currentUser={uid:'synthetic-A',getIdToken:async()=>'synthetic-token-A'};
+  resumeForOwner('synthetic-A');
+  finish();await inFlight;
+  expect(state.pettyCash._editPhotoCapture).toBeNull();
+  expect(indexedDBService.saveReceiptOriginal).not.toHaveBeenCalled();
+  expect(Modal.alert).not.toHaveBeenCalled();
+});
+
+test('cierre de sesión explícito durante la espera invalida la selección incluso con el mismo uid en memoria',async()=>{
+  claimLocalOwnership('synthetic-A');
+  auth.currentUser={uid:'synthetic-A',getIdToken:async()=>'synthetic-token-A'};
+  bindAuthOwner(()=>auth.currentUser?.uid||null);
+  resumeForOwner('synthetic-A');
+  const {inFlight}=await choose();
+  markExplicitLogout(true);
+  finish();await inFlight;
+  expect(state.pettyCash._editPhotoCapture).toBeNull();
+  expect(indexedDBService.saveReceiptOriginal).not.toHaveBeenCalled();
+  expect(Modal.alert).not.toHaveBeenCalled();
+});
+
+test('error tardío tras cambiar de gasto no muestra alerta sobre el gasto nuevo',async()=>{
+  let rejectPreview;
+  createReceiptPreview.mockImplementationOnce(()=>new Promise((_,rej)=>{rejectPreview=rej}));
+  window.pcOpenMovement('g1');await flush();
+  const inFlight=window.pcPhotoEdit({files:[file()]});
+  await flush();
+  window.pcOpenMovement('g2');await flush();
+  rejectPreview(new Error('Fallo tardío sintético'));
+  await inFlight;
+  expect(Modal.alert).not.toHaveBeenCalled();
+  expect(state.pettyCash._editPhotoCapture).toBeNull();
+});
+
+test('elegir una foto nueva sustituye _editSource.staged y revoca su ObjectURL',async()=>{
+  const prevRevoke=URL.revokeObjectURL;
+  const revokeSpy=jest.fn();
+  URL.revokeObjectURL=revokeSpy;
+  try{
+    window.pcOpenMovement('g1');await flush();
+    state.pettyCash._editSource={url:'blob:staged-old',mime:'image/jpeg',objectUrl:true,staged:true};
+    const inFlight=window.pcPhotoEdit({files:[file()]});
+    await flush();
+    finish();await inFlight;
+    expect(revokeSpy).toHaveBeenCalledWith('blob:staged-old');
+    expect(state.pettyCash._editSource).toBeUndefined();
+    expect(state.pettyCash._editPhotoFor).toBe('g1');
+  }finally{
+    URL.revokeObjectURL=prevRevoke;
+  }
+});
+
+test('precondiciones: sin archivos, sin gasto, periodo distinto o periodo cerrado no procesan ni alertan',async()=>{
+  window.pcOpenMovement('g1');await flush();
+  await window.pcPhotoEdit({files:[]});
+  expect(createReceiptPreview).not.toHaveBeenCalled();
+
+  state.pettyCash.editMov=null;
+  await window.pcPhotoEdit({files:[file()]});
+  expect(createReceiptPreview).not.toHaveBeenCalled();
+
+  state.pettyCash.editMov='g1';
+  state.pettyCash.selectedPeriodId='per2';
+  await window.pcPhotoEdit({files:[file()]});
+  expect(createReceiptPreview).not.toHaveBeenCalled();
+
+  state.pettyCash.selectedPeriodId='per1';
+  state.pettyCash.periods[0].status='cerrada';
+  await window.pcPhotoEdit({files:[file()]});
+  expect(createReceiptPreview).not.toHaveBeenCalled();
+  expect(Modal.alert).not.toHaveBeenCalled();
 });

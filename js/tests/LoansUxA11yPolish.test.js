@@ -239,11 +239,11 @@ describe('Tooltips financieros de LoanPortfolioList (Endgame R1)', () => {
         expect(title).toContain('Saldo: $800.00');
     });
 
-    test('PortfolioList agrupado no multiplica item.principal cuando un préstamo no tiene principal propio', () => {
+    test('PortfolioList agrupado no multiplica item.principal cuando un préstamo tiene terms.principal no finito', () => {
         const emp = makeEmployee({
             loans: [
                 { id: 'l1', principal: 500, interestRate: 0, startDate: '2026-12-01', status: 'active', payments: [], refinancings: [] },
-                { id: 'l2', principal: NaN, interestRate: 0, startDate: '2026-12-02', status: 'active', payments: [], refinancings: [] }
+                { id: 'l2', principal: 'abc', interestRate: 0, startDate: '2026-12-02', status: 'active', payments: [], refinancings: [] }
             ]
         });
         document.body.innerHTML = PortfolioList(
@@ -264,5 +264,36 @@ describe('Tooltips financieros de LoanPortfolioList (Endgame R1)', () => {
         const title = document.querySelector('.lp-emp[title]')?.getAttribute('title') || '';
         expect(title).toContain('Monto prestado (capital): $500.00');
         expect(title).toContain('Total a devolver/pagar: $500.00');
+    });
+
+    test('PortfolioList escapa caracteres HTML y comillas en nombre y concepto (anti-XSS)', () => {
+        const evilName = 'Ana " onclick="alert(1)<img src=x onerror=alert(2)>';
+        const evilConcept = 'Material <script>alert(3)</script> " onmouseover="alert(4)';
+        const loan = { id: 'l-xss', principal: 200, interestRate: 0, startDate: '2026-12-01', status: 'active', concept: evilConcept, payments: [], refinancings: [] };
+        const emp = makeEmployee({ name: evilName, loans: [loan] });
+        document.body.innerHTML = PortfolioList(
+            [{
+                employeeId: 'emp-1',
+                name: evilName,
+                number: '101',
+                active: true,
+                status: 'active',
+                loanCount: 1,
+                loan,
+                concept: evilConcept,
+                principal: 200,
+                totalDue: 200,
+                totalPaid: 0,
+                totalBalance: 200
+            }],
+            { displayMode: 'individual', employees: [emp] }
+        );
+        const card = document.querySelector('.lp-emp');
+        expect(card).not.toBeNull();
+        expect(card.getAttribute('onclick')).toBeNull();
+        expect(card.getAttribute('onmouseover')).toBeNull();
+        expect(card.querySelector('img')).toBeNull();
+        expect(card.querySelector('script')).toBeNull();
+        expect(card.getAttribute('title')).toContain('Fecha del préstamo: 01/12/2026');
     });
 });

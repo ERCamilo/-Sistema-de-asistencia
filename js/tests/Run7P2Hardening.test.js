@@ -23,9 +23,19 @@ jest.mock('../modules/features/pettycash/PettyCashReceiptBackup.js', () => ({
 const flush = () => new Promise(r => setTimeout(r, 0));
 const preview = 'data:image/jpeg;base64,QUFB';
 
+const origSaveReceiptOriginal = indexedDBService.saveReceiptOriginal;
+const origUpdateReceiptJob = indexedDBService.updateReceiptJob;
+const origListReceiptJobs = indexedDBService.listReceiptJobs;
+const origGetReceipt = indexedDBService.getReceipt;
+
 beforeAll(async () => {
+    indexedDBService.listReceiptJobs = jest.fn().mockResolvedValue([]);
     await loadPettyCashScreen();
     registerPettyCashGlobals();
+});
+
+afterAll(() => {
+    indexedDBService.listReceiptJobs = origListReceiptJobs;
 });
 
 beforeEach(() => {
@@ -48,11 +58,23 @@ beforeEach(() => {
         _editorUi: null
     };
     window.render = jest.fn();
+    document.body.innerHTML = '';
     jest.spyOn(Modal, 'alert').mockResolvedValue(undefined);
     jest.spyOn(Modal, 'confirm').mockResolvedValue(true);
     indexedDBService.saveReceiptOriginal = jest.fn().mockResolvedValue({});
     indexedDBService.updateReceiptJob = jest.fn().mockResolvedValue({});
+    indexedDBService.listReceiptJobs = jest.fn().mockResolvedValue([]);
+    indexedDBService.getReceipt = jest.fn().mockResolvedValue(null);
     createReceiptPreview.mockResolvedValue(preview);
+});
+
+afterEach(() => {
+    indexedDBService.saveReceiptOriginal = origSaveReceiptOriginal;
+    indexedDBService.updateReceiptJob = origUpdateReceiptJob;
+    indexedDBService.listReceiptJobs = origListReceiptJobs;
+    indexedDBService.getReceipt = origGetReceipt;
+    document.body.innerHTML = '';
+    jest.restoreAllMocks();
 });
 
 test('pcPhotoEdit limpia input.value si falla el procesamiento', async () => {
@@ -86,10 +108,38 @@ test('pcPhotoEdit descarta la foto si el gasto fue borrado en vivo mientras proc
     expect(state.pettyCash._editPhotoFor).toBeNull();
 });
 
-test('pcSaveMovementEdit mantiene el editor abierto, no confirma el gasto y conserva la foto si falla el guardado local', async () => {
+test('pcPhotoEdit invalida una lectura previa de loadEditorSource en vuelo (sin _editSource previo)', async () => {
+    let resolveReceipt;
+    const prevCreate = URL.createObjectURL;
+    const prevRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = jest.fn(() => 'blob:stale-source');
+    URL.revokeObjectURL = jest.fn();
+    indexedDBService.getReceipt = jest.fn(() => new Promise(resolve => { resolveReceipt = resolve; }));
+    try {
+        window.pcOpenMovement('g1');
+        await flush();
+        expect(state.pettyCash._editSource).toBeUndefined();
+        let finishPreview;
+        createReceiptPreview.mockImplementationOnce(() => new Promise(resolve => { finishPreview = resolve; }));
+        const inFlight = window.pcPhotoEdit({ files: [new File(['x'], 'new.jpg', { type: 'image/jpeg' })], value: 'new.jpg' });
+        await flush();
+        finishPreview({ previewDataUrl: preview, processingDataUrl: preview, pageCount: 1 });
+        await inFlight;
+        resolveReceipt({ originalBlob: new Blob(['old'], { type: 'image/jpeg' }), originalType: 'image/jpeg' });
+        await flush();
+        expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:stale-source');
+        expect(state.pettyCash._editSource).toBeUndefined();
+        expect(state.pettyCash._editPhotoFor).toBe('g1');
+    } finally {
+        URL.createObjectURL = prevCreate;
+        URL.revokeObjectURL = prevRevoke;
+    }
+});
+
+test('pcSaveMovementEdit mantiene el editor abierto, no muta ni confirma el gasto y conserva la foto si falla el guardado local', async () => {
     state.pettyCash.movements[0].reviewPending = true;
     state.pettyCash.movements[0].localDraft = true;
-    document.body.innerHTML = '<input id="pce-amount" value="100"><input id="pce-date" value="2026-12-01"><input id="pce-desc" value="Compra">';
+    document.body.innerHTML = '<input id="pce-amount" value="250"><input id="pce-date" value="2026-12-01"><input id="pce-desc" value="Compra editada">';
     state.pettyCash._editPhoto = preview;
     state.pettyCash._editPhotoFor = 'g1';
     state.pettyCash._editPhotoCapture = { originalBlob: new Blob(['x'], { type: 'image/jpeg' }), originalType: 'image/jpeg', receiptKind: 'image', previewDataUrl: preview };
@@ -99,18 +149,50 @@ test('pcSaveMovementEdit mantiene el editor abierto, no confirma el gasto y cons
     expect(state.pettyCash._editPhoto).toBe(preview);
     expect(state.pettyCash._editPhotoCapture).not.toBeNull();
     expect(state.pettyCash._editPhotoFor).toBe('g1');
+    expect(state.pettyCash.movements[0].amount).toBe(100);
     expect(state.pettyCash.movements[0].reviewPending).toBe(true);
     expect(state.pettyCash.movements[0].localDraft).toBe(true);
     expect(state.pettyCash.movements[0].hasReceipt).toBe(false);
 });
 
-test('pcEditorKeydown ignora Escape si hay un overlay .pcn-dialog-overlay abierto', () => {
-    const cancelSpy = jest.fn();
-    window.pcCancelMovementEdit = cancelSpy;
-    document.body.innerHTML = '<div class="pcn-dialog-overlay"></div><aside data-pcn-side="g1" data-ui-keydown="pcEditorKeydown"><button id="b">x</button></aside>';
-    const btn = document.getElementById('b');
-    btn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
-    expect(cancelSpy).not.toHaveBeenCalled();
+describe('Escape en editor y listener global de document', () => {
+    test('pcEditorKeydown ignora Escape si hay un overlay .pcn-dialog-overlay abierto', () => {
+        const cancelSpy = jest.fn();
+        window.pcCancelMovementEdit = cancelSpy;
+        document.body.innerHTML = '<div class="pcn-dialog-overlay"></div><aside data-pcn-side="g1" data-ui-keydown="pcEditorKeydown"><button id="b">x</button></aside>';
+        document.getElementById('b').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        expect(cancelSpy).not.toHaveBeenCalled();
+    });
+
+    test('listener global en document respeta defaultPrevented', () => {
+        const cancelSpy = jest.fn();
+        window.pcCancelMovementEdit = cancelSpy;
+        const ev = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+        ev.preventDefault();
+        document.dispatchEvent(ev);
+        expect(cancelSpy).not.toHaveBeenCalled();
+    });
+
+    test.each([
+        '<div data-pcam></div>',
+        '<dialog open></dialog>',
+        '<div class="modal-backdrop"></div>',
+        '<div class="pcn-dialog-overlay"></div>',
+        '<div role="dialog"></div>'
+    ])('listener global en document ignora Escape cuando existe %s', (overlayHtml) => {
+        const cancelSpy = jest.fn();
+        window.pcCancelMovementEdit = cancelSpy;
+        document.body.innerHTML = overlayHtml;
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        expect(cancelSpy).not.toHaveBeenCalled();
+    });
+
+    test('control: listener global en document sí cierra cuando no hay overlay ni defaultPrevented', () => {
+        const cancelSpy = jest.fn();
+        window.pcCancelMovementEdit = cancelSpy;
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        expect(cancelSpy).toHaveBeenCalledTimes(1);
+    });
 });
 
 test('receiptEditorHTML mantiene botones de subida si hasReceipt es true pero no hay foto guardada ni fuente', () => {
@@ -119,8 +201,29 @@ test('receiptEditorHTML mantiene botones de subida si hasReceipt es true pero no
     expect(document.querySelector('[data-ui-change="pcPhotoEdit"]')).not.toBeNull();
 });
 
-test('receiptEditorHTML bloquea URLs peligrosas (javascript:) en el visor de foto', () => {
+describe('safeStageUrl en receiptEditorHTML', () => {
     const mov = { id: 'g1', type: 'gasto', amount: 100, hasReceipt: true, receiptStatus: 'uploaded' };
-    document.body.innerHTML = receiptEditorHTML(mov, { cerrada: false, source: { url: 'javascript:alert(1)', mime: 'image/jpeg' } });
-    expect(document.querySelector('img.pcn-img')).toBeNull();
+
+    test.each([
+        'javascript:alert(1)',
+        'vbscript:msgbox(1)',
+        'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+        'data:text/html,<script>alert(1)</script>',
+        '//evil.example/fake.jpg'
+    ])('bloquea URL peligrosa: %s', (badUrl) => {
+        document.body.innerHTML = receiptEditorHTML(mov, { cerrada: false, source: { url: badUrl, mime: 'image/jpeg' } });
+        expect(document.querySelector('img.pcn-img')).toBeNull();
+    });
+
+    test.each([
+        'https://example.com/receipt.jpg',
+        'blob:https://example.com/1234-5678',
+        'data:image/jpeg;base64,QUFB',
+        'data:image/png;base64,QUFB',
+        'data:image/webp;base64,QUFB',
+        'data:image/gif;base64,QUFB'
+    ])('permite URL segura: %s', (goodUrl) => {
+        document.body.innerHTML = receiptEditorHTML(mov, { cerrada: false, source: { url: goodUrl, mime: 'image/jpeg' } });
+        expect(document.querySelector('img.pcn-img')?.getAttribute('src')).toBe(goodUrl);
+    });
 });
