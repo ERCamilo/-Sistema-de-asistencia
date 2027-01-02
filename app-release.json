@@ -1,6 +1,16 @@
 {
-  "version": "1.7.293",
+  "version": "1.7.294",
   "changelog": [
+    {
+      "version": "1.7.294",
+      "date": "2027-01-02",
+      "title": "Cierre rápido del editor y fotos de Caja Chica (Run 7)",
+      "items": [
+        "Enderezar o deshacer el enderezado cancela cualquier selección de foto anterior que siga cargando.",
+        "Si falla guardar la foto en el teléfono, se conserva también lo último escrito en el editor antes de repintar.",
+        "Mantiene visibles los botones de Cámara y Archivos si se marca «Tiene comprobante» sin archivo guardado, y protege contra listas de gastos vacías o dañadas."
+      ]
+    },
     {
       "version": "1.7.293",
       "date": "2027-01-02",
@@ -911,17 +921,6 @@
         "Ahora puedes descargar o compartir un informe de problemas de Multiobra en formato .log, sin nombres ni datos financieros.",
         "Para solicitar borrar una obra debe llevar 30 días pausada; la solicitud puede cancelarse durante al menos otros 30 días. El borrado definitivo de obras con datos sigue bloqueado.",
         "La recuperación de cierres históricos comprueba la obra original directamente con Firebase; sin conexión o permisos de lectura no crea la copia."
-      ]
-    },
-    {
-      "version": "1.7.125",
-      "date": "2026-11-03",
-      "title": "Endereza tus facturas con las cuatro esquinas",
-      "items": [
-        "En el editor de la factura, «Enderezar» abre la foto con cuatro puntos: arrástralos hasta las esquinas del papel y la foto queda recta. Sirve también con fotos de la galería y con las que ya tomaste.",
-        "La foto enderezada se guarda cuando confirmas el gasto; puedes volver a la original antes de confirmar, y los recuadros de los datos se acomodan a la foto nueva.",
-        "El recorte automático ya no corta las facturas curvas o con sombra, y el enderezado automático no toca un papel curvo.",
-        "Los botones del editor de la factura (Reescanear, Enderezar, Ver comprobante…) ahora se ven como botones, con borde y fondo."
       ]
     }
   ]

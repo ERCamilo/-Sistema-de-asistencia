@@ -1835,7 +1835,10 @@ function editorContext(mov) {
         ...projectFiscal(projectOfMovement(mov, period))
     };
 }
-function editingMovement() { const d = pc(); return d.movements.find((item) => item.id === d.editMov) || null; }
+function editingMovement() {
+    const d = pc();
+    return Array.isArray(d?.movements) ? (d.movements.find((item) => item.id === d.editMov) || null) : null;
+}
 let editorPhotoSelectionGeneration = 0;
 let editorSourceGeneration = 0;
 function releaseEditorSource() {
@@ -2731,6 +2734,7 @@ function registerCashViewerActions() {
             notify: (message, type) => window.showNotification?.(message, type),
             repaint: repaintEditor,
             releaseSource: releaseEditorSource,
+            invalidatePhotoSelection: () => { editorPhotoSelectionGeneration += 1; },
             reloadSource: () => { const d = pc(); if (d.editMov) loadEditorSource(d.editMov); },
             readDraft: () => readEditorDraft(document)
         });
@@ -3514,7 +3518,6 @@ function registerCashReceiptEditor() {
         try {
             const capture = await prepareReceiptCapture(file);
             if (!stillCurrent()) { resetInput(); return; }
-            const hadStaged = !!d._editSource?.staged;
             d._editorUi = { ...editorUi(), draft: readEditorDraft(document) };
             d._editPhoto = capture.previewDataUrl;
             d._editPhotoCapture = capture;
@@ -3708,6 +3711,7 @@ function registerCashSaveAndClose() {
                 }
             }
             if (photoSaveFailed) {
+                d._editorUi = { ...editorUi(), draft: readEditorDraft(document) };
                 window.render?.();
                 return;
             }

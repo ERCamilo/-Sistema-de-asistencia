@@ -128,7 +128,7 @@ function receiptPhotoStage({ source, isPdf, showBox, found, markOn, field, label
 }
 
 function viewerHTML(mov, { cerrada, ui, source, sourceError = null, rescan = {} }) {
-    const hasPhoto = !!(mov.hasReceipt || mov.receiptStatus);
+    const hasPhoto = !!(mov.receiptStatus || source);
     if (!hasPhoto) {
         return `<div class="pcn-view" data-pcn-view>
             <div class="pcn-win pcn-win--empty" data-pcn-win>
