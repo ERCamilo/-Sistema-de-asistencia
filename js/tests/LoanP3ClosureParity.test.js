@@ -55,32 +55,48 @@ describe('Run 7 P3 closure (7C.1.9–7C.1.10 y menores de #612)', () => {
             note: ''
         };
 
-        // 30% -> óptimo (la-t-pay)
+        // 30% -> óptimo (la-t-pay), 31% -> moderado (la-t-int), 50% -> moderado (la-t-int), 51% -> riesgo alto (la-t-bad)
         document.body.innerHTML = renderAccountModal(emp, { ...baseModal, amount: 3000 });
         expect(document.body.querySelector('.la-md__b b.la-t-pay')?.textContent).toContain('30 %');
 
-        // 34% -> moderado (la-t-int, antes erróneamente verde por umbral 35%)
-        document.body.innerHTML = renderAccountModal(emp, { ...baseModal, amount: 3400 });
-        expect(document.body.querySelector('.la-md__b b.la-t-int')?.textContent).toContain('34 %');
+        document.body.innerHTML = renderAccountModal(emp, { ...baseModal, amount: 3100 });
+        expect(document.body.querySelector('.la-md__b b.la-t-int')?.textContent).toContain('31 %');
 
-        // 55% -> riesgo alto (la-t-bad, antes erróneamente amarillo por umbral 60%)
-        document.body.innerHTML = renderAccountModal(emp, { ...baseModal, amount: 5500 });
-        expect(document.body.querySelector('.la-md__b b.la-t-bad')?.textContent).toContain('55 %');
+        document.body.innerHTML = renderAccountModal(emp, { ...baseModal, amount: 5000 });
+        expect(document.body.querySelector('.la-md__b b.la-t-int')?.textContent).toContain('50 %');
+
+        document.body.innerHTML = renderAccountModal(emp, { ...baseModal, amount: 5100 });
+        expect(document.body.querySelector('.la-md__b b.la-t-bad')?.textContent).toContain('51 %');
     });
 
-    test('dm() y dmy() validan formato ISO y devuelven "—" ante cadenas inválidas', () => {
+    test('dm() y dmy() validan calendario ISO estricto y devuelven "—" ante cadenas inválidas', () => {
         const emp = makeEmployee(10000);
-        emp.loans[0].startDate = '<img src=x onerror=alert(1)>';
         state.employees = [emp];
 
+        // Caso feliz ISO
+        emp.loans[0].startDate = '2026-09-10';
+        document.body.innerHTML = renderAccountModal(emp, { type: 'close', loanId: emp.loans[0].id, reason: '', note: '' });
+        expect(document.body.querySelector('.la-md__h small')?.textContent).toContain('10/09/2026');
+
+        // XSS, fecha fuera de calendario y basura posterior en dmy()
+        for (const badDate of ['<img src=x onerror=alert(1)>', '2026-13-45', '2026-02-31', '2026-10-03xyz']) {
+            emp.loans[0].startDate = badDate;
+            document.body.innerHTML = renderAccountModal(emp, { type: 'close', loanId: emp.loans[0].id, reason: '', note: '' });
+            expect(document.body.innerHTML).not.toContain('onerror=alert');
+            expect(document.body.querySelector('.la-md__h small')?.textContent).toMatch(/^— · /);
+        }
+
+        // dm() en resumen de AgreeModal ante fecha inválida
         document.body.innerHTML = renderAccountModal(emp, {
-            type: 'close',
-            loanId: emp.loans[0].id,
-            reason: '',
+            type: 'agree',
+            amount: 2000,
+            startPayDate: '2026-13-45',
+            interestMode: AGREEMENT_INTEREST.NONE,
+            rate: 0,
+            onNewLoan: AGREEMENT_NEW_LOANS.INCLUDE,
             note: ''
         });
-        expect(document.body.innerHTML).not.toContain('onerror=alert');
-        expect(document.body.textContent).toContain('—');
+        expect(document.body.querySelector('#la-wsum')?.textContent).toContain('desde la del —.');
     });
 
     test('css/loan-account.css asegura altura táctil >= 44px en .la-tabs button y .lp-vt', () => {
@@ -89,20 +105,28 @@ describe('Run 7 P3 closure (7C.1.9–7C.1.10 y menores de #612)', () => {
         expect(css).toMatch(/\.lp-vt\s*\{[^}]*min-height:\s*44px/);
     });
 
-    test('tablist con flechas restaura el foco tras un re-render síncrono del DOM', () => {
+    test('tablist sin IDs con múltiples tablists en página restaura el foco dentro del MISMO tablist', () => {
         const build = (activeIdx) => {
-            document.body.innerHTML = `<div class="la"><div role="tablist" id="tl-p3">
-                <button type="button" role="tab" id="tab-a" aria-selected="${activeIdx === 0}">A</button>
-                <button type="button" role="tab" id="tab-b" aria-selected="${activeIdx === 1}">B</button>
-            </div></div>`;
-            document.getElementById('tab-a').addEventListener('click', () => build(0));
-            document.getElementById('tab-b').addEventListener('click', () => build(1));
+            document.body.innerHTML = `<div class="loans-overview is-portfolio">
+                <div role="tablist" aria-label="Vista del historial">
+                    <button type="button" role="tab" aria-selected="true" data-kind="hist">Por mes</button>
+                    <button type="button" role="tab" aria-selected="false" data-kind="hist">Por periodo</button>
+                </div>
+                <div role="tablist" aria-label="Vistas de préstamos">
+                    <button type="button" role="tab" aria-selected="${activeIdx === 0}" data-kind="port">Todos</button>
+                    <button type="button" role="tab" aria-selected="${activeIdx === 1}" data-kind="port">Con saldo</button>
+                </div>
+            </div>`;
+            document.querySelectorAll('[data-kind="port"]').forEach((btn, idx) => {
+                btn.addEventListener('click', () => build(idx));
+            });
         };
         build(0);
-        const tabA = document.getElementById('tab-a');
-        tabA.focus();
-        tabA.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
-        expect(document.activeElement?.id).toBe('tab-b');
+        const portFirst = document.querySelectorAll('[data-kind="port"]')[0];
+        portFirst.focus();
+        portFirst.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+        expect(document.activeElement?.getAttribute('data-kind')).toBe('port');
+        expect(document.activeElement?.textContent).toBe('Con saldo');
     });
 
     test('lpToggleExcludeRefi persiste la preferencia excludeRefinanced en loans-main-ui', () => {

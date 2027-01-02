@@ -40,9 +40,17 @@ const M = (value, decimals = 2) => {
     const n = Number(value || 0);
     return decimals === 0 ? '$' + Math.round(n).toLocaleString('en-US') : formatCurrency(n);
 };
-const ISO_PREFIX = /^(\d{4})-(\d{2})-(\d{2})/;
-const dm = key => { const m = ISO_PREFIX.exec(String(key || '')); return m ? `${m[3]}/${m[2]}` : '—'; };
-const dmy = key => { const m = ISO_PREFIX.exec(String(key || '')); return m ? `${m[3]}/${m[2]}/${m[1]}` : '—'; };
+const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})(?:$|T)/;
+const parseIsoDateParts = (key) => {
+    const m = ISO_DATE_RE.exec(String(key || ''));
+    if (!m) return null;
+    const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+    const dt = new Date(Date.UTC(y, mo - 1, d));
+    if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return null;
+    return m;
+};
+const dm = key => { const m = parseIsoDateParts(key); return m ? `${m[3]}/${m[2]}` : '—'; };
+const dmy = key => { const m = parseIsoDateParts(key); return m ? `${m[3]}/${m[2]}/${m[1]}` : '—'; };
 
 export const REFINANCE_REASON_LABEL = Object.freeze({
     [REFINANCE_REASON.PAYROLL_SHORT]: 'No le alcanzó la nómina',
