@@ -423,17 +423,6 @@ textarea.pcn-input { padding: 10px 12px; resize: vertical; }
 /* Keep the supplier, receipt badge and amount on separate, readable rows
    on narrow screens, rather than squeezing the metadata into one column. */
 @media (max-width: 480px) {
-    .pc-wrap .pc-legacy-movement {
-        display: grid !important;
-        grid-template-columns: minmax(0, 1fr) 44px;
-        gap: 6px 8px !important;
-    }
-    .pc-wrap .pc-legacy-movement-main { grid-column: 1 / -1; overflow-wrap: anywhere; }
-    .pc-wrap .pc-legacy-movement-title { min-width: 0; overflow-wrap: anywhere; }
-    .pc-wrap .pc-legacy-movement-amount { grid-column: 1; }
-    .pc-wrap .pc-legacy-movement > [data-app-fn="pcDeleteMovement"] {
-        grid-column: 2; min-width: 44px; min-height: 44px;
-    }
     .pcn-card {
         padding: 10px 52px 10px 12px;
     }
@@ -542,8 +531,8 @@ textarea.pcn-input { padding: 10px 12px; resize: vertical; }
 .pcn-sort-count { font-size:.72rem;color:var(--text-dim);font-variant-numeric:tabular-nums; }
 .pcn-sort-controls { display:flex;align-items:flex-end;gap:8px;flex:1;justify-content:flex-end;min-width:min(100%,280px); }
 .pcn-sort-label { display:flex;flex-direction:column;gap:4px;flex:1;max-width:220px;font-size:.62rem;font-weight:800;letter-spacing:.05em;color:var(--text-dim); }
-.pcn-sort-select { width:100%;min-height:38px;background:var(--panel-2);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:7px 30px 7px 10px;font-size:.78rem;font-weight:700;min-height:44px; }
-.pcn-sort-direction { min-height:38px;background:var(--accent);color:var(--on-accent);border:none;border-radius:8px;padding:7px 11px;display:inline-flex;align-items:center;justify-content:center;gap:6px;font-size:.72rem;font-weight:850;white-space:nowrap;cursor:pointer;min-height:44px; }
+.pcn-sort-select { width:100%;background:var(--panel-2);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:7px 30px 7px 10px;font-size:.78rem;font-weight:700;min-height:44px; }
+.pcn-sort-direction { background:var(--accent);color:var(--on-accent);border:none;border-radius:8px;padding:7px 11px;display:inline-flex;align-items:center;justify-content:center;gap:6px;font-size:.72rem;font-weight:850;white-space:nowrap;cursor:pointer;min-height:44px; }
 .pcn-duplicate-warning { margin:0 0 10px;background:var(--panel-2);border:1px solid var(--warn);color:var(--text);border-radius:9px;padding:9px 11px;font-size:.76rem;line-height:1.35; }
 .pcn-receipt-modal { display:grid;gap:12px;text-align:center; }
 .pcn-receipt-preview { max-width:100%;max-height:260px;margin:auto;border-radius:8px; }
