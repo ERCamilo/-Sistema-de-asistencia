@@ -2,7 +2,7 @@
 /* 🧾 Cuenta de préstamos (ficha del empleado, fase B). Todo bajo .la */
 .la {
     --la-cap: #1fb6ff; --la-int: #ffc61a; --la-refi: #a855f7; --la-pay: #10d98a; --la-payint: #0a8f5b;
-    --la-bad: #ef4444; --la-warn: #fb923c;
+    --la-bad: #ef4444; --la-t-bad: #ff8585; --la-warn: #fb923c;
     --la-surface: #1e293b; --la-surface-2: #172033; --la-app: #0f172a; --la-line: #334155; --la-line-2: #475569;
     --la-text: #f1f5f9; --la-dim: #cbd5e1; --la-faint: #94a3b8;
     max-width: 1000px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; color: var(--la-text);
@@ -11,7 +11,7 @@
 .la-c-cap { background: var(--la-cap); } .la-c-int { background: var(--la-int); } .la-c-refi { background: var(--la-refi); }
 .la-c-pay { background: var(--la-pay); } .la-c-payint { background: var(--la-payint); } .la-c-bad { background: var(--la-bad); } .la-c-warn { background: var(--la-warn); }
 .la-t-cap { color: var(--la-cap); } .la-t-int { color: var(--la-int); } .la-t-refi { color: #c084fc; } .la-t-pay { color: var(--la-pay); }
-.la-t-payint { color: #34d399; } .la-t-bad { color: #ff8585; } .la-t-warn { color: var(--la-warn); } .la-t-faint { color: var(--la-faint); }
+.la-t-payint { color: #34d399; } .la-t-bad { color: var(--la-t-bad); } .la-t-warn { color: var(--la-warn); } .la-t-faint { color: var(--la-faint); }
 
 .la-head { display: flex; align-items: center; gap: 12px; }
 .la-head__who { flex: 1; min-width: 0; }
@@ -180,9 +180,18 @@
 .la-warnbox { border: 1px solid rgba(239, 68, 68, .45); background: rgba(239, 68, 68, .08); border-radius: 9px; padding: 6px 8px; font-size: .78rem; }
 .la-warnbox--lock { border-color: rgba(251, 146, 60, .5); background: rgba(251, 146, 60, .08); }
 .la-meter { display: flex; flex-direction: column; gap: 4px; background: var(--la-surface); border: 1px solid var(--la-line); border-radius: 10px; padding: 6px 10px; font-size: .75rem; color: var(--la-dim); }
-.la-meter__t { display: flex; justify-content: space-between; gap: 8px; }
-.la-meter__sc { position: relative; height: 6px; border-radius: 999px; background: linear-gradient(90deg, var(--la-pay) 0 35%, var(--la-int) 35% 60%, var(--la-bad) 60% 100%); }
-.la-meter__sc span { position: absolute; top: -3px; width: 3px; height: 12px; background: var(--la-text); border-radius: 2px; }
+.la-meter--unknown { border-style: dashed; border-color: var(--la-line-2); }
+.la-meter__t { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; }
+.la-meter__bar { width: 100%; height: 6px; border: 0; border-radius: 999px; background: var(--la-line-2); overflow: hidden; appearance: none; -webkit-appearance: none; }
+.la-meter__bar::-webkit-progress-bar { background: var(--la-line-2); border-radius: 999px; }
+.la-meter__bar::-webkit-progress-value { border-radius: 999px; }
+.la-meter__bar--pay::-webkit-progress-value { background: var(--la-pay); }
+.la-meter__bar--int::-webkit-progress-value { background: var(--la-int); }
+.la-meter__bar--bad::-webkit-progress-value { background: var(--la-t-bad, #ff8585); }
+.la-meter__bar--pay::-moz-progress-bar { background: var(--la-pay); border-radius: 999px; }
+.la-meter__bar--int::-moz-progress-bar { background: var(--la-int); border-radius: 999px; }
+.la-meter__bar--bad::-moz-progress-bar { background: var(--la-t-bad, #ff8585); border-radius: 999px; }
+.la-meter__note { font-size: .72rem; line-height: 1.35; }
 .la-lbl { font-size: .72rem; font-weight: 600; color: var(--la-dim); }
 .la-opt { display: grid; grid-template-columns: 18px 1fr; gap: 2px 8px; border: 1px solid var(--la-line-2); border-radius: 9px; padding: 8px 10px; cursor: pointer; font-size: .82rem; }
 .la-opt input { accent-color: var(--la-int); margin: 2px 0 0; }
@@ -683,6 +692,7 @@ button.lp-emp { width: 100%; border: 0; background: none; font: inherit; text-al
     }
     .la-md { animation: la-pop-in 160ms ease-out; }
     .lp-pop { animation: la-fade-in 120ms ease-out; }
+    .la-meter__bar::-webkit-progress-value { transition: width 160ms ease; }
 }
 @keyframes la-fade-in { from { opacity: 0; } to { opacity: 1; } }
 @keyframes la-pop-in { from { transform: translateY(6px); } to { transform: translateY(0); } }
