@@ -5,7 +5,7 @@
  * mueve lo que se ve; el guardado ocurre al soltar (`onCommit(clave, recuadro)`).
  * Probado en js/tests/PettyCashBoxEditor.test.js.
  */
-import { boxFromDrag, moveBox, resizeBox } from './PettyCashBoxMath.js';
+import { boxFromDrag, moveBox, resizeBox, isValidBox } from './PettyCashBoxMath.js';
 
 const pct = (n) => `${+Number(n).toFixed(2)}%`;
 const place = (el, [y0, x0, y1, x1]) => {
@@ -14,8 +14,43 @@ const place = (el, [y0, x0, y1, x1]) => {
 };
 const readBox = (el) => {
     const n = (v) => Math.round(parseFloat(v) * 10);
-    return [n(el.style.top), n(el.style.left), n(el.style.top) + n(el.style.height), n(el.style.left) + n(el.style.width)];
+    const live = [n(el.style.top), n(el.style.left), n(el.style.top) + n(el.style.height), n(el.style.left) + n(el.style.width)];
+    if (isValidBox(live)) return live;
+    const stored = String(el.closest('[data-pcn-stage]')?.dataset.box || '').split(',').map(Number);
+    return isValidBox(stored) ? stored : null;
 };
+
+function beginBoxDrag(doc, stage, e) {
+    const key = stage.dataset.key;
+    const rect = stage.getBoundingClientRect();
+    const handle = e.target.closest('[data-pcn-handle]');
+    const box = e.target.closest('[data-pcn-box]');
+    if (stage.dataset.edit === 'draw' && !box) {
+        const draft = doc.createElement('div');
+        draft.className = 'pcn-box pcn-box--draft';
+        draft.setAttribute('data-pcn-draft', '');
+        stage.appendChild(draft);
+        return { mode: 'draw', stage, key, rect, start: { x: e.clientX, y: e.clientY }, draft, result: null };
+    } else if (stage.dataset.edit === 'adjust' && box) {
+        const from = readBox(box);
+        if (!from) return null;
+        return { mode: handle ? 'resize' : 'move', stage, key, rect, start: { x: e.clientX, y: e.clientY }, box, from, result: null };
+    }
+    return null;
+}
+
+function bindBoxEvents(doc, down, move, up) {
+    doc.addEventListener('pointerdown', down);
+    doc.addEventListener('pointermove', move);
+    doc.addEventListener('pointerup', up);
+    doc.addEventListener('pointercancel', up);
+    return () => {
+        doc.removeEventListener('pointerdown', down);
+        doc.removeEventListener('pointermove', move);
+        doc.removeEventListener('pointerup', up);
+        doc.removeEventListener('pointercancel', up);
+    };
+}
 
 export function attachBoxEditor({ doc = document, onCommit } = {}) {
     let drag = null;
@@ -36,19 +71,8 @@ export function attachBoxEditor({ doc = document, onCommit } = {}) {
             if (touches.size > 1) { abort(); return; }
         }
         if (!stage || !stage.dataset.edit) return;
-        const key = stage.dataset.key;
-        const rect = stage.getBoundingClientRect();
-        const handle = e.target.closest('[data-pcn-handle]');
-        const box = e.target.closest('[data-pcn-box]');
-        if (stage.dataset.edit === 'draw' && !box) {
-            const draft = doc.createElement('div');
-            draft.className = 'pcn-box pcn-box--draft';
-            draft.setAttribute('data-pcn-draft', '');
-            stage.appendChild(draft);
-            drag = { mode: 'draw', stage, key, rect, start: { x: e.clientX, y: e.clientY }, draft, result: null };
-        } else if (stage.dataset.edit === 'adjust' && box) {
-            drag = { mode: handle ? 'resize' : 'move', stage, key, rect, start: { x: e.clientX, y: e.clientY }, box, from: readBox(box), result: null };
-        } else return;
+        drag = beginBoxDrag(doc, stage, e);
+        if (!drag) return;
         if (e.cancelable) e.preventDefault();
         try { e.target.setPointerCapture?.(e.pointerId); } catch { /* sin captura: sigue por el documento */ }
     };
@@ -78,14 +102,5 @@ export function attachBoxEditor({ doc = document, onCommit } = {}) {
         if (result) onCommit?.(key, result);
     };
 
-    doc.addEventListener('pointerdown', down);
-    doc.addEventListener('pointermove', move);
-    doc.addEventListener('pointerup', up);
-    doc.addEventListener('pointercancel', up);
-    return () => {
-        doc.removeEventListener('pointerdown', down);
-        doc.removeEventListener('pointermove', move);
-        doc.removeEventListener('pointerup', up);
-        doc.removeEventListener('pointercancel', up);
-    };
+    return bindBoxEvents(doc, down, move, up);
 }

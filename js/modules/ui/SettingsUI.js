@@ -629,7 +629,6 @@ const AUTO_SAVE_SWITCH_IDS = new Set([
     'receiptCameraConfirm',
     'receiptAutoCrop',
     'receiptStraighten',
-    'newPettyCashScreen',
     'pettyCashReadConfidence',
     'attendancePositionWatermarks'
 ]);

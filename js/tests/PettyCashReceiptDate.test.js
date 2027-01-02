@@ -9,7 +9,7 @@ import { movementCardHTML } from '../modules/features/pettycash/PettyCashScreen.
 import { buildPeriodSheets } from '../modules/features/pettycash/PettyCashExport.js';
 import { readEditorDraft } from '../modules/features/pettycash/PettyCashEditorUi.js';
 import { receiptEditorHTML } from '../modules/features/pettycash/PettyCashReceiptEditor.js';
-import { PettyCashTab, registerPettyCashGlobals } from '../modules/features/pettycash/PettyCashUI.js';
+import { loadPettyCashScreen, PettyCashTab, registerPettyCashGlobals } from '../modules/features/pettycash/PettyCashUI.js';
 import { state } from '../modules/core/AppState.js';
 import { indexedDBService } from '../modules/services/IndexedDBService.js';
 
@@ -265,3 +265,6 @@ describe('lista: marca los gastos con dos fechas', () => {
         expect(card(gasto({ date: '2026-11-03', fechaEmision: '2026-11-03' }))).not.toContain('data-pcn-twodates');
     });
 });
+
+// REQ-R7A-01: esperar la vista diferida antes de comprobar el HTML definitivo.
+beforeAll(() => loadPettyCashScreen());

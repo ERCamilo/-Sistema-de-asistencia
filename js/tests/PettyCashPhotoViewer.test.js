@@ -10,12 +10,13 @@ const NATURAL = { w: 3000, h: 7500 };            // factura alta: a 390 px de an
 const BOX = '790,300,850,700';                    // [y0,x0,y1,x1]
 
 const markup = ({ key = 'total', box = BOX, edit = '' } = {}) => `
-  <div class="pcn-body">
+  <div class="pcn-body" data-pcn-split-value="55">
     <div class="pcn-view">
       <div class="pcn-winwrap">
         <div class="pcn-win" data-pcn-win>
           <div class="pcn-stage" data-pcn-stage data-key="${key}" ${box ? `data-box="${box}"` : ''} ${edit ? `data-edit="${edit}"` : ''}>
             <img class="pcn-img" alt="">
+            ${box ? '<div data-pcn-box></div>' : ''}
           </div>
         </div>
         <div data-pcn-zbar>
@@ -275,7 +276,39 @@ describe('botones de zoom', () => {
     });
 });
 
+describe('REQ-R7A-03: geometría sin estilos HTML', () => {
+    test('rehidrata el reparto y recuadro, sin revertir un ajuste de arrastre', async () => {
+        const stage = setup();
+        const body = document.querySelector('.pcn-body');
+        const box = stage.querySelector('[data-pcn-box]');
+        expect(body.style.getPropertyValue('--pcn-split')).toBe('55%');
+        expect(box.style.left).toBe('30%');
+        expect(box.style.top).toBe('79%');
+        expect(box.style.width).toBe('40%');
+        expect(box.style.height).toBe('6%');
+        box.style.left = '42%';
+        await Promise.resolve();
+        expect(box.style.left).toBe('42%');
+        stage.dataset.box = '100,200,160,800';
+        await Promise.resolve();
+        expect(box.style.left).toBe('20%');
+        box.removeAttribute('style'); body.removeAttribute('style');
+        await Promise.resolve();
+        expect(box.style.left).toBe('20%');
+        expect(body.style.getPropertyValue('--pcn-split')).toBe('55%');
+    });
+});
+
 describe('divisor foto / formulario', () => {
+    test('REQ-R7A-03: teclado cambia el divisor, respeta límites y actualiza aria-valuenow', () => {
+        setup();
+        const split = document.querySelector('[data-pcn-split]');
+        for (const [key, expected] of [['ArrowDown', 59], ['ArrowUp', 54], ['Home', 20], ['End', 75], ['ArrowDown', 75]]) {
+            split.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+            expect(ui.split).toBe(expected);
+            expect(split.getAttribute('aria-valuenow')).toBe(String(expected));
+        }
+    });
     test('arrastrar el divisor cambia el reparto y lo guarda', () => {
         setup();
         const split = document.querySelector('[data-pcn-split]');

@@ -2,7 +2,7 @@ import {
     detectPettyCashDuplicates,
     normalizeDuplicateText
 } from '../modules/features/pettycash/PettyCashDuplicateDetection.js';
-import { PettyCashTab } from '../modules/features/pettycash/PettyCashUI.js';
+import { loadPettyCashScreen, PettyCashTab } from '../modules/features/pettycash/PettyCashUI.js';
 import { state } from '../modules/core/AppState.js';
 
 const periods = [
@@ -167,3 +167,6 @@ describe('Caja Chica — advertencias de duplicados', () => {
         expect(html).toContain('La app no elimina datos automáticamente');
     });
 });
+
+// REQ-R7A-01: esperar la vista diferida antes de comprobar el HTML definitivo.
+beforeAll(() => loadPettyCashScreen());

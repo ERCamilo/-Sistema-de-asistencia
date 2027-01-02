@@ -376,6 +376,13 @@ window.icons = icons;
 
 // Iconos de interfaz que deben ser SVG locales con cualquier tema de iconos.
 const shellPaths = {
+    edit: 'M12 20H4v-8L16 3l5 5-9 12 M14 5l5 5',
+    lock: 'M5 11h14v10H5z M8 11V7a4 4 0 0 1 8 0v4',
+    camera: 'M3 7h5l2-3h4l2 3h5v14H3z M12 10a4 4 0 1 0 0 8 4 4 0 0 0 0-8',
+    image: 'M3 3h18v18H3z M3 17l5-5 4 4 3-3 6 6 M16 7h.01',
+    'folder-open': 'M3 6h7l2 2h9v3H5l-2 9z M5 11h18l-3 9H3',
+    download: 'M12 3v12 M8 11l4 4 4-4 M4 16v5h16v-5',
+
     attendance: 'M9 4H5v17h14V4h-4 M9 2h6v5H9z M8 11h8 M8 15h8',
     personnel: 'M15 21v-2a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v2 M17 15a5 5 0 0 1 4 5 M9 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8 M17 4a4 4 0 0 1 0 7',
     user: 'M4 21v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2 M12 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8',

@@ -19,3 +19,13 @@ registerDelegatedActions('input', {
 registerDelegatedActions('focusin', {
     pcEditorFocusIn: (element, event) => window.pcEditorFocusIn?.(event),
 });
+
+// REQ-R7A-03: Escape cierra el editor, no un modal superpuesto.
+registerDelegatedActions('keydown', {
+    pcEditorKeydown: (element, event) => {
+        if (event.key !== 'Escape' || event.defaultPrevented || document.querySelector('[data-modal-overlay], dialog[open], .modal-overlay')) return;
+        event.preventDefault();
+        event.stopPropagation();
+        window.pcCancelMovementEdit?.();
+    },
+});

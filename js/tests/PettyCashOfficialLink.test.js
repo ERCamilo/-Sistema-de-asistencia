@@ -25,7 +25,7 @@ import {
     backfillMissingOfficialLinks
 } from '../modules/features/pettycash/PettyCashOfficialLink.js';
 import { PettyCashStore } from '../modules/features/pettycash/PettyCashStore.js';
-import { PettyCashTab, registerPettyCashGlobals } from '../modules/features/pettycash/PettyCashUI.js';
+import { loadPettyCashScreen, PettyCashTab, registerPettyCashGlobals } from '../modules/features/pettycash/PettyCashUI.js';
 import { Modal } from '../modules/components/Modal.js';
 import { projectContext } from '../modules/features/projects/ProjectContext.js';
 import { defaultProjectService } from '../modules/features/projects/DefaultProject.js';
@@ -499,3 +499,6 @@ describe('F1.7 birth vía pcNewProject', () => {
         expect(defaultSpy).not.toHaveBeenCalled();
     });
 });
+
+// REQ-R7A-01: esperar la vista diferida antes de comprobar el HTML definitivo.
+beforeAll(() => loadPettyCashScreen());
