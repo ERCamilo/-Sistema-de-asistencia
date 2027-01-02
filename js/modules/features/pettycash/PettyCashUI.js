@@ -2029,6 +2029,7 @@ function editorContext(mov) {
     };
 }
 function editingMovement() { const d = pc(); return d.movements.find((item) => item.id === d.editMov) || null; }
+let editorPhotoSelectionGeneration = 0;
 function releaseEditorSource() {
     const d = pc();
     if (d._editSource?.objectUrl) { try { URL.revokeObjectURL(d._editSource.url); } catch { /* noop */ } }
@@ -2087,6 +2088,7 @@ async function loadEditorSource(movId) {
 }
 /** Abre el editor de un gasto: pantalla en su estado inicial y la foto cargándose. */
 function clearStagedEdit(d) {
+    editorPhotoSelectionGeneration += 1;
     d._editPhoto = null; d._editPhotoCapture = null; d._editPhotoFor = null; d._editBoxes = null;
 }
 function openEditorState(movId) {
@@ -3711,14 +3713,27 @@ export function registerPettyCashGlobals() {
 
     window.pcPhotoEdit = async (input) => {
         const file = input?.files?.[0];
-        if (!file) return;
+        const d = pc();
+        const movement = editingMovement();
+        if (!file || !movement || movement.periodId !== d.selectedPeriodId) return;
+        const generation = ++editorPhotoSelectionGeneration;
+        const selectedProjectId = d.selectedProjectId;
+        const uid = auth?.currentUser?.uid || null;
+        const datasetIsCurrent = captureOutboxDataset();
+        const stillCurrent = () => state.pettyCash === d && d.editMov === movement.id
+            && d.selectedPeriodId === movement.periodId && d.selectedProjectId === selectedProjectId
+            && d.periods.some(period => period.id === movement.periodId && period.status !== 'cerrada')
+            && generation === editorPhotoSelectionGeneration && (auth?.currentUser?.uid || null) === uid
+            && datasetIsCurrent();
+        if (!stillCurrent()) return;
         try {
             const capture = await prepareReceiptCapture(file);
-            const d = pc();
+            if (!stillCurrent()) return;
             const hadStaged = !!d._editSource?.staged;
+            d._editorUi = { ...editorUi(), draft: readEditorDraft(document) };
             d._editPhoto = capture.previewDataUrl;
             d._editPhotoCapture = capture;
-            d._editPhotoFor = d.editMov;
+            d._editPhotoFor = movement.id;
             // Los recuadros del gasto son de la foto vieja: no se dibujan sobre esta otra y, al confirmar, se limpian.
             d._editBoxes = { ocrBoxes: {}, manualBoxes: {} };
             if (hadStaged) {                      // otra foto sustituye a la enderezada: ya no hay nada que mostrar de ella
@@ -3728,6 +3743,7 @@ export function registerPettyCashGlobals() {
             window.render?.();
         }
         catch (e) {
+            if (!stillCurrent()) return;
             console.warn('prepareReceiptCapture', e);
             Modal.alert({ title: 'Comprobante', message: e.message || 'No se pudo procesar el archivo.' });
         }
