@@ -1,0 +1,21 @@
+# Tareas Run 7
+
+- [x] Fetch pre-produccion y rama aislada; lectura de issues y directrices.
+- [x] SDD inicial y bitácora.
+- [ ] Revisión independiente de especificación; inventario y baseline verde.
+- [x] 7A-1 inventario de paridad y tests rojos (REQ-R7A-01/02).
+- [x] 7A-2 consolidar pantalla, retirar toggle y código muerto (REQ-R7A-01/02).
+- [x] 7A-3 migrar estilos/SVG, teclado y foco en slices (REQ-R7A-03). P1: sin atributos style HTML en los cuatro componentes, recuadro/divisor dinámicos validados, axe 24/24; auditoría manual y gates globales pendientes.
+- [x] 7B-1 ciclo de vida y carreras MediaStream (REQ-R7B-01): Jest y Chromium con dispositivo sintético.
+- [ ] 7B-2 ObjectURL, calidad, tipografía (REQ-R7B-02/03). Cámara y editor con ownership/generaciones, aviso ShotQuality y tipografía token; PDF/descargas/esquinas con pruebas focalizadas; pendiente completar auditoría del contexto de cuenta/pantalla.
+- [ ] 7C-1 paridad financiera y preferencias (REQ-R7C-01/02). Cuotas, abonos parciales, contrato refinanciado y siguiente cuota; alta y selección con pruebas. Pendiente paridad restante y preferencias. Pago en cuotas, alta desde picker/perfil y aislamiento de borradores verificados; faltan refinanciación en cuotas, capacidad, KPI y resto de inventario.
+- [ ] 7C-2 retirar vista anterior y dependencias exclusivas (REQ-R7C-01/02).
+- [ ] 7C-3 estilos/SVG/botones por slices (REQ-R7C-03). Cartera: 9 → 0 style; botones de cuenta/cartera nativos; resto pendiente. Tres controles nativos en cuenta/cartera; falta migración restante y verificación completa.
+- [ ] 7D-1 paneles y reduced motion (REQ-R7D-01). Regla CSS de movimiento reducido añadida; transiciones y validación pendientes.
+- [ ] 7D-2 guard estático, splitting, lint, release y pruebas completas (REQ-R7D-02/03).
+- [ ] npm test -- --silent; npm run lint:state; npm run sw:precache -- --check; npm run build.
+- [ ] Todos los Chromium de .github/workflows/test.yml; axe-core WCAG 2.1/2.2 AA a 320/390/1440 y 100/200%.
+- [ ] APP_VERSION incremental, historial intacto, CACHE_VERSION y BUILD AST4; release-manifest --check --release --base origin/pre-produccion --head HEAD (repetir tras commit autorizado).
+- [ ] Pedir autorización para Día del Juicio: dos jueces flash independientes, paralelo, formato compacto.
+- [ ] Corregir hallazgos y repetir gates; actualizar libro/bitácora.
+- [ ] Pedir autorización explícita antes de cada commit, push y apertura de PR hacia pre-produccion.

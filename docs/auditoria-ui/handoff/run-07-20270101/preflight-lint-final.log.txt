@@ -1,0 +1,9 @@
+
+> lint:state
+> node scripts/check-state-writes.mjs
+
+↓ Deuda reducida (acordate de correr --update-baseline para fijar el avance):
+    js/app.js: 236 → 211
+    js/modules/features/export/ExportController.js: 10 → 9
+    js/modules/features/payroll/PayrollUI.js: 11 → 10
+✓ Sin deuda nueva. 308 escrituras directas a state en 23 archivos (baseline 336).

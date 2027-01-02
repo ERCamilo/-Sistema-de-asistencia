@@ -1,0 +1,12 @@
+
+> test:pettycash-search
+> node scripts/check-pettycash-search.cjs
+
+PASS 320px preferencia antigua=false: visible, context search, typing/filtering beyond first 50, clear, missing receipt filter, records unchanged
+PASS 320px preferencia antigua=true: visible, context search, typing/filtering beyond first 50, clear, missing receipt filter, records unchanged
+PASS 360px preferencia antigua=false: visible, context search, typing/filtering beyond first 50, clear, missing receipt filter, records unchanged
+PASS 360px preferencia antigua=true: visible, context search, typing/filtering beyond first 50, clear, missing receipt filter, records unchanged
+PASS 390px preferencia antigua=false: visible, context search, typing/filtering beyond first 50, clear, missing receipt filter, records unchanged
+PASS 390px preferencia antigua=true: visible, context search, typing/filtering beyond first 50, clear, missing receipt filter, records unchanged
+PASS 1280px preferencia antigua=false: visible, context search, typing/filtering beyond first 50, clear, missing receipt filter, records unchanged
+PASS 1280px preferencia antigua=true: visible, context search, typing/filtering beyond first 50, clear, missing receipt filter, records unchanged

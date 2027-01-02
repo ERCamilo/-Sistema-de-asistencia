@@ -1,0 +1,66 @@
+
+> test
+> jest --runInBand --silent js/tests/Run7ReviewPhotoRace.test.js -t control:|cambio de gasto|cruce de obra
+
+FAIL js/tests/Run7ReviewPhotoRace.test.js (5.38 s)
+  ✓ control: si permanece en el gasto original, captura y guarda allí (242 ms)
+  ✕ cambio de gasto antes de terminar: no vincular la foto del anterior al nuevo gasto (181 ms)
+  ✕ cruce de obra antes de terminar: no guardar el comprobante del gasto A en obra B (148 ms)
+  ○ skipped cerrar y reabrir el mismo gasto descarta la selección de archivo de la sesión anterior
+
+  ● cambio de gasto antes de terminar: no vincular la foto del anterior al nuevo gasto
+
+    expect(received).toEqual(expected) // deep equality
+
+    - Expected  - 2
+    + Received  + 4
+
+      Object {
+    -   "installed": null,
+    -   "writes": Array [],
+    +   "installed": "g2",
+    +   "writes": Array [
+    +     "g2",
+    +   ],
+      }
+
+      46 |   await window.pcSaveMovementEdit();
+      47 |   // Los dos datos sirven para diagnosticar el defecto, incluso si la segunda escritura no ocurre.
+    > 48 |   expect({installed,writes:indexedDBService.saveReceiptOriginal.mock.calls.map(x=>x[0])}).toEqual({installed:null,writes:[]});
+         |                                                                                           ^
+      49 | });
+      50 | test('cruce de obra antes de terminar: no guardar el comprobante del gasto A en obra B',async()=>{
+      51 |   const {inFlight}=await choose();window.pcOpenDuplicateReference('g3');await flush();
+
+      at Object.toEqual (js/tests/Run7ReviewPhotoRace.test.js:48:91)
+
+  ● cruce de obra antes de terminar: no guardar el comprobante del gasto A en obra B
+
+    expect(received).toEqual(expected) // deep equality
+
+    - Expected  - 2
+    + Received  + 4
+
+      Object {
+    -   "installed": null,
+    -   "writes": Array [],
+    +   "installed": "g3",
+    +   "writes": Array [
+    +     "g3",
+    +   ],
+      }
+
+      53 |   const installed=state.pettyCash._editPhotoFor;
+      54 |   await window.pcSaveMovementEdit();
+    > 55 |   expect({installed,writes:indexedDBService.saveReceiptOriginal.mock.calls.map(x=>x[0])}).toEqual({installed:null,writes:[]});
+         |                                                                                           ^
+      56 | });
+      57 | test('cerrar y reabrir el mismo gasto descarta la selección de archivo de la sesión anterior',async()=>{
+      58 |   const {inFlight}=await choose();window.pcCancelMovementEdit();window.pcOpenMovement('g1');await flush();
+
+      at Object.toEqual (js/tests/Run7ReviewPhotoRace.test.js:55:91)
+
+Test Suites: 1 failed, 1 total
+Tests:       2 failed, 1 skipped, 1 passed, 4 total
+Snapshots:   0 total
+Time:        5.77 s
