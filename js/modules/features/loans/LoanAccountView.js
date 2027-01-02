@@ -39,7 +39,7 @@ const M = (value, decimals = 2) => {
     return decimals === 0 ? '$' + Math.round(n).toLocaleString('en-US') : formatCurrency(n);
 };
 const dm = key => (key ? `${String(key).slice(8, 10)}/${String(key).slice(5, 7)}` : '—');
-const dmy = key => (key ? `${String(key).slice(8, 10)}/${String(key).slice(5, 7)}/${String(key).slice(2, 4)}` : '—');
+const dmy = key => (key ? `${String(key).slice(8, 10)}/${String(key).slice(5, 7)}/${String(key).slice(0, 4)}` : '—');
 
 export const REFINANCE_REASON_LABEL = Object.freeze({
     [REFINANCE_REASON.PAYROLL_SHORT]: 'No le alcanzó la nómina',
@@ -219,11 +219,13 @@ function renderLoanAccountDetail(emp) {
             <button type="button" class="la-btn" data-app-fn="laOpen" data-arg="agree" ${summary.count || agreement ? '' : 'disabled'} title="Acordar monto por nómina">Acuerdo</button>
         </div>
 
-        <div class="la-tabs" role="tablist">
-            <button type="button" role="tab" aria-selected="${ui.tab !== 'mov'}" data-app-fn="laSetTab" data-arg="loans">Préstamos<em>${summary.count}</em></button>
-            <button type="button" role="tab" aria-selected="${ui.tab === 'mov'}" data-app-fn="laSetTab" data-arg="mov">Movimientos de la cuenta<em>${movements.filter(m => !m.voided).length}</em></button>
+        <div class="la-tabs" role="tablist" aria-label="Secciones de la cuenta">
+            <button type="button" role="tab" id="la-tab-loans" aria-controls="la-panel-loans" aria-selected="${ui.tab !== 'mov'}" tabindex="${ui.tab !== 'mov' ? 0 : -1}" data-app-fn="laSetTab" data-arg="loans">Préstamos<em>${summary.count}</em></button>
+            <button type="button" role="tab" id="la-tab-mov" aria-controls="la-panel-mov" aria-selected="${ui.tab === 'mov'}" tabindex="${ui.tab === 'mov' ? 0 : -1}" data-app-fn="laSetTab" data-arg="mov">Movimientos de la cuenta<em>${movements.filter(m => !m.voided).length}</em></button>
         </div>
-        ${ui.tab === 'mov' ? MovementsPanel(emp, movements) : LoansPanel(emp, periods, payDates, today, movements)}
+        ${ui.tab === 'mov'
+            ? `<div role="tabpanel" id="la-panel-mov" aria-labelledby="la-tab-mov">${MovementsPanel(emp, movements)}</div>`
+            : `<div role="tabpanel" id="la-panel-loans" aria-labelledby="la-tab-loans">${LoansPanel(emp, periods, payDates, today, movements)}</div>`}
 
         ${ui.modal ? AccountModal(emp, ui.modal, { periods, today, summary, salary, agreement }) : ''}
     </div>`;
@@ -522,7 +524,7 @@ const textInput = (field, value, label, placeholder = '') => `<label class="la-f
 const dateInput = (field, value, label) => `<label class="la-fl" for="la-${field}">${label}<input id="la-${field}" class="la-input" type="date" value="${escapeAttr(value || '')}" data-ui-change="laField" data-ui-arg="${escapeAttr(field)}"></label>`;
 const select = (field, value, label, options) => `<label class="la-fl" for="la-${field}">${label}<select id="la-${field}" class="la-input" data-ui-change="laField" data-ui-arg="${escapeAttr(field)}">${options.map(o => `<option value="${escapeAttr(o.value)}" ${String(o.value) === String(value) ? 'selected' : ''} ${o.disabled ? 'disabled' : ''}>${escapeHTML(o.label)}</option>`).join('')}</select></label>`;
 const seg = (field, value, options) => `<span class="la-seg">${options.map(o => `<button type="button" aria-pressed="${String(o.value) === String(value)}" data-app-fn="laField" data-arg="${escapeAttr(field)}" data-arg2="${escapeAttr(o.value)}">${escapeHTML(o.label)}</button>`).join('')}</span>`;
-const footer = (left, okLabel, okTone, enabled) => `<div class="la-md__f"><span class="la-md__tot">${left}</span><div class="la-md__acts"><button type="button" class="la-btn la-btn--ghost" data-app-fn="laClose">Cancelar</button><button type="button" class="la-btn la-btn--${okTone}" data-app-fn="laSave" ${enabled ? '' : 'disabled'}>${escapeHTML(okLabel)}</button></div></div>`;
+const footer = (left, okLabel, okTone, enabled, hint = '') => `<div class="la-md__f"><span class="la-md__tot">${left}${!enabled && hint ? `<small class="la-md__hint" role="status">${escapeHTML(hint)}</small>` : ''}</span><div class="la-md__acts"><button type="button" class="la-btn la-btn--ghost" data-app-fn="laClose">Cancelar</button><button type="button" class="la-btn la-btn--${okTone}" data-app-fn="laSave" ${enabled ? '' : 'disabled'}>${escapeHTML(okLabel)}</button></div></div>`;
 
 function periodOptions(periods, { from = null, to = null, closed = null } = {}) {
     return periods.filter(p => (!from || p.payDate >= from) && (!to || p.payDate <= to))
@@ -579,7 +581,7 @@ function PayModal(emp, m, { periods, today, summary, salary, agreement }) {
         ${plan.excess > 0.01 ? `<div class="la-warnbox">Pasa de lo que debe por <b>${M(plan.excess)}</b>. Corrige el monto: el abono manual se registra hasta el saldo pendiente.</div>` : ''}
         ${textInput('note', m.note, 'Nota (opcional)', 'Ej.: abono acordado en la obra')}
     </div>
-    ${footer(`Queda debiendo <b>${M(Math.max(0, summary.balance - Math.min(amount, owed)))}</b>`, 'Guardar abono', 'pay', amount > 0 && plan.excess <= 0.01)}`;
+    ${footer(`Queda debiendo <b>${M(Math.max(0, summary.balance - Math.min(amount, owed)))}</b>`, 'Guardar abono', 'pay', amount > 0 && plan.excess <= 0.01, amount <= 0 ? 'Escribe un monto mayor a 0.' : plan.excess > 0.01 ? 'El monto supera el saldo pendiente.' : '')}`;
 }
 
 function RefiModal(emp, m, { periods, today, summary }) {
@@ -595,13 +597,17 @@ function RefiModal(emp, m, { periods, today, summary }) {
     const recent = periods.filter(p => p.payDate <= today).slice(-3);
     const noInterest = m.charge === 'no';
     const ok = m.reason && count > 0 && (noInterest || Number(m.rate) > 0) && (m.reason !== REFINANCE_REASON.OTHER || String(m.note || '').trim().length >= 3);
+    const refiHint = !m.reason ? 'Elige un motivo.'
+        : count === 0 ? 'Marca al menos un préstamo.'
+        : !noInterest && !(Number(m.rate) > 0) ? 'Indica un interés mayor a 0 %.'
+        : m.reason === REFINANCE_REASON.OTHER && String(m.note || '').trim().length < 3 ? 'Escribe una nota (mín. 3 letras).' : '';
     return `${head('refi', m.only ? `Refinanciar el préstamo #${numbers.get(m.only)}` : 'Refinanciar lo vencido', 'interés sobre lo que no se cobró')}
     <div class="la-md__b">
         <div class="la-row4">${recent.length ? select('period', m.period, 'Nómina que no alcanzó', periodOptions(recent)) : dateInput('period', m.period, 'Nómina que no alcanzó (día de pago)')}
             ${select('reason', m.reason, 'Motivo *', [{ value: '', label: 'Elige…' }, ...Object.entries(REFINANCE_REASON_LABEL).map(([value, label]) => ({ value, label }))])}
             ${noInterest ? '' : numInput('rate', m.rate, { label: 'Interés %' })}
             ${noInterest ? '' : select('basis', m.basis, 'Sobre', [{ value: 'balance', label: 'Saldo (con el interés pendiente)' }, { value: 'capital', label: 'Solo capital' }])}</div>
-        <div class="la-fl"><span>¿Cobrar interés por refinanciar?</span>${seg('charge', m.charge || 'yes', [{ value: 'yes', label: 'Sí' }, { value: 'no', label: 'No, solo pasar el cobro (para aliviar al empleado)' }])}</div>
+        <div class="la-fl"><span>¿Cobrar interés por refinanciar?</span>${seg('charge', m.charge || 'yes', [{ value: 'yes', label: 'Sí' }, { value: 'no', label: 'No, solo aplazar' }])}</div>
         <div class="la-tbl"><table><thead><tr><th>${m.only ? 'Solo este préstamo' : 'Incluidos · todo lo vencido'}</th><th>Cobro</th><th>${m.basis === 'capital' ? 'Capital' : 'Saldo'}</th><th>Cargo</th><th>Interés pend.</th></tr></thead><tbody>
             ${rows.map(r => `<tr><td><label class="la-check"><input type="checkbox" ${r.on ? 'checked' : ''} ${m.only ? 'disabled' : ''} data-ui-change="laToggleSel" data-ui-arg="${escapeAttr(r.x.loan.id)}"><b>#${r.x.number}</b> ${dm(r.x.loan.startDate)}</label></td><td>${r.x.dueDate ? dm(r.x.dueDate) : '—'}</td><td>${M(r.base, 0)}</td><td class="la-t-refi">${r.on ? '+' + M(r.charge, 0) : '—'}</td><td>${r.on ? `<span class="la-t-faint">${M(r.x.interest, 0)}</span> → <b class="la-t-int">${M(r.x.interest + r.charge, 0)}</b>` : `<span class="la-t-faint">${M(r.x.interest, 0)}</span>`}</td></tr>`).join('')}
             <tr class="la-tot"><td>${count} préstamo${count === 1 ? '' : 's'}</td><td></td><td>${M(rows.filter(r => r.on).reduce((t, r) => t + r.base, 0), 0)}</td><td class="la-t-refi">+${M(total)}</td><td></td></tr>
@@ -609,7 +615,7 @@ function RefiModal(emp, m, { periods, today, summary }) {
         <div class="la-line">Pasan a cobrarse en la nómina ${next ? `del <b>${dm(next.payDate)}</b> (${escapeHTML(next.short)})` : 'siguiente'}.</div>
         ${textInput('note', m.note, m.reason === REFINANCE_REASON.OTHER ? 'Nota (obligatoria con «otro motivo»)' : 'Nota (opcional)', 'Ej.: se descontó la mitad por días no trabajados')}
     </div>
-    ${footer(`Cargo <b class="la-t-refi">${M(total)}</b> · queda <b>${M(summary.balance + total)}</b>`, 'Generar cargo', 'refi', ok)}`;
+    ${footer(`Cargo <b class="la-t-refi">${M(total)}</b> · queda <b>${M(summary.balance + total)}</b>`, 'Generar cargo', 'refi', ok, refiHint)}`;
 }
 
 function NewLoanModal(emp, m, { periods, today, summary, salary }) {
@@ -624,6 +630,7 @@ function NewLoanModal(emp, m, { periods, today, summary, salary }) {
     const pct = salary > 0 ? Math.round(after / salary * 100) : null;
     // Hasta 8 nóminas: se puede programar el cobro para un período determinado.
     const future = periods.filter(p => p.payDate >= today).slice(0, 8);
+    const validDate = /^\d{4}-\d{2}-\d{2}$/.test(String(m.date || ''));
     void numbers;
     return `${head('int', `Nuevo préstamo #${nextNumber}`, `hoy debe ${M(summary.balance)} · ${summary.count} préstamos`)}
     <div class="la-md__b">
@@ -639,7 +646,7 @@ function NewLoanModal(emp, m, { periods, today, summary, salary }) {
             ${pct > 60 ? '<span class="la-t-bad">Pasa del 60 % de lo que gana: solo es un aviso.</span>' : ''}</div>` : ''}
         ${textInput('concept', m.concept, 'Concepto', 'Préstamo')}
     </div>
-    ${footer(m.plan === 'lump' ? `Se cobra <b>${M(total)}</b>${m.period ? ` el ${dm(m.period)}` : ''}` : `${count} cuotas de <b>${M(total / count)}</b>${m.period ? ` desde el ${dm(m.period)}` : ''}`, `Crear préstamo #${nextNumber}`, 'new', amount > 0 && /^\d{4}-\d{2}-\d{2}$/.test(String(m.date || '')))}`;
+    ${footer(m.plan === 'lump' ? `Se cobra <b>${M(total)}</b>${m.period ? ` el ${dm(m.period)}` : ''}` : `${count} cuotas de <b>${M(total / count)}</b>${m.period ? ` desde el ${dm(m.period)}` : ''}`, `Crear préstamo #${nextNumber}`, 'new', amount > 0 && validDate, amount <= 0 ? 'Escribe un monto mayor a 0.' : !validDate ? 'Elige la fecha de entrega.' : '')}`;
 }
 
 function EditModal(emp, m, { periods, today }) {
@@ -658,6 +665,7 @@ function EditModal(emp, m, { periods, today }) {
     const newTotal = round2((Number(m.amount) || 0) * (1 + (Number(m.rate) || 0) / 100));
     const newBalance = round2(balance + newTotal - oldTotal);
     const ok = changes.length > 0 && (!lock || String(m.reason || '').trim().length >= 3);
+    const editHint = !changes.length ? 'Haz al menos un cambio.' : lock && String(m.reason || '').trim().length < 3 ? 'Escribe el motivo (mín. 3 letras).' : '';
     const dues = periods.filter(p => p.payDate >= (loan.startDate || today)).slice(0, 6);
     return `${head('cap', `Editar préstamo #${n}`, `saldo ${M(balance)}`)}
     <div class="la-md__b">
@@ -670,7 +678,7 @@ function EditModal(emp, m, { periods, today }) {
         ${lock ? '<div class="la-warnbox la-warnbox--lock">🔒 Este préstamo tiene movimientos en un cierre de nómina. Corregirlo edita ese cierre: el motivo es obligatorio y queda marcado «cierre editado» con el antes y el resultado.</div>' : ''}
         <label class="la-fl" for="la-reason">${lock ? 'Por qué se corrige (obligatorio)' : 'Por qué se corrige'}<input id="la-reason" class="la-input" type="text" value="${escapeAttr(m.reason || '')}" placeholder="Ej.: se anotó $3,000 y fueron $2,000" data-ui-input="laField" data-ui-arg="reason"></label>
     </div>
-    ${footer(changes.length ? `${changes.length} cambio${changes.length === 1 ? '' : 's'}${newTotal !== oldTotal ? ` · saldo <b>${M(Math.max(0, newBalance))}</b>` : ''}` : 'Sin cambios', 'Guardar cambios', 'cap', ok)}`;
+    ${footer(changes.length ? `${changes.length} cambio${changes.length === 1 ? '' : 's'}${newTotal !== oldTotal ? ` · saldo <b>${M(Math.max(0, newBalance))}</b>` : ''}` : 'Sin cambios', 'Guardar cambios', 'cap', ok, editHint)}`;
 }
 
 function CloseModal(emp, m) {
@@ -681,6 +689,7 @@ function CloseModal(emp, m) {
     const touched = (loan.payments || []).some(p => !p.voided) || (loan.refinancings || []).some(r => !r.voided);
     const opt = (value, title, text, disabled) => `<label class="la-opt${m.reason === value ? ' is-on' : ''}${disabled ? ' is-dis' : ''}"><input type="radio" name="la-close" ${m.reason === value ? 'checked' : ''} ${disabled ? 'disabled' : ''} data-ui-change="laSelectReason" data-ui-arg2="${escapeAttr(value)}"><span>${escapeHTML(title)}</span><small>${escapeHTML(text)}</small></label>`;
     const ok = m.reason && !(m.reason === CLOSE_REASON.ERROR && touched) && (m.reason !== CLOSE_REASON.OTHER || String(m.note || '').trim().length >= 3);
+    const closeHint = !m.reason ? 'Elige un motivo.' : m.reason === CLOSE_REASON.OTHER && String(m.note || '').trim().length < 3 ? 'Escribe una nota (mín. 3 letras).' : '';
     return `${head('bad', `Anular préstamo #${n}`, `${dmy(loan.startDate)} · ${M(loan.principal, 0)} al ${loan.interestRate} %`)}
     <div class="la-md__b">
         <div class="la-kv la-kv--4"><div><span>Saldo</span><b>${M(pending.balance)}</b></div><div><span>Capital pend.</span><b class="la-t-cap">${M(pending.capital)}</b></div><div><span>Interés pend.</span><b class="la-t-int">${M(pending.interest)}</b></div><div><span>Pagado</span><b class="la-t-pay">${M(loanPaidSplit(loan).interest + loanPaidSplit(loan).capital)}</b></div></div>
@@ -691,7 +700,7 @@ function CloseModal(emp, m) {
         ${textInput('note', m.note, m.reason === CLOSE_REASON.OTHER ? 'Nota (obligatoria)' : 'Nota (opcional)', 'Ej.: se fue de la obra y acordó pagar aparte')}
         <p class="la-hint">Se puede deshacer desde los movimientos con la ✕.</p>
     </div>
-    ${footer(m.reason === CLOSE_REASON.ERROR ? `Sale de la cuenta: <b>${M(pending.balance)}</b>` : m.reason ? `La cuenta baja <b>${M(pending.balance)}</b>` : 'Saldo ' + M(pending.balance), m.reason === CLOSE_REASON.ERROR ? 'Anular préstamo' : m.reason === CLOSE_REASON.FORGIVEN ? `Perdonar ${M(pending.balance)}` : m.reason ? 'Cerrar préstamo' : 'Elige un motivo', 'danger', ok)}`;
+    ${footer(m.reason === CLOSE_REASON.ERROR ? `Sale de la cuenta: <b>${M(pending.balance)}</b>` : m.reason ? `La cuenta baja <b>${M(pending.balance)}</b>` : 'Saldo ' + M(pending.balance), m.reason === CLOSE_REASON.ERROR ? 'Anular préstamo' : m.reason === CLOSE_REASON.FORGIVEN ? `Perdonar ${M(pending.balance)}` : m.reason ? 'Cerrar préstamo' : 'Elige un motivo', 'danger', ok, closeHint)}`;
 }
 
 function UnconsolidateModal(emp, m) {
@@ -738,7 +747,7 @@ function AgreeModal(emp, m, { periods, today, summary, salary, agreement }) {
         <div class="la-fl"><span>Resumen para el trabajador</span><div class="la-wsum" id="la-wsum">${escapeHTML(text).replace(/\n/g, '<br>')}</div></div>
         ${textInput('note', m.note, 'Nota (opcional)', 'Ej.: acordado con el empleado en la obra')}
     </div>
-    <div class="la-md__f"><span class="la-md__tot">${plan.done ? `Termina en <b>${plan.rows.length} nóminas</b>` : 'No termina en 12 nóminas'}${plan.extraTotal ? ` · interés extra <b class="la-t-refi">${M(plan.extraTotal, 0)}</b>` : ''}</span>
+    <div class="la-md__f"><span class="la-md__tot">${plan.done ? `Termina en <b>${plan.rows.length} nóminas</b>` : 'No termina en 12 nóminas'}${plan.extraTotal ? ` · interés extra <b class="la-t-refi">${M(plan.extraTotal, 0)}</b>` : ''}${!(amount > 0 && m.startPayDate) ? `<small class="la-md__hint" role="status">${amount <= 0 ? 'Escribe un monto mayor a 0.' : 'Elige desde qué nómina inicia.'}</small>` : ''}</span>
         <div class="la-md__acts">${agreement ? `<button type="button" class="la-btn la-btn--danger" data-app-fn="laCancelAgreement" data-arg="${escapeAttr(agreement.id)}">Cancelar acuerdo</button>` : ''}<button type="button" class="la-btn la-btn--ghost" data-app-fn="laCopySummary">Copiar resumen</button><button type="button" class="la-btn la-btn--new" data-app-fn="laSave" ${amount > 0 && m.startPayDate ? '' : 'disabled'}>${agreement ? 'Guardar cambios' : 'Guardar acuerdo'}</button></div></div>`;
 }
 
