@@ -583,11 +583,9 @@ textarea.pcn-input { padding: 10px 12px; resize: vertical; }
 
 /* Pulido de movimiento y hover (PR #563 reconciliado) */
 @keyframes pcnFadeIn { from { opacity: 0; } to { opacity: 1; } }
-@keyframes pcnSheetUp { from { opacity: 0; transform: translateY(20px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes pcnPaneIn { from { opacity: 0; transform: translateX(10px); } to { opacity: 1; transform: translateX(0); } }
 @media (prefers-reduced-motion: no-preference) {
     .pcn-backdrop { animation: pcnFadeIn .18s cubic-bezier(.22, 1, .36, 1) both; }
-    .pcn-sheet { animation: pcnSheetUp .22s cubic-bezier(.22, 1, .36, 1) both; }
-    .pcn-editor-pane { animation: pcnPaneIn .18s ease-out both; }
+    .pcn-side { animation: pcnPaneIn .18s ease-out both; }
 }
 }

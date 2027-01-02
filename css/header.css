@@ -876,6 +876,7 @@
         pointer-events: none;
     }
     .sa-obra .header-right {
+        min-width: 0;
         justify-self: end;
     }
     .sa-obra .sa-context .header-context-sub { display: none; }
