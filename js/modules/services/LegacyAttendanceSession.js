@@ -1,3 +1,4 @@
+import {isProtectedPrimaryIntent} from './PrimaryGenerationIntentKind.js';
 import {auth, db, doc, runTransaction, serverTimestamp} from '../data/firebase.js';
 import {getDeviceId} from '../config/Config.js';
 import {peekEntityScope} from '../features/projects/EntityProjectScope.js';
@@ -30,7 +31,7 @@ export function legacySession(confirm, busy) {
         async list() {
             const project = await indexedDBService.get('projects',projectId);
             if (!valid() || project?.status !== 'active' || project.mergedIntoId || project.deletionRequestedAt != null || project.deletedAt != null || project.deleted) return [];
-            return indexedDBService.getAll(OUTBOX);
+            return (await indexedDBService.getAll(OUTBOX)).filter(row=>!isProtectedPrimaryIntent(row));
         },
         local: key => indexedDBService.get('attendance',key),
         confirm: info => confirm({...info,account:user.email || uid}),
@@ -62,7 +63,7 @@ export function legacySession(confirm, busy) {
         },
         async finish(check,key) {
             const saved = await indexedDBService.atomicMutate(OUTBOX,key,row =>
-                check(row) ? {write:true,value:{...row,status:'reconciled',reconciledAt:Date.now()}}
+                !isProtectedPrimaryIntent(row)&&check(row) ? {write:true,value:{...row,status:'reconciled',reconciledAt:Date.now()}}
                     : {write:false,value:null});
             if (saved) window.dispatchEvent(new Event('sa:outbox-change'));
             return !!saved;

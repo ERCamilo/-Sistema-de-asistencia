@@ -1,0 +1,110 @@
+    // S.3E.2 — isolated attendance/receipt contract, not deployable.
+    // Only a trusted future control transition/reservation can make the
+    // path active. All other generation-owned collections remain denied.
+    function primaryVersionedControlPath(userId) {
+      return /databases/$(database)/documents/users/$(userId)/primaryControlV1/control;
+    }
+    function primaryReservationPath(userId, generation) {
+      return /databases/$(database)/documents/users/$(userId)/primaryGenerationsV1/$(generation);
+    }
+    function primaryReceiptPath(userId, intentId) {
+      return /databases/$(database)/documents/users/$(userId)/primaryIntentReceiptsV1/$(intentId);
+    }
+    function primaryDayPath(userId, generation, dayKey) {
+      return /databases/$(database)/documents/users/$(userId)/primaryGenerationsV1/$(generation)/attendance/$(dayKey);
+    }
+    function validPrimaryGeneration(value) {
+      return value is string && value.matches('^g-[A-Za-z0-9_-]{1,64}$');
+    }
+    function validPrimaryOperation(value) {
+      return value is string && value.matches('^op-[A-Za-z0-9_-]{1,64}$');
+    }
+    function validPrimaryIntentId(value) {
+      return value is string && value.matches('^intent-[A-Za-z0-9_-]{1,96}$');
+    }
+    function validPrimaryDay(value) {
+      return value is string && value.matches('^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$');
+    }
+    function validPrimaryDigest(value) {
+      return value is string && value.matches('^[a-f0-9]{64}$');
+    }
+    function activePrimaryGenerationStable(userId, generation, revision, operation) {
+      let before = get(primaryVersionedControlPath(userId)).data;
+      let after = getAfter(primaryVersionedControlPath(userId)).data;
+      let reservation = get(primaryReservationPath(userId, generation)).data;
+      let reservationAfter = getAfter(primaryReservationPath(userId, generation)).data;
+      return validPrimaryGeneration(generation) && validPrimaryOperation(operation) &&
+        revision is int && revision > 0 &&
+        before.keys().hasOnly(['active','activeKind','target','operation','revision','kind','phase','hash','count','result']) &&
+        before == after && before.active == generation && before.activeKind == 'replace' &&
+        before.target == '' && before.operation == operation && before.revision == revision &&
+        before.kind == 'replace' && before.phase == 'idle' && before.result == 'committed' &&
+        validPrimaryDigest(before.hash) && before.count is int && before.count >= 0 &&
+        reservation == reservationAfter && reservation.keys().hasOnly(['generation','revision','operation']) &&
+        reservation.generation == generation && reservation.revision == before.revision &&
+        reservation.operation == before.operation;
+    }
+    function validPrimaryDayMarker(marker, generation) {
+      return marker is map &&
+        marker.keys().hasOnly(['intentId','generation','revision','operation','payloadDigest']) &&
+        validPrimaryIntentId(marker.intentId) && marker.generation == generation &&
+        validPrimaryGeneration(marker.generation) && validPrimaryOperation(marker.operation) &&
+        marker.revision is int && marker.revision > 0 && validPrimaryDigest(marker.payloadDigest);
+    }
+    function validPrimaryReceipt(receipt, intentId) {
+      return receipt is map &&
+        receipt.keys().hasOnly(['intentId','kind','date','generation','revision','operation','payloadDigest','committedAt']) &&
+        receipt.intentId == intentId && validPrimaryIntentId(intentId) &&
+        receipt.kind == 'daily' && validPrimaryDay(receipt.date) &&
+        validPrimaryGeneration(receipt.generation) && validPrimaryOperation(receipt.operation) &&
+        receipt.revision is int && receipt.revision > 0 &&
+        validPrimaryDigest(receipt.payloadDigest) && receipt.committedAt == request.time;
+    }
+    function markerMatchesPrimaryReceipt(marker, receipt, dayKey) {
+      return marker.intentId == receipt.intentId && marker.generation == receipt.generation &&
+        marker.revision == receipt.revision && marker.operation == receipt.operation &&
+        marker.payloadDigest == receipt.payloadDigest && receipt.date == dayKey;
+    }
+    function validVersionedDayShape(day, dayKey, generation) {
+      return day.keys().hasOnly(['date','records','deviceId','updatedAt','_primaryIntent']) &&
+        validPrimaryDay(dayKey) && day.date == dayKey && day.records is map &&
+        day.deviceId is string && day.deviceId.size() > 0 && day.deviceId.size() <= 128 &&
+        day.updatedAt == request.time && validPrimaryDayMarker(day._primaryIntent,generation);
+    }
+    function validVersionedDayWrite(userId, generation, dayKey) {
+      let day = request.resource.data;
+      let marker = day._primaryIntent;
+      let receiptPath = primaryReceiptPath(userId, marker.intentId);
+      let receipt = getAfter(receiptPath).data;
+      return validVersionedDayShape(day,dayKey,generation) &&
+        activePrimaryGenerationStable(userId,generation,marker.revision,marker.operation) &&
+        !exists(receiptPath) && existsAfter(receiptPath) &&
+        validPrimaryReceipt(receipt,marker.intentId) &&
+        markerMatchesPrimaryReceipt(marker,receipt,dayKey);
+    }
+    function validPairedPrimaryReceipt(userId, intentId) {
+      let receipt = request.resource.data;
+      let target = primaryDayPath(userId,receipt.generation,receipt.date);
+      let dayAfter = getAfter(target).data;
+      return validPrimaryReceipt(receipt,intentId) &&
+        activePrimaryGenerationStable(userId,receipt.generation,receipt.revision,receipt.operation) &&
+        existsAfter(target) && dayAfter.updatedAt == request.time &&
+        validVersionedDayShape(dayAfter,receipt.date,receipt.generation) &&
+        markerMatchesPrimaryReceipt(dayAfter._primaryIntent,receipt,receipt.date);
+    }
+    match /users/{userId}/primaryGenerationsV1/{generation} {
+      allow get: if isAccountOwner(userId);
+      allow list, create, update, delete: if false;
+    }
+    match /users/{userId}/primaryGenerationsV1/{generation}/attendance/{dayKey} {
+      allow read: if isAccountOwner(userId) && validPrimaryGeneration(generation) &&
+        exists(primaryReservationPath(userId,generation));
+      allow create, update: if isAccountOwner(userId) && validVersionedDayWrite(userId,generation,dayKey);
+      allow delete: if false;
+    }
+    match /users/{userId}/primaryIntentReceiptsV1/{intentId} {
+      allow get: if isAccountOwner(userId) && validPrimaryIntentId(intentId);
+      allow create: if isAccountOwner(userId) && validPairedPrimaryReceipt(userId,intentId);
+      allow update, delete: if false;
+      allow list: if false;
+    }

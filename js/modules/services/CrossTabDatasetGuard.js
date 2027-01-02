@@ -13,6 +13,8 @@
  * aquí seguía abierto el diálogo.
  */
 
+import {hasVersionedSourceMarker,readVersionedSourceMarker,readMigratedSourceMarkerForLab} from './PrimaryVersionedSourceProof.js';
+
 export const DATASET_REPLACED_LS_KEY = 'asistencia_dataset_replaced_v1';
 const LOCAL_WIPE_REVISION_KEY='asistencia_local_wipe_revision_v1';
 const CLOUD_DOWNLOAD_REVISION_KEY='asistencia_cloud_download_revision_v1';
@@ -79,10 +81,92 @@ export function currentStableCloudDownloadRevision(storage){
         return typeof revision==='string'&&revision.length>0&&revision===markerRevision?revision:undefined;
     }catch(_){return undefined;}
 }
+// The separate generation key is authoritative for loaded older tabs. A
+// marker alone cannot prove rotation if its second storage write failed.
+export function confirmedCloudDownloadRevision(raw,storage=globalThis.localStorage){
+    try{
+        const info=parse(raw);
+        if(!hasValidReplacementToken(raw)||!['cloud-download-in-progress','full-replace'].includes(info.reason)||
+            typeof info.cloudDownloadRevision!=='string'||!info.cloudDownloadRevision||
+            storage.getItem(DATASET_REPLACED_LS_KEY)!==raw||
+            storage.getItem(CLOUD_DOWNLOAD_REVISION_KEY)!==info.cloudDownloadRevision)return null;
+        return info.cloudDownloadRevision;
+    }catch(_){return null;}
+}
+
+// A failed final marker publication may leave no readable marker. Restore
+// only our exact previous fence, never a valid competing operation, and only
+// while its separately published generation is still the verified one.
+export function retainAtomicDownloadFence(raw,storage=globalThis.localStorage,expectedReadyToken){
+    try{
+        const info=parse(raw);
+        if(!isCloudDownloadFenced(raw)||info.reason!=='cloud-download-in-progress'||
+            typeof info.cloudDownloadRevision!=='string'||!info.cloudDownloadRevision||
+            storage.getItem(CLOUD_DOWNLOAD_REVISION_KEY)!==info.cloudDownloadRevision)return false;
+        const current=storage.getItem(DATASET_REPLACED_LS_KEY);
+        if(current===raw)return true;
+        if(hasValidReplacementToken(current)&&!matchesOwnUnconfirmedReady(current,expectedReadyToken,info,storage))return false;
+        storage.setItem(DATASET_REPLACED_LS_KEY,raw);
+        return storage.getItem(DATASET_REPLACED_LS_KEY)===raw;
+    }catch(_){return false;}
+}
+
+// A failed no-op cancellation may leave the preparing marker unreadable.
+// Restore only the exact proven preparation while its original physical
+// generation is still present; never replace a valid competing marker.
+export function retainPrimaryPreparationFence(raw,storage){
+    try{
+        storage=storage??globalThis.localStorage;
+        const info=parse(raw),bound=info?.downloadContext;
+        if(!isCloudDownloadFenced(raw)||info.reason!=='cloud-download-preparing'||info.downloadRecovering===true||
+            bound?.sourceRequired!==true||!bound.localCommitId||!/^[a-f0-9]{64}$/.test(bound.preparationDigest||'')||
+            storage.getItem(CLOUD_DOWNLOAD_REVISION_KEY)!==(info.cloudDownloadRevision??null))return false;
+        const current=storage.getItem(DATASET_REPLACED_LS_KEY);
+        if(current===raw)return true;
+        if(hasValidReplacementToken(current))return false;
+        storage.setItem(DATASET_REPLACED_LS_KEY,raw);
+        return storage.getItem(DATASET_REPLACED_LS_KEY)===raw;
+    }catch(_){return false;}
+}
+
+// Startup may discover a durable local commit receipt even when localStorage
+// lost its marker. Block implicit writes until the receipt is reviewed.
+let primaryCommitStartupHold=null;
+export function setPrimaryCommitStartupHold(review){
+    primaryCommitStartupHold=review?.blocked?Object.freeze({
+        reason:review.reason||'primary-receipt-pending',
+        localCommitId:typeof review.localCommitId==='string'?review.localCommitId:null
+    }):null;
+}
+export function getPrimaryCommitStartupHold(){return primaryCommitStartupHold;}
+
+// Read-only or restorative startup check; never replace a valid competing
+// marker. The caller already matched the receipt to the local owner.
+function matchesOwnUnconfirmedReady(current,expectedReadyToken,fenced,storage){
+    const info=parse(current);
+    return typeof expectedReadyToken==='string'&&current===expectedReadyToken&&isDatasetReplacementReady(current)&&
+        info.reason==='full-replace'&&typeof fenced.downloadContext?.localCommitId==='string'&&
+        info.atomicCommitId===fenced.downloadContext.localCommitId&&
+        confirmedCloudDownloadRevision(current,storage)===fenced.cloudDownloadRevision;
+}
+export function restoreReceiptStartupFence(raw,expectedRevision,storage=globalThis.localStorage,expectedReadyToken){
+    try{
+        const info=parse(raw);
+        if(!isCloudDownloadFenced(raw)||!['cloud-download-preparing','cloud-download-in-progress'].includes(info.reason)||
+            (info.cloudDownloadRevision??null)!==expectedRevision||
+            storage.getItem(CLOUD_DOWNLOAD_REVISION_KEY)!==expectedRevision)return false;
+        const marker=storage.getItem(DATASET_REPLACED_LS_KEY);
+        if(marker===raw)return true;
+        if(hasValidReplacementToken(marker)&&!matchesOwnUnconfirmedReady(marker,expectedReadyToken,info,storage))return false;
+        storage.setItem(DATASET_REPLACED_LS_KEY,raw);
+        return storage.getItem(DATASET_REPLACED_LS_KEY)===raw;
+    }catch(_){return false;}
+}
+
 const cloudDownloadBootRevision=readCloudDownloadRevision();
 export function isCloudDownloadStale(){
     const raw=readDatasetReplacement();
-    return isCloudDownloadFenced(raw)||readCloudDownloadRevision(undefined,raw)!==cloudDownloadBootRevision;
+    return !!primaryCommitStartupHold||isCloudDownloadFenced(raw)||readCloudDownloadRevision(undefined,raw)!==cloudDownloadBootRevision;
 }
 export function ownsActiveCloudDownload(token){
     const raw=readDatasetReplacement(),info=parse(raw);
@@ -213,7 +297,22 @@ export function ensureDatasetReplacement() {
 }
 
 /** Anuncia a las otras pestañas que el dataset local fue reemplazado. Nunca lanza. */
-export function announceDatasetReplaced(reason = 'replace', { storage, now = Date.now(), onPublished, expectedReplacementToken, downloadContext } = {}) {
+export function announceDatasetReplaced(reason='replace',options={}){
+    return announceReplacement(reason,options,false);
+}
+// Explicit lab-only marker transition. This is never a durable publication
+// authorization; the local commit capability and receipt must confirm it.
+export function announceMigratedDatasetReadyForLab(options={}){
+    try{
+        const storage=options.storage??globalThis.localStorage,raw=storage.getItem(DATASET_REPLACED_LS_KEY),info=parse(raw),hold=getPrimaryCommitStartupHold();
+        if(typeof options.expectedReplacementToken!=='string'||raw!==options.expectedReplacementToken||!isCloudDownloadFenced(raw)||
+            info.reason!=='cloud-download-in-progress'||!readMigratedSourceMarkerForLab(info.downloadContext)||
+            hold?.reason!=='primary-migrated-publication-pending'||typeof info.downloadContext.localCommitId!=='string'||
+            hold.localCommitId!==info.downloadContext.localCommitId||!confirmedCloudDownloadRevision(raw,storage))return false;
+        return announceReplacement('full-replace',{...options,storage},true);
+    }catch(_){return false;}
+}
+function announceReplacement(reason='replace',{storage,now=Date.now(),onPublished,expectedReplacementToken,downloadContext}={},migrationLab=false){
     let previous, publishedFence=false;
     try {
         storage=storage??globalThis.localStorage;
@@ -233,6 +332,9 @@ export function announceDatasetReplaced(reason = 'replace', { storage, now = Dat
             if(expectedReplacementToken!==previous || !['cloud-download-preparing','cloud-download-in-progress','cloud-download-failed','cloud-download-cancelled','full-replace'].includes(reason))return false;
             if(reason==='cloud-download-cancelled'&&(parse(previous).reason!=='cloud-download-preparing'||parse(previous).downloadRecovering===true))return false;
             const bound=parse(previous).downloadContext;
+            // A versioned preparation can only be cancelled by the checked
+            // no-op recovery path, which restores its exact prior marker.
+            if(reason==='cloud-download-cancelled'&&hasVersionedSourceMarker(bound))return false;
             if(['cloud-download-preparing','cloud-download-in-progress'].includes(reason) && JSON.stringify(downloadContext)!==JSON.stringify(bound))return false;
             if(reason==='cloud-download-failed')downloadContext=bound;
         }
@@ -244,6 +346,37 @@ export function announceDatasetReplaced(reason = 'replace', { storage, now = Dat
         const nonce=Math.random().toString(36).slice(2);
         const cloudDownloadRevision=reason==='cloud-download-in-progress'?tabId+':'+nonce:readCloudDownloadRevision(storage,previous);
         const localWipeRevision=reason==='local-wipe-in-progress' ? tabId+':'+nonce : readLocalWipeRevision(storage,previous);
+        // Bind completion to the sealed receipt's operation. Ordinary same-
+        // generation marker updates carry the binding; a new cloud download
+        // or full local wipe must start without a predecessor's binding.
+        const previousInfo=parse(previous);
+        const sameDownloadRevision=(previousInfo?.cloudDownloadRevision??null)===(cloudDownloadRevision??null);
+        // A new preparation has not changed the generation or written a
+        // receipt. Carry the prior completed binding separately, so only a
+        // proven no-op cancellation can restore it; never use it for a new
+        // generation or its successful publication.
+        const previousCompleted=reason==='cloud-download-preparing'&&sameDownloadRevision
+            ? (isDatasetReplacementReady(previous)?previousInfo?.atomicCommitId
+                : previousInfo?.reason==='cloud-download-preparing'&&previousInfo.downloadRecovering!==true
+                    ? previousInfo?.previousAtomicCommitId:null)
+            : null;
+        const atomicCommitId=reason==='cloud-download-cancelled'&&sameDownloadRevision&&
+            previousInfo?.reason==='cloud-download-preparing'&&previousInfo.downloadRecovering!==true
+            ? previousInfo.previousAtomicCommitId
+            : reason==='full-replace'&&isCloudDownloadFenced(previous)
+                ? previousInfo?.downloadContext?.localCommitId
+                : (!CLOUD_DOWNLOAD_REASONS.includes(reason)&&!LOCAL_WIPE_FENCE_REASONS.includes(reason)&&
+                    reason!=='local-wipe-complete'&&sameDownloadRevision
+                    ? previousInfo?.atomicCommitId:null);
+        // A full publication originating in an explicitly versioned
+        // fence carries the exact source identity; old ready markers remain
+        // unchanged. The durable receipt is still needed for confirmation.
+        let versionedSource=null;
+        if(reason==='full-replace'&&isCloudDownloadFenced(previous)&&hasVersionedSourceMarker(previousInfo?.downloadContext)){
+            versionedSource=(migrationLab?readMigratedSourceMarkerForLab:readVersionedSourceMarker)(previousInfo.downloadContext);
+            if(!versionedSource)return false;
+        }
+        if(migrationLab&&!versionedSource)return false;
         const token = JSON.stringify({
             at: now,
             tab: tabId,
@@ -251,6 +384,9 @@ export function announceDatasetReplaced(reason = 'replace', { storage, now = Dat
             nonce,
             ...(localWipeRevision?{localWipeRevision}:{}),
             ...(cloudDownloadRevision?{cloudDownloadRevision}:{}),
+            ...(typeof atomicCommitId==='string'&&atomicCommitId?{atomicCommitId}:{}),
+            ...(versionedSource?{versionedSource}:{}),
+            ...(typeof previousCompleted==='string'&&previousCompleted?{previousAtomicCommitId:previousCompleted}:{}),
             ...(downloadContext&&CLOUD_DOWNLOAD_REASONS.includes(reason)?{downloadContext,downloadRecovering:isCloudDownloadFenced(previous)&&(parse(previous).reason!=='cloud-download-preparing'||parse(previous).downloadRecovering===true)}:{})
         });
         storage.setItem(DATASET_REPLACED_LS_KEY, token);

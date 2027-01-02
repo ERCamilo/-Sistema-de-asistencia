@@ -127,3 +127,16 @@ testRunner.addSuite("PersistenceService — el error tipado de IndexedDB propaga
 });
 
 console.log('🧪 App storage failure dialog contract tests cargados.');
+
+testRunner.addSuite("Aviso de recuperación local al arrancar, sin depender del login",{
+    "la retención detectada durante la carga inicial avisa y marca la sincronización pausada antes de inicializar obras"(){
+        const start=APP_SRC.indexOf('await hydrateApplicationAndInitializeWeather({');
+        const end=APP_SRC.indexOf('await initProjectsInfrastructure()',start);
+        const block=APP_SRC.slice(start,end);
+        testRunner.assert(start>=0&&end>start,'debe existir el recorrido inicial de arranque');
+        testRunner.assert(/if\s*\(getPrimaryCommitStartupHold\(\)\)/.test(block),'el aviso depende de una retención comprobada, no del login');
+        testRunner.assert(block.includes("silentSetState({syncStatus:'error'})"),'mantiene indicador de sincronización no disponible');
+        testRunner.assert(block.includes('No se pudo verificar la información local'), 'explica que la información no ha podido comprobarse');
+        testRunner.assert(block.includes('No borres los datos')&&block.includes('recarga SA'), 'ofrece orientación sin poner datos en riesgo');
+    }
+});

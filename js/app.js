@@ -5,7 +5,7 @@ import { downloadFirestoreTracking, firestoreTracker } from './modules/services/
 import { startAppUpdates } from './modules/ui/AppUpdates.js';
 import { readPayrollClosuresForBackup, payrollClosureRestoreOptions } from './modules/features/payroll/PayrollClosureBackup.js';
 import { captureBackupDatasetRead, beginFullImportIsolation, endFullImportIsolation, resumeSuspendedSaveOptions, beginLocalDataWipe, isLocalDataWipeInProgress, stampDatasetEpochOptions } from './modules/services/PersistenceService.js';
-import { installCrossTabDatasetGuard, readDatasetReplacement, isFencedReplacement, isFencedLocalWipe, isLocalWipeGenerationStale, isCloudDownloadFenced, isCloudDownloadStale, cloudDownloadFenceOwner } from './modules/services/CrossTabDatasetGuard.js';
+import { installCrossTabDatasetGuard, readDatasetReplacement, isFencedReplacement, isFencedLocalWipe, isLocalWipeGenerationStale, isCloudDownloadFenced, isCloudDownloadStale, cloudDownloadFenceOwner, getPrimaryCommitStartupHold } from './modules/services/CrossTabDatasetGuard.js';
 import FirebaseService from './modules/services/FirebaseService.js';
 import { saveApplicationData, saveToIndexedDB, loadApplicationData, validateDataIntegrity, prepareDataForNewAccount, createAutoBackup, restoreAutoBackup, sanitizePositions, purgeMergedPositionsFromLocalStore, loadDemoDataIntoDB, drainMainSyncOutboxUntilEmpty, retryFailedCloudSync, ensureAttendanceRange } from './modules/services/PersistenceService.js';
 import { hydrateApplicationAndInitializeWeather } from './modules/core/StartupOrchestrator.js';
@@ -625,6 +625,7 @@ Object.entries(EmployeesUI).forEach(([key, value]) => {
 // ☁️ HANDLERS DE SINCRONIZACIÓN (Encapsulados en window.App.Sync)
 // ============================================
 async function reviewCloudRecoveryIfNeeded({allowLocalDownload=false,allowPrimaryRebuild=false,allowOutboundResume=false}={}) {
+    if(getPrimaryCommitStartupHold()){showNotification('Hay una restauración local pendiente de verificar. Conserva los datos; la sincronización y el reemplazo seguirán pausados.','warning',12000);return true;}
     if(isCloudDownloadStale()&&!isCloudDownloadFenced()){showNotification('Los datos se reemplazaron en otra pestaña. Recarga SA antes de continuar.','warning',10000);return true;}
     if(!allowLocalDownload&&isCloudDownloadFenced()){showNotification('La descarga anterior quedó incompleta. Reintenta Descargar y Reemplazar antes de sincronizar o editar.','warning',10000);return true;}
     const context=captureCloudOperationContext();
@@ -871,6 +872,7 @@ window.App.Sync = {
             'cloud-primary-identity-conflict': 'Hay registros contradictorios en la nube. Revisa los empleados, cargos, líderes o asistencias antes de reemplazar. No se inició el borrado local.',
             'dataset-lock-unavailable': 'Este navegador no pudo asegurar el reemplazo entre pestañas. Actualízalo o usa otro navegador; no se borró nada.',
             'local-download-recovery-required':'Hay una descarga anterior incompleta. Vuelve a Descargar y Reemplazar para recuperar los datos locales.',
+            'primary-local-receipt-recovery-required':'Hay una restauración local pendiente de verificar. No reemplaces ni borres los datos; la sincronización se mantiene pausada.',
             'protected-financial-pending':'Hay movimientos financieros o cierres pendientes que deben conservarse. Completa o revisa esos envíos antes de reemplazar los datos. No se borró el conjunto principal.',
             'primary-erase-rebuild-required':'La descarga está protegida tras borrar los datos principales. Usa Subir y Reemplazar para reponerlos desde este equipo antes de volver a descargar.',
             'cloud-operation-reload-required':'Otra operación cambió la nube. Recarga SA antes de continuar.',
@@ -8625,6 +8627,13 @@ function _initOutgoingConflictGuard() {
             }
         });
 
+        // A protective hold is not a successful read. Make it visible even
+        // when there is no authenticated user to trigger the sync guard yet.
+        if(getPrimaryCommitStartupHold()){
+            stateManager.silentSetState({syncStatus:'error'});
+            showNotification('No se pudo verificar la información local. La sincronización está pausada. No borres los datos; recarga SA para volver a comprobarlos.','warning',0);
+        }
+
         // F1.4 (E): infraestructura de proyectos, flag-guarded. INERTE con flag
         // OFF y NUNCA lanza hacia afuera: ProjectsBoot traga sus propios errores
         // (console.warn + { null, null }), así que este await no puede romper el
@@ -8827,6 +8836,13 @@ function _initOutgoingConflictGuard() {
                     return;
                 }
 
+                if(getPrimaryCommitStartupHold()){
+                    stateManager.batchSetState(() => {
+                        state.syncStatus = 'error';
+                    });
+                    showNotification('No se pudo comprobar la última restauración local. Conserva los datos; la sincronización está pausada hasta revisar la recuperación.','warning',12000);
+                    return;
+                }
                 if(isCloudDownloadStale()&&!isCloudDownloadFenced()){
                     showNotification('Los datos se reemplazaron en otra pestaña. Recarga antes de sincronizar.','warning',10000);return;
                 }
