@@ -1,6 +1,6 @@
 # Experimental voice engine comparator — no release
 
-Base: main 8eff4313 (SA 1.7.273). Preview label 1.7.276, test-only; this does not reserve the next production release version. Developer mode.
+Base: main 8eff4313 (SA 1.7.273). Preview label 1.7.277, test-only; this does not reserve the next production release version. Developer mode.
 In SA: Settings → Tests → Motor de voz experimental → Abrir prueba de voz; alternatively Settings → General → Voice → Settings → Test tools → Compare TinyASR and Gemini. The comparison lab remains independent. The switch described below also controls the normal voice microphone.
 Record or select a **fictitious** clip (≤60 s, ≤10 MiB); choose Local or
 Gemini and press the corresponding explicit button. Both results stay visible
@@ -84,3 +84,44 @@ performance remain pilot acceptance criteria. The displayed transcript must
 be reviewed before any financial confirmation.
 
 Compact commands require a unique employee/amount split. Negation, unclear amounts, multiple actions and unsupported terms are not guessed. No second language model is downloaded; the interpreter is a domain-specific grammar, not general Gemini-equivalent reasoning.
+
+
+## 1.7.277 — live captions (experimental)
+Settings → Tests → Motor de voz experimental → Usar TinyASR para órdenes de voz
+→ Mostrar texto en vivo. The second switch is independent and off by default;
+it is effective only in local mode for the next recording. Settings remain
+per-account and per-browser. The same microphone stream feeds a silent
+AudioWorklet at the native device sample rate, resampled to 16 kHz. The
+existing WASM exports provide a streaming session; no new model download.
+The upper caption is provisional and only in memory. When recording stops,
+the preview worker and mic tracks are released and the original full-context
+transcription and deterministic interpreter still handle the audio. An
+unavailable worklet or model never sends audio to Gemini or blocks normal
+recording. No provisional text is passed to the intent parser or VoiceStore.
+Real device latency and first-download behavior require manual pilot testing.
+
+On A2 with the public Spanish WAV described above, Chromium using the actual
+MediaRecorder and Web Audio stream produced first provisional text at ~1505 ms
+with 24 updates while the recording was active; repeating with the real service worker produced ~1546 ms online and ~1459 ms offline, 24 updates each; final transcript was
+“Las promesas son olvidadas por los príncipes. Nunca por el pueblo.” No external
+requests were observed and the captured track ended after stop.
+Reproduce: node scripts/check-voice-live.cjs /path/to/public-or-fictitious.wav
+(use LIVE_ONLINE_ONLY=1 for just the online smoke).
+
+### Interpreter selection: Needle 3 (evaluation only)
+Needle 2 is excluded from the planned comparison; keep the deterministic local
+interpreter and Gemini. Do not enable Needle 3 for actual operations until
+domain evaluation passes. Tested model revision
+c95d25b4efa1e9601e785d92438e4ade0dbddbf8, SHA256
+c9d915eca282ed42d1a09b143b592adb4cc6744ffe2d294adf5cfc5548170c38
+(35,335,380 bytes), Cactus browser WASM 4.2.2 from revision
+d5ad8824d2f5305114f9b2eceb1e7c682b4edfc1. No tools executed, no business data written.
+Independent requests using English tool schema and Spanish prompts:
+3/7 exact actionable calls; one additional correct loan proposal suppressed
+by confidence; 3/3 safe no-call controls; 2/2 English control calls.
+Wrong actionable proposals included a repayment for a compact loan request
+and attendance for a note request. A combined loan/note was suppressed but
+contained a wrong loan action. Local grammar stays authoritative.
+Reproduce with the three verified official runtime/model files in an isolated directory: node scripts/check-voice-needle3.cjs /path/to/needle3-files
+Evidence: /tmp/sa-needle3-es-Q2KeFI/spanish-english-schema-results.json
+(A2 temporary directory, not committed binary weights).

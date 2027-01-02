@@ -1,9 +1,10 @@
 import { VOICE_LIMITS } from './VoiceCore.js';
 import { assessVoiceAudio } from './VoiceAudioQuality.js';
+import { startVoiceLiveTranscript } from './VoiceLiveTranscript.js';
 
 export class VoiceRecorder {
-    constructor({ mediaDevices = globalThis.navigator?.mediaDevices, Recorder = globalThis.MediaRecorder, onComplete, onLevel = () => {}, onError = () => {}, setTimer = (...args) => globalThis.setTimeout(...args), clearTimer = id => globalThis.clearTimeout(id) } = {}) {
-        Object.assign(this, { mediaDevices, Recorder, onComplete, onLevel, onError, setTimer, clearTimer }); this.generation = 0;
+    constructor({ mediaDevices = globalThis.navigator?.mediaDevices, Recorder = globalThis.MediaRecorder, onComplete, onLevel = () => {}, onError = () => {}, onLiveText = null, onLiveStatus = () => {}, setTimer = (...args) => globalThis.setTimeout(...args), clearTimer = id => globalThis.clearTimeout(id) } = {}) {
+        Object.assign(this, { mediaDevices, Recorder, onComplete, onLevel, onError, onLiveText, onLiveStatus, setTimer, clearTimer }); this.generation = 0;
     }
     // `stream`: micrófono ya pedido (promesa) al tocar el botón; sin él se pide aquí.
     async start({ stream: warm = null } = {}) {
@@ -35,10 +36,12 @@ export class VoiceRecorder {
     startMeter() {
         try {
             const Context = globalThis.AudioContext || globalThis.webkitAudioContext;
-            if (!Context) return;
+            if (!Context) { if(this.onLiveText)this.onLiveStatus('Vista en vivo no disponible. El audio se transcribirá al terminar.'); return; }
             this.audioContext = new Context();
             this.analyser = this.audioContext.createAnalyser(); this.analyser.fftSize = 256;
-            this.audioContext.createMediaStreamSource(this.stream).connect(this.analyser);
+            const source=this.audioContext.createMediaStreamSource(this.stream);
+            source.connect(this.analyser);
+            if(this.onLiveText) this.stopLive=startVoiceLiveTranscript({context:this.audioContext,source,onText:this.onLiveText,onStatus:this.onLiveStatus});
             const floating = typeof this.analyser.getFloatTimeDomainData === 'function';
             const samples = floating ? new Float32Array(this.analyser.fftSize) : new Uint8Array(this.analyser.fftSize);
             const tick = () => {
@@ -52,9 +55,9 @@ export class VoiceRecorder {
                 this.onLevel(Math.min(1, rms * 5)); this.meterTimer = this.setTimer(tick, 80);
             };
             this.audioContext.resume?.().catch(() => {}); tick();
-        } catch (_) { /* Capture works even when the optional volume meter is unavailable. */ }
+        } catch (_) { if(this.onLiveText)this.onLiveStatus('Vista en vivo no disponible. El audio se transcribirá al terminar.'); /* Capture still works. */ }
     }
     stop() { if (this.recorder?.state === 'recording' || this.recorder?.state === 'paused') this.recorder.stop(); }
     cancel() { this.generation++; this.cancelled = true; this.stop(); this.release(); }
-    release() { this.clearTimer(this.meterTimer); this.audioContext?.close?.().catch(() => {}); this.audioContext = null; this.onLevel(0); this.clearTimer(this.timer); this.stream?.getTracks().forEach(t => t.stop()); this.stream = null; }
+    release() { this.stopLive?.(); this.stopLive=null; this.clearTimer(this.meterTimer); this.audioContext?.close?.().catch(() => {}); this.audioContext = null; this.onLevel(0); this.clearTimer(this.timer); this.stream?.getTracks().forEach(t => t.stop()); this.stream = null; }
 }

@@ -1,6 +1,15 @@
 {
-  "version": "1.7.276",
+  "version": "1.7.277",
   "changelog": [
+    {
+      "version": "1.7.277",
+      "date": "2027-01-02",
+      "title": "Texto en vivo de voz local — prueba",
+      "items": [
+        "El nuevo interruptor de Tests muestra una transcripción provisional en la parte superior durante la captura local.",
+        "Los subtítulos no se almacenan ni ejecutan; la grabación original y su procesamiento definitivo conservan las validaciones existentes."
+      ]
+    },
     {
       "version": "1.7.276",
       "date": "2027-01-02",
@@ -906,16 +915,6 @@
         "Activa en Ajustes → Pruebas «Enderezar facturas»: la cámara busca las cuatro esquinas del papel y lo deja recto aunque lo hayas tomado girado o en ángulo.",
         "Ante la duda no toca la foto, y si el papel ya está recto tampoco; no se aplica a la factura larga ni a las fotos de la galería.",
         "El diagnóstico de la cámara cuenta cuántas fotos se enderezaron y cuánto se inclinaban."
-      ]
-    },
-    {
-      "version": "1.7.123",
-      "date": "2026-11-02",
-      "title": "Fotos de facturas más nítidas y fechas coherentes",
-      "items": [
-        "La fecha de la factura es siempre la de emisión: la lista, el orden, los avisos y el Excel muestran la misma. Las facturas que ya tenían dos fechas distintas las muestran y te dejan elegir cuál es la correcta.",
-        "La cámara enfoca de forma continua, enfoca donde tocas el visor y avisa en el momento si la foto salió borrosa u oscura. Puedes activar en Ajustes → Pruebas el recorte automático del fondo de la factura.",
-        "El lector entiende las fechas como día/mes/año y copia los montos tal como están impresos."
       ]
     }
   ]

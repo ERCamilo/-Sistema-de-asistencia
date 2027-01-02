@@ -1,6 +1,7 @@
 // Release logic: pure data and injected IO, without browser globals.
-const APP_VERSION = '1.7.276';
+const APP_VERSION = '1.7.277';
 const FULL_CHANGELOG = [
+    { version: '1.7.277', date: '2027-01-02', title: 'Texto en vivo de voz local — prueba', items: ['El nuevo interruptor de Tests muestra una transcripción provisional en la parte superior durante la captura local.', 'Los subtítulos no se almacenan ni ejecutan; la grabación original y su procesamiento definitivo conservan las validaciones existentes.'] },
     { version: '1.7.276', date: '2027-01-02', title: 'Interpretación local de órdenes compactas', items: ['TinyASR ahora interpreta expresiones como préstamo Ana 500 pesos o abono Ana 250 pesos con el mismo contrato estructurado del asistente.', 'El laboratorio compara la intención, los campos y el JSON, y permite probar texto sin enviar audio ni crear operaciones.'] },
     { version: '1.7.275', date: '2027-01-02', title: 'Órdenes de voz local — prueba', items: ['El selector de Tests permite utilizar TinyASR en las órdenes del asistente habitual, sin enviar esos audios a Gemini.', 'Búsquedas y preparación de operaciones financieras con confirmación humana; piloto independiente de producción.'] },
     { version: '1.7.274', date: '2027-01-02', title: 'Laboratorio experimental de voz local', items: ['En Configuración → Tests puedes comparar TinyASR local y Gemini usando una misma grabación ficticia. El motor local se descarga al utilizarlo y no envía audio.', 'Esta prueba no registra operaciones ni altera el flujo habitual de voz. Su publicación se limita a la rama experimental.'] },

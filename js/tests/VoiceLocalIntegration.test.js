@@ -4,7 +4,7 @@ import { webcrypto, randomUUID } from 'node:crypto';
 import { TextEncoder } from 'node:util';
 import { VoiceStore, VoiceEngineStore } from '../modules/features/voice/VoiceStore.js';
 import { VoiceMvpUI } from '../modules/features/voice/VoiceUI.js';
-import { getVoiceEngine, setVoiceEngine, localVoiceRequestId } from '../modules/features/voice/VoiceEnginePreference.js';
+import { getVoiceEngine, setVoiceEngine, setVoiceLiveTranscript, localVoiceRequestId } from '../modules/features/voice/VoiceEnginePreference.js';
 import { sendVoiceRecording } from '../modules/features/voice/VoiceCore.js';
 import { interpretLocalVoice } from '../modules/features/voice/VoiceLocalIntent.js';
 globalThis.TextEncoder=TextEncoder;
@@ -76,4 +76,14 @@ test('compact spoken order prepares the exact employee/amount in the normal loan
     await ui.selectEmployee(ui.adapter.getEmployees()[0]);
     expect(ui.view).toBe('loan');expect(ui.record.draft.principal).toBe(500);
     expect(ui.adapter.onLoan).not.toHaveBeenCalled();expect(global.fetch).not.toHaveBeenCalled();
+});
+
+test.each([['gemini',true,false],['local',false,false],['local',true,true]])('live callbacks only on opt-in local capture: %s %s',async(engine,enabled,expected)=>{
+    setVoiceEngine(uid,engine);setVoiceLiveTranscript(uid,enabled);
+    ui.dialog={open:false,showModal(){this.open=true;},close(){this.open=false;}};
+    ui.view='audio';ui.setCaptureState=jest.fn();ui.feedback={play:jest.fn()};let callbacks;
+    ui.recorderFactory=options=>{callbacks=options;return{start:async()=>{},cancel:()=>{}};};
+    await ui.action('record');expect(typeof callbacks.onLiveText==='function').toBe(expected);
+    expect(typeof callbacks.onLiveStatus==='function').toBe(expected);
+    expect(global.fetch).not.toHaveBeenCalled();expect(token).not.toHaveBeenCalled();
 });

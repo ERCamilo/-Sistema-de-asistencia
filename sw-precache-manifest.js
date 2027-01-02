@@ -4,6 +4,7 @@
 // them on install so the app can start offline right after a deploy.
 self.SW_PRECACHE_MANIFEST = [
     "./app-release.json",
+    "./assets/voice-tinyasr/capture.js",
     "./assets/voice-tinyasr/worker.js",
     "./css/app-updates.css",
     "./css/attendance_ui.css",
@@ -348,6 +349,7 @@ self.SW_PRECACHE_MANIFEST = [
     "./js/modules/features/voice/VoiceFeedback.js",
     "./js/modules/features/voice/VoiceFormLayout.js",
     "./js/modules/features/voice/VoiceIntent.js",
+    "./js/modules/features/voice/VoiceLiveTranscript.js",
     "./js/modules/features/voice/VoiceLoanDraft.js",
     "./js/modules/features/voice/VoiceLoanView.js",
     "./js/modules/features/voice/VoiceLocalIntent.js",

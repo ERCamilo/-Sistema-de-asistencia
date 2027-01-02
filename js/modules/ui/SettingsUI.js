@@ -1,4 +1,4 @@
-import { getVoiceEngine, setVoiceEngine } from '../features/voice/VoiceEnginePreference.js';
+import { getVoiceEngine, setVoiceEngine, getVoiceLiveTranscript, setVoiceLiveTranscript } from '../features/voice/VoiceEnginePreference.js';
 import { openWhatsNew, checkAppUpdates, openInterfaceRepair } from './AppUpdates.js';
 import { DateUtils } from '../utils/DateUtils.js';
 import icons from './IconSystem.js';
@@ -446,12 +446,34 @@ function _handleVoiceLocalEngineSwitch(target, row) {
     try { if(!isDeveloperMode()) throw Error('La opción requiere modo desarrollador.'); setVoiceEngine(uid,target.checked?'local':'gemini'); }
     catch(error) { target.checked=getVoiceEngine(uid)==='local'; window.showNotification?.(error.message||'No se pudo cambiar el motor.','warning'); }
     row.classList.toggle('is-active',target.checked); row.setAttribute('aria-checked',String(target.checked));
+    const live=document.getElementById('voiceLiveTranscriptTest');
+    if(live) {
+        live.disabled=!target.checked||!uid;live.checked=!live.disabled&&getVoiceLiveTranscript(uid);
+        const label=live.closest('.stg-switch-row');
+        label.classList.toggle('is-active',!live.disabled&&live.checked);
+        label.setAttribute('aria-checked',String(!live.disabled&&live.checked));
+        label.setAttribute('aria-disabled',String(live.disabled));
+    }
+}
+function _handleVoiceLiveTranscriptSwitch(target,row) {
+    const uid=auth.currentUser?.uid, local=getVoiceEngine(uid)==='local';
+    try {
+        if(!isDeveloperMode()||!local)throw Error('Activa primero la voz local en modo desarrollador.');
+        setVoiceLiveTranscript(uid,target.checked);
+    }catch(error){target.checked=getVoiceLiveTranscript(uid);window.showNotification?.(error.message,'warning');}
+    row.classList.toggle('is-active',local&&target.checked);
+    row.setAttribute('aria-checked',String(local&&target.checked));
 }
 
+const VOICE_TEST_SWITCHES = new Map([
+    ['voiceLiveTranscriptTest', _handleVoiceLiveTranscriptSwitch],
+    ['voiceLocalEngineTest', _handleVoiceLocalEngineSwitch]
+]);
 function _handleSettingsSwitch(target) {
     const row = target.closest('.stg-switch-row');
     if (!row) return;
-    if (target.id === 'voiceLocalEngineTest') return _handleVoiceLocalEngineSwitch(target, row);
+    const voiceHandler = VOICE_TEST_SWITCHES.get(target.id);
+    if (voiceHandler) return voiceHandler(target,row);
     if (target.id === 'employeeFingerprintPackingTest') return _handleEmployeeFingerprintPackingSwitch(target, row);
     if (target.id === 'revisionesCrossProjectTest') {
         const requested = target.checked;

@@ -11,7 +11,7 @@ import { pickAutomaticVoiceMatch } from './VoiceMatching.js';
 import { VoiceAudioView } from './VoiceAudioView.js';
 import { voiceRetentionPolicy, voiceStoredAudioPolicy, voiceAudioExpiry, VOICE_AUDIO_BUDGET, VOICE_RETENTION_OPTIONS, isValidVoiceRetentionChoice, voiceRetentionParts } from './VoiceRetention.js';
 import { VoiceEngineStore } from './VoiceStore.js';
-import { getVoiceEngine, isLocalVoiceRecord, localVoiceRequestId, isVoiceEngineStorageKey } from './VoiceEnginePreference.js';
+import { getVoiceEngine, getVoiceLiveTranscript, isLocalVoiceRecord, localVoiceRequestId, isVoiceEngineStorageKey } from './VoiceEnginePreference.js';
 import { VoiceRecorder } from './VoiceRecorder.js';
 import { voiceAudioNeedsReview } from './VoiceAudioQuality.js';
 import { VoiceReturnView } from './VoiceReturnView.js';
@@ -69,7 +69,11 @@ export class VoiceMvpUI {
         this.wave = document.createElement('div'); this.wave.className = 'voice-wave'; this.wave.hidden = true;
         this.wave.innerHTML = `<div class="voice-wave-head"><span class="voice-rec-dot" aria-hidden="true"></span><span role="status">Activando micrófono…</span><span class="voice-wave-hint"></span></div><div class="voice-wave-bars" aria-hidden="true">${WAVE_BAR_FACTORS.map(k => `<i style="--k:${k}"></i>`).join('')}</div>`;
         this.launcher.dataset.voiceState = 'idle';
-        document.body.append(this.wave);
+        this.liveCaption=document.createElement('section');
+        this.liveCaption.className='voice-live-caption';this.liveCaption.hidden=true;
+        this.liveCaption.setAttribute('aria-label','Transcripción provisional en vivo');
+        this.liveCaption.innerHTML='<div class="voice-live-caption-label">Texto en vivo · provisional</div><div data-live-text role="status"></div>';
+        document.body.append(this.wave,this.liveCaption);
         // Mantener pulsado sin los gestos del sistema (selección, menú, arrastre "fantasma").
         this.holdGuard = createHoldGuard({ doc: document });
         this.launcher.addEventListener('touchstart', event => event.preventDefault(), { passive: false });
@@ -274,7 +278,21 @@ export class VoiceMvpUI {
     }
     showWave(on) {
         if (this.wave) { this.wave.hidden = !on; if (on) this.wave.querySelector('[role=status]').textContent = 'Activando micrófono…'; }
+        if(!on)this.clearLiveCaption();
         this.launcher?.setAttribute('aria-pressed', String(on));
+    }
+    clearLiveCaption() {
+        this.liveCaptionToken=null;
+        if(this.liveCaption){this.liveCaption.hidden=true;this.liveCaption.querySelector('[data-live-text]').textContent='';}
+    }
+    updateLiveCaption(token,text,isStatus=false) {
+        if(!this.recording||token!==this.liveCaptionToken||!this.liveCaption||
+            this.adapter.getUser()?.uid!==this.recordingUid)return;
+        const field=this.liveCaption.querySelector('[data-live-text]');
+        if(!isStatus){field.textContent=text||'Escuchando…';this.liveCaptionHasText=!!text;}
+        else if(!this.liveCaptionHasText||text.startsWith('Vista en vivo no disponible'))field.textContent=text;
+        field.scrollTop=field.scrollHeight;
+        this.liveCaption.hidden=false;
     }
     async beginHold() {
         this.testEndpointUid = null;
@@ -675,7 +693,12 @@ export class VoiceMvpUI {
             this.record = null; if (this.dialog.open) this.dialog.close();
             const identity = this.identity(), engine=this.voiceEngine(); this.message = ''; this.recordingUid = identity.uid; this.recording = true; this.setCaptureState('arming');
             this.recordLevels = [];
-            this.recorder = this.recorderFactory({ onLevel: level => { this.wave?.style.setProperty('--voice-level', String(level)); if (this.recording) this.recordLevels.push(level); }, onError: error => { this.recording = false; this.held = false; this.showWave(false); this.feedback.play('error'); this.setCaptureState('idle'); this.message = error.message; this.view = 'audio'; this.render(); if (!this.dialog.open) this.dialog.showModal(); }, onComplete: captured => this.run(async () => {
+            this.clearLiveCaption();this.liveCaptionHasText=false;
+            const captionToken=engine==='local'&&getVoiceLiveTranscript(identity.uid)?{}:null;
+            this.liveCaptionToken=captionToken;
+            const liveOptions=captionToken?{onLiveText:text=>this.updateLiveCaption(captionToken,text),
+                onLiveStatus:text=>this.updateLiveCaption(captionToken,text,true)}:{};
+            this.recorder = this.recorderFactory({ ...liveOptions, onLevel: level => { this.wave?.style.setProperty('--voice-level', String(level)); if (this.recording) this.recordLevels.push(level); }, onError: error => { this.recording = false; this.held = false; this.showWave(false); this.feedback.play('error'); this.setCaptureState('idle'); this.message = error.message; this.view = 'audio'; this.render(); if (!this.dialog.open) this.dialog.showModal(); }, onComplete: captured => this.run(async () => {
                 this.recording = false; this.held = false; this.showWave(false); this.feedback.play('stop'); this.setCaptureState('saved'); this.view = 'audio'; this.allEmployees = false;
                 if (this.identity().uid !== identity.uid || this.identity().projectKey !== identity.projectKey) throw Error('Cambió la cuenta o proyecto. Graba nuevamente.');
                 const extension = captured.mimeType.includes('mp4') ? 'm4a' : captured.mimeType.includes('ogg') ? 'ogg' : 'webm';
@@ -1000,5 +1023,5 @@ export class VoiceMvpUI {
         if (!audio.voiceBound) { for (const event of ['play','pause','ended','timeupdate','loadedmetadata']) audio.addEventListener(event,update); audio.voiceBound = true; }
         update();
     }
-    destroy() { window.removeEventListener('storage',this.onEngineChanged); window.removeEventListener('sa:voice-engine-changed',this.onEngineChanged); this.destroyed = true; pauseVoiceProcessing(this); window.removeEventListener('online', this.onOnline); window.removeEventListener('offline', this.onOffline); this.holdGuard?.end(); this.releaseWarm(); clearTimeout(this.revealTimer); document.removeEventListener('click', this.onStorageRetry); clearTimeout(this.savedTimer); clearInterval(this.clockTimer); this.feedback.close(); this.processingController?.abort(); clearTimeout(this.retryTimer); clearInterval(this.maintenanceTimer); window.removeEventListener('blur', this.onBlur); window.removeEventListener('keydown', this.onKey); document.removeEventListener('visibilitychange', this.onVisibility); this.wave?.remove(); this.recorder?.cancel(); this.unsubscribe?.(); this.unsubscribeScope?.(); this.unsubscribeEnabled?.(); window.removeEventListener('sa:voice-wipe', this.onWipe); window.removeEventListener('sa:voice-audio-discarded', this.onDiscardedAudio); if (this.audioURL) URL.revokeObjectURL(this.audioURL); this.store.close(); this.dialog.remove(); this.launcher.remove(); }
+    destroy() { window.removeEventListener('storage',this.onEngineChanged); window.removeEventListener('sa:voice-engine-changed',this.onEngineChanged); this.destroyed = true; pauseVoiceProcessing(this); window.removeEventListener('online', this.onOnline); window.removeEventListener('offline', this.onOffline); this.holdGuard?.end(); this.releaseWarm(); clearTimeout(this.revealTimer); document.removeEventListener('click', this.onStorageRetry); clearTimeout(this.savedTimer); clearInterval(this.clockTimer); this.feedback.close(); this.processingController?.abort(); clearTimeout(this.retryTimer); clearInterval(this.maintenanceTimer); window.removeEventListener('blur', this.onBlur); window.removeEventListener('keydown', this.onKey); document.removeEventListener('visibilitychange', this.onVisibility); this.clearLiveCaption(); this.liveCaption?.remove(); this.wave?.remove(); this.recorder?.cancel(); this.unsubscribe?.(); this.unsubscribeScope?.(); this.unsubscribeEnabled?.(); window.removeEventListener('sa:voice-wipe', this.onWipe); window.removeEventListener('sa:voice-audio-discarded', this.onDiscardedAudio); if (this.audioURL) URL.revokeObjectURL(this.audioURL); this.store.close(); this.dialog.remove(); this.launcher.remove(); }
 }

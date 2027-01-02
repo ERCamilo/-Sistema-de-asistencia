@@ -40,8 +40,7 @@ function joinWords(words) {
     }
     return text.trim();
 }
-async function recognize(pcm) {
-    if (!(pcm instanceof Float32Array) || !pcm.length || pcm.length > 16000 * 61) throw Error('La grabación local no es válida.');
+async function loadEngine() {
     progress('Preparando TinyASR (primera descarga ≈ 35 MB)…');
     const wasm = await asset('tinyasr.wasm');
     const vad = await unpack([await asset('vad.bin')]);
@@ -65,6 +64,11 @@ async function recognize(pcm) {
     let handle;
     try { handle = x.tinyasr_load(a[0], a[1], v[0], v[1], e[0], e[1]); if (!handle) throw Error(str(e[0]) || 'No se cargó TinyASR.'); }
     finally { free(a); free(v); free(e); }
+    return { x, str, put, free, handle };
+}
+async function recognize(pcm) {
+    if (!(pcm instanceof Float32Array) || !pcm.length || pcm.length > 16000 * 61) throw Error('La grabación local no es válida.');
+    const { x, str, put, free, handle } = await loadEngine();
     const lang = put(new TextEncoder().encode('es\0')), err = put(new Uint8Array(512));
     let file;
     try { file = x.tinyasr_file_new(handle, lang[0], 4, err[0], err[1]); if (!file) throw Error(str(err[0]) || 'No se inició TinyASR.'); }
@@ -86,8 +90,39 @@ async function recognize(pcm) {
         return { transcript: joinWords(words), inferenceMs: Math.round(performance.now() - start) };
     } finally { x.tinyasr_file_free(file); }
 }
+// Streaming is display-only. The existing file pass remains the authority.
+let live = null, starting = false;
+async function startLive() {
+    const engine = await loadEngine();
+    const {x, str, put, free, handle} = engine;
+    const lang = put(new TextEncoder().encode('es\0')), err = put(new Uint8Array(512));
+    let session;
+    try {
+        session = x.tinyasr_session_new(handle, lang[0], x.tinyasr_clock(), 4, 0, err[0], err[1]);
+        if (!session) throw Error(str(err[0]) || 'No se inició la transcripción en vivo.');
+    } finally { free(lang); free(err); }
+    live = {...engine, session, committed: [], open: [], tail: [], samples: 0};
+    postMessage({type:'live-ready'});
+}
+function liveAudio(pcm) {
+    if (!live || !(pcm instanceof Float32Array) || !pcm.length || pcm.length > 16000 || live.samples + pcm.length > 16000 * 61) throw Error('Audio en vivo incompatible.');
+    live.samples += pcm.length;
+    const {x,str,put,free,session} = live;
+    const buf=put(new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength));
+    let events;
+    try { events=JSON.parse(str(x.tinyasr_session_push(session,buf[0],pcm.length))); }
+    finally { free(buf); }
+    for (const e of events) {
+        if (e.type==='commit') { live.committed.push(...e.words); live.open=[]; live.tail=[]; }
+        else if (e.type==='replace') { live.committed=[...e.words]; live.open=[]; live.tail=[]; }
+        else if (e.type==='partial') { live.open=e.open || []; live.tail=e.tail || []; }
+    }
+    postMessage({type:'live-text',text:joinWords([...live.committed,...live.open,...live.tail]).slice(0,16000)});
+}
 self.onmessage = async ({ data }) => {
-    if (data?.type !== 'transcribe') return;
-    try { postMessage({ type: 'result', ...await recognize(data.pcm) }); }
-    catch (error) { postMessage({ type: 'error', message: String(error?.message || 'Error de TinyASR').slice(0,300) }); }
+    try {
+        if (data?.type === 'live-start' && !starting && !live) { starting=true; await startLive(); }
+        else if (data?.type === 'live-audio') liveAudio(data.pcm);
+        else if (data?.type === 'transcribe' && !starting && !live) postMessage({ type: 'result', ...await recognize(data.pcm) });
+    } catch (error) { postMessage({ type: 'error', message: String(error?.message || 'Error de TinyASR').slice(0,300) }); }
 };
