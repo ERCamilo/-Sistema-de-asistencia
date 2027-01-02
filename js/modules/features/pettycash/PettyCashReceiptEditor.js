@@ -1,4 +1,5 @@
 import './PettyCashDomActions.js';
+import { shellIcon } from '../../ui/IconSystem.js';
 /**
  * Editor de factura de la pantalla nueva de Caja chica (HTML puro).
  *
@@ -65,7 +66,6 @@ const RED_ISSUES = new Set(['client-rnc', 'ncf-duplicate']);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const rd = (n) => 'RD$ ' + (Number(n) || 0).toLocaleString('es-DO', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const num = (v) => { if (v === null || v === undefined || v === '') return null; const n = Number(v); return Number.isFinite(n) ? n : null; };
-const pct = (n) => String(+Number(n).toFixed(2));
 const hasBox = (box) => Array.isArray(box) && box.length === 4 && box.every((n) => Number.isFinite(n) && n >= 0 && n <= 1000);
 
 function mergeDraft(mov, draft) {
@@ -100,6 +100,26 @@ function fileInputs(disabled) {
             <input class="pcn-sr-only" type="file" accept="image/*,application/pdf" data-ui-change="pcPhotoEdit"></label>`;
 }
 
+function receiptPhotoStage({ source, isPdf, showBox, found, markOn, field, label, sourceError = null }) {
+    if (source === undefined) return '<p class="pcn-msg">Cargando comprobante…</p>';
+    if (!source) {
+        const msg = sourceError === 'no-session'
+            ? 'Comprobante no disponible: inicia sesión para cargarlo desde la nube.'
+            : sourceError === 'unauthorized'
+                ? 'Tu sesión expiró. Vuelve a iniciar sesión para ver el comprobante.'
+                : sourceError === 'not-found'
+                    ? 'No se encontró el comprobante en la nube para esta cuenta.'
+                    : 'Comprobante no disponible en este momento. Verifica la conexión.';
+        return `<div class="pcn-msg pcn-msg-retry"><p class="pcn-msg-text">${msg}</p><button type="button" class="pcn-tool" data-app-fn="pcRetryEditorPhoto">Reintentar</button></div>`;
+    }
+    const src = isPdf ? (source.preview || '') : source.url;
+    const edit = markOn ? (showBox ? 'adjust' : 'draw') : '';
+    return `<div class="pcn-stage" data-pcn-stage data-edit="${edit}" data-key="${esc(field)}"${showBox ? ` data-box="${found.box.join(',')}"` : ''}>
+        ${src ? `<img class="pcn-img" src="${esc(src)}" alt="Foto de la factura" draggable="false" decoding="async">` : ''}
+        ${showBox ? `<div class="pcn-box" data-pcn-box data-source="${found.source}"><span class="pcn-tag">${esc(label)}</span>${edit === 'adjust' ? '<i class="pcn-handle" data-pcn-handle></i>' : ''}</div>` : ''}
+    </div>`;
+}
+
 function viewerHTML(mov, { cerrada, ui, source, sourceError = null, rescan = {} }) {
     const hasPhoto = !!(mov.hasReceipt || mov.receiptStatus);
     if (!hasPhoto) {
@@ -117,26 +137,7 @@ function viewerHTML(mov, { cerrada, ui, source, sourceError = null, rescan = {} 
     const canMark = !cerrada && !!source && !isPdf && MARKABLE.has(field);
     const markOn = canMark && !!ui.mark;
     const label = LABELS[field] || field;
-    let stage;
-    if (source === undefined) stage = '<p class="pcn-msg">Cargando comprobante…</p>';
-    else if (!source) {
-        const msg = sourceError === 'no-session'
-            ? 'Comprobante no disponible: inicia sesión para cargarlo desde la nube.'
-            : sourceError === 'unauthorized'
-                ? 'Tu sesión expiró. Vuelve a iniciar sesión para ver el comprobante.'
-                : sourceError === 'not-found'
-                    ? 'No se encontró el comprobante en la nube para esta cuenta.'
-                    : 'Comprobante no disponible en este momento. Verifica la conexión.';
-        stage = `<div class="pcn-msg" style="display:flex;flex-direction:column;align-items:center;gap:10px;"><p style="margin:0;">${msg}</p><button type="button" class="pcn-tool" data-app-fn="pcRetryEditorPhoto">Reintentar</button></div>`;
-    } else {
-        const src = isPdf ? (source.preview || '') : source.url;
-        const [y0, x0, y1, x1] = showBox ? found.box : [0, 0, 0, 0];
-        const edit = markOn ? (showBox ? 'adjust' : 'draw') : '';
-        stage = `<div class="pcn-stage" data-pcn-stage data-edit="${edit}" data-key="${esc(field)}"${showBox ? ` data-box="${found.box.join(',')}"` : ''}>
-            ${src ? `<img class="pcn-img" src="${esc(src)}" alt="Foto de la factura" draggable="false" decoding="async">` : ''}
-            ${showBox ? `<div class="pcn-box" data-pcn-box data-source="${found.source}" style="left:${pct(x0 / 10)}%;top:${pct(y0 / 10)}%;width:${pct((x1 - x0) / 10)}%;height:${pct((y1 - y0) / 10)}%"><span class="pcn-tag">${esc(label)}</span>${edit === 'adjust' ? '<i class="pcn-handle" data-pcn-handle></i>' : ''}</div>` : ''}
-        </div>`;
-    }
+    const stage = receiptPhotoStage({ source, isPdf, showBox, found, markOn, field, label, sourceError });
     const chips = BOX_FIELDS.filter(([k]) => !!effectiveBox(mov, k) && !isPdf).map(([k, name]) =>
         `<button type="button" class="pcn-chip" data-pcn-chip data-app-fn="pcEditorField" data-arg="${k}" aria-pressed="${k === field}">${name}</button>`).join('');
     const hasOcrBox = isValidBox(mov.ocrBoxes?.[field]);
@@ -164,7 +165,7 @@ function viewerHTML(mov, { cerrada, ui, source, sourceError = null, rescan = {} 
                 <button type="button" class="pcn-fb" data-app-fn="pcEditorShare" aria-label="Compartir foto" title="Compartir">${SHARE_ICON}</button>
             </div>` : ''}
         </div>
-        <div class="pcn-split" data-pcn-split role="separator" aria-orientation="horizontal" aria-label="Cambiar el tamaño de la foto" tabindex="0"><i></i></div>
+        <div class="pcn-split" data-pcn-split role="separator" aria-orientation="horizontal" aria-label="Cambiar el tamaño de la foto" aria-valuemin="20" aria-valuemax="75" aria-valuenow="${Math.min(75, Math.max(20, Number(ui.split) || 54))}" tabindex="0"><i></i></div>
         ${isPdf ? '<p class="pcn-msg pcn-msg--pdf">PDF: no hay recuadros. Abre el original con «Ver comprobante».</p>' : ''}
         ${chips ? `<div class="pcn-chips">${chips}</div>` : ''}
         <div class="pcn-tools">
@@ -231,7 +232,7 @@ function fieldHTML(id, label, mov, { cerrada, span = '', type = null, mode = 'te
     const kind = type || (def.type === 'number' ? 'number' : def.type === 'date' ? 'date' : 'text');
     const extra = def.type === 'number' ? ' min="0" step="0.01" inputmode="decimal"' : (mode === 'numeric' ? ' inputmode="numeric"' : '');
     return `<div class="pcn-field ${span}">
-        <label class="pcn-label" for="${id}">${label}${low ? ' <span class="pcn-low" data-pcn-low aria-hidden="true"></span> <span class="pcn-hint" style="display:inline;margin:0;font-weight:600;">Verificar</span>' : ''}</label>
+        <label class="pcn-label" for="${id}">${label}${low ? ' <span class="pcn-low" data-pcn-low aria-hidden="true"></span> <span class="pcn-hint pcn-hint-inline">Verificar</span>' : ''}</label>
         <input id="${id}" class="pcn-input${warn ? ' is-warn' : ''}" type="${kind}"${extra} ${cerrada ? 'disabled' : ''} value="${esc(value)}">
     </div>`;
 }
@@ -274,17 +275,17 @@ function itemsHTML(mov, ui) {
 
 function confidenceHTML(mov, ui) {
     const conf = mov.ocrConfidence && typeof mov.ocrConfidence === 'object' ? mov.ocrConfidence : null;
-    const keys = conf ? Object.keys(conf).filter((k) => typeof conf[k] === 'number') : [];
+    const keys = conf ? Object.keys(conf).filter((k) => Number.isFinite(conf[k]) && conf[k] >= 0 && conf[k] <= 1) : [];
     const avg = keys.length ? Math.round(keys.reduce((a, k) => a + conf[k], 0) / keys.length * 100) : null;
-    const color = (p) => (p >= 90 ? '#10b981' : p >= 75 ? '#f59e0b' : '#ef4444');
+    const tone = (p) => (p >= 90 ? 'good' : p >= 75 ? 'warn' : 'bad');
     const open = ui.secOpen === null || ui.secOpen === undefined ? keys.length > 0 : ui.secOpen;
     const body = keys.length
-        ? `<div class="pcn-bar"><span style="width:${avg}%;background:${color(avg)}"></span></div>
-           ${keys.map((k) => { const p = Math.round(conf[k] * 100); return `<div class="pcn-conf-row" data-pcn-conf-row><span>${esc(LABELS[k] || k)}</span><span class="pcn-bar"><span style="width:${p}%;background:${color(p)}"></span></span><b style="color:${color(p)}">${p} %</b></div>`; }).join('')}`
+        ? `<progress class="pcn-bar" data-tone="${tone(avg)}" value="${avg}" max="100" aria-label="Confianza media"></progress>
+           ${keys.map((k) => { const p = Math.round(conf[k] * 100); return `<div class="pcn-conf-row" data-pcn-conf-row><span>${esc(LABELS[k] || k)}</span><progress class="pcn-bar" data-tone="${tone(p)}" value="${p}" max="100" aria-label="${esc(LABELS[k] || k)}"></progress><b data-tone="${tone(p)}">${p} %</b></div>`; }).join('')}`
         : '<p class="pcn-note">Aún no disponible: el lector actual no informa qué tan seguro está de cada dato. Cuando lo haga, aquí aparecerá el nivel por campo y los dudosos se marcarán con un punto ámbar.</p>';
     return `<section class="pcn-fold" data-pcn-confidence>
         <button type="button" class="pcn-fold-head" data-app-fn="pcEditorSecurity" aria-expanded="${!!open}">
-            <span>Seguridad de la lectura${avg !== null ? ` <b style="color:${color(avg)}">${avg} %</b>` : ''}</span>
+            <span>Seguridad de la lectura${avg !== null ? ` <b data-tone="${tone(avg)}">${avg} %</b>` : ''}</span>
         </button>
         ${open ? `<div class="pcn-fold-body">${body}</div>` : ''}
     </section>`;
@@ -381,19 +382,19 @@ function renderReceiptEditorMainFields({
         <header class="pcn-head">
             <div class="pcn-head-main">
                 <div class="pcn-title">${esc(mov.paidTo || 'Nuevo gasto')}</div>
-                <div class="pcn-sub" data-pcn-status><span class="pcn-dot" style="background:${state.color}"></span>${state.label} · ${esc(review.issues[0]?.message || state.hint)}</div>
-                ${backup ? `<div class="pcn-sub" data-pcn-backup data-state="${backup.state}" title="${esc(backup.title)}">${backup.state === 'uploaded' ? '✓ Respaldado en la nube' : '⏳ Por subir · guardado en el teléfono'}</div>` : ''}
+                <div class="pcn-sub" data-pcn-status><span class="pcn-dot" data-tone="${review.key}"></span>${state.label} · ${esc(review.issues[0]?.message || state.hint)}</div>
+                ${backup ? `<div class="pcn-sub" data-pcn-backup data-state="${backup.state}" title="${esc(backup.title)}">${backup.state === 'uploaded' ? `${shellIcon('check', { size: 14 })} Respaldado en la nube` : `${shellIcon('clock', { size: 14 })} Por subir · guardado en el teléfono`}</div>` : ''}
             </div>
             ${queueNavHTML(queue)}
             ${closeButtonHTML()}
         </header>
-        <div class="pcn-body"${Number.isFinite(Number(view.split)) && view.split ? ` style="--pcn-split:${pct(view.split)}%"` : ''} data-ui-change="pcEditorTouch" data-ui-focusin="pcEditorFocusIn">
+        <div class="pcn-body" data-pcn-split-value="${Math.min(75, Math.max(20, Number(view.split) || 54))}" data-ui-change="pcEditorTouch" data-ui-focusin="pcEditorFocusIn">
             ${viewerHTML(mov, { cerrada, ui: view, source, sourceError, rescan })}
             <div class="pcn-form">
                 ${datesNoticeHTML(movement, view.draft, cerrada)}
                 ${review.issues.map((i) => issueCardHTML(i, cerrada)).join('')}
                 ${notes.length ? `<div class="pcn-notes" data-pcn-notes>${notes.map((n) => `<div>${esc(n.message)}${n.hint ? ' ' + esc(n.hint) : ''}</div>`).join('')}</div>` : ''}
-                <input id="pce-receipt" type="checkbox" hidden ${hasPhoto ? 'checked' : ''}>
+                <label class="pcn-check"><input id="pce-receipt" type="checkbox" ${hasPhoto ? 'checked' : ''} ${cerrada || mov.receiptStatus ? 'disabled' : ''}> Tiene comprobante (foto o PDF)</label>
                 <div class="pcn-grid">
                     ${f('pce-tienda', 'Comercio', { span: 'pcn-c2' })}
                     ${f('pce-rnc', 'RNC del emisor', { mode: 'numeric' })}

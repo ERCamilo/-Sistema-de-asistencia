@@ -180,10 +180,10 @@ export const TESTS_SECTION_GROUPS = Object.freeze([
             },
             {
                 id: 'pettycash',
-                title: 'Caja chica experimental',
+                title: 'Seguridad de lectura de Caja chica',
                 icon: 'creditCard',
                 tone: 'green',
-                desc: 'Pantalla nueva de Caja chica e indicador de seguridad'
+                desc: 'Indicador de confianza de los datos leídos'
             }
         ]
     },
@@ -291,7 +291,7 @@ export function buildTestsSubtitles(state = {}) {
     return {
         navigation: `Barra nueva: ${s.newBottomNav === true ? 'Activa' : 'Apagada'} · Lectura NFC`,
         camera: `${camLabel} · Recorte: ${s.receiptAutoCrop === true ? 'Sí' : 'No'} · Enderezar: ${s.receiptStraighten === true ? 'Sí' : 'No'}`,
-        pettycash: `Pantalla nueva: ${s.newPettyCashScreen === true ? 'Activa' : 'Apagada'} · Confianza: ${s.pettyCashReadConfidence === true ? 'Visible' : 'Oculta'}`,
+        pettycash: `Confianza: ${s.pettyCashReadConfidence === true ? 'Visible' : 'Oculta'}`,
         diagnostics: 'Guía de inicio · Suite automática · Loader',
         devtools: `SplitX (${s.splitxUrl ? 'Personalizada' : 'Oficial'}) · Modales y avisos`
     };
@@ -686,15 +686,15 @@ export const SETTINGS_SEARCH_ITEMS = Object.freeze([
     },
     {
         id: 'tests-pettycash',
-        title: 'Caja chica experimental y seguridad de lectura',
-        subtitle: 'Pantalla nueva de Caja chica e indicador de confianza',
+        title: 'Caja chica: seguridad de lectura',
+        subtitle: 'Indicador de confianza de los datos leídos',
         category: 'Pruebas · Funciones en prueba',
         icon: 'creditCard',
         tab: 'tests',
         section: 'pettycash',
-        focusId: 'newPettyCashScreen',
+        focusId: 'pettyCashReadConfidence',
         requiresDev: true,
-        keywords: 'pruebas tests desarrollador caja chica pantalla nueva confianza lectura'
+        keywords: 'pruebas tests desarrollador caja chica confianza lectura seguridad'
     },
     {
         id: 'tests-diagnostics',

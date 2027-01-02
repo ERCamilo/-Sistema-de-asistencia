@@ -269,23 +269,6 @@ function receiptStraightenCard(settings = {}) {
             </section>`;
 }
 
-// Pantalla nueva de Caja chica (lista con saldo, tarjetas y editor de factura).
-function newPettyCashScreenCard(settings = {}) {
-    const on = settings.newPettyCashScreen === true;
-    return `
-            <div class="stg-card stg-test-card">
-                <h5 id="new-petty-cash-screen-title" class="stg-test-card-heading">Caja chica renovada</h5>
-                <label class="stg-switch-row ${on ? 'is-active' : ''}">
-                    <input type="checkbox" role="switch" id="newPettyCashScreen" ${on ? 'checked' : ''}>
-                    <span class="stg-switch-copy">
-                        <strong>Pantalla nueva de Caja chica</strong>
-                        <small>Saldo y botón de foto arriba, gastos en tarjetas con su estado, y un editor de factura que muestra la imagen junto a los datos. Los datos guardados no cambian.</small>
-                    </span>
-                    <span class="stg-switch-track" aria-hidden="true"><span class="stg-switch-handle"></span></span>
-                </label>
-            </div>`;
-}
-
 // Nivel de seguridad de la lectura: solo se ve si el lector de facturas lo envía.
 function pettyCashReadConfidenceCard(settings = {}) {
     const on = settings.pettyCashReadConfidence === true;
@@ -326,17 +309,8 @@ function toolGroup(id, title, hint, content) {
     </details>`;
 }
 
-export function SettingsTestsTab(context) {
-    const state = context?.state || {};
-    const activeSection = context?.activeSection || null;
-    const splitxActiveUrl = escapeHTML(state.settings?.splitxUrl || 'https://splitx.erlin.do');
-    const subtitles = buildTestsSubtitles(state);
-    const sectionsById = new Map();
-    for (const group of TESTS_SECTION_GROUPS) {
-        for (const item of group.items) sectionsById.set(item.id, item);
-    }
-
-    const diagnostics = `            <div class="stg-header stg-test-header">
+function diagnosticsToolsHTML() {
+    return `            <div class="stg-header stg-test-header">
                 <div>
                     <h3>Pruebas del Sistema</h3>
                     <p>
@@ -385,8 +359,10 @@ export function SettingsTestsTab(context) {
                 </div>
             </section>
 `;
+}
 
-    const development = `            <!-- Integración SplitX en Pruebas / Desarrollo -->
+function splitxToolsHTML(state, splitxActiveUrl) {
+    return `            <!-- Integración SplitX en Pruebas / Desarrollo -->
             <section class="stg-card" aria-labelledby="splitx-integration-title">
                 <div class="stg-test-title-row">
                     ${icons.get('splitx', { size: 22 })}
@@ -421,7 +397,11 @@ export function SettingsTestsTab(context) {
                 </div>
             </section>
 
-            <section class="stg-card stg-test-card--top" aria-labelledby="modal-preview-title">
+`;
+}
+
+function previewToolsHTML() {
+    return `            <section class="stg-card stg-test-card--top" aria-labelledby="modal-preview-title">
                 <h4 id="modal-preview-title" class="stg-test-card-heading">Vista previa segura de modales</h4>
                 <p class="stg-test-copy">Abre componentes reales con datos de ejemplo. Sus acciones están desconectadas: no guardan, suben ni borran información.</p>
                 <div class="stg-test-btn-row">
@@ -445,10 +425,10 @@ export function SettingsTestsTab(context) {
                 </div>
             </section>
 `;
-    const crossProject = allowsRevisionesCrossProject();
-    const employeePacking = isEmployeeFingerprintPackingEnabled(auth.currentUser?.uid);
+}
 
-    const hubHTML = `
+function testsHubHTML(context, activeSection, subtitles) {
+    return `
         <div class="stg-hub" data-settings-hub="tests" ${activeSection && !context?.split ? 'hidden' : ''}>
             <section class="stg-panel stg-dev-banner" aria-labelledby="developer-mode-title" data-developer-mode>
                 <div class="stg-dev-banner-head">
@@ -483,29 +463,10 @@ export function SettingsTestsTab(context) {
             `).join('')}
         </div>
     `;
+}
 
-    const split = Boolean(context?.split);
-    const page = (id, body) => renderTestsSubpage(sectionsById.get(id), activeSection, body, split);
-    const navigationPanel = page('navigation', `
-        ${SettingsNfcReadTestCard(NfcSettingsFields())}
-        ${newBottomNavCard(state.settings)}
-    `);
-
-    const cameraPanel = page('camera', `
-        ${newReceiptCameraCard(state.settings)}
-        ${receiptCamera21Card(state.settings)}
-        ${receiptCameraConfirmCard(state.settings)}
-        ${receiptAutoCropCard(state.settings)}
-        ${receiptCameraQualityCard(state.settings)}
-        ${receiptStraightenCard(state.settings)}
-    `);
-
-    const pettycashPanel = page('pettycash', `
-        ${newPettyCashScreenCard(state.settings)}
-        ${pettyCashReadConfidenceCard(state.settings)}
-    `);
-
-    const diagnosticsPanel = page('diagnostics', `
+function diagnosticsPanelHTML(crossProject, employeePacking, diagnostics) {
+    return `
         <section class="stg-card stg-test-card" aria-labelledby="mini-excel-test-title">
             <h4 id="mini-excel-test-title" class="stg-test-card-heading">Importador de asistencia</h4>
             <label class="stg-switch-row ${crossProject ? 'is-active' : ''}" role="switch" aria-checked="${crossProject}">
@@ -544,7 +505,47 @@ export function SettingsTestsTab(context) {
             </div>
         </section>
         ${toolGroup('settings-diagnostics-tools', 'Comprobar la aplicación', 'Pruebas automáticas y simulación de carga', diagnostics)}
+    `;
+}
+
+export function SettingsTestsTab(context) {
+    const state = context?.state || {};
+    const activeSection = context?.activeSection || null;
+    const splitxActiveUrl = escapeHTML(state.settings?.splitxUrl || 'https://splitx.erlin.do');
+    const subtitles = buildTestsSubtitles(state);
+    const sectionsById = new Map();
+    for (const group of TESTS_SECTION_GROUPS) {
+        for (const item of group.items) sectionsById.set(item.id, item);
+    }
+
+    const diagnostics = diagnosticsToolsHTML();
+
+    const development = splitxToolsHTML(state, splitxActiveUrl) + previewToolsHTML();
+    const crossProject = allowsRevisionesCrossProject();
+    const employeePacking = isEmployeeFingerprintPackingEnabled(auth.currentUser?.uid);
+
+    const hubHTML = testsHubHTML(context, activeSection, subtitles);
+
+    const split = Boolean(context?.split);
+    const page = (id, body) => renderTestsSubpage(sectionsById.get(id), activeSection, body, split);
+    const navigationPanel = page('navigation', `
+        ${SettingsNfcReadTestCard(NfcSettingsFields())}
+        ${newBottomNavCard(state.settings)}
     `);
+
+    const cameraPanel = page('camera', `
+        ${newReceiptCameraCard(state.settings)}
+        ${receiptCamera21Card(state.settings)}
+        ${receiptAutoCropCard(state.settings)}
+        ${receiptStraightenCard(state.settings)}
+    `);
+
+    const pettycashPanel = page('pettycash', `
+
+        ${pettyCashReadConfidenceCard(state.settings)}
+    `);
+
+    const diagnosticsPanel = page('diagnostics', diagnosticsPanelHTML(crossProject, employeePacking, diagnostics));
 
     const devtoolsPanel = page('devtools', `
         ${toolGroup('settings-development-tools', 'Herramientas de desarrollo', 'SplitX y muestras de ventanas y avisos', development)}

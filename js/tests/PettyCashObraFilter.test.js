@@ -3,7 +3,7 @@
  * silencio las cajas de otras obras.
  */
 import { filterCajasByObra, pickCajaForObra, cajaObraRelation } from '../modules/features/pettycash/PettyCashObraFilter.js';
-import { PettyCashTab, registerPettyCashGlobals } from '../modules/features/pettycash/PettyCashUI.js';
+import { loadPettyCashScreen, PettyCashTab, registerPettyCashGlobals } from '../modules/features/pettycash/PettyCashUI.js';
 import { OFFICIAL_LINK_KEY } from '../modules/features/pettycash/PettyCashOfficialLink.js';
 import { replaceEntityScope, resetEntityScope } from '../modules/features/projects/EntityProjectScope.js';
 import { state } from '../modules/core/AppState.js';
@@ -93,3 +93,6 @@ describe('pantalla de caja chica con obra activa', () => {
         expect(html).toContain('Ver cajas de todas las obras (2 más)');
     });
 });
+
+// REQ-R7A-01: esperar la vista diferida antes de comprobar el HTML definitivo.
+beforeAll(() => loadPettyCashScreen());

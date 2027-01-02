@@ -1,7 +1,6 @@
 /**
  * Editor de factura nuevo dentro de Caja chica (PettyCashUI real, IndexedDB simulado):
- * solo aparece con el interruptor «Pantalla nueva de Caja chica», conserva el
- * guardado de siempre y no reescribe lo que la persona no tocó.
+ * definitivo, conserva el guardado y no reescribe lo que la persona no tocó.
  */
 import { loadPettyCashScreen, PettyCashTab, registerPettyCashGlobals } from '../modules/features/pettycash/PettyCashUI.js';
 import { state } from '../modules/core/AppState.js';
@@ -39,13 +38,13 @@ beforeEach(() => {
 });
 afterEach(() => { state.pettyCash = null; state.settings = {}; document.body.innerHTML = ''; delete window.render; });
 
-describe('detrás del interruptor', () => {
-    test('apagado: sigue el formulario de siempre', () => {
+describe('editor definitivo', () => {
+    test('sin preferencia: aparece el editor definitivo', () => {
         seed([mismatch()], {});
         state.pettyCash.editMov = 'g1';
         paint();
         expect(document.getElementById('pce-amount')).not.toBeNull();
-        expect(document.querySelector('[data-pcn-editor]')).toBeNull();
+        expect(document.querySelector('[data-pcn-editor]')).not.toBeNull();
     });
     test('encendido: abre el editor nuevo con los mismos ids', () => {
         seed();
@@ -85,12 +84,34 @@ describe('abrir un gasto', () => {
         expect(state.pettyCash._editSource).toBeNull();
         expect(document.querySelector('[data-pcn-view]').textContent).toContain('no disponible');
     });
-    test('apagado el interruptor, no carga nada extra', async () => {
+    test('sin preferencia, carga el comprobante del editor definitivo', async () => {
         seed([mismatch()], {});
         indexedDBService.getReceipt.mockClear();
         window.pcOpenMovement('g1');
         await flush();
-        expect(indexedDBService.getReceipt).not.toHaveBeenCalled();
+        expect(indexedDBService.getReceipt).toHaveBeenCalledWith('g1');
+    });
+    test('REQ-R7B-02: cerrar y reabrir el mismo gasto descarta la lectura anterior', async () => {
+        seed();
+        const pending = [];
+        indexedDBService.getReceipt.mockImplementation(() => new Promise(resolve => pending.push(resolve)));
+        URL.createObjectURL.mockReturnValueOnce('blob:current').mockReturnValueOnce('blob:old');
+        const receipt = { originalBlob: new Blob(['x'], { type: 'image/jpeg' }), originalType: 'image/jpeg' };
+        window.pcOpenMovement('g1'); window.pcCancelMovementEdit(); window.pcOpenMovement('g1');
+        pending[1](receipt); await flush();
+        pending[0](receipt); await flush();
+        expect(state.pettyCash._editSource.url).toBe('blob:current');
+        expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:old');
+        window.pcCancelMovementEdit();
+        expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:current');
+        indexedDBService.getReceipt.mockReset().mockResolvedValue(null);
+    });
+    test('REQ-R7B-02: cambiar de período libera la foto del editor', async () => {
+        seed(); indexedDBService.getReceipt.mockResolvedValue({ originalBlob: new Blob(['x'], { type: 'image/jpeg' }), originalType: 'image/jpeg' });
+        window.pcOpenMovement('g1'); await flush();
+        await window.pcSelectPeriod('p1');
+        expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:recibo');
+        expect(state.pettyCash._editSource).toBeUndefined();
     });
     test('cerrar libera la foto temporal', async () => {
         seed();
