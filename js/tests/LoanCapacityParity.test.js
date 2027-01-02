@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { state } from '../modules/core/AppState.js';
-import { createLoan } from '../modules/features/loans/LoansService.js';
+import { createLoan, INSTALLMENT_MODE } from '../modules/features/loans/LoansService.js';
 import { renderAccountModal } from '../modules/features/loans/LoanAccountView.js';
 
 function makeEmployee({ biweeklySalary = 10000, loans = [] } = {}) {
@@ -43,8 +43,7 @@ describe('P3 Slice 1 (7C.1.7): paridad del medidor de capacidad de pago en LoanA
         state.positions = [];
     });
 
-    test('NewLoanModal usa calculateRepaymentCapacity en pago único (óptimo ≤ 30% y sin style inline)', () => {
-        // periodLength = 14 -> 2 semanas -> 10 días laborables * 1000 = $10,000 aprox
+    test('NewLoanModal usa calculateRepaymentCapacity en pago único (óptimo ≤ 30%, sin style inline ni role=status)', () => {
         const emp = makeEmployee({ biweeklySalary: 10000 });
         state.employees = [emp];
         const body = renderModal(emp, {
@@ -60,17 +59,19 @@ describe('P3 Slice 1 (7C.1.7): paridad del medidor de capacidad de pago en LoanA
         });
         const meter = body.querySelector('.la-meter');
         expect(meter).not.toBeNull();
+        expect(meter.getAttribute('role')).toBeNull();
         expect(meter.innerHTML).not.toMatch(/\bstyle\s*=/i);
         expect(meter.textContent).toContain('$10,000');
+        expect(meter.textContent).toContain('20 %');
         expect(meter.querySelector('progress.la-meter__bar--pay')).not.toBeNull();
         expect(meter.textContent).toContain('Capacidad óptima');
         expect(meter.textContent).not.toContain('Pasa del 60 %');
     });
 
-    test('NewLoanModal en cuotas evalúa la cuota del período y no el saldo total', () => {
+    test('NewLoanModal en cuotas evalúa la cuota del período y redondea count igual que laSave', () => {
         const emp = makeEmployee({ biweeklySalary: 10000 });
         state.employees = [emp];
-        // $8,000 total en 4 cuotas cada 2 semanas => $2,000 por cuota (<= 30% de $10,000 -> óptimo)
+        // $8,000 total en 4 cuotas cada 2 semanas => $2,000 por cuota (20% de $10,000 -> óptimo)
         const body = renderModal(emp, {
             type: 'loan',
             amount: '8000',
@@ -84,16 +85,60 @@ describe('P3 Slice 1 (7C.1.7): paridad del medidor de capacidad de pago en LoanA
         });
         const meter = body.querySelector('.la-meter');
         expect(meter).not.toBeNull();
+        expect(meter.textContent).toContain('$2,000');
+        expect(meter.textContent).toContain('20 %');
         expect(meter.textContent).toContain('Capacidad óptima');
         expect(meter.textContent).toContain('quincenal');
+
+        // count fraccionario '2.6' debe redondearse a 3 ($6,000 / 3 = $2,000 -> 20%, no 23.08%)
+        const roundedBody = renderModal(emp, {
+            type: 'loan',
+            amount: '6000',
+            rate: '0',
+            date: '2026-10-03',
+            plan: 'installments',
+            period: '2026-10-03',
+            count: '2.6',
+            freq: 2,
+            concept: 'Redondeo'
+        });
+        const roundedMeter = roundedBody.querySelector('.la-meter');
+        expect(roundedMeter.textContent).toContain('$2,000');
+        expect(roundedMeter.textContent).toContain('20 %');
     });
 
-    test('NewLoanModal suma deducciones previas y marca moderado (31–50%) y riesgo alto (>50%)', () => {
+    test('NewLoanModal escala deducciones previas cuando freq !== calendarWeeks', () => {
+        // Calendario quincenal (2 sem, $10,000) con deducción previa quincenal de $2,500
+        // Préstamo semanal (1 sem, sueldo $5,000) de $1,000:
+        // deducción previa escalada = $1,250; total = $2,250 / $5,000 = 45 % (moderado, NO 70% riesgo alto)
         const emp = makeEmployee({ biweeklySalary: 10000 });
         createLoan(emp, { principal: 2500, interestRate: 0, startDate: '2026-09-20', dueDate: '2026-10-03' });
         state.employees = [emp];
 
-        // 2500 previas + 1500 nueva = 4000 / ~10000 -> ~40% moderado
+        const body = renderModal(emp, {
+            type: 'loan',
+            amount: '4000',
+            rate: '0',
+            date: '2026-10-03',
+            plan: 'installments',
+            period: '2026-10-03',
+            count: 4,
+            freq: 1,
+            concept: 'Semanal'
+        });
+        const meter = body.querySelector('.la-meter');
+        expect(meter).not.toBeNull();
+        expect(meter.textContent).toContain('45 %');
+        expect(meter.textContent).toContain('$1,250');
+        expect(meter.querySelector('progress.la-meter__bar--int')).not.toBeNull();
+    });
+
+    test('NewLoanModal suma deducciones previas, acota > 100% con aria-valuetext y valida rate negativo / amount inválido', () => {
+        const emp = makeEmployee({ biweeklySalary: 10000 });
+        createLoan(emp, { principal: 2500, interestRate: 0, startDate: '2026-09-20', dueDate: '2026-10-03' });
+        state.employees = [emp];
+
+        // 2500 previas + 1500 nueva = 4000 / 10000 -> 40% moderado
         const modBody = renderModal(emp, {
             type: 'loan',
             amount: '1500',
@@ -106,26 +151,56 @@ describe('P3 Slice 1 (7C.1.7): paridad del medidor de capacidad de pago en LoanA
             concept: 'Moderado'
         });
         const modMeter = modBody.querySelector('.la-meter');
-        expect(modMeter).not.toBeNull();
         expect(modMeter.textContent).toContain('previas');
         expect(modMeter.querySelector('progress.la-meter__bar--int')).not.toBeNull();
 
-        // 2500 previas + 3500 nueva = 6000 / ~10000 -> ~60% riesgo alto
-        const highBody = renderModal(emp, {
+        // 2500 previas + 10000 nueva = 12500 / 10000 -> 125% riesgo crítico (value=100, aria-valuetext con 125 %)
+        const critBody = renderModal(emp, {
             type: 'loan',
-            amount: '3500',
+            amount: '10000',
             rate: '0',
             date: '2026-10-03',
             plan: 'lump',
             period: '2026-10-03',
             count: 2,
             freq: 2,
-            concept: 'Alto'
+            concept: 'Crítico'
         });
-        const highMeter = highBody.querySelector('.la-meter');
-        expect(highMeter).not.toBeNull();
-        expect(highMeter.querySelector('progress.la-meter__bar--bad')).not.toBeNull();
-        expect(highMeter.textContent).toContain('Riesgo alto');
+        const critMeter = critBody.querySelector('.la-meter');
+        const critBar = critMeter.querySelector('progress.la-meter__bar--bad');
+        expect(critBar).not.toBeNull();
+        expect(critBar.getAttribute('value')).toBe('100');
+        expect(critBar.getAttribute('aria-valuetext')).toContain('125 %');
+        expect(critMeter.textContent).toContain('Riesgo crítico');
+
+        // Tasa negativa se acota a 0 y no reduce el descuento mostrado
+        const negRateBody = renderModal(emp, {
+            type: 'loan',
+            amount: '1500',
+            rate: '-50',
+            date: '2026-10-03',
+            plan: 'lump',
+            period: '2026-10-03',
+            count: 2,
+            freq: 2,
+            concept: 'Tasa neg'
+        });
+        expect(negRateBody.querySelector('.la-meter').textContent).toContain('40 %');
+
+        // Monto inválido no rompe el medidor y no muestra '+ $0 nuevo'
+        const badAmtBody = renderModal(emp, {
+            type: 'loan',
+            amount: 'abc',
+            rate: '0',
+            date: '2026-10-03',
+            plan: 'lump',
+            period: '2026-10-03',
+            count: 2,
+            freq: 2,
+            concept: 'Inválido'
+        });
+        expect(badAmtBody.querySelector('.la-meter').textContent).toContain('25 %');
+        expect(badAmtBody.querySelector('.la-meter').textContent).not.toContain('+ $0 nuevo');
     });
 
     test('NewLoanModal muestra aviso explícito cuando no hay salario base', () => {
@@ -144,16 +219,17 @@ describe('P3 Slice 1 (7C.1.7): paridad del medidor de capacidad de pago en LoanA
         });
         const meter = body.querySelector('.la-meter--unknown');
         expect(meter).not.toBeNull();
+        expect(meter.getAttribute('role')).toBeNull();
         expect(meter.textContent).toContain('Sin salario base registrado');
     });
 
-    test('RefiModal incluye medidor de capacidad y no duplica la deducción del préstamo seleccionado', () => {
+    test('RefiModal no duplica préstamos seleccionados, respeta cuotas, etiqueta "seleccionado" y acota tasa negativa', () => {
         const emp = makeEmployee({ biweeklySalary: 10000 });
         const l1 = createLoan(emp, { principal: 2000, interestRate: 0, startDate: '2026-09-01', dueDate: '2026-09-20' });
         const l2 = createLoan(emp, { principal: 1000, interestRate: 0, startDate: '2026-09-22', dueDate: '2026-10-03' });
         state.employees = [emp];
 
-        // Solo l1 seleccionado con 20% de interés -> l1: 2000 + 400 = 2400; l2 previa: 1000; total: 3400 (NO 5400)
+        // Solo l1 seleccionado con 20% -> l1: 2000 + 400 = 2400; l2 previa: 1000; total: 3400 (NO 5400)
         const body = renderModal(emp, {
             type: 'refi',
             period: '2026-10-03',
@@ -166,25 +242,68 @@ describe('P3 Slice 1 (7C.1.7): paridad del medidor de capacidad de pago en LoanA
         });
         const meter = body.querySelector('.la-meter');
         expect(meter).not.toBeNull();
+        expect(meter.getAttribute('role')).toBeNull();
         expect(meter.textContent).toContain('$1,000');
         expect(meter.textContent).toContain('$2,400');
         expect(meter.textContent).toContain('$3,400');
+        expect(meter.textContent).toContain('seleccionado');
         expect(meter.innerHTML).not.toMatch(/\bstyle\s*=/i);
 
-        // Sin interés: solo l1 (2000) + l2 previa (1000) = 3000 -> óptimo (<= 30%)
-        const noIntBody = renderModal(emp, {
+        // Tasa negativa se acota a 0 -> total queda en $3,000 (no baja de $3,000)
+        const negBody = renderModal(emp, {
             type: 'refi',
             period: '2026-10-03',
             reason: 'payroll_short',
-            charge: 'no',
-            rate: '20',
+            charge: 'yes',
+            rate: '-25',
             basis: 'balance',
             sel: { [l1.id]: true, [l2.id]: false },
             note: ''
         });
-        const noIntMeter = noIntBody.querySelector('.la-meter');
-        expect(noIntMeter.textContent).toContain('$3,000');
-        expect(noIntMeter.querySelector('progress.la-meter__bar--pay')).not.toBeNull();
+        expect(negBody.querySelector('.la-meter').textContent).toContain('$3,000');
+
+        // Ningún préstamo seleccionado (count === 0): solo muestra $3,000 previas sin '+ $0'
+        const noneBody = renderModal(emp, {
+            type: 'refi',
+            period: '2026-10-03',
+            reason: 'payroll_short',
+            charge: 'no',
+            rate: '0',
+            basis: 'balance',
+            sel: {},
+            note: ''
+        });
+        const noneMeter = noneBody.querySelector('.la-meter');
+        expect(noneMeter.querySelector('.la-meter__t').textContent).toContain('$3,000');
+        expect(noneMeter.querySelector('.la-meter__t').textContent).not.toContain('+ $0');
+
+        // Préstamo en cuotas seleccionado: usa cuota próxima ($2,000) + cargo ($800), NO saldo completo ($8,000)
+        const empInst = makeEmployee({ biweeklySalary: 10000 });
+        const lInst = createLoan(empInst, {
+            principal: 8000,
+            interestRate: 0,
+            startDate: '2026-09-01',
+            dueDate: '2026-09-20',
+            installmentMode: INSTALLMENT_MODE.INSTALLMENTS,
+            installmentCount: 4,
+            installmentFrequencyWeeks: 2
+        });
+        state.employees = [empInst];
+        const instBody = renderModal(empInst, {
+            type: 'refi',
+            period: '2026-10-03',
+            reason: 'payroll_short',
+            charge: 'yes',
+            rate: '10',
+            basis: 'balance',
+            sel: { [lInst.id]: true },
+            note: ''
+        });
+        const instMeter = instBody.querySelector('.la-meter');
+        // cuota próxima $2,000 + cargo 10% de $8,000 ($800) = $2,800 (28 %, óptimo)
+        expect(instMeter.textContent).toContain('$2,800');
+        expect(instMeter.textContent).toContain('28 %');
+        expect(instMeter.querySelector('progress.la-meter__bar--pay')).not.toBeNull();
     });
 
     test('RefiModal muestra aviso cuando no hay salario base', () => {
@@ -205,10 +324,13 @@ describe('P3 Slice 1 (7C.1.7): paridad del medidor de capacidad de pago en LoanA
         expect(body.textContent).toContain('Sin salario base registrado');
     });
 
-    test('css/loan-account.css alinea los umbrales del medidor a 30% / 50%', () => {
+    test('css/loan-account.css limpia .la-meter__sc muerto, mejora contraste de --bad y respeta prefers-reduced-motion', () => {
         const css = fs.readFileSync(path.join(process.cwd(), 'css/loan-account.css'), 'utf8');
-        expect(css).toContain('30%');
-        expect(css).toContain('50%');
-        expect(css).not.toMatch(/linear-gradient\(90deg,\s*var\(--la-pay\)\s*0\s*35%/);
+        expect(css).not.toContain('.la-meter__sc');
+        const reducedIdx = css.indexOf('@media (prefers-reduced-motion: no-preference)');
+        expect(reducedIdx).toBeGreaterThan(-1);
+        expect(css.slice(0, reducedIdx)).not.toMatch(/\.la-meter__bar::-webkit-progress-value\s*\{[^}]*transition:/);
+        expect(css.slice(reducedIdx)).toMatch(/\.la-meter__bar::-webkit-progress-value\s*\{\s*transition:/);
+        expect(css).toMatch(/\.la-meter__bar--bad::-webkit-progress-value\s*\{\s*background:\s*var\(--la-t-bad/);
     });
 });

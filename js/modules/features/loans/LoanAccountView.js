@@ -586,33 +586,42 @@ function PayModal(emp, m, { periods, today, summary, salary, agreement }) {
     ${footer(`Queda debiendo <b>${M(Math.max(0, summary.balance - Math.min(amount, owed)))}</b>`, 'Guardar abono', 'pay', amount > 0 && plan.excess <= 0.01, amount <= 0 ? 'Escribe un monto mayor a 0.' : plan.excess > 0.01 ? 'El monto supera el saldo pendiente.' : '')}`;
 }
 
-function renderCapacityMeter(capacity) {
+function renderCapacityMeter(capacity, { itemLabel = 'nuevo' } = {}) {
     if (!capacity) return '';
     if (!capacity.isAvailable) {
-        return `<div class="la-meter la-meter--unknown" role="status"><div class="la-meter__t"><span>${escapeHTML(capacity.statusLabel)}</span><b class="la-t-faint">${escapeHTML(capacity.badgeText)}</b></div><span class="la-meter__note">${escapeHTML(capacity.warningText)}</span></div>`;
+        return `<div class="la-meter la-meter--unknown"><div class="la-meter__t"><span>${escapeHTML(capacity.statusLabel)}</span><b class="la-t-faint">${escapeHTML(capacity.badgeText)}</b></div><span class="la-meter__note">${escapeHTML(capacity.warningText)}</span></div>`;
     }
     const tone = capacity.status === 'danger' ? 'bad' : capacity.status === 'moderate' ? 'int' : 'pay';
     const clampedPct = Math.min(100, Math.max(0, Number(capacity.percentage) || 0));
-    const breakdown = capacity.existingDeductions > 0
-        ? ` (${M(capacity.existingDeductions, 0)} previas + ${M(capacity.installmentAmount, 0)} nuevo)`
-        : '';
+    const breakdown = capacity.existingDeductions > 0 && capacity.installmentAmount > 0
+        ? ` (${M(capacity.existingDeductions, 0)} previas + ${M(capacity.installmentAmount, 0)} ${escapeHTML(itemLabel)})`
+        : capacity.existingDeductions > 0
+            ? ` (${M(capacity.existingDeductions, 0)} previas)`
+            : '';
     const noteTone = tone === 'bad' ? ' la-t-bad' : tone === 'int' ? ' la-t-int' : '';
-    return `<div class="la-meter" role="status"><div class="la-meter__t"><span>Descuento <b>${M(capacity.totalDeduction, 0)}</b>${breakdown} · gana <b>≈${M(capacity.periodSalary, 0)}</b> (${escapeHTML(capacity.periodLabel)})</span><b class="la-t-${tone}">${escapeHTML(String(capacity.percentage))} % · ${escapeHTML(capacity.statusLabel)}</b></div>
-        <progress class="la-meter__bar la-meter__bar--${tone}" max="100" value="${clampedPct}" aria-label="Retención estimada del salario"></progress>
+    const valueText = `${capacity.percentage} % · ${capacity.statusLabel}`;
+    return `<div class="la-meter"><div class="la-meter__t"><span>Descuento <b>${M(capacity.totalDeduction, 0)}</b>${breakdown} · gana <b>≈${M(capacity.periodSalary, 0)}</b> (${escapeHTML(capacity.periodLabel)})</span><b class="la-t-${tone}">${escapeHTML(valueText)}</b></div>
+        <progress class="la-meter__bar la-meter__bar--${tone}" max="100" value="${clampedPct}" aria-label="Retención estimada del salario" aria-valuetext="${escapeAttr(valueText)}"></progress>
         <span class="la-meter__note${noteTone}">${escapeHTML(capacity.warningText)}</span></div>`;
 }
 
 function RefiModal(emp, m, { periods, today, summary }) {
     const numbers = getLoanNumbers(emp.loans || []);
     const next = followingPayPeriod(periods, m.period);
+    const refiRate = Math.max(0, Number(m.rate) || 0);
     const rows = summary.loans.map(x => {
         const on = !!m.sel?.[x.loan.id];
         const base = m.basis === 'capital' ? x.capital : x.balance;
-        return { x, on, base, charge: on && m.charge !== 'no' ? round2(base * (Number(m.rate) || 0) / 100) : 0 };
+        return { x, on, base, charge: on && m.charge !== 'no' ? round2(base * refiRate / 100) : 0 };
     });
     const total = round2(rows.reduce((t, r) => t + r.charge, 0));
     const count = rows.filter(r => r.on).length;
-    const selectedDeduction = round2(rows.filter(r => r.on).reduce((t, r) => t + r.x.balance + r.charge, 0));
+    const selectedDeduction = round2(rows.filter(r => r.on).reduce((t, r) => {
+        const baseDeduction = r.x.loan.installmentMode === INSTALLMENT_MODE.INSTALLMENTS
+            ? getEmployeeUpcomingDeductions({ loans: [r.x.loan] })
+            : r.x.balance;
+        return t + baseDeduction + r.charge;
+    }, 0));
     const allExisting = getEmployeeUpcomingDeductions(emp);
     const selectedExisting = round2(rows.filter(r => r.on).reduce((t, r) => t + getEmployeeUpcomingDeductions({ loans: [r.x.loan] }), 0));
     const otherExisting = round2(Math.max(0, allExisting - selectedExisting));
@@ -644,7 +653,7 @@ function RefiModal(emp, m, { periods, today, summary }) {
             <tr class="la-tot"><td>${count} préstamo${count === 1 ? '' : 's'}</td><td></td><td>${M(rows.filter(r => r.on).reduce((t, r) => t + r.base, 0), 0)}</td><td class="la-t-refi">+${M(total)}</td><td></td></tr>
         </tbody></table></div>
         <div class="la-line">Pasan a cobrarse en la nómina ${next ? `del <b>${dm(next.payDate)}</b> (${escapeHTML(next.short)})` : 'siguiente'}.</div>
-        ${renderCapacityMeter(refiCapacity)}
+        ${renderCapacityMeter(refiCapacity, { itemLabel: 'seleccionado' })}
         ${textInput('note', m.note, m.reason === REFINANCE_REASON.OTHER ? 'Nota (obligatoria con «otro motivo»)' : 'Nota (opcional)', 'Ej.: se descontó la mitad por días no trabajados')}
     </div>
     ${footer(`Cargo <b class="la-t-refi">${M(total)}</b> · queda <b>${M(summary.balance + total)}</b>`, 'Generar cargo', 'refi', ok, refiHint)}`;
@@ -653,17 +662,20 @@ function RefiModal(emp, m, { periods, today, summary }) {
 function NewLoanModal(emp, m, { periods, today, summary }) {
     const numbers = getLoanNumbers(emp.loans || []);
     const nextNumber = nextLoanNumber(emp.loans) || Math.max(0, ...getLoanNumbers(emp.loans || []).values()) + 1;
-    const amount = Number(m.amount) || 0;
-    const rate = Number(m.rate) || 0;
+    const amount = Math.max(0, Number(m.amount) || 0);
+    const rate = Math.max(0, Number(m.rate) || 0);
     const interest = round2(amount * rate / 100);
     const total = round2(amount + interest);
-    const count = Math.max(2, Number(m.count) || 2);
+    const count = Math.max(2, Math.round(Number(m.count) || 2));
     const isInstallments = m.plan === 'installments';
     const calendarWeeks = getCalendarPeriodWeeks(state);
     const frequencyWeeks = isInstallments ? (Number(m.freq) || 2) : calendarWeeks;
     const installmentAmount = isInstallments ? round2(total / count) : total;
     const periodSalary = getEmployeePeriodSalary(emp, frequencyWeeks, state);
-    const existingDeductions = getEmployeeUpcomingDeductions(emp);
+    const rawExisting = getEmployeeUpcomingDeductions(emp);
+    const existingDeductions = calendarWeeks > 0 && frequencyWeeks !== calendarWeeks
+        ? round2(rawExisting * (frequencyWeeks / calendarWeeks))
+        : rawExisting;
     const capacity = calculateRepaymentCapacity({
         installmentAmount,
         existingDeductions,
