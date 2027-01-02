@@ -64,7 +64,7 @@ beforeEach(() => {
     indexedDBService.updateReceiptJob = jest.fn().mockResolvedValue({});
     indexedDBService.listReceiptJobs = jest.fn().mockResolvedValue([]);
     indexedDBService.getReceipt = jest.fn().mockResolvedValue(null);
-    createReceiptPreview.mockResolvedValue(preview);
+    createReceiptPreview.mockResolvedValue({ previewDataUrl: preview, processingDataUrl: preview, pageCount: 1 });
 });
 
 afterEach(() => {
@@ -100,11 +100,18 @@ test('S.2: si falla el guardado local de foto, conserva en _editorUi.draft el te
     expect(state.pettyCash._editorUi?.draft?.description).toBe('Texto nuevo sin perder');
 });
 
-test('U.2: marcar hasReceipt sin archivo guardado ni fuente mantiene visibles los botones de subida', () => {
-    const mov = { id: 'g1', type: 'gasto', amount: 100, hasReceipt: true, receiptStatus: null };
-    document.body.innerHTML = receiptEditorHTML(mov, { cerrada: false, source: undefined });
+test('U.2: marcar hasReceipt en el borrador sin archivo guardado mantiene visibles los botones de subida', () => {
+    const mov = { id: 'g1', type: 'gasto', amount: 100, hasReceipt: false, receiptStatus: null };
+    document.body.innerHTML = receiptEditorHTML(mov, { cerrada: false, ui: { draft: { hasReceipt: true } }, source: undefined });
     expect(document.querySelector('[data-ui-change="pcPhotoEdit"]')).not.toBeNull();
     expect(document.body.textContent).not.toContain('Cargando comprobante');
+});
+
+test('U.2 control: gasto guardado con hasReceipt:true sin receiptStatus conserva el mensaje de error y botón Reintentar', () => {
+    const mov = { id: 'g1', type: 'gasto', amount: 100, hasReceipt: true, receiptStatus: null };
+    document.body.innerHTML = receiptEditorHTML(mov, { cerrada: false, source: null, sourceError: 'network' });
+    expect(document.querySelector('[data-app-fn="pcRetryEditorPhoto"]')).not.toBeNull();
+    expect(document.body.textContent).toContain('Verifica la conexión');
 });
 
 test('S.3: pcPhotoEdit tolera state.pettyCash.movements corrupto (null) sin lanzar TypeError y limpia input.value', async () => {
