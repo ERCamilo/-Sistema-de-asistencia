@@ -536,7 +536,9 @@ export function SettingsTestsTab(context) {
     const cameraPanel = page('camera', `
         ${newReceiptCameraCard(state.settings)}
         ${receiptCamera21Card(state.settings)}
+        ${receiptCameraConfirmCard(state.settings)}
         ${receiptAutoCropCard(state.settings)}
+        ${receiptCameraQualityCard(state.settings)}
         ${receiptStraightenCard(state.settings)}
     `);
 

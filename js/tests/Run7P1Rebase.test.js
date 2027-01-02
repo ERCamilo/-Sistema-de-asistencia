@@ -90,3 +90,9 @@ test('el buscador de Ajustes lleva a un interruptor existente y no ofrece la int
     expect(document.getElementById('revisionesCrossProjectTest')).not.toBeNull();
     expect(document.getElementById('employeeFingerprintPackingTest')).not.toBeNull();
 });
+
+test('Ajustes → Pruebas → Cámara conserva las tarjetas de confirmación y calidad (#554)', () => {
+    document.body.innerHTML = SettingsTestsTab({ state: { settings: {} }, activeSection: 'camera' });
+    expect(document.getElementById('receiptCameraConfirm')).not.toBeNull();
+    expect(document.getElementById('receiptCameraQuality')).not.toBeNull();
+});
