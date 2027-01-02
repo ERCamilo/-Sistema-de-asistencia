@@ -180,8 +180,19 @@
 .la-warnbox { border: 1px solid rgba(239, 68, 68, .45); background: rgba(239, 68, 68, .08); border-radius: 9px; padding: 6px 8px; font-size: .78rem; }
 .la-warnbox--lock { border-color: rgba(251, 146, 60, .5); background: rgba(251, 146, 60, .08); }
 .la-meter { display: flex; flex-direction: column; gap: 4px; background: var(--la-surface); border: 1px solid var(--la-line); border-radius: 10px; padding: 6px 10px; font-size: .75rem; color: var(--la-dim); }
-.la-meter__t { display: flex; justify-content: space-between; gap: 8px; }
-.la-meter__sc { position: relative; height: 6px; border-radius: 999px; background: linear-gradient(90deg, var(--la-pay) 0 35%, var(--la-int) 35% 60%, var(--la-bad) 60% 100%); }
+.la-meter--unknown { border-style: dashed; border-color: var(--la-line-2); }
+.la-meter__t { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; }
+.la-meter__bar { width: 100%; height: 6px; border: 0; border-radius: 999px; background: var(--la-line-2); overflow: hidden; appearance: none; -webkit-appearance: none; }
+.la-meter__bar::-webkit-progress-bar { background: var(--la-line-2); border-radius: 999px; }
+.la-meter__bar::-webkit-progress-value { border-radius: 999px; transition: width 160ms ease; }
+.la-meter__bar--pay::-webkit-progress-value { background: var(--la-pay); }
+.la-meter__bar--int::-webkit-progress-value { background: var(--la-int); }
+.la-meter__bar--bad::-webkit-progress-value { background: var(--la-bad); }
+.la-meter__bar--pay::-moz-progress-bar { background: var(--la-pay); border-radius: 999px; }
+.la-meter__bar--int::-moz-progress-bar { background: var(--la-int); border-radius: 999px; }
+.la-meter__bar--bad::-moz-progress-bar { background: var(--la-bad); border-radius: 999px; }
+.la-meter__note { font-size: .72rem; line-height: 1.35; }
+.la-meter__sc { position: relative; height: 6px; border-radius: 999px; background: linear-gradient(90deg, var(--la-pay) 0 30%, var(--la-int) 30% 50%, var(--la-bad) 50% 100%); }
 .la-meter__sc span { position: absolute; top: -3px; width: 3px; height: 12px; background: var(--la-text); border-radius: 2px; }
 .la-lbl { font-size: .72rem; font-weight: 600; color: var(--la-dim); }
 .la-opt { display: grid; grid-template-columns: 18px 1fr; gap: 2px 8px; border: 1px solid var(--la-line-2); border-radius: 9px; padding: 8px 10px; cursor: pointer; font-size: .82rem; }
